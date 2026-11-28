@@ -86,9 +86,9 @@ pub struct PlannedStep {
     /// of a flow did not go out, so the run ends before it).
     pub status: String,
     /// Why it would not go out, as a run's result gives it: `no_dm_access`, `dm_not_allowed`, `too_long`,
-    /// `no_ai_key`, `no_ai_credits`, `ai_failed`, `ai_empty`, `ai_too_long`, `ai_link`,
-    /// `ai_leak`, `no_public_page`, `not_supported` (a moderation action the network or item
-    /// does not take).
+    /// `already_replied`, `no_ai_key`, `no_ai_credits`, `ai_failed`, `ai_empty`, `ai_too_long`,
+    /// `ai_link`, `ai_leak`, `no_public_page`, `not_supported` (a moderation action the network
+    /// or item does not take).
     pub reason: Option<String>,
     /// The final text, with `{name}` and `{page}` filled in or written by AI.
     pub text: Option<String>,
@@ -600,6 +600,14 @@ async fn walk(
             let send = (kind, Via::Public, f, false, &[][..]);
             plan_send(app, account, item, send, (page.as_deref(), dm_open)).await
         };
+        // As `act` does: a fallback that goes out answers the comment, so a draft held beside it
+        // would be paid for and dropped.
+        if planned.status == "would_send" {
+            for held in out.iter_mut().filter(|s| s.kind == "ai_draft_reply") {
+                held.status = "would_skip".into();
+                held.reason = Some("already_replied".into());
+            }
+        }
         out.push(planned);
     }
     (out, notes)

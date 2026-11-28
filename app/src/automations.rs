@@ -2835,7 +2835,9 @@ fn no_page(kind: &str) -> ActionResult {
 /// Sends each action once, then the fallback reply when a DM could not go and nothing was
 /// replied publicly. `page` is the address `{page}` stands for; `run` never gets here without
 /// one when an action holds `{page}`, so only a fallback reply can still lack it, and is then
-/// skipped (`no_public_page`).
+/// skipped (`no_public_page`). A draft is written last, once the fallback has had its say: a
+/// reply that goes out answers the item, and `ai_draft` then skips without paying for a text
+/// nobody would see.
 async fn act(
     app: &AppState,
     account: &social_accounts::Model,
@@ -2848,9 +2850,13 @@ async fn act(
     let name = item.author_name.as_deref();
     let fallback = a.fallback_public_reply.as_deref();
     let mut results = Vec::new();
+    // Where the draft's result goes, kept in the actions' own order; the call waits until the
+    // sends below have had theirs.
+    let mut draft: Option<(usize, &str)> = None;
     for action in actions {
         if let Action::AiDraftReply { prompt } = action {
-            results.push(ai_draft(app, account, item, prompt, (a.team_id, run)).await);
+            draft = Some((results.len(), prompt));
+            results.push(ActionResult::default());
             continue;
         }
         let Some((via, template)) = action.via_text() else {
@@ -2908,26 +2914,30 @@ async fn act(
         matches!(r.kind.as_str(), "reply_publicly" | "ai_reply_publicly") && r.status == "sent"
     });
     if let (true, false, Some(f)) = (dm_refused, replied, fallback) {
-        let Some(f) = with_page(f, page) else {
-            results.push(no_page("fallback_public_reply"));
-            return results;
-        };
-        let (text, filled) = render(&f, name);
-        let sent = inbox::send(
-            app,
-            account,
-            item,
-            Via::Public,
-            &text,
-            &filled,
-            None,
-            Some(a.id),
-        )
-        .await;
-        results.push(outcome(
-            "fallback_public_reply",
-            sent.map(|r| r.map(|m| m.remote_id.unwrap_or_default())),
-        ));
+        match with_page(f, page) {
+            None => results.push(no_page("fallback_public_reply")),
+            Some(f) => {
+                let (text, filled) = render(&f, name);
+                let sent = inbox::send(
+                    app,
+                    account,
+                    item,
+                    Via::Public,
+                    &text,
+                    &filled,
+                    None,
+                    Some(a.id),
+                )
+                .await;
+                results.push(outcome(
+                    "fallback_public_reply",
+                    sent.map(|r| r.map(|m| m.remote_id.unwrap_or_default())),
+                ));
+            }
+        }
+    }
+    if let Some((at, prompt)) = draft {
+        results[at] = ai_draft(app, account, item, prompt, (a.team_id, run)).await;
     }
     results
 }
@@ -2937,6 +2947,8 @@ pub(crate) struct Written {
     pub text: String,
     pub provider: String,
     pub model: Option<String>,
+    /// What the call took, to give back when the text ends up used by nobody.
+    paid: Paid,
 }
 
 /// Whether the item's text asks a question: yes when it holds a question mark (no AI call), else
@@ -3182,6 +3194,7 @@ pub(crate) async fn ai_write(
             text,
             provider,
             model,
+            paid,
         }),
         Err(reason) => {
             ai_refund(app, item, paid, reference, "ai reply unsent").await;
@@ -3197,7 +3210,9 @@ pub(crate) async fn ai_write(
 
 /// Writes a public reply with AI (`ai_write`, the same key, payment and caps as `ai_send`) and
 /// keeps it as the item's `ai_draft` for a member to review; nothing is sent. `skipped:
-/// already_replied` when someone answered the item first (the text is dropped).
+/// already_replied` when someone answered the item first: the item is read before the call, so an
+/// answer that is already there costs nothing, and one that lands while the model writes gives
+/// back what the call took.
 async fn ai_draft(
     app: &AppState,
     account: &social_accounts::Model,
@@ -3212,6 +3227,21 @@ async fn ai_draft(
         reason: Some(reason.into()),
         ..Default::default()
     };
+    let answered = Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "SELECT replied_at IS NOT NULL AS answered FROM inbox_items WHERE id = $1",
+        [item.id.into()],
+    );
+    match app.db.query_one_raw(answered).await {
+        Ok(Some(row)) if row.try_get::<bool>("", "answered").unwrap_or(false) => {
+            return ended("skipped", "already_replied");
+        }
+        Ok(_) => {}
+        Err(e) => {
+            tracing::error!(error = %e, item = %item.id, "ai draft item not read");
+            return ended("failed", "internal");
+        }
+    }
     let reference = match ai_reference(&app.db, team, run, kind).await {
         Ok(r) => r,
         Err(e) => {
@@ -3224,22 +3254,34 @@ async fn ai_draft(
         Ok(w) => w,
         Err(e) => return e,
     };
+    let Written {
+        text,
+        provider,
+        model,
+        paid,
+    } = written;
     let stmt = Statement::from_sql_and_values(
         DbBackend::Postgres,
         "UPDATE inbox_items SET ai_draft = $2 WHERE id = $1 AND replied_at IS NULL",
-        [item.id.into(), written.text.into()],
+        [item.id.into(), text.into()],
     );
     match app.db.execute_raw(stmt).await {
-        Ok(r) if r.rows_affected() == 0 => ended("skipped", "already_replied"),
+        Ok(r) if r.rows_affected() == 0 => {
+            // A member answered while the model was writing: the text has no home and the call
+            // is given back, as one that came back unusable.
+            ai_refund(app, item, paid, &reference, "ai draft unsent").await;
+            ended("skipped", "already_replied")
+        }
         Ok(_) => ActionResult {
-            provider: Some(written.provider),
-            model: written.model,
+            provider: Some(provider),
+            model,
             kind: kind.into(),
             status: "done".into(),
             ..Default::default()
         },
         Err(e) => {
             tracing::error!(error = %e, item = %item.id, "ai draft not stored");
+            ai_refund(app, item, paid, &reference, "ai draft unsent").await;
             ended("failed", "internal")
         }
     }

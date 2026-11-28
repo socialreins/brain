@@ -26332,6 +26332,13 @@ mod teams {
                 static AI_REPLY: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
                 static AI_CALLS: std::sync::Mutex<Vec<(String, Value)>> =
                     std::sync::Mutex::new(Vec::new());
+                /// While set, the next model call tells the test it is in flight and waits until
+                /// the test has answered the item, so the answer lands while the model writes.
+                static AI_HOLD: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+                static AI_CALLED: std::sync::LazyLock<tokio::sync::Notify> =
+                    std::sync::LazyLock::new(tokio::sync::Notify::new);
+                static AI_ANSWER: std::sync::LazyLock<tokio::sync::Notify> =
+                    std::sync::LazyLock::new(tokio::sync::Notify::new);
 
                 async fn mock_ai() -> String {
                     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -26343,6 +26350,10 @@ mod teams {
                             .unwrap_or_default()
                             .to_owned();
                         AI_CALLS.lock().unwrap().push((key, body));
+                        if std::mem::take(&mut *AI_HOLD.lock().unwrap()) {
+                            AI_CALLED.notify_one();
+                            AI_ANSWER.notified().await;
+                        }
                         let text = AI_REPLY.lock().unwrap().clone();
                         if text == "500" {
                             return (
@@ -26671,6 +26682,115 @@ mod teams {
                         .await
                         .json::<Value>();
                     assert_eq!(shown["ai_draft"], Value::Null, "{shown}");
+                }
+
+                /// A rule with a DM step, a public fallback and a draft: the fallback answers the
+                /// comment, so the draft is skipped without paying for a text nobody would see.
+                #[tokio::test]
+                #[serial]
+                async fn a_fallback_that_answers_the_comment_does_not_pay_for_a_draft() {
+                    let (s, db, state) = on_ai_capped(false, Some(OUR_KEY), 1).await;
+                    let (cookie, _, account, me) = owner(&s, &db).await;
+                    let id = automation(
+                        &s,
+                        &cookie,
+                        json!({"name": "Guide", "trigger": "comment_received",
+                            "actions": [
+                                {"type": "send_dm", "text": "Here it is: https://x.io"},
+                                {"type": "ai_draft_reply", "prompt": "Say hi"}],
+                            "fallback_public_reply": "{name}, open your DMs and comment again!"}),
+                    )
+                    .await;
+                    let t = (&s, &db, &state);
+                    let at = (account.as_str(), me.as_str(), id.as_str());
+                    reply("Thanks, glad you liked it!");
+                    let before = AI_CALLS.lock().unwrap().len();
+                    // A closed inbox takes no DM, so the fallback replies publicly.
+                    let run = comment(t, &cookie, at, "closed1", 1).await;
+                    assert_eq!(run["status"], "sent", "{run}");
+                    let results = run["results"].as_array().unwrap();
+                    assert_eq!(results[0]["reason"], "dm_not_allowed", "{run}");
+                    assert_eq!(results[1]["type"], "ai_draft_reply", "{run}");
+                    assert_eq!(results[1]["status"], "skipped", "{run}");
+                    assert_eq!(results[1]["reason"], "already_replied", "{run}");
+                    assert_eq!(results[2]["type"], "fallback_public_reply", "{run}");
+                    assert_eq!(results[2]["status"], "sent", "{run}");
+                    assert_eq!(
+                        AI_CALLS.lock().unwrap().len(),
+                        before,
+                        "the draft made no call"
+                    );
+                    let item = run["inbox_item_id"].as_str().unwrap();
+                    let shown = req(&s, Method::GET, &format!("/v1/inbox-items/{item}"), &cookie)
+                        .await
+                        .json::<Value>();
+                    assert_eq!(shown["ai_draft"], Value::Null, "{shown}");
+
+                    // The one call of the day is still there for a draft that has a use.
+                    let off = req(
+                        &s,
+                        Method::POST,
+                        &format!("/v1/automations/{id}/disable"),
+                        &cookie,
+                    )
+                    .await;
+                    off.assert_status_ok();
+                    let plain = automation(
+                        &s,
+                        &cookie,
+                        json!({"name": "Draft", "trigger": "comment_received",
+                            "actions": [{"type": "ai_draft_reply", "prompt": "Say hi"}]}),
+                    )
+                    .await;
+                    let open = (account.as_str(), me.as_str(), plain.as_str());
+                    let run = comment(t, &cookie, open, "open1", 2).await;
+                    assert_eq!(run["status"], "sent", "{run}");
+                    assert_eq!(run["results"][0]["status"], "done", "{run}");
+                }
+
+                /// A draft dropped because a member answered while the model was writing gives
+                /// its call back, as one that came back unusable does.
+                #[tokio::test]
+                #[serial]
+                async fn a_draft_dropped_by_an_answer_gives_its_call_back() {
+                    use sea_orm::ConnectionTrait;
+                    let (s, db, state) = on_ai_capped(false, Some(OUR_KEY), 1).await;
+                    let (cookie, _, account, me) = owner(&s, &db).await;
+                    let id = automation(
+                        &s,
+                        &cookie,
+                        json!({"name": "Draft", "trigger": "comment_received",
+                            "actions": [{"type": "ai_draft_reply", "prompt": "Say hi"}]}),
+                    )
+                    .await;
+                    let t = (&s, &db, &state);
+                    let at = (account.as_str(), me.as_str(), id.as_str());
+                    reply("Thanks, glad you liked it!");
+                    // The member answers while the model is writing: the answer lands between
+                    // the call and the store that would have held its text.
+                    *AI_HOLD.lock().unwrap() = true;
+                    let answered = tokio::spawn({
+                        let db = db.clone();
+                        async move {
+                            AI_CALLED.notified().await;
+                            db.execute_unprepared(
+                                "UPDATE inbox_items SET replied_at = now() \
+                                 WHERE author_id = 'did:plc:held2'",
+                            )
+                            .await
+                            .unwrap();
+                            AI_ANSWER.notify_one();
+                        }
+                    });
+                    let run = comment(t, &cookie, at, "held2", 1).await;
+                    answered.await.unwrap();
+                    assert_eq!(run["status"], "skipped", "{run}");
+                    assert_eq!(run["results"][0]["reason"], "already_replied", "{run}");
+
+                    // The slot is back: the next comment gets the one call of the day.
+                    reply("Glad to help!");
+                    let run = comment(t, &cookie, at, "held3", 2).await;
+                    assert_eq!(run["results"][0]["status"], "done", "{run}");
                 }
 
                 /// Without its own key, a team's replies on our key come from the plan's monthly
@@ -27247,6 +27367,17 @@ mod teams {
                     let out = try_it(actions, sample("guide")).await.json::<Value>();
                     assert_eq!(out["steps"][1]["type"], "fallback_public_reply");
                     assert_eq!(out["steps"][1]["text"], "Check your DMs Fan");
+
+                    // A draft held beside that fallback is not paid for: the fallback answers.
+                    let with_draft = json!({"name": "t", "trigger": "comment_received",
+                        "actions": [{"type": "send_dm", "text": "Hi"},
+                            {"type": "ai_draft_reply", "prompt": PROMPT}],
+                        "fallback_public_reply": "Check your DMs {name}"});
+                    let out = try_it(with_draft, sample("guide")).await.json::<Value>();
+                    assert_eq!(out["steps"][1]["type"], "ai_draft_reply", "{out}");
+                    assert_eq!(out["steps"][1]["status"], "would_skip", "{out}");
+                    assert_eq!(out["steps"][1]["reason"], "already_replied", "{out}");
+                    assert_eq!(out["steps"][2]["status"], "would_send", "{out}");
 
                     // Checked like a save, and only the team's own accounts.
                     let bad = json!({"name": "t", "trigger": "comment_received", "actions": []});
