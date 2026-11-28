@@ -127,7 +127,8 @@ pub fn quota_bucket(team_id: Uuid) -> String {
 
 /// When an automation acts on an item. Empty lists mean "any". At most one of
 /// `social_set_id` and `account_ids`. Every trigger takes the scope (`social_set_id` or
-/// `account_ids`); `keywords` all but `new_follower`, `button_clicked`, `like_received` and
+/// `account_ids`); `networks` only `comment_received` and `mention_received`; `keywords` all but
+/// `new_follower`, `button_clicked`, `like_received` and
 /// `repost_received`; `post_remote_ids` only `comment_received`, `like_received` and
 /// `repost_received`; `first_per_author` only `comment_received` and `mention_received`; `first_message` only `dm_received`; `payloads`
 /// only `button_clicked`, which needs them.
@@ -141,9 +142,14 @@ pub struct Conditions {
     #[serde(default)]
     pub account_ids: Vec<Uuid>,
     /// Comments under these posts (the post replied to, or the thread's first post), e.g.
-    /// Bluesky `at://` URIs or Facebook and Instagram post ids; at most 100.
+    /// Bluesky `at://` URIs or the network's own post id; at most 100, each a post id and never a
+    /// link.
     #[serde(default)]
     pub post_remote_ids: Vec<String>,
+    /// `comment_received` and `mention_received` only: only items from these networks
+    /// (`AUTOMATED`); empty: any. At most 7.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub networks: Vec<String>,
     /// Any of these, case-insensitive, in the comment; at most 20 of 1 to 100 characters.
     #[serde(default)]
     pub keywords: Vec<String>,
@@ -437,6 +443,10 @@ pub enum Step {
     AiSendDm { prompt: String },
     /// A public reply written by AI, as `Action::AiReplyPublicly`.
     AiReplyPublicly { prompt: String },
+    /// Writes a public reply with AI as `Action::AiDraftReply` does and keeps it as the item's
+    /// `ai_draft` for a member to review: nothing is sent, no daily send hit is taken and the
+    /// flow goes on whatever came of it. `comment_received` and `mention_received`, once.
+    AiDraftReply { prompt: String },
     /// The run stops here for 1 to 10080 minutes (7 days). Never the first or last step.
     Wait { minutes: u32 },
     /// The run stops here until the person writes again, or `minutes` (1 to 10080) pass, when
@@ -474,6 +484,7 @@ impl Step {
             Self::ReplyPublicly { .. } => "reply_publicly",
             Self::AiSendDm { .. } => "ai_send_dm",
             Self::AiReplyPublicly { .. } => "ai_reply_publicly",
+            Self::AiDraftReply { .. } => "ai_draft_reply",
             Self::Wait { .. } => "wait",
             Self::WaitForReply { .. } => "wait_for_reply",
             Self::TagContact { .. } => "tag_contact",
@@ -578,6 +589,7 @@ fn check_conditions(trigger: &str, c: &mut Conditions) -> Result<(), &'static st
     let mention = trigger == "mention_received";
     let like = activity(trigger);
     let fits_trigger = (comment || like || c.post_remote_ids.is_empty())
+        && (comment || mention || c.networks.is_empty())
         && (comment || mention || !c.first_per_author)
         && (trigger == "dm_received" || !c.first_message)
         && (!(button || like || matches!(trigger, "new_follower" | "story_mention"))
@@ -589,12 +601,23 @@ fn check_conditions(trigger: &str, c: &mut Conditions) -> Result<(), &'static st
         && c.sentiment.len() <= SENTIMENTS.len()
         && c.sentiment.iter().all(|i| SENTIMENTS.contains(&i.as_str()));
     let ids_ok = c.post_remote_ids.len() <= 100
-        && c.post_remote_ids
-            .iter()
-            .all(|p| !p.is_empty() && p.len() <= 300 && !p.chars().any(char::is_whitespace));
+        && c.post_remote_ids.iter().all(|p| {
+            !p.is_empty()
+                && p.len() <= 300
+                && !p.chars().any(char::is_whitespace)
+                && !p.starts_with("http://")
+                && !p.starts_with("https://")
+        });
+    let given = c.networks.len();
+    c.networks.sort();
+    c.networks.dedup();
+    let networks_ok = c.networks.len() == given
+        && c.networks.len() <= AUTOMATED.len()
+        && c.networks.iter().all(|n| AUTOMATED.contains(&n.as_str()));
     if !fits_trigger
         || !text_ok
         || !ids_ok
+        || !networks_ok
         || c.account_ids.len() > 100
         || (c.social_set_id.is_some() && !c.account_ids.is_empty())
         || c.payloads.len() > 20
@@ -661,8 +684,11 @@ pub fn validate_steps(
 ) -> Result<(), &'static str> {
     check_conditions(trigger, conditions)?;
     let wait = |s: Option<&Step>| matches!(s, Some(Step::Wait { .. } | Step::WaitForReply { .. }));
-    // At least one step that does something outside (a send, a mail, a moderation call).
-    let sends = steps.iter().any(Step::outward);
+    // At least one step that does something: a send, a mail, a moderation call, or a reply
+    // drafted for a member to send.
+    let sends = steps
+        .iter()
+        .any(|s| s.outward() || matches!(s, Step::AiDraftReply { .. }));
     // As in `validate`, each of these once.
     let once = |f: fn(&Step) -> bool| steps.iter().filter(|s| f(s)).count() <= 1;
     if !once(|s| matches!(s, Step::NotifyTeam))
@@ -672,6 +698,7 @@ pub fn validate_steps(
         || !once(|s| matches!(s, Step::RepostComment))
         || !once(|s| matches!(s, Step::FollowBack))
         || !once(|s| matches!(s, Step::StopAutomations))
+        || !once(|s| matches!(s, Step::AiDraftReply { .. }))
     {
         return Err("invalid_steps");
     }
@@ -680,6 +707,14 @@ pub fn validate_steps(
         && steps
             .iter()
             .any(|s| s.sends().is_some() || matches!(s, Step::TagContact { .. }))
+    {
+        return Err("invalid_steps");
+    }
+    // A held draft and a reply that goes out at once would answer the comment twice, as in `validate`.
+    if steps.iter().any(|s| matches!(s, Step::AiDraftReply { .. }))
+        && steps
+            .iter()
+            .any(|s| s.sends().is_some_and(|s| s.0 == Via::Public))
     {
         return Err("invalid_steps");
     }
@@ -697,6 +732,10 @@ pub fn validate_steps(
             }
             Step::ReplyPublicly { .. } | Step::AiReplyPublicly { .. } if !public(trigger) => {
                 return Err("invalid_steps");
+            }
+            Step::AiDraftReply { .. } if !public(trigger) => return Err("invalid_steps"),
+            Step::AiDraftReply { prompt } if !prompt_ok(prompt) => {
+                return Err("invalid_text");
             }
             Step::TagContact { tag } if !tag_ok(tag) => return Err("invalid_steps"),
             Step::HideComment if trigger != "comment_received" => {
@@ -1101,6 +1140,8 @@ pub struct Facts<'a> {
     pub account_id: Uuid,
     /// Live sets holding the account.
     pub account_sets: &'a [Uuid],
+    /// The item's network (`item.platform`, the account's provider): `bluesky`, `instagram`, ...
+    pub platform: &'a str,
     pub parent: Option<&'a str>,
     pub root: Option<&'a str>,
     pub text: &'a str,
@@ -1113,9 +1154,10 @@ pub struct Facts<'a> {
 }
 
 /// Why `f` does not meet `c`: one code per condition that fails (`wrong_set`, `wrong_account`,
-/// `wrong_post`, `no_keyword`, `not_first_from_author`, `not_first_message`, `wrong_weekday`,
-/// `outside_hours`, `wrong_language`, `wrong_link`); empty when it does. `question` is judged
-/// apart (`asks_question`), and `sentiment` (`read_sentiment`), as they may cost an AI call.
+/// `wrong_network`, `wrong_post`, `no_keyword`, `not_first_from_author`, `not_first_message`,
+/// `wrong_weekday`, `outside_hours`, `wrong_language`, `wrong_link`); empty when it does.
+/// `question` is judged apart (`asks_question`), and `sentiment` (`read_sentiment`), as they may
+/// cost an AI call.
 pub fn mismatches(c: &Conditions, f: &Facts<'_>) -> Vec<&'static str> {
     let text = f.text.to_lowercase();
     let post_ok = c.post_remote_ids.is_empty()
@@ -1130,6 +1172,10 @@ pub fn mismatches(c: &Conditions, f: &Facts<'_>) -> Vec<&'static str> {
         (
             c.account_ids.is_empty() || c.account_ids.contains(&f.account_id),
             "wrong_account",
+        ),
+        (
+            c.networks.is_empty() || c.networks.iter().any(|n| n == f.platform),
+            "wrong_network",
         ),
         (post_ok, "wrong_post"),
         (
@@ -1468,6 +1514,7 @@ async fn run_matching(
         let facts = Facts {
             account_id: account.id,
             account_sets: &sets,
+            platform: item.platform.as_str(),
             parent: item.parent_remote_id.as_deref(),
             root: item.root_remote_id.as_deref(),
             text: &item.text,
@@ -1764,6 +1811,16 @@ impl Flow<'_> {
                 Step::ReplyPublicly { text } => (Via::Public, text, &[]),
                 Step::AiSendDm { prompt } => (Via::Dm, prompt, &[]),
                 Step::AiReplyPublicly { prompt } => (Via::Public, prompt, &[]),
+                // Nothing is sent: the text waits as the item's draft, and the flow goes on.
+                Step::AiDraftReply { prompt } => {
+                    let (app, account, item) = (self.app, self.account, self.item);
+                    let held = ai_draft(app, account, item, prompt, (self.a.team_id, run), i).await;
+                    results.push(held);
+                    if !self.step_on(run, &mut i, &results).await? {
+                        return Ok(());
+                    }
+                    continue;
+                }
             };
             let kind = self.steps[i].kind();
             // A DM goes out where the person last wrote.
@@ -2937,7 +2994,15 @@ async fn act(
         }
     }
     if let Some((at, prompt)) = draft {
-        results[at] = ai_draft(app, account, item, prompt, (a.team_id, run)).await;
+        results[at] = ai_draft(
+            app,
+            account,
+            item,
+            prompt,
+            (a.team_id, run),
+            "ai_draft_reply",
+        )
+        .await;
     }
     results
 }
@@ -3219,6 +3284,8 @@ async fn ai_draft(
     item: &inbox_items::Model,
     prompt: &str,
     (team, run): (Uuid, Uuid),
+    // What the call pays under within the run: its kind for an action, its step for a flow.
+    key: impl std::fmt::Display,
 ) -> ActionResult {
     let kind = "ai_draft_reply";
     let ended = |status: &str, reason: &str| ActionResult {
@@ -3242,7 +3309,7 @@ async fn ai_draft(
             return ended("failed", "internal");
         }
     }
-    let reference = match ai_reference(&app.db, team, run, kind).await {
+    let reference = match ai_reference(&app.db, team, run, key).await {
         Ok(r) => r,
         Err(e) => {
             tracing::error!(error = %e, run = %run, "ai reference not read");
@@ -3453,6 +3520,7 @@ mod tests {
         Facts {
             account_id: Uuid::nil(),
             account_sets: sets,
+            platform: "bluesky",
             parent: Some("at://me/app.bsky.feed.post/p1"),
             root: Some("at://me/app.bsky.feed.post/p0"),
             text,
@@ -3654,6 +3722,22 @@ mod tests {
         later.first_message = false;
         assert!(!matches(&welcome, &later));
         assert!(matches(&any, &later));
+        // The network an item came from: a rule for Instagram never runs on a Bluesky comment.
+        let insta = Conditions {
+            networks: vec!["instagram".into()],
+            ..Conditions::default()
+        };
+        assert!(
+            !matches(&insta, &facts(&[], "x")),
+            "a Bluesky item is not Instagram"
+        );
+        let mut on_insta = facts(&[], "x");
+        on_insta.platform = "instagram";
+        assert!(matches(&insta, &on_insta));
+        on_insta.platform = "threads";
+        assert_eq!(mismatches(&insta, &on_insta), vec!["wrong_network"]);
+        // Every network, or none named, runs it.
+        assert!(matches(&any, &on_insta));
     }
 
     #[test]
@@ -4006,6 +4090,115 @@ mod tests {
         assert!(serde_json::from_value::<Vec<Action>>(wrong).is_err());
         let typo = serde_json::json!({"keyword": ["x"]});
         assert!(serde_json::from_value::<Conditions>(typo).is_err());
+    }
+
+    #[test]
+    fn a_rule_can_be_held_to_some_networks() {
+        let reply = || Action::ReplyPublicly {
+            text: "Thanks".into(),
+        };
+        let dm = || Action::SendDm { text: "Hi".into() };
+        let c = Conditions {
+            networks: vec!["instagram".into()],
+            ..Conditions::default()
+        };
+        assert_eq!(
+            validate("comment_received", &mut c.clone(), &[reply()], None),
+            Ok(())
+        );
+        assert_eq!(
+            validate("mention_received", &mut c.clone(), &[reply()], None),
+            Ok(())
+        );
+        // Conditions are read before actions, so a DM trigger's own refusal would not be reached.
+        assert_eq!(
+            validate("dm_received", &mut c.clone(), &[dm()], None),
+            Err("invalid_conditions")
+        );
+        for bad in [
+            vec!["myspace".to_owned()],
+            vec!["Instagram".to_owned()],
+            vec!["bluesky".to_owned(), "bluesky".to_owned()],
+        ] {
+            let mut c = Conditions {
+                networks: bad.clone(),
+                ..Conditions::default()
+            };
+            assert_eq!(
+                validate("comment_received", &mut c, &[reply()], None),
+                Err("invalid_conditions"),
+                "{bad:?}"
+            );
+        }
+        // Sorted, and only once.
+        let mut c = Conditions {
+            networks: vec!["x".into(), "bluesky".into()],
+            ..Conditions::default()
+        };
+        assert_eq!(
+            validate("comment_received", &mut c, &[reply()], None),
+            Ok(())
+        );
+        assert_eq!(c.networks, ["bluesky", "x"]);
+        // A post id is an id: a link pasted into it never matches anything.
+        let mut c = Conditions {
+            post_remote_ids: vec!["https://bsky.app/profile/me/post/1".into()],
+            ..Conditions::default()
+        };
+        assert_eq!(
+            validate("comment_received", &mut c, &[reply()], None),
+            Err("invalid_conditions")
+        );
+    }
+
+    #[test]
+    fn a_flow_can_draft_a_reply_for_review() {
+        let draft = |prompt: &str| Step::AiDraftReply {
+            prompt: prompt.into(),
+        };
+        let dm = || Step::SendDm {
+            text: "Hi {name}".into(),
+            buttons: vec![],
+        };
+        let mut c = Conditions::default();
+        assert_eq!(
+            validate_steps("comment_received", &mut c, &mut [dm(), draft("Say thanks")]),
+            Ok(())
+        );
+        // Like the action, on its own: nothing is sent.
+        let alone = [draft("Say thanks")];
+        assert_eq!(
+            validate_steps("comment_received", &mut c, &mut alone.clone()),
+            Ok(())
+        );
+        assert!(!alone[0].outward() && alone[0].sends().is_none());
+        assert_eq!(alone[0].kind(), "ai_draft_reply");
+        // It answers under a comment or a mention only.
+        assert_eq!(
+            validate_steps("dm_received", &mut c, &mut [dm(), draft("x")]),
+            Err("invalid_steps")
+        );
+        // Once, and it takes a prompt.
+        assert_eq!(
+            validate_steps(
+                "comment_received",
+                &mut c,
+                &mut [dm(), draft("a"), draft("b")]
+            ),
+            Err("invalid_steps")
+        );
+        assert_eq!(
+            validate_steps("comment_received", &mut c, &mut [dm(), draft("   ")]),
+            Err("invalid_text")
+        );
+        // Beside a reply that goes out it would answer the comment twice.
+        let reply = Step::ReplyPublicly {
+            text: "Thanks".into(),
+        };
+        assert_eq!(
+            validate_steps("comment_received", &mut c, &mut [reply, draft("x")]),
+            Err("invalid_steps")
+        );
     }
 
     #[test]

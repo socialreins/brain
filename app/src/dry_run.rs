@@ -344,6 +344,7 @@ pub async fn test(
     let facts = Facts {
         account_id: account.id,
         account_sets: &sets,
+        platform: item.platform.as_str(),
         parent: item.parent_remote_id.as_deref(),
         root: item.root_remote_id.as_deref(),
         text: &item.text,
