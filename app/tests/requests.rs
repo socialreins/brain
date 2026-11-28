@@ -26585,6 +26585,94 @@ mod teams {
                     assert_eq!(sent(), s0);
                 }
 
+                /// `ai_draft_reply` writes the reply with AI (the same key and caps as an AI reply)
+                /// but sends nothing: the text is held on the item, a member's reply clears it and
+                /// `discard_draft` drops it. Only public triggers take it, once.
+                #[tokio::test]
+                #[serial]
+                async fn an_ai_draft_is_held_for_a_member_and_never_sent() {
+                    let (s, db, state) = on_ai(false, Some(OUR_KEY)).await;
+                    let (cookie, _, account, me) = owner(&s, &db).await;
+                    for (body, code) in [
+                        (
+                            json!({"name": "x", "trigger": "dm_received",
+                                "actions": [{"type": "ai_draft_reply", "prompt": "a"}]}),
+                            "invalid_actions",
+                        ),
+                        (
+                            json!({"name": "x", "trigger": "comment_received",
+                                "actions": [{"type": "ai_draft_reply", "prompt": "  "}]}),
+                            "invalid_text",
+                        ),
+                        (
+                            json!({"name": "x", "trigger": "comment_received", "actions": [
+                                {"type": "ai_draft_reply", "prompt": "a"},
+                                {"type": "ai_draft_reply", "prompt": "b"}]}),
+                            "invalid_actions",
+                        ),
+                        (
+                            json!({"name": "x", "trigger": "comment_received", "actions": [
+                                {"type": "ai_draft_reply", "prompt": "a"},
+                                {"type": "reply_publicly", "text": "b"}]}),
+                            "invalid_actions",
+                        ),
+                    ] {
+                        let res = req(&s, Method::POST, "/v1/automations", &cookie)
+                            .json(&body)
+                            .await;
+                        assert_eq!(res.status_code(), 422, "{body}");
+                        assert_eq!(res.json::<Value>()["error"], code, "{body}");
+                    }
+                    let id = automation(
+                        &s,
+                        &cookie,
+                        json!({"name": "Draft", "trigger": "comment_received",
+                            "actions": [{"type": "ai_draft_reply", "prompt": "Say hi"}]}),
+                    )
+                    .await;
+                    let t = (&s, &db, &state);
+                    let at = (account.as_str(), me.as_str(), id.as_str());
+                    let sent = || SENT.lock().unwrap().len();
+                    reply("Thanks, glad you liked it!");
+                    let before = sent();
+                    let run = comment(t, &cookie, at, "dr1", 1).await;
+                    assert_eq!(run["status"], "sent", "{run}");
+                    assert_eq!(run["results"][0]["type"], "ai_draft_reply");
+                    assert_eq!(run["results"][0]["status"], "done");
+                    assert_eq!(sent(), before, "a draft sends nothing");
+                    let item = run["inbox_item_id"].as_str().unwrap().to_owned();
+                    let shown = req(&s, Method::GET, &format!("/v1/inbox-items/{item}"), &cookie)
+                        .await
+                        .json::<Value>();
+                    assert_eq!(shown["ai_draft"], "Thanks, glad you liked it!", "{shown}");
+                    assert_eq!(shown["replied_at"], Value::Null);
+
+                    // Discarding drops it and nothing else.
+                    let res = req(
+                        &s,
+                        Method::PATCH,
+                        &format!("/v1/inbox-items/{item}"),
+                        &cookie,
+                    )
+                    .json(&json!({"discard_draft": true}))
+                    .await;
+                    res.assert_status_ok();
+                    assert_eq!(res.json::<Value>()["ai_draft"], Value::Null);
+
+                    // A person's reply clears a held draft.
+                    let run = comment(t, &cookie, at, "dr2", 2).await;
+                    let item = run["inbox_item_id"].as_str().unwrap().to_owned();
+                    let url = format!("/v1/inbox-items/{item}/reply");
+                    let res = req(&s, Method::POST, &url, &cookie)
+                        .json(&json!({"text": "Hello"}))
+                        .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let shown = req(&s, Method::GET, &format!("/v1/inbox-items/{item}"), &cookie)
+                        .await
+                        .json::<Value>();
+                    assert_eq!(shown["ai_draft"], Value::Null, "{shown}");
+                }
+
                 /// Without its own key, a team's replies on our key come from the plan's monthly
                 /// allowance, then 1 `ai` credit each; with neither the step is skipped, a reply
                 /// that is not sent gives back what paid for it, and a reply given back is never

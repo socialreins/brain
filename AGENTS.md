@@ -259,6 +259,7 @@ cargo run -p socialreins-brain
   repost of one of our posts is a `like` or `repost` item (stored `done`, no contact), which runs
   `like_received` and `repost_received` (`post_remote_ids` limits them to a post); nobody is behind them to
   message or tag, so `validate` refuses sends and tags there.
+- `ai_draft_reply` (an action, not a step; `comment_received` and `mention_received`; once, never beside a public send): `automations::ai_draft` writes the reply with `ai_write` (the same key, `AI_DAILY_CAP`, allowance, credits and refusals as an AI reply, charged under `ai_reference`) and stores it as `inbox_items.ai_draft` (only while `replied_at` is null, else `skipped: already_replied`). Nothing is sent and no daily send hit is taken (`Action::outward` is false); the run is `sent` with the result `done`. A person sends it through the normal reply route, which clears the draft in the same statement that sets `replied_at`; `PATCH /v1/inbox-items/{id}` with `discard_draft: true` drops it. Never auto-send AI text: `ai_reply_publicly` stays the explicit "send without review" and is unchanged. The draft is in the account export.
 - `app/src/automation_effects.rs`: `like_comment` (on Bluesky; Facebook's is Meta moderation), `repost_comment` and
   `follow_back` on Bluesky go through `bluesky_actions::perform`, so the inbox buttons' own live-state check and
   refusals apply, under the buttons' per-item lock, with an `inbox_actions` row that has no `done_by`.

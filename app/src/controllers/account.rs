@@ -217,7 +217,7 @@ pub const TEAM_PARTS: &[Part] = &[
         "team_id, filters_before_accounts", TEAM),
     part("inbox_items", "inbox_items",
         "id, number, social_account_id, platform, kind, author_handle, author_name, text, \
-         received_at, state, replied_at, created_at, permalink, contact_id, assigned_to",
+         received_at, state, replied_at, created_at, permalink, contact_id, assigned_to, ai_draft",
         "team_id, remote_id, remote_cid, parent_remote_id, root_remote_id, root_remote_cid, \
          convo_id, post_id, author_id, author_avatar, story_reply, story_id, story_url, \
          button_payload, automated_at, attachments, moderation", TEAM),
