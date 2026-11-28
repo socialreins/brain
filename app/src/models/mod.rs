@@ -25,5 +25,6 @@ pub mod subscribers;
 pub mod team_invitations;
 pub mod team_user;
 pub mod teams;
+pub mod testimonials;
 pub mod users;
 pub mod waitlist_signups;

@@ -36123,6 +36123,259 @@ mod teams {
                 }
             }
 
+            /// `/v1/testimonials`: a comment or mention kept as a quote, with the person's
+            /// permission tracked, copied so a purged item leaves it whole.
+            mod testimonials_api {
+                use super::*;
+                use sea_orm::ConnectionTrait;
+
+                async fn exec(db: &DatabaseConnection, sql: &str) {
+                    db.execute_unprepared(sql).await.unwrap();
+                }
+
+                fn call(
+                    s: &TestServer,
+                    method: Method,
+                    path: &str,
+                    cookie: &str,
+                    team: &str,
+                ) -> TestRequest {
+                    req(s, method, path, cookie).add_header("x-team", team.to_owned())
+                }
+
+                /// An owner's team with a Bluesky account: (cookie, team id, team code, account id).
+                async fn owner(
+                    s: &TestServer,
+                    db: &DatabaseConnection,
+                ) -> (String, String, String, String) {
+                    let (_, cookie, _) = user(s, db).await;
+                    let me = current(s, &cookie).await;
+                    let team = me["id"].as_str().unwrap().to_owned();
+                    let code = me["code"].as_str().unwrap().to_owned();
+                    let account = uuid::Uuid::now_v7();
+                    exec(
+                        db,
+                        &format!(
+                            "INSERT INTO social_accounts (id, team_id, provider, external_id, \
+                             access_token) VALUES ('{account}', '{team}', 'bluesky', 'ext', \
+                             decode('00', 'hex'))"
+                        ),
+                    )
+                    .await;
+                    (cookie, team, code, account.to_string())
+                }
+
+                /// An inbox item of `kind` with the author, a permalink and its text set.
+                async fn item(
+                    db: &DatabaseConnection,
+                    team: &str,
+                    account: &str,
+                    kind: &str,
+                    text: &str,
+                ) -> String {
+                    let id = uuid::Uuid::now_v7();
+                    exec(
+                        db,
+                        &format!(
+                            "INSERT INTO inbox_items (id, team_id, social_account_id, platform, \
+                             kind, remote_id, author_id, author_handle, author_name, text, \
+                             permalink, received_at) VALUES ('{id}', '{team}', '{account}', \
+                             'bluesky', '{kind}', 'at://did:plc:x/app.bsky.feed.post/{id}', \
+                             'did:plc:x', 'fan.test', 'Fan Test', '{text}', \
+                             'https://bsky.app/profile/fan.test/post/{id}', now())"
+                        ),
+                    )
+                    .await;
+                    id.to_string()
+                }
+
+                async fn make(
+                    s: &TestServer,
+                    cookie: &str,
+                    team: &str,
+                    body: Value,
+                ) -> axum_test::TestResponse {
+                    call(s, Method::POST, "/v1/testimonials", cookie, team)
+                        .json(&body)
+                        .await
+                }
+
+                async fn listed(s: &TestServer, cookie: &str, team: &str) -> Vec<Value> {
+                    let res = call(s, Method::GET, "/v1/testimonials", cookie, team).await;
+                    res.assert_status_ok();
+                    res.json::<Value>()["items"].as_array().unwrap().clone()
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_comment_is_copied_with_its_author_and_a_purged_item_leaves_it_whole() {
+                    let (s, db) = on_mock(600).await;
+                    let (cookie, team, code, account) = owner(&s, &db).await;
+                    let comment = item(&db, &team, &account, "comment", "Best shop I know").await;
+
+                    let res = make(&s, &cookie, &code, json!({"inbox_item_id": comment})).await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let t = res.json::<Value>();
+                    assert_eq!(t["text"], "Best shop I know");
+                    assert_eq!(t["author_name"], "Fan Test");
+                    assert_eq!(t["author_handle"], "fan.test");
+                    assert_eq!(t["platform"], "bluesky");
+                    assert_eq!(t["permission"], "not_asked");
+                    assert_eq!(t["inbox_item_id"], comment);
+                    assert!(t["source_url"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("https://bsky.app/"));
+                    assert_eq!(t["contact_id"], Value::Null);
+                    let id = t["id"].as_str().unwrap().to_owned();
+                    assert_eq!(listed(&s, &cookie, &code).await.len(), 1);
+
+                    // A mention is a testimonial too; its own text wins when given.
+                    let mention = item(&db, &team, &account, "mention", "Thanks @acme").await;
+                    let res = make(
+                        &s,
+                        &cookie,
+                        &code,
+                        json!({"inbox_item_id": mention, "text": "  Thanks @acme  ",
+                            "note": "From launch day"}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let m = res.json::<Value>();
+                    assert_eq!(m["text"], "Thanks @acme");
+                    assert_eq!(m["note"], "From launch day");
+
+                    // The inbox retention job removes the item: the testimonial keeps its copy.
+                    exec(
+                        &db,
+                        &format!("DELETE FROM inbox_items WHERE id = '{comment}'"),
+                    )
+                    .await;
+                    let rows = listed(&s, &cookie, &code).await;
+                    let kept = rows.iter().find(|t| t["id"] == id.as_str()).unwrap();
+                    assert_eq!(kept["text"], "Best shop I know");
+                    assert_eq!(kept["author_name"], "Fan Test");
+                    assert_eq!(kept["inbox_item_id"], Value::Null);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_dm_is_refused_and_one_item_makes_one_testimonial() {
+                    let (s, db) = on_mock(600).await;
+                    let (cookie, team, code, account) = owner(&s, &db).await;
+                    let dm = item(&db, &team, &account, "dm", "Can I ask something?").await;
+                    let res = make(&s, &cookie, &code, json!({"inbox_item_id": dm})).await;
+                    assert_eq!(res.status_code(), 422);
+                    res.assert_json(&json!({"error": "not_a_comment"}));
+                    assert!(listed(&s, &cookie, &code).await.is_empty());
+
+                    let comment = item(&db, &team, &account, "comment", "Lovely").await;
+                    let res = make(&s, &cookie, &code, json!({"inbox_item_id": comment})).await;
+                    assert_eq!(res.status_code(), 201);
+                    let res = make(&s, &cookie, &code, json!({"inbox_item_id": comment})).await;
+                    assert_eq!(res.status_code(), 409);
+                    res.assert_json(&json!({"error": "already_testimonial"}));
+                    assert_eq!(listed(&s, &cookie, &code).await.len(), 1);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn permission_moves_and_only_its_maker_or_a_manager_changes_it() {
+                    let (s, db) = on_mock(600).await;
+                    let (owner_cookie, team, code, account) = owner(&s, &db).await;
+                    let (member, member_id) = joined(&s, &db, &team, "member").await;
+                    let (other, _) = joined(&s, &db, &team, "member").await;
+                    let comment = item(&db, &team, &account, "comment", "Great service").await;
+                    let res = make(&s, &member, &code, json!({"inbox_item_id": comment})).await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let t = res.json::<Value>();
+                    let id = t["id"].as_str().unwrap().to_owned();
+                    assert_eq!(t["created_by"], member_id.to_string());
+
+                    let path = format!("/v1/testimonials/{id}");
+                    let res = call(&s, Method::PATCH, &path, &member, &code)
+                        .json(&json!({"permission": "granted"}))
+                        .await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    assert_eq!(res.json::<Value>()["permission"], "granted");
+                    let res = call(&s, Method::PATCH, &path, &member, &code)
+                        .json(
+                            &json!({"permission": "declined", "note": "  Emailed them  ",
+                            "text": "  Great service, honestly  "}),
+                        )
+                        .await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    let changed = res.json::<Value>();
+                    assert_eq!(changed["permission"], "declined");
+                    assert_eq!(changed["note"], "Emailed them");
+                    assert_eq!(changed["text"], "Great service, honestly");
+                    // A note cleared, and one that is only spaces is none.
+                    let res = call(&s, Method::PATCH, &path, &member, &code)
+                        .json(&json!({"note": "  ", "permission": "granted"}))
+                        .await;
+                    assert_eq!(res.json::<Value>()["note"], Value::Null);
+
+                    let res = call(&s, Method::PATCH, &path, &member, &code)
+                        .json(&json!({"permission": "maybe"}))
+                        .await;
+                    assert_eq!(res.status_code(), 422);
+                    res.assert_json(
+                        &json!({"error": "invalid_testimonial", "field": "permission"}),
+                    );
+                    let res = call(&s, Method::PATCH, &path, &member, &code)
+                        .json(&json!({"text": "   "}))
+                        .await;
+                    assert_eq!(res.status_code(), 422);
+                    res.assert_json(&json!({"error": "invalid_testimonial", "field": "text"}));
+
+                    // Another member made none of it, and knows no managers' rights.
+                    let res = call(&s, Method::PATCH, &path, &other, &code)
+                        .json(&json!({"permission": "declined"}))
+                        .await;
+                    assert_eq!(res.status_code(), 403, "{}", res.text());
+                    let res = call(&s, Method::DELETE, &path, &other, &code).await;
+                    assert_eq!(res.status_code(), 403);
+
+                    // The owner may change and remove it.
+                    let res = call(&s, Method::PATCH, &path, &owner_cookie, &code)
+                        .json(&json!({"permission": "declined"}))
+                        .await;
+                    assert_eq!(res.status_code(), 200);
+                    let res = call(&s, Method::DELETE, &path, &owner_cookie, &code).await;
+                    assert_eq!(res.status_code(), 204);
+                    assert!(listed(&s, &owner_cookie, &code).await.is_empty());
+                    let res = call(&s, Method::DELETE, &path, &owner_cookie, &code).await;
+                    assert_eq!(res.status_code(), 404);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn another_teams_item_and_testimonial_are_not_found() {
+                    let (s, db) = on_mock(600).await;
+                    let (mine, team, code, account) = owner(&s, &db).await;
+                    let (theirs_cookie, their_team, their_code, their_account) =
+                        owner(&s, &db).await;
+                    let their_comment =
+                        item(&db, &their_team, &their_account, "comment", "Theirs").await;
+                    let res = make(&s, &mine, &code, json!({"inbox_item_id": their_comment})).await;
+                    assert_eq!(res.status_code(), 404);
+
+                    let my_comment = item(&db, &team, &account, "comment", "Mine").await;
+                    let res = make(&s, &mine, &code, json!({"inbox_item_id": my_comment})).await;
+                    assert_eq!(res.status_code(), 201);
+                    let id = res.json::<Value>()["id"].as_str().unwrap().to_owned();
+                    let path = format!("/v1/testimonials/{id}");
+                    let res = call(&s, Method::PATCH, &path, &theirs_cookie, &their_code)
+                        .json(&json!({"permission": "granted"}))
+                        .await;
+                    assert_eq!(res.status_code(), 404);
+                    let res = call(&s, Method::DELETE, &path, &theirs_cookie, &their_code).await;
+                    assert_eq!(res.status_code(), 404);
+                    assert_eq!(listed(&s, &mine, &code).await.len(), 1);
+                    assert!(listed(&s, &theirs_cookie, &their_code).await.is_empty());
+                }
+            }
+
             mod feeds {
                 use super::mcp::call;
                 use super::*;

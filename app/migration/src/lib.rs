@@ -109,6 +109,7 @@ mod m20270123_000001_post_lease;
 mod m20270124_000001_post_events;
 mod m20270125_000001_saved_views;
 mod m20270126_000001_ai_draft;
+mod m20270127_000001_testimonials;
 mod url_numbers;
 
 pub struct Migrator;
@@ -226,6 +227,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20270124_000001_post_events::Migration),
             Box::new(m20270125_000001_saved_views::Migration),
             Box::new(m20270126_000001_ai_draft::Migration),
+            Box::new(m20270127_000001_testimonials::Migration),
             // inject-above (do not remove this comment)
         ]
     }
