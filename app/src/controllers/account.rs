@@ -278,7 +278,7 @@ credit ledger, API tokens (names only), webhook address, sets, connected account
 passwords), posts with their targets, status and timeline, lists, public pages, automations, \
 contacts and \
 their notes, inbox items and our replies (the text people sent to the team's accounts), \
-broadcasts, newsletters, media library, saved replies, feeds and posting queues. Contacts and \
+broadcasts, newsletters, media library, saved replies, testimonials, feeds and posting queues. Contacts and \
 inbox text are the team's data, not only yours: they are in the export of an owner or admin and \
 nobody else. For a team where you are a plain member you get the team's name and the posts you \
 wrote.\n\
