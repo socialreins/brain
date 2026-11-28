@@ -282,6 +282,7 @@ fn item_of(
             serde_json::json!([])
         },
         moderation: serde_json::json!({}),
+        ai_draft: None,
         created_at: chrono::Utc::now().fixed_offset(),
     }
 }

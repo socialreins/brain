@@ -180,6 +180,9 @@ pub struct Item {
     pub contact_number: Option<i64>,
     /// The contact's tags, by name.
     pub contact_tags: Vec<String>,
+    /// An AI reply an automation wrote and held for review (`ai_draft_reply`), never sent by
+    /// itself; `null` for none. A reply sent from SocialReins clears it, `discard_draft` does.
+    pub ai_draft: Option<String>,
     /// The member it is assigned to; `null` for nobody.
     pub assigned_to: Option<Assignee>,
     /// The custom inboxes that hold it (its account is in them and it passes their filters);
@@ -380,6 +383,9 @@ pub struct ItemChange {
     #[serde(default, deserialize_with = "present")]
     #[schema(value_type = Option<Uuid>)]
     pub assigned_to: Option<Option<Uuid>>,
+    /// `true` drops the item's `ai_draft` (the reply an automation wrote and held).
+    #[serde(default)]
+    pub discard_draft: bool,
     /// For a DM: the change reaches every DM item of its conversation. Ignored for other kinds.
     #[serde(default)]
     pub conversation: bool,
@@ -764,6 +770,7 @@ pub(super) async fn items_json(
                 .contact_id
                 .and_then(|c| tags.get(&c).cloned())
                 .unwrap_or_default(),
+            ai_draft: i.ai_draft,
             contact_id: i.contact_id,
             contact_number: i.contact_id.and_then(|c| contacts.get(&c).copied()),
             assigned_to: i.assigned_to.and_then(|id| {
@@ -1879,7 +1886,7 @@ async fn threads_thread(app: &AppState, t: &InTeam, item: &inbox_items::Model) -
 }
 
 /// Marks an item `done` or `open` again (`state`), assigns it to a member of the team or to
-/// nobody (`assigned_to`), or both; with `conversation: true` on a DM, every DM item of its
+/// nobody (`assigned_to`), drops a held AI reply (`discard_draft`), or any of them; with `conversation: true` on a DM, every DM item of its
 /// conversation in one statement. Every member. `422 invalid_state`, `invalid_assignee` (not
 /// a member of the team), and `invalid_body` when neither field is sent.
 #[utoipa::path(patch, path = "/inbox-items/{id}", tag = "inbox", request_body = ItemChange,
@@ -1894,7 +1901,7 @@ async fn change_item(
     Body(input): Body<ItemChange>,
 ) -> Response {
     let unprocessable = |code| reply(StatusCode::UNPROCESSABLE_ENTITY, code);
-    if input.state.is_none() && input.assigned_to.is_none() {
+    if input.state.is_none() && input.assigned_to.is_none() && !input.discard_draft {
         return unprocessable("invalid_body");
     }
     if input
@@ -1932,6 +1939,12 @@ async fn change_item(
         }
         if let Some(user) = input.assigned_to {
             change = change.col_expr(inbox_items::Column::AssignedTo, Expr::value(user));
+        }
+        if input.discard_draft {
+            change = change.col_expr(
+                inbox_items::Column::AiDraft,
+                Expr::value(Option::<String>::None),
+            );
         }
         let done = change.exec(&txn).await?;
         txn.commit().await?;

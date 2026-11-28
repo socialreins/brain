@@ -324,6 +324,11 @@ pub enum Action {
     AiSendDm { prompt: String },
     /// A reply under the comment or mention as `ReplyPublicly`, written by AI as `AiSendDm`.
     AiReplyPublicly { prompt: String },
+    /// Writes a reply under the comment or mention with AI as `AiReplyPublicly` does, but sends
+    /// nothing: the text waits as the item's `ai_draft` until a member sends it (edited or not)
+    /// or discards it. Paid and capped like an AI reply; no daily hit of sends. Actions only,
+    /// `comment_received` and `mention_received`, once.
+    AiDraftReply { prompt: String },
     /// Adds `tag` (1 to 30 characters, no commas; trimmed and lowercased) to the contact of
     /// the item's author. Every trigger takes it. It sends nothing and costs no daily hit, and
     /// does nothing when the contact has the tag or holds 20 already.
@@ -371,6 +376,7 @@ impl Action {
             Self::ReplyPublicly { .. } => "reply_publicly",
             Self::AiSendDm { .. } => "ai_send_dm",
             Self::AiReplyPublicly { .. } => "ai_reply_publicly",
+            Self::AiDraftReply { .. } => "ai_draft_reply",
             Self::TagContact { .. } => "tag_contact",
             Self::NotifyTeam => "notify_team",
             Self::Assign { .. } => "assign",
@@ -395,7 +401,10 @@ impl Action {
     }
 
     pub(crate) fn ai(&self) -> bool {
-        matches!(self, Self::AiSendDm { .. } | Self::AiReplyPublicly { .. })
+        matches!(
+            self,
+            Self::AiSendDm { .. } | Self::AiReplyPublicly { .. } | Self::AiDraftReply { .. }
+        )
     }
 
     /// An action that reaches someone or something outside SocialReins (a send, a mail, a
@@ -403,7 +412,10 @@ impl Action {
     pub(crate) fn outward(&self) -> bool {
         !matches!(
             self,
-            Self::TagContact { .. } | Self::Assign { .. } | Self::StopAutomations
+            Self::TagContact { .. }
+                | Self::Assign { .. }
+                | Self::StopAutomations
+                | Self::AiDraftReply { .. }
         )
     }
 }
@@ -978,6 +990,10 @@ pub fn validate(
     {
         return Err("invalid_actions");
     }
+    let draft = |a: &Action| matches!(a, Action::AiDraftReply { .. });
+    if !public && actions.iter().any(draft) {
+        return Err("invalid_actions");
+    }
     if !public && fallback.is_some() {
         return Err("invalid_fallback");
     }
@@ -1005,6 +1021,9 @@ pub fn validate(
         || !once(|a| matches!(a, Action::HideComment))
         || !once(|a| matches!(a, Action::LikeComment))
         || !once(|a| matches!(a, Action::StopAutomations))
+        || !once(draft)
+        // A held draft and a reply that goes out at once would answer the comment twice.
+        || (actions.iter().any(draft) && sends().any(|s| s.0 == Via::Public))
     {
         return Err("invalid_actions");
     }
@@ -1023,7 +1042,9 @@ pub fn validate(
     tags.dedup();
     let sent = sends().count();
     if !actions.iter().any(Action::outward)
-        && !actions.iter().any(|a| matches!(a, Action::Assign { .. }))
+        && !actions
+            .iter()
+            .any(|a| matches!(a, Action::Assign { .. }) || draft(a))
         || dms > 1
         || sent - dms > 1
     {
@@ -1034,6 +1055,9 @@ pub fn validate(
     }
     for action in actions {
         let fine = match action.via_text() {
+            None if draft(action) => {
+                matches!(action, Action::AiDraftReply { prompt } if prompt_ok(prompt))
+            }
             Some((_, prompt)) if action.ai() => prompt_ok(prompt),
             Some((via, text)) => inbox::fits(via, &longest(text)) && page_stands_alone(text),
             None => true,
@@ -2720,8 +2744,8 @@ async fn limited(
 /// One action's outcome, as stored in a run's `results`.
 #[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq, Eq, Default)]
 pub struct ActionResult {
-    /// `send_dm`, `reply_publicly`, `ai_send_dm`, `ai_reply_publicly`, `fallback_public_reply`
-    /// or `tag_contact`. A flow's run
+    /// `send_dm`, `reply_publicly`, `ai_send_dm`, `ai_reply_publicly`, `fallback_public_reply`,
+    /// `ai_draft_reply` (`done`: the text is held as the item's `ai_draft`) or `tag_contact`. A flow's run
     /// holds one per send and tag step tried, in order; waits leave none.
     #[serde(rename = "type")]
     pub kind: String,
@@ -2825,6 +2849,10 @@ async fn act(
     let fallback = a.fallback_public_reply.as_deref();
     let mut results = Vec::new();
     for action in actions {
+        if let Action::AiDraftReply { prompt } = action {
+            results.push(ai_draft(app, account, item, prompt, (a.team_id, run)).await);
+            continue;
+        }
         let Some((via, template)) = action.via_text() else {
             results.push(effect(app, account, item, a, action).await);
             continue;
@@ -3163,6 +3191,56 @@ pub(crate) async fn ai_write(
                 unavailable,
                 ..ended("failed", reason)
             })
+        }
+    }
+}
+
+/// Writes a public reply with AI (`ai_write`, the same key, payment and caps as `ai_send`) and
+/// keeps it as the item's `ai_draft` for a member to review; nothing is sent. `skipped:
+/// already_replied` when someone answered the item first (the text is dropped).
+async fn ai_draft(
+    app: &AppState,
+    account: &social_accounts::Model,
+    item: &inbox_items::Model,
+    prompt: &str,
+    (team, run): (Uuid, Uuid),
+) -> ActionResult {
+    let kind = "ai_draft_reply";
+    let ended = |status: &str, reason: &str| ActionResult {
+        kind: kind.into(),
+        status: status.into(),
+        reason: Some(reason.into()),
+        ..Default::default()
+    };
+    let reference = match ai_reference(&app.db, team, run, kind).await {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::error!(error = %e, run = %run, "ai reference not read");
+            return ended("failed", "internal");
+        }
+    };
+    let written = match ai_write(app, account, item, (kind, Via::Public, prompt), &reference).await
+    {
+        Ok(w) => w,
+        Err(e) => return e,
+    };
+    let stmt = Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "UPDATE inbox_items SET ai_draft = $2 WHERE id = $1 AND replied_at IS NULL",
+        [item.id.into(), written.text.into()],
+    );
+    match app.db.execute_raw(stmt).await {
+        Ok(r) if r.rows_affected() == 0 => ended("skipped", "already_replied"),
+        Ok(_) => ActionResult {
+            provider: Some(written.provider),
+            model: written.model,
+            kind: kind.into(),
+            status: "done".into(),
+            ..Default::default()
+        },
+        Err(e) => {
+            tracing::error!(error = %e, item = %item.id, "ai draft not stored");
+            ended("failed", "internal")
         }
     }
 }
@@ -3575,6 +3653,7 @@ mod tests {
                 serde_json::json!([])
             },
             moderation: serde_json::json!({}),
+            ai_draft: None,
             created_at: now,
         };
         assert_eq!(
@@ -4015,6 +4094,7 @@ mod tests {
             automated_at: None,
             attachments: serde_json::json!([]),
             moderation: serde_json::json!({}),
+            ai_draft: None,
             created_at: now,
         };
         assert_eq!(trigger_of(&item("like")), Some("like_received"));

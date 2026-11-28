@@ -73,6 +73,9 @@ pub struct Model {
     /// What was done to a Meta comment from the inbox: `hidden`, `liked`, `deleted`.
     #[sea_orm(column_type = "JsonBinary")]
     pub moderation: Json,
+    /// An AI reply held for a member to review (`ai_draft_reply`); cleared when a reply goes out.
+    #[sea_orm(column_type = "Text", nullable)]
+    pub ai_draft: Option<String>,
     pub created_at: DateTimeWithTimeZone,
 }
 

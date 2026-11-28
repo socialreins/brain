@@ -1029,7 +1029,7 @@ async fn send_inner(
         .exec_with_returning(&app.db)
         .await?;
     let stmt = sql(
-        "UPDATE inbox_items SET replied_at = now() WHERE id = $1",
+        "UPDATE inbox_items SET replied_at = now(), ai_draft = NULL WHERE id = $1",
         vec![item.id.into()],
     );
     app.db.execute_raw(stmt).await?;
