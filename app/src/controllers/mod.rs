@@ -1,6 +1,6 @@
 //! Routes: `/health`, `/version`, `/auth/*`, `/openapi.json`, the documented `/v1` API
 //! (waitlist, the admin console, contact, teams, API tokens, webhooks, connections, social sets, posting queues, posts, lists,
-//! the media library and snippets, inboxes, contacts, broadcasts, newsletters,
+//! the media library and snippets, inboxes, contacts, broadcasts, newsletters, testimonials,
 //! automations, public post pages), `/webhooks/meta` (Facebook and Instagram deliveries), `/mcp` (see `crate::mcp`), the Threads and Meta connect pages and
 //! `/media/{name}` (stored post files for platforms that download them).
 pub mod account;
@@ -42,6 +42,7 @@ pub mod stripe;
 pub mod subscribers;
 pub mod team_slugs;
 pub mod teams;
+pub mod testimonials;
 pub mod threads;
 pub mod threads_webhook;
 pub mod tiktok;
@@ -152,6 +153,7 @@ fn api() -> OpenApiRouter<AppState> {
         .merge(newsletters::api().layer(DefaultBodyLimit::max(MAX_NEWSLETTER_BODY_BYTES)))
         .merge(analytics::api())
         .merge(views::api())
+        .merge(testimonials::api())
         // Two DM texts of 1000 graphemes can pass 4 KiB.
         .merge(automations::api().layer(DefaultBodyLimit::max(MAX_AUTOMATION_BODY_BYTES)))
 }

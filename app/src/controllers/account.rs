@@ -234,6 +234,9 @@ pub const TEAM_PARTS: &[Part] = &[
     part("media_library", "media_library", "id, url, name, created_at", "team_id, created_by",
         TEAM),
     part("snippets", "snippets", "id, kind, name, body, created_at, updated_at", "team_id", TEAM),
+    part("testimonials", "testimonials", "id, inbox_item_id, contact_id, text, author_name, \
+         author_handle, platform, source_url, permission, note, created_at, updated_at", "team_id, \
+         created_by", TEAM),
     part("feeds", "feeds", "id, social_set_id, url, platforms, template, mode, active, created_at",
         "team_id, etag, last_modified, last_checked_at, last_error, failures, items_posted, \
          created_by", TEAM),
@@ -275,7 +278,7 @@ credit ledger, API tokens (names only), webhook address, sets, connected account
 passwords), posts with their targets, status and timeline, lists, public pages, automations, \
 contacts and \
 their notes, inbox items and our replies (the text people sent to the team's accounts), \
-broadcasts, newsletters, media library, saved replies, feeds and posting queues. Contacts and \
+broadcasts, newsletters, media library, saved replies, testimonials, feeds and posting queues. Contacts and \
 inbox text are the team's data, not only yours: they are in the export of an owner or admin and \
 nobody else. For a team where you are a plain member you get the team's name and the posts you \
 wrote.\n\
