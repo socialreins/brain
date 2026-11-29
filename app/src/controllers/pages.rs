@@ -352,6 +352,36 @@ pub struct NewReport {
     pub turnstile_token: Option<String>,
 }
 
+/// Checks a public report's reason, note and email, shared by page and wall reports: the trimmed
+/// note and the reporter's normalised address. The `Err` code is `invalid_reason`,
+/// `invalid_message` or `invalid_email`.
+pub(super) fn checked_report(body: &NewReport) -> Result<(String, Option<String>), &'static str> {
+    if !REASONS.contains(&body.reason.as_str()) {
+        return Err("invalid_reason");
+    }
+    let message = body.message.as_deref().map(str::trim).unwrap_or_default();
+    if message.chars().count() > MAX_REPORT_CHARS
+        || message
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+    {
+        return Err("invalid_message");
+    }
+    let contact = match body
+        .email
+        .as_deref()
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+    {
+        Some(e) => match socialreins_core::email::normalize(e) {
+            Some(e) => Some(e),
+            None => return Err("invalid_email"),
+        },
+        None => None,
+    };
+    Ok((message.to_owned(), contact))
+}
+
 /// Public: reports the page with `code` to the operators ("Report this page" on `/p/<code>`). The
 /// report is stored and mailed to `CONTACT_TO`; an admin can then take the page down
 /// (`PUT /admin/pages/{code}/takedown`). `404` unless the page is live. `422 invalid_reason`,
@@ -378,29 +408,9 @@ async fn report(
         Ok(Json(body)) => body,
         Err(r) => return super::waitlist::rejected(&r).into_response(),
     };
-    let invalid = |code| reply(StatusCode::UNPROCESSABLE_ENTITY, code);
-    if !REASONS.contains(&body.reason.as_str()) {
-        return invalid("invalid_reason");
-    }
-    let message = body.message.as_deref().map(str::trim).unwrap_or_default();
-    if message.chars().count() > MAX_REPORT_CHARS
-        || message
-            .chars()
-            .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
-    {
-        return invalid("invalid_message");
-    }
-    let contact = match body
-        .email
-        .as_deref()
-        .map(str::trim)
-        .filter(|e| !e.is_empty())
-    {
-        Some(e) => match socialreins_core::email::normalize(e) {
-            Some(e) => Some(e),
-            None => return invalid("invalid_email"),
-        },
-        None => None,
+    let (message, contact) = match checked_report(&body) {
+        Ok(checked) => checked,
+        Err(code) => return reply(StatusCode::UNPROCESSABLE_ENTITY, code),
     };
     if let Err(r) =
         crate::turnstile::check(app.turnstile.as_ref(), body.turnstile_token.as_deref(), ip).await
@@ -412,13 +422,16 @@ async fn report(
         Ok(None) => return reply(StatusCode::NOT_FOUND, "not_found"),
         Err(e) => return internal(e, "report page read"),
     };
-    let sql = "INSERT INTO page_reports (id, page_id, reason, message, contact) \
-               VALUES ($1, $2, $3, $4, $5)";
+    let sql =
+        "INSERT INTO page_reports (id, kind, target, team_id, page_id, reason, message, contact) \
+               VALUES ($1, 'page', $2, $3, $4, $5, $6, $7)";
     let values = [
         Uuid::now_v7().into(),
+        code.clone().into(),
+        team.id.into(),
         page.id.into(),
         body.reason.clone().into(),
-        message.to_owned().into(),
+        message.clone().into(),
         contact.clone().into(),
     ];
     let stored = app

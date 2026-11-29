@@ -30,6 +30,11 @@ pub struct Model {
     pub require_approval: bool,
     /// "Pause all automations": none of the team's automations send while it is on.
     pub automations_paused: bool,
+    /// An admin took the team's public wall down (`/wall/<team>`): it answers `404` until an
+    /// admin brings it back. The team cannot clear it.
+    pub wall_hidden: bool,
+    /// When the take-down started; `null` while the wall is up.
+    pub wall_hidden_at: Option<DateTimeWithTimeZone>,
     pub created_at: DateTimeWithTimeZone,
     pub updated_at: DateTimeWithTimeZone,
 }
