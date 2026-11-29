@@ -1160,6 +1160,9 @@ pub struct Facts<'a> {
 /// cost an AI call.
 pub fn mismatches(c: &Conditions, f: &Facts<'_>) -> Vec<&'static str> {
     let text = f.text.to_lowercase();
+    // A photo or sticker with no words is no keyword of the person's: a rule that asks for one
+    // does not fire on the placeholder the Inbox shows instead of text.
+    let words = !inbox::attachment_only(f.text);
     let post_ok = c.post_remote_ids.is_empty()
         || c.post_remote_ids
             .iter()
@@ -1179,7 +1182,8 @@ pub fn mismatches(c: &Conditions, f: &Facts<'_>) -> Vec<&'static str> {
         ),
         (post_ok, "wrong_post"),
         (
-            c.keywords.is_empty() || c.keywords.iter().any(|k| text.contains(&k.to_lowercase())),
+            c.keywords.is_empty()
+                || (words && c.keywords.iter().any(|k| text.contains(&k.to_lowercase()))),
             "no_keyword",
         ),
         (
@@ -3028,7 +3032,7 @@ pub(crate) async fn asks_question(
     if item.text.contains(['?', '\u{ff1f}', '\u{61f}', '\u{bf}']) {
         return Ok(true);
     }
-    if item.text.trim().is_empty() {
+    if item.text.trim().is_empty() || inbox::attachment_only(&item.text) {
         return Ok(false);
     }
     // Judging costs, and a stranger writes as much as they like: the team judges so many a day.
@@ -3177,6 +3181,35 @@ async fn ai_refund(
     }
 }
 
+/// What an attachment is called when an item carries no words of its own: a photo, a sticker,
+/// a video.
+fn attachment_words(kind: &str) -> &'static str {
+    match kind {
+        "image" => "a photo",
+        "sticker" => "a sticker",
+        "gif" => "an animated picture",
+        "video" => "a video",
+        "audio" => "a voice message",
+        "story_mention" => "a story mention",
+        "link" => "a link",
+        _ => "a file",
+    }
+}
+
+/// The person's words for an AI step: their text, else what came with it (a photo, a sticker, a
+/// video) so the model is never handed the placeholder the Inbox shows instead of text.
+fn said(text: &str, attachments: &serde_json::Value) -> String {
+    if !text.trim().is_empty() && !inbox::attachment_only(text) {
+        return text.to_owned();
+    }
+    let files: Vec<inbox::Attachment> =
+        serde_json::from_value(attachments.clone()).unwrap_or_default();
+    let what = files
+        .first()
+        .map_or("an attachment", |f| attachment_words(&f.kind));
+    format!("(the person sent {what} and no text)")
+}
+
 /// Writes a reply with AI from the owner's `prompt` and the item's text, as `kind`. The team's
 /// own key goes first, free and unmetered; else ours, which with billing on is paid under
 /// `reference` from the plan's monthly allowance, then an `ai` credit (`billing::spend_ai`),
@@ -3210,17 +3243,9 @@ pub(crate) async fn ai_write(
     let public = via == Via::Public;
     let limit = ai::budget(&account.provider, via);
     let name = safe_name(item.author_name.as_deref());
-    // A message of only a photo or sticker: the AI is told what came, not handed nothing.
-    let said = if item.text.trim().is_empty() {
-        let kinds: Vec<inbox::Attachment> =
-            serde_json::from_value(item.attachments.clone()).unwrap_or_default();
-        match kinds.first().map(|k| k.kind.as_str()) {
-            Some(kind) => format!("[{kind}]"),
-            None => String::new(),
-        }
-    } else {
-        item.text.clone()
-    };
+    // A message of only a photo or sticker: the AI is told what came, not handed the placeholder
+    // the Inbox shows in its place.
+    let said = said(&item.text, &item.attachments);
     let (system, user) = ai::prompt(
         prompt,
         &said,
@@ -3662,6 +3687,28 @@ mod tests {
     }
 
     #[test]
+    fn an_item_with_no_words_tells_the_ai_what_came() {
+        let sticker = serde_json::json!([{"kind": "sticker", "url": "https://x.example/s.png"}]);
+        assert_eq!(
+            said(inbox::ATTACHMENT_ONLY, &sticker),
+            "(the person sent a sticker and no text)"
+        );
+        assert_eq!(
+            said(
+                "",
+                &serde_json::json!([{"kind": "video", "url": "https://x.example/v.mp4"}])
+            ),
+            "(the person sent a video and no text)"
+        );
+        assert_eq!(
+            said("", &serde_json::json!([])),
+            "(the person sent an attachment and no text)"
+        );
+        // Words of the person's own go as they are.
+        assert_eq!(said("is this in stock?", &sticker), "is this in stock?");
+    }
+
+    #[test]
     fn a_language_is_known_only_when_the_text_is_clear() {
         let en = "I would like to know where I can buy your new product in my town";
         assert_eq!(language_of(en), Some("en"));
@@ -3700,6 +3747,17 @@ mod tests {
         };
         assert!(matches(&kw, &facts(&[], "send me the guide pls")));
         assert!(!matches(&kw, &facts(&[], "nice post")));
+        // A photo or sticker with no words does not match a keyword, whatever it is called.
+        let placeholder = Conditions {
+            keywords: vec!["attach".into(), "photo".into()],
+            ..Conditions::default()
+        };
+        assert_eq!(
+            mismatches(&placeholder, &facts(&[], inbox::ATTACHMENT_ONLY)),
+            vec!["no_keyword"]
+        );
+        // A rule with no keyword of its own still runs on what the person sent.
+        assert!(matches(&any, &facts(&[], inbox::ATTACHMENT_ONLY)));
         let in_set = Conditions {
             social_set_id: Some(set),
             ..Conditions::default()

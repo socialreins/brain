@@ -118,28 +118,105 @@ fn comment_attachments(v: &Value) -> Vec<Attachment> {
     .collect()
 }
 
-/// A message's `attachments` (Messenger and Instagram): Messenger sends a sticker as an `image`
-/// with a `sticker_id`.
-fn message_attachments(msg: &Value) -> Vec<Attachment> {
-    let files = msg["attachments"].as_array().into_iter().flatten();
-    files
-        .filter_map(|f| {
-            let p = &f["payload"];
-            let kind = match f["type"].as_str()? {
-                "image" if !p["sticker_id"].is_null() => "sticker",
-                "image" => "image",
-                "animated_image" => "gif",
-                "video" | "ig_reel" | "reel" => "video",
-                "audio" => "audio",
-                "file" => "file",
-                "story_mention" => "story_mention",
-                "share" | "fallback" | "template" => "link",
+/// The files a message carries: a webhook lists them as an array, a Graph conversation under
+/// `attachments.data`.
+fn message_files(msg: &Value) -> &[Value] {
+    msg["attachments"]
+        .as_array()
+        .or_else(|| msg["attachments"]["data"].as_array())
+        .map_or(&[], Vec::as_slice)
+}
+
+/// One file of a message: a webhook's `{type, payload{url, sticker_id}}` (Messenger sends a
+/// sticker as an `image` with a `sticker_id`) or a listed one's `{mime_type, image_data,
+/// video_data, file_url}`, which names no type.
+fn message_attachment(f: &Value) -> Option<Attachment> {
+    let p = &f["payload"];
+    let (kind, url, preview) = if p.is_object() {
+        let kind = match f["type"].as_str()? {
+            "image" if !p["sticker_id"].is_null() => "sticker",
+            "image" => "image",
+            "animated_image" => "gif",
+            "video" | "ig_reel" | "reel" => "video",
+            "audio" => "audio",
+            "file" => "file",
+            "story_mention" => "story_mention",
+            "share" | "fallback" | "template" => "link",
+            _ => return None,
+        };
+        (kind, p["url"].as_str(), None)
+    } else {
+        let (image, video) = (&f["image_data"], &f["video_data"]);
+        let kind = if !video.is_null() {
+            "video"
+        } else if !image.is_null() {
+            if image["render_as_sticker"] == true {
+                "sticker"
+            } else {
+                "image"
+            }
+        } else {
+            match f["mime_type"].as_str() {
+                Some(m) if m.starts_with("image/") => "image",
+                Some(m) if m.starts_with("video/") => "video",
+                Some(m) if m.starts_with("audio/") => "audio",
+                _ if !f["file_url"].is_null() => "file",
+                _ if !f["generic_template"].is_null() => "link",
                 _ => return None,
-            };
-            Attachment::new(kind, p["url"].as_str(), None)
-        })
+            }
+        };
+        let url = image["url"]
+            .as_str()
+            .or_else(|| video["url"].as_str())
+            .or_else(|| f["file_url"].as_str())
+            .or_else(|| f["url"].as_str())
+            .or_else(|| f["generic_template"]["media_url"].as_str());
+        let preview = image["preview_url"]
+            .as_str()
+            .or_else(|| video["preview_url"].as_str());
+        (kind, url, preview)
+    };
+    Attachment::new(kind, url, preview)
+}
+
+/// A message's attachments (Messenger and Instagram), webhook or listed.
+fn message_attachments(msg: &Value) -> Vec<Attachment> {
+    message_files(msg)
+        .iter()
+        .filter_map(message_attachment)
         .take(inbox::MAX_ATTACHMENTS)
         .collect()
+}
+
+/// The body of an item: its own text, else nothing when the reader can name a file it has,
+/// else `[attachment]` when files came that nothing can show, else `None` (no text and no file:
+/// no message at all).
+fn body_of(text: Option<&str>, (files, shown): (usize, usize)) -> Option<String> {
+    match text.filter(|t| !t.is_empty()) {
+        Some(text) => Some(text.to_owned()),
+        None if shown > 0 => Some(String::new()),
+        None if files > 0 => Some(inbox::ATTACHMENT_ONLY.to_owned()),
+        None => None,
+    }
+}
+
+/// The body of a message (its `text`), webhook or listed.
+fn message_body(msg: &Value, text: Option<&str>) -> Option<String> {
+    let shown = message_attachments(msg).len();
+    body_of(text, (message_files(msg).len(), shown))
+}
+
+/// Whether a Facebook comment names a file at all, whether or not it can be shown.
+fn comment_files(v: &Value) -> usize {
+    usize::from(v["attachment"].is_object())
+        + usize::from(!v["photo"].is_null())
+        + usize::from(!v["video"].is_null())
+}
+
+/// A comment's body: its words, else nothing when the reader can name its photo or video, else
+/// `[attachment]` for one nothing can show. A comment with neither keeps its empty body.
+fn comment_body(v: &Value, attachments: &[Attachment]) -> String {
+    body_of(v["message"].as_str(), (comment_files(v), attachments.len())).unwrap_or_default()
 }
 
 /// A new Facebook comment (`item=comment`, `verb=add`) on a Page post, or a reply to one.
@@ -150,6 +227,7 @@ fn facebook_comment(v: &Value, entry_time: Option<i64>) -> Option<Fresh> {
     let (id, post) = (sid(&v["comment_id"])?, sid(&v["post_id"])?);
     let from = &v["from"];
     let parent = sid(&v["parent_id"]).unwrap_or_else(|| post.clone());
+    let attachments = comment_attachments(v);
     Some(Fresh {
         kind: "comment",
         remote_id: id,
@@ -164,10 +242,10 @@ fn facebook_comment(v: &Value, entry_time: Option<i64>) -> Option<Fresh> {
             display_name: sid(&from["name"]),
             ..Author::default()
         },
-        text: v["message"].as_str().unwrap_or_default().to_owned(),
+        text: comment_body(v, &attachments),
         at: at(v["created_time"].as_i64().or(entry_time), None),
         permalink: Some(format!("https://www.facebook.com/{post}")),
-        attachments: comment_attachments(v),
+        attachments,
     })
 }
 
@@ -207,15 +285,7 @@ fn message(m: &Value, entry_time: Option<i64>) -> Option<Fresh> {
     let (mid, sender) = (sid(&msg["mid"])?, sid(&m["sender"]["id"])?);
     let attachments = message_attachments(msg);
     // A file we cannot show (no https link, an unknown type) still says something came.
-    let text = msg["text"]
-        .as_str()
-        .filter(|t| !t.is_empty())
-        .map(str::to_owned)
-        .or_else(|| {
-            let files = msg["attachments"].as_array()?;
-            let shown = !attachments.is_empty();
-            (!files.is_empty()).then(|| if shown { "" } else { "[attachment]" }.to_owned())
-        })?;
+    let text = message_body(msg, msg["text"].as_str())?;
     let story = &msg["reply_to"]["story"];
     let story = story
         .is_object()
@@ -578,6 +648,7 @@ fn graph_time(v: &Value) -> Option<DateTime<FixedOffset>> {
 fn listed_facebook_comment(v: &Value, post: &str, page: &str) -> Option<Fresh> {
     let (id, from) = (sid(&v["id"])?, &v["from"]);
     let author = sid(&from["id"]).filter(|a| a != page)?;
+    let attachments = comment_attachments(v);
     Some(Fresh {
         kind: "comment",
         remote_id: id,
@@ -592,10 +663,10 @@ fn listed_facebook_comment(v: &Value, post: &str, page: &str) -> Option<Fresh> {
             display_name: sid(&from["name"]),
             ..Author::default()
         },
-        text: v["message"].as_str().unwrap_or_default().to_owned(),
+        text: comment_body(v, &attachments),
         at: graph_time(&v["created_time"])?,
         permalink: Some(format!("https://www.facebook.com/{post}")),
-        attachments: comment_attachments(v),
+        attachments,
     })
 }
 
@@ -627,9 +698,9 @@ fn listed_instagram_comment(v: &Value, media: &str, parent: &str) -> Option<Fres
     })
 }
 
-/// The messages of one listed conversation that people sent `me`, newer than `floor`.
-/// Messages with no text are left out (shortcut: their attachments are not read, a webhook
-/// delivery carries them).
+/// The messages of one listed conversation that people sent `me`, newer than `floor`. A
+/// message that carries only a photo, sticker or video is kept: its files are read from the
+/// listing and its body is the placeholder.
 fn listed_messages(conversation: &Value, me: &str, floor: DateTime<FixedOffset>) -> Vec<Fresh> {
     let messages = conversation["messages"]["data"].as_array();
     messages
@@ -638,7 +709,7 @@ fn listed_messages(conversation: &Value, me: &str, floor: DateTime<FixedOffset>)
         .filter_map(|m| {
             let (id, from) = (sid(&m["id"])?, &m["from"]);
             let sender = sid(&from["id"]).filter(|s| s != me)?;
-            let text = m["message"].as_str().filter(|t| !t.is_empty())?;
+            let text = message_body(m, m["message"].as_str())?;
             let at = graph_time(&m["created_time"]).filter(|t| *t >= floor)?;
             Some(Fresh {
                 kind: "dm",
@@ -655,10 +726,10 @@ fn listed_messages(conversation: &Value, me: &str, floor: DateTime<FixedOffset>)
                     handle: sid(&from["username"]),
                     ..Author::default()
                 },
-                text: text.to_owned(),
+                text,
                 at,
                 permalink: None,
-                attachments: Vec::new(),
+                attachments: message_attachments(m),
             })
         })
         .collect()
@@ -821,8 +892,11 @@ async fn conversations(
     out: &mut Found,
 ) -> Result<(), InboxError> {
     let path = format!("{page}/conversations");
+    let files = "mime_type,file_url,image_data{url,preview_url,render_as_sticker},\
+                 video_data{url,preview_url},generic_template{media_url}";
     let fields = format!(
-        "updated_time,messages.limit({CONVERSATION_MESSAGES}){{id,message,from,created_time}}"
+        "updated_time,messages.limit({CONVERSATION_MESSAGES}){{id,message,from,created_time,\
+         attachments{{{files}}}}}"
     );
     let mut query = vec![("fields", fields.as_str()), ("limit", PAGE_SIZE)];
     if instagram {
@@ -1164,6 +1238,83 @@ mod tests {
     }
 
     #[test]
+    fn a_sticker_only_message_is_kept_with_its_attachment() {
+        let entry = json!({"id": "101", "time": 1_700_000_000, "messaging": [
+            {"sender": {"id": "777"}, "recipient": {"id": "101"},
+             "message": {"mid": "st1", "attachments": [
+                {"type": "image", "payload": {"url": "https://cdn.example/s.png",
+                    "sticker_id": 369239263222822i64}}]}}]});
+        let got = events("page", &entry);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].kind, "dm");
+        // Nothing to read, but the reader names the sticker it has.
+        assert_eq!(got[0].text, "");
+        assert_eq!(got[0].attachments.len(), 1);
+        assert_eq!(got[0].attachments[0].kind, "sticker");
+        assert_eq!(got[0].attachments[0].url, "https://cdn.example/s.png");
+    }
+
+    #[test]
+    fn instagram_photo_only_and_video_only_dms_are_kept() {
+        let entry = json!({"id": "1784", "time": 1_700_000_000, "messaging": [
+            {"sender": {"id": "555"}, "recipient": {"id": "1784"},
+             "message": {"mid": "p1", "attachments": [
+                {"type": "image", "payload": {"url": "https://cdn.example/p.jpg"}}]}},
+            {"sender": {"id": "555"}, "recipient": {"id": "1784"},
+             "message": {"mid": "v1", "attachments": [
+                {"type": "video", "payload": {"url": "https://cdn.example/v.mp4"}}]}}]});
+        let got = events("instagram", &entry);
+        let ids: Vec<_> = got.iter().map(|f| f.remote_id.as_str()).collect();
+        assert_eq!(ids, ["p1", "v1"]);
+        assert!(got.iter().all(|f| f.text.is_empty()));
+        assert_eq!(got[0].attachments[0].kind, "image");
+        assert_eq!(got[1].attachments[0].kind, "video");
+        assert_eq!(got[1].attachments[0].url, "https://cdn.example/v.mp4");
+    }
+
+    #[test]
+    fn a_message_with_text_and_media_keeps_its_text() {
+        let entry = json!({"id": "1784", "time": 1_700_000_000, "messaging": [
+            {"sender": {"id": "555"}, "recipient": {"id": "1784"},
+             "message": {"mid": "t1", "text": "look at this", "attachments": [
+                {"type": "image", "payload": {"url": "https://cdn.example/p.jpg"}}]}}]});
+        let got = events("instagram", &entry);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].text, "look at this");
+        assert_eq!(got[0].attachments.len(), 1);
+    }
+
+    #[test]
+    fn a_message_with_no_text_and_no_file_is_skipped() {
+        let entry = json!({"id": "101", "time": 1_700_000_000, "messaging": [
+            {"sender": {"id": "777"}, "recipient": {"id": "101"}, "message": {"mid": "e1"}},
+            {"sender": {"id": "777"}, "recipient": {"id": "101"}, "message": {"mid": "e2", "text": ""}}]});
+        assert!(events("page", &entry).is_empty());
+    }
+
+    #[test]
+    fn a_comment_with_only_a_photo_is_stored() {
+        let c = json!({"id": "101_9_7", "created_time": "2026-11-20T10:00:00+0000",
+            "from": {"id": "777", "name": "Ada"},
+            "photo": "https://scontent.example/a.jpg"});
+        let got = listed_facebook_comment(&c, "101_9", "101").unwrap();
+        assert_eq!(got.kind, "comment");
+        assert_eq!(got.text, "");
+        assert_eq!(got.attachments.len(), 1);
+        assert_eq!(got.attachments[0].kind, "image");
+        // The webhook's own shape, with no `message` at all.
+        let entry = json!({"id": "101", "time": 1_700_000_000, "changes": [
+            {"field": "feed", "value": {"item": "comment", "verb": "add",
+                "comment_id": "101_9_8", "post_id": "101_9", "parent_id": "101_9",
+                "from": {"id": "777", "name": "Ada"},
+                "photo": "https://scontent.example/b.jpg"}}]});
+        let got = events("page", &entry);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].text, "", "the reader names the photo it has");
+        assert_eq!(got[0].attachments[0].kind, "image");
+    }
+
+    #[test]
     fn story_replies_are_marked_dms() {
         let entry = json!({"id": "1784", "time": 1_700_000_000, "messaging": [
             {"sender": {"id": "555"}, "recipient": {"id": "1784"}, "timestamp": 1_700_000_000_000i64,
@@ -1252,10 +1403,26 @@ mod tests {
                 "from": {"id": "777", "name": "Ada"}},
             {"id": "m2", "message": "ours", "created_time": "2026-11-20T10:01:00+0000", "from": {"id": "101"}},
             {"id": "m3", "message": "", "created_time": "2026-11-20T10:02:00+0000", "from": {"id": "777"}},
-            {"id": "m4", "message": "old", "created_time": "2026-11-01T10:00:00+0000", "from": {"id": "777"}}]}});
+            {"id": "m4", "message": "old", "created_time": "2026-11-01T10:00:00+0000", "from": {"id": "777"}},
+            {"id": "m5", "created_time": "2026-11-20T10:03:00+0000", "from": {"id": "777"},
+                "attachments": {"data": [{"mime_type": "image/jpeg",
+                    "image_data": {"url": "https://scontent.example/p.jpg",
+                        "preview_url": "https://scontent.example/p2.jpg"}}]}},
+            {"id": "m6", "created_time": "2026-11-20T10:04:00+0000", "from": {"id": "777"},
+                "attachments": {"data": [{"mime_type": "video/mp4",
+                    "video_data": {"url": "https://scontent.example/v.mp4",
+                        "preview_url": "https://scontent.example/v2.jpg"}}]}}]}});
         let got = listed_messages(&convo, "101", floor);
-        assert_eq!(got.len(), 1);
-        assert_eq!(got[0].remote_id, "m1");
+        let ids: Vec<_> = got.iter().map(|m| m.remote_id.as_str()).collect();
+        assert_eq!(ids, ["m1", "m5", "m6"]);
+        assert_eq!(got[1].text, "");
+        assert_eq!(got[1].attachments[0].kind, "image");
+        assert_eq!(got[1].attachments[0].url, "https://scontent.example/p.jpg");
+        assert_eq!(
+            got[1].attachments[0].preview_url.as_deref(),
+            Some("https://scontent.example/p2.jpg")
+        );
+        assert_eq!(got[2].attachments[0].kind, "video");
         assert_eq!(got[0].convo_id.as_deref(), Some("777"));
     }
 }
