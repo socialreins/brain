@@ -1,7 +1,7 @@
 //! A mock Graph API, a signed-in team with a Facebook Page, and helpers to feed items to the
 //! automations engine and read back what it sent.
 use std::sync::{
-    atomic::{AtomicU8, Ordering},
+    atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
     Arc, Mutex,
 };
 
@@ -41,7 +41,12 @@ pub struct Mock {
     pub posts: Mutex<Vec<(String, String)>>,
     /// What the mock AI model answers, and how many times it was asked.
     pub ai_reply: Mutex<String>,
-    pub ai_calls: std::sync::atomic::AtomicUsize,
+    pub ai_calls: AtomicUsize,
+    /// Set by a test that needs to answer the item while the model writes: a model call then
+    /// waits for `ai_release` after telling the test it started.
+    pub ai_hold: AtomicBool,
+    pub ai_started: tokio::sync::Notify,
+    pub ai_release: tokio::sync::Notify,
 }
 
 impl Mock {
@@ -62,6 +67,10 @@ async fn handler(State(m): State<Arc<Mock>>, method: Method, uri: Uri, body: Byt
     }
     if uri.path() == "/v1/messages" {
         m.ai_calls.fetch_add(1, Ordering::SeqCst);
+        if m.ai_hold.load(Ordering::SeqCst) {
+            m.ai_started.notify_one();
+            m.ai_release.notified().await;
+        }
         let text = m.ai_reply.lock().unwrap().clone();
         return Json(json!({"content": [{"type": "text", "text": text}]})).into_response();
     }
@@ -76,6 +85,30 @@ async fn handler(State(m): State<Arc<Mock>>, method: Method, uri: Uri, body: Byt
         2 => refused(200),
         _ => {
             Json(json!({"id": "9_9", "message_id": "mid.1", "recipient_id": "777"})).into_response()
+        }
+    }
+}
+
+/// What the network sent, as a test asks for it.
+struct Sent<'a> {
+    kind: &'static str,
+    author: &'a str,
+    text: &'a str,
+    age_minutes: i64,
+    post: &'a str,
+    attachments: Vec<socialreins_brain::inbox::Attachment>,
+}
+
+impl<'a> Sent<'a> {
+    /// A comment on the Page's post, from now.
+    fn comment(author: &'a str, text: &'a str) -> Self {
+        Self {
+            kind: "comment",
+            author,
+            text,
+            age_minutes: 0,
+            post: "101_post",
+            attachments: Vec::new(),
         }
     }
 }
@@ -100,6 +133,8 @@ pub struct Opts {
     pub human_agent: bool,
     /// Our own AI key is set (the mock model answers with `Mock::ai_reply`).
     pub ai_key: bool,
+    /// `AI_DAILY_CAP` when set: our key's calls a team a day with billing off.
+    pub ai_cap: Option<i64>,
 }
 
 pub async fn env_with(opts: Opts) -> Env {
@@ -118,6 +153,9 @@ pub async fn env_with(opts: Opts) -> Env {
         .ai_key
         .then(|| "sk-ant-api03-oursoursoursoursoursours".into());
     config.ai.anthropic_url = base.clone();
+    if let Some(cap) = opts.ai_cap {
+        config.ai.daily_cap = cap;
+    }
     let db = connect(&config).await.expect("database reachable");
     let state = AppState::new(db.clone(), &config);
     let s = TestServer::new(controllers::router(state.clone(), &config)).unwrap();
@@ -225,9 +263,11 @@ impl Env {
             .await
     }
 
-    /// Creates an automation limited to the Page; its id.
+    /// Creates an automation limited to the Page, unless the body names its own accounts; its id.
     pub async fn automation(&self, mut body: Value) -> String {
-        body["conditions"]["account_ids"] = json!([self.account.id]);
+        if body["conditions"]["account_ids"].is_null() {
+            body["conditions"]["account_ids"] = json!([self.account.id]);
+        }
         let res = self.post("/v1/automations", body).await;
         assert_eq!(res.status_code(), 201, "{}", res.text());
         res.json::<Value>()["id"].as_str().unwrap().to_owned()
@@ -259,36 +299,82 @@ impl Env {
         age_minutes: i64,
         attachments: Vec<socialreins_brain::inbox::Attachment>,
     ) -> inbox_items::Model {
-        // Graph ids are digits and underscores.
-        let remote = format!("101_{}", Uuid::now_v7().as_u128() % 1_000_000_000_000);
-        let fresh = Fresh {
-            kind,
-            remote_id: remote,
-            remote_cid: None,
-            parent: (kind == "comment").then(|| "101_post".to_owned()),
-            root: ((kind == "comment").then(|| "101_post".to_owned()), None),
-            convo_id: (kind == "dm").then(|| author.to_owned()),
-            author: Author {
-                did: author.to_owned(),
-                handle: None,
-                display_name: Some("Ada".into()),
-                avatar: None,
-            },
-            text: text.to_owned(),
-            at: (Utc::now() - Duration::minutes(age_minutes)).fixed_offset(),
-            permalink: None,
-            story: None,
-            button_payload: None,
-            attachments,
-        };
-        let item = inbox::store(&self.db, &self.account, fresh, self.state.billing_enabled)
-            .await
-            .unwrap()
-            .expect("a new item");
+        let item = self
+            .stored(
+                &self.account,
+                Sent {
+                    kind,
+                    author,
+                    text,
+                    age_minutes,
+                    post: "101_post",
+                    attachments,
+                },
+            )
+            .await;
         socialreins_brain::automations::run(&self.state, &self.account, &item)
             .await
             .unwrap();
         item
+    }
+
+    /// Stores a comment on `post` for one of the team's accounts and runs the automations over
+    /// it, as a webhook does.
+    pub async fn item_on(
+        &self,
+        account: &social_accounts::Model,
+        author: &str,
+        text: &str,
+        post: &str,
+    ) -> inbox_items::Model {
+        let item = self
+            .stored(
+                account,
+                Sent {
+                    post,
+                    ..Sent::comment(author, text)
+                },
+            )
+            .await;
+        socialreins_brain::automations::run(&self.state, account, &item)
+            .await
+            .unwrap();
+        item
+    }
+
+    /// Stores a comment and leaves the automations to the caller (to answer it first, say).
+    pub async fn store_item(&self, author: &str, text: &str) -> inbox_items::Model {
+        self.stored(&self.account, Sent::comment(author, text))
+            .await
+    }
+
+    async fn stored(&self, account: &social_accounts::Model, sent: Sent<'_>) -> inbox_items::Model {
+        // Graph ids are digits and underscores.
+        let remote = format!("101_{}", Uuid::now_v7().as_u128() % 1_000_000_000_000);
+        let fresh = Fresh {
+            kind: sent.kind,
+            remote_id: remote,
+            remote_cid: None,
+            parent: (sent.kind == "comment").then(|| sent.post.to_owned()),
+            root: ((sent.kind == "comment").then(|| sent.post.to_owned()), None),
+            convo_id: (sent.kind == "dm").then(|| sent.author.to_owned()),
+            author: Author {
+                did: sent.author.to_owned(),
+                handle: None,
+                display_name: Some("Ada".into()),
+                avatar: None,
+            },
+            text: sent.text.to_owned(),
+            at: (Utc::now() - Duration::minutes(sent.age_minutes)).fixed_offset(),
+            permalink: None,
+            story: None,
+            button_payload: None,
+            attachments: sent.attachments,
+        };
+        inbox::store(&self.db, account, fresh, self.state.billing_enabled)
+            .await
+            .unwrap()
+            .expect("a new item")
     }
 
     /// Hits in the last day of a rate limit bucket.
@@ -321,6 +407,71 @@ impl Env {
             r.try_get("", "status").unwrap(),
             r.try_get("", "reason").unwrap(),
         ))
+    }
+
+    /// The action results the run stored, in order.
+    pub async fn results(&self, automation: &str, item: Uuid) -> Value {
+        let sql = format!(
+            "SELECT results FROM automation_runs WHERE automation_id = '{automation}' \
+             AND inbox_item_id = '{item}'"
+        );
+        let r = self
+            .db
+            .query_one_raw(Statement::from_string(DbBackend::Postgres, sql))
+            .await
+            .unwrap();
+        r.map_or(Value::Array(Vec::new()), |r| {
+            r.try_get("", "results").unwrap()
+        })
+    }
+
+    /// The reasons the why-not log (`automation_misses`) stores for the automation and item,
+    /// sorted; empty when it reached the item and ran.
+    pub async fn misses(&self, automation: &str, item: Uuid) -> Vec<String> {
+        let sql = format!(
+            "SELECT reasons FROM automation_misses WHERE automation_id = '{automation}' \
+             AND inbox_item_id = '{item}'"
+        );
+        let r = self
+            .db
+            .query_one_raw(Statement::from_string(DbBackend::Postgres, sql))
+            .await
+            .unwrap();
+        let Some(r) = r else {
+            return Vec::new();
+        };
+        let mut reasons: Vec<String> = r.try_get("", "reasons").unwrap();
+        reasons.sort();
+        reasons
+    }
+
+    /// The reply an automation wrote and held on the item, if any.
+    pub async fn draft(&self, item: Uuid) -> Option<String> {
+        let sql = format!("SELECT ai_draft FROM inbox_items WHERE id = '{item}'");
+        let r = self
+            .db
+            .query_one_raw(Statement::from_string(DbBackend::Postgres, sql))
+            .await
+            .unwrap()?;
+        r.try_get::<Option<String>>("", "ai_draft").unwrap()
+    }
+
+    /// What the Comments reader lists on the "All" inbox: comments and mentions, newest first.
+    pub async fn comments(&self) -> Vec<Value> {
+        let res = self
+            .s
+            .get("/v1/inboxes")
+            .add_header("cookie", self.cookie.clone())
+            .await;
+        assert_eq!(res.status_code(), 200, "{}", res.text());
+        let inbox = res.json::<Value>()[0]["id"].as_str().unwrap().to_owned();
+        let res = self
+            .s
+            .get(&format!("/v1/inboxes/{inbox}/items?kind=comments"))
+            .add_header("cookie", self.cookie.clone())
+            .await;
+        assert_eq!(res.status_code(), 200, "{}", res.text());
+        res.json::<Value>()["items"].as_array().unwrap().clone()
     }
 }
 
