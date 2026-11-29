@@ -685,8 +685,11 @@ async fn remove(
 #[derive(Serialize, ToSchema)]
 pub struct PageReportRow {
     pub id: Uuid,
-    /// The page's public address (`/p/{code}`).
-    pub code: String,
+    /// `page` for a public post page, `wall` for a team's public wall.
+    pub kind: String,
+    /// The target's address: the page's `code` (`/p/{code}`), or the team's address now
+    /// (`/wall/{target}`).
+    pub target: String,
     pub team_id: Uuid,
     pub team: String,
     /// `phishing`, `spam`, `illegal` or `other`.
@@ -695,9 +698,9 @@ pub struct PageReportRow {
     /// The reporter's email, when given.
     pub contact: Option<String>,
     pub created_at: DateTime<FixedOffset>,
-    /// Reports about this page in all.
+    /// Reports about this target in all.
     pub reports: i64,
-    /// Whether an admin took the page down.
+    /// Whether an admin took the page or the wall down.
     pub taken_down: bool,
 }
 
@@ -706,13 +709,19 @@ pub struct PageReports {
     pub reports: Vec<PageReportRow>,
 }
 
-const PAGE_REPORTS: &str = "SELECT r.id, p.code, p.team_id, t.name AS team, r.reason, r.message, \
-    r.contact, r.created_at, p.taken_down_at IS NOT NULL AS taken_down, \
-    (SELECT count(*) FROM page_reports x WHERE x.page_id = p.id) AS reports \
-    FROM page_reports r JOIN post_pages p ON p.id = r.page_id JOIN teams t ON t.id = p.team_id \
+const PAGE_REPORTS: &str = "SELECT r.id, r.kind, \
+    CASE WHEN r.kind = 'wall' THEN coalesce(t.slug, t.code) ELSE r.target END AS target, \
+    r.team_id, t.name AS team, r.reason, r.message, r.contact, r.created_at, \
+    CASE WHEN r.kind = 'wall' THEN t.wall_hidden ELSE p.taken_down_at IS NOT NULL END AS taken_down, \
+    (SELECT count(*) FROM page_reports x WHERE x.kind = r.kind AND \
+        CASE WHEN r.kind = 'wall' THEN x.team_id = r.team_id ELSE x.page_id = r.page_id END) \
+        AS reports \
+    FROM page_reports r JOIN teams t ON t.id = r.team_id \
+    LEFT JOIN post_pages p ON p.id = r.page_id \
     ORDER BY r.created_at DESC, r.id DESC LIMIT 200";
 
-/// The latest 200 reports of public pages ("Report this page"), newest first.
+/// The latest 200 reports of public pages and walls ("Report this page", "Report this wall"),
+/// newest first.
 #[utoipa::path(get, path = "/admin/page-reports", tag = "admin", security(("session" = [])),
     responses((status = 200, body = PageReports), (status = 401, body = Error),
         (status = 403, body = Error), (status = 500, body = Error)))]
@@ -723,7 +732,8 @@ async fn page_reports(State(app): State<AppState>, _: Admin) -> Response {
             .map(|r| {
                 Ok(PageReportRow {
                     id: r.try_get("", "id")?,
-                    code: r.try_get("", "code")?,
+                    kind: r.try_get("", "kind")?,
+                    target: r.try_get("", "target")?,
                     team_id: r.try_get("", "team_id")?,
                     team: r.try_get("", "team")?,
                     reason: r.try_get("", "reason")?,
@@ -772,6 +782,48 @@ async fn take_down(
         Ok(r) if r.rows_affected() == 1 => StatusCode::NO_CONTENT.into_response(),
         Ok(_) => reply(StatusCode::NOT_FOUND, "not_found"),
         Err(e) => internal(e, "page takedown"),
+    }
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct HideWall {
+    /// `true` takes the wall down for everyone, `false` gives it back.
+    pub hidden: bool,
+}
+
+/// Takes the public wall of `team` (slug or code) down, or gives it back: the public route
+/// answers `404` while it is down, and the team cannot undo it. `204`; `404` for an unknown team.
+#[utoipa::path(put, path = "/admin/walls/{team}/takedown", tag = "admin",
+    security(("session" = [])), params(("team" = String, Path,)), request_body = HideWall,
+    responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
+        (status = 404, body = Error), (status = 500, body = Error)))]
+async fn hide_wall(
+    _: FromWeb,
+    State(app): State<AppState>,
+    current: Admin,
+    Path(team): Path<String>,
+    Body(body): Body<HideWall>,
+) -> Response {
+    let named = team.trim().to_ascii_lowercase();
+    let sql = "UPDATE teams SET wall_hidden = $2, \
+               wall_hidden_at = CASE WHEN $2 THEN COALESCE(wall_hidden_at, now()) END \
+               WHERE code = $1 OR lower(slug) = $1";
+    let done = app
+        .db
+        .execute_raw(stmt(sql, [named.clone().into(), body.hidden.into()]))
+        .await;
+    match done {
+        Ok(r) if r.rows_affected() == 1 => {
+            tracing::info!(
+                admin = %current.0.0.email,
+                team = %named,
+                hidden = body.hidden,
+                "wall take-down"
+            );
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(_) => reply(StatusCode::NOT_FOUND, "not_found"),
+        Err(e) => internal(e, "wall takedown"),
     }
 }
 
@@ -1106,5 +1158,6 @@ pub fn api() -> OpenApiRouter<AppState> {
         .routes(routes!(storage_budget))
         .routes(routes!(remove))
         .routes(routes!(page_reports, take_down))
+        .routes(routes!(hide_wall))
         .routes(routes!(signup_settings, save_signup_settings))
 }
