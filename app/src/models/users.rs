@@ -16,6 +16,11 @@ pub struct Model {
     /// The Google account (`sub`) linked by Google sign-in.
     #[sea_orm(column_type = "Text", nullable, unique)]
     pub google_sub: Option<String>,
+    /// When the person agreed to the Terms of Service and the Privacy Policy, and the version they
+    /// agreed to (`auth::TERMS_VERSION`). Both null for an account made before the app asked.
+    pub terms_accepted_at: Option<DateTimeWithTimeZone>,
+    #[sea_orm(column_type = "Text", nullable)]
+    pub terms_version: Option<String>,
     pub created_at: DateTimeWithTimeZone,
     pub updated_at: DateTimeWithTimeZone,
 }

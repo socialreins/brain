@@ -510,6 +510,100 @@ mod auth {
         assert_eq!(links(&db, &email).await, 0);
     }
 
+    /// A public sign-up has no recorded agreement to the Terms and Privacy Policy until the person
+    /// says so, and only the version of the text they were shown is taken.
+    #[tokio::test]
+    #[serial]
+    async fn a_new_account_has_accepted_no_terms_and_only_the_current_version_is_taken() {
+        let (s, db) = server_where(|_| {}).await;
+        let email = unique_email();
+        let (_, cookie) = open(&s, &link(&db, &email, Duration::minutes(15)).await).await;
+        let cookie = session(&cookie.expect("session cookie"));
+        let me = s.get("/auth/me").add_header("cookie", cookie.clone()).await;
+        assert_eq!(
+            me.json::<Value>()["terms"],
+            json!({"accepted": false, "version": null, "current": "2026-11-29"})
+        );
+
+        // A page left open across a change of the text: refused, and nothing is recorded.
+        let stale = s
+            .post("/auth/terms")
+            .add_header("origin", "http://localhost:3000")
+            .add_header("cookie", cookie.clone())
+            .json(&json!({"version": "2026-01-01"}))
+            .await;
+        assert_eq!(stale.status_code(), 422);
+        stale.assert_json(&json!({"error": "stale_terms"}));
+        assert!(user(&db, &email).await.unwrap().terms_accepted_at.is_none());
+
+        // Another site cannot accept them for the person, and a signed-out browser cannot at all.
+        let foreign = s
+            .post("/auth/terms")
+            .add_header("origin", "https://evil.example")
+            .add_header("cookie", cookie.clone())
+            .json(&json!({"version": "2026-11-29"}))
+            .await;
+        assert_eq!(foreign.status_code(), 403);
+        let signed_out = s
+            .post("/auth/terms")
+            .add_header("origin", "http://localhost:3000")
+            .json(&json!({"version": "2026-11-29"}))
+            .await;
+        assert_eq!(signed_out.status_code(), 401);
+        assert!(user(&db, &email).await.unwrap().terms_accepted_at.is_none());
+    }
+
+    /// Accepting is recorded with its time and version, shown by `/auth/me`, and a second post is
+    /// harmless: the first agreement keeps its time.
+    #[tokio::test]
+    #[serial]
+    async fn accepting_the_terms_is_recorded_once_and_me_shows_it() {
+        let (s, db) = server_where(|_| {}).await;
+        let email = unique_email();
+        let (_, cookie) = open(&s, &link(&db, &email, Duration::minutes(15)).await).await;
+        let cookie = session(&cookie.expect("session cookie"));
+        let accept = || {
+            s.post("/auth/terms")
+                .add_header("origin", "http://localhost:3000")
+                .add_header("cookie", cookie.clone())
+                .json(&json!({"version": "2026-11-29"}))
+        };
+        let res = accept().await;
+        assert_eq!(res.status_code(), 200);
+        assert_eq!(
+            res.json::<Value>(),
+            json!({"accepted": true, "version": "2026-11-29", "current": "2026-11-29"})
+        );
+        let first = user(&db, &email)
+            .await
+            .unwrap()
+            .terms_accepted_at
+            .expect("agreement recorded");
+
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        assert_eq!(
+            accept().await.status_code(),
+            200,
+            "posting it again is harmless"
+        );
+        let row = user(&db, &email).await.unwrap();
+        assert_eq!(row.terms_version.as_deref(), Some("2026-11-29"));
+        assert_eq!(
+            row.terms_accepted_at,
+            Some(first),
+            "the first agreement stays"
+        );
+
+        let me = s
+            .get("/auth/me")
+            .add_header("cookie", cookie.clone())
+            .await
+            .json::<Value>();
+        assert_eq!(me["terms"]["accepted"], true);
+        assert_eq!(me["terms"]["version"], "2026-11-29");
+        assert_eq!(me["terms"]["current"], "2026-11-29");
+    }
+
     #[tokio::test]
     #[serial]
     async fn a_signed_in_user_gets_a_link_to_their_own_email_and_it_starts_a_fresh_session() {

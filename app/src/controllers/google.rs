@@ -143,7 +143,8 @@ async fn take_state(
 }
 
 enum Outcome {
-    User(users::Model, bool),
+    // Boxed: `users::Model` is wide, and a short-lived enum is no place for a copy of it.
+    User(Box<users::Model>, bool),
     /// `mode=login`, and sign-up is closed to this email.
     Closed,
     /// Sign-up is closed to this email, now on the waitlist.
@@ -169,7 +170,7 @@ async fn account_for(
         .one(&app.db)
         .await?;
     if let Some(user) = linked {
-        return Ok(Outcome::User(user, false));
+        return Ok(Outcome::User(Box::new(user), false));
     }
     let Some(email) = email::normalize(&id.email) else {
         return Ok(Outcome::Conflict);
@@ -227,7 +228,7 @@ async fn account_for(
         };
         users::Entity::update(row).exec(&app.db).await?;
     }
-    Ok(Outcome::User(user, created))
+    Ok(Outcome::User(Box::new(user), created))
 }
 
 /// `GET /auth/google/callback`: Google sends the browser here with `code` and `state`.

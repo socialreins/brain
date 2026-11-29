@@ -24,7 +24,15 @@ cargo run -p socialreins-brain
 - `app/migration/`: one file per migration, raw SQL, registered in `lib.rs`. Applied on boot. Needs Postgres's `pg_trgm` extension (contrib; the official image has it): inbox search (`ILIKE '%q%'` on `inbox_items.text`, `author_name`, `author_handle`) uses trigram GIN indexes, and `grouped_sql` makes a search prove a matching DM per conversation so those indexes are used.
 - `crates/*`: framework-free domain code. Never depend on `axum` or `sea-orm` there.
 - `/v1` routes carry `utoipa::path` annotations; `/openapi.json` is generated from them.
-  `PATCH /auth/me` is documented there too, under its own `/` server (`auth::api`).
+  `PATCH /auth/me` and `POST /auth/terms` are documented there too, under their own `/` server
+  (`auth::api`).
+- Terms and Privacy: `GET /auth/me` (and the answer of a sign-in) carries `terms:
+  {accepted, version, current}`; `current` is `auth::TERMS_VERSION`, the date the text last
+  changed, and `accepted` is only true when `users.terms_version` is that same version. Bump the
+  constant and everyone is asked again. `POST /auth/terms {version}` records `now()` and the
+  version for the signed-in user, refuses any other version (`422 stale_terms`) and never moves an
+  existing `terms_accepted_at`. The web app keeps a person on `/welcome/terms` until it is done;
+  the record is in the person's own export (`controllers/account.rs`).
 - `app/src/mcp/`: `/mcp`, whose tools call the same service fns as their `/v1` routes.
 - `app/src/billing.rs` and `controllers/billing.rs`: Cloud billing. `BILLING_ENABLED` (off by default and on
   self-host, where nothing is capped) makes a team's subscription decide what it may use (`effective`; no live

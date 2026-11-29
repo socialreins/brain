@@ -91,7 +91,7 @@ pub const OWN: &[Part] = &[
     one(part(
         "profile",
         "users",
-        "id, email, name, username, created_at, updated_at",
+        "id, email, name, username, created_at, updated_at, terms_accepted_at, terms_version",
         "current_team_id, google_sub",
         "id = $1",
     )),
@@ -271,7 +271,8 @@ pub const NOT_EXPORTED: &[&str] = &[
 
 const README: &str = "Your SocialReins data, as of the time in `exported_at`.\n\
 \n\
-profile, passkeys (names only), sessions (times only) and memberships are about you.\n\
+profile, passkeys (names only), sessions (times only) and memberships are about you. The profile \
+holds when you accepted the Terms of Service and Privacy Policy, and which version.\n\
 \n\
 `teams` has one entry for each team you belong to. For a team where you are an owner or admin it \
 holds the team's data: settings, billing summary (plan and status, no card or Stripe data), \
