@@ -274,6 +274,7 @@ pub const NOT_EXPORTED: &[&str] = &[
     "post_notices",
     "saved_views",
     "subscribers",
+    "task_notices",
     "team_ai_keys",
     "team_invitations",
     "team_slug_history",

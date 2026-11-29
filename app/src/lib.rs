@@ -31,6 +31,7 @@ pub mod scheduler;
 pub mod state;
 pub mod stripe;
 pub mod stripe_check;
+pub mod task_mail;
 pub mod threads_inbox;
 pub mod turnstile;
 pub mod webhooks;

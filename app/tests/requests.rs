@@ -11360,6 +11360,22 @@ mod teams {
                     for _ in 0..3 {
                         publish::tick(&state).await.unwrap();
                     }
+                    // A task notice in the same window belongs to its own table, so the digest
+                    // never counts it.
+                    let owner_id = db
+                        .query_one_raw(sea_orm::Statement::from_string(
+                            sea_orm::DbBackend::Postgres,
+                            format!(
+                                "SELECT user_id::text AS v FROM team_user \
+                                 WHERE team_id = '{team_id}' AND role = 'owner'"
+                            ),
+                        ))
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .try_get::<String>("", "v")
+                        .unwrap();
+                    let task = uuid::Uuid::now_v7();
                     exec(
                         &db,
                         format!(
@@ -11368,6 +11384,10 @@ mod teams {
                              UPDATE post_notices SET created_at = '2026-11-25T00:30:00Z'; \
                              INSERT INTO post_targets (id, post_id, status, updated_at) \
                              VALUES (gen_random_uuid(), '{first}', 'publishing', '2026-11-25T02:00:00Z'); \
+                             INSERT INTO tasks (id, team_id, title) \
+                             VALUES ('{task}', '{team_id}', 'A task'); \
+                             INSERT INTO task_notices (task_id, team_id, assignee_id, kind, created_at) \
+                             VALUES ('{task}', '{team_id}', '{owner_id}', 'assigned', '2026-11-25T00:30:00Z'); \
                              UPDATE social_accounts SET meta = meta || '{{\"reconnect\": true}}' \
                              WHERE team_id = '{team_id}'"
                         ),
@@ -40222,6 +40242,290 @@ mod teams {
                         .await;
                     assert_eq!(res.status_code(), 403);
                     res.assert_json(&json!({"error": "team_token_required"}));
+                }
+
+                /// One string out of one row of `sql` (`SELECT ... AS v`).
+                async fn value_of(db: &DatabaseConnection, sql: String) -> String {
+                    db.query_one_raw(sea_orm::Statement::from_string(
+                        sea_orm::DbBackend::Postgres,
+                        sql,
+                    ))
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .try_get::<String>("", "v")
+                    .unwrap()
+                }
+
+                /// The email of the team's one member with `role`.
+                async fn email_of(db: &DatabaseConnection, team: &str, role: &str) -> String {
+                    value_of(
+                        db,
+                        format!(
+                            "SELECT u.email AS v FROM team_user m JOIN users u ON u.id = m.user_id \
+                             WHERE m.team_id = '{team}' AND m.role = '{role}'"
+                        ),
+                    )
+                    .await
+                }
+
+                /// `state` with its mailer pointed at a fake Resend, and what that took.
+                async fn mail_to_fake(
+                    state: &AppState,
+                ) -> (AppState, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
+                    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+                    let log = seen.clone();
+                    let app = axum::Router::new().route(
+                        "/emails",
+                        axum::routing::post(move |Json(body): Json<Value>| async move {
+                            log.lock().unwrap().push(body);
+                            Json(json!({"id": "x"}))
+                        }),
+                    );
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let url = format!("http://{}/emails", listener.local_addr().unwrap());
+                    tokio::spawn(async move { axum::serve(listener, app).await });
+                    let mut state = state.clone();
+                    state.mailer = socialreins_brain::mail::Mailer::resend_at(
+                        &url,
+                        "re_test",
+                        "b@example.com",
+                    )
+                    .unwrap();
+                    (state, seen)
+                }
+
+                /// The mail sent to `to`: `(subject, text)`.
+                fn mail_for(seen: &[Value], to: &str) -> Vec<(String, String)> {
+                    seen.iter()
+                        .filter(|m| m["to"] == json!([to]))
+                        .map(|m| {
+                            let field = |k: &str| m[k].as_str().unwrap_or_default().to_owned();
+                            (field("subject"), field("text"))
+                        })
+                        .collect()
+                }
+
+                /// Marks every notice an earlier test left unsent as sent, so this test's round
+                /// mails only what it queues.
+                async fn quiet(db: &DatabaseConnection) {
+                    db.execute_unprepared(
+                        "UPDATE task_notices SET sent_at = now() WHERE sent_at IS NULL",
+                    )
+                    .await
+                    .unwrap();
+                }
+
+                /// A task given to someone mails them once, with the task's title, the team, its
+                /// due date, who gave it and the tasks page. An edit that keeps the assignee, a
+                /// completion and a delete mail nothing.
+                #[tokio::test]
+                #[serial]
+                async fn assigning_a_task_mails_the_assignee_once() {
+                    let (s, db, state) = on_mock_state(600).await;
+                    let (state, seen) = mail_to_fake(&state).await;
+                    let (cookie, team, code) = owner(&s, &db).await;
+                    let (_, member_id) = joined(&s, &db, &team, "member").await;
+                    // No queue zone, so the due date is read in UTC.
+                    exec(
+                        &db,
+                        &format!("DELETE FROM queue_schedules WHERE team_id = '{team}'"),
+                    )
+                    .await;
+                    quiet(&db).await;
+                    let owner_email = email_of(&db, &team, "owner").await;
+                    let member_email = email_of(&db, &team, "member").await;
+                    let team_name = value_of(
+                        &db,
+                        format!("SELECT name AS v FROM teams WHERE id = '{team}'"),
+                    )
+                    .await;
+                    let owner_name = value_of(
+                        &db,
+                        format!(
+                            "SELECT u.name AS v FROM team_user m JOIN users u ON u.id = m.user_id \
+                             WHERE m.team_id = '{team}' AND m.role = 'owner'"
+                        ),
+                    )
+                    .await;
+
+                    let res = make(
+                        &s,
+                        &cookie,
+                        &code,
+                        json!({"title": "Answer the pricing question", "assignee_id": member_id,
+                            "due_at": "2026-12-12T18:00:00Z"}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let id = res.json::<Value>()["id"].as_str().unwrap().to_owned();
+                    socialreins_brain::task_mail::send_due(&state).await;
+                    let mails = mail_for(&seen.lock().unwrap(), &member_email);
+                    assert_eq!(mails.len(), 1, "{mails:?}");
+                    let (subject, text) = &mails[0];
+                    assert_eq!(
+                        subject,
+                        &format!("{owner_name} gave you a task in {team_name}")
+                    );
+                    assert!(text.contains("\"Answer the pricing question\""), "{text}");
+                    assert!(text.contains(&format!("in {team_name}.")), "{text}");
+                    assert!(text.contains("Due 12 December 2026."), "{text}");
+                    assert!(text.ends_with(&format!("/t/{code}/tasks\n")), "{text}");
+                    // The person who gave it is not told about their own assignment.
+                    assert!(mail_for(&seen.lock().unwrap(), &owner_email).is_empty());
+
+                    // An edit that keeps the assignee queues nothing new.
+                    let res = patched(
+                        &s,
+                        &cookie,
+                        &code,
+                        &id,
+                        json!({"title": "Answer it tomorrow"}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    socialreins_brain::task_mail::send_due(&state).await;
+                    assert_eq!(mail_for(&seen.lock().unwrap(), &member_email).len(), 1);
+
+                    // Someone new hears about it.
+                    let (_, other_id) = joined(&s, &db, &team, "member").await;
+                    let other_email = value_of(
+                        &db,
+                        format!(
+                            "SELECT u.email AS v FROM team_user m JOIN users u ON u.id = m.user_id \
+                             WHERE m.team_id = '{team}' AND m.user_id = '{other_id}'"
+                        ),
+                    )
+                    .await;
+                    let res =
+                        patched(&s, &cookie, &code, &id, json!({"assignee_id": other_id})).await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    socialreins_brain::task_mail::send_due(&state).await;
+                    assert_eq!(mail_for(&seen.lock().unwrap(), &other_email).len(), 1);
+                    assert_eq!(mail_for(&seen.lock().unwrap(), &member_email).len(), 1);
+
+                    // Completing it and deleting it mail nobody.
+                    let res = patched(&s, &cookie, &code, &id, json!({"status": "done"})).await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    socialreins_brain::task_mail::send_due(&state).await;
+                    assert_eq!(mail_for(&seen.lock().unwrap(), &other_email).len(), 1);
+                    let res = call(
+                        &s,
+                        Method::DELETE,
+                        &format!("/v1/tasks/{id}"),
+                        &cookie,
+                        &code,
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 204);
+                    socialreins_brain::task_mail::send_due(&state).await;
+                    assert_eq!(mail_for(&seen.lock().unwrap(), &other_email).len(), 1);
+                }
+
+                /// Giving a task to yourself mails nobody, whether it is a new one or a change.
+                #[tokio::test]
+                #[serial]
+                async fn a_task_given_to_yourself_mails_nobody() {
+                    let (s, db, state) = on_mock_state(600).await;
+                    let (state, seen) = mail_to_fake(&state).await;
+                    let (cookie, team, code) = owner(&s, &db).await;
+                    quiet(&db).await;
+                    let owner_id = value_of(
+                        &db,
+                        format!(
+                            "SELECT user_id::text AS v FROM team_user WHERE team_id = '{team}' \
+                             AND role = 'owner'"
+                        ),
+                    )
+                    .await;
+                    let res = make(
+                        &s,
+                        &cookie,
+                        &code,
+                        json!({"title": "For me, by me", "assignee_id": owner_id}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let id = res.json::<Value>()["id"].as_str().unwrap().to_owned();
+
+                    // A member makes one and gives it to themselves.
+                    let (member, member_id) = joined(&s, &db, &team, "member").await;
+                    let res = make(
+                        &s,
+                        &member,
+                        &code,
+                        json!({"title": "Mine", "assignee_id": member_id}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let mine = res.json::<Value>()["id"].as_str().unwrap().to_owned();
+                    let res =
+                        patched(&s, &member, &code, &mine, json!({"assignee_id": member_id})).await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+
+                    socialreins_brain::task_mail::send_due(&state).await;
+                    assert!(
+                        seen.lock().unwrap().is_empty(),
+                        "{:?}",
+                        seen.lock().unwrap()
+                    );
+                    // A change that gives it to a member who is not the caller does mail them.
+                    let (_, other_id) = joined(&s, &db, &team, "member").await;
+                    let res =
+                        patched(&s, &cookie, &code, &id, json!({"assignee_id": other_id})).await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    socialreins_brain::task_mail::send_due(&state).await;
+                    assert!(!seen.lock().unwrap().is_empty());
+                }
+
+                /// A mail provider that is down is logged and tried again; neither a save nor a
+                /// change fails.
+                #[tokio::test]
+                #[serial]
+                async fn a_mailer_that_is_down_does_not_fail_a_task_save() {
+                    let (s, db, state) = on_mock_state(600).await;
+                    let app = axum::Router::new().route(
+                        "/emails",
+                        axum::routing::post(|| async {
+                            (axum::http::StatusCode::SERVICE_UNAVAILABLE, Json(json!({})))
+                        }),
+                    );
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let url = format!("http://{}/emails", listener.local_addr().unwrap());
+                    tokio::spawn(async move { axum::serve(listener, app).await });
+                    let mut state = state.clone();
+                    state.mailer = socialreins_brain::mail::Mailer::resend_at(
+                        &url,
+                        "re_test",
+                        "b@example.com",
+                    )
+                    .unwrap();
+                    let (cookie, team, code) = owner(&s, &db).await;
+                    let (_, member_id) = joined(&s, &db, &team, "member").await;
+                    quiet(&db).await;
+                    let res = make(
+                        &s,
+                        &cookie,
+                        &code,
+                        json!({"title": "Waiting on the mailer", "assignee_id": member_id}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let id = res.json::<Value>()["id"].as_str().unwrap().to_owned();
+                    let (_, other_id) = joined(&s, &db, &team, "member").await;
+                    let res =
+                        patched(&s, &cookie, &code, &id, json!({"assignee_id": other_id})).await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    socialreins_brain::task_mail::send_due(&state).await;
+                    // Given back with a longer wait, so the next round tries again.
+                    let waiting = value_of(
+                        &db,
+                        "SELECT count(*)::text AS v FROM task_notices WHERE sent_at IS NULL \
+                         AND tries = 1 AND retry_at > now()"
+                            .to_owned(),
+                    )
+                    .await;
+                    assert_eq!(waiting, "2");
                 }
             }
         }

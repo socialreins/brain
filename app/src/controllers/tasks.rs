@@ -13,6 +13,7 @@ use chrono_tz::Tz;
 use schemars::JsonSchema;
 use sea_orm::{
     ActiveValue::Set, ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
+    TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -376,11 +377,23 @@ async fn create(State(app): State<AppState>, a: Actor, Body(input): Body<TaskInp
         created_by: Set(a.user_id),
         ..Default::default()
     };
-    match tasks::Entity::insert(row)
-        .exec_with_returning(&app.db)
-        .await
-    {
-        Ok(t) => (StatusCode::CREATED, Json(task_json(t))).into_response(),
+    // Giving it to someone new mails them (task_mail), queued with the save.
+    let assigned_to = input.assignee_id.filter(|user| Some(*user) != a.user_id);
+    let txn = match app.db.begin().await {
+        Ok(txn) => txn,
+        Err(e) => return internal(e, "task insert"),
+    };
+    let inserted = match tasks::Entity::insert(row).exec_with_returning(&txn).await {
+        Ok(t) => t,
+        Err(e) => return internal(e, "task insert"),
+    };
+    if let Some(user) = assigned_to {
+        if let Err(e) = crate::task_mail::queue_assigned(&txn, inserted.id, user, a.user_id).await {
+            return internal(e, "task insert");
+        }
+    }
+    match txn.commit().await {
+        Ok(()) => (StatusCode::CREATED, Json(task_json(inserted))).into_response(),
         Err(e) => internal(e, "task insert"),
     }
 }
@@ -439,10 +452,16 @@ async fn update(
         };
         row.notes = Set(notes);
     }
+    // The new person hears about it once, when the assignee really changes to them; assigning
+    // it to yourself mails nobody (task_mail).
+    let mut assigned = None;
     if let Some(who) = input.assignee_id {
         if let Some(user) = who {
             if !member(&app, a.team.id, user).await {
                 return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_assignee");
+            }
+            if found.assignee_id != Some(user) && a.user_id != Some(user) {
+                assigned = Some(user);
             }
         }
         row.assignee_id = Set(who);
@@ -463,8 +482,21 @@ async fn update(
             row.completed_at = Set(None);
         }
     }
-    match tasks::Entity::update(row).exec(&app.db).await {
-        Ok(t) => Json(task_json(t)).into_response(),
+    let txn = match app.db.begin().await {
+        Ok(txn) => txn,
+        Err(e) => return internal(e, "task update"),
+    };
+    let updated = match tasks::Entity::update(row).exec(&txn).await {
+        Ok(t) => t,
+        Err(e) => return internal(e, "task update"),
+    };
+    if let Some(user) = assigned {
+        if let Err(e) = crate::task_mail::queue_assigned(&txn, updated.id, user, a.user_id).await {
+            return internal(e, "task update");
+        }
+    }
+    match txn.commit().await {
+        Ok(()) => Json(task_json(updated)).into_response(),
         Err(e) => internal(e, "task update"),
     }
 }
