@@ -1099,7 +1099,10 @@ With both `null` it repeats until the rule is removed.
 A team's to-do list (`/v1/tasks`) holds a title, optional notes, `open` or `done`, an assignee
 from the team, an optional due date, and the inbox item or post it came from. Every member reads
 and edits it. Giving a task to someone new mails them once, about the task, the team, its due
-date, who gave it and the tasks page.
+date, who gave it and the tasks page. `GET /v1/tasks/counts` answers how many tasks each chip of
+the web page opens (`open`, `done`, `overdue`, `due_today`, `mine_open`) in one statement, with
+the same filters and the reader's `tz` day as the list, so a count always equals the list's
+length.
 
 Besides that, brain reminds people about what is due: once a day a job
 (`task_mail::digest`, the scheduler's `task digest` loop) queues one mail a person, for every

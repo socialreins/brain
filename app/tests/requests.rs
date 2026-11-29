@@ -40698,6 +40698,92 @@ mod teams {
 
                 #[tokio::test]
                 #[serial]
+                async fn the_counts_match_the_lists_they_count() {
+                    let (s, db) = on_mock(600).await;
+                    let (cookie, team, code) = owner(&s, &db).await;
+                    let (member, member_id) = joined(&s, &db, &team, "member").await;
+                    let me = s
+                        .get("/auth/me")
+                        .add_header("cookie", &cookie)
+                        .await
+                        .json::<Value>()["id"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                    let now = chrono::Utc::now();
+                    let overdue = (now - chrono::Duration::days(2)).to_rfc3339();
+                    let today = (now + chrono::Duration::minutes(1)).to_rfc3339();
+
+                    for body in [
+                        json!({"title": "Late one", "due_at": overdue, "assignee_id": member_id}),
+                        json!({"title": "Today one", "due_at": today, "assignee_id": me}),
+                        json!({"title": "No date"}),
+                    ] {
+                        let res = make(&s, &cookie, &code, body).await;
+                        assert_eq!(res.status_code(), 201, "{}", res.text());
+                    }
+                    let res = make(&s, &cookie, &code, json!({"title": "Finished"})).await;
+                    let finished = res.json::<Value>()["id"].as_str().unwrap().to_owned();
+                    assert_eq!(
+                        patched(&s, &cookie, &code, &finished, json!({"status": "done"}))
+                            .await
+                            .status_code(),
+                        200
+                    );
+                    let res = make(
+                        &s,
+                        &member,
+                        &code,
+                        json!({"title": "Mine", "assignee_id": member_id}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+
+                    let res =
+                        call(&s, Method::GET, "/v1/tasks/counts?tz=UTC", &cookie, &code).await;
+                    res.assert_status_ok();
+                    let counts = res.json::<Value>();
+                    // Every number is the length of the list its chip opens.
+                    assert_eq!(counts["open"], listed(&s, &cookie, &code, "").await.len());
+                    assert_eq!(
+                        counts["done"],
+                        listed(&s, &cookie, &code, "?status=done").await.len()
+                    );
+                    assert_eq!(
+                        counts["overdue"],
+                        listed(&s, &cookie, &code, "?due=overdue").await.len()
+                    );
+                    assert_eq!(
+                        counts["due_today"],
+                        listed(&s, &cookie, &code, "?due=today").await.len()
+                    );
+                    assert_eq!(
+                        counts["mine_open"],
+                        listed(&s, &cookie, &code, "?assignee=me").await.len()
+                    );
+                    assert_eq!(counts["open"], 4, "{counts}");
+                    assert_eq!(counts["done"], 1, "{counts}");
+                    assert_eq!(counts["overdue"], 1, "{counts}");
+                    assert_eq!(counts["due_today"], 1, "{counts}");
+                    assert_eq!(counts["mine_open"], 1, "{counts}");
+                    // Another member's version counts their own open tasks.
+                    let theirs = call(&s, Method::GET, "/v1/tasks/counts", &member, &code).await;
+                    theirs.assert_status_ok();
+                    assert_eq!(theirs.json::<Value>()["mine_open"], 2, "{theirs:?}");
+                    // A zone it cannot read is a refusal.
+                    let res = call(
+                        &s,
+                        Method::GET,
+                        "/v1/tasks/counts?tz=Mars/Olympus",
+                        &cookie,
+                        &code,
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 422);
+                }
+
+                #[tokio::test]
+                #[serial]
                 async fn only_a_member_of_the_team_can_be_given_one() {
                     let (s, db) = on_mock(600).await;
                     let (cookie, _, code) = owner(&s, &db).await;

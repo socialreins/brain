@@ -316,7 +316,9 @@ cargo run -p socialreins-brain
   Any member reads, creates, edits and completes one; only its maker, an owner or an admin deletes it.
   `GET /v1/tasks` filters `status` (`open` by default, `done`, `all`), `assignee` (an id or `me`) and
   `due` (`overdue`, `today`, `week`, `none`, counted in the `tz` IANA zone, UTC without it), with
-  `order=due` (default, the undated last) or `newest`, and an opaque `cursor`. `done` sets
+  `order=due` (default, the undated last) or `newest`, and an opaque `cursor`. `GET /v1/tasks/counts`
+  answers the same filters' lengths (`open`, `done`, `overdue`, `due_today`, `mine_open`) in one
+  statement, the reader's `tz` day included, so each number is the length of its list. `done` sets
   `completed_at`, reopening clears it. Giving a task to someone new queues a `task_notices` row in
   the save's own transaction (`task_mail.rs`): the assignee is mailed the task's title, the team,
   its due date (read in the team's queue zone, else UTC), who gave it and `/t/<team>/tasks`, once,
