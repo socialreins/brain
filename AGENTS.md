@@ -237,7 +237,11 @@ cargo run -p socialreins-brain
   `meta_inbox::tick` (every minute, 4 accounts; each account at connect and then hourly,
   `social_accounts.meta_synced_at`) reads the last 7 days of a Page's posts and comments, an
   Instagram account's media and comments, and the conversations (`meta_inbox::backfill`), so a
-  webhook outage or a new connection leaves no hole; items older than a day are marked
+  webhook outage or a new connection leaves no hole. A Page's comments are read with
+  `filter=stream`, so replies under a comment (a reply to our reply included) come with them;
+  Instagram lists top-level comments and each comment's replies inline, and a comment whose
+  replies run past that page is asked for its next pages (`{comment}/replies`, 25 a page,
+  2 pages, at most 10 comments a pass). Items older than a day are marked
   `automated_at`, so no automation answers them. A comment or DM with no text but a photo,
   sticker or video is still an item: its files are read (the listed conversation asks for
   `attachments{...}` too), its body is empty so the reader names the file, or
@@ -262,7 +266,9 @@ cargo run -p socialreins-brain
   Pacific day, and `quotaExceeded` pauses the channel. A sweep is bounded in pages and time and
   keeps its place (`page_token`, `pending_at`); `newest_at` moves only when one ends. A first
   read is 7 days of history stored `automated`. Top-level comment: parent and root are the
-  video; reply: parent is the top-level comment (YouTube replies are one level deep). YouTube's
+  video; reply: parent is the top-level comment (YouTube replies are one level deep, so a reply
+  to our reply is listed under the same top-level comment, and a thread whose reply count
+  changed is read again). YouTube's
   developer policy allows stored API data 30 days, so `purge` deletes older comments, video
   titles and contact names. No new OAuth scope: `youtube.force-ssl` was asked for from the start.
 - `app/src/automations.rs`: an automation holds `actions` or `steps` (a flow of sends and
@@ -421,7 +427,11 @@ cargo run -p socialreins-brain
   `READS_PER_CREDIT` items read). The inbox scopes (`dm.read dm.write like.write
   tweet.moderate.write`) are asked only by `GET /connections/x/redirect?inbox=1` (the X app must allow
   Direct message, so the plain connect cannot break) and never required; `meta.scope` keeps what was
-  granted (`Granted`), so older accounts keep publishing and are told to reconnect for DMs.
+  granted (`Granted`), so older accounts keep publishing and are told to reconnect for DMs. The
+  mentions timeline (`GET /2/users/:id/mentions`) is the whole read: it gives posts that @ the
+  account, replies directly to its posts, and a reply to one of its replies only when that reply
+  also @s it. A reply to our reply that names someone else is not in it, and X has no endpoint
+  for a thread's replies short of the paid search API, so it is not read.
 - `app/src/webhooks.rs`: outbound webhooks. Every `post_targets` status change goes through
   `webhooks::with_event`, so its event is queued in the same statement; README documents the
   payload and signature.

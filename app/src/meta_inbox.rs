@@ -69,6 +69,12 @@ const PAGE_SIZE: &str = "25";
 const POST_PAGES: usize = 2;
 const COMMENT_PAGES: usize = 2;
 const CONVERSATION_PAGES: usize = 4;
+/// Replies Graph sends with a comment, and the ones read after that when a comment has more.
+/// A reply to one of our replies can sit past the page Graph sent inline (`replies` paginates
+/// on its own), so the next pages are read, bounded per comment and per pass.
+const COMMENT_REPLIES: &str = "25";
+const REPLY_PAGES: usize = 2;
+const REPLY_COMMENTS: usize = 10;
 /// Messages read of each conversation (the newest).
 const CONVERSATION_MESSAGES: &str = "10";
 /// A backfilled item older than this is stored but never answered by an automation.
@@ -781,7 +787,8 @@ async fn read_pages(
 }
 
 /// The comments of the last days on a Facebook Page's posts (`pages_read_engagement` for the
-/// list of posts, `pages_read_user_content` for their comments).
+/// list of posts, `pages_read_user_content` for their comments). `filter=stream` lists replies
+/// with the top-level comments, each with its `parent`, so a reply to our reply is read too.
 async fn facebook_comments(
     app: &AppState,
     (token, page): (&str, &str),
@@ -828,6 +835,56 @@ async fn facebook_comments(
     Ok(())
 }
 
+/// Whether the account itself wrote a listed Instagram reply: its id, or its handle when a
+/// listing gives only that.
+fn instagram_own(v: &Value, account: &str, handle: Option<&str>) -> bool {
+    sid(&v["from"]["id"]).as_deref() == Some(account)
+        || handle.is_some_and(|h| {
+            let by = sid(&v["username"]).or_else(|| sid(&v["from"]["username"]));
+            by.is_some_and(|u| u.eq_ignore_ascii_case(h))
+        })
+}
+
+/// The replies of one listed comment past the page Graph sent inline (`{comment}/replies`).
+/// Graph paginates a comment's replies on its own, so a comment with many replies has ones the
+/// inline `replies` page does not hold, and a reply to one of our replies can be one of them.
+async fn instagram_replies(
+    app: &AppState,
+    (token, media, comment, account, handle): (&str, &str, &str, &str, Option<&str>),
+    (after, deadline): (&str, Instant),
+    out: &mut Found,
+) -> Result<(), InboxError> {
+    let reply = "id,text,timestamp,username,from{id,username}";
+    let path = format!("{comment}/replies");
+    let query = [("fields", reply), ("limit", COMMENT_REPLIES)];
+    let mut cursor = after.to_owned();
+    for _ in 0..REPLY_PAGES {
+        if Instant::now() >= deadline {
+            break;
+        }
+        let mut q = query.to_vec();
+        if !cursor.is_empty() {
+            q.push(("after", &cursor));
+        }
+        let body = app.meta.history(token, &path, &q).await?;
+        for r in body["data"].as_array().into_iter().flatten() {
+            if instagram_own(r, account, handle) {
+                out.answered.insert(comment.to_owned());
+            }
+            out.items
+                .extend(listed_instagram_comment(r, media, comment));
+        }
+        match (
+            body["paging"]["next"].is_string(),
+            sid(&body["paging"]["cursors"]["after"]),
+        ) {
+            (true, Some(next)) => cursor = next,
+            _ => break,
+        }
+    }
+    Ok(())
+}
+
 /// The comments of the last days on an Instagram account's media, replies included
 /// (`instagram_basic`, `instagram_manage_comments`).
 async fn instagram_comments(
@@ -851,32 +908,50 @@ async fn instagram_comments(
     .await?;
     let reply = "id,text,timestamp,username,from{id,username}";
     let fields = format!("{reply},replies{{{reply}}}");
+    let mut reply_reads = 0;
     for id in media {
         let path = format!("{id}/comments");
         let query = [("fields", fields.as_str()), ("limit", "50")];
+        let mut listed = Vec::new();
         read_pages(
             app,
             token,
             (&path, &query),
             (COMMENT_PAGES, deadline),
             |c| {
-                let top = sid(&c["id"]).unwrap_or_default();
-                out.items.extend(listed_instagram_comment(c, &id, &id));
-                for r in c["replies"]["data"].as_array().into_iter().flatten() {
-                    let own = sid(&r["from"]["id"]).as_deref() == Some(account)
-                        || handle.is_some_and(|h| {
-                            let by = sid(&r["username"]).or_else(|| sid(&r["from"]["username"]));
-                            by.is_some_and(|u| u.eq_ignore_ascii_case(h))
-                        });
-                    if own {
-                        out.answered.insert(top.clone());
-                    }
-                    out.items.extend(listed_instagram_comment(r, &id, &top));
-                }
+                listed.push(c.clone());
                 true
             },
         )
         .await?;
+        for c in &listed {
+            let top = sid(&c["id"]).unwrap_or_default();
+            if top.is_empty() {
+                continue;
+            }
+            out.items.extend(listed_instagram_comment(c, &id, &id));
+            for r in c["replies"]["data"].as_array().into_iter().flatten() {
+                if instagram_own(r, account, handle) {
+                    out.answered.insert(top.clone());
+                }
+                out.items.extend(listed_instagram_comment(r, &id, &top));
+            }
+            // More replies than the inline page held: read the next ones, for the comments we
+            // store, within the pass's budget.
+            let more = c["replies"]["paging"]["next"].is_string();
+            if more && reply_reads < REPLY_COMMENTS {
+                reply_reads += 1;
+                let after = sid(&c["replies"]["paging"]["cursors"]["after"]).unwrap_or_default();
+                let keys = (token, id.as_str(), top.as_str(), account, handle);
+                if let Err(e) = instagram_replies(app, keys, (&after, deadline), out).await {
+                    // The inline comments are still stored; one comment's replies are not.
+                    if e == InboxError::MetaReconnect {
+                        return Err(e);
+                    }
+                    tracing::warn!(code = e.code(), comment = %top, "instagram replies read failed");
+                }
+            }
+        }
     }
     out.items.retain(|f| f.at >= floor);
     Ok(())
@@ -1379,6 +1454,13 @@ mod tests {
         assert_eq!(got.author.display_name.as_deref(), Some("Ada"));
         assert_eq!(got.at.timestamp(), 1_795_168_800);
         assert_eq!(got.attachments.len(), 1);
+        // A reply to the Page's own reply: Graph's `stream` filter lists it with its parent.
+        let nested = json!({"id": "101_9_8", "message": "me three",
+            "created_time": "2026-11-20T10:05:00+0000", "from": {"id": "888", "name": "Bo"},
+            "parent": {"id": "101_9_6"}});
+        let got = listed_facebook_comment(&nested, "101_9", "101").unwrap();
+        assert_eq!(got.parent.as_deref(), Some("101_9_6"));
+        assert_eq!(got.root.0.as_deref(), Some("101_9"));
         // A top-level comment answers the post; the Page's own and nameless ones are left out.
         let top =
             json!({"id": "1", "from": {"id": "7"}, "created_time": "2026-11-20T10:00:00+0000"});

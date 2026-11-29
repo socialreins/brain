@@ -20827,13 +20827,21 @@ mod teams {
                                          "from": {"id": "555", "username": "jane"}}]}}]}),
                                 ("1784", "media", _) => json!({"data": [{"id": "17900000"}]}),
                                 ("17900000", "comments", _) => json!({"data": [
-                                    {"id": "ig5", "text": "so nice", "timestamp": ago(60 * 48),
+                                    {"id": "17900001", "text": "so nice", "timestamp": ago(60 * 48),
                                      "username": "jane", "from": {"id": "555", "username": "jane"},
+                                     // More replies than the inline page held: the next ones
+                                     // are read from the comment's own edge.
                                      "replies": {"data": [
                                         {"id": "ig6", "text": "thanks", "timestamp": ago(60 * 47),
                                          "username": "cafe", "from": {"id": "1784", "username": "cafe"}},
                                         {"id": "ig7", "text": "me too", "timestamp": ago(15),
-                                         "username": "kim", "from": {"id": "556", "username": "kim"}}]}}]}),
+                                         "username": "kim", "from": {"id": "556", "username": "kim"}}],
+                                      "paging": {"cursors": {"after": "R1"},
+                                        "next": "https://graph.facebook.com/next"}}}]}),
+                                // A reply to the account's own reply (ig6), on the next page.
+                                ("17900001", "replies", _) => json!({"data": [
+                                    {"id": "ig8", "text": "me three", "timestamp": ago(10),
+                                     "username": "lee", "from": {"id": "557", "username": "lee"}}]}),
                                 _ => return refused(100, "unknown edge"),
                             })
                         };
@@ -22548,10 +22556,10 @@ mod teams {
 
                     assert_eq!(meta_inbox::backfill(&state, &fb, false).await.unwrap(), 4);
                     assert_eq!(meta_inbox::backfill(&state, &fb, false).await.unwrap(), 0);
-                    assert_eq!(meta_inbox::backfill(&state, &ig, false).await.unwrap(), 3);
+                    assert_eq!(meta_inbox::backfill(&state, &ig, false).await.unwrap(), 4);
                     let items = stored(&db, &team_id).await;
                     let mut ids: Vec<_> = items.iter().map(|i| i.remote_id.as_str()).collect();
-                    // Sorted here, by byte: a database collation may rank `ig_m1` and `ig5` either way.
+                    // Sorted here, by byte: a database collation may rank `ig_m1` and `17900001` either way.
                     ids.sort_unstable();
                     // Not the Page's own, not the old post's, not the old conversation's.
                     assert_eq!(
@@ -22559,8 +22567,9 @@ mod teams {
                         [
                             "101_9_5",
                             "101_9_7",
-                            "ig5",
+                            "17900001",
                             "ig7",
+                            "ig8",
                             "ig_m1",
                             "m_new",
                             "m_start",
@@ -22579,14 +22588,20 @@ mod teams {
                     assert_eq!(by("101_9_7").state, "open");
                     // A comment of two days ago is never answered by an automation, a new one may be.
                     assert!(comment.automated_at.is_some());
-                    assert!(by("ig5").automated_at.is_some());
+                    assert!(by("17900001").automated_at.is_some());
                     assert!(by("ig7").automated_at.is_none());
                     assert!(by("ig_m1").automated_at.is_none());
                     // A person at the account already wrote after it.
                     assert!(by("m_new").automated_at.is_some());
                     let reply = by("ig7");
-                    assert_eq!(reply.parent_remote_id.as_deref(), Some("ig5"));
-                    assert_eq!(by("ig5").parent_remote_id.as_deref(), Some("17900000"));
+                    assert_eq!(reply.parent_remote_id.as_deref(), Some("17900001"));
+                    // A reply to our reply, past the page Graph sent inline, lands the same way.
+                    let nested = by("ig8");
+                    assert_eq!(nested.parent_remote_id.as_deref(), Some("17900001"));
+                    assert_eq!(nested.root_remote_id.as_deref(), Some("17900000"));
+                    assert_eq!(nested.author_handle.as_deref(), Some("lee"));
+                    assert!(nested.automated_at.is_none());
+                    assert_eq!(by("17900001").parent_remote_id.as_deref(), Some("17900000"));
                     assert_eq!(reply.root_remote_id.as_deref(), Some("17900000"));
                     assert_eq!(reply.author_handle.as_deref(), Some("kim"));
                     let dm = by("m_new");
@@ -26040,6 +26055,45 @@ mod teams {
                 assert_eq!(res.status_code(), 404);
                 let res = req(&s, Method::DELETE, &format!("/v1/inboxes/{dms}"), &cookie).await;
                 assert_eq!(res.status_code(), 204);
+            }
+
+            /// A reply to one of our replies comes as its own notification: its parent is our
+            /// reply, its root the post the thread hangs from.
+            #[tokio::test]
+            #[serial]
+            async fn a_reply_to_one_of_our_replies_is_stored_under_it() {
+                let (s, db, state) = on_mock().await;
+                let (cookie, _, account, me) = owner(&s, &db).await;
+                let uri = "at://did:plc:fan9/app.bsky.feed.post/r9";
+                let n = json!({
+                    "uri": uri, "cid": "cid-r9", "reason": "reply",
+                    "author": {"did": "did:plc:fan9", "handle": "fan9.test"},
+                    "record": {"text": "and another thing", "reply": {
+                        "root": {"uri": format!("at://{me}/app.bsky.feed.post/root"),
+                            "cid": "cid-root"},
+                        "parent": {"uri": format!("at://{me}/app.bsky.feed.post/ours"),
+                            "cid": "cid-ours"}}},
+                    "indexedAt": at(10),
+                });
+                set_inbox(&me, json!({"notifications": [n]}));
+                ingest(&db, &state, &account).await;
+                let all = all_inbox(&s, &cookie).await;
+                let page = items(&s, &cookie, all["id"].as_str().unwrap(), "").await;
+                let item = page["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|i| i["remote_id"] == uri)
+                    .unwrap();
+                assert_eq!(item["kind"], "comment");
+                assert_eq!(
+                    item["parent_remote_id"],
+                    format!("at://{me}/app.bsky.feed.post/ours")
+                );
+                assert_eq!(
+                    item["root_remote_id"],
+                    format!("at://{me}/app.bsky.feed.post/root")
+                );
             }
 
             #[tokio::test]

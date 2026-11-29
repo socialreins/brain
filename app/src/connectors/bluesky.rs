@@ -2269,6 +2269,8 @@ mod tests {
 
     #[test]
     fn notifications_parse_into_comments_and_mentions() {
+        // The notification reason `reply` also comes for a reply to one of our replies: its
+        // parent is our reply (`p1`), its root the post the thread hangs from (`p0`).
         let n = serde_json::json!({
             "uri": "at://did:plc:fan/app.bsky.feed.post/r1", "cid": "c1", "reason": "reply",
             "author": {"did": "did:plc:fan", "handle": "fan.test", "displayName": "Fan"},

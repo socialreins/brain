@@ -419,12 +419,24 @@ async fn a_later_pass_adds_only_what_is_new_and_leaves_old_items_unanswered() {
     assert!(fresh.3, "automations ran over it (none matched)");
     // The fast pass makes no permission probe.
     assert_eq!(e.mock.seen("GET", "/v1.0/1/replies").len(), 1);
+    // A reply to our own reply, which only the hourly gap pass finds.
+    {
+        let mut c = e.mock.conversations.lock().unwrap();
+        let all = c.get_mut("100").unwrap();
+        all["data"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, reply("206", "hal", "201", 1));
+    }
     e.tick(true).await;
     assert_eq!(
         e.mock.seen("GET", "/v1.0/1/replies").len(),
         2,
         "the hourly pass probes"
     );
+    let items = e.items().await;
+    let nested = items.iter().find(|i| i.1 == "206").unwrap();
+    assert_eq!(nested.2.as_deref(), Some("201"), "under our reply");
 }
 
 #[tokio::test]
