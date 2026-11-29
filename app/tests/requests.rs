@@ -39487,6 +39487,513 @@ mod teams {
                     assert_eq!(runs.load(Ordering::SeqCst), 1);
                 }
             }
+
+            /// `/v1/tasks`: a team's to-do list, with its filters, its roles and its source links.
+            mod tasks_api {
+                use super::*;
+                use sea_orm::ConnectionTrait;
+
+                async fn exec(db: &DatabaseConnection, sql: &str) {
+                    db.execute_unprepared(sql).await.unwrap();
+                }
+
+                fn call(
+                    s: &TestServer,
+                    method: Method,
+                    path: &str,
+                    cookie: &str,
+                    team: &str,
+                ) -> TestRequest {
+                    req(s, method, path, cookie).add_header("x-team", team.to_owned())
+                }
+
+                /// An owner's team: (cookie, team id, team code).
+                async fn owner(
+                    s: &TestServer,
+                    db: &DatabaseConnection,
+                ) -> (String, String, String) {
+                    let (_, cookie, _) = user(s, db).await;
+                    let me = current(s, &cookie).await;
+                    (
+                        cookie,
+                        me["id"].as_str().unwrap().to_owned(),
+                        me["code"].as_str().unwrap().to_owned(),
+                    )
+                }
+
+                async fn make(
+                    s: &TestServer,
+                    cookie: &str,
+                    code: &str,
+                    body: Value,
+                ) -> axum_test::TestResponse {
+                    call(s, Method::POST, "/v1/tasks", cookie, code)
+                        .json(&body)
+                        .await
+                }
+
+                async fn listed(
+                    s: &TestServer,
+                    cookie: &str,
+                    code: &str,
+                    query: &str,
+                ) -> Vec<Value> {
+                    let res =
+                        call(s, Method::GET, &format!("/v1/tasks{query}"), cookie, code).await;
+                    res.assert_status_ok();
+                    res.json::<Value>()["items"].as_array().unwrap().clone()
+                }
+
+                async fn patched(
+                    s: &TestServer,
+                    cookie: &str,
+                    code: &str,
+                    id: &str,
+                    change: Value,
+                ) -> axum_test::TestResponse {
+                    call(s, Method::PATCH, &format!("/v1/tasks/{id}"), cookie, code)
+                        .json(&change)
+                        .await
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_task_is_trimmed_and_its_limits_are_checked() {
+                    let (s, db) = on_mock(600).await;
+                    let (cookie, team, code) = owner(&s, &db).await;
+                    let (_, member_id) = joined(&s, &db, &team, "member").await;
+
+                    let res = make(
+                        &s,
+                        &cookie,
+                        &code,
+                        json!({"title": "  Answer the pricing question  ",
+                            "notes": "  Ask Sam first  ",
+                            "assignee_id": member_id,
+                            "due_at": "2026-12-12T22:59:59Z"}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let t = res.json::<Value>();
+                    assert_eq!(t["title"], "Answer the pricing question");
+                    assert_eq!(t["notes"], "Ask Sam first");
+                    assert_eq!(t["status"], "open");
+                    assert_eq!(t["assignee_id"], member_id.to_string());
+                    assert!(t["due_at"].is_string());
+                    assert_eq!(t["completed_at"], Value::Null);
+                    assert_eq!(t["inbox_item_id"], Value::Null);
+                    assert!(t["created_at"].is_string());
+
+                    // Blank and the notes cleared: a note of spaces is none.
+                    let res = make(&s, &cookie, &code, json!({"title": "  "})).await;
+                    assert_eq!(res.status_code(), 422);
+                    res.assert_json(&json!({"error": "invalid_task", "field": "title"}));
+                    let res = make(&s, &cookie, &code, json!({"title": "x".repeat(201)})).await;
+                    assert_eq!(res.status_code(), 422);
+                    res.assert_json(&json!({"error": "invalid_task", "field": "title"}));
+                    let res = make(
+                        &s,
+                        &cookie,
+                        &code,
+                        json!({"title": "t", "notes": "n".repeat(5001)}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 422);
+                    res.assert_json(&json!({"error": "invalid_task", "field": "notes"}));
+                    let res = make(
+                        &s,
+                        &cookie,
+                        &code,
+                        json!({"title": "Spaces", "notes": "  "}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 201);
+                    assert_eq!(res.json::<Value>()["notes"], Value::Null);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn the_list_filters_by_status_assignee_due_and_order() {
+                    let (s, db) = on_mock(600).await;
+                    let (cookie, team, code) = owner(&s, &db).await;
+                    let (member, member_id) = joined(&s, &db, &team, "member").await;
+                    let me = s
+                        .get("/auth/me")
+                        .add_header("cookie", &cookie)
+                        .await
+                        .json::<Value>()["id"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                    let now = chrono::Utc::now();
+                    let overdue = (now - chrono::Duration::days(2)).to_rfc3339();
+                    // Later today, and never past: a moment ahead is enough for both filters.
+                    let today = (now + chrono::Duration::minutes(1)).to_rfc3339();
+
+                    let mut ids = Vec::new();
+                    for body in [
+                        json!({"title": "Late one", "due_at": overdue, "assignee_id": member_id}),
+                        json!({"title": "Today one", "due_at": today, "assignee_id": me}),
+                        json!({"title": "No date"}),
+                    ] {
+                        let res = make(&s, &cookie, &code, body).await;
+                        assert_eq!(res.status_code(), 201, "{}", res.text());
+                        ids.push(res.json::<Value>()["id"].as_str().unwrap().to_owned());
+                    }
+                    // One task done, and one made by the member.
+                    let res = make(&s, &cookie, &code, json!({"title": "Finished"})).await;
+                    let finished = res.json::<Value>()["id"].as_str().unwrap().to_owned();
+                    let res =
+                        patched(&s, &cookie, &code, &finished, json!({"status": "done"})).await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    let res = make(
+                        &s,
+                        &member,
+                        &code,
+                        json!({"title": "Mine", "assignee_id": member_id}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+
+                    // Open by default, due first: the late one, then the dated one, then the undated.
+                    let open = listed(&s, &cookie, &code, "").await;
+                    assert_eq!(open.len(), 4, "{open:?}");
+                    assert_eq!(open[0]["title"], "Late one");
+                    assert_eq!(open[1]["title"], "Today one");
+                    assert_eq!(open[2]["title"], "Mine");
+                    assert_eq!(open[3]["title"], "No date");
+
+                    let newest = listed(&s, &cookie, &code, "?order=newest").await;
+                    assert_eq!(newest[0]["title"], "Mine");
+
+                    let done = listed(&s, &cookie, &code, "?status=done").await;
+                    assert_eq!(done.len(), 1);
+                    assert_eq!(done[0]["title"], "Finished");
+                    assert_eq!(listed(&s, &cookie, &code, "?status=all").await.len(), 5);
+
+                    let mine = listed(&s, &cookie, &code, "?assignee=me").await;
+                    assert_eq!(mine.len(), 1);
+                    assert_eq!(mine[0]["title"], "Today one");
+                    let theirs =
+                        listed(&s, &cookie, &code, &format!("?assignee={member_id}")).await;
+                    assert_eq!(theirs.len(), 2, "{theirs:?}");
+
+                    assert_eq!(listed(&s, &cookie, &code, "?due=overdue").await.len(), 1);
+                    assert_eq!(
+                        listed(&s, &cookie, &code, "?due=overdue").await[0]["title"],
+                        "Late one"
+                    );
+                    let today_rows = listed(&s, &cookie, &code, "?due=today").await;
+                    assert_eq!(today_rows.len(), 1, "{today_rows:?}");
+                    assert_eq!(today_rows[0]["title"], "Today one");
+                    assert_eq!(listed(&s, &cookie, &code, "?due=none").await.len(), 2);
+                    assert_eq!(listed(&s, &cookie, &code, "?due=week").await.len(), 1);
+                    // The day is counted in the zone asked for, parsed or refused.
+                    call(
+                        &s,
+                        Method::GET,
+                        "/v1/tasks?tz=Europe/Berlin&due=today",
+                        &cookie,
+                        &code,
+                    )
+                    .await
+                    .assert_status_ok();
+
+                    // A page at a time, with the cursor the answer gives.
+                    let res = call(&s, Method::GET, "/v1/tasks?limit=2", &cookie, &code).await;
+                    res.assert_status_ok();
+                    let page = res.json::<Value>();
+                    assert_eq!(page["items"].as_array().unwrap().len(), 2);
+                    let cursor = page["next_cursor"].as_str().unwrap().to_owned();
+                    let more =
+                        listed(&s, &cookie, &code, &format!("?limit=2&cursor={cursor}")).await;
+                    assert_eq!(more.len(), 2);
+                    assert_eq!(more[0]["title"], "Mine");
+                    assert_eq!(more[1]["title"], "No date");
+
+                    // Anything unknown is a refusal, not a silently ignored filter.
+                    for query in [
+                        "?status=later",
+                        "?due=soon",
+                        "?order=oldest",
+                        "?limit=0",
+                        "?assignee=not-a-uuid",
+                    ] {
+                        let res = call(
+                            &s,
+                            Method::GET,
+                            &format!("/v1/tasks{query}"),
+                            &cookie,
+                            &code,
+                        )
+                        .await;
+                        assert_eq!(res.status_code(), 422, "{query}");
+                    }
+                    let res =
+                        call(&s, Method::GET, "/v1/tasks?tz=Mars/Olympus", &cookie, &code).await;
+                    assert_eq!(res.status_code(), 422);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn only_a_member_of_the_team_can_be_given_one() {
+                    let (s, db) = on_mock(600).await;
+                    let (cookie, _, code) = owner(&s, &db).await;
+                    let (_, other_team, _) = owner(&s, &db).await;
+                    let (_, stranger) = joined(&s, &db, &other_team, "member").await;
+                    let res = make(
+                        &s,
+                        &cookie,
+                        &code,
+                        json!({"title": "For a stranger", "assignee_id": stranger}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 422, "{}", res.text());
+                    res.assert_json(&json!({"error": "invalid_assignee"}));
+                    assert!(listed(&s, &cookie, &code, "").await.is_empty());
+
+                    // The same on a change, and a member who left is no longer one.
+                    let res = make(&s, &cookie, &code, json!({"title": "For me"})).await;
+                    let id = res.json::<Value>()["id"].as_str().unwrap().to_owned();
+                    let res =
+                        patched(&s, &cookie, &code, &id, json!({"assignee_id": stranger})).await;
+                    assert_eq!(res.status_code(), 422);
+                    res.assert_json(&json!({"error": "invalid_assignee"}));
+                    let res = patched(&s, &cookie, &code, &id, json!({"assignee_id": null})).await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    assert_eq!(res.json::<Value>()["assignee_id"], Value::Null);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn completing_stamps_a_time_and_reopening_takes_it_away() {
+                    let (s, db) = on_mock(600).await;
+                    let (cookie, _, code) = owner(&s, &db).await;
+                    let res = make(&s, &cookie, &code, json!({"title": "Call back"})).await;
+                    let id = res.json::<Value>()["id"].as_str().unwrap().to_owned();
+
+                    let res = patched(&s, &cookie, &code, &id, json!({"status": "done"})).await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    let done = res.json::<Value>();
+                    assert_eq!(done["status"], "done");
+                    assert!(done["completed_at"].is_string(), "{done}");
+
+                    // Saving it again while done keeps the time it was completed at.
+                    let again = patched(&s, &cookie, &code, &id, json!({"status": "done"})).await;
+                    assert_eq!(again.json::<Value>()["completed_at"], done["completed_at"]);
+
+                    let res = patched(
+                        &s,
+                        &cookie,
+                        &code,
+                        &id,
+                        json!({"status": "open", "title": "Call back tomorrow"}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    let opened = res.json::<Value>();
+                    assert_eq!(opened["status"], "open");
+                    assert_eq!(opened["completed_at"], Value::Null);
+                    assert_eq!(opened["title"], "Call back tomorrow");
+
+                    let res = patched(&s, &cookie, &code, &id, json!({"status": "later"})).await;
+                    assert_eq!(res.status_code(), 422);
+                    res.assert_json(&json!({"error": "invalid_task", "field": "status"}));
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn any_member_edits_and_only_its_maker_or_a_manager_deletes() {
+                    let (s, db) = on_mock(600).await;
+                    let (owner_cookie, team, code) = owner(&s, &db).await;
+                    let (member, _) = joined(&s, &db, &team, "member").await;
+                    let (other, _) = joined(&s, &db, &team, "member").await;
+
+                    let res = make(&s, &member, &code, json!({"title": "From the member"})).await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let id = res.json::<Value>()["id"].as_str().unwrap().to_owned();
+                    let path = format!("/v1/tasks/{id}");
+
+                    // Any member changes it.
+                    let res = call(&s, Method::PATCH, &path, &other, &code)
+                        .json(&json!({"notes": "Added by another member"}))
+                        .await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+
+                    // Another plain member cannot delete it.
+                    let res = call(&s, Method::DELETE, &path, &other, &code).await;
+                    assert_eq!(res.status_code(), 403, "{}", res.text());
+                    res.assert_json(&json!({"error": "forbidden"}));
+                    assert_eq!(listed(&s, &owner_cookie, &code, "").await.len(), 1);
+
+                    // Its maker can.
+                    let res = call(&s, Method::DELETE, &path, &member, &code).await;
+                    assert_eq!(res.status_code(), 204);
+                    assert!(listed(&s, &owner_cookie, &code, "").await.is_empty());
+                    let res = call(&s, Method::DELETE, &path, &member, &code).await;
+                    assert_eq!(res.status_code(), 404);
+
+                    // And an owner or an admin can delete anyone's.
+                    let res = make(&s, &member, &code, json!({"title": "Second"})).await;
+                    let id = res.json::<Value>()["id"].as_str().unwrap().to_owned();
+                    let res = call(
+                        &s,
+                        Method::DELETE,
+                        &format!("/v1/tasks/{id}"),
+                        &owner_cookie,
+                        &code,
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 204);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn another_teams_task_is_not_found() {
+                    let (s, db) = on_mock(600).await;
+                    let (mine, _, my_code) = owner(&s, &db).await;
+                    let (theirs, _, their_code) = owner(&s, &db).await;
+                    let res = make(&s, &mine, &my_code, json!({"title": "Mine"})).await;
+                    let id = res.json::<Value>()["id"].as_str().unwrap().to_owned();
+                    let path = format!("/v1/tasks/{id}");
+                    let res = call(&s, Method::PATCH, &path, &theirs, &their_code)
+                        .json(&json!({"title": "Theirs now"}))
+                        .await;
+                    assert_eq!(res.status_code(), 404);
+                    let res = call(&s, Method::DELETE, &path, &theirs, &their_code).await;
+                    assert_eq!(res.status_code(), 404);
+                    assert_eq!(listed(&s, &mine, &my_code, "").await.len(), 1);
+                    assert!(listed(&s, &theirs, &their_code, "").await.is_empty());
+                    // A cursor from another team is no cursor here.
+                    let res = call(
+                        &s,
+                        Method::GET,
+                        &format!("/v1/tasks?cursor={id}"),
+                        &theirs,
+                        &their_code,
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 422);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn an_item_or_post_deleted_leaves_the_task_whole() {
+                    let (s, db) = on_mock(600).await;
+                    let (cookie, team, code) = owner(&s, &db).await;
+                    let account = uuid::Uuid::now_v7();
+                    exec(
+                        &db,
+                        &format!(
+                            "INSERT INTO social_accounts (id, team_id, provider, external_id, \
+                             access_token) VALUES ('{account}', '{team}', 'bluesky', 'ext', \
+                             decode('00', 'hex'))"
+                        ),
+                    )
+                    .await;
+                    let item = uuid::Uuid::now_v7();
+                    exec(
+                        &db,
+                        &format!(
+                            "INSERT INTO inbox_items (id, team_id, social_account_id, platform, \
+                             kind, remote_id, author_id, author_handle, author_name, text, \
+                             received_at) VALUES ('{item}', '{team}', '{account}', 'bluesky', \
+                             'comment', 'at://did:plc:x/app.bsky.feed.post/{item}', 'did:plc:x', \
+                             'fan.test', 'Fan Test', 'Is this in stock?', now())"
+                        ),
+                    )
+                    .await;
+                    let post = uuid::Uuid::now_v7();
+                    exec(
+                        &db,
+                        &format!(
+                            "INSERT INTO posts (id, team_id, social_set_id, platform, body, status) \
+                             VALUES ('{post}', '{team}', (SELECT id FROM social_sets WHERE \
+                             team_id = '{team}' AND is_default LIMIT 1), 'bluesky', 'Oh no', 'draft')"
+                        ),
+                    )
+                    .await;
+
+                    let res = make(
+                        &s,
+                        &cookie,
+                        &code,
+                        json!({"title": "Answer it", "inbox_item_id": item, "post_id": post}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let t = res.json::<Value>();
+                    assert_eq!(t["inbox_item_id"], item.to_string());
+                    assert_eq!(t["post_id"], post.to_string());
+                    let id = t["id"].as_str().unwrap().to_owned();
+
+                    exec(&db, &format!("DELETE FROM inbox_items WHERE id = '{item}'")).await;
+                    exec(&db, &format!("DELETE FROM posts WHERE id = '{post}'")).await;
+                    let rows = listed(&s, &cookie, &code, "").await;
+                    let kept = rows.iter().find(|t| t["id"] == id.as_str()).unwrap();
+                    assert_eq!(kept["title"], "Answer it");
+                    assert_eq!(kept["inbox_item_id"], Value::Null);
+                    assert_eq!(kept["post_id"], Value::Null);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn another_teams_item_is_not_found_and_a_token_is_no_set_token() {
+                    let (s, db) = on_mock(600).await;
+                    let (cookie, team, code) = owner(&s, &db).await;
+                    let (_, their_team, _) = owner(&s, &db).await;
+                    let account = uuid::Uuid::now_v7();
+                    exec(
+                        &db,
+                        &format!(
+                            "INSERT INTO social_accounts (id, team_id, provider, external_id, \
+                             access_token) VALUES ('{account}', '{their_team}', 'bluesky', 'ext', \
+                             decode('00', 'hex'))"
+                        ),
+                    )
+                    .await;
+                    let item = uuid::Uuid::now_v7();
+                    exec(
+                        &db,
+                        &format!(
+                            "INSERT INTO inbox_items (id, team_id, social_account_id, platform, \
+                             kind, remote_id, author_id, author_handle, text, received_at) \
+                             VALUES ('{item}', '{their_team}', '{account}', 'bluesky', 'comment', \
+                             'at://x/{item}', 'did:plc:x', 'fan.test', 'Theirs', now())"
+                        ),
+                    )
+                    .await;
+                    let res = make(
+                        &s,
+                        &cookie,
+                        &code,
+                        json!({"title": "Not mine to link", "inbox_item_id": item}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 404);
+
+                    // A set token is refused the team's list, as the library and testimonials are.
+                    let set = uuid::Uuid::now_v7();
+                    exec(
+                        &db,
+                        &format!(
+                            "INSERT INTO social_sets (id, team_id, name) VALUES ('{set}', \
+                             '{team}', 'A set')"
+                        ),
+                    )
+                    .await;
+                    let res = req(&s, Method::POST, "/v1/api-tokens", &cookie)
+                        .json(&json!({"name": "set token", "social_set_id": set}))
+                        .await;
+                    let secret = res.json::<Value>()["secret"].as_str().unwrap().to_owned();
+                    let res = s
+                        .get("/v1/tasks")
+                        .add_header("authorization", format!("Bearer {secret}"))
+                        .await;
+                    assert_eq!(res.status_code(), 403);
+                    res.assert_json(&json!({"error": "team_token_required"}));
+                }
+            }
         }
 
         mod webhooks_api {
@@ -42584,6 +43091,13 @@ mod teams {
                 vec![uuid::Uuid::now_v7().into(), a_id.into()],
             )
             .await;
+            exec(
+                &db,
+                "INSERT INTO tasks (id, team_id, title, status, assignee_id, created_by) \
+                 VALUES ($1, $2, 'Reach the fan', 'open', $3, $3)",
+                vec![uuid::Uuid::now_v7().into(), id(&team).into(), a_id.into()],
+            )
+            .await;
             let (_, b, b_id) = user(&s, &db).await;
             let team_b = current(&s, &b).await["id"].as_str().unwrap().to_owned();
             seed(
@@ -42632,6 +43146,7 @@ mod teams {
             assert_eq!(t["social_accounts"][0]["handle"], "alpha.bsky.social");
             assert_eq!(t["contacts"][0]["notes"], "note alpha");
             assert_eq!(t["inbox_items"][0]["text"], "dm alpha");
+            assert_eq!(t["tasks"][0]["title"], "Reach the fan");
             assert_eq!(t["credit_ledger"][0]["amount"], 5);
             assert_eq!(t["api_tokens"][0]["name"], "ci");
             assert_eq!(t["billing"]["plan_id"], "scheduler");
@@ -42687,7 +43202,7 @@ mod teams {
             )
             .await;
             let (member, member_id) = joined(&s, &db, &team, "member").await;
-            let (admin, _) = joined(&s, &db, &team, "admin").await;
+            let (admin, admin_id) = joined(&s, &db, &team, "admin").await;
             exec(
                 &db,
                 "INSERT INTO posts (id, team_id, social_set_id, platform, body, status, \
@@ -42701,12 +43216,40 @@ mod teams {
             )
             .await;
 
+            // The tasks they made or were given, and never another member's.
+            for (title, created, assignee) in [
+                ("Made by the member", Some(member_id), None),
+                ("Given to the member", None, Some(member_id)),
+                ("Only for the admin", None, Some(admin_id)),
+            ] {
+                let stmt = Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "INSERT INTO tasks (id, team_id, title, created_by, assignee_id) \
+                     VALUES ($1, $2, $3, $4, $5)",
+                    vec![
+                        uuid::Uuid::now_v7().into(),
+                        id(&team).into(),
+                        title.into(),
+                        created.into(),
+                        assignee.into(),
+                    ],
+                );
+                db.execute_raw(stmt).await.unwrap();
+            }
             let res = export(&s, &member).await;
             let text = res.text();
             let t = team_entry(&serde_json::from_str(&text).unwrap(), &team);
             assert_eq!(t["role"], "member");
             assert_eq!(t["posts"].as_array().unwrap().len(), 1);
             assert_eq!(t["posts"][0]["body"], "mine");
+            let mut titles: Vec<&str> = t["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x["title"].as_str().unwrap())
+                .collect();
+            titles.sort_unstable();
+            assert_eq!(titles, ["Given to the member", "Made by the member"]);
             for key in [
                 "contacts",
                 "inbox_items",
