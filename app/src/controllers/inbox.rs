@@ -3,7 +3,7 @@
 //! team has an "All" inbox (made on first list) that holds every item and cannot be changed or
 //! deleted. A custom inbox holds the items of its accounts (`inbox_accounts`; an account may be
 //! in several), narrowed by its `filters`.
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use axum::{
     extract::{rejection::QueryRejection, Query, State},
@@ -11,7 +11,8 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::{DateTime, FixedOffset, Utc};
+use chrono::{DateTime, FixedOffset, NaiveDate, TimeZone, Utc};
+use chrono_tz::Tz;
 use sea_orm::{
     sea_query::Expr, ActiveValue::Set, ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait,
     FromQueryResult, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Statement,
@@ -344,6 +345,43 @@ pub struct CountQuery {
     /// `true`: only items nobody has replied to from SocialReins (`replied_at` is null); `false`:
     /// only items that have a reply.
     pub unanswered: Option<bool>,
+}
+
+/// The counts beside the Comments filter chips: the same scope the Comments list reads, one
+/// statement, so no chip asks for a page of items.
+#[derive(Serialize, ToSchema)]
+pub struct CommentCounts {
+    /// Every comment and mention the filters leave, whatever its reply state.
+    pub all: i64,
+    /// The ones nobody has replied to from SocialReins.
+    pub unanswered: i64,
+    /// The ones assigned to the reader.
+    pub assigned_to_me: i64,
+    /// The ones hidden on Facebook or Instagram, or held on YouTube.
+    pub hidden: i64,
+    /// `all` per network, for example `{"bluesky": 4}`.
+    pub by_network: BTreeMap<String, i64>,
+}
+
+/// The filters the Comments counts share with the list: the ones that do not name a chip's own
+/// number (`unanswered`, `assigned`, `hidden` and the network are the counts themselves).
+#[derive(Deserialize, IntoParams)]
+pub struct CommentCountsQuery {
+    /// `open` or `done`; both when absent.
+    pub state: Option<String>,
+    /// Case-insensitive search in the text and the author's name and handle, 1 to 100
+    /// characters after trimming.
+    pub q: Option<String>,
+    /// Only comments and mentions of any of these accounts: up to 100 account ids, comma separated.
+    pub account_ids: Option<String>,
+    /// Only comments and mentions on this post of ours (`post_id` of an item).
+    pub post_id: Option<Uuid>,
+    /// Only items received on or after this day (`YYYY-MM-DD`, in `tz`).
+    pub from: Option<NaiveDate>,
+    /// Only items received on or before this day (`YYYY-MM-DD`, in `tz`).
+    pub to: Option<NaiveDate>,
+    /// The reader's IANA zone for `from` and `to`, for example `Europe/Berlin`; UTC without it.
+    pub tz: Option<String>,
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -1280,6 +1318,44 @@ pub fn count_sql(
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
 
+/// The Comments chips' numbers in one statement over the same scope the Comments list reads:
+/// `all`, `unanswered`, `assigned_to_me`, `hidden`, and `all` per network. The filters a chip
+/// counts are left out of the `WHERE`, so each number is the length of the list its chip opens.
+fn comment_counts_sql(team_id: Uuid, me: Uuid, n: &Narrow<'_>) -> Statement {
+    let mut values: Vec<Value> = vec![team_id.into()];
+    let (scope, rest, _) = narrow_sql(None, &Filters::default(), n, &mut values, false);
+    values.push(me.into());
+    let me = values.len();
+    let sql = format!(
+        "SELECT COALESCE(SUM(c.total), 0)::bigint AS total, \
+         COALESCE(SUM(c.unanswered), 0)::bigint AS unanswered, \
+         COALESCE(SUM(c.assigned_to_me), 0)::bigint AS assigned_to_me, \
+         COALESCE(SUM(c.hidden), 0)::bigint AS hidden, \
+         COALESCE(jsonb_object_agg(c.platform, c.total), '{{}}'::jsonb) AS by_network \
+         FROM (SELECT i.platform, COUNT(*) AS total, \
+               COUNT(*) FILTER (WHERE i.replied_at IS NULL) AS unanswered, \
+               COUNT(*) FILTER (WHERE i.assigned_to = ${me}) AS assigned_to_me, \
+               COUNT(*) FILTER (WHERE i.moderation->>'hidden' = 'true' \
+                 OR i.moderation->>'held' = 'true') AS hidden \
+               FROM inbox_items i WHERE i.team_id = $1{scope}{rest} \
+               GROUP BY i.platform) c"
+    );
+    Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
+}
+
+/// The start of `day` in `tz`, as an instant.
+fn day_start(day: NaiveDate, tz: Tz) -> DateTime<Utc> {
+    let local = day.and_hms_opt(0, 0, 0).expect("midnight is a time");
+    tz.from_local_datetime(&local)
+        .earliest()
+        .or_else(|| {
+            tz.from_local_datetime(&(local + chrono::Duration::hours(1)))
+                .earliest()
+        })
+        .map(|at| at.to_utc())
+        .unwrap_or_else(|| Utc.from_utc_datetime(&local))
+}
+
 /// The SQL for one page of an inbox's items, newest first; fetches `limit + 1` rows to tell
 /// whether another page follows. Follows only when `kind` asks for them.
 ///
@@ -1682,6 +1758,91 @@ async fn count(
         Ok(Some(c)) => Json(c).into_response(),
         Ok(None) => not_found(),
         Err(e) => internal(e, "inbox count"),
+    }
+}
+
+/// The numbers beside the Comments filter chips: each is the length of the list its chip opens,
+/// read in one statement over the comments and mentions of the team's All inbox. The filters a
+/// chip counts are not taken here: a chip's number never depends on the chip being on.
+#[utoipa::path(get, path = "/comments/counts", tag = "inbox",
+    params(CommentCountsQuery),
+    responses((status = 200, body = CommentCounts), (status = 401, body = Error),
+        (status = 422, body = Error)))]
+async fn comment_counts(
+    State(app): State<AppState>,
+    t: InTeam,
+    q: Result<Query<CommentCountsQuery>, QueryRejection>,
+) -> Response {
+    let Ok(Query(q)) = q else {
+        return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
+    };
+    let state = q.state.as_deref();
+    let state_ok = state.is_none_or(|s| s == "open" || s == "done");
+    let search = q.q.as_deref().map(str::trim);
+    let search_ok = search.is_none_or(|s| (1..=100).contains(&s.chars().count()));
+    let Some(wide) = lists(q.account_ids.as_deref(), None) else {
+        return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
+    };
+    if !(state_ok && search_ok) {
+        return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
+    }
+    let tz = match q.tz.as_deref() {
+        Some(zone) => match zone.parse::<Tz>() {
+            Ok(tz) => tz,
+            Err(_) => return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_time_zone"),
+        },
+        None => Tz::UTC,
+    };
+    let from = q.from.map(|day| day_start(day, tz).fixed_offset());
+    let to =
+        q.to.map(|day| day_start(day.succ_opt().unwrap_or(day), tz).fixed_offset());
+    let narrow = Narrow {
+        state,
+        kind: Some("comments"),
+        q: search,
+        tag: None,
+        assigned: None,
+        account: None,
+        platform: None,
+        accounts: &wide.accounts,
+        platforms: &[],
+        post: q.post_id,
+        from,
+        to,
+        hidden: false,
+        unanswered: None,
+        cursor: None,
+    };
+    let found = async {
+        let stmt = comment_counts_sql(t.team.id, t.current.0.id, &narrow);
+        // A search is planned for its own pattern, as the list's is.
+        let row = if search.is_some() {
+            let tx = app.db.begin().await?;
+            tx.execute_unprepared("SET LOCAL plan_cache_mode = force_custom_plan")
+                .await?;
+            let row = tx.query_one_raw(stmt).await?;
+            tx.commit().await?;
+            row
+        } else {
+            app.db.query_one_raw(stmt).await?
+        };
+        let Some(row) = row else {
+            return Err(DbErr::RecordNotFound("comment counts".to_owned()));
+        };
+        let by_network: BTreeMap<String, i64> =
+            serde_json::from_value(row.try_get("", "by_network")?)
+                .map_err(|e| DbErr::Custom(format!("comment counts by network: {e}")))?;
+        Ok::<_, DbErr>(CommentCounts {
+            all: row.try_get("", "total")?,
+            unanswered: row.try_get("", "unanswered")?,
+            assigned_to_me: row.try_get("", "assigned_to_me")?,
+            hidden: row.try_get("", "hidden")?,
+            by_network,
+        })
+    };
+    match found.await {
+        Ok(counts) => Json(counts).into_response(),
+        Err(e) => internal(e, "comment counts"),
     }
 }
 
@@ -2202,6 +2363,7 @@ pub fn api() -> OpenApiRouter<AppState> {
         .routes(routes!(update, destroy))
         .routes(routes!(items))
         .routes(routes!(count))
+        .routes(routes!(comment_counts))
         .routes(routes!(show_item, change_item))
         .routes(routes!(conversation))
         .routes(routes!(thread))

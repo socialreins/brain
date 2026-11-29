@@ -25477,6 +25477,245 @@ mod teams {
                 .await;
                 assert_eq!(res.status_code(), 422);
             }
+
+            /// One answer with the Comments chips' numbers.
+            async fn counts_of(s: &TestServer, cookie: &str, team: &str, query: &str) -> Value {
+                let res = call(
+                    s,
+                    Method::GET,
+                    &format!("/v1/comments/counts?{query}"),
+                    cookie,
+                    team,
+                )
+                .await;
+                assert_eq!(res.status_code(), 200, "{query}: {}", res.text());
+                res.json()
+            }
+
+            #[tokio::test]
+            #[serial]
+            async fn comment_counts_are_the_lengths_of_their_filtered_lists() {
+                let (s, db) = server_where(|_| {}).await;
+                let (_, cookie, me) = user(&s, &db).await;
+                let t = current(&s, &cookie).await;
+                let (team, tcode) = (t["id"].as_str().unwrap().to_owned(), code(&t));
+                let bsky = account(&db, &team, "bluesky").await;
+                let fb = account(&db, &team, "facebook").await;
+                let assigned = format!("'{me}'");
+
+                // Two networks, two accounts: one answered, one hidden, one assigned to the reader,
+                // one done, and the noise every count leaves out.
+                item(&db, &team, &bsky, "bluesky", "comment", "1 hour", &[]).await;
+                item(
+                    &db,
+                    &team,
+                    &bsky,
+                    "bluesky",
+                    "mention",
+                    "2 hours",
+                    &[("replied_at", "now()"), ("assigned_to", assigned.as_str())],
+                )
+                .await;
+                item(
+                    &db,
+                    &team,
+                    &fb,
+                    "facebook",
+                    "comment",
+                    "3 hours",
+                    &[
+                        ("moderation", "'{\"hidden\": true}'"),
+                        ("assigned_to", assigned.as_str()),
+                    ],
+                )
+                .await;
+                item(
+                    &db,
+                    &team,
+                    &fb,
+                    "facebook",
+                    "comment",
+                    "4 hours",
+                    &[("replied_at", "now()")],
+                )
+                .await;
+                item(&db, &team, &bsky, "bluesky", "comment", "3 days", &[]).await;
+                item(
+                    &db,
+                    &team,
+                    &fb,
+                    "facebook",
+                    "comment",
+                    "5 hours",
+                    &[("state", "'done'")],
+                )
+                .await;
+                item(&db, &team, &bsky, "bluesky", "dm", "6 hours", &[]).await;
+                item(
+                    &db,
+                    &team,
+                    &bsky,
+                    "bluesky",
+                    "follow",
+                    "7 hours",
+                    &[("state", "'done'")],
+                )
+                .await;
+                let (_, other_cookie, _) = user(&s, &db).await;
+                let o = current(&s, &other_cookie).await;
+                let (oteam, ocode) = (o["id"].as_str().unwrap().to_owned(), code(&o));
+                item(
+                    &db,
+                    &oteam,
+                    &account(&db, &oteam, "bluesky").await,
+                    "bluesky",
+                    "comment",
+                    "1 hour",
+                    &[],
+                )
+                .await;
+
+                let inbox = {
+                    let res = call(&s, Method::GET, "/v1/inboxes", &cookie, &tcode).await;
+                    res.assert_status_ok();
+                    res.json::<Value>()[0]["id"].as_str().unwrap().to_owned()
+                };
+                let ids = |v: &Value| -> usize { v["items"].as_array().unwrap().len() };
+                let listed = |query: String| {
+                    let (s, cookie, tcode, inbox) = (&s, &cookie, &tcode, inbox.clone());
+                    async move {
+                        let page = list_of(s, cookie, tcode, &inbox, "items", &query).await;
+                        ids(&page)
+                    }
+                };
+
+                // Every number is the length of the list its chip opens, under every filter.
+                for (name, counts, list) in [
+                    ("all", "state=open", "kind=comments&state=open"),
+                    (
+                        "unanswered",
+                        "state=open",
+                        "kind=comments&state=open&unanswered=true",
+                    ),
+                    (
+                        "assigned to me",
+                        "state=open",
+                        "kind=comments&state=open&assigned=me",
+                    ),
+                    (
+                        "hidden or held",
+                        "state=open",
+                        "kind=comments&state=open&hidden=true",
+                    ),
+                ] {
+                    let n = counts_of(&s, &cookie, &tcode, counts).await;
+                    let key = match name {
+                        "all" => "all".to_owned(),
+                        "unanswered" => "unanswered".to_owned(),
+                        "assigned to me" => "assigned_to_me".to_owned(),
+                        _ => "hidden".to_owned(),
+                    };
+                    assert_eq!(
+                        n[key.as_str()].as_u64().unwrap() as usize,
+                        listed(list.to_owned()).await,
+                        "{name}"
+                    );
+                }
+                let n = counts_of(&s, &cookie, &tcode, "state=open").await;
+                assert_eq!(n["all"], 5);
+                assert_eq!(n["unanswered"], 3);
+                assert_eq!(n["assigned_to_me"], 2);
+                assert_eq!(n["hidden"], 1);
+                assert_eq!(n["by_network"], json!({"bluesky": 3, "facebook": 2}));
+                for (network, want) in [("bluesky", 3usize), ("facebook", 2)] {
+                    assert_eq!(
+                        n["by_network"][network].as_u64().unwrap() as usize,
+                        listed(format!("kind=comments&state=open&platforms={network}")).await,
+                        "{network}"
+                    );
+                    assert_eq!(n["by_network"][network], want, "{network}");
+                }
+                // The Done tab counts what it lists, and the filters the list shares narrow all of it.
+                let n = counts_of(&s, &cookie, &tcode, "state=done").await;
+                assert_eq!(
+                    (n["all"].clone(), n["unanswered"].clone()),
+                    (json!(1), json!(1))
+                );
+                assert_eq!(n["by_network"], json!({"facebook": 1}));
+                let n = counts_of(
+                    &s,
+                    &cookie,
+                    &tcode,
+                    &format!("state=open&account_ids={bsky}"),
+                )
+                .await;
+                assert_eq!(n["all"], 3);
+                assert_eq!(n["assigned_to_me"], 1);
+                assert_eq!(n["by_network"], json!({"bluesky": 3}));
+                assert_eq!(
+                    n["all"].as_u64().unwrap() as usize,
+                    listed(format!("kind=comments&state=open&account_ids={bsky}")).await
+                );
+                let n = counts_of(&s, &cookie, &tcode, "state=open&q=comment").await;
+                assert_eq!(n["all"], 4);
+                assert_eq!(n["unanswered"], 3);
+                assert_eq!(n["by_network"], json!({"bluesky": 2, "facebook": 2}));
+                assert_eq!(
+                    n["all"].as_u64().unwrap() as usize,
+                    listed("kind=comments&state=open&q=comment".to_owned()).await
+                );
+                // The reader's own day, for the one comment three days back.
+                let day = (chrono::Utc::now() - chrono::Duration::days(3)).date_naive();
+                let n = counts_of(
+                    &s,
+                    &cookie,
+                    &tcode,
+                    &format!("state=open&from={day}&to={day}&tz=UTC"),
+                )
+                .await;
+                assert_eq!(n["all"], 1);
+                assert_eq!(
+                    n["all"].as_u64().unwrap() as usize,
+                    listed(format!(
+                        "kind=comments&state=open&from={day}T00:00:00Z&to={}T00:00:00Z",
+                        day.succ_opt().unwrap()
+                    ))
+                    .await
+                );
+                assert!(n["by_network"].get("bluesky").is_some());
+
+                // Malformed filters are refused, not quietly ignored, and a stranger gets nothing.
+                for bad in [
+                    "state=later",
+                    "q=",
+                    "from=yesterday",
+                    "account_ids=nope",
+                    "tz=Nowhere",
+                ] {
+                    let res = call(
+                        &s,
+                        Method::GET,
+                        &format!("/v1/comments/counts?{bad}"),
+                        &cookie,
+                        &tcode,
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 422, "{bad}");
+                }
+                assert_eq!(
+                    call(
+                        &s,
+                        Method::GET,
+                        "/v1/comments/counts",
+                        &other_cookie,
+                        &ocode
+                    )
+                    .await
+                    .json::<Value>()["all"],
+                    1
+                );
+                assert_eq!(s.get("/v1/comments/counts").await.status_code(), 401);
+            }
         }
 
         /// `/v1/inboxes`, `/v1/inbox-items` and `/v1/automations`, with ingest driven directly
