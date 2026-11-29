@@ -11032,7 +11032,7 @@ mod teams {
                 }
 
                 /// `state` with its mailer pointed at a fake Resend, and what that took.
-                async fn mail_to_fake(
+                pub(super) async fn mail_to_fake(
                     state: &AppState,
                 ) -> (AppState, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
                     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -11058,7 +11058,7 @@ mod teams {
                 }
 
                 /// The mail sent to `to`: `(subject, text)`.
-                fn mail_for(seen: &[Value], to: &str) -> Vec<(String, String)> {
+                pub(super) fn mail_for(seen: &[Value], to: &str) -> Vec<(String, String)> {
                     seen.iter()
                         .filter(|m| m["to"] == json!([to]))
                         .map(|m| {
@@ -11654,6 +11654,7 @@ mod teams {
 
             mod approvals {
                 use super::*;
+                use sea_orm::ConnectionTrait;
 
                 /// An owner with an account, a member and an admin of the team, and its set.
                 struct Team {
@@ -11661,6 +11662,7 @@ mod teams {
                     member: String,
                     admin: String,
                     admin_id: String,
+                    team_id: String,
                     set: String,
                 }
 
@@ -11677,8 +11679,43 @@ mod teams {
                         member,
                         admin,
                         admin_id: admin_id.to_string(),
+                        team_id,
                         set,
                     }
+                }
+
+                async fn one(db: &DatabaseConnection, sql: String) -> String {
+                    let row = db
+                        .query_one_raw(sea_orm::Statement::from_string(
+                            sea_orm::DbBackend::Postgres,
+                            sql,
+                        ))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    row.try_get::<String>("", "v").unwrap()
+                }
+
+                /// The email of the team's one member with `role`.
+                async fn email_of(db: &DatabaseConnection, team: &str, role: &str) -> String {
+                    one(
+                        db,
+                        format!(
+                            "SELECT u.email AS v FROM team_user m JOIN users u ON u.id = m.user_id \
+                             WHERE m.team_id = '{team}' AND m.role = '{role}'"
+                        ),
+                    )
+                    .await
+                }
+
+                /// Marks every notice an earlier test left unsent as sent, so this test's round
+                /// mails only what it queues.
+                async fn quiet(db: &DatabaseConnection) {
+                    db.execute_unprepared(
+                        "UPDATE post_notices SET sent_at = now() WHERE sent_at IS NULL",
+                    )
+                    .await
+                    .unwrap();
                 }
 
                 async fn require(s: &TestServer, cookie: &str, on: bool) {
@@ -12125,6 +12162,199 @@ mod teams {
                         assert_eq!(posts[0]["approval_note"], "all of it");
                         assert_eq!(posts[0]["approval_by"], t.admin_id.as_str());
                     }
+                }
+
+                /// A member's scheduled post tells the team's owners and admins once, and saving it
+                /// again while it still waits tells them nothing new.
+                #[tokio::test]
+                #[serial]
+                async fn owners_and_admins_hear_about_a_post_waiting_for_approval_once() {
+                    use super::schedule_rules::{mail_for, mail_to_fake};
+                    let (s, db, state) = on_mock().await;
+                    let (state, seen) = mail_to_fake(&state).await;
+                    let t = team(&s, &db, true).await;
+                    quiet(&db).await;
+                    let owner = email_of(&db, &t.team_id, "owner").await;
+                    let admin = email_of(&db, &t.team_id, "admin").await;
+                    let member = email_of(&db, &t.team_id, "member").await;
+                    let code = one(
+                        &db,
+                        format!("SELECT code AS v FROM teams WHERE id = '{}'", t.team_id),
+                    )
+                    .await;
+                    let name = one(
+                        &db,
+                        format!("SELECT name AS v FROM teams WHERE id = '{}'", t.team_id),
+                    )
+                    .await;
+                    let writer = one(
+                        &db,
+                        format!(
+                            "SELECT u.name AS v FROM team_user m JOIN users u ON u.id = m.user_id \
+                             WHERE m.team_id = '{}' AND m.role = 'member'",
+                            t.team_id
+                        ),
+                    )
+                    .await;
+                    let id = scheduled(&s, &t.member, &t.set, &soon()).await;
+                    let number = get_post(&s, &t.member, &id).await["number"].to_string();
+                    publish::tick(&state).await.unwrap();
+                    for to in [&owner, &admin] {
+                        let mails = mail_for(&seen.lock().unwrap(), to);
+                        assert_eq!(mails.len(), 1, "{to}: {mails:?}");
+                        let (subject, text) = &mails[0];
+                        assert_eq!(
+                            subject,
+                            &format!("A post in {name} is waiting for approval")
+                        );
+                        assert!(
+                            text.contains(&format!("{writer} saved a post in {name}")),
+                            "{text}"
+                        );
+                        assert!(text.contains(&format!("Post #{number}: \"hi\"")), "{text}");
+                        assert!(
+                            text.ends_with(&format!("/t/{code}/posts/{number}\n")),
+                            "{text}"
+                        );
+                    }
+                    // The member wrote it: they are not told about their own post.
+                    assert!(mail_for(&seen.lock().unwrap(), &member).is_empty());
+
+                    // An edit that leaves it waiting queues nothing new.
+                    let res = req(&s, Method::PUT, &format!("/v1/posts/{id}"), &t.member)
+                        .json(&input(&t.set, "edited", Some(&soon())))
+                        .await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    publish::tick(&state).await.unwrap();
+                    assert_eq!(mail_for(&seen.lock().unwrap(), &owner).len(), 1);
+                    assert_eq!(mail_for(&seen.lock().unwrap(), &admin).len(), 1);
+                }
+
+                /// An owner or an admin saving their own scheduled post approves it, so nobody is
+                /// asked to approve it and nobody is mailed.
+                #[tokio::test]
+                #[serial]
+                async fn an_owner_or_admin_saving_their_own_post_mails_nobody() {
+                    use super::schedule_rules::mail_to_fake;
+                    let (s, db, state) = on_mock().await;
+                    let (state, seen) = mail_to_fake(&state).await;
+                    let t = team(&s, &db, true).await;
+                    quiet(&db).await;
+                    let owner = scheduled(&s, &t.owner, &t.set, &soon()).await;
+                    let admin = scheduled(&s, &t.admin, &t.set, &soon()).await;
+                    for id in [owner, admin] {
+                        assert_eq!(get_post(&s, &t.owner, &id).await["approval"], "approved");
+                    }
+                    publish::tick(&state).await.unwrap();
+                    assert!(
+                        seen.lock().unwrap().is_empty(),
+                        "{:?}",
+                        seen.lock().unwrap()
+                    );
+                }
+
+                /// A decision mails the author once (with the note when there is one) and never
+                /// the owner or admin who made it.
+                #[tokio::test]
+                #[serial]
+                async fn a_decision_mails_its_author_once_and_never_the_decider() {
+                    use super::schedule_rules::{mail_for, mail_to_fake};
+                    let (s, db, state) = on_mock().await;
+                    let (state, seen) = mail_to_fake(&state).await;
+                    let t = team(&s, &db, true).await;
+                    quiet(&db).await;
+                    let owner = email_of(&db, &t.team_id, "owner").await;
+                    let member = email_of(&db, &t.team_id, "member").await;
+                    let code = one(
+                        &db,
+                        format!("SELECT code AS v FROM teams WHERE id = '{}'", t.team_id),
+                    )
+                    .await;
+
+                    let id = scheduled(&s, &t.member, &t.set, &soon()).await;
+                    let number = get_post(&s, &t.member, &id).await["number"].to_string();
+                    publish::tick(&state).await.unwrap();
+                    assert_eq!(mail_for(&seen.lock().unwrap(), &owner).len(), 1);
+                    assert!(mail_for(&seen.lock().unwrap(), &member).is_empty());
+
+                    // Approving twice queues one notice, mailed once.
+                    let path = format!("posts/{id}");
+                    for _ in 0..2 {
+                        decide(&s, &t.owner, &path, "approve")
+                            .await
+                            .assert_status_ok();
+                    }
+                    publish::tick(&state).await.unwrap();
+                    let mails = mail_for(&seen.lock().unwrap(), &member);
+                    assert_eq!(mails.len(), 1, "{mails:?}");
+                    assert_eq!(mails[0].0, "Your Bluesky post was approved");
+                    assert!(
+                        mails[0].1.contains(&format!("Post #{number}")),
+                        "{}",
+                        mails[0].1
+                    );
+                    assert!(
+                        mails[0].1.ends_with(&format!("/t/{code}/posts/{number}\n")),
+                        "{}",
+                        mails[0].1
+                    );
+                    // The owner got the waiting notice, not a mail about their own decision.
+                    assert_eq!(mail_for(&seen.lock().unwrap(), &owner).len(), 1);
+
+                    // Changes requested, with a note.
+                    let id = scheduled(&s, &t.member, &t.set, &soon()).await;
+                    publish::tick(&state).await.unwrap();
+                    assert_eq!(mail_for(&seen.lock().unwrap(), &owner).len(), 2);
+                    let res = decide(&s, &t.owner, &format!("posts/{id}"), "reject")
+                        .json(&json!({"note": "Say less"}))
+                        .await;
+                    res.assert_status_ok();
+                    publish::tick(&state).await.unwrap();
+                    let mails = mail_for(&seen.lock().unwrap(), &member);
+                    assert_eq!(mails.len(), 2, "{mails:?}");
+                    assert_eq!(mails[1].0, "Changes requested on your Bluesky post");
+                    assert!(
+                        mails[1].1.contains("Note:\n\nSay less\n\n"),
+                        "{}",
+                        mails[1].1
+                    );
+                    assert_eq!(mail_for(&seen.lock().unwrap(), &owner).len(), 2);
+                }
+
+                /// A mail provider that is down is logged, and neither a save nor a decision fails.
+                #[tokio::test]
+                #[serial]
+                async fn a_mailer_that_is_down_does_not_fail_a_save_or_a_decision() {
+                    let (s, db, state) = on_mock().await;
+                    let app = axum::Router::new().route(
+                        "/emails",
+                        axum::routing::post(|| async {
+                            (axum::http::StatusCode::SERVICE_UNAVAILABLE, Json(json!({})))
+                        }),
+                    );
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let url = format!("http://{}/emails", listener.local_addr().unwrap());
+                    tokio::spawn(async move { axum::serve(listener, app).await });
+                    let mut state = state.clone();
+                    state.mailer = socialreins_brain::mail::Mailer::resend_at(
+                        &url,
+                        "re_test",
+                        "b@example.com",
+                    )
+                    .unwrap();
+                    let t = team(&s, &db, true).await;
+                    let res = create(&s, &t.member, input(&t.set, "waits", Some(&soon()))).await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let id = id_of(&res);
+                    publish::tick(&state).await.unwrap();
+                    decide(&s, &t.owner, &format!("posts/{id}"), "approve")
+                        .await
+                        .assert_status_ok();
+                    publish::tick(&state).await.unwrap();
+                    let res = req(&s, Method::PUT, &format!("/v1/posts/{id}"), &t.member)
+                        .json(&input(&t.set, "edited", Some(&soon())))
+                        .await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
                 }
             }
 
