@@ -40805,6 +40805,314 @@ mod teams {
                     .await;
                     assert_eq!(waiting, "2");
                 }
+
+                /// Clears the reminders an earlier test left, so this test's round queues only
+                /// what it sets up (the day's bucket too, or a round would think it ran).
+                async fn fresh_digests(db: &DatabaseConnection) {
+                    exec(db, "DELETE FROM task_digests").await;
+                    exec(
+                        db,
+                        "DELETE FROM rate_limit_hits WHERE bucket LIKE 'task-digest:%'",
+                    )
+                    .await;
+                }
+
+                /// Today at 09:00 UTC: past the reminder's hour, so a round queues today's rows.
+                fn digest_hour() -> chrono::DateTime<chrono::Utc> {
+                    let today = chrono::Utc::now().date_naive();
+                    chrono::DateTime::from_naive_utc_and_offset(
+                        today.and_hms_opt(9, 0, 0).unwrap(),
+                        chrono::Utc,
+                    )
+                }
+
+                /// The end of today, as the web app sends a due date it picked for a day.
+                fn today_at(hour: u32) -> String {
+                    let today = chrono::Utc::now().date_naive();
+                    today
+                        .and_hms_opt(hour, 0, 0)
+                        .unwrap()
+                        .and_utc()
+                        .to_rfc3339()
+                }
+
+                /// The reminder is one mail a person a day, with the task's title, the team, its
+                /// due date, the zone and the tasks page. A second round sends nothing.
+                #[tokio::test]
+                #[serial]
+                async fn a_task_due_today_is_reminded_once() {
+                    let (s, db, state) = on_mock_state(600).await;
+                    let (state, seen) = mail_to_fake(&state).await;
+                    let (cookie, team, code) = owner(&s, &db).await;
+                    let (_, member_id) = joined(&s, &db, &team, "member").await;
+                    fresh_digests(&db).await;
+                    let email = email_of(&db, &team, "member").await;
+                    let team_name = value_of(
+                        &db,
+                        format!("SELECT name AS v FROM teams WHERE id = '{team}'"),
+                    )
+                    .await;
+                    let res = make(
+                        &s,
+                        &cookie,
+                        &code,
+                        json!({"title": "Answer the pricing question", "assignee_id": member_id,
+                            "due_at": today_at(12)}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+
+                    socialreins_brain::task_mail::queue_digests(&state, digest_hour())
+                        .await
+                        .unwrap();
+                    socialreins_brain::task_mail::send_digests(&state).await;
+                    let mails = mail_for(&seen.lock().unwrap(), &email);
+                    assert_eq!(mails.len(), 1, "{mails:?}");
+                    let (subject, text) = &mails[0];
+                    assert!(
+                        subject.starts_with("Your tasks due today or overdue, "),
+                        "{subject}"
+                    );
+                    assert!(
+                        text.contains("\"Answer the pricing question\", due today, "),
+                        "{text}"
+                    );
+                    assert!(text.contains(&format!("{team_name}:")), "{text}");
+                    assert!(text.contains("are UTC"), "{text}");
+                    assert!(text.contains(&format!("/t/{code}/tasks")), "{text}");
+
+                    // The same day again: no second mail, whatever queued or mailed it.
+                    socialreins_brain::task_mail::queue_digests(&state, digest_hour())
+                        .await
+                        .unwrap();
+                    socialreins_brain::task_mail::send_digests(&state).await;
+                    assert_eq!(mail_for(&seen.lock().unwrap(), &email).len(), 1);
+                }
+
+                /// A task whose day has passed is overdue, and the mail says so.
+                #[tokio::test]
+                #[serial]
+                async fn an_overdue_task_is_reminded() {
+                    let (s, db, state) = on_mock_state(600).await;
+                    let (state, seen) = mail_to_fake(&state).await;
+                    let (cookie, team, code) = owner(&s, &db).await;
+                    let (_, member_id) = joined(&s, &db, &team, "member").await;
+                    fresh_digests(&db).await;
+                    let email = email_of(&db, &team, "member").await;
+                    let late = (chrono::Utc::now() - chrono::Duration::days(2)).to_rfc3339();
+                    let res = make(
+                        &s,
+                        &cookie,
+                        &code,
+                        json!({"title": "Send the invoice", "assignee_id": member_id,
+                            "due_at": late}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+
+                    socialreins_brain::task_mail::queue_digests(&state, digest_hour())
+                        .await
+                        .unwrap();
+                    socialreins_brain::task_mail::send_digests(&state).await;
+                    let mails = mail_for(&seen.lock().unwrap(), &email);
+                    assert_eq!(mails.len(), 1, "{mails:?}");
+                    let text = &mails[0].1;
+                    assert!(
+                        text.contains("\"Send the invoice\", overdue, was due "),
+                        "{text}"
+                    );
+                    assert!(!text.contains("\"Send the invoice\", due today"), "{text}");
+                }
+
+                /// A done task and one with no due date are never in the reminder; a person
+                /// with nothing due today or overdue is not mailed at all.
+                #[tokio::test]
+                #[serial]
+                async fn done_and_undated_tasks_are_not_reminded() {
+                    let (s, db, state) = on_mock_state(600).await;
+                    let (state, seen) = mail_to_fake(&state).await;
+                    let (cookie, team, code) = owner(&s, &db).await;
+                    let (_, member_id) = joined(&s, &db, &team, "member").await;
+                    fresh_digests(&db).await;
+                    let email = email_of(&db, &team, "member").await;
+                    let res = make(
+                        &s,
+                        &cookie,
+                        &code,
+                        json!({"title": "Already done", "assignee_id": member_id,
+                            "due_at": today_at(12)}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let id = res.json::<Value>()["id"].as_str().unwrap().to_owned();
+                    let res = patched(&s, &cookie, &code, &id, json!({"status": "done"})).await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    let res = make(
+                        &s,
+                        &cookie,
+                        &code,
+                        json!({"title": "No date", "assignee_id": member_id}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+
+                    socialreins_brain::task_mail::queue_digests(&state, digest_hour())
+                        .await
+                        .unwrap();
+                    socialreins_brain::task_mail::send_digests(&state).await;
+                    assert!(mail_for(&seen.lock().unwrap(), &email).is_empty());
+                }
+
+                /// Tasks in two teams are one mail, grouped by team, with each team's page.
+                #[tokio::test]
+                #[serial]
+                async fn tasks_in_two_teams_come_in_one_mail() {
+                    let (s, db, state) = on_mock_state(600).await;
+                    let (state, seen) = mail_to_fake(&state).await;
+                    let (cookie, team_a, code_a) = owner(&s, &db).await;
+                    let email = email_of(&db, &team_a, "owner").await;
+                    let user_id = value_of(
+                        &db,
+                        format!(
+                            "SELECT user_id::text AS v FROM team_user WHERE team_id = \
+                             '{team_a}' AND role = 'owner'"
+                        ),
+                    )
+                    .await;
+                    let (_, team_b, code_b) = owner(&s, &db).await;
+                    let owner_b = value_of(
+                        &db,
+                        format!(
+                            "SELECT user_id::text AS v FROM team_user WHERE team_id = \
+                             '{team_b}' AND role = 'owner'"
+                        ),
+                    )
+                    .await;
+                    let secret = invitation(
+                        &db,
+                        &team_b,
+                        &email,
+                        "member",
+                        Some(owner_b.parse().unwrap()),
+                        Duration::days(7),
+                    )
+                    .await;
+                    req(
+                        &s,
+                        Method::POST,
+                        &format!("/v1/invitations/{secret}"),
+                        &cookie,
+                    )
+                    .await
+                    .assert_status_ok();
+                    let name_a = value_of(
+                        &db,
+                        format!("SELECT name AS v FROM teams WHERE id = '{team_a}'"),
+                    )
+                    .await;
+                    let name_b = value_of(
+                        &db,
+                        format!("SELECT name AS v FROM teams WHERE id = '{team_b}'"),
+                    )
+                    .await;
+                    fresh_digests(&db).await;
+                    for (code, title) in [(&code_a, "Alpha thing"), (&code_b, "Beta thing")] {
+                        let res = make(
+                            &s,
+                            &cookie,
+                            code,
+                            json!({"title": title, "assignee_id": user_id,
+                                "due_at": today_at(12)}),
+                        )
+                        .await;
+                        assert_eq!(res.status_code(), 201, "{}", res.text());
+                    }
+
+                    socialreins_brain::task_mail::queue_digests(&state, digest_hour())
+                        .await
+                        .unwrap();
+                    socialreins_brain::task_mail::send_digests(&state).await;
+                    let mails = mail_for(&seen.lock().unwrap(), &email);
+                    assert_eq!(mails.len(), 1, "{mails:?}");
+                    let text = &mails[0].1;
+                    assert!(text.contains("Alpha thing"), "{text}");
+                    assert!(text.contains("Beta thing"), "{text}");
+                    assert!(text.contains(&format!("{name_a}:")), "{text}");
+                    assert!(text.contains(&format!("{name_b}:")), "{text}");
+                    assert!(text.contains(&format!("/t/{code_a}/tasks")), "{text}");
+                    assert!(text.contains(&format!("/t/{code_b}/tasks")), "{text}");
+                }
+
+                /// A mail provider that answers 503 gives the reminder back with a longer wait
+                /// and it is mailed on a later round, once.
+                #[tokio::test]
+                #[serial]
+                async fn a_mailer_that_is_down_keeps_the_reminder() {
+                    let (s, db, state) = on_mock_state(600).await;
+                    let app = axum::Router::new().route(
+                        "/emails",
+                        axum::routing::post(|| async {
+                            (axum::http::StatusCode::SERVICE_UNAVAILABLE, Json(json!({})))
+                        }),
+                    );
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let url = format!("http://{}/emails", listener.local_addr().unwrap());
+                    tokio::spawn(async move { axum::serve(listener, app).await });
+                    let mut state = state.clone();
+                    state.mailer = socialreins_brain::mail::Mailer::resend_at(
+                        &url,
+                        "re_test",
+                        "b@example.com",
+                    )
+                    .unwrap();
+                    let (cookie, team, code) = owner(&s, &db).await;
+                    let (_, member_id) = joined(&s, &db, &team, "member").await;
+                    fresh_digests(&db).await;
+                    let email = email_of(&db, &team, "member").await;
+                    let res = make(
+                        &s,
+                        &cookie,
+                        &code,
+                        json!({"title": "Waiting on the mailer", "assignee_id": member_id,
+                            "due_at": today_at(12)}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+
+                    socialreins_brain::task_mail::queue_digests(&state, digest_hour())
+                        .await
+                        .unwrap();
+                    socialreins_brain::task_mail::send_digests(&state).await;
+                    // Given back with a longer wait, so a later round tries again.
+                    let waiting = value_of(
+                        &db,
+                        format!(
+                            "SELECT count(*)::text AS v FROM task_digests WHERE sent_at IS NULL \
+                             AND tries = 1 AND retry_at > now() AND user_id = '{member_id}'"
+                        ),
+                    )
+                    .await;
+                    assert_eq!(waiting, "1");
+
+                    // The provider is back: the same row is mailed, once.
+                    let (state, seen) = mail_to_fake(&state).await;
+                    exec(
+                        &db,
+                        &format!(
+                            "UPDATE task_digests SET retry_at = now() WHERE user_id = \
+                             '{member_id}'"
+                        ),
+                    )
+                    .await;
+                    socialreins_brain::task_mail::send_digests(&state).await;
+                    let mails = mail_for(&seen.lock().unwrap(), &email);
+                    assert_eq!(mails.len(), 1, "{mails:?}");
+                    assert!(
+                        mails[0].1.contains("\"Waiting on the mailer\", due today"),
+                        "{}",
+                        mails[0].1
+                    );
+                }
             }
         }
 

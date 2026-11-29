@@ -1094,6 +1094,24 @@ With both `null` it repeats until the rule is removed.
   post. TikTok posts never repeat: TikTok needs a person to confirm every post.
 - At most 200 posts with a rule per team.
 
+## Tasks
+
+A team's to-do list (`/v1/tasks`) holds a title, optional notes, `open` or `done`, an assignee
+from the team, an optional due date, and the inbox item or post it came from. Every member reads
+and edits it. Giving a task to someone new mails them once, about the task, the team, its due
+date, who gave it and the tasks page.
+
+Besides that, brain reminds people about what is due: once a day a job
+(`task_mail::digest`, the scheduler's `task digest` loop) queues one mail a person, for every
+person with at least one open task due today or overdue, and mails the queue with the same
+retries as an assignment notice (a provider that is down is tried again, and a reminder is never
+mailed twice). The round that queues the mail is at 08:00 UTC, because 08:00 in each reader's own
+zone is not possible from one round, and the mail says which zone it counts days in: UTC. A task
+is overdue when its due date is before today in UTC and due today when it is today. Only open
+tasks are listed, so a task that is done, has no due date or is due later is never in the mail.
+A person with tasks in more than one team gets one mail, grouped by team, each group with the
+team's tasks page link and the tasks' titles and due dates.
+
 ## Local development
 
 You need Rust (stable) and Docker.
