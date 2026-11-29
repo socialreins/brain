@@ -12,8 +12,8 @@ use chrono::{DateTime, Duration, FixedOffset, NaiveDate, TimeZone, Utc};
 use chrono_tz::Tz;
 use schemars::JsonSchema;
 use sea_orm::{
-    ActiveValue::Set, ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
-    TransactionTrait,
+    ActiveValue::Set, ColumnTrait, Condition, ConnectionTrait, DbBackend, EntityTrait, QueryFilter,
+    QueryOrder, QuerySelect, Statement, TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -72,6 +72,28 @@ pub struct TaskPage {
     pub items: Vec<Task>,
     /// Pass as `cursor` for the next page; `null` on the last.
     pub next_cursor: Option<Uuid>,
+}
+
+/// What the Tasks chips count, in one answer. Each number is the length of the list its chip
+/// opens: the same filters, the same day boundaries, the same reader's zone.
+#[derive(Serialize, ToSchema)]
+pub struct TaskCounts {
+    /// Open tasks, the chip's own list.
+    pub open: i64,
+    pub done: i64,
+    /// Open and past its due time.
+    pub overdue: i64,
+    /// Open, due on the reader's today; counted in `tz`, UTC without it.
+    pub due_today: i64,
+    /// Open and given to the reader; `0` for a token, which is no person.
+    pub mine_open: i64,
+}
+
+#[derive(Deserialize, IntoParams, JsonSchema)]
+#[into_params(parameter_in = Query)]
+pub struct CountsQuery {
+    /// The IANA zone today is counted in, for example `Europe/Berlin`. UTC without it.
+    pub tz: Option<String>,
 }
 
 #[derive(Deserialize, IntoParams, JsonSchema)]
@@ -188,6 +210,89 @@ fn day_start(day: NaiveDate, tz: Tz) -> DateTime<Utc> {
         })
         .map(|at| at.to_utc())
         .unwrap_or_else(|| Utc.from_utc_datetime(&local))
+}
+
+/// The five counts in one statement over the team's tasks. `now` is the same instant the list
+/// judges Overdue by, and `from` and `to` are the reader's today, so a count never disagrees with
+/// the length of the list it labels.
+fn counts_sql(
+    team: Uuid,
+    now: DateTime<Utc>,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    mine: Option<Uuid>,
+) -> Statement {
+    let sql = "SELECT \
+        COUNT(*) FILTER (WHERE status = 'open') AS open, \
+        COUNT(*) FILTER (WHERE status = 'done') AS done, \
+        COUNT(*) FILTER (WHERE status = 'open' AND due_at < $2) AS overdue, \
+        COUNT(*) FILTER (WHERE status = 'open' AND due_at >= $3 AND due_at < $4) AS due_today, \
+        COUNT(*) FILTER (WHERE status = 'open' AND assignee_id = $5) AS mine_open \
+        FROM tasks WHERE team_id = $1";
+    Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        sql,
+        vec![team.into(), now.into(), from.into(), to.into(), mine.into()],
+    )
+}
+
+/// The counts, read in the one statement above.
+async fn counts_of(
+    app: &AppState,
+    team: Uuid,
+    now: DateTime<Utc>,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    mine: Option<Uuid>,
+) -> Result<TaskCounts, sea_orm::DbErr> {
+    let Some(row) = app
+        .db
+        .query_one_raw(counts_sql(team, now, from, to, mine))
+        .await?
+    else {
+        return Err(sea_orm::DbErr::RecordNotFound("task counts".to_owned()));
+    };
+    Ok(TaskCounts {
+        open: row.try_get("", "open")?,
+        done: row.try_get("", "done")?,
+        overdue: row.try_get("", "overdue")?,
+        due_today: row.try_get("", "due_today")?,
+        mine_open: row.try_get("", "mine_open")?,
+    })
+}
+
+/// The numbers beside the Tasks chips, so a chip says how many tasks it opens without asking for
+/// the list itself.
+#[utoipa::path(get, path = "/tasks/counts", tag = "tasks",
+    security(("session" = []), ("api_token" = [])), params(CountsQuery),
+    responses((status = 200, body = TaskCounts), (status = 401, body = Error),
+        (status = 403, body = Error), (status = 422, body = Error)))]
+async fn counts(
+    State(app): State<AppState>,
+    a: Actor,
+    q: Result<Query<CountsQuery>, QueryRejection>,
+) -> Response {
+    if let Some(res) = refuses_set_token(&a) {
+        return res;
+    }
+    let Ok(Query(q)) = q else {
+        return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
+    };
+    let tz = match q.tz.as_deref() {
+        Some(zone) => match zone.parse::<Tz>() {
+            Ok(tz) => tz,
+            Err(_) => return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_time_zone"),
+        },
+        None => Tz::UTC,
+    };
+    let now = Utc::now();
+    let today = now.with_timezone(&tz).date_naive();
+    let from = day_start(today, tz);
+    let to = day_start(today.succ_opt().unwrap_or(today), tz);
+    match counts_of(&app, a.team.id, now, from, to, a.user_id).await {
+        Ok(counts) => Json(counts).into_response(),
+        Err(e) => internal(e, "task counts"),
+    }
 }
 
 /// The team's tasks, the newest or the due first, a page at a time.
@@ -533,5 +638,23 @@ async fn destroy(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>) ->
 pub fn api() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(index, create))
+        .routes(routes!(counts))
         .routes(routes!(update, destroy))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// All five numbers in one statement, so a chip is not a query each.
+    #[test]
+    fn the_counts_are_one_statement() {
+        let now = Utc::now();
+        let id = Uuid::now_v7();
+        let stmt = counts_sql(id, now, now, now, Some(id));
+        let sql = stmt.sql.as_str();
+        assert_eq!(sql.matches("SELECT").count(), 1);
+        assert!(!sql.contains(';'));
+        assert_eq!(stmt.values.as_ref().map(|v| v.0.len()), Some(5));
+    }
 }
