@@ -457,6 +457,23 @@ async fn the_poll_stores_what_is_new_counts_its_cost_and_uses_the_cursor() {
 
 #[tokio::test]
 #[serial]
+async fn a_reply_to_our_reply_that_mentions_us_is_a_comment_under_it() {
+    let e = env(ALL, false).await;
+    // A person answers our own reply (28) and @s us: that is what the mentions timeline gives.
+    *e.mock.mentions.lock().unwrap() = json!({
+        "data": [tweet("31", "8", "@us agreed", Some(("28", "1")))],
+        "includes": {"users": users()},
+        "meta": {"newest_id": "31", "oldest_id": "31", "result_count": 1}});
+    e.put(json!({"enabled": true})).await.assert_status_ok();
+    e.tick().await;
+    assert_eq!(
+        e.items().await,
+        vec![("comment".to_owned(), "31".to_owned(), Some("28".to_owned()))]
+    );
+}
+
+#[tokio::test]
+#[serial]
 async fn a_used_up_budget_stops_the_poll() {
     let e = env(ALL, false).await;
     e.put(json!({"enabled": true, "budget_usd": 0.1}))

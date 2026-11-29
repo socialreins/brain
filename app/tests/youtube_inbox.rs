@@ -474,6 +474,37 @@ async fn a_thread_whose_replies_were_cut_or_grew_is_read_again() {
 
 #[tokio::test]
 #[serial]
+async fn a_reply_to_our_own_reply_lands_under_the_top_level_comment() {
+    let e = env(false).await;
+    // Our reply came with the thread; YouTube says there is one more, a person answering it.
+    *e.mock.pages.lock().unwrap() = vec![(
+        String::new(),
+        json!({"items": [thread("UgxR1", "ann", "question", 2, vec![
+            comment("UgxR1.OURS", "us", "our answer", 2, Some("UgxR1"))], 2)]}),
+    )];
+    *e.mock.replies.lock().unwrap() = json!({"items": [
+        comment("UgxR1.OURS", "us", "our answer", 2, Some("UgxR1")),
+        comment("UgxR1.THEIRS", "bob", "and another thing", 1, Some("UgxR1"))]});
+    e.put(json!({"enabled": true})).await.assert_status_ok();
+    e.tick().await;
+    assert_eq!(e.mock.seen("GET", "/youtube/v3/comments").len(), 1);
+    // Both hang off the top-level comment, which is what a reply to a reply is here.
+    assert_eq!(
+        e.items().await,
+        vec![
+            ("UgxR1".into(), Some(VIDEO.into()), Some(VIDEO.into()), true),
+            (
+                "UgxR1.THEIRS".into(),
+                Some("UgxR1".into()),
+                Some(VIDEO.into()),
+                true
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+#[serial]
 async fn a_used_up_budget_stops_the_poll_until_the_pacific_day_turns() {
     let e = env(false).await;
     e.put(json!({"enabled": true, "daily_units": 20}))
