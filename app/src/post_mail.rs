@@ -6,6 +6,11 @@
 //! team's owners once, at most `PER_DAY` notices a team a day; the rest are only logged. A notice
 //! whose mail failed for every recipient (the mail provider is down) goes back and is tried again,
 //! `RETRIES` times at growing waits (`send_one`).
+//!
+//! Approvals mail through the same notices: a member's save that waits for approval tells the
+//! team's owners and admins (`queue_awaiting`), and a decision tells the post's author
+//! (`queue_decision`). One row per post and kind, so saving again while it still waits, or
+//! deciding again, sends nothing new.
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
 use uuid::Uuid;
 
@@ -28,6 +33,12 @@ pub enum Kind {
     Late,
     /// Its repeat rule could not make the next copy, so the series stopped.
     RepeatEnded,
+    /// A member saved it into a state that waits for an owner or admin's approval.
+    Awaiting,
+    /// An owner or admin approved it.
+    Approved,
+    /// An owner or admin asked for changes.
+    Rejected,
 }
 
 impl Kind {
@@ -37,13 +48,24 @@ impl Kind {
             Kind::Partial => "partial",
             Kind::Late => "late",
             Kind::RepeatEnded => "repeat_ended",
+            Kind::Awaiting => "awaiting_approval",
+            Kind::Approved => "approved",
+            Kind::Rejected => "rejected",
         }
     }
 
     fn parse(s: &str) -> Option<Self> {
-        [Kind::Failed, Kind::Partial, Kind::Late, Kind::RepeatEnded]
-            .into_iter()
-            .find(|k| k.as_str() == s)
+        [
+            Kind::Failed,
+            Kind::Partial,
+            Kind::Late,
+            Kind::RepeatEnded,
+            Kind::Awaiting,
+            Kind::Approved,
+            Kind::Rejected,
+        ]
+        .into_iter()
+        .find(|k| k.as_str() == s)
     }
 }
 
@@ -66,6 +88,47 @@ pub async fn queue(db: &impl ConnectionTrait, post: Uuid, kind: Kind) -> Result<
     db.execute_raw(stmt).await.map(|_| ())
 }
 
+/// Queues the notice that `post` waits for an owner or admin's approval, in the caller's
+/// transaction. One per post: a save of the same post while it still waits sends nothing new.
+pub async fn queue_awaiting(db: &impl ConnectionTrait, post: Uuid) -> Result<(), DbErr> {
+    let stmt = sql(
+        "INSERT INTO post_notices (post_id, team_id, kind) \
+         SELECT id, team_id, $2 FROM posts WHERE id = $1 AND approval = 'pending' \
+         ON CONFLICT (post_id, kind) DO NOTHING",
+        vec![post.into(), Kind::Awaiting.as_str().into()],
+    );
+    db.execute_raw(stmt).await.map(|_| ())
+}
+
+/// Queues the notice of a decision (`approve`, else changes requested), with the note and who
+/// decided, in the caller's transaction. One per post and decision: deciding again sends
+/// nothing new.
+pub async fn queue_decision(
+    db: &impl ConnectionTrait,
+    post: Uuid,
+    approve: bool,
+    note: Option<&str>,
+    by: Option<Uuid>,
+) -> Result<(), DbErr> {
+    let kind = if approve {
+        Kind::Approved
+    } else {
+        Kind::Rejected
+    };
+    let stmt = sql(
+        "INSERT INTO post_notices (post_id, team_id, kind, note, decided_by) \
+         SELECT id, team_id, $2, $3, $4 FROM posts WHERE id = $1 \
+         ON CONFLICT (post_id, kind) DO NOTHING",
+        vec![
+            post.into(),
+            kind.as_str().into(),
+            note.map(str::to_owned).into(),
+            by.into(),
+        ],
+    );
+    db.execute_raw(stmt).await.map(|_| ())
+}
+
 /// Claims the notices not sent yet (each by one instance, `sent_at` first) and mails them, one
 /// at a time. A notice is not mailed twice to anyone who got it; one that reached nobody because
 /// the mail provider failed is put back (`send_one`). Other errors are logged and the notice is lost.
@@ -75,7 +138,7 @@ pub async fn send_due(app: &AppState) {
            SELECT post_id, kind FROM post_notices WHERE sent_at IS NULL \
            AND (retry_at IS NULL OR retry_at <= now()) \
            ORDER BY created_at LIMIT 50 FOR UPDATE SKIP LOCKED) \
-         RETURNING post_id, team_id, kind, tries, sent_at",
+         RETURNING post_id, team_id, kind, tries, sent_at, note, decided_by",
         vec![],
     );
     let rows = match app.db.query_all_raw(claim).await {
@@ -89,26 +152,50 @@ pub async fn send_due(app: &AppState) {
             let kind: String = row.try_get("", "kind")?;
             let tries: i32 = row.try_get("", "tries")?;
             let claimed: chrono::DateTime<chrono::Utc> = row.try_get("", "sent_at")?;
-            Ok::<_, DbErr>((post, team, kind, (tries, claimed)))
+            let note: Option<String> = row.try_get("", "note")?;
+            let decided_by: Option<Uuid> = row.try_get("", "decided_by")?;
+            Ok::<_, DbErr>((post, team, kind, (tries, claimed), note, decided_by))
         })();
-        let Ok((post, team, kind, claim)) = got else {
+        let Ok((post, team, kind, (tries, claimed), note, decided_by)) = got else {
             continue;
         };
         let Some(kind) = Kind::parse(&kind) else {
             continue;
         };
-        if let Err(e) = send_one(app, post, team, (kind, claim)).await {
+        let queued = Queued {
+            kind,
+            tries,
+            claimed,
+            note,
+            decided_by,
+        };
+        if let Err(e) = send_one(app, post, team, queued).await {
             tracing::warn!(error = %e, %post, "post notice not sent");
         }
     }
 }
 
-async fn send_one(
-    app: &AppState,
-    post: Uuid,
-    team: Uuid,
-    (kind, (tries, claimed)): (Kind, (i32, chrono::DateTime<chrono::Utc>)),
-) -> Result<(), DbErr> {
+/// A claimed notice: what to say and what it was queued with.
+struct Queued {
+    kind: Kind,
+    /// Rounds where nobody got it, so far.
+    tries: i32,
+    /// The claim this round made (`post_notices.sent_at`) to give back only this one.
+    claimed: chrono::DateTime<chrono::Utc>,
+    /// A decision's note, as it was when decided.
+    note: Option<String>,
+    /// The owner or admin who decided, whom a decision does not mail.
+    decided_by: Option<Uuid>,
+}
+
+async fn send_one(app: &AppState, post: Uuid, team: Uuid, queued: Queued) -> Result<(), DbErr> {
+    let Queued {
+        kind,
+        tries,
+        claimed,
+        note,
+        decided_by,
+    } = queued;
     let cap = [(format!("post-mail:team:{team}"), PER_DAY)];
     let Some(hit) = rate_limit::daily_reserve(&app.db, &cap).await? else {
         tracing::info!(%post, %team, "post notice over the team's daily cap: not mailed");
@@ -117,8 +204,10 @@ async fn send_one(
     let found = app
         .db
         .query_one_raw(sql(
-            "SELECT p.platform, p.body, p.error, p.scheduled_at, p.number, COALESCE(t.slug, t.code) AS code FROM posts p \
-             JOIN teams t ON t.id = p.team_id WHERE p.id = $1",
+            "SELECT p.platform, p.body, p.error, p.scheduled_at, p.number, t.name AS team_name, \
+             COALESCE(u.name, '') AS author, COALESCE(t.slug, t.code) AS code FROM posts p \
+             JOIN teams t ON t.id = p.team_id LEFT JOIN users u ON u.id = p.created_by \
+             WHERE p.id = $1",
             vec![post.into()],
         ))
         .await?;
@@ -130,21 +219,24 @@ async fn send_one(
     let error: Option<String> = p.try_get("", "error")?;
     let code: String = p.try_get("", "code")?;
     let number: i64 = p.try_get("", "number")?;
-    // The author and the owners, each once; a member who left the team is not mailed.
-    let to = app
-        .db
-        .query_all_raw(sql(
-            "SELECT DISTINCT u.email FROM team_user m JOIN users u ON u.id = m.user_id \
-             WHERE m.team_id = $1 AND (m.role = 'owner' OR m.user_id = \
-               (SELECT created_by FROM posts WHERE id = $2)) ORDER BY u.email",
-            vec![team.into(), post.into()],
-        ))
-        .await?;
+    let team_name: String = p.try_get("", "team_name")?;
+    let author: String = p.try_get("", "author")?;
+    let to = recipients(app, post, team, kind, decided_by).await?;
     let link = format!("{}/t/{code}/posts/{number}", app.web_url);
-    let (subject, text) = compose(kind, &platform, &body, error.as_deref(), &link);
+    let (subject, text) = match kind {
+        Kind::Awaiting => compose_awaiting(&team_name, &author, number, &body, &link),
+        Kind::Approved | Kind::Rejected => compose_decision(
+            kind == Kind::Approved,
+            &platform,
+            number,
+            &body,
+            note.as_deref(),
+            &link,
+        ),
+        _ => compose(kind, &platform, &body, error.as_deref(), &link),
+    };
     let (mut sent, mut failed, mut down) = (0, 0, true);
-    for r in to {
-        let email: String = r.try_get("", "email")?;
+    for email in to {
         match app
             .mailer
             .send(&email, &subject, text.clone(), &app.web_url)
@@ -181,6 +273,112 @@ async fn send_one(
         }
     }
     Ok(())
+}
+
+/// Who a notice mails: the author and the owners for a failed, late or stopped post; the team's
+/// owners and admins for one waiting for approval, never its author; the author alone for a
+/// decision, never the owner or admin who made it. A member who left the team is not mailed.
+async fn recipients(
+    app: &AppState,
+    post: Uuid,
+    team: Uuid,
+    kind: Kind,
+    decided_by: Option<Uuid>,
+) -> Result<Vec<String>, DbErr> {
+    let stmt = match kind {
+        Kind::Awaiting => sql(
+            "SELECT DISTINCT u.email FROM team_user m JOIN users u ON u.id = m.user_id \
+             WHERE m.team_id = $1 AND m.role IN ('owner', 'admin') \
+             AND m.user_id IS DISTINCT FROM (SELECT created_by FROM posts WHERE id = $2) \
+             ORDER BY u.email",
+            vec![team.into(), post.into()],
+        ),
+        Kind::Approved | Kind::Rejected => sql(
+            "SELECT u.email FROM users u \
+             WHERE u.id = (SELECT created_by FROM posts WHERE id = $1) \
+             AND u.id IS DISTINCT FROM $2 ORDER BY u.email",
+            vec![post.into(), decided_by.into()],
+        ),
+        _ => sql(
+            "SELECT DISTINCT u.email FROM team_user m JOIN users u ON u.id = m.user_id \
+             WHERE m.team_id = $1 AND (m.role = 'owner' OR m.user_id = \
+               (SELECT created_by FROM posts WHERE id = $2)) ORDER BY u.email",
+            vec![team.into(), post.into()],
+        ),
+    };
+    app.db
+        .query_all_raw(stmt)
+        .await?
+        .iter()
+        .map(|r| r.try_get("", "email"))
+        .collect()
+}
+
+/// A post saved into a state that waits for an owner or admin: the team, who wrote it, its
+/// number, the first line of its text and the link.
+fn compose_awaiting(
+    team: &str,
+    author: &str,
+    number: i64,
+    body: &str,
+    link: &str,
+) -> (String, String) {
+    let author = if author.is_empty() {
+        "A member"
+    } else {
+        author
+    };
+    let snippet = one_line(body, 120);
+    let quoted = if snippet.is_empty() {
+        format!("Post #{number}.\n\n")
+    } else {
+        format!("Post #{number}: \"{snippet}\"\n\n")
+    };
+    (
+        format!("A post in {team} is waiting for approval"),
+        format!(
+            "{author} saved a post in {team} that waits for an owner or admin to approve it \
+             before it goes out.\n\n{quoted}Open the post:\n\n{link}\n"
+        ),
+    )
+}
+
+/// A decision on a post: the author hears it, with the reviewer's note when there is one.
+fn compose_decision(
+    approve: bool,
+    platform: &str,
+    number: i64,
+    body: &str,
+    note: Option<&str>,
+    link: &str,
+) -> (String, String) {
+    let network = crate::expiry::label(platform);
+    let snippet = one_line(body, 120);
+    let quoted = if snippet.is_empty() {
+        String::new()
+    } else {
+        format!("Post #{number}: \"{snippet}\"\n\n")
+    };
+    let note = note.map(|n| one_line(n, 500)).filter(|n| !n.is_empty());
+    let note = note.map_or(String::new(), |n| format!("Note:\n\n{n}\n\n"));
+    let (subject, lead) = if approve {
+        (
+            format!("Your {network} post was approved"),
+            format!("Your {network} post was approved. It will go out at its scheduled time."),
+        )
+    } else {
+        (
+            format!("Changes requested on your {network} post"),
+            format!(
+                "An owner or admin asked for changes on your {network} post. It will not go \
+                 out until it is approved."
+            ),
+        )
+    };
+    (
+        subject,
+        format!("{lead}\n\n{quoted}{note}Open the post:\n\n{link}\n"),
+    )
 }
 
 /// The subject and text of a notice. `error` names each failed account and why (`publish::settle`),
@@ -251,6 +449,8 @@ fn compose(
                  series stopped. Open the post and set it to repeat again."
             ),
         ),
+        // Approval notices have their own wording and never reach here.
+        Kind::Awaiting | Kind::Approved | Kind::Rejected => (String::new(), String::new()),
     };
     let lines = if kind == Kind::RepeatEnded {
         String::new()
@@ -310,5 +510,39 @@ mod tests {
         assert!(text.contains(&format!("\"{}...\"", "a".repeat(120))));
         assert!(!text.contains("failed"));
         assert_eq!(Kind::parse("late"), Some(Kind::Late));
+    }
+
+    #[test]
+    fn approval_notices_name_the_team_the_writer_and_the_link() {
+        let (subject, text) = compose_awaiting(
+            "Acme",
+            "Rae",
+            42,
+            "Line one\nsecond",
+            "https://app.test/t/abc/posts/42",
+        );
+        assert_eq!(subject, "A post in Acme is waiting for approval");
+        assert!(text.contains("Rae saved a post in Acme"), "{text}");
+        assert!(text.contains("Post #42: \"Line one second\""), "{text}");
+        assert!(
+            text.ends_with("https://app.test/t/abc/posts/42\n"),
+            "{text}"
+        );
+        // A post with no text still names its number, and an unknown author is "A member".
+        let (_, text) = compose_awaiting("Acme", "", 3, "  ", "l");
+        assert!(text.contains("A member saved a post in Acme"), "{text}");
+        assert!(text.contains("Post #3.\n\n"), "{text}");
+
+        let (subject, text) = compose_decision(true, "bluesky", 7, "Hi", None, "l");
+        assert_eq!(subject, "Your Bluesky post was approved");
+        assert!(text.contains("Post #7: \"Hi\""), "{text}");
+        assert!(!text.contains("Note:"), "{text}");
+
+        let (subject, text) = compose_decision(false, "x", 8, "Hi", Some("Say less"), "l");
+        assert_eq!(subject, "Changes requested on your X post");
+        assert!(text.contains("Note:\n\nSay less\n\n"), "{text}");
+        assert!(text.ends_with("l\n"), "{text}");
+        assert_eq!(Kind::parse("awaiting_approval"), Some(Kind::Awaiting));
+        assert_eq!(Kind::parse("rejected"), Some(Kind::Rejected));
     }
 }

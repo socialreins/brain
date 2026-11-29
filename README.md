@@ -1059,6 +1059,11 @@ and `approval_at`.
 - Switching `require_approval` off releases every `pending` post: they publish at their time
   (at once when it has passed), and new saves set `approval: null`. `rejected` posts stay held.
   A post scheduled before the switch went on has `approval: null` and is never held.
+- Mail: a member's save into `pending` mails the team's owners and admins (never the author)
+  once per post, with the team, who wrote it, the post's number, the first line of its text and
+  a link. An approve or reject mails the author once (the note too), never the person who
+  decided. Saving the same post again while it still waits sends nothing new, and neither does
+  deciding it again.
 
 ## Repeating posts
 

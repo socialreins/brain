@@ -21,8 +21,8 @@ use chrono::{DateTime, FixedOffset, SecondsFormat, Utc};
 use schemars::JsonSchema;
 use sea_orm::{
     sea_query::Query as Select, ActiveValue::Set, ColumnTrait, Condition, ConnectionTrait,
-    DatabaseTransaction, DbBackend, DbErr, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
-    QuerySelect, Statement, TransactionTrait,
+    DatabaseConnection, DatabaseTransaction, DbBackend, DbErr, EntityTrait, PaginatorTrait,
+    QueryFilter, QueryOrder, QuerySelect, Statement, TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
 use socialreins_core::post;
@@ -2104,6 +2104,10 @@ async fn store(
         ..Default::default()
     };
     let p = posts::Entity::insert(row).exec_with_returning(txn).await?;
+    // A member's scheduled post waits for an owner or admin: tell them once (post_mail).
+    if p.approval.as_deref() == Some("pending") {
+        crate::post_mail::queue_awaiting(txn, p.id).await?;
+    }
     if let Some(list) = input.list_id {
         if let Err(res) = lists::place(txn, a, list, &p, input.position).await? {
             return Ok(Err(res));
@@ -2536,6 +2540,10 @@ pub async fn update_post(app: &AppState, a: &Actor, id: Uuid, mut input: PostInp
             .await?;
         if done.rows_affected == 0 {
             return Ok(Err(reply(StatusCode::CONFLICT, "not_editable")));
+        }
+        // An edit that leaves it waiting for approval tells the owners and admins once.
+        if approval == Some("pending") {
+            crate::post_mail::queue_awaiting(&txn, id).await?;
         }
         // A post moved to another set leaves the lists tied to its old set.
         let leave = Statement::from_sql_and_values(
@@ -3208,9 +3216,10 @@ fn stored_note(note: Option<String>) -> Result<Option<String>, &'static str> {
 }
 
 /// Approves or rejects the caller's posts matching `which` that are `scheduled` and have an
-/// approval, in one statement, and returns them in creation order.
+/// approval, in one statement, and returns them in creation order. The notice to each post's
+/// author is queued in the same transaction, once per decision.
 async fn decide(
-    db: &impl ConnectionTrait,
+    db: &DatabaseConnection,
     a: &Actor,
     which: Condition,
     approve: bool,
@@ -3218,6 +3227,7 @@ async fn decide(
 ) -> Result<Vec<posts::Model>, DbErr> {
     let now = Utc::now().fixed_offset();
     let to = if approve { "approved" } else { "rejected" };
+    let txn = db.begin().await?;
     let mut rows = posts::Entity::update_many()
         .col_expr(posts::Column::Approval, to.into())
         .col_expr(posts::Column::ApprovalNote, note.into())
@@ -3230,9 +3240,20 @@ async fn decide(
         .filter(in_scope(a))
         .filter(posts::Column::Status.eq("scheduled"))
         .filter(posts::Column::Approval.is_not_null())
-        .exec_with_returning(db)
+        .exec_with_returning(&txn)
         .await?;
     rows.sort_by_key(|p| (p.created_at, p.id));
+    for p in &rows {
+        crate::post_mail::queue_decision(
+            &txn,
+            p.id,
+            approve,
+            p.approval_note.as_deref(),
+            p.approval_by,
+        )
+        .await?;
+    }
+    txn.commit().await?;
     Ok(rows)
 }
 

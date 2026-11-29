@@ -179,6 +179,7 @@ async fn collect(app: &AppState, from: DateTime<Utc>, now: DateTime<Utc>) -> Res
         .query_all_raw(sql(
             "SELECT n.kind, p.platform, count(*) AS n FROM post_notices n \
              JOIN posts p ON p.id = n.post_id WHERE n.created_at >= $1 AND n.created_at < $2 \
+             AND n.kind IN ('failed', 'partial', 'late', 'repeat_ended') \
              GROUP BY n.kind, p.platform",
             vec![from.into(), now.into()],
         ))
@@ -193,7 +194,9 @@ async fn collect(app: &AppState, from: DateTime<Utc>, now: DateTime<Utc>) -> Res
         .query_all_raw(sql(
             "SELECT n.kind, p.error, p.number, COALESCE(t.slug, t.code) AS team \
              FROM post_notices n JOIN posts p ON p.id = n.post_id JOIN teams t ON t.id = n.team_id \
-             WHERE n.created_at >= $1 AND n.created_at < $2 ORDER BY n.created_at DESC LIMIT $3",
+             WHERE n.created_at >= $1 AND n.created_at < $2 \
+             AND n.kind IN ('failed', 'partial', 'late', 'repeat_ended') \
+             ORDER BY n.created_at DESC LIMIT $3",
             vec![from.into(), now.into(), ROWS.into()],
         ))
         .await?;
