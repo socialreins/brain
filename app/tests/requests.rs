@@ -32196,6 +32196,440 @@ mod teams {
             }
         }
 
+        /// Mail about the inbox: an assignment to a teammate, and the team's daily waiting digest.
+        mod inbox_mail_api {
+            use super::*;
+            use sea_orm::{ConnectionTrait, DbBackend, Statement};
+
+            async fn on_mock() -> (TestServer, DatabaseConnection, AppState) {
+                let base = mock_bluesky().await;
+                let mut config = Config::from_env().expect("test config");
+                config.trust_proxy = true;
+                config.bluesky.appview = base.clone();
+                config.bluesky.plc = base;
+                config.bluesky.allow_insecure_pds = true;
+                let db = socialreins_brain::connect(&config)
+                    .await
+                    .expect("database reachable");
+                let state = AppState::new(db.clone(), &config);
+                let app = controllers::router(state.clone(), &config);
+                (TestServer::new(app).unwrap(), db, state)
+            }
+
+            /// An owner's team and one Bluesky account: (cookie, team id, team code, account id).
+            async fn owner(
+                s: &TestServer,
+                db: &DatabaseConnection,
+            ) -> (String, String, String, String) {
+                let (_, cookie, _) = user(s, db).await;
+                let me = current(s, &cookie).await;
+                let team = me["id"].as_str().unwrap().to_owned();
+                let code = me["code"].as_str().unwrap().to_owned();
+                let account = uuid::Uuid::now_v7().to_string();
+                exec(
+                    db,
+                    format!(
+                        "INSERT INTO social_accounts (id, team_id, provider, external_id, \
+                         access_token) VALUES ('{account}', '{team}', 'bluesky', 'ext-{account}', \
+                         decode('00', 'hex'))"
+                    ),
+                )
+                .await;
+                (cookie, team, code, account)
+            }
+
+            async fn exec(db: &DatabaseConnection, sql: String) {
+                db.execute_unprepared(&sql).await.unwrap();
+            }
+
+            /// One string out of one row of `sql` (`SELECT ... AS v`).
+            async fn value_of(db: &DatabaseConnection, sql: String) -> String {
+                db.query_one_raw(Statement::from_string(DbBackend::Postgres, sql))
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .try_get::<String>("", "v")
+                    .unwrap()
+            }
+
+            /// A stored item from `hours` ago: (id, number).
+            async fn item(
+                db: &DatabaseConnection,
+                team: &str,
+                account: &str,
+                kind: &str,
+                text: &str,
+                hours: i64,
+            ) -> (String, i64) {
+                let id = uuid::Uuid::now_v7().to_string();
+                exec(
+                    db,
+                    format!(
+                        "INSERT INTO inbox_items (id, team_id, social_account_id, platform, kind, \
+                         remote_id, author_id, author_handle, text, received_at) VALUES \
+                         ('{id}', '{team}', '{account}', 'bluesky', '{kind}', \
+                         'at://x/{id}', 'did:plc:x', 'fan.test', '{text}', \
+                         now() - interval '{hours} hours')"
+                    ),
+                )
+                .await;
+                let number = value_of(
+                    db,
+                    format!("SELECT number::text AS v FROM inbox_items WHERE id = '{id}'"),
+                )
+                .await
+                .parse()
+                .unwrap();
+                (id, number)
+            }
+
+            async fn email_of(db: &DatabaseConnection, user: &str) -> String {
+                value_of(
+                    db,
+                    format!("SELECT email AS v FROM users WHERE id = '{user}'"),
+                )
+                .await
+            }
+
+            async fn user_of(db: &DatabaseConnection, team: &str, role: &str) -> String {
+                value_of(
+                    db,
+                    format!(
+                        "SELECT user_id::text AS v FROM team_user WHERE team_id = '{team}' \
+                         AND role = '{role}' LIMIT 1"
+                    ),
+                )
+                .await
+            }
+
+            /// `state` with its mailer pointed at a fake Resend, and what that took.
+            async fn mail_to_fake(
+                state: &AppState,
+            ) -> (AppState, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
+                let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+                let log = seen.clone();
+                let app = axum::Router::new().route(
+                    "/emails",
+                    axum::routing::post(move |Json(body): Json<Value>| async move {
+                        log.lock().unwrap().push(body);
+                        Json(json!({"id": "x"}))
+                    }),
+                );
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let url = format!("http://{}/emails", listener.local_addr().unwrap());
+                tokio::spawn(async move { axum::serve(listener, app).await });
+                let mut state = state.clone();
+                state.mailer =
+                    socialreins_brain::mail::Mailer::resend_at(&url, "re_test", "b@example.com")
+                        .unwrap();
+                (state, seen)
+            }
+
+            /// The mail sent to `to`: `(subject, text)`.
+            fn mail_for(seen: &[Value], to: &str) -> Vec<(String, String)> {
+                seen.iter()
+                    .filter(|m| m["to"] == json!([to]))
+                    .map(|m| {
+                        let field = |k: &str| m[k].as_str().unwrap_or_default().to_owned();
+                        (field("subject"), field("text"))
+                    })
+                    .collect()
+            }
+
+            /// Marks every notice an earlier test left unsent as sent, so this test's round
+            /// mails only what it queues.
+            async fn quiet(db: &DatabaseConnection) {
+                exec(
+                    db,
+                    "UPDATE inbox_notices SET sent_at = now() WHERE sent_at IS NULL".to_owned(),
+                )
+                .await;
+            }
+
+            /// Clears the digests an earlier test left, and the day's bucket, so this test's
+            /// round queues only what it sets up.
+            async fn fresh_digests(db: &DatabaseConnection) {
+                exec(db, "DELETE FROM inbox_digests".to_owned()).await;
+                exec(
+                    db,
+                    "DELETE FROM rate_limit_hits WHERE bucket LIKE 'inbox-digest:%'".to_owned(),
+                )
+                .await;
+            }
+
+            /// A time past the digest's hour, so a round queues today's rows. Once 08:00 UTC has
+            /// passed it is simply now, so the 24 hour window holds what the test just stored.
+            fn digest_hour() -> chrono::DateTime<chrono::Utc> {
+                use chrono::Timelike;
+                let now = chrono::Utc::now();
+                if now.hour() >= 8 {
+                    return now;
+                }
+                let today = now.date_naive();
+                chrono::DateTime::from_naive_utc_and_offset(
+                    today.and_hms_opt(23, 0, 0).unwrap(),
+                    chrono::Utc,
+                )
+            }
+
+            async fn assign(
+                s: &TestServer,
+                cookie: &str,
+                id: &str,
+                body: Value,
+            ) -> axum_test::TestResponse {
+                req(s, Method::PATCH, &format!("/v1/inbox-items/{id}"), cookie)
+                    .json(&body)
+                    .await
+            }
+
+            /// A comment given to a teammate mails them once, with the network, the first line,
+            /// who gave it, the team and the item. The same assignee again and an unassign mail
+            /// nothing.
+            #[tokio::test]
+            #[serial]
+            async fn assigning_an_item_mails_the_assignee_once() {
+                let (s, db, state) = on_mock().await;
+                let (state, seen) = mail_to_fake(&state).await;
+                let (cookie, team, code, account) = owner(&s, &db).await;
+                let (_, member) = joined(&s, &db, &team, "member").await;
+                quiet(&db).await;
+                let owner_email = email_of(&db, &user_of(&db, &team, "owner").await).await;
+                let member_email = email_of(&db, &member.to_string()).await;
+                let owner_name = value_of(
+                    &db,
+                    format!(
+                        "SELECT name AS v FROM users WHERE id = '{}'",
+                        user_of(&db, &team, "owner").await
+                    ),
+                )
+                .await;
+                let team_name = value_of(
+                    &db,
+                    format!("SELECT name AS v FROM teams WHERE id = '{team}'"),
+                )
+                .await;
+                let (id, number) =
+                    item(&db, &team, &account, "comment", "Is this\n  in stock?", 1).await;
+
+                let res = assign(&s, &cookie, &id, json!({"assigned_to": member})).await;
+                assert_eq!(res.status_code(), 200, "{}", res.text());
+                socialreins_brain::inbox_mail::send_due(&state).await;
+                let mails = mail_for(&seen.lock().unwrap(), &member_email);
+                assert_eq!(mails.len(), 1, "{mails:?}");
+                let (subject, text) = &mails[0];
+                assert_eq!(
+                    subject,
+                    &format!("{owner_name} assigned you a comment on Bluesky")
+                );
+                assert!(
+                    text.contains(&format!(
+                        "{owner_name} assigned you a comment on Bluesky in {team_name}."
+                    )),
+                    "{text}"
+                );
+                assert!(text.contains("\"Is this in stock?\""), "{text}");
+                assert!(
+                    text.ends_with(&format!("/t/{code}/comments?item={number}\n")),
+                    "{text}"
+                );
+                assert!(mail_for(&seen.lock().unwrap(), &owner_email).is_empty());
+
+                // The same assignee again, and a second round of the queue: one mail.
+                let res = assign(&s, &cookie, &id, json!({"assigned_to": member})).await;
+                assert_eq!(res.status_code(), 200, "{}", res.text());
+                socialreins_brain::inbox_mail::send_due(&state).await;
+                assert_eq!(mail_for(&seen.lock().unwrap(), &member_email).len(), 1);
+
+                // Unassigning mails nobody.
+                let res = assign(&s, &cookie, &id, json!({"assigned_to": null})).await;
+                assert_eq!(res.status_code(), 200, "{}", res.text());
+                socialreins_brain::inbox_mail::send_due(&state).await;
+                assert_eq!(mail_for(&seen.lock().unwrap(), &member_email).len(), 1);
+
+                // A member hears when it is given to them again, once.
+                let res = assign(&s, &cookie, &id, json!({"assigned_to": member})).await;
+                assert_eq!(res.status_code(), 200, "{}", res.text());
+                socialreins_brain::inbox_mail::send_due(&state).await;
+                assert_eq!(mail_for(&seen.lock().unwrap(), &member_email).len(), 2);
+            }
+
+            /// Giving an item to yourself mails nobody, whether it was new or unassigned.
+            #[tokio::test]
+            #[serial]
+            async fn giving_an_item_to_yourself_mails_nobody() {
+                let (s, db, state) = on_mock().await;
+                let (state, seen) = mail_to_fake(&state).await;
+                let (cookie, team, _code, account) = owner(&s, &db).await;
+                quiet(&db).await;
+                let owner = user_of(&db, &team, "owner").await;
+                let owner_email = email_of(&db, &owner).await;
+                let (id, _) = item(&db, &team, &account, "mention", "Hello there", 1).await;
+                let res = assign(&s, &cookie, &id, json!({"assigned_to": owner})).await;
+                assert_eq!(res.status_code(), 200, "{}", res.text());
+                socialreins_brain::inbox_mail::send_due(&state).await;
+                assert!(mail_for(&seen.lock().unwrap(), &owner_email).is_empty());
+                let waiting = value_of(
+                    &db,
+                    format!("SELECT count(*)::text AS v FROM inbox_notices WHERE item_id = '{id}'"),
+                )
+                .await;
+                assert_eq!(waiting, "0");
+            }
+
+            /// A mail provider that answers 503 gives the notice back with a longer wait and it
+            /// is mailed on a later round, once.
+            #[tokio::test]
+            #[serial]
+            async fn a_mailer_that_is_down_keeps_the_assignment() {
+                let (s, db, state) = on_mock().await;
+                let app = axum::Router::new().route(
+                    "/emails",
+                    axum::routing::post(|| async {
+                        (axum::http::StatusCode::SERVICE_UNAVAILABLE, Json(json!({})))
+                    }),
+                );
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let url = format!("http://{}/emails", listener.local_addr().unwrap());
+                tokio::spawn(async move { axum::serve(listener, app).await });
+                let mut down = state.clone();
+                down.mailer =
+                    socialreins_brain::mail::Mailer::resend_at(&url, "re_test", "b@example.com")
+                        .unwrap();
+                let (cookie, team, _code, account) = owner(&s, &db).await;
+                let (_, member) = joined(&s, &db, &team, "member").await;
+                quiet(&db).await;
+                let member_email = email_of(&db, &member.to_string()).await;
+                let (id, _) = item(&db, &team, &account, "comment", "Anyone there?", 1).await;
+                let res = assign(&s, &cookie, &id, json!({"assigned_to": member})).await;
+                assert_eq!(res.status_code(), 200, "{}", res.text());
+                socialreins_brain::inbox_mail::send_due(&down).await;
+                let waiting = value_of(
+                    &db,
+                    format!(
+                        "SELECT count(*)::text AS v FROM inbox_notices WHERE item_id = '{id}' \
+                         AND sent_at IS NULL AND tries = 1 AND retry_at > now()"
+                    ),
+                )
+                .await;
+                assert_eq!(waiting, "1");
+
+                // The provider is back: the same row is mailed, once.
+                let (state, seen) = mail_to_fake(&state).await;
+                exec(
+                    &db,
+                    format!("UPDATE inbox_notices SET retry_at = now() WHERE item_id = '{id}'"),
+                )
+                .await;
+                socialreins_brain::inbox_mail::send_due(&state).await;
+                let mails = mail_for(&seen.lock().unwrap(), &member_email);
+                assert_eq!(mails.len(), 1, "{mails:?}");
+                assert!(mails[0].1.contains("\"Anyone there?\""), "{}", mails[0].1);
+            }
+
+            /// A team with waiting comments mails its owners and admins, once a day, with the
+            /// count, the oldest few, the unassigned count, the link and the zone.
+            #[tokio::test]
+            #[serial]
+            async fn the_waiting_digest_reaches_owners_and_admins_once() {
+                let (s, db, state) = on_mock().await;
+                let (state, seen) = mail_to_fake(&state).await;
+                let (_cookie, team, code, account) = owner(&s, &db).await;
+                let (_, _admin) = joined(&s, &db, &team, "admin").await;
+                let (_, _member) = joined(&s, &db, &team, "member").await;
+                fresh_digests(&db).await;
+                let owner_email = email_of(&db, &user_of(&db, &team, "owner").await).await;
+                let admin_email = email_of(&db, &user_of(&db, &team, "admin").await).await;
+                let member_email = email_of(&db, &user_of(&db, &team, "member").await).await;
+                let team_name = value_of(
+                    &db,
+                    format!("SELECT name AS v FROM teams WHERE id = '{team}'"),
+                )
+                .await;
+                item(&db, &team, &account, "comment", "Is this in stock?", 3).await;
+                item(&db, &team, &account, "mention", "Any update?", 5).await;
+                item(&db, &team, &account, "dm", "Private thing", 1).await;
+                item(&db, &team, &account, "comment", "Two days old", 48).await;
+
+                socialreins_brain::inbox_mail::queue_digests(&state, digest_hour())
+                    .await
+                    .unwrap();
+                socialreins_brain::inbox_mail::send_digests(&state).await;
+                for email in [&owner_email, &admin_email] {
+                    let mails = mail_for(&seen.lock().unwrap(), email);
+                    assert_eq!(mails.len(), 1, "{email}: {mails:?}");
+                    let (subject, text) = &mails[0];
+                    assert_eq!(
+                        subject,
+                        &format!("2 waiting unanswered comments and mentions in {team_name}")
+                    );
+                    assert!(
+                        text.contains(&format!(
+                            "{team_name} has 2 unanswered comments and mentions"
+                        )),
+                        "{text}"
+                    );
+                    assert!(text.contains("- Bluesky: \"Is this in stock?\""), "{text}");
+                    assert!(text.contains("- Bluesky: \"Any update?\""), "{text}");
+                    assert!(!text.contains("Two days old"), "{text}");
+                    assert!(!text.contains("Private thing"), "{text}");
+                    assert!(text.contains("2 of them are assigned to nobody."), "{text}");
+                    assert!(text.contains("08:00 UTC"), "{text}");
+                    assert!(
+                        text.contains(&format!("/t/{code}/comments?answer=unanswered\n")),
+                        "{text}"
+                    );
+                }
+                assert!(mail_for(&seen.lock().unwrap(), &member_email).is_empty());
+
+                // The same day again: no second mail.
+                socialreins_brain::inbox_mail::queue_digests(&state, digest_hour())
+                    .await
+                    .unwrap();
+                socialreins_brain::inbox_mail::send_digests(&state).await;
+                assert_eq!(mail_for(&seen.lock().unwrap(), &owner_email).len(), 1);
+                assert_eq!(mail_for(&seen.lock().unwrap(), &admin_email).len(), 1);
+            }
+
+            /// A team with nothing waiting is not mailed.
+            #[tokio::test]
+            #[serial]
+            async fn a_team_with_nothing_waiting_is_not_mailed() {
+                let (s, db, state) = on_mock().await;
+                let (state, seen) = mail_to_fake(&state).await;
+                let (_cookie, team, _code, _account) = owner(&s, &db).await;
+                fresh_digests(&db).await;
+                let owner_email = email_of(&db, &user_of(&db, &team, "owner").await).await;
+                socialreins_brain::inbox_mail::queue_digests(&state, digest_hour())
+                    .await
+                    .unwrap();
+                socialreins_brain::inbox_mail::send_digests(&state).await;
+                assert!(mail_for(&seen.lock().unwrap(), &owner_email).is_empty());
+            }
+
+            /// An item answered after the digest was queued is not counted, and mails nobody.
+            #[tokio::test]
+            #[serial]
+            async fn an_item_answered_before_the_run_is_not_counted() {
+                let (s, db, state) = on_mock().await;
+                let (state, seen) = mail_to_fake(&state).await;
+                let (_cookie, team, _code, account) = owner(&s, &db).await;
+                fresh_digests(&db).await;
+                let owner_email = email_of(&db, &user_of(&db, &team, "owner").await).await;
+                let (id, _) = item(&db, &team, &account, "comment", "Answered soon", 1).await;
+                socialreins_brain::inbox_mail::queue_digests(&state, digest_hour())
+                    .await
+                    .unwrap();
+                exec(
+                    &db,
+                    format!("UPDATE inbox_items SET replied_at = now() WHERE id = '{id}'"),
+                )
+                .await;
+                socialreins_brain::inbox_mail::send_digests(&state).await;
+                assert!(mail_for(&seen.lock().unwrap(), &owner_email).is_empty());
+            }
+        }
+
         /// `/v1/api-tokens` and bearer access to `/v1/me`, sets, connections and posts.
         mod api_tokens_api {
             use super::*;

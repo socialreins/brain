@@ -267,6 +267,8 @@ pub const NOT_EXPORTED: &[&str] = &[
     "credit_takebacks",
     "idempotency_keys",
     "inbox_actions",
+    "inbox_digests",
+    "inbox_notices",
     "media_uploads",
     "meta_picks",
     "oauth_states",

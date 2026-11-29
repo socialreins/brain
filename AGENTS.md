@@ -330,6 +330,20 @@ cargo run -p socialreins-brain
   in UTC and the mail says so, and a second round the same day sends nothing. The operator digest
   reads only `post_notices`, so these are never counted. In the account
   export: an owner or admin gets the team's tasks, a plain member the ones they made or were given.
+- `app/src/inbox_mail.rs`: mail about the inbox. Assigning a comment, mention or DM to someone new
+  queues an `inbox_notices` row in the change's own transaction (`PATCH /v1/inbox-items/{id}`,
+  scheduler loop `inbox mail`): the new assignee is mailed the network, the first line, who gave
+  it, the team and a link to the item (Comments for a comment or mention, the inbox for a DM).
+  Assigning it to yourself, unassigning it and a change that keeps the assignee queue nothing,
+  and a notice whose item was since unassigned or given to someone else is not sent. Besides
+  that, one waiting digest a team a day (`inbox_mail::digest`, scheduler loop `inbox digest`,
+  every 10 minutes) queues an `inbox_digests` row a team at 08:00 UTC, unique on the team and the
+  day, and mails the team's owners and admins from the same claim and retry path: the count of
+  unanswered comments and mentions from the last 24 hours, the three oldest with network, first
+  line and age, how many are assigned to nobody, and `/t/<team>/comments?answer=unanswered`. A
+  team with none is not mailed, an item answered before the mail goes out is not counted, the
+  times are counted in UTC and the mail says so, and a second round the same day sends nothing.
+  Both use the post notice retries, so a mailer outage loses nothing.
 - `app/src/controllers/library.rs`: the media library (`media_library`, URLs only, unique per team,
   at most 1000) and snippets (`snippets`, `caption`, `hashtags` or `reply`, a saved inbox reply; name unique per team and kind
   ignoring case, at most 500). Team assets: every member and whole-team token writes them; a set

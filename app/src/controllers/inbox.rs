@@ -1923,12 +1923,46 @@ async fn change_item(
                 return Ok(Err(unprocessable("invalid_assignee")));
             }
         }
+        // The item a DM conversation changes, or `None` for a single item.
+        let conversation = if input.conversation {
+            match find_item(&txn, t.team.id, id).await? {
+                Some(item) => Some(item),
+                None => return Ok(Ok(None)),
+            }
+        } else {
+            None
+        };
+        // Giving it to someone new mails them once (inbox_mail), queued with the change. For a
+        // DM conversation the oldest item that was not already theirs is the one mailed about.
+        let notice = match input.assigned_to {
+            Some(Some(user)) => {
+                let candidates = match &conversation {
+                    Some(item) => {
+                        inbox_items::Entity::find()
+                            .filter(conversation_of(item))
+                            .filter(inbox_items::Column::Kind.is_in(["comment", "mention", "dm"]))
+                            .order_by_asc(inbox_items::Column::ReceivedAt)
+                            .all(&txn)
+                            .await?
+                    }
+                    None => {
+                        inbox_items::Entity::find()
+                            .filter(inbox_items::Column::Id.eq(id))
+                            .filter(inbox_items::Column::TeamId.eq(t.team.id))
+                            .all(&txn)
+                            .await?
+                    }
+                };
+                candidates
+                    .into_iter()
+                    .find(|i| i.assigned_to != Some(user))
+                    .map(|item| (item.id, user))
+            }
+            _ => None,
+        };
         let mut change = inbox_items::Entity::update_many();
-        if input.conversation {
-            let Some(item) = find_item(&txn, t.team.id, id).await? else {
-                return Ok(Ok(None));
-            };
-            change = change.filter(conversation_of(&item));
+        if let Some(item) = &conversation {
+            change = change.filter(conversation_of(item));
         } else {
             change = change
                 .filter(inbox_items::Column::Id.eq(id))
@@ -1947,10 +1981,15 @@ async fn change_item(
             );
         }
         let done = change.exec(&txn).await?;
-        txn.commit().await?;
         if done.rows_affected == 0 {
             return Ok(Ok(None));
         }
+        // Queued after the change, so the notice reads the new assignee; the guard above means
+        // only an item that was not already theirs is mailed about.
+        if let Some((item, user)) = notice {
+            crate::inbox_mail::queue_assigned(&txn, item, user, Some(t.current.0.id)).await?;
+        }
+        txn.commit().await?;
         Ok::<_, DbErr>(Ok(match find_item(&app.db, t.team.id, id).await? {
             Some(i) => Some(item_json(&app.db, i, app.meta.human_agent).await?),
             None => None,
