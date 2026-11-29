@@ -108,6 +108,16 @@ impl Attachment {
     }
 }
 
+/// The body of an item that carries only files (a photo, sticker or video and no words), so the
+/// list, the reader and the counts show it like any other item.
+pub const ATTACHMENT_ONLY: &str = "[attachment]";
+
+/// Whether `text` is only `ATTACHMENT_ONLY`: nothing the person wrote, so nothing to read a
+/// keyword in and nothing to hand an AI as their message.
+pub fn attachment_only(text: &str) -> bool {
+    text.trim() == ATTACHMENT_ONLY
+}
+
 /// Platforms whose accounts have an inbox.
 pub const INBOX_PLATFORMS: [&str; 6] = [
     "bluesky",

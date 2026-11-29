@@ -226,7 +226,11 @@ cargo run -p socialreins-brain
   `social_accounts.meta_synced_at`) reads the last 7 days of a Page's posts and comments, an
   Instagram account's media and comments, and the conversations (`meta_inbox::backfill`), so a
   webhook outage or a new connection leaves no hole; items older than a day are marked
-  `automated_at`, so no automation answers them. `POST /v1/inbox-items/{id}/moderate` hides,
+  `automated_at`, so no automation answers them. A comment or DM with no text but a photo,
+  sticker or video is still an item: its files are read (the listed conversation asks for
+  `attachments{...}` too), its body is empty so the reader names the file, or
+  `inbox::ATTACHMENT_ONLY` when nothing can be shown; a placeholder matches no keyword and an
+  AI step is told the kind instead of reading it. `POST /v1/inbox-items/{id}/moderate` hides,
   deletes or likes a Meta comment (`meta_inbox::moderate`; what was done is kept in
   `inbox_items.moderation`); a person's DM reply after 24 hours goes out with the HUMAN_AGENT tag
   only with `META_HUMAN_AGENT`.
