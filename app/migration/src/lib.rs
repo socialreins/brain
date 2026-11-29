@@ -114,7 +114,8 @@ mod m20270128_000001_testimonial_wall;
 mod m20270129_000001_user_terms;
 mod m20270130_000001_tasks;
 mod m20270130_000002_approval_notices;
-mod m20270131_000001_task_notices;
+mod m20270131_000001_wall_reports;
+mod m20270132_000001_task_notices;
 mod url_numbers;
 
 pub struct Migrator;
@@ -237,7 +238,8 @@ impl MigratorTrait for Migrator {
             Box::new(m20270129_000001_user_terms::Migration),
             Box::new(m20270130_000001_tasks::Migration),
             Box::new(m20270130_000002_approval_notices::Migration),
-            Box::new(m20270131_000001_task_notices::Migration),
+            Box::new(m20270131_000001_wall_reports::Migration),
+            Box::new(m20270132_000001_task_notices::Migration),
             // inject-above (do not remove this comment)
         ]
     }

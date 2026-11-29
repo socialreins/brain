@@ -25,6 +25,7 @@ use super::{
     api_tokens::{refuses_set_token, Actor},
     auth::{internal, Body},
     idempotency::IDEMPOTENCY,
+    pages::{checked_report, NewReport},
     waitlist::{error, Error},
 };
 use crate::{
@@ -440,7 +441,8 @@ const WALL_MAX: u64 = 200;
 
 /// Public: the wall of a team, named by its address (slug, else code): the testimonials it chose
 /// to put on it, newest first, for `/wall/<team>` in the web app. `404` for an address that is no
-/// team's; a team with nothing on its wall answers an empty list. Limited per IP.
+/// team's, or a wall an admin took down (`teams.wall_hidden`); a team with nothing on its wall
+/// answers an empty list. Limited per IP.
 #[utoipa::path(get, path = "/public/testimonials/{team}", tag = "testimonials",
     params(("team" = String, Path)),
     responses((status = 200, body = Wall,
@@ -459,8 +461,9 @@ async fn wall(
         return not_found();
     }
     let found = async {
-        // A slug never equals a code (`insert_team`), and the code wins if one ever did.
-        let sql = "SELECT * FROM teams WHERE code = $1 OR lower(slug) = $1 \
+        // A slug never equals a code (`insert_team`), and the code wins if one ever did. A wall
+        // an admin took down is no wall at all.
+        let sql = "SELECT * FROM teams WHERE (code = $1 OR lower(slug) = $1) AND NOT wall_hidden \
                    ORDER BY (code = $1) DESC LIMIT 1";
         let stmt = Statement::from_sql_and_values(DbBackend::Postgres, sql, [named.into()]);
         let Some(row) = teams::Entity::find()
@@ -504,10 +507,135 @@ async fn wall(
     }
 }
 
+/// Reports a day: from one IP address, about one wall, and in all. The IP address has the same
+/// 5 an hour as the page report, through the contact form's limit.
+const WALL_REPORTS_PER_IP: i64 = 10;
+const WALL_REPORTS_PER_WALL: i64 = 20;
+const WALL_REPORTS_PER_DAY: i64 = 200;
+
+/// Public: reports the wall of `team` (slug or code) to the operators ("Report this wall" on
+/// `/wall/<team>`). The report is stored and mailed to `CONTACT_TO`; an admin can then take the
+/// wall down (`PUT /admin/walls/{team}/takedown`). `404` unless that team has a wall an admin has
+/// not taken down. `422 invalid_reason`, `invalid_message`, `invalid_email`; `429` past 5 an hour
+/// for an address (the contact form's limit). Past the daily caps (10 a day for an address, 20 for
+/// a wall, 200 in all) the report is still stored and shown to admins, only the mail is not sent.
+/// One reporter (their email) reports one wall once: a repeat is accepted and stored once.
+#[utoipa::path(post, path = "/public/testimonials/{team}/report", tag = "testimonials",
+    params(("team" = String, Path)), request_body = NewReport,
+    responses((status = 202, body = serde_json::Value), (status = 400, body = Error),
+        (status = 404, body = Error), (status = 413, body = Error), (status = 415, body = Error),
+        (status = 422, body = Error), (status = 429, body = Error), (status = 500, body = Error),
+        (status = 503, body = Error)))]
+async fn report_wall(
+    State(app): State<AppState>,
+    ClientIp(ip): ClientIp,
+    Path(team): Path<String>,
+    request: axum::extract::Request,
+) -> Response {
+    use axum::extract::FromRequest;
+    if !app.contact_limiter.allow(&app.db, ip).await {
+        return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+    }
+    let body = match Json::<NewReport>::from_request(request, &()).await {
+        Ok(Json(body)) => body,
+        Err(r) => return super::waitlist::rejected(&r).into_response(),
+    };
+    let (message, contact) = match checked_report(&body) {
+        Ok(checked) => checked,
+        Err(code) => return reply(StatusCode::UNPROCESSABLE_ENTITY, code),
+    };
+    if let Err(r) =
+        crate::turnstile::check(app.turnstile.as_ref(), body.turnstile_token.as_deref(), ip).await
+    {
+        return r.into_response();
+    }
+    let named = team.trim().to_ascii_lowercase();
+    if team::parse_code(&named).is_none() && team::slug(&named).is_err() {
+        return not_found();
+    }
+    let found = async {
+        let sql = "SELECT * FROM teams WHERE (code = $1 OR lower(slug) = $1) AND NOT wall_hidden \
+                   ORDER BY (code = $1) DESC LIMIT 1";
+        let stmt = Statement::from_sql_and_values(DbBackend::Postgres, sql, [named.into()]);
+        teams::Entity::find().from_raw_sql(stmt).one(&app.db).await
+    };
+    let row = match found.await {
+        Ok(Some(row)) => row,
+        Ok(None) => return not_found(),
+        Err(e) => return internal(e, "report wall read"),
+    };
+    let address = row.slug.clone().unwrap_or_else(|| row.code.clone());
+    // The same reporter and the same wall is one report: the address is normalised already.
+    let sql = "INSERT INTO page_reports (id, kind, target, team_id, reason, message, contact) \
+               VALUES ($1, 'wall', $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING";
+    let values = [
+        Uuid::now_v7().into(),
+        address.clone().into(),
+        row.id.into(),
+        body.reason.clone().into(),
+        message.clone().into(),
+        contact.clone().into(),
+    ];
+    match app
+        .db
+        .execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            sql,
+            values,
+        ))
+        .await
+    {
+        Ok(done) if done.rows_affected() == 0 => {
+            return (StatusCode::ACCEPTED, Json(json!({}))).into_response()
+        }
+        Ok(_) => {}
+        Err(e) => return internal(e, "wall report insert"),
+    }
+    // The report is stored whatever happens next, so a flood cannot silence real reports; the caps
+    // only decide whether it is also mailed (the admin list always has it).
+    let mut caps = vec![
+        (
+            format!("wall-report:wall:{}", row.id),
+            WALL_REPORTS_PER_WALL,
+        ),
+        ("wall-report:all".to_owned(), WALL_REPORTS_PER_DAY),
+    ];
+    if let Some(ip) = ip {
+        let key = format!("wall-report:ip:{}", crate::rate_limit::bucket(ip));
+        caps.push((key, WALL_REPORTS_PER_IP));
+    }
+    let mailed = match crate::rate_limit::daily_reserve(&app.db, &caps).await {
+        Ok(slot) => slot.is_some(),
+        Err(e) => {
+            tracing::error!(error = %e, "wall report cap not read");
+            false
+        }
+    };
+    if let (true, Some(to)) = (mailed, app.contact_to.clone()) {
+        let text = format!(
+            "Wall: {}/wall/{address}\nTeam: {}\nReason: {}\nFrom: {}\n\n{message}\n\nTake it down in the admin console: {}/admin/reports\n",
+            app.web_url,
+            team::inert(&row.name),
+            body.reason,
+            contact.as_deref().unwrap_or("not given"),
+            app.web_url,
+        );
+        let subject = format!("Wall report ({}): {address}", body.reason);
+        let sent = app
+            .mailer
+            .send_reply_to(&to, contact.as_deref(), &subject, text);
+        if let Err(e) = sent.await {
+            // The report is stored, so the admin list has it.
+            tracing::error!(error = %e, "wall report mail not sent");
+        }
+    }
+    (StatusCode::ACCEPTED, Json(json!({}))).into_response()
+}
+
 /// `/testimonials` routes; a set-scoped token is `403 team_token_required` on each.
 pub fn api() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(index, create))
         .routes(routes!(update, destroy))
-        .routes(routes!(wall))
+        .routes(routes!(wall, report_wall))
 }

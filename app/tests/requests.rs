@@ -32891,6 +32891,13 @@ mod teams {
                     s.get(&format!("/v1/public/pages/{code}")).await
                 }
 
+                async fn wall_status(s: &TestServer, named: &str) -> u16 {
+                    s.get(&format!("/v1/public/testimonials/{named}"))
+                        .await
+                        .status_code()
+                        .as_u16()
+                }
+
                 async fn pages_on(s: &TestServer, cookie: &str, on: bool) -> Value {
                     let res = req(s, Method::PATCH, "/v1/team", cookie)
                         .json(&json!({"public_pages": on}))
@@ -33339,7 +33346,8 @@ mod teams {
                     let list = list.json::<Value>();
                     let all = list["reports"].as_array().unwrap();
                     let row = all.iter().find(|r| r["reason"] == "phishing").unwrap();
-                    assert_eq!(row["code"], code.as_str());
+                    assert_eq!(row["kind"], "page");
+                    assert_eq!(row["target"], code.as_str());
                     assert_eq!(row["message"], "asks for passwords");
                     // The first one, the four more the address got through, and the capped one.
                     assert_eq!(row["reports"], 6);
@@ -33367,6 +33375,222 @@ mod teams {
                         &admin,
                     )
                     .json(&json!({"taken_down": true}))
+                    .await;
+                    assert_eq!(res.status_code(), 404);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_wall_can_be_reported_and_a_duplicate_is_stored_once() {
+                    let (s, db, seen) = with_mail(None).await;
+                    let (owner, _, _) = owner_with_account(&s, &db).await;
+                    let me = current(&s, &owner).await;
+                    let code = me["code"].as_str().unwrap().to_owned();
+                    let name = me["name"].as_str().unwrap().to_owned();
+                    // Daily caps outlive a run, so each run speaks from its own addresses.
+                    let b = uuid::Uuid::now_v7().into_bytes();
+                    let net = format!("10.{}.{}", b[14], b[15]);
+                    let report = |named: &str, body: Value, ip: &str| {
+                        s.post(&format!("/v1/public/testimonials/{named}/report"))
+                            .add_header("x-forwarded-for", ip.to_owned())
+                            .json(&body)
+                    };
+                    // A wall with nothing on it is still a wall; a stranger address is not.
+                    assert_eq!(
+                        s.get(&format!("/v1/public/testimonials/{code}"))
+                            .await
+                            .status_code(),
+                        200
+                    );
+                    assert_eq!(
+                        report("nosuchteam", json!({"reason": "spam"}), &format!("{net}.1"))
+                            .await
+                            .status_code(),
+                        404
+                    );
+                    for (bad, why) in [
+                        (json!({"reason": "rude"}), "invalid_reason"),
+                        (
+                            json!({"reason": "spam", "message": "x".repeat(1001)}),
+                            "invalid_message",
+                        ),
+                        (json!({"reason": "spam", "email": "nope"}), "invalid_email"),
+                    ] {
+                        let res = report(&code, bad, &format!("{net}.2")).await;
+                        assert_eq!(res.status_code(), 422);
+                        assert_eq!(res.json::<Value>()["error"], why);
+                    }
+
+                    let before = seen.lock().unwrap().len();
+                    let res = report(
+                        &code,
+                        json!({"reason": "phishing", "message": "asks for passwords",
+                            "email": "Reporter@Example.com"}),
+                        &format!("{net}.3"),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 202, "{}", res.text());
+                    let sent = seen.lock().unwrap()[before..].to_vec();
+                    assert_eq!(sent.len(), 1, "{sent:?}");
+                    let mail = sent[0].to_string();
+                    assert!(
+                        mail.contains("ops@example.com")
+                            && mail.contains(&format!("Wall: http://localhost:3000/wall/{code}"))
+                    );
+                    assert!(
+                        mail.contains("asks for passwords")
+                            && mail.contains("reporter@example.com"),
+                        "{mail}"
+                    );
+                    async fn count(db: &DatabaseConnection, target: &str) -> i64 {
+                        db.query_one_raw(sea_orm::Statement::from_sql_and_values(
+                            sea_orm::DbBackend::Postgres,
+                            "SELECT count(*)::bigint AS n FROM page_reports \
+                             WHERE kind = 'wall' AND target = $1",
+                            [target.to_owned().into()],
+                        ))
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .try_get::<i64>("", "n")
+                        .unwrap()
+                    }
+                    assert_eq!(count(&db, &code).await, 1);
+
+                    // The same reporter and wall is one report, and is mailed once.
+                    let res = report(
+                        &code,
+                        json!({"reason": "spam", "email": "reporter@example.com"}),
+                        &format!("{net}.4"),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 202, "{}", res.text());
+                    assert_eq!(seen.lock().unwrap().len(), before + 1, "one mail");
+                    assert_eq!(count(&db, &code).await, 1);
+                    // Someone else reporting it is a second report.
+                    let res = report(
+                        &code,
+                        json!({"reason": "other", "email": "other@example.com"}),
+                        &format!("{net}.5"),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 202, "{}", res.text());
+                    assert_eq!(count(&db, &code).await, 2);
+
+                    let admin = sign_in(&s, &db, PAGES_ADMIN).await.unwrap();
+                    let list = req(&s, Method::GET, "/v1/admin/page-reports", &admin).await;
+                    list.assert_status_ok();
+                    let list = list.json::<Value>();
+                    let row = list["reports"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|r| {
+                            r["kind"] == "wall"
+                                && r["target"] == code.as_str()
+                                && r["reason"] == "phishing"
+                        })
+                        .unwrap();
+                    assert_eq!(row["team"], name);
+                    assert_eq!(row["reports"], 2);
+                    assert_eq!(row["taken_down"], false);
+                    assert_eq!(row["reason"], "phishing");
+                    assert_eq!(row["message"], "asks for passwords");
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn an_admin_takes_a_wall_down_and_brings_it_back() {
+                    let (s, db, _) = with_mail(None).await;
+                    let (owner, _, _) = owner_with_account(&s, &db).await;
+                    let code = current(&s, &owner).await["code"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                    // Daily caps outlive a run, so each run speaks from its own addresses.
+                    let b = uuid::Uuid::now_v7().into_bytes();
+                    let net = format!("10.{}.{}", b[14], b[15]);
+                    assert_eq!(wall_status(&s, &code).await, 200);
+                    let takedown = |cookie: &str, hidden: bool| {
+                        req(
+                            &s,
+                            Method::PUT,
+                            &format!("/v1/admin/walls/{code}/takedown"),
+                            cookie,
+                        )
+                        .json(&json!({"hidden": hidden}))
+                    };
+                    // Only an admin, and the team cannot do it from its own routes.
+                    assert_eq!(takedown(&owner, true).await.status_code(), 403);
+                    assert_eq!(wall_status(&s, &code).await, 200);
+                    // One report first, so the console has a row to show.
+                    let res = s
+                        .post(&format!("/v1/public/testimonials/{code}/report"))
+                        .add_header("x-forwarded-for", format!("{net}.8"))
+                        .json(&json!({"reason": "spam", "email": "watcher@example.com"}))
+                        .await;
+                    assert_eq!(res.status_code(), 202, "{}", res.text());
+                    let admin = sign_in(&s, &db, PAGES_ADMIN).await.unwrap();
+                    assert_eq!(takedown(&admin, true).await.status_code(), 204);
+                    assert_eq!(wall_status(&s, &code).await, 404);
+                    // No report reaches a wall that is down.
+                    let res = s
+                        .post(&format!("/v1/public/testimonials/{code}/report"))
+                        .add_header("x-forwarded-for", format!("{net}.9"))
+                        .json(&json!({"reason": "spam"}))
+                        .await;
+                    assert_eq!(res.status_code(), 404);
+                    // The console's row says so, and the date is kept.
+                    let list = req(&s, Method::GET, "/v1/admin/page-reports", &admin).await;
+                    list.assert_status_ok();
+                    let list = list.json::<Value>();
+                    let row = list["reports"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|r| r["kind"] == "wall" && r["target"] == code.as_str())
+                        .unwrap();
+                    assert_eq!(row["taken_down"], true);
+                    let row = db
+                        .query_one_raw(sea_orm::Statement::from_sql_and_values(
+                            sea_orm::DbBackend::Postgres,
+                            "SELECT wall_hidden, wall_hidden_at IS NOT NULL AS dated \
+                             FROM teams WHERE code = $1",
+                            [code.clone().into()],
+                        ))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    assert!(row.try_get::<bool>("", "wall_hidden").unwrap());
+                    assert!(row.try_get::<bool>("", "dated").unwrap());
+                    // Bring back: the wall answers again, and the date is gone.
+                    assert_eq!(takedown(&admin, false).await.status_code(), 204);
+                    assert_eq!(wall_status(&s, &code).await, 200);
+                    let row = db
+                        .query_one_raw(sea_orm::Statement::from_sql_and_values(
+                            sea_orm::DbBackend::Postgres,
+                            "SELECT wall_hidden, wall_hidden_at IS NOT NULL AS dated \
+                             FROM teams WHERE code = $1",
+                            [code.clone().into()],
+                        ))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    assert!(!row.try_get::<bool>("", "wall_hidden").unwrap());
+                    assert!(!row.try_get::<bool>("", "dated").unwrap());
+                    assert_eq!(
+                        takedown(&admin, true).await.status_code(),
+                        204,
+                        "back and down again"
+                    );
+                    assert_eq!(takedown(&admin, false).await.status_code(), 204);
+                    let res = req(
+                        &s,
+                        Method::PUT,
+                        "/v1/admin/walls/nosuchteam/takedown",
+                        &admin,
+                    )
+                    .json(&json!({"hidden": true}))
                     .await;
                     assert_eq!(res.status_code(), 404);
                 }
