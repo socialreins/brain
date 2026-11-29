@@ -155,6 +155,22 @@ pub fn spawn(app: AppState) {
     start("task mail", min, &app, |app| async move {
         crate::task_mail::send_due(&app).await;
     });
+    // Mail about a comment, mention or DM given to someone (`inbox_mail`), queued by its change.
+    start("inbox mail", min, &app, |app| async move {
+        crate::inbox_mail::send_due(&app).await;
+    });
+    // One waiting digest a team a day for comments and mentions still unanswered (`inbox_mail`):
+    // the round that queues them is at 08:00 UTC, and each round also retries a refused mail.
+    start(
+        "inbox digest",
+        Duration::from_secs(10 * 60),
+        &app,
+        |app| async move {
+            if let Err(e) = crate::inbox_mail::digest(&app).await {
+                tracing::warn!(error = %e, "inbox digest failed");
+            }
+        },
+    );
     // One reminder a person a day for tasks due today or overdue (`task_mail`): the round that
     // queues them is at 08:00 UTC, and each round also retries a mail the provider refused.
     start(
