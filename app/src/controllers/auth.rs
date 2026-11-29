@@ -1,8 +1,8 @@
 //! Sign-in by magic link and server-side sessions.
 //!
 //! `POST /auth/link` emails a link, `GET /auth/magic/{token}` shows a sign-in button that posts
-//! it to `POST /auth/magic`, which uses it once and sets the session cookie, `GET /auth/me` returns the signed-in user, `PATCH /auth/me` renames them, `POST /auth/logout`
-//! ends it.
+//! it to `POST /auth/magic`, which uses it once and sets the session cookie, `GET /auth/me` returns the signed-in user, `PATCH /auth/me` renames them, `POST /auth/terms` records their
+//! agreement to the Terms of Service and the Privacy Policy (`TERMS_VERSION`), `POST /auth/logout` ends the session.
 //! Every sign-in gives a user without a team a personal one (see `teams::ensure_team`).
 use axum::{
     extract::{Form, FromRequest, FromRequestParts, Path, Request, State},
@@ -35,6 +35,10 @@ use crate::{
 };
 
 pub const SESSION_COOKIE: &str = "sr_session";
+/// The version of the Terms of Service and Privacy Policy the app asks a person to accept: the
+/// date the text last changed. Bump it and everyone is asked again, since `users.terms_version`
+/// holds what each account agreed to.
+pub const TERMS_VERSION: &str = "2026-11-29";
 const LINK_MINUTES: i64 = 15;
 const SESSION_DAYS: i64 = 30;
 /// Unexpired links one email can hold; past it, `POST /auth/link` sends nothing.
@@ -708,6 +712,18 @@ pub(crate) async fn signed_in(
     Ok(Some(CurrentUser(user, session)))
 }
 
+/// `GET /auth/me` and the answer of a sign-in carry the terms the person agreed to:
+/// `{accepted, version, current}`. `current` is the version of the text the app shows now, so a new
+/// version asks everyone again; `version` is what this account agreed to, if anything.
+pub(crate) fn terms_json(user: &users::Model) -> serde_json::Value {
+    let version = user.terms_version.as_deref();
+    json!({
+        "accepted": user.terms_accepted_at.is_some() && version == Some(TERMS_VERSION),
+        "version": version,
+        "current": TERMS_VERSION,
+    })
+}
+
 /// The public fields of `user`, as `GET /auth/me` returns them.
 pub(crate) fn user_json(user: &users::Model) -> Json<serde_json::Value> {
     Json(json!({
@@ -715,6 +731,7 @@ pub(crate) fn user_json(user: &users::Model) -> Json<serde_json::Value> {
         "email": user.email,
         "name": user.name,
         "username": user.username,
+        "terms": terms_json(user),
     }))
 }
 
@@ -773,9 +790,55 @@ async fn rename(
     }
 }
 
+#[derive(Deserialize, ToSchema)]
+pub struct AcceptedTerms {
+    /// The version of the text the person read: only `TERMS_VERSION` is taken.
+    pub version: String,
+}
+
+/// `POST /auth/terms`: records that the signed-in person agreed to the Terms of Service and the
+/// Privacy Policy, at the version they were shown, and answers `{accepted, version, current}`. A
+/// version that is not `TERMS_VERSION` is refused (`422 stale_terms`), so a page left open across a
+/// change of the text can never record agreement to words nobody was shown. Posting the current
+/// version again changes nothing, and keeps the first `terms_accepted_at`.
+#[utoipa::path(post, path = "/auth/terms", tag = "auth", request_body = AcceptedTerms,
+    security(("session" = [])),
+    responses((status = 200, body = serde_json::Value,
+            description = "As `terms` in `GET /auth/me`"),
+        (status = 401, body = Error), (status = 403, body = Error), (status = 422, body = Error)))]
+async fn accept_terms(
+    _: FromWeb,
+    State(app): State<AppState>,
+    CurrentUser(user, _): CurrentUser,
+    Body(body): Body<AcceptedTerms>,
+) -> Response {
+    if body.version != TERMS_VERSION {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, "stale_terms").into_response();
+    }
+    // One statement, and only when the agreement is not recorded yet: a second post keeps the time
+    // of the first, so the record stays the moment the person actually agreed.
+    let sql = "UPDATE users SET terms_version = $2, \
+               terms_accepted_at = COALESCE(terms_accepted_at, now()), updated_at = now() \
+               WHERE id = $1 AND terms_version IS DISTINCT FROM $2";
+    let stmt = Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        sql,
+        [user.id.into(), TERMS_VERSION.into()],
+    );
+    if let Err(e) = app.db.execute_raw(stmt).await {
+        return internal(e, "terms update");
+    }
+    let read = match users::Entity::find_by_id(user.id).one(&app.db).await {
+        Ok(Some(user)) => user,
+        Ok(None) => return internal("user vanished", "terms update"),
+        Err(e) => return internal(e, "terms lookup"),
+    };
+    Json(terms_json(&read)).into_response()
+}
+
 /// `PATCH /auth/me`, documented in `/openapi.json` under its own `/` server (it is not in `/v1`).
 pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(rename))
+    OpenApiRouter::new().routes(routes!(rename, accept_terms))
 }
 
 /// `POST /auth/logout`: only the web app's origins, so another site cannot sign a user out.
