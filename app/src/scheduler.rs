@@ -151,6 +151,10 @@ pub fn spawn(app: AppState) {
             }
         },
     );
+    // Mail about tasks given to someone (`task_mail`), queued by their saves.
+    start("task mail", min, &app, |app| async move {
+        crate::task_mail::send_due(&app).await;
+    });
     start("webhooks", min, &app, |app| async move {
         if let Err(e) = webhooks::tick(&app).await {
             tracing::warn!(error = %e, "webhook tick failed");

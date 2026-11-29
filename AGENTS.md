@@ -311,8 +311,13 @@ cargo run -p socialreins-brain
   `GET /v1/tasks` filters `status` (`open` by default, `done`, `all`), `assignee` (an id or `me`) and
   `due` (`overdue`, `today`, `week`, `none`, counted in the `tz` IANA zone, UTC without it), with
   `order=due` (default, the undated last) or `newest`, and an opaque `cursor`. `done` sets
-  `completed_at`, reopening clears it. In the account export: an owner or admin gets the team's tasks,
-  a plain member the ones they made or were given.
+  `completed_at`, reopening clears it. Giving a task to someone new queues a `task_notices` row in
+  the save's own transaction (`task_mail.rs`): the assignee is mailed the task's title, the team,
+  its due date (read in the team's queue zone, else UTC), who gave it and `/t/<team>/tasks`, once,
+  at most 10 a team a day, with the same retries as a post notice. Assigning it to yourself queues
+  nothing, an edit that keeps the assignee mails nothing, and completing or deleting it mails
+  nobody. The operator digest reads only `post_notices`, so these are never counted. In the account
+  export: an owner or admin gets the team's tasks, a plain member the ones they made or were given.
 - `app/src/controllers/library.rs`: the media library (`media_library`, URLs only, unique per team,
   at most 1000) and snippets (`snippets`, `caption`, `hashtags` or `reply`, a saved inbox reply; name unique per team and kind
   ignoring case, at most 500). Team assets: every member and whole-team token writes them; a set
