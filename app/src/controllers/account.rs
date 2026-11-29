@@ -149,7 +149,18 @@ pub const MEMBER: &[Part] = &[
         "team_id",
         "post_id IN (SELECT id FROM posts WHERE team_id = $1 AND created_by = $2)",
     ),
+    // The tasks they made or were given, never the rest of the team's list.
+    part(
+        "tasks",
+        "tasks",
+        TASK_COLS,
+        "team_id, created_by",
+        "team_id = $1 AND (created_by = $2 OR assignee_id = $2)",
+    ),
 ];
+
+const TASK_COLS: &str = "id, title, notes, status, assignee_id, due_at, inbox_item_id, post_id, \
+    created_at, updated_at, completed_at";
 
 const POST_COLS: &str = "id, number, social_set_id, platform, body, media, status, scheduled_at, \
     published_at, error, created_by, created_at, updated_at, group_id, thread, first_comment, \
@@ -238,6 +249,8 @@ pub const TEAM_PARTS: &[Part] = &[
          author_handle, platform, source_url, permission, published, published_at, note, \
          created_at, updated_at", "team_id, \
          created_by", TEAM),
+    part("tasks", "tasks", "id, title, notes, status, assignee_id, due_at, inbox_item_id, post_id, \
+         created_by, created_at, updated_at, completed_at", "team_id", TEAM),
     part("feeds", "feeds", "id, social_set_id, url, platforms, template, mode, active, created_at",
         "team_id, etag, last_modified, last_checked_at, last_error, failures, items_posted, \
          created_by", TEAM),
@@ -280,7 +293,8 @@ credit ledger, API tokens (names only), webhook address, sets, connected account
 passwords), posts with their targets, status and timeline, lists, public pages, automations, \
 contacts and \
 their notes, inbox items and our replies (the text people sent to the team's accounts), \
-broadcasts, newsletters, media library, saved replies, testimonials, feeds and posting queues. Contacts and \
+broadcasts, newsletters, media library, saved replies, testimonials, tasks, feeds and \
+posting queues. Contacts and \
 inbox text are the team's data, not only yours: they are in the export of an owner or admin and \
 nobody else. For a team where you are a plain member you get the team's name and the posts you \
 wrote.\n\

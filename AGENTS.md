@@ -304,6 +304,15 @@ cargo run -p socialreins-brain
   `GET /v1/public/testimonials/{team}` (slug or code, no sign-in, `wall_limiter`, cached 5 minutes)
   answers the team's name and its published quotes newest first, never a source link, note, contact
   or id; an address that is no team's is a `404`. In the account export.
+- `app/src/controllers/tasks.rs`: a team's to-do list (`tasks`): a title (trimmed, 1 to 200), optional
+  notes, `open` or `done`, an assignee from the team (`422 invalid_assignee` for anyone else), an
+  optional `due_at`, and the `inbox_item_id` and `post_id` it came from (both go null with their row).
+  Any member reads, creates, edits and completes one; only its maker, an owner or an admin deletes it.
+  `GET /v1/tasks` filters `status` (`open` by default, `done`, `all`), `assignee` (an id or `me`) and
+  `due` (`overdue`, `today`, `week`, `none`, counted in the `tz` IANA zone, UTC without it), with
+  `order=due` (default, the undated last) or `newest`, and an opaque `cursor`. `done` sets
+  `completed_at`, reopening clears it. In the account export: an owner or admin gets the team's tasks,
+  a plain member the ones they made or were given.
 - `app/src/controllers/library.rs`: the media library (`media_library`, URLs only, unique per team,
   at most 1000) and snippets (`snippets`, `caption`, `hashtags` or `reply`, a saved inbox reply; name unique per team and kind
   ignoring case, at most 500). Team assets: every member and whole-team token writes them; a set

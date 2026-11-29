@@ -40,6 +40,7 @@ pub mod review_login;
 pub mod social_sets;
 pub mod stripe;
 pub mod subscribers;
+pub mod tasks;
 pub mod team_slugs;
 pub mod teams;
 pub mod testimonials;
@@ -154,6 +155,8 @@ fn api() -> OpenApiRouter<AppState> {
         .merge(analytics::api())
         .merge(views::api())
         .merge(testimonials::api())
+        // A title and a note of 5000 characters can pass 4 KiB.
+        .merge(tasks::api().layer(DefaultBodyLimit::max(MAX_CONTACT_BODY_BYTES)))
         // Two DM texts of 1000 graphemes can pass 4 KiB.
         .merge(automations::api().layer(DefaultBodyLimit::max(MAX_AUTOMATION_BODY_BYTES)))
 }
