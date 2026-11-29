@@ -3196,6 +3196,20 @@ fn attachment_words(kind: &str) -> &'static str {
     }
 }
 
+/// The person's words for an AI step: their text, else what came with it (a photo, a sticker, a
+/// video) so the model is never handed the placeholder the Inbox shows instead of text.
+fn said(text: &str, attachments: &serde_json::Value) -> String {
+    if !text.trim().is_empty() && !inbox::attachment_only(text) {
+        return text.to_owned();
+    }
+    let files: Vec<inbox::Attachment> =
+        serde_json::from_value(attachments.clone()).unwrap_or_default();
+    let what = files
+        .first()
+        .map_or("an attachment", |f| attachment_words(&f.kind));
+    format!("(the person sent {what} and no text)")
+}
+
 /// Writes a reply with AI from the owner's `prompt` and the item's text, as `kind`. The team's
 /// own key goes first, free and unmetered; else ours, which with billing on is paid under
 /// `reference` from the plan's monthly allowance, then an `ai` credit (`billing::spend_ai`),
@@ -3231,16 +3245,7 @@ pub(crate) async fn ai_write(
     let name = safe_name(item.author_name.as_deref());
     // A message of only a photo or sticker: the AI is told what came, not handed the placeholder
     // the Inbox shows in its place.
-    let said = if item.text.trim().is_empty() || inbox::attachment_only(&item.text) {
-        let files: Vec<inbox::Attachment> =
-            serde_json::from_value(item.attachments.clone()).unwrap_or_default();
-        let what = files
-            .first()
-            .map_or("an attachment", |f| attachment_words(&f.kind));
-        format!("(the person sent {what} and no text)")
-    } else {
-        item.text.clone()
-    };
+    let said = said(&item.text, &item.attachments);
     let (system, user) = ai::prompt(
         prompt,
         &said,
@@ -3662,6 +3667,28 @@ mod tests {
         ] {
             assert!(!bad.valid(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn an_item_with_no_words_tells_the_ai_what_came() {
+        let sticker = serde_json::json!([{"kind": "sticker", "url": "https://x.example/s.png"}]);
+        assert_eq!(
+            said(inbox::ATTACHMENT_ONLY, &sticker),
+            "(the person sent a sticker and no text)"
+        );
+        assert_eq!(
+            said(
+                "",
+                &serde_json::json!([{"kind": "video", "url": "https://x.example/v.mp4"}])
+            ),
+            "(the person sent a video and no text)"
+        );
+        assert_eq!(
+            said("", &serde_json::json!([])),
+            "(the person sent an attachment and no text)"
+        );
+        // Words of the person's own go as they are.
+        assert_eq!(said("is this in stock?", &sticker), "is this in stock?");
     }
 
     #[test]
