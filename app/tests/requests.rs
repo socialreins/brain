@@ -36848,6 +36848,225 @@ mod teams {
                     assert_eq!(listed(&s, &mine, &code).await.len(), 1);
                     assert!(listed(&s, &theirs_cookie, &their_code).await.is_empty());
                 }
+
+                /// A testimonial from the comment `comment`, with `change` applied: (id, its row).
+                async fn made(
+                    s: &TestServer,
+                    cookie: &str,
+                    code: &str,
+                    comment: &str,
+                    change: Value,
+                ) -> (String, Value) {
+                    let res = make(
+                        s,
+                        cookie,
+                        code,
+                        json!({"inbox_item_id": comment,
+                        "note": "Only we see this"}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let id = res.json::<Value>()["id"].as_str().unwrap().to_owned();
+                    let res = call(
+                        s,
+                        Method::PATCH,
+                        &format!("/v1/testimonials/{id}"),
+                        cookie,
+                        code,
+                    )
+                    .json(&change)
+                    .await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    (id, res.json::<Value>())
+                }
+
+                /// The wall of `named`, without a session, as the web page reads it.
+                async fn wall(s: &TestServer, named: &str) -> axum_test::TestResponse {
+                    s.get(&format!("/v1/public/testimonials/{named}")).await
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_wall_answers_only_the_granted_quotes_its_team_published() {
+                    let (s, db) = on_mock(600).await;
+                    let (cookie, team, code, account) = owner(&s, &db).await;
+
+                    let comment =
+                        item(&db, &team, &account, "comment", "The best shop I know").await;
+                    let (_, row) = made(
+                        &s,
+                        &cookie,
+                        &code,
+                        &comment,
+                        json!({"permission": "granted", "published": true}),
+                    )
+                    .await;
+                    assert_eq!(row["published"], true);
+                    assert!(row["published_at"].is_string());
+                    assert_eq!(row["note"], "Only we see this");
+
+                    // Granted, but nobody put it on the wall.
+                    let granted_only = item(&db, &team, &account, "comment", "Only granted").await;
+                    let (_, row) = made(
+                        &s,
+                        &cookie,
+                        &code,
+                        &granted_only,
+                        json!({"permission": "granted"}),
+                    )
+                    .await;
+                    assert_eq!(row["published"], false);
+                    assert_eq!(row["published_at"], Value::Null);
+
+                    // Another team's granted quote, published on its own wall.
+                    let (their_cookie, their_team, their_code, their_account) =
+                        owner(&s, &db).await;
+                    let their_comment =
+                        item(&db, &their_team, &their_account, "comment", "Theirs").await;
+                    let res = make(
+                        &s,
+                        &their_cookie,
+                        &their_code,
+                        json!({"inbox_item_id": their_comment}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let their_id = res.json::<Value>()["id"].as_str().unwrap().to_owned();
+                    let res = call(
+                        &s,
+                        Method::PATCH,
+                        &format!("/v1/testimonials/{their_id}"),
+                        &their_cookie,
+                        &their_code,
+                    )
+                    .json(&json!({"permission": "granted", "published": true}))
+                    .await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+
+                    let res = wall(&s, &code).await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    assert_eq!(res.header("cache-control"), "public, max-age=300");
+                    let body = res.json::<Value>();
+                    let items = body["items"].as_array().unwrap();
+                    assert_eq!(items.len(), 1, "{body}");
+                    assert_eq!(items[0]["text"], "The best shop I know");
+                    assert_eq!(items[0]["author_name"], "Fan Test");
+                    assert_eq!(items[0]["author_handle"], "fan.test");
+                    assert_eq!(items[0]["platform"], "bluesky");
+                    assert!(items[0]["published_at"].is_string());
+                    // Nothing of ours goes out: no link, note, contact or id.
+                    let keys: Vec<&String> = items[0].as_object().unwrap().keys().collect();
+                    assert_eq!(keys.len(), 5, "{body}");
+                    for gone in ["source_url", "note", "id", "contact_id", "inbox_item_id"] {
+                        assert!(items[0].get(gone).is_none(), "{gone} in {body}");
+                    }
+                    assert!(!items.iter().any(|t| t["text"] == "Only granted"));
+                    assert!(!items.iter().any(|t| t["text"] == "Theirs"));
+                    assert_eq!(
+                        wall(&s, &their_code).await.json::<Value>()["items"]
+                            .as_array()
+                            .unwrap()
+                            .len(),
+                        1
+                    );
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_wall_follows_the_permission_and_the_team_address() {
+                    let (s, db) = on_mock(600).await;
+                    let (cookie, team, code, account) = owner(&s, &db).await;
+                    let comment = item(&db, &team, &account, "comment", "Lovely people").await;
+                    let (id, _) = made(
+                        &s,
+                        &cookie,
+                        &code,
+                        &comment,
+                        json!({"permission": "granted", "published": true}),
+                    )
+                    .await;
+                    let path = format!("/v1/testimonials/{id}");
+                    assert_eq!(
+                        wall(&s, &code).await.json::<Value>()["items"]
+                            .as_array()
+                            .unwrap()
+                            .len(),
+                        1
+                    );
+
+                    // The slug is the same wall.
+                    let slug = format!("s-{}", team::random_code(12));
+                    exec(
+                        &db,
+                        &format!("UPDATE teams SET slug = '{slug}' WHERE id = '{team}'"),
+                    )
+                    .await;
+                    assert_eq!(
+                        wall(&s, &slug).await.json::<Value>()["items"]
+                            .as_array()
+                            .unwrap()
+                            .len(),
+                        1
+                    );
+
+                    // Taking the permission back takes it off the wall on the next read.
+                    let res = call(&s, Method::PATCH, &path, &cookie, &code)
+                        .json(&json!({"permission": "declined"}))
+                        .await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    let row = res.json::<Value>();
+                    assert_eq!(row["published"], false);
+                    assert_eq!(row["published_at"], Value::Null);
+                    let body = wall(&s, &slug).await.json::<Value>();
+                    assert_eq!(body["team"], current(&s, &cookie).await["name"]);
+                    assert!(body["items"].as_array().unwrap().is_empty(), "{body}");
+
+                    // A declined quote cannot be put back on it.
+                    let res = call(&s, Method::PATCH, &path, &cookie, &code)
+                        .json(&json!({"published": true}))
+                        .await;
+                    assert_eq!(res.status_code(), 422);
+                    res.assert_json(&json!({"error": "not_granted"}));
+                    let res = call(&s, Method::PATCH, &path, &cookie, &code)
+                        .json(&json!({"permission": "not_asked", "published": true}))
+                        .await;
+                    assert_eq!(res.status_code(), 422);
+                    res.assert_json(&json!({"error": "not_granted"}));
+                    assert!(wall(&s, &slug).await.json::<Value>()["items"]
+                        .as_array()
+                        .unwrap()
+                        .is_empty());
+
+                    // Granted again and published, then deleted: gone from the wall.
+                    let res = call(&s, Method::PATCH, &path, &cookie, &code)
+                        .json(&json!({"permission": "granted", "published": true}))
+                        .await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    assert_eq!(
+                        wall(&s, &slug).await.json::<Value>()["items"]
+                            .as_array()
+                            .unwrap()
+                            .len(),
+                        1
+                    );
+                    let res = call(&s, Method::DELETE, &path, &cookie, &code).await;
+                    assert_eq!(res.status_code(), 204);
+                    assert!(wall(&s, &slug).await.json::<Value>()["items"]
+                        .as_array()
+                        .unwrap()
+                        .is_empty());
+
+                    // An address that is no team's is a 404, like the other public routes.
+                    let res = wall(&s, "no-such-team-anywhere").await;
+                    assert_eq!(res.status_code(), 404);
+                    res.assert_json(&json!({"error": "not_found"}));
+                    let res = wall(&s, "zzzzzz").await;
+                    assert_eq!(res.status_code(), 404);
+                    // Documented, and needing no sign-in.
+                    let doc = s.get("/openapi.json").await.json::<Value>();
+                    let public = &doc["paths"]["/public/testimonials/{team}"]["get"];
+                    assert!(public.is_object() && public.get("security").is_none());
+                }
             }
 
             mod feeds {

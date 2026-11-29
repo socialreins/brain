@@ -24,6 +24,10 @@ pub struct Model {
     /// `not_asked`, `granted` or `declined`: whether the person agreed to it being published again.
     #[sea_orm(column_type = "Text")]
     pub permission: String,
+    /// On the team's public wall (`/wall/<team>`). Only ever true while `permission` is `granted`.
+    pub published: bool,
+    /// When it went on the wall; kept while it stays on.
+    pub published_at: Option<DateTimeWithTimeZone>,
     #[sea_orm(column_type = "Text", nullable)]
     pub note: Option<String>,
     /// The member who added it; `None` for an API token or a removed user.
