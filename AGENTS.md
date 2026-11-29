@@ -322,7 +322,13 @@ cargo run -p socialreins-brain
   its due date (read in the team's queue zone, else UTC), who gave it and `/t/<team>/tasks`, once,
   at most 10 a team a day, with the same retries as a post notice. Assigning it to yourself queues
   nothing, an edit that keeps the assignee mails nothing, and completing or deleting it mails
-  nobody. The operator digest reads only `post_notices`, so these are never counted. In the account
+  nobody. Besides that notice, one reminder a person a day (`task_mail::digest`, scheduler loop
+  `task digest`, every 10 minutes) queues a `task_digests` row a person at 08:00 UTC, unique on the
+  person and the day, for every open task due today or overdue, and mails it from the same claim
+  and retry path, grouped by team with each team's `/t/<team>/tasks` link: a person with tasks in
+  two teams gets one mail, a task done, undated or due later is never listed, the days are counted
+  in UTC and the mail says so, and a second round the same day sends nothing. The operator digest
+  reads only `post_notices`, so these are never counted. In the account
   export: an owner or admin gets the team's tasks, a plain member the ones they made or were given.
 - `app/src/controllers/library.rs`: the media library (`media_library`, URLs only, unique per team,
   at most 1000) and snippets (`snippets`, `caption`, `hashtags` or `reply`, a saved inbox reply; name unique per team and kind

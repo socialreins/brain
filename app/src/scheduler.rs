@@ -1,5 +1,5 @@
 //! Background jobs, in process: publishing due posts and reading inboxes (then running
-//! automations), taking up waiting automation flows, sending broadcasts, sending newsletters and sending webhooks every minute, mailing the operator digest daily, (the old app ran every 5), purging expired sessions and sign-in links and inbox items past `INBOX_RETENTION_DAYS` daily, and purging deleted
+//! automations), taking up waiting automation flows, sending broadcasts, sending newsletters and sending webhooks every minute, mailing the operator digest daily and one task reminder a person a day at 08:00 UTC, (the old app ran every 5), purging expired sessions and sign-in links and inbox items past `INBOX_RETENTION_DAYS` daily, and purging deleted
 //! sets, old idempotency keys, old webhook deliveries and leftover stored media every hour, and
 //! extending Threads and LinkedIn tokens and mailing about ending ones daily and renewing X tokens, reading RSS feeds and reading post metrics every 15 minutes, each run by one instance at a time through an advisory lock.
 //! shortcut: no job queue; move to one if jobs need retries or exact times.
@@ -155,6 +155,18 @@ pub fn spawn(app: AppState) {
     start("task mail", min, &app, |app| async move {
         crate::task_mail::send_due(&app).await;
     });
+    // One reminder a person a day for tasks due today or overdue (`task_mail`): the round that
+    // queues them is at 08:00 UTC, and each round also retries a mail the provider refused.
+    start(
+        "task digest",
+        Duration::from_secs(10 * 60),
+        &app,
+        |app| async move {
+            if let Err(e) = crate::task_mail::digest(&app).await {
+                tracing::warn!(error = %e, "task digest failed");
+            }
+        },
+    );
     start("webhooks", min, &app, |app| async move {
         if let Err(e) = webhooks::tick(&app).await {
             tracing::warn!(error = %e, "webhook tick failed");
