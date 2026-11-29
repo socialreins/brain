@@ -181,6 +181,7 @@ pub const RESERVED_SLUGS: &[&str] = &[
     "v1",
     "version",
     "waitlist",
+    "wall",
     "webhooks",
     "welcome",
     "whatsapp",

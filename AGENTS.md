@@ -282,7 +282,12 @@ cargo run -p socialreins-brain
   mention (`422 not_a_comment`) and one already saved (`409 already_testimonial`); `permission`
   (`not_asked`, `granted`, `declined`) records the person's answer, and the quote survives the item's
   purge. Any member adds one; only its maker, an owner, an admin or a token changes or removes it.
-  `GET /v1/testimonials` is newest first with an opaque cursor. In the account export.
+  `GET /v1/testimonials` is newest first with an opaque cursor. `published` (`published_at`) puts a
+  quote on the team's public wall: `PATCH` needs `granted` for `published: true` (`422 not_granted`),
+  moving the permission away from `granted` or deleting takes it off first, and
+  `GET /v1/public/testimonials/{team}` (slug or code, no sign-in, `wall_limiter`, cached 5 minutes)
+  answers the team's name and its published quotes newest first, never a source link, note, contact
+  or id; an address that is no team's is a `404`. In the account export.
 - `app/src/controllers/library.rs`: the media library (`media_library`, URLs only, unique per team,
   at most 1000) and snippets (`snippets`, `caption`, `hashtags` or `reply`, a saved inbox reply; name unique per team and kind
   ignoring case, at most 500). Team assets: every member and whole-team token writes them; a set

@@ -4,18 +4,19 @@
 //! Any member adds one; only the person who did, or an owner or admin, changes or removes it.
 use axum::{
     extract::{rejection::QueryRejection, Path, Query, State},
-    http::StatusCode,
+    http::{header, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
 use chrono::{DateTime, FixedOffset};
 use schemars::JsonSchema;
 use sea_orm::{
-    ActiveValue::Set, ColumnTrait, DbBackend, DbErr, EntityTrait, QueryFilter, Statement, Value,
+    ActiveValue::Set, ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter,
+    QueryOrder, QuerySelect, Statement, TransactionTrait, Value,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use socialreins_core::team::Role;
+use socialreins_core::team::{self, Role};
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
@@ -28,7 +29,8 @@ use super::{
 };
 use crate::{
     connectors::bluesky,
-    models::{inbox_items, testimonials},
+    models::{inbox_items, teams, testimonials},
+    rate_limit::ClientIp,
     state::AppState,
 };
 
@@ -56,6 +58,11 @@ pub struct Testimonial {
     pub source_url: Option<String>,
     /// `not_asked`, `granted` or `declined`.
     pub permission: String,
+    /// On the team's public wall (`/wall/<team>`). Only ever true while `permission` is
+    /// `granted`.
+    pub published: bool,
+    /// When it went on the wall; `null` while it is off.
+    pub published_at: Option<DateTime<FixedOffset>>,
     pub note: Option<String>,
     pub created_by: Option<Uuid>,
     pub created_at: DateTime<FixedOffset>,
@@ -99,6 +106,10 @@ pub struct TestimonialChange {
     pub note: Option<String>,
     /// `not_asked`, `granted` or `declined`.
     pub permission: Option<String>,
+    /// On the team's public wall. `true` needs `granted` (this request's permission or the one it
+    /// already has), else `422 not_granted`. Moving the permission away from `granted` takes it
+    /// off the wall.
+    pub published: Option<bool>,
 }
 
 fn reply(status: StatusCode, code: &str) -> Response {
@@ -126,6 +137,8 @@ fn testimonial_json(t: testimonials::Model) -> Testimonial {
         platform: t.platform,
         source_url: t.source_url,
         permission: t.permission,
+        published: t.published,
+        published_at: t.published_at,
         note: t.note,
         created_by: t.created_by,
         created_at: t.created_at,
@@ -285,7 +298,9 @@ async fn create(
     }
 }
 
-/// Trims the quote or note, and records the person's permission.
+/// Trims the quote or note, records the person's permission, and puts the testimonial on the
+/// team's public wall or takes it off. `422 not_granted` for `published: true` while its
+/// permission is not `granted`.
 #[utoipa::path(patch, path = "/testimonials/{id}", tag = "testimonials",
     security(("session" = []), ("api_token" = [])), request_body = TestimonialChange,
     params(("id" = Uuid, Path), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
@@ -312,9 +327,10 @@ async fn update(
     if !may_change(&a, &found) {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
+    let now = chrono::Utc::now().fixed_offset();
     let mut row = testimonials::ActiveModel {
         id: Set(found.id),
-        updated_at: Set(chrono::Utc::now().fixed_offset()),
+        updated_at: Set(now),
         ..Default::default()
     };
     if let Some(text) = input.text.as_deref() {
@@ -336,13 +352,29 @@ async fn update(
         }
         row.permission = Set(permission.to_owned());
     }
+    // Nothing goes on the wall without the person's yes: one that may not be reused cannot be
+    // published, and moving the permission away from `granted` takes it off the wall.
+    let permission = input
+        .permission
+        .as_deref()
+        .unwrap_or(found.permission.as_str());
+    let published = input
+        .published
+        .unwrap_or(found.published && permission == "granted");
+    if published && permission != "granted" {
+        return reply(StatusCode::UNPROCESSABLE_ENTITY, "not_granted");
+    }
+    if published != found.published {
+        row.published = Set(published);
+        row.published_at = Set(published.then_some(now));
+    }
     match testimonials::Entity::update(row).exec(&app.db).await {
         Ok(t) => Json(testimonial_json(t)).into_response(),
         Err(e) => internal(e, "testimonial update"),
     }
 }
 
-/// Removes a testimonial; the words are gone with it.
+/// Removes a testimonial; the words are gone with it, and so is its place on the wall.
 #[utoipa::path(delete, path = "/testimonials/{id}", tag = "testimonials",
     security(("session" = []), ("api_token" = [])), params(("id" = Uuid, Path),
         ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
@@ -364,12 +396,111 @@ async fn destroy(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>) ->
     if !may_change(&a, &found) {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
-    match testimonials::Entity::delete_by_id(found.id)
-        .exec(&app.db)
-        .await
-    {
+    // Off the wall first, so a page being read as it is deleted never shows words that are gone.
+    let deleted = async {
+        let txn = app.db.begin().await?;
+        if found.published {
+            let sql = "UPDATE testimonials SET published = false, published_at = NULL \
+                       WHERE id = $1";
+            let stmt = Statement::from_sql_and_values(DbBackend::Postgres, sql, [id.into()]);
+            txn.execute_raw(stmt).await?;
+        }
+        testimonials::Entity::delete_by_id(found.id)
+            .exec(&txn)
+            .await?;
+        txn.commit().await
+    };
+    match deleted.await {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => internal(e, "testimonial delete"),
+    }
+}
+
+/// One quote as the wall shows it: the words, who said them, the network and when it went on.
+/// Never the source link, the note, the contact or any of our ids.
+#[derive(Serialize, ToSchema)]
+pub struct WallQuote {
+    pub text: String,
+    pub author_name: Option<String>,
+    pub author_handle: Option<String>,
+    pub platform: Option<String>,
+    pub published_at: DateTime<FixedOffset>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Wall {
+    /// The team's name.
+    pub team: String,
+    /// Newest first.
+    pub items: Vec<WallQuote>,
+}
+
+/// The most quotes one wall answers, newest first.
+const WALL_MAX: u64 = 200;
+
+/// Public: the wall of a team, named by its address (slug, else code): the testimonials it chose
+/// to put on it, newest first, for `/wall/<team>` in the web app. `404` for an address that is no
+/// team's; a team with nothing on its wall answers an empty list. Limited per IP.
+#[utoipa::path(get, path = "/public/testimonials/{team}", tag = "testimonials",
+    params(("team" = String, Path)),
+    responses((status = 200, body = Wall,
+            headers(("Cache-Control" = String, description = "`public, max-age=300`"))),
+        (status = 404, body = Error), (status = 429, body = Error)))]
+async fn wall(
+    State(app): State<AppState>,
+    ClientIp(ip): ClientIp,
+    Path(team): Path<String>,
+) -> Response {
+    if !app.wall_limiter.allow(&app.db, ip).await {
+        return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+    }
+    let named = team.trim().to_ascii_lowercase();
+    if team::parse_code(&named).is_none() && team::slug(&named).is_err() {
+        return not_found();
+    }
+    let found = async {
+        // A slug never equals a code (`insert_team`), and the code wins if one ever did.
+        let sql = "SELECT * FROM teams WHERE code = $1 OR lower(slug) = $1 \
+                   ORDER BY (code = $1) DESC LIMIT 1";
+        let stmt = Statement::from_sql_and_values(DbBackend::Postgres, sql, [named.into()]);
+        let Some(row) = teams::Entity::find()
+            .from_raw_sql(stmt)
+            .one(&app.db)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let rows = testimonials::Entity::find()
+            .filter(testimonials::Column::TeamId.eq(row.id))
+            .filter(testimonials::Column::Published.eq(true))
+            .filter(testimonials::Column::Permission.eq("granted"))
+            .filter(testimonials::Column::PublishedAt.is_not_null())
+            .order_by_desc(testimonials::Column::PublishedAt)
+            .order_by_desc(testimonials::Column::Id)
+            .limit(WALL_MAX)
+            .all(&app.db)
+            .await?;
+        let items = rows
+            .into_iter()
+            .filter_map(|t| {
+                Some(WallQuote {
+                    text: t.text,
+                    author_name: t.author_name,
+                    author_handle: t.author_handle,
+                    platform: t.platform,
+                    published_at: t.published_at?,
+                })
+            })
+            .collect();
+        Ok::<_, DbErr>(Some(Wall {
+            team: row.name,
+            items,
+        }))
+    };
+    match found.await {
+        Ok(Some(w)) => ([(header::CACHE_CONTROL, "public, max-age=300")], Json(w)).into_response(),
+        Ok(None) => not_found(),
+        Err(e) => internal(e, "public testimonials read"),
     }
 }
 
@@ -378,4 +509,5 @@ pub fn api() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(index, create))
         .routes(routes!(update, destroy))
+        .routes(routes!(wall))
 }

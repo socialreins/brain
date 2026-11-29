@@ -235,7 +235,8 @@ pub const TEAM_PARTS: &[Part] = &[
         TEAM),
     part("snippets", "snippets", "id, kind, name, body, created_at, updated_at", "team_id", TEAM),
     part("testimonials", "testimonials", "id, inbox_item_id, contact_id, text, author_name, \
-         author_handle, platform, source_url, permission, note, created_at, updated_at", "team_id, \
+         author_handle, platform, source_url, permission, published, published_at, note, \
+         created_at, updated_at", "team_id, \
          created_by", TEAM),
     part("feeds", "feeds", "id, social_set_id, url, platforms, template, mode, active, created_at",
         "team_id, etag, last_modified, last_checked_at, last_error, failures, items_posted, \
