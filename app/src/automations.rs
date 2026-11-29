@@ -3273,11 +3273,28 @@ pub(crate) async fn ai_write(
     }
 }
 
+/// Whether an item is answered, or already holds a draft another automation wrote.
+async fn draft_state(db: &impl ConnectionTrait, id: Uuid) -> Result<Option<(bool, bool)>, DbErr> {
+    let stmt = Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "SELECT replied_at IS NOT NULL AS answered, ai_draft IS NOT NULL AS drafted \
+         FROM inbox_items WHERE id = $1",
+        [id.into()],
+    );
+    match db.query_one_raw(stmt).await? {
+        Some(row) => Ok(Some((
+            row.try_get("", "answered")?,
+            row.try_get("", "drafted")?,
+        ))),
+        None => Ok(None),
+    }
+}
+
 /// Writes a public reply with AI (`ai_write`, the same key, payment and caps as `ai_send`) and
 /// keeps it as the item's `ai_draft` for a member to review; nothing is sent. `skipped:
-/// already_replied` when someone answered the item first: the item is read before the call, so an
-/// answer that is already there costs nothing, and one that lands while the model writes gives
-/// back what the call took.
+/// already_replied` when someone answered the item first, and `already_drafted` when another
+/// automation already holds a draft there: the item is read before the call, so either one costs
+/// nothing, and one that lands while the model writes gives back what the call took.
 async fn ai_draft(
     app: &AppState,
     account: &social_accounts::Model,
@@ -3294,15 +3311,9 @@ async fn ai_draft(
         reason: Some(reason.into()),
         ..Default::default()
     };
-    let answered = Statement::from_sql_and_values(
-        DbBackend::Postgres,
-        "SELECT replied_at IS NOT NULL AS answered FROM inbox_items WHERE id = $1",
-        [item.id.into()],
-    );
-    match app.db.query_one_raw(answered).await {
-        Ok(Some(row)) if row.try_get::<bool>("", "answered").unwrap_or(false) => {
-            return ended("skipped", "already_replied");
-        }
+    match draft_state(&app.db, item.id).await {
+        Ok(Some((true, _))) => return ended("skipped", "already_replied"),
+        Ok(Some((false, true))) => return ended("skipped", "already_drafted"),
         Ok(_) => {}
         Err(e) => {
             tracing::error!(error = %e, item = %item.id, "ai draft item not read");
@@ -3329,15 +3340,21 @@ async fn ai_draft(
     } = written;
     let stmt = Statement::from_sql_and_values(
         DbBackend::Postgres,
-        "UPDATE inbox_items SET ai_draft = $2 WHERE id = $1 AND replied_at IS NULL",
+        "UPDATE inbox_items SET ai_draft = $2 WHERE id = $1 AND replied_at IS NULL \
+         AND ai_draft IS NULL",
         [item.id.into(), text.into()],
     );
     match app.db.execute_raw(stmt).await {
         Ok(r) if r.rows_affected() == 0 => {
-            // A member answered while the model was writing: the text has no home and the call
-            // is given back, as one that came back unusable.
+            // A member answered, or another automation's draft landed, while the model was
+            // writing: the text has no home and the call is given back, as one that came back
+            // unusable.
             ai_refund(app, item, paid, &reference, "ai draft unsent").await;
-            ended("skipped", "already_replied")
+            let why = match draft_state(&app.db, item.id).await {
+                Ok(Some((false, true))) => "already_drafted",
+                _ => "already_replied",
+            };
+            ended("skipped", why)
         }
         Ok(_) => ActionResult {
             provider: Some(provider),

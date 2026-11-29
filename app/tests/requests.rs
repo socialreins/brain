@@ -26793,6 +26793,349 @@ mod teams {
                     assert_eq!(run["results"][0]["status"], "done", "{run}");
                 }
 
+                /// Puts the team on the automation plan with the month's AI allowance used up
+                /// and `credits` `ai` credits, so each AI call is paid from `credit_ledger`.
+                async fn on_credits(
+                    s: &TestServer,
+                    db: &DatabaseConnection,
+                    cookie: &str,
+                    credits: i64,
+                ) -> uuid::Uuid {
+                    use sea_orm::ConnectionTrait;
+                    let team: uuid::Uuid = current(s, cookie).await["id"]
+                        .as_str()
+                        .unwrap()
+                        .parse()
+                        .unwrap();
+                    let sql = |q: &str, values: Vec<sea_orm::Value>| {
+                        sea_orm::Statement::from_sql_and_values(
+                            sea_orm::DbBackend::Postgres,
+                            q,
+                            values,
+                        )
+                    };
+                    db.execute_raw(sql(
+                        "INSERT INTO subscriptions (team_id, plan_id, status, provider) \
+                         VALUES ($1, 'automation', 'active', 'comp') \
+                         ON CONFLICT (team_id) DO NOTHING",
+                        vec![team.into()],
+                    ))
+                    .await
+                    .unwrap();
+                    // The plan's 200 allowance uses of this month: the next call is a credit.
+                    db.execute_raw(sql(
+                        "INSERT INTO credit_ledger (id, team_id, kind, amount, reason, ref) \
+                         SELECT gen_random_uuid(), $1, 'ai_plan', -1, 'test', 'used' || g \
+                         FROM generate_series(1, 200) g",
+                        vec![team.into()],
+                    ))
+                    .await
+                    .unwrap();
+                    billing::grant(db, team, Kind::Ai, credits, "test", Some("start"))
+                        .await
+                        .unwrap();
+                    team
+                }
+
+                /// An owner ready for an AI draft paid from credits: (cookie, team, account, DID).
+                async fn owner_on_credits(
+                    s: &TestServer,
+                    db: &DatabaseConnection,
+                    credits: i64,
+                ) -> (String, uuid::Uuid, String, String) {
+                    let (_, cookie, _) = user(s, db).await;
+                    // With billing on, the plan comes before the account.
+                    let team = on_credits(s, db, &cookie, credits).await;
+                    let res = connect(s, &cookie, &new_handle(), DM_APP_PASSWORD).await;
+                    assert_eq!(res.status_code(), 201);
+                    let body = res.json::<Value>();
+                    assert_eq!(body["dm_access"], true);
+                    (
+                        cookie,
+                        team,
+                        body["id"].as_str().unwrap().to_owned(),
+                        body["external_id"].as_str().unwrap().to_owned(),
+                    )
+                }
+
+                /// The `credit_ledger` rows of one AI reference: (amount, reason), spends first.
+                async fn ledger(
+                    db: &DatabaseConnection,
+                    team: uuid::Uuid,
+                    reference: &str,
+                ) -> Vec<(i64, String)> {
+                    use sea_orm::ConnectionTrait;
+                    let stmt = sea_orm::Statement::from_sql_and_values(
+                        sea_orm::DbBackend::Postgres,
+                        "SELECT amount, reason FROM credit_ledger WHERE team_id = $1 \
+                         AND kind IN ('ai', 'ai_plan') AND ref = $2 ORDER BY amount",
+                        [team.into(), reference.into()],
+                    );
+                    db.query_all_raw(stmt)
+                        .await
+                        .unwrap()
+                        .iter()
+                        .map(|r| {
+                            (
+                                r.try_get("", "amount").unwrap(),
+                                r.try_get("", "reason").unwrap(),
+                            )
+                        })
+                        .collect()
+                }
+
+                /// A draft whose item a member answers while the model writes gives back the
+                /// credit it took, through `credit_ledger`: the spend and the refund share the
+                /// run's reference and the balance is where it started.
+                #[tokio::test]
+                #[serial]
+                async fn a_draft_dropped_by_an_answer_gives_its_credit_back() {
+                    use sea_orm::ConnectionTrait;
+                    let (s, db, state) = on_ai(true, Some(OUR_KEY)).await;
+                    let (cookie, team, account, me) = owner_on_credits(&s, &db, 2).await;
+                    let id = automation(
+                        &s,
+                        &cookie,
+                        json!({"name": "Draft", "trigger": "comment_received",
+                            "actions": [{"type": "ai_draft_reply", "prompt": "Say hi"}]}),
+                    )
+                    .await;
+                    let t = (&s, &db, &state);
+                    let at = (account.as_str(), me.as_str(), id.as_str());
+                    reply("Thanks, glad you liked it!");
+                    assert_eq!(billing::balance(&db, team, Kind::Ai).await.unwrap(), 2);
+                    // The member answers while the model is writing.
+                    *AI_HOLD.lock().unwrap() = true;
+                    let answered = tokio::spawn({
+                        let db = db.clone();
+                        async move {
+                            AI_CALLED.notified().await;
+                            db.execute_unprepared(
+                                "UPDATE inbox_items SET replied_at = now() \
+                                 WHERE author_id = 'did:plc:credit1'",
+                            )
+                            .await
+                            .unwrap();
+                            AI_ANSWER.notify_one();
+                        }
+                    });
+                    let run = comment(t, &cookie, at, "credit1", 1).await;
+                    answered.await.unwrap();
+                    assert_eq!(run["status"], "skipped", "{run}");
+                    assert_eq!(run["results"][0]["reason"], "already_replied", "{run}");
+                    assert_eq!(
+                        billing::balance(&db, team, Kind::Ai).await.unwrap(),
+                        2,
+                        "the credit is back"
+                    );
+                    let reference = format!("ai:{}:ai_draft_reply", run["id"].as_str().unwrap());
+                    assert_eq!(
+                        ledger(&db, team, &reference).await,
+                        [
+                            (-1, "ai reply".to_owned()),
+                            (1, "ai draft unsent".to_owned())
+                        ],
+                        "{reference}"
+                    );
+                }
+
+                /// A draft whose model call fails gives back the credit too, as any unsent AI
+                /// reply does: the spend and the refund share the run's reference.
+                #[tokio::test]
+                #[serial]
+                async fn a_failed_draft_call_gives_its_credit_back() {
+                    let (s, db, state) = on_ai(true, Some(OUR_KEY)).await;
+                    let (cookie, team, account, me) = owner_on_credits(&s, &db, 2).await;
+                    let id = automation(
+                        &s,
+                        &cookie,
+                        json!({"name": "Draft", "trigger": "comment_received",
+                            "actions": [{"type": "ai_draft_reply", "prompt": "Say hi"}]}),
+                    )
+                    .await;
+                    let t = (&s, &db, &state);
+                    let at = (account.as_str(), me.as_str(), id.as_str());
+                    reply("500");
+                    let run = comment(t, &cookie, at, "credit2", 1).await;
+                    // Nothing went out, so the call is back and the list waits to try again
+                    // (its results wait with the next try).
+                    assert_eq!(run["status"], "waiting", "{run}");
+                    assert_eq!(run["retries"], 1, "{run}");
+                    assert_eq!(billing::balance(&db, team, Kind::Ai).await.unwrap(), 2);
+                    let reference = format!("ai:{}:ai_draft_reply", run["id"].as_str().unwrap());
+                    assert_eq!(
+                        ledger(&db, team, &reference).await,
+                        [
+                            (-1, "ai reply".to_owned()),
+                            (1, "ai reply unsent".to_owned())
+                        ],
+                        "{reference}"
+                    );
+                }
+
+                /// A draft that is stored keeps its credit spent: one spend, no refund.
+                #[tokio::test]
+                #[serial]
+                async fn a_stored_draft_keeps_its_credit_spent() {
+                    let (s, db, state) = on_ai(true, Some(OUR_KEY)).await;
+                    let (cookie, team, account, me) = owner_on_credits(&s, &db, 2).await;
+                    let id = automation(
+                        &s,
+                        &cookie,
+                        json!({"name": "Draft", "trigger": "comment_received",
+                            "actions": [{"type": "ai_draft_reply", "prompt": "Say hi"}]}),
+                    )
+                    .await;
+                    let t = (&s, &db, &state);
+                    let at = (account.as_str(), me.as_str(), id.as_str());
+                    reply("Thanks, glad you liked it!");
+                    let run = comment(t, &cookie, at, "credit3", 1).await;
+                    assert_eq!(run["status"], "sent", "{run}");
+                    assert_eq!(run["results"][0]["status"], "done", "{run}");
+                    assert_eq!(billing::balance(&db, team, Kind::Ai).await.unwrap(), 1);
+                    let item = run["inbox_item_id"].as_str().unwrap();
+                    let shown = req(&s, Method::GET, &format!("/v1/inbox-items/{item}"), &cookie)
+                        .await
+                        .json::<Value>();
+                    assert_eq!(shown["ai_draft"], "Thanks, glad you liked it!", "{shown}");
+                    let reference = format!("ai:{}:ai_draft_reply", run["id"].as_str().unwrap());
+                    assert_eq!(
+                        ledger(&db, team, &reference).await,
+                        [(-1, "ai reply".to_owned())],
+                        "{reference}"
+                    );
+                }
+
+                /// Two automations drafting on one item take one credit: the first holds its
+                /// text, the second is skipped `already_drafted` with no call and no second spend.
+                #[tokio::test]
+                #[serial]
+                async fn a_second_draft_on_one_item_takes_no_second_credit() {
+                    use sea_orm::ConnectionTrait;
+                    let (s, db, state) = on_ai(true, Some(OUR_KEY)).await;
+                    let (cookie, team, account, me) = owner_on_credits(&s, &db, 2).await;
+                    let first = automation(
+                        &s,
+                        &cookie,
+                        json!({"name": "First", "trigger": "comment_received",
+                            "actions": [{"type": "ai_draft_reply", "prompt": "Say hi"}]}),
+                    )
+                    .await;
+                    let second = automation(
+                        &s,
+                        &cookie,
+                        json!({"name": "Second", "trigger": "comment_received",
+                            "actions": [{"type": "ai_draft_reply", "prompt": "Say hello"}]}),
+                    )
+                    .await;
+                    let t = (&s, &db, &state);
+                    reply("Thanks, glad you liked it!");
+                    let calls = AI_CALLS.lock().unwrap().len();
+                    let run = comment(
+                        t,
+                        &cookie,
+                        (account.as_str(), me.as_str(), first.as_str()),
+                        "credit4",
+                        1,
+                    )
+                    .await;
+                    let one = runs(&s, &cookie, &first).await[0].clone();
+                    let two = runs(&s, &cookie, &second).await[0].clone();
+                    let (done, skipped) = if one["results"][0]["status"] == "done" {
+                        (&one, &two)
+                    } else {
+                        (&two, &one)
+                    };
+                    assert_eq!(done["results"][0]["status"], "done", "{one} {two}");
+                    assert_eq!(skipped["results"][0]["status"], "skipped", "{one} {two}");
+                    assert_eq!(
+                        skipped["results"][0]["reason"], "already_drafted",
+                        "{one} {two}"
+                    );
+                    assert_eq!(AI_CALLS.lock().unwrap().len(), calls + 1, "one model call");
+                    assert_eq!(
+                        billing::balance(&db, team, Kind::Ai).await.unwrap(),
+                        1,
+                        "one credit, one spend"
+                    );
+                    let spends: i64 = db
+                        .query_one_raw(sea_orm::Statement::from_sql_and_values(
+                            sea_orm::DbBackend::Postgres,
+                            "SELECT count(*) AS n FROM credit_ledger \
+                             WHERE team_id = $1 AND kind = 'ai' AND amount < 0",
+                            [team.into()],
+                        ))
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .try_get("", "n")
+                        .unwrap();
+                    assert_eq!(spends, 1, "{run}");
+                    let item = run["inbox_item_id"].as_str().unwrap();
+                    let held = req(&s, Method::GET, &format!("/v1/inbox-items/{item}"), &cookie)
+                        .await
+                        .json::<Value>();
+                    assert_eq!(held["ai_draft"], "Thanks, glad you liked it!", "{held}");
+                }
+
+                /// A credit is never spent below zero, and a refund for a spend that was itself
+                /// refunded is not applied twice.
+                #[tokio::test]
+                #[serial]
+                async fn a_credit_is_never_spent_below_zero_or_refunded_twice() {
+                    use billing::{AiSpent, Spent};
+                    let (s, db, _) = on_ai(true, Some(OUR_KEY)).await;
+                    let (_, cookie, _) = user(&s, &db).await;
+                    let team = on_credits(&s, &db, &cookie, 1).await;
+                    let balance = || billing::balance(&db, team, Kind::Ai);
+                    assert_eq!(balance().await.unwrap(), 1);
+
+                    // More than it has: refused, and nothing is written.
+                    assert_eq!(
+                        billing::spend(&db, team, Kind::Ai, 2, "test", Some("spend1"))
+                            .await
+                            .unwrap(),
+                        Spent::Short(1)
+                    );
+                    assert_eq!(balance().await.unwrap(), 1);
+                    // The one credit, then the same reference again: nothing more is taken.
+                    assert_eq!(
+                        billing::spend(&db, team, Kind::Ai, 1, "test", Some("spend1"))
+                            .await
+                            .unwrap(),
+                        Spent::Taken
+                    );
+                    assert_eq!(balance().await.unwrap(), 0);
+                    assert_eq!(
+                        billing::spend(&db, team, Kind::Ai, 1, "test", Some("spend1"))
+                            .await
+                            .unwrap(),
+                        Spent::Repeated
+                    );
+                    assert_eq!(balance().await.unwrap(), 0);
+                    assert_eq!(ledger(&db, team, "spend1").await, [(-1, "test".to_owned())]);
+
+                    // Given back once, a second refund of the same reference changes nothing.
+                    assert!(
+                        billing::grant(&db, team, Kind::Ai, 1, "refund", Some("spend1"))
+                            .await
+                            .unwrap()
+                    );
+                    assert!(
+                        !billing::grant(&db, team, Kind::Ai, 1, "refund", Some("spend1"))
+                            .await
+                            .unwrap()
+                    );
+                    assert_eq!(balance().await.unwrap(), 1);
+                    assert_eq!(
+                        billing::spend_ai(&db, team, 0, "spend1", chrono::Utc::now())
+                            .await
+                            .unwrap(),
+                        AiSpent::Refunded
+                    );
+                    assert_eq!(balance().await.unwrap(), 1, "never paid again");
+                }
+
                 /// Without its own key, a team's replies on our key come from the plan's monthly
                 /// allowance, then 1 `ai` credit each; with neither the step is skipped, a reply
                 /// that is not sent gives back what paid for it, and a reply given back is never
