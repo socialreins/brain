@@ -249,8 +249,8 @@ async fn a_person_in_a_cool_down_is_not_read_by_the_model() {
     })
     .await;
     let a = e
-        .automation(reply_all(json!({"conditions": {"sentiment": ["negative"]},
-            "cooldown_minutes": 60})))
+        .automation(reply_all(json!({"cooldown_minutes": 60,
+            "conditions": {"sentiment": ["negative"]}})))
         .await;
     *e.mock.ai_reply.lock().unwrap() = "negative".into();
     let who = digits();
