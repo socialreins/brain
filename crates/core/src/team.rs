@@ -173,6 +173,7 @@ pub const RESERVED_SLUGS: &[&str] = &[
     "team",
     "teams",
     "telegram",
+    "tasks",
     "terms",
     "testimonials",
     "threads",
