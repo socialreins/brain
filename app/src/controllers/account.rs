@@ -209,7 +209,8 @@ pub const TEAM_PARTS: &[Part] = &[
         "id, post_id, target_id, kind, detail, created_at", "team_id",
         "post_id IN (SELECT id FROM posts WHERE team_id = $1)"),
     part("lists", "post_lists",
-        "id, number, social_set_id, name, remote_ids, created_at, updated_at, deleted_at",
+        "id, number, social_set_id, name, description, privacy, remote_ids, created_at, \
+         updated_at, deleted_at",
         "team_id", TEAM),
     keyed(part("list_items", "post_list_items", "list_id, post_id, position", "",
         "list_id IN (SELECT id FROM post_lists WHERE team_id = $1)"),

@@ -13,9 +13,15 @@ pub struct Model {
     pub social_set_id: Option<Uuid>,
     #[sea_orm(column_type = "Text")]
     pub name: String,
-    /// Platform playlist ids by platform; reserved, nothing writes it yet.
+    /// Unused: a list's playlists live in `list_playlists` (`crate::playlists`).
     #[sea_orm(column_type = "JsonBinary")]
     pub remote_ids: Json,
+    /// The description of the list's playlists; may be empty.
+    #[sea_orm(column_type = "Text")]
+    pub description: String,
+    /// `public`, `unlisted` or `private`: the privacy of the list's playlists.
+    #[sea_orm(column_type = "Text")]
+    pub privacy: String,
     pub created_at: DateTimeWithTimeZone,
     pub updated_at: DateTimeWithTimeZone,
     pub deleted_at: Option<DateTimeWithTimeZone>,

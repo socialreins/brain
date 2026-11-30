@@ -232,6 +232,12 @@ pub fn spawn(app: AppState) {
             tracing::warn!(error = %e, "youtube inbox tick failed");
         }
     });
+    // A list's playlists: made and filled after its posts publish (`playlists`).
+    start("playlists", min, &app, |app| async move {
+        if let Err(e) = crate::playlists::tick(&app).await {
+            tracing::warn!(error = %e, "playlists tick failed");
+        }
+    });
     // Does nothing until LinkedIn approved the Community Management API (`linkedin_inbox`).
     start("linkedin inbox", min, &app, |app| async move {
         if let Err(e) = crate::linkedin_inbox::tick(&app).await {

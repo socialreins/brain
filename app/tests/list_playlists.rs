@@ -1,0 +1,596 @@
+//! A list's playlists against a mock YouTube (no real call): one playlist per list and channel
+//! holding the published videos in list order, nothing made twice (a second round, a lost
+//! answer), a failure kept on the list without touching the post and tried again later, a
+//! renamed list, a playlist deleted on YouTube, a network without playlists, and a deleted list.
+//! Needs `DATABASE_URL` like the request tests.
+use std::sync::{
+    atomic::{AtomicU8, Ordering},
+    Arc, Mutex,
+};
+
+use axum::{
+    body::Bytes,
+    extract::State,
+    http::{Method, StatusCode, Uri},
+    response::{IntoResponse, Response},
+    Json, Router,
+};
+use axum_test::TestServer;
+use chrono::{Duration, Utc};
+use sea_orm::{ActiveValue::Set, ConnectionTrait, DatabaseConnection, EntityTrait};
+use serde_json::{json, Value};
+use serial_test::serial;
+use socialreins_brain::{
+    config::Config, connect, connectors::youtube::YouTube, controllers, models::magic_links,
+    playlists, state::AppState,
+};
+use socialreins_core::token;
+use uuid::Uuid;
+
+const WEB: &str = "http://localhost:3000";
+
+/// 0 works, 1 quota used up, 2 a create is made but its answer is a server error, 3 the same for
+/// adding a video, 4 the playlist is gone.
+#[derive(Default)]
+struct Mock {
+    mode: AtomicU8,
+    /// (method, path, body)
+    calls: Mutex<Vec<(String, String, Value)>>,
+    /// (id, title, description, privacy)
+    playlists: Mutex<Vec<(String, String, String, String)>>,
+    /// Per playlist id, its video ids in order.
+    items: Mutex<Vec<(String, Vec<String>)>>,
+}
+
+impl Mock {
+    fn seen(&self, method: &str, path: &str) -> Vec<Value> {
+        let calls = self.calls.lock().unwrap();
+        let hit = calls.iter().filter(|c| c.0 == method && c.1 == path);
+        hit.map(|c| c.2.clone()).collect()
+    }
+    fn writes(&self) -> usize {
+        let calls = self.calls.lock().unwrap();
+        calls.iter().filter(|c| c.0 != "GET").count()
+    }
+    fn videos(&self, playlist: &str) -> Vec<String> {
+        let items = self.items.lock().unwrap();
+        let found = items.iter().find(|(p, _)| p == playlist);
+        found.map(|(_, v)| v.clone()).unwrap_or_default()
+    }
+}
+
+fn refused(status: StatusCode, reason: &str) -> Response {
+    let b = json!({"error": {"code": status.as_u16(), "message": reason,
+        "errors": [{"reason": reason}]}});
+    (status, Json(b)).into_response()
+}
+
+fn param(query: &str, key: &str) -> String {
+    let found = query
+        .split('&')
+        .find_map(|p| p.strip_prefix(&format!("{key}=")));
+    found.unwrap_or_default().to_owned()
+}
+
+async fn handler(State(m): State<Arc<Mock>>, method: Method, uri: Uri, body: Bytes) -> Response {
+    let (path, query) = (uri.path().to_owned(), uri.query().unwrap_or_default());
+    let b: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    m.calls
+        .lock()
+        .unwrap()
+        .push((method.to_string(), path.clone(), b.clone()));
+    let mode = m.mode.load(Ordering::SeqCst);
+    if mode == 1 {
+        return refused(StatusCode::FORBIDDEN, "quotaExceeded");
+    }
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+    match (method.as_str(), path.as_str()) {
+        ("POST", "/youtube/v3/playlists") => {
+            let mut all = m.playlists.lock().unwrap();
+            let id = format!("PL{}", all.len() + 1);
+            all.push((
+                id.clone(),
+                text(&b["snippet"]["title"]),
+                text(&b["snippet"]["description"]),
+                text(&b["status"]["privacyStatus"]),
+            ));
+            if mode == 2 {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+            Json(json!({"id": id})).into_response()
+        }
+        ("PUT", "/youtube/v3/playlists") => {
+            let mut all = m.playlists.lock().unwrap();
+            let Some(p) = all
+                .iter_mut()
+                .find(|p| mode != 4 && b["id"] == p.0.as_str())
+            else {
+                return refused(StatusCode::NOT_FOUND, "playlistNotFound");
+            };
+            p.1 = text(&b["snippet"]["title"]);
+            p.2 = text(&b["snippet"]["description"]);
+            p.3 = text(&b["status"]["privacyStatus"]);
+            Json(json!({"id": p.0})).into_response()
+        }
+        ("GET", "/youtube/v3/playlists") => {
+            let all = m.playlists.lock().unwrap();
+            let items: Vec<Value> = all
+                .iter()
+                .map(|p| {
+                    json!({"id": p.0, "snippet": {"title": p.1,
+                    "publishedAt": Utc::now().to_rfc3339()}})
+                })
+                .collect();
+            Json(json!({"items": items})).into_response()
+        }
+        ("GET", "/youtube/v3/playlistItems") => {
+            if mode == 4 {
+                return refused(StatusCode::NOT_FOUND, "playlistNotFound");
+            }
+            let (playlist, video) = (param(query, "playlistId"), param(query, "videoId"));
+            let held = m.videos(&playlist).contains(&video);
+            let items = if held {
+                vec![json!({"id": format!("item-{video}")})]
+            } else {
+                vec![]
+            };
+            Json(json!({"items": items})).into_response()
+        }
+        ("POST", "/youtube/v3/playlistItems") => {
+            let (playlist, video) = (
+                text(&b["snippet"]["playlistId"]),
+                text(&b["snippet"]["resourceId"]["videoId"]),
+            );
+            if video == "deleted" {
+                return refused(StatusCode::NOT_FOUND, "videoNotFound");
+            }
+            let mut items = m.items.lock().unwrap();
+            if !items.iter().any(|(p, _)| *p == playlist) {
+                items.push((playlist.clone(), vec![]));
+            }
+            let list = &mut items.iter_mut().find(|(p, _)| *p == playlist).unwrap().1;
+            let at = b["snippet"]["position"]
+                .as_u64()
+                .map_or(list.len(), |p| p as usize);
+            list.insert(at.min(list.len()), video.clone());
+            if mode == 3 {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+            Json(json!({"id": format!("item-{video}")})).into_response()
+        }
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+struct Env {
+    s: TestServer,
+    db: DatabaseConnection,
+    state: AppState,
+    cookie: String,
+    mock: Arc<Mock>,
+    team: Uuid,
+    set: Uuid,
+    /// The YouTube channel.
+    account: Uuid,
+    list: Uuid,
+}
+
+async fn env() -> Env {
+    let mock = Arc::new(Mock::default());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let router = Router::new().fallback(handler).with_state(mock.clone());
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    let mut config = Config::from_env().expect("DATABASE_URL must point at a test Postgres");
+    config.trust_proxy = true;
+    let mut y = YouTube::new(Some(("app".into(), "secret".into()))).unwrap();
+    y.api_url = base.clone();
+    y.token_url = format!("{base}/token");
+    config.youtube = y;
+    let db = connect(&config).await.expect("database reachable");
+    // Lists other runs left would be worked on by this test's rounds, through this test's mock.
+    db.execute_unprepared("UPDATE post_lists SET deleted_at = now() WHERE deleted_at IS NULL")
+        .await
+        .unwrap();
+    let state = AppState::new(db.clone(), &config);
+    let s = TestServer::new(controllers::router(state.clone(), &config)).unwrap();
+    let secret = token::new();
+    let b = token::new().into_bytes();
+    let row = magic_links::ActiveModel {
+        token_hash: Set(token::hash(&secret)),
+        email: Set(format!("{}@example.com", Uuid::now_v7())),
+        expires_at: Set((Utc::now() + Duration::minutes(15)).fixed_offset()),
+        ..Default::default()
+    };
+    magic_links::Entity::insert(row)
+        .exec_without_returning(&db)
+        .await
+        .unwrap();
+    let res = s
+        .post("/auth/magic")
+        .add_header("origin", "http://localhost:8080")
+        .add_header("x-forwarded-for", format!("10.{}.{}.{}", b[0], b[1], b[2]))
+        .form(&[("token", secret.as_str())])
+        .await;
+    let cookie = res.header("set-cookie").to_str().unwrap().to_owned();
+    let cookie = cookie.split(';').next().unwrap().to_owned();
+    let get = |path: &'static str| s.get(path).add_header("cookie", cookie.clone());
+    let team: Uuid = get("/v1/team").await.json::<Value>()["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let (set, account, bluesky) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    let sealed = hex(&state.cipher.encrypt(b"ytok"));
+    db.execute_unprepared(&format!(
+        "INSERT INTO social_sets (id, team_id, name) VALUES ('{set}', '{team}', 'series'); \
+         INSERT INTO social_accounts (id, team_id, provider, external_id, handle, access_token, \
+           token_expires_at) VALUES \
+           ('{account}', '{team}', 'youtube', 'UCus', 'us', '\\x{sealed}', now() + interval '2 hours'), \
+           ('{bluesky}', '{team}', 'bluesky', 'did:plc:us', 'us.test', '\\x{sealed}', NULL); \
+         INSERT INTO social_account_social_set (social_account_id, social_set_id) VALUES \
+           ('{account}', '{set}'), ('{bluesky}', '{set}')"
+    ))
+    .await
+    .unwrap();
+    let mut e = Env {
+        s,
+        db,
+        state,
+        cookie,
+        mock,
+        team,
+        set,
+        account,
+        list: Uuid::nil(),
+    };
+    let made = e
+        .send(
+            Method::POST,
+            "/v1/lists",
+            json!({"name": "My series", "social_set_id": set,
+            "description": "All parts"}),
+        )
+        .await;
+    assert_eq!(made.status_code(), 201, "{}", made.text());
+    e.list = made.json::<Value>()["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    e
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+impl Env {
+    async fn send(&self, method: Method, path: &str, body: Value) -> axum_test::TestResponse {
+        self.s
+            .method(method, path)
+            .add_header("origin", WEB)
+            .add_header("cookie", self.cookie.clone())
+            .json(&body)
+            .await
+    }
+    async fn sql(&self, sql: &str) {
+        self.db.execute_unprepared(sql).await.unwrap();
+    }
+    /// A post in the list at the end; `video` publishes it on the channel as that video.
+    async fn post(&self, video: Option<&str>) -> Uuid {
+        let post = Uuid::now_v7();
+        let (team, set, account) = (self.team, self.set, self.account);
+        self.sql(&format!(
+            "INSERT INTO posts (id, team_id, social_set_id, platform, status) \
+             VALUES ('{post}', '{team}', '{set}', 'youtube', 'draft'); \
+             INSERT INTO post_targets (id, post_id, social_account_id, status) \
+             VALUES (gen_random_uuid(), '{post}', '{account}', 'pending')"
+        ))
+        .await;
+        let path = format!("/v1/lists/{}/posts", self.list);
+        let added = self
+            .send(Method::POST, &path, json!({"post_id": post}))
+            .await;
+        assert_eq!(added.status_code(), 200, "{}", added.text());
+        if let Some(v) = video {
+            self.publish(post, v).await;
+        }
+        post
+    }
+    async fn publish(&self, post: Uuid, video: &str) {
+        self.sql(&format!(
+            "UPDATE posts SET status = 'published' WHERE id = '{post}'; \
+             UPDATE post_targets SET status = 'published', remote_id = '{video}', \
+             published_at = now() WHERE post_id = '{post}'"
+        ))
+        .await;
+    }
+    async fn tick(&self) {
+        playlists::tick(&self.state).await.unwrap();
+    }
+    /// Ends every back-off, as time passing would.
+    async fn later(&self) {
+        self.sql("UPDATE list_playlists SET retry_at = now() WHERE retry_at <> 'infinity'")
+            .await;
+    }
+    async fn detail(&self) -> Value {
+        let path = format!("/v1/lists/{}", self.list);
+        let res = self.s.get(&path).add_header("cookie", self.cookie.clone());
+        res.await.json()
+    }
+    /// The list's playlist on the YouTube channel.
+    async fn playlist(&self) -> Value {
+        let d = self.detail().await;
+        let all = d["playlists"].as_array().unwrap();
+        let account = self.account.to_string();
+        let found = all
+            .iter()
+            .find(|p| p["social_account_id"] == account.as_str());
+        found.unwrap().clone()
+    }
+    async fn retry(&self) -> axum_test::TestResponse {
+        let path = format!("/v1/lists/{}/playlists/{}/retry", self.list, self.account);
+        self.send(Method::POST, &path, json!({})).await
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn a_list_becomes_one_playlist_with_its_videos_in_list_order() {
+    let e = env().await;
+    let first = e.post(None).await;
+    e.post(Some("vidB")).await;
+    // Nothing is published on a network with playlists yet.
+    assert_eq!(e.playlist().await["status"], "pending");
+    let third = e.post(None).await;
+    e.tick().await;
+    let made = e.mock.seen("POST", "/youtube/v3/playlists");
+    assert_eq!(made.len(), 1);
+    assert_eq!(
+        made[0]["snippet"],
+        json!({"title": "My series", "description": "All parts"})
+    );
+    assert_eq!(made[0]["status"]["privacyStatus"], "public");
+    // Part 1 and part 3 publish after part 2, and still land in list order.
+    e.publish(third, "vidC").await;
+    e.tick().await;
+    e.publish(first, "vidA").await;
+    e.tick().await;
+    assert_eq!(e.mock.videos("PL1"), ["vidA", "vidB", "vidC"]);
+    let p = e.playlist().await;
+    assert_eq!(
+        (&p["status"], &p["videos"], &p["url"], &p["error"]),
+        (
+            &json!("created"),
+            &json!(3),
+            &json!("https://www.youtube.com/playlist?list=PL1"),
+            &Value::Null
+        )
+    );
+    // The post says where it stands too.
+    let d = e.detail().await;
+    let on_post = &d["items"][0]["post"]["lists"][0]["playlists"];
+    assert_eq!(on_post[0]["status"], "added");
+    assert_eq!(
+        on_post[0]["url"],
+        "https://www.youtube.com/playlist?list=PL1"
+    );
+    // More rounds make nothing more.
+    let writes = e.mock.writes();
+    e.tick().await;
+    e.tick().await;
+    assert_eq!(e.mock.writes(), writes);
+    assert_eq!(e.mock.playlists.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+#[serial]
+async fn a_lost_answer_never_makes_a_second_playlist_or_item() {
+    let e = env().await;
+    e.post(Some("vidA")).await;
+    // YouTube made the playlist, but its answer never arrived.
+    e.mock.mode.store(2, Ordering::SeqCst);
+    e.tick().await;
+    assert_eq!(e.playlist().await["status"], "failed");
+    // The same for the video.
+    e.mock.mode.store(3, Ordering::SeqCst);
+    e.later().await;
+    e.tick().await;
+    assert_eq!(e.playlist().await["status"], "failed");
+    e.mock.mode.store(0, Ordering::SeqCst);
+    e.later().await;
+    e.tick().await;
+    assert_eq!(e.mock.seen("POST", "/youtube/v3/playlists").len(), 1);
+    assert_eq!(e.mock.seen("POST", "/youtube/v3/playlistItems").len(), 1);
+    assert_eq!(e.mock.videos("PL1"), ["vidA"]);
+    let p = e.playlist().await;
+    assert_eq!((&p["status"], &p["videos"]), (&json!("created"), &json!(1)));
+}
+
+#[tokio::test]
+#[serial]
+async fn a_failure_stays_on_the_list_waits_and_can_be_retried() {
+    let e = env().await;
+    let post = e.post(Some("vidA")).await;
+    e.mock.mode.store(1, Ordering::SeqCst);
+    e.tick().await;
+    let p = e.playlist().await;
+    assert_eq!(p["status"], "failed");
+    assert!(p["error"].as_str().unwrap().contains("daily quota"), "{p}");
+    // The post itself is untouched, and says its playlist failed.
+    let d = e.detail().await;
+    let shown = &d["items"][0]["post"];
+    assert_eq!(shown["id"], post.to_string().as_str());
+    assert_eq!(shown["status"], "published");
+    assert_eq!(shown["lists"][0]["playlists"][0]["status"], "failed");
+    // It waits out its back-off: the next rounds call nothing.
+    let calls = e.mock.calls.lock().unwrap().len();
+    e.tick().await;
+    assert_eq!(e.mock.calls.lock().unwrap().len(), calls);
+    // Retry tries now.
+    e.mock.mode.store(0, Ordering::SeqCst);
+    let res = e.retry().await;
+    assert_eq!(res.status_code(), 200, "{}", res.text());
+    e.tick().await;
+    let p = e.playlist().await;
+    assert_eq!(
+        (&p["status"], &p["error"]),
+        (&json!("created"), &Value::Null)
+    );
+    assert_eq!(e.mock.videos("PL1"), ["vidA"]);
+    // Nothing failed any more, so there is nothing to retry.
+    assert_eq!(e.retry().await.status_code(), 404);
+}
+
+#[tokio::test]
+#[serial]
+async fn a_video_gone_from_youtube_is_left_out_and_the_rest_go_on() {
+    let e = env().await;
+    e.post(Some("deleted")).await;
+    e.post(Some("vidB")).await;
+    e.tick().await;
+    assert_eq!(e.mock.videos("PL1"), ["vidB"]);
+    let d = e.detail().await;
+    assert_eq!(e.playlist().await["status"], "created");
+    let gone = &d["items"][0]["post"]["lists"][0]["playlists"][0];
+    assert_eq!(gone["status"], "failed");
+    assert_eq!(gone["error"], playlists::VIDEO_GONE);
+}
+
+#[tokio::test]
+#[serial]
+async fn an_edited_list_updates_its_playlist() {
+    let e = env().await;
+    e.post(Some("vidA")).await;
+    e.tick().await;
+    let path = format!("/v1/lists/{}", e.list);
+    for (body, code) in [
+        (json!({"privacy": "secret"}), "invalid_privacy"),
+        (json!({"description": "a <b>"}), "invalid_description"),
+        (json!({"name": "a > b"}), "invalid_name"),
+    ] {
+        let res = e.send(Method::PATCH, &path, body).await;
+        assert_eq!(res.status_code(), 422);
+        assert_eq!(res.json::<Value>()["error"], code);
+    }
+    let res = e
+        .send(Method::PATCH, &path, json!({"name": "Season 1"}))
+        .await;
+    assert_eq!(res.status_code(), 200, "{}", res.text());
+    // The description and privacy it had are kept.
+    assert_eq!(res.json::<Value>()["description"], "All parts");
+    e.tick().await;
+    let res = e
+        .send(Method::PATCH, &path, json!({"privacy": "unlisted"}))
+        .await;
+    assert_eq!(res.status_code(), 200);
+    e.tick().await;
+    e.tick().await;
+    assert_eq!(e.mock.seen("PUT", "/youtube/v3/playlists").len(), 2);
+    let all = e.mock.playlists.lock().unwrap().clone();
+    let want = ["PL1", "Season 1", "All parts", "unlisted"].map(String::from);
+    let [id, title, description, privacy] = want;
+    assert_eq!(all, [(id, title, description, privacy)]);
+}
+
+#[tokio::test]
+#[serial]
+async fn a_playlist_deleted_on_youtube_waits_for_a_person() {
+    let e = env().await;
+    e.post(Some("vidA")).await;
+    e.tick().await;
+    e.post(Some("vidB")).await;
+    e.mock.mode.store(4, Ordering::SeqCst);
+    e.tick().await;
+    let p = e.playlist().await;
+    assert_eq!(
+        (&p["status"], &p["error"]),
+        (&json!("failed"), &json!(playlists::GONE))
+    );
+    // No new playlist by itself, however long it waits.
+    e.mock.mode.store(0, Ordering::SeqCst);
+    e.later().await;
+    e.tick().await;
+    assert_eq!(e.mock.playlists.lock().unwrap().len(), 1);
+    // Retry makes a new one with every video of the list.
+    assert_eq!(e.retry().await.status_code(), 200);
+    e.tick().await;
+    assert_eq!(e.mock.videos("PL2"), ["vidA", "vidB"]);
+    assert_eq!(
+        e.playlist().await["url"],
+        "https://www.youtube.com/playlist?list=PL2"
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn other_networks_are_unsupported_and_a_deleted_list_leaves_youtube_alone() {
+    let e = env().await;
+    let d = e.detail().await;
+    let all = d["playlists"].as_array().unwrap();
+    let by: Vec<(&str, &str)> = all
+        .iter()
+        .map(|p| {
+            (
+                p["platform"].as_str().unwrap(),
+                p["status"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(by, [("bluesky", "unsupported"), ("youtube", "pending")]);
+    e.post(Some("vidA")).await;
+    e.tick().await;
+    let gone = e
+        .send(Method::DELETE, &format!("/v1/lists/{}", e.list), json!({}))
+        .await;
+    assert_eq!(gone.status_code(), 204);
+    // A later video of the deleted list goes nowhere, and nothing is deleted on YouTube.
+    let post = Uuid::now_v7();
+    e.sql(&format!(
+        "INSERT INTO posts (id, team_id, social_set_id, platform, status) \
+         VALUES ('{post}', '{}', '{}', 'youtube', 'published'); \
+         INSERT INTO post_targets (id, post_id, social_account_id, status, remote_id) \
+         VALUES (gen_random_uuid(), '{post}', '{}', 'published', 'vidB'); \
+         INSERT INTO post_list_items (list_id, post_id, position) VALUES ('{}', '{post}', 2)",
+        e.team, e.set, e.account, e.list
+    ))
+    .await;
+    let calls = e.mock.calls.lock().unwrap().len();
+    e.tick().await;
+    assert_eq!(e.mock.calls.lock().unwrap().len(), calls);
+    assert!(e.mock.calls.lock().unwrap().iter().all(|c| c.0 != "DELETE"));
+    assert_eq!(e.mock.videos("PL1"), ["vidA"]);
+}
+
+#[tokio::test]
+#[serial]
+async fn a_long_list_waits_for_the_next_day_instead_of_using_the_quota_up() {
+    let e = env().await;
+    e.post(Some("vidA")).await;
+    e.tick().await;
+    // 40 videos went into playlists in the last day.
+    e.sql(&format!(
+        "WITH p AS (INSERT INTO posts (id, team_id, social_set_id, platform, status) \
+           SELECT gen_random_uuid(), '{team}', '{set}', 'youtube', 'draft' \
+           FROM generate_series(1, 40) RETURNING id), \
+         t AS (INSERT INTO post_targets (id, post_id, social_account_id, status) \
+           SELECT gen_random_uuid(), id, '{account}', 'pending' FROM p RETURNING id) \
+         INSERT INTO list_playlist_items (list_id, social_account_id, post_target_id, remote_id) \
+           SELECT '{list}', '{account}', id, 'x' FROM t",
+        team = e.team,
+        set = e.set,
+        account = e.account,
+        list = e.list
+    ))
+    .await;
+    e.post(Some("vidB")).await;
+    e.tick().await;
+    assert_eq!(e.mock.videos("PL1"), ["vidA"]);
+    // Waiting is no failure.
+    assert_eq!(e.playlist().await["status"], "created");
+    e.sql("UPDATE list_playlist_items SET created_at = now() - interval '2 days' WHERE remote_id = 'x'")
+        .await;
+    e.tick().await;
+    assert_eq!(e.mock.videos("PL1"), ["vidA", "vidB"]);
+}
