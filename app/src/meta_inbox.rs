@@ -75,6 +75,12 @@ const CONVERSATION_PAGES: usize = 4;
 const COMMENT_REPLIES: &str = "25";
 const REPLY_PAGES: usize = 2;
 const REPLY_COMMENTS: usize = 10;
+/// Older posts that still hold an unanswered comment from the last `OPEN_DAYS` are read again,
+/// `OPEN_POSTS` a round picked at random, for the replies the account wrote there on the network.
+/// shortcut: random, not a cursor, so every such post comes round within a few hours; add a
+/// cursor if a Page ever holds hundreds of them.
+const OPEN_DAYS: i32 = 30;
+const OPEN_POSTS: i64 = 8;
 /// Messages read of each conversation (the newest).
 const CONVERSATION_MESSAGES: &str = "10";
 /// A backfilled item older than this is stored but never answered by an automation.
@@ -796,7 +802,7 @@ async fn read_pages(
 /// with the top-level comments, each with its `parent`, so a reply to our reply is read too.
 async fn facebook_comments(
     app: &AppState,
-    (token, page): (&str, &str),
+    (token, page, open): (&str, &str, Vec<String>),
     (floor, deadline): (DateTime<FixedOffset>, Instant),
     out: &mut Found,
 ) -> Result<(), InboxError> {
@@ -812,6 +818,11 @@ async fn facebook_comments(
         true
     })
     .await?;
+    for post in open {
+        if !posts.contains(&post) {
+            posts.push(post);
+        }
+    }
     let fields = "id,message,from,created_time,parent{id},attachment{type,url,media}";
     for post in posts {
         let path = format!("{post}/comments");
@@ -896,7 +907,7 @@ async fn instagram_replies(
 /// (`instagram_basic`, `instagram_manage_comments`).
 async fn instagram_comments(
     app: &AppState,
-    (token, account, handle): (&str, &str, Option<&str>),
+    (token, account, handle, open): (&str, &str, Option<&str>, Vec<String>),
     (floor, deadline): (DateTime<FixedOffset>, Instant),
     out: &mut Found,
 ) -> Result<(), InboxError> {
@@ -913,6 +924,11 @@ async fn instagram_comments(
         true
     })
     .await?;
+    for id in open {
+        if !media.contains(&id) {
+            media.push(id);
+        }
+    }
     let reply = "id,text,timestamp,username,from{id,username}";
     let fields = format!("{reply},replies{{{reply}}}");
     let mut reply_reads = 0;
@@ -960,7 +976,14 @@ async fn instagram_comments(
             }
         }
     }
-    out.items.retain(|f| f.at >= floor);
+    // The account's own replies stay at any age: one may answer an older comment.
+    let own = |f: &Fresh| {
+        f.author.did == account
+            || handle
+                .zip(f.author.handle.as_deref())
+                .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+    };
+    out.items.retain(|f| f.at >= floor || own(f));
     Ok(())
 }
 
@@ -1022,11 +1045,13 @@ pub async fn backfill(
     let deadline = Instant::now() + BACKFILL_BUDGET;
     let mut found = Found::default();
     let id = account.external_id.as_str();
+    let open = open_posts(app, account.id).await?;
     let comments = if instagram {
-        let keys = (token.as_str(), id, account.handle.as_deref());
+        let keys = (token.as_str(), id, account.handle.as_deref(), open);
         instagram_comments(app, keys, (floor, deadline), &mut found).await
     } else {
-        facebook_comments(app, (token.as_str(), id), (floor, deadline), &mut found).await
+        let keys = (token.as_str(), id, open);
+        facebook_comments(app, keys, (floor, deadline), &mut found).await
     };
     let mut results = vec![comments];
     if !page.is_empty() {
@@ -1091,9 +1116,65 @@ pub async fn backfill(
     }
     // The account's own replies, written on Facebook or Instagram, answer what they are under.
     for reply in own.iter().chain(&ours).filter(|f| f.kind == "comment") {
-        inbox::answered_elsewhere(&app.db, account.id, reply).await?;
+        let reply = facebook_answered(app, account, reply).await?;
+        inbox::answered_elsewhere(&app.db, account.id, &reply).await?;
     }
     Ok(added)
+}
+
+/// The posts (Instagram: media) of `account`'s unanswered comments from the last `OPEN_DAYS`,
+/// at most `OPEN_POSTS`, at random: read again whatever their age, for the account's replies.
+async fn open_posts(app: &AppState, account: Uuid) -> Result<Vec<String>, DbErr> {
+    let stmt = sql(
+        "SELECT root_remote_id AS id FROM inbox_items WHERE social_account_id = $1 \
+         AND kind = 'comment' AND replied_at IS NULL AND root_remote_id IS NOT NULL \
+         AND received_at > now() - make_interval(days => $2) \
+         GROUP BY root_remote_id ORDER BY random() LIMIT $3",
+        vec![account.into(), OPEN_DAYS.into(), OPEN_POSTS.into()],
+    );
+    let rows = app.db.query_all_raw(stmt).await?;
+    rows.iter().map(|r| r.try_get("", "id")).collect()
+}
+
+/// Facebook keeps two levels: a reply to a reply is listed under the top comment, with the
+/// person it answers tagged at its start. So the Page's reply that starts with the name of
+/// someone who replied under the same comment before it answers that person's latest reply
+/// there; any other answers the comment it is under. Instagram's are left as they are.
+async fn facebook_answered(
+    app: &AppState,
+    account: &social_accounts::Model,
+    reply: &Fresh,
+) -> Result<Fresh, DbErr> {
+    let mut reply = reply.clone();
+    let Some(parent) = reply
+        .parent
+        .clone()
+        .filter(|_| account.provider == "facebook")
+    else {
+        return Ok(reply);
+    };
+    let stmt = sql(
+        "SELECT remote_id, author_name FROM inbox_items WHERE social_account_id = $1 \
+         AND parent_remote_id = $2 AND kind = 'comment' AND author_name IS NOT NULL \
+         AND received_at <= $3 ORDER BY received_at DESC",
+        vec![account.id.into(), parent.into(), reply.at.into()],
+    );
+    for row in app.db.query_all_raw(stmt).await? {
+        let name: String = row.try_get("", "author_name")?;
+        if tags(&reply.text, &name) {
+            reply.parent = Some(row.try_get("", "remote_id")?);
+            break;
+        }
+    }
+    Ok(reply)
+}
+
+/// Whether `text` starts with `name` as a whole name (a tag), not a longer word.
+fn tags(text: &str, name: &str) -> bool {
+    !name.trim().is_empty()
+        && text
+            .strip_prefix(name)
+            .is_some_and(|rest| rest.chars().next().is_none_or(|c| !c.is_alphanumeric()))
 }
 
 /// Whether a DM with this text from this author is already stored within two minutes of it,
@@ -1293,6 +1374,16 @@ pub async fn send(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_reply_tags_a_whole_name_at_its_start() {
+        assert!(tags("Ada Fan thanks!", "Ada Fan"));
+        assert!(tags("হাসান মুন্না, ঠিক আছে", "হাসান মুন্না"));
+        assert!(tags("Ada Fan", "Ada Fan"));
+        assert!(!tags("Ada Fanning the flames", "Ada Fan"));
+        assert!(!tags("Thanks Ada Fan", "Ada Fan"));
+        assert!(!tags("anything", " "));
+    }
 
     #[test]
     fn page_comments_and_messages_become_items() {
