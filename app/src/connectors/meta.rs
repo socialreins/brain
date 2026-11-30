@@ -31,10 +31,18 @@ const PAGE_FIELDS: &str =
 /// Pages read per call, and calls at most: 1000 Pages.
 const PAGE_LIMIT: &str = "100";
 const PAGE_CALLS: usize = 10;
-/// Status checks: now, then after 1, 2, ... `POLLS - 1` times `poll_every` (about 4 minutes).
+/// Status checks of Instagram containers, now and then after 1, 2, ... `MAX_STEP` times
+/// `poll_every` (5 to 30 seconds), until `WAIT_STEPS` times `poll_every` (6 minutes) have
+/// passed since the first container was made, and at least `POLLS` checks. A carousel's items
+/// and the carousel itself share that one bound, so a 7-image carousel that takes a few minutes
+/// still goes out on its first attempt (it timed out twice under the old 50 second carousel
+/// wait), and `media_publish` always runs inside `PUBLISH_TIMEOUT`.
 const POLLS: u32 = 10;
-/// A carousel container's own wait, after its items finished (about 50 seconds).
-const CAROUSEL_POLLS: u32 = 5;
+const MAX_STEP: u32 = 6;
+const WAIT_STEPS: u32 = 72;
+/// Steps of `poll_every` each extra check for a large video adds (`extra_polls`; the target's
+/// limit grows by 50 seconds each, `publish::patience`).
+const EXTRA_STEPS: u32 = 9;
 /// Longest one post may take: an Instagram video is processed for minutes.
 pub const PUBLISH_TIMEOUT: Duration = Duration::from_secs(420);
 /// Longest the permalink lookup after an Instagram publish may take.
@@ -686,9 +694,10 @@ impl Meta {
         if !caption.is_empty() {
             top.push(("caption", caption));
         }
-        // A carousel waits for its items first, so its own wait is shorter: both stay well
-        // inside PUBLISH_TIMEOUT, never cutting off `media_publish`.
-        let (container, polls) = match media {
+        // One bound for every wait of this post (`WAIT_STEPS`), well inside PUBLISH_TIMEOUT.
+        let until = tokio::time::Instant::now()
+            + self.poll_every * (WAIT_STEPS + EXTRA_STEPS * super::extra_polls());
+        let container = match media {
             [] => return Err(failed("Instagram needs at least one image or video.")),
             [one] => {
                 if one.video {
@@ -700,8 +709,7 @@ impl Meta {
                 } else {
                     top.push(("image_url", one.url));
                 }
-                let made = self.container_alt(&path, token, &top, (1, one)).await?;
-                (made, POLLS)
+                self.container_alt(&path, token, &top, (1, one)).await?
             }
             many => {
                 let mut children = Vec::new();
@@ -715,13 +723,13 @@ impl Meta {
                     form.push(("is_carousel_item", "true"));
                     children.push(self.container_alt(&path, token, &form, (i + 1, m)).await?);
                 }
-                self.finished(token, &children, POLLS).await?;
+                self.finished(token, &children, until).await?;
                 let children = children.join(",");
                 top.extend([("media_type", "CAROUSEL"), ("children", children.as_str())]);
-                (self.container(&path, token, &top).await?, CAROUSEL_POLLS)
+                self.container(&path, token, &top).await?
             }
         };
-        self.finished(token, std::slice::from_ref(&container), polls)
+        self.finished(token, std::slice::from_ref(&container), until)
             .await?;
         let form = [("creation_id", container.as_str())];
         let made = self
@@ -780,17 +788,16 @@ impl Meta {
         id_of(&made).ok_or_else(|| failed("Create: Meta sent no id."))
     }
 
-    /// Polls Instagram containers until all are `FINISHED`, within one shared bound.
+    /// Polls Instagram containers until all are `FINISHED`, waiting longer each time (up to
+    /// `MAX_STEP` times `poll_every`), until `until` has passed and `POLLS` checks were made.
     async fn finished(
         &self,
         token: &str,
         containers: &[String],
-        polls: u32,
+        until: tokio::time::Instant,
     ) -> Result<(), PostError> {
         let mut left: Vec<&String> = containers.iter().collect();
-        // A large video gets more checks (`extra_polls`), each after the longest wait.
-        let (base, polls) = (polls, polls + super::extra_polls());
-        for i in 1..=polls {
+        for i in 1.. {
             let mut still = Vec::new();
             for c in left {
                 let fields = [("fields", "status_code,status")];
@@ -811,9 +818,11 @@ impl Meta {
             if left.is_empty() {
                 return Ok(());
             }
-            if i < polls {
-                super::idle(self.poll_every * i.min(base)).await;
+            let wait = self.poll_every * i.min(MAX_STEP);
+            if i >= POLLS && tokio::time::Instant::now() + wait > until {
+                break;
             }
+            super::idle(wait).await;
         }
         Err(failed(
             "Instagram did not finish processing the media in time.",
@@ -1086,6 +1095,83 @@ impl Meta {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A mock Graph API whose carousel container stays `IN_PROGRESS` for `slow` checks.
+    async fn slow_carousel(slow: usize) -> (Meta, std::sync::Arc<std::sync::Mutex<usize>>) {
+        use axum::{extract::Path, routing::get, routing::post, Json, Router};
+        let checks = std::sync::Arc::new(std::sync::Mutex::new(0usize));
+        let seen = checks.clone();
+        let made = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let router = Router::new()
+            .route(
+                "/v1.0/{ig}/media",
+                post(move || {
+                    let made = made.clone();
+                    async move {
+                        let n = made.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        Json(json!({"id": format!("{}", 100 + n)}))
+                    }
+                }),
+            )
+            .route(
+                "/v1.0/{ig}/media_publish",
+                post(|| async { Json(json!({"id": "9001"})) }),
+            )
+            .route(
+                "/v1.0/{id}",
+                get(move |Path(id): Path<String>| {
+                    let seen = seen.clone();
+                    async move {
+                        // Items are 100 to 106; the carousel is 107.
+                        if id == "107" {
+                            let mut n = seen.lock().unwrap();
+                            *n += 1;
+                            if *n <= slow {
+                                return Json(json!({"status_code": "IN_PROGRESS"}));
+                            }
+                        }
+                        Json(json!({"status_code": "FINISHED",
+                            "permalink": "https://www.instagram.com/p/X/"}))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        let mut m = Meta::new(None, "v1.0").unwrap();
+        m.graph_url = base;
+        m.poll_every = Duration::from_millis(20);
+        (m, checks)
+    }
+
+    #[tokio::test]
+    async fn a_slow_seven_image_carousel_goes_out_on_its_first_attempt() {
+        let urls: Vec<String> = (0..7).map(|i| format!("https://x.test/{i}.jpg")).collect();
+        let items: Vec<Item<'_>> = urls
+            .iter()
+            .map(|u| Item {
+                url: u,
+                video: false,
+                alt: "",
+            })
+            .collect();
+        // 8 checks over about 3 minutes in real time: the old wait gave the carousel 5 (50 s).
+        let (m, checks) = slow_carousel(8).await;
+        let (id, _) = m
+            .publish_instagram("1", "tok", "hi", &items, None)
+            .await
+            .unwrap();
+        assert_eq!(id, "9001");
+        assert_eq!(*checks.lock().unwrap(), 9);
+        // Still bounded: one that never finishes gives up.
+        let (m, _) = slow_carousel(usize::MAX).await;
+        let err = m.publish_instagram("1", "tok", "hi", &items, None).await;
+        assert!(
+            matches!(&err, Err(PostError::Failed(e)) if e.contains("did not finish processing")),
+            "{:?}",
+            err.err()
+        );
+    }
 
     #[test]
     fn refused_messages_are_worded_for_the_inbox() {
