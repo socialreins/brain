@@ -16,6 +16,8 @@ pub struct Model {
     pub sent_by: Option<Uuid>,
     pub automation_id: Option<Uuid>,
     pub created_at: DateTimeWithTimeZone,
+    /// Written by the account on the network itself, outside SocialReins.
+    pub elsewhere: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

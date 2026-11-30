@@ -277,6 +277,12 @@ async fn poll(app: &AppState, id: Uuid) -> Result<(), DbErr> {
                 continue;
             }
         };
+        // The account's own comments, written on LinkedIn, answer the comment they are under.
+        for c in comments.iter().filter(|c| c.actor == own) {
+            if let Some(f) = fresh_of(post, c) {
+                inbox::answered_elsewhere(&app.db, account.id, &f).await?;
+            }
+        }
         for c in comments.iter().filter(|c| c.actor != own) {
             let Some(f) = fresh_of(post, c) else { continue };
             if let Some(item) =

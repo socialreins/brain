@@ -576,6 +576,7 @@ async fn store_new(
         }
     };
     remember_posts(app, &c, &account, &fresh).await?;
+    own_replies(app, &c, &account).await?;
     let account = if dm_access == account.dm_access {
         account
     } else {
@@ -590,6 +591,128 @@ async fn store_new(
         }
     };
     Ok(Some((account, fresh)))
+}
+
+/// `reply` is one the account wrote itself, on the network, outside SocialReins. When it answers a
+/// comment or mention the inbox holds (`reply.parent`), it is kept with that item's replies
+/// (`elsewhere`) and the item is answered from the reply's time on, so it leaves Unanswered, any
+/// AI draft goes, and no automation answers it (`automations::run`). A parent the inbox does not
+/// hold, or a reply it already has (one sent from here comes back this way too), changes nothing.
+/// Whether it was new.
+pub async fn answered_elsewhere(
+    db: &impl ConnectionTrait,
+    account: Uuid,
+    reply: &Fresh,
+) -> Result<bool, DbErr> {
+    let Some(parent) = reply.parent.as_deref() else {
+        return Ok(false);
+    };
+    if reply.remote_id.is_empty() || parent == reply.remote_id {
+        return Ok(false);
+    }
+    let stmt = sql(
+        "WITH p AS (SELECT id FROM inbox_items WHERE social_account_id = $1 AND remote_id = $2 \
+         AND kind IN ('comment', 'mention')), \
+         ins AS (INSERT INTO inbox_replies (id, inbox_item_id, kind, text, remote_id, created_at, \
+         elsewhere) SELECT $3, p.id, 'public', $4, $5, $6, true FROM p WHERE NOT EXISTS \
+         (SELECT 1 FROM inbox_replies r JOIN inbox_items i ON i.id = r.inbox_item_id \
+         WHERE i.social_account_id = $1 AND r.remote_id = $5) RETURNING inbox_item_id) \
+         UPDATE inbox_items i SET replied_at = GREATEST(COALESCE(i.replied_at, $6), $6), \
+         ai_draft = NULL FROM ins WHERE i.id = ins.inbox_item_id",
+        vec![
+            account.into(),
+            parent.into(),
+            Uuid::now_v7().into(),
+            clip(&reply.text).into(),
+            reply.remote_id.clone().into(),
+            reply.at.into(),
+        ],
+    );
+    Ok(db.execute_raw(stmt).await?.rows_affected() > 0)
+}
+
+/// Whether someone answered `item` on the network itself (`answered_elsewhere`).
+pub async fn answered_by_hand(db: &impl ConnectionTrait, item: Uuid) -> Result<bool, DbErr> {
+    let stmt = sql(
+        "SELECT EXISTS (SELECT 1 FROM inbox_replies WHERE inbox_item_id = $1 AND elsewhere) AS ok",
+        vec![item.into()],
+    );
+    match db.query_one_raw(stmt).await? {
+        Some(r) => r.try_get("", "ok"),
+        None => Ok(false),
+    }
+}
+
+/// Reads the account's own latest replies on Bluesky (one `getAuthorFeed` call) when it holds an
+/// unanswered comment or mention from the last `FIRST_DAYS`, and marks each one they answer as
+/// answered (`answered_elsewhere`). Bluesky never notifies an account of its own posts, so this is
+/// how a reply written in the Bluesky app is seen. A failed read waits for the next round.
+async fn own_replies(
+    app: &AppState,
+    c: &Creds<'_>,
+    account: &social_accounts::Model,
+) -> Result<(), DbErr> {
+    let waiting = app
+        .db
+        .query_one_raw(sql(
+            "SELECT EXISTS (SELECT 1 FROM inbox_items WHERE social_account_id = $1 \
+             AND kind IN ('comment', 'mention') AND state = 'open' AND replied_at IS NULL \
+             AND received_at > now() - make_interval(days => $2)) AS ok",
+            vec![account.id.into(), (FIRST_DAYS as i32).into()],
+        ))
+        .await?
+        .map(|r| r.try_get::<bool>("", "ok"))
+        .transpose()?
+        .unwrap_or(false);
+    if !waiting {
+        return Ok(());
+    }
+    let feed = match app.bluesky.own_posts(c).await {
+        Ok(f) => f,
+        Err(e) => {
+            tracing::warn!(code = e.code(), account = %account.id, "own replies read failed");
+            return Ok(());
+        }
+    };
+    for entry in feed {
+        if let Some(reply) = own_reply(&entry["post"]) {
+            answered_elsewhere(&app.db, account.id, &reply).await?;
+        }
+    }
+    Ok(())
+}
+
+/// One of the account's own Bluesky posts that is a reply, as the reply it is.
+fn own_reply(post: &serde_json::Value) -> Option<Fresh> {
+    let parent = post["record"]["reply"]["parent"]["uri"].as_str()?;
+    Some(Fresh {
+        kind: "comment",
+        remote_id: post["uri"].as_str()?.to_owned(),
+        remote_cid: post["cid"].as_str().map(str::to_owned),
+        parent: Some(parent.to_owned()),
+        root: (
+            post["record"]["reply"]["root"]["uri"]
+                .as_str()
+                .map(str::to_owned),
+            None,
+        ),
+        convo_id: None,
+        author: Author {
+            did: post["author"]["did"].as_str()?.to_owned(),
+            handle: None,
+            display_name: None,
+            avatar: None,
+        },
+        text: post["record"]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        at: DateTime::parse_from_rfc3339(post["record"]["createdAt"].as_str()?).ok()?,
+        permalink: None,
+        story: None,
+        button_payload: None,
+        attachments: Vec::new(),
+    })
 }
 
 /// The most posts read a round for `remember_posts`: two `getPosts` calls.
@@ -1131,6 +1254,7 @@ async fn send_inner(
         sent_by: sea_orm::ActiveValue::Set(sent_by),
         automation_id: sea_orm::ActiveValue::Set(automation_id),
         created_at: sea_orm::ActiveValue::Set(Utc::now().fixed_offset()),
+        elsewhere: sea_orm::ActiveValue::Set(false),
     };
     let reply = inbox_replies::Entity::insert(reply)
         .exec_with_returning(&app.db)

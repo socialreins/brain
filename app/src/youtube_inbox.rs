@@ -369,7 +369,12 @@ struct Sweep<'a> {
 impl Sweep<'_> {
     /// Stores one comment unless it is the channel's own or older than the first read goes.
     async fn keep(&self, round: &mut Round, c: &Comment) -> Result<(), DbErr> {
-        if c.author.did == self.account.external_id || c.at < self.floor {
+        if c.author.did == self.account.external_id {
+            // The channel's own reply, written on YouTube: it answers the comment it is under.
+            inbox::answered_elsewhere(&self.app.db, self.account.id, &fresh_of(c)).await?;
+            return Ok(());
+        }
+        if c.at < self.floor {
             return Ok(());
         }
         let stored = inbox::store_with(

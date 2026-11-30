@@ -1286,8 +1286,9 @@ pub async fn run(
     account: &social_accounts::Model,
     item: &inbox_items::Model,
 ) -> Result<(), DbErr> {
-    // A DM a waiting flow was waiting for belongs to that flow: nothing else answers it.
-    if !answers_waiting(&app.db, item).await? {
+    // A DM a waiting flow was waiting for belongs to that flow: nothing else answers it. A comment
+    // someone already answered on the network itself is answered: no automation replies to it.
+    if !answers_waiting(&app.db, item).await? && !inbox::answered_by_hand(&app.db, item.id).await? {
         run_matching(app, account, item).await?;
     }
     // Done to the end: the sweep leaves it alone from now on.

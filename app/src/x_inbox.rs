@@ -385,6 +385,8 @@ async fn keep<T>(
     for t in found.iter().rev() {
         let (author, fresh) = of(t);
         if author == account.external_id {
+            // The account's own reply, written on X: it answers the post it is under.
+            inbox::answered_elsewhere(&app.db, account.id, &fresh).await?;
             continue;
         }
         round

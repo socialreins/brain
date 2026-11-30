@@ -165,6 +165,8 @@ fn replies_to_us(root: &str, all: &[Value]) -> Vec<Value> {
 #[derive(Default)]
 struct Found {
     items: Vec<Fresh>,
+    /// The account's own replies, written on Threads: they answer the reply they are under.
+    own: Vec<Fresh>,
 }
 
 /// Which of `ids` the account already holds.
@@ -372,6 +374,11 @@ pub async fn read(
                     .iter()
                     .filter_map(|r| fresh(r, "comment")),
             );
+            found.own.extend(
+                all.iter()
+                    .filter(|r| r["is_reply_owned_by_me"] == true)
+                    .filter_map(|r| fresh(r, "comment")),
+            );
         }
     }
     store(app, account, found, first).await
@@ -385,7 +392,7 @@ async fn store(
     found: Found,
     first: bool,
 ) -> Result<Vec<inbox_items::Model>, DbErr> {
-    let mut items = found.items;
+    let mut items = found.items.clone();
     // Oldest first; of one post read twice, the reply (a `comment`) goes before its mention.
     items.sort_by_key(|f| (f.at, f.kind != "comment"));
     let mut seen = HashSet::new();
@@ -403,6 +410,10 @@ async fn store(
                 fresh.push(item);
             }
         }
+    }
+    // Before automations run on the new ones: a reply the account wrote on Threads answers it.
+    for reply in &found.own {
+        inbox::answered_elsewhere(&app.db, account.id, reply).await?;
     }
     Ok(fresh)
 }

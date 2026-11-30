@@ -4039,6 +4039,7 @@ mod teams {
                     get(list_notifications),
                 )
                 .route("/xrpc/app.bsky.feed.getPosts", get(feed_posts))
+                .route("/xrpc/app.bsky.feed.getAuthorFeed", get(author_feed))
                 .route("/xrpc/com.atproto.repo.getRecord", get(get_record))
                 .route("/xrpc/{method}", post(other_call))
                 .route("/xrpc/app.bsky.feed.getPostThread", get(post_thread))
@@ -4218,6 +4219,18 @@ mod teams {
                 })
                 .collect();
             (axum::http::StatusCode::OK, Json(json!({ "posts": posts })))
+        }
+
+        /// `app.bsky.feed.getAuthorFeed`: the account's `feed`, its own posts and replies.
+        async fn author_feed(headers: axum::http::HeaderMap) -> Answer {
+            let Some((did, _)) = caller(&headers) else {
+                return refused(401, "AuthenticationRequired");
+            };
+            let feed = match inbox_of(&did)["feed"].clone() {
+                Value::Null => json!([]),
+                f => f,
+            };
+            (axum::http::StatusCode::OK, Json(json!({ "feed": feed })))
         }
 
         /// `app.bsky.feed.getPostThread`: the account's `threads` (uri to thread node), else
@@ -20797,8 +20810,9 @@ mod teams {
                                 ("101_9", "comments", _) => json!({"data": [
                                     {"id": "101_9_5", "message": "two days ago",
                                      "created_time": ago(60 * 48), "from": {"id": "777", "name": "Ada"}},
+                                    // The Page's own reply, written on Facebook.
                                     {"id": "101_9_6", "message": "the page", "created_time": ago(50),
-                                     "from": {"id": "101", "name": "Cafe"}},
+                                     "from": {"id": "101", "name": "Cafe"}, "parent": {"id": "101_9_5"}},
                                     {"id": "101_9_7", "message": "already here",
                                      "created_time": ago(30), "from": {"id": "888", "name": "Bo"},
                                      "parent": {"id": "101_9_5"}}]}),
@@ -22581,6 +22595,39 @@ mod teams {
                         "{ids:?}"
                     );
                     let by = |id: &str| items.iter().find(|i| i.remote_id == id).unwrap();
+                    // Answered on the network itself: the Page's reply on Facebook and the
+                    // account's own on Instagram (ig6) answer their comments, and are kept as
+                    // replies written elsewhere; an unanswered one stays unanswered.
+                    for (id, text) in [("101_9_5", "the page"), ("17900001", "thanks")] {
+                        assert!(by(id).replied_at.is_some(), "{id}");
+                        let stmt = sea_orm::Statement::from_sql_and_values(
+                            sea_orm::DbBackend::Postgres,
+                            "SELECT text, elsewhere FROM inbox_replies WHERE inbox_item_id = $1",
+                            [by(id).id.into()],
+                        );
+                        let rows = sea_orm::ConnectionTrait::query_all_raw(&db, stmt)
+                            .await
+                            .unwrap();
+                        assert_eq!(rows.len(), 1, "{id}");
+                        assert_eq!(rows[0].try_get::<String>("", "text").unwrap(), text);
+                        assert!(rows[0].try_get::<bool>("", "elsewhere").unwrap());
+                    }
+                    assert!(by("101_9_7").replied_at.is_none());
+                    // Read again: nothing is kept twice.
+                    meta_inbox::backfill(&state, &ig, false).await.unwrap();
+                    let stmt = sea_orm::Statement::from_sql_and_values(
+                        sea_orm::DbBackend::Postgres,
+                        "SELECT count(*) AS n FROM inbox_replies r JOIN inbox_items i ON i.id = r.inbox_item_id \
+                         WHERE r.elsewhere AND i.team_id = $1",
+                        [team_id.parse::<uuid::Uuid>().unwrap().into()],
+                    );
+                    let n: i64 = sea_orm::ConnectionTrait::query_one_raw(&db, stmt)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .try_get("", "n")
+                        .unwrap();
+                    assert_eq!(n, 2);
                     let comment = by("101_9_5");
                     assert_eq!(comment.author_name.as_deref(), Some("Ada"));
                     assert_eq!(comment.parent_remote_id.as_deref(), Some("101_9"));
@@ -26444,6 +26491,68 @@ mod teams {
                 );
             }
 
+            /// A reply the account wrote in the Bluesky app answers the comment it is under: the
+            /// comment leaves Unanswered, keeps the reply marked as written elsewhere, and is read
+            /// once; a comment it does not answer stays unanswered.
+            #[tokio::test]
+            #[serial]
+            async fn a_reply_written_on_bluesky_answers_its_comment() {
+                let (s, db, state) = on_mock().await;
+                let (cookie, _, account, me) = owner(&s, &db).await;
+                let ours = |rkey: &str, parent: &str| {
+                    json!({"post": {
+                    "uri": format!("at://{me}/app.bsky.feed.post/{rkey}"), "cid": format!("cid-{rkey}"),
+                    "author": {"did": me},
+                    "record": {"text": "Thanks, on its way!", "createdAt": "2026-11-30T05:00:00Z",
+                        "reply": {"root": {"uri": format!("at://{me}/app.bsky.feed.post/root")},
+                                  "parent": {"uri": parent}}}}})
+                };
+                set_inbox(
+                    &me,
+                    json!({
+                        "notifications": [
+                            note("reply", "did:plc:one", "a1", "where is it?", &at(10), &me),
+                            note("reply", "did:plc:two", "a2", "and mine?", &at(20), &me),
+                        ],
+                        "feed": [ours("r1", "at://did:plc:one/app.bsky.feed.post/a1"),
+                                 // A plain post of ours, not a reply: nothing to answer.
+                                 {"post": {"uri": format!("at://{me}/app.bsky.feed.post/p1"), "author": {"did": me},
+                                           "record": {"text": "news", "createdAt": "2026-11-30T04:00:00Z"}}}],
+                    }),
+                );
+                ingest(&db, &state, &account).await;
+                let all = all_inbox(&s, &cookie).await;
+                let id = all["id"].as_str().unwrap();
+                let page = items(&s, &cookie, id, "?kind=comments").await;
+                let of = |rkey: &str| {
+                    page["items"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|i| i["remote_id"].as_str().unwrap().ends_with(rkey))
+                        .cloned()
+                        .unwrap()
+                };
+                let answered = of("/a1");
+                assert_eq!(answered["replied_at"], "2026-11-30T05:00:00Z");
+                assert_eq!(answered["replies"].as_array().unwrap().len(), 1);
+                assert_eq!(answered["replies"][0]["text"], "Thanks, on its way!");
+                assert_eq!(answered["replies"][0]["elsewhere"], true);
+                assert_eq!(of("/a2")["replied_at"], Value::Null);
+                let open = items(&s, &cookie, id, "?kind=comments&unanswered=true").await;
+                assert_eq!(open["items"].as_array().unwrap().len(), 1);
+                // Read again: the reply is not kept twice.
+                ingest(&db, &state, &account).await;
+                let page = items(&s, &cookie, id, "?kind=comments").await;
+                let again = page["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|i| i["remote_id"].as_str().unwrap().ends_with("/a1"))
+                    .unwrap();
+                assert_eq!(again["replies"].as_array().unwrap().len(), 1);
+            }
+
             /// The post a comment sits under, when it is not ours, is read once from Bluesky and
             /// kept: the list shows it with no call, and a second comment under it reads nothing.
             #[tokio::test]
@@ -27224,6 +27333,33 @@ mod teams {
 
                 fn reply(text: &str) {
                     *AI_REPLY.lock().unwrap() = text.to_owned();
+                }
+
+                /// A comment the account already answered in the Bluesky app, found in the same read,
+                /// gets no automated reply: someone answered it by hand.
+                #[tokio::test]
+                #[serial]
+                async fn a_comment_answered_on_bluesky_gets_no_automated_reply() {
+                    let (s, db, state) = on_ai(false, Some(OUR_KEY)).await;
+                    let (cookie, _, account, me) = owner(&s, &db).await;
+                    let id = automation(
+                        &s,
+                        &cookie,
+                        json!({"name": "Thanks", "trigger": "comment_received",
+                            "actions": [{"type": "reply_publicly", "text": "Thanks!"}]}),
+                    )
+                    .await;
+                    let n = note("reply", "did:plc:hb1", "hb1", "guide please", &at(-5), &me);
+                    let ours = json!({"post": {
+                        "uri": format!("at://{me}/app.bsky.feed.post/hand"), "author": {"did": me},
+                        "record": {"text": "Sent you the guide", "createdAt": "2026-11-30T05:00:00Z",
+                            "reply": {"root": {"uri": format!("at://{me}/app.bsky.feed.post/root")},
+                                      "parent": {"uri": "at://did:plc:hb1/app.bsky.feed.post/hb1"}}}}});
+                    set_inbox(&me, json!({"notifications": [n], "feed": [ours]}));
+                    let sent0 = SENT.lock().unwrap().len();
+                    ingest(&db, &state, &account).await;
+                    assert!(runs(&s, &cookie, &id).await.is_empty());
+                    assert_eq!(SENT.lock().unwrap().len(), sent0);
                 }
 
                 /// With billing off our key is not open: a team gets `AI_DAILY_CAP` calls a day, then
