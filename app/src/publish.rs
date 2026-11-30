@@ -3281,14 +3281,32 @@ fn named(a: &social_accounts::Model) -> String {
 /// target failed with nothing up, else `published`, with each failed account named in `error`. The post row
 /// is locked, so concurrent settles agree.
 pub async fn settle(db: &DatabaseConnection, id: Uuid) -> Result<(), DbErr> {
+    settle_from(db, id, false).await
+}
+
+/// Settles an already settled post again after one of its targets changed outcome
+/// (`unknown_outcome`), without a second failure mail.
+pub async fn resettle(db: &DatabaseConnection, id: Uuid) -> Result<(), DbErr> {
+    settle_from(db, id, true).await
+}
+
+async fn settle_from(db: &DatabaseConnection, id: Uuid, again: bool) -> Result<(), DbErr> {
     let txn = db.begin().await?;
     let post = posts::Entity::find_by_id(id)
         .lock_exclusive()
         .one(&txn)
         .await?;
-    if !post.is_some_and(|p| p.status == "queued") {
+    let from = if again {
+        ["failed", "published"]
+    } else {
+        ["queued", "queued"]
+    };
+    let Some(was) = post
+        .map(|p| p.status)
+        .filter(|s| from.contains(&s.as_str()))
+    else {
         return txn.commit().await;
-    }
+    };
     let targets = post_targets::Entity::find()
         .filter(post_targets::Column::PostId.eq(id))
         .all(&txn)
@@ -3324,11 +3342,11 @@ pub async fn settle(db: &DatabaseConnection, id: Uuid) -> Result<(), DbErr> {
         "UPDATE posts SET status = $2, error = $3, updated_at = now(), lease_until = NULL, \
          published_at = CASE WHEN $2 = 'published' THEN COALESCE(published_at, now()) \
            ELSE published_at END \
-         WHERE id = $1 AND status = 'queued'",
-        vec![id.into(), status.into(), error.into()],
+         WHERE id = $1 AND status = $4",
+        vec![id.into(), status.into(), error.into(), was.into()],
     );
     txn.execute_raw(stmt).await?;
-    if !failed.is_empty() {
+    if !failed.is_empty() && !again {
         let kind = match status {
             "failed" => crate::post_mail::Kind::Failed,
             _ => crate::post_mail::Kind::Partial,
