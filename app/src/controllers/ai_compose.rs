@@ -25,7 +25,7 @@ use crate::{
 
 /// Longest draft the model sees, in characters.
 pub const MAX_TEXT_CHARS: usize = 5000;
-/// Most characters a rewrite may be asked for, whatever the composer sends.
+/// Most characters a rewrite may be asked for; a larger limit from the composer is held to it.
 const MAX_LIMIT: usize = 5000;
 /// The networks the composer posts to.
 const PLATFORMS: [&str; 9] = [
@@ -59,7 +59,7 @@ pub struct ComposeInput {
 #[derive(Deserialize, ToSchema)]
 pub struct ComposeTarget {
     pub platform: String,
-    /// The most characters, 1 to 5000.
+    /// The most characters, at least 1; more than 5000 counts as 5000.
     pub limit: usize,
 }
 
@@ -221,10 +221,12 @@ async fn compose(
     let mut targets: BTreeMap<&str, usize> = BTreeMap::new();
     for p in &body.platforms {
         let known = PLATFORMS.contains(&p.platform.as_str());
+        // A longer limit (Facebook's 63206, X long posts' 25000) is held to MAX_LIMIT: still a ceiling.
         if !known
             || p.limit == 0
-            || p.limit > MAX_LIMIT
-            || targets.insert(&p.platform, p.limit).is_some()
+            || targets
+                .insert(&p.platform, p.limit.min(MAX_LIMIT))
+                .is_some()
         {
             return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_platforms");
         }

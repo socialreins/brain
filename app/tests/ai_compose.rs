@@ -247,3 +247,19 @@ async fn an_answer_the_limits_drop_is_still_paid() {
         "ai_daily_cap"
     );
 }
+
+#[tokio::test]
+#[serial]
+async fn a_long_limit_is_held_to_5000_not_refused() {
+    let e = env(Some("sk-ant-api03-oursoursoursoursoursours"), 200).await;
+    e.answer(r#"{"facebook": "Spring sale on Facebook", "x": "Spring sale on X"}"#);
+    let res = e
+        .compose(json!({"task": "rewrite", "text": "Spring sale",
+            "platforms": [{"platform": "facebook", "limit": 63206}, {"platform": "x", "limit": 25000}]}))
+        .await;
+    res.assert_status_ok();
+    assert_eq!(
+        res.json::<Value>()["suggestions"].as_array().unwrap().len(),
+        2
+    );
+}
