@@ -575,6 +575,7 @@ async fn store_new(
             account.dm_access
         }
     };
+    remember_posts(app, &c, &account, &fresh).await?;
     let account = if dm_access == account.dm_access {
         account
     } else {
@@ -589,6 +590,102 @@ async fn store_new(
         }
     };
     Ok(Some((account, fresh)))
+}
+
+/// The most posts read a round for `remember_posts`: two `getPosts` calls.
+const POSTS_A_ROUND: usize = 50;
+
+/// Reads once the Bluesky posts that new comments and mentions sit under, when they are not ours
+/// (ours come from `posts`), and keeps them in `inbox_posts` for the Comments page, so showing
+/// them never calls Bluesky. A read that fails leaves them unread; the next new comment under the
+/// same post tries again.
+async fn remember_posts(
+    app: &AppState,
+    c: &Creds<'_>,
+    account: &social_accounts::Model,
+    fresh: &[inbox_items::Model],
+) -> Result<(), DbErr> {
+    let mut roots: Vec<String> = fresh
+        .iter()
+        .filter(|i| (i.kind == "comment" || i.kind == "mention") && i.post_id.is_none())
+        .map(|i| {
+            i.root_remote_id
+                .clone()
+                .unwrap_or_else(|| i.remote_id.clone())
+        })
+        .filter(|r| r.starts_with("at://"))
+        .collect();
+    roots.sort();
+    roots.dedup();
+    if roots.is_empty() {
+        return Ok(());
+    }
+    let known = app
+        .db
+        .query_all_raw(sql(
+            "SELECT remote_id FROM inbox_posts WHERE social_account_id = $1 AND remote_id = ANY($2)",
+            vec![account.id.into(), roots.clone().into()],
+        ))
+        .await?
+        .iter()
+        .map(|r| r.try_get::<String>("", "remote_id"))
+        .collect::<Result<Vec<_>, _>>()?;
+    roots.retain(|r| !known.contains(r));
+    roots.truncate(POSTS_A_ROUND);
+    for chunk in roots.chunks(25) {
+        let uris: Vec<&str> = chunk.iter().map(String::as_str).collect();
+        let posts = match app.bluesky.posts(c, &uris).await {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!(code = e.code(), account = %account.id, "post context read failed");
+                return Ok(());
+            }
+        };
+        for p in posts {
+            let Some(uri) = p["uri"].as_str() else {
+                continue;
+            };
+            let posted = p["record"]["createdAt"]
+                .as_str()
+                .and_then(|t| DateTime::parse_from_rfc3339(t).ok());
+            app.db
+                .execute_raw(sql(
+                    "INSERT INTO inbox_posts (social_account_id, remote_id, text, media_url, url, \
+                     posted_at) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING",
+                    vec![
+                        account.id.into(),
+                        uri.into(),
+                        clip(p["record"]["text"].as_str().unwrap_or_default()).into(),
+                        first_media(&p["embed"]).into(),
+                        crate::connectors::bluesky::post_url(uri).into(),
+                        posted.into(),
+                    ],
+                ))
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+/// The first picture of a Bluesky post view's embed: an image, a video's thumbnail or a link
+/// card's image, also inside a quote with media. https only.
+pub(crate) fn first_media(embed: &serde_json::Value) -> Option<String> {
+    let e = if embed["media"].is_object() {
+        &embed["media"]
+    } else {
+        embed
+    };
+    [
+        &e["images"][0]["thumb"],
+        &e["thumbnail"],
+        &e["external"]["thumb"],
+    ]
+    .into_iter()
+    .find_map(|v| {
+        v.as_str()
+            .filter(|u| u.starts_with("https://"))
+            .map(str::to_owned)
+    })
 }
 
 pub(crate) fn clip(text: &str) -> String {
@@ -1112,6 +1209,36 @@ async fn send_bluesky(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn first_media_reads_images_videos_cards_and_quotes_with_media() {
+        use serde_json::json;
+        let img = json!({"images": [{"thumb": "https://cdn.test/a"}]});
+        assert_eq!(
+            super::first_media(&img).as_deref(),
+            Some("https://cdn.test/a")
+        );
+        let video = json!({"thumbnail": "https://cdn.test/v"});
+        assert_eq!(
+            super::first_media(&video).as_deref(),
+            Some("https://cdn.test/v")
+        );
+        let card = json!({"external": {"thumb": "https://cdn.test/c"}});
+        assert_eq!(
+            super::first_media(&card).as_deref(),
+            Some("https://cdn.test/c")
+        );
+        let quote = json!({"media": {"images": [{"thumb": "https://cdn.test/q"}]}});
+        assert_eq!(
+            super::first_media(&quote).as_deref(),
+            Some("https://cdn.test/q")
+        );
+        assert_eq!(
+            super::first_media(&json!({"images": [{"thumb": "http://plain"}]})),
+            None
+        );
+        assert_eq!(super::first_media(&json!(null)), None);
+    }
+
     use super::*;
     use serde_json::json;
 
