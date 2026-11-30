@@ -6822,6 +6822,39 @@ mod teams {
                     1
                 );
                 assert_eq!(rows(&db).await, 1, "the young unattached one stays");
+                // Saved in the library, an upload stays past its day until the item is deleted.
+                let kept = unattached.json::<Value>()["url"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                let saved = req(&s, Method::POST, "/v1/media-library", &cookie)
+                    .json(&json!({"url": kept, "name": "Logo"}))
+                    .await;
+                assert_eq!(saved.status_code(), 201, "{}", saved.text());
+                db.execute_unprepared(&format!(
+                    "UPDATE media_uploads SET created_at = now() - interval '25 hours' \
+                     WHERE team_id = '{team_id}'"
+                ))
+                .await
+                .unwrap();
+                assert_eq!(
+                    state.media.release_uploads(&db, 24, false).await.unwrap(),
+                    0
+                );
+                let item = saved.json::<Value>()["id"].as_str().unwrap().to_owned();
+                let res = req(
+                    &s,
+                    Method::DELETE,
+                    &format!("/v1/media-library/{item}"),
+                    &cookie,
+                )
+                .await;
+                assert!(res.status_code().is_success(), "{}", res.text());
+                assert_eq!(
+                    state.media.release_uploads(&db, 24, false).await.unwrap(),
+                    1
+                );
+                assert_eq!(rows(&db).await, 0);
                 s.get(url.strip_prefix(BRAIN).unwrap())
                     .await
                     .assert_status_not_found();
@@ -32974,6 +33007,13 @@ mod teams {
                 socialreins_brain::inbox_mail::queue_digests(&state, digest_hour())
                     .await
                     .unwrap();
+                // Other tests' teams queue too, and a round mails 50: keep only this team's row so
+                // it is in the round whatever else the database holds.
+                exec(
+                    &db,
+                    format!("DELETE FROM inbox_digests WHERE team_id <> '{team}'"),
+                )
+                .await;
                 socialreins_brain::inbox_mail::send_digests(&state).await;
                 for email in [&owner_email, &admin_email] {
                     let mails = mail_for(&seen.lock().unwrap(), email);

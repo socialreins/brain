@@ -47,6 +47,7 @@ cargo run -p socialreins-brain
 - `app/src/controllers/ai_key.rs`: BYOK. `team_ai_keys` holds one sealed provider key per team (`anthropic` or
   `openai`, plus `last4`); `/v1/team/ai-key` is owner and admin only and never answers the key. `key_of` gives
   the clear key to the AI steps, which use it before any credit is spent.
+- `app/src/controllers/ai_compose.rs`: `POST /v1/ai/compose`, AI writing help in the composer (ideas, a rewrite per network, hashtags). Pays like AI steps through `automations::ai_pay` and `ai_refund` (keyed by team), so the team key, `AI_DAILY_CAP` and credits apply the same; a per-person limit of 10 calls in 10 minutes; the answer is JSON the model writes, read by `read_answer`, which drops a text over its limit or with an invented link. Nothing is stored.
 - `app/src/ai.rs`: AI steps in automations (`ai_send_dm`, `ai_reply_publicly`, as actions or flow steps;
   `automations::ai_send`). The team's key first (free, unmetered); else `ANTHROPIC_API_KEY` (ours), which
   with billing on is paid by `billing::spend_ai` under the ref `ai:{run}:{step or kind}`: the plan's
