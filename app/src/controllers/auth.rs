@@ -38,7 +38,7 @@ pub const SESSION_COOKIE: &str = "sr_session";
 /// The version of the Terms of Service and Privacy Policy the app asks a person to accept: the
 /// date the text last changed. Bump it and everyone is asked again, since `users.terms_version`
 /// holds what each account agreed to.
-pub const TERMS_VERSION: &str = "2026-11-29";
+pub const TERMS_VERSION: &str = "2026-11-30";
 const LINK_MINUTES: i64 = 15;
 const SESSION_DAYS: i64 = 30;
 /// Unexpired links one email can hold; past it, `POST /auth/link` sends nothing.

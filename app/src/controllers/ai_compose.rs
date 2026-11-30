@@ -249,24 +249,22 @@ async fn compose(
         Err((_, reason)) => return reply(StatusCode::UNPROCESSABLE_ENTITY, reason),
     };
     let (system, user) = compose_prompt(&body.task, &body.text, &targets);
-    let written = app
-        .ai
-        .write(&access.provider, &access.key, &system, &user)
-        .await;
+    // `ai_pay` chose the endpoint from the team's AI source; `off` was answered `422 ai_off` above.
+    let written = app.ai.write(&access.target, &system, &user).await;
     let read = written
         .as_ref()
         .ok()
-        .and_then(|(a, m)| Some((read_answer(&body.task, a, &body.text, &targets)?, *m)));
+        .and_then(|(a, m)| Some((read_answer(&body.task, a, &body.text, &targets)?, m.clone())));
     match read {
         Some(((suggestions, dropped), model)) => Json(Composed {
             suggestions,
             dropped,
-            provider: access.provider,
-            model: model.to_owned(),
+            provider: access.target.provider,
+            model,
         })
         .into_response(),
         None => {
-            tracing::warn!(status = ?written.as_ref().err(), provider = %access.provider, team = %t.team.id, "ai compose unusable");
+            tracing::warn!(status = ?written.as_ref().err(), provider = %access.target.provider, team = %t.team.id, "ai compose unusable");
             // Only a call that failed is given back: an answer the model gave was paid for, even
             // one this request's own limits then dropped, so a crafted request never calls free.
             if written.is_err() {

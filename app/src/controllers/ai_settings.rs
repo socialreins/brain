@@ -1,0 +1,596 @@
+//! A team's AI settings (decision 0024 in ArchBoss): the source of every AI call (`off` until
+//! the team turns it on, `ours` for our key, `own` for the team's key, see `ai_key`), the team's
+//! tone, and the features. The first feature is Comment replies: `suggest` gives a member 3 to 5
+//! reply suggestions for one comment (`POST /v1/inbox-items/{id}/suggestions`), nothing sent;
+//! `auto` also replies to comments by itself, as one automation these settings own (an
+//! `ai_reply_publicly` on every account, 10 minute cool-down, run after the team's other
+//! automations and, unless `skip_handled` is off, never on a comment one of them handled).
+//! Every AI call of a team is paid and gated in one place, `automations::ai_pay`.
+use axum::{
+    extract::State,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    Json,
+};
+use chrono::{Duration, Utc};
+use sea_orm::{
+    ActiveValue::Set, ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter,
+    QueryOrder, QuerySelect, Statement, TransactionTrait,
+};
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+use utoipa_axum::{router::OpenApiRouter, routes};
+use uuid::Uuid;
+
+use super::{
+    ai_key::{self, AiKey},
+    auth::{internal, Body, FromWeb},
+    numbered::{ItemId, ID_PARAM},
+    teams::InTeam,
+    waitlist::{error, Error},
+};
+use crate::{
+    ai,
+    automations::{self as rules, Action, AiAccess, Conditions},
+    inbox::{self, Via},
+    models::{automations, inbox_items, inbox_replies, posts, social_accounts},
+    state::AppState,
+};
+
+pub const SOURCES: [&str; 3] = ["off", "ours", "own"];
+pub const MODES: [&str; 3] = ["off", "suggest", "auto"];
+/// Longest tone a team may write: it goes into the automatic reply's prompt, under
+/// `ai::MAX_PROMPT_CHARS` with room for the words around it.
+pub const MAX_TONE_CHARS: usize = 1500;
+/// The name of the automation `auto` runs as.
+const AUTO_NAME: &str = "AI comment replies";
+const AUTO_COOLDOWN_MINUTES: i32 = 10;
+
+fn reply(status: StatusCode, code: &str) -> Response {
+    error(status, code).into_response()
+}
+
+fn stmt(sql: &str, values: Vec<sea_orm::Value>) -> Statement {
+    Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
+}
+
+/// A team's row, or the defaults of a team that never saved one.
+struct Row {
+    source: String,
+    tone: Option<String>,
+    mode: String,
+    skip_handled: bool,
+    auto: Option<Uuid>,
+}
+
+async fn row_of(db: &impl ConnectionTrait, team: Uuid) -> Result<Row, DbErr> {
+    let found = db
+        .query_one_raw(stmt(
+            "SELECT source, tone, comment_replies, skip_handled, auto_automation_id \
+             FROM team_ai WHERE team_id = $1",
+            vec![team.into()],
+        ))
+        .await?;
+    Ok(match found {
+        Some(r) => Row {
+            source: r.try_get("", "source")?,
+            tone: r.try_get("", "tone")?,
+            mode: r.try_get("", "comment_replies")?,
+            skip_handled: r.try_get("", "skip_handled")?,
+            auto: r.try_get("", "auto_automation_id")?,
+        },
+        None => Row {
+            source: "off".into(),
+            tone: None,
+            mode: "off".into(),
+            skip_handled: true,
+            auto: None,
+        },
+    })
+}
+
+/// The team's AI source: `off` (no AI call is made), `ours` or `own`.
+pub async fn source_of(db: &impl ConnectionTrait, team: Uuid) -> Result<String, DbErr> {
+    Ok(row_of(db, team).await?.source)
+}
+
+/// The automation automatic comment replies run as, while they are on, and whether it leaves
+/// alone comments another automation handled.
+pub async fn auto_of(db: &impl ConnectionTrait, team: Uuid) -> Result<(Option<Uuid>, bool), DbErr> {
+    let r = row_of(db, team).await?;
+    let on = r.mode == "auto" && r.source != "off";
+    Ok((r.auto.filter(|_| on), r.skip_handled))
+}
+
+/// The automation the team's AI settings own, on or off: it is changed only there.
+pub async fn managed_id(db: &impl ConnectionTrait, team: Uuid) -> Result<Option<Uuid>, DbErr> {
+    Ok(row_of(db, team).await?.auto)
+}
+
+/// What the automatic reply is written from: the team's tone inside fixed instructions.
+fn auto_prompt(tone: Option<&str>) -> String {
+    let tone = tone.unwrap_or("Friendly, warm and brief.");
+    format!(
+        "Reply to this public comment on behalf of the business. Thank the person, answer \
+         what they ask when you can, keep it short, and never promise anything. Tone: {tone}"
+    )
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CommentReplies {
+    /// `off`, `suggest` (suggestions in Comments, nothing sent) or `auto` (suggestions, and
+    /// replies sent by themselves).
+    pub mode: String,
+    /// `auto`: leave alone a comment another automation already acted on or holds a draft for.
+    #[serde(default = "yes")]
+    pub skip_handled: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Features {
+    pub comment_replies: CommentReplies,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Usage {
+    /// Calls on our key in the last 24 hours.
+    pub used: i64,
+    /// What a team may use in 24 hours (`AI_DAILY_CAP`); 0 is no cap.
+    pub cap: i64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct AiSettings {
+    /// `off`, `ours` or `own`.
+    pub source: String,
+    /// How replies should sound, in the team's words; null for the default.
+    pub tone: Option<String>,
+    pub features: Features,
+    /// Our key is set on this server, so `ours` can be picked.
+    pub ours_available: bool,
+    /// Billing is on: our key is paid from the plan's allowance, then credits (see Billing).
+    pub metered: bool,
+    /// Billing off and source `ours`: the calls used against the daily allowance.
+    pub usage: Option<Usage>,
+    /// The team's own key without the key itself; owners and admins only, null otherwise.
+    pub key: Option<AiKey>,
+    /// The number of the automation `auto` runs as, while it is on.
+    pub auto_automation: Option<i64>,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AiSettingsInput {
+    pub source: String,
+    /// Up to 1500 characters, no `{name}` or `{page}`; empty or null for the default.
+    pub tone: Option<String>,
+    pub features: Features,
+}
+
+async fn answer(app: &AppState, t: &InTeam) -> Result<AiSettings, DbErr> {
+    let r = row_of(&app.db, t.team.id).await?;
+    let usage = if r.source == "ours" && !app.billing_enabled {
+        let now = Utc::now();
+        let bucket = rules::ai_cap_bucket(t.team.id);
+        let used = crate::rate_limit::count_since(&app.db, &bucket, (now - Duration::days(1), now))
+            .await?;
+        Some(Usage {
+            used,
+            cap: app.ai.daily_cap,
+        })
+    } else {
+        None
+    };
+    let key = if t.role.manages() {
+        ai_key::shown(&app.db, t.team.id).await?
+    } else {
+        None
+    };
+    let on = r.mode == "auto" && r.source != "off";
+    let auto_automation = match r.auto.filter(|_| on) {
+        Some(id) => {
+            automations::Entity::find_by_id(id)
+                .select_only()
+                .column(automations::Column::Number)
+                .into_tuple::<i64>()
+                .one(&app.db)
+                .await?
+        }
+        None => None,
+    };
+    Ok(AiSettings {
+        source: r.source,
+        tone: r.tone,
+        features: Features {
+            comment_replies: CommentReplies {
+                mode: r.mode,
+                skip_handled: r.skip_handled,
+            },
+        },
+        ours_available: app.ai.own_key.is_some(),
+        metered: app.billing_enabled,
+        usage,
+        key,
+        auto_automation,
+    })
+}
+
+/// The team's AI settings. Every member reads them (the Comments page asks whether to offer
+/// suggestions); only owners and admins see the key.
+#[utoipa::path(get, path = "/team/ai", tag = "billing",
+    responses((status = 200, body = AiSettings), (status = 401, body = Error)))]
+async fn show(State(app): State<AppState>, t: InTeam) -> Response {
+    match answer(&app, &t).await {
+        Ok(s) => Json(s).into_response(),
+        Err(e) => internal(e, "ai settings read"),
+    }
+}
+
+/// Replaces the team's AI settings. Owners and admins. `422` `invalid_source`, `invalid_mode`,
+/// `invalid_tone`, `no_ai_key` (`own` with no key saved), `ours_unavailable` (no key of ours on
+/// this server) and `ai_off` (a feature on while the source is `off`). `auto` switches on the
+/// automation it runs as (made the first time), anything else switches it off; with billing on
+/// it needs a plan with automations (`402 plan_limit`).
+#[utoipa::path(put, path = "/team/ai", tag = "billing", request_body = AiSettingsInput,
+    responses((status = 200, body = AiSettings), (status = 401, body = Error),
+        (status = 402, body = Error), (status = 403, body = Error), (status = 422, body = Error)))]
+async fn update(
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    Body(input): Body<AiSettingsInput>,
+) -> Response {
+    if !t.role.manages() {
+        return reply(StatusCode::FORBIDDEN, "forbidden");
+    }
+    let unprocessable = |code: &str| reply(StatusCode::UNPROCESSABLE_ENTITY, code);
+    let source = input.source.as_str();
+    let c = &input.features.comment_replies;
+    if !SOURCES.contains(&source) {
+        return unprocessable("invalid_source");
+    }
+    if !MODES.contains(&c.mode.as_str()) {
+        return unprocessable("invalid_mode");
+    }
+    let tone = input
+        .tone
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    if tone.is_some_and(|t| {
+        t.chars().count() > MAX_TONE_CHARS || t.contains("{name}") || t.contains("{page}")
+    }) {
+        return unprocessable("invalid_tone");
+    }
+    if source == "off" && c.mode != "off" {
+        return unprocessable("ai_off");
+    }
+    if source == "ours" && app.ai.own_key.is_none() {
+        return unprocessable("ours_unavailable");
+    }
+    if source == "own" {
+        match ai_key::shown(&app.db, t.team.id).await {
+            Ok(Some(_)) => {}
+            Ok(None) => return unprocessable("no_ai_key"),
+            Err(e) => return internal(e, "ai key read"),
+        }
+    }
+    let auto = c.mode == "auto";
+    if auto {
+        if let Some(res) = super::billing::needs_automation(&app, t.team.id).await {
+            return res;
+        }
+    }
+    let saved = async {
+        let txn = app.db.begin().await?;
+        let old = txn
+            .query_one_raw(stmt(
+                "INSERT INTO team_ai (team_id) VALUES ($1) ON CONFLICT (team_id) \
+                 DO UPDATE SET updated_at = now() RETURNING auto_automation_id",
+                vec![t.team.id.into()],
+            ))
+            .await?
+            .map(|r| r.try_get::<Option<Uuid>>("", "auto_automation_id"))
+            .transpose()?
+            .flatten();
+        let found = match old {
+            Some(id) => {
+                automations::Entity::find_by_id(id)
+                    .filter(automations::Column::TeamId.eq(t.team.id))
+                    .lock_exclusive()
+                    .one(&txn)
+                    .await?
+            }
+            None => None,
+        };
+        let actions = serde_json::json!([Action::AiReplyPublicly {
+            prompt: auto_prompt(tone)
+        }]);
+        let managed = match (auto, found) {
+            (true, Some(a)) => {
+                // A run waiting on the old prompt (an AI outage) must not send the old text.
+                if a.actions != actions || !a.active {
+                    rules::cancel_waiting(&txn, a.id).await?;
+                }
+                txn.execute_raw(stmt(
+                    "UPDATE automations SET actions = $2, updated_at = now(), active = true, \
+                     activated_at = CASE WHEN active THEN activated_at ELSE now() END \
+                     WHERE id = $1",
+                    vec![a.id.into(), actions.into()],
+                ))
+                .await?;
+                Some(a.id)
+            }
+            (true, None) => {
+                let row = automations::ActiveModel {
+                    id: Set(Uuid::now_v7()),
+                    team_id: Set(t.team.id),
+                    name: Set(AUTO_NAME.into()),
+                    active: Set(true),
+                    trigger: Set("comment_received".into()),
+                    conditions: Set(serde_json::json!(Conditions::default())),
+                    actions: Set(actions),
+                    cooldown_minutes: Set(Some(AUTO_COOLDOWN_MINUTES)),
+                    created_by: Set(Some(t.current.0.id)),
+                    ..Default::default()
+                };
+                let a = automations::Entity::insert(row)
+                    .exec_with_returning(&txn)
+                    .await?;
+                Some(a.id)
+            }
+            (false, Some(a)) => {
+                if a.active {
+                    txn.execute_raw(stmt(
+                        "UPDATE automations SET active = false, updated_at = now() WHERE id = $1",
+                        vec![a.id.into()],
+                    ))
+                    .await?;
+                    rules::cancel_waiting(&txn, a.id).await?;
+                }
+                Some(a.id)
+            }
+            (false, None) => None,
+        };
+        txn.execute_raw(stmt(
+            "UPDATE team_ai SET source = $2, tone = $3, comment_replies = $4, \
+             skip_handled = $5, auto_automation_id = $6, updated_at = now() WHERE team_id = $1",
+            vec![
+                t.team.id.into(),
+                source.into(),
+                tone.map(str::to_owned).into(),
+                c.mode.clone().into(),
+                c.skip_handled.into(),
+                managed.into(),
+            ],
+        ))
+        .await?;
+        txn.commit().await
+    };
+    if let Err(e) = saved.await {
+        return internal(e, "ai settings save");
+    }
+    match answer(&app, &t).await {
+        Ok(s) => Json(s).into_response(),
+        Err(e) => internal(e, "ai settings read"),
+    }
+}
+
+#[derive(Deserialize, ToSchema, Default)]
+#[serde(deny_unknown_fields)]
+pub struct SuggestInput {
+    /// The suggestions already shown (a respin asks for different ones), at most 10.
+    #[serde(default)]
+    pub previous: Vec<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Suggestions {
+    /// 1 to 5 replies, each fit to send on the item's network. Nothing was sent.
+    pub suggestions: Vec<String>,
+    pub model: Option<String>,
+}
+
+/// The post a comment is under and the earlier messages of its thread, ours included.
+async fn context_of(
+    db: &impl ConnectionTrait,
+    item: &inbox_items::Model,
+) -> Result<ai::Context, DbErr> {
+    let mut ctx = ai::Context::default();
+    if let Some(post) = item.post_id {
+        let found = posts::Entity::find_by_id(post)
+            .filter(posts::Column::TeamId.eq(item.team_id))
+            .one(db)
+            .await?;
+        if let Some(p) = found {
+            let count = p.media.as_array().map_or(0, Vec::len);
+            let alts: Vec<String> = p
+                .media_alt
+                .as_ref()
+                .and_then(|a| a.as_array().cloned())
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|a| a.as_str().map(str::trim).map(str::to_owned))
+                .filter(|a| !a.is_empty())
+                .collect();
+            ctx.media = (count > 0).then(|| match alts.is_empty() {
+                true => format!("{count} attached"),
+                false => format!("{count} attached: {}", alts.join("; ")),
+            });
+            ctx.caption = Some(p.body);
+        }
+    }
+    let Some(root) = item.root_remote_id.as_deref() else {
+        return Ok(ctx);
+    };
+    let mut earlier = inbox_items::Entity::find()
+        .filter(inbox_items::Column::SocialAccountId.eq(item.social_account_id))
+        .filter(inbox_items::Column::RootRemoteId.eq(root))
+        .filter(inbox_items::Column::Id.ne(item.id))
+        .filter(inbox_items::Column::ReceivedAt.lte(item.received_at))
+        .order_by_desc(inbox_items::Column::ReceivedAt)
+        .limit(ai::MAX_THREAD as u64)
+        .all(db)
+        .await?;
+    earlier.reverse();
+    let mut ids: Vec<Uuid> = earlier.iter().map(|i| i.id).collect();
+    ids.push(item.id);
+    let ours = inbox_replies::Entity::find()
+        .filter(inbox_replies::Column::InboxItemId.is_in(ids))
+        .filter(inbox_replies::Column::Kind.eq("public"))
+        .order_by_asc(inbox_replies::Column::CreatedAt)
+        .all(db)
+        .await?;
+    let mut thread: Vec<(chrono::DateTime<chrono::FixedOffset>, bool, String)> = earlier
+        .into_iter()
+        .map(|i| (i.received_at, false, i.text))
+        .chain(ours.into_iter().map(|r| (r.created_at, true, r.text)))
+        .collect();
+    thread.sort_by_key(|m| m.0);
+    ctx.thread = thread.into_iter().map(|(_, o, t)| (o, t)).collect();
+    Ok(ctx)
+}
+
+/// 3 to 5 reply suggestions for a comment or mention, written by AI from the comment, its post's
+/// caption and media, the earlier messages of its thread and the team's tone. Nothing is sent: a
+/// person picks one, edits it and sends it. Every member, when the team's Comment replies are on.
+/// One AI call, paid like any other (`automations::ai_pay`); a call that gave nothing usable is
+/// given back. `422` `not_a_comment`, `ai_off`, `feature_off`, `no_ai_key`; `402
+/// no_ai_credits`; `429` `ai_daily_cap` or `rate_limited`; `502 ai_failed`.
+#[utoipa::path(post, path = "/inbox-items/{id}/suggestions", tag = "inbox",
+    request_body = SuggestInput, params(("id" = String, Path, description = ID_PARAM)),
+    responses((status = 200, body = Suggestions), (status = 401, body = Error),
+        (status = 402, body = Error), (status = 404, body = Error), (status = 422, body = Error),
+        (status = 429, body = Error), (status = 502, body = Error)))]
+async fn suggest(
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    ItemId(id): ItemId,
+    Body(input): Body<SuggestInput>,
+) -> Response {
+    let unprocessable = |code: &str| reply(StatusCode::UNPROCESSABLE_ENTITY, code);
+    if input.previous.len() > 10 || input.previous.iter().any(|p| p.chars().count() > 2000) {
+        return unprocessable("invalid_previous");
+    }
+    let found = async {
+        let Some(item) = inbox_items::Entity::find_by_id(id)
+            .filter(inbox_items::Column::TeamId.eq(t.team.id))
+            .one(&app.db)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let account = social_accounts::Entity::find_by_id(item.social_account_id)
+            .one(&app.db)
+            .await?;
+        Ok::<_, DbErr>(account.map(|a| (item, a)))
+    };
+    let (item, account) = match found.await {
+        Ok(Some(f)) => f,
+        Ok(None) => return reply(StatusCode::NOT_FOUND, "not_found"),
+        Err(e) => return internal(e, "inbox item read"),
+    };
+    if !matches!(item.kind.as_str(), "comment" | "mention") {
+        return unprocessable("not_a_comment");
+    }
+    let settings = match row_of(&app.db, t.team.id).await {
+        Ok(r) => r,
+        Err(e) => return internal(e, "ai settings read"),
+    };
+    if settings.source == "off" {
+        return unprocessable("ai_off");
+    }
+    if settings.mode == "off" {
+        return unprocessable("feature_off");
+    }
+    if !app.live_limiter.hit(&app.db, t.current.0.id).await {
+        return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+    }
+    let ctx = match context_of(&app.db, &item).await {
+        Ok(c) => c,
+        Err(e) => return internal(e, "suggestion context"),
+    };
+    let reference = format!("ai:suggest:{}:{}", item.id, Uuid::now_v7());
+    let AiAccess { target, paid } = match rules::ai_pay(&app, t.team.id, &reference).await {
+        Ok(a) => a,
+        Err((_, reason)) => {
+            let status = match reason {
+                "ai_daily_cap" => StatusCode::TOO_MANY_REQUESTS,
+                "no_ai_credits" => StatusCode::PAYMENT_REQUIRED,
+                "ai_off" | "no_ai_key" => StatusCode::UNPROCESSABLE_ENTITY,
+                "ai_failed" => StatusCode::BAD_GATEWAY,
+                _ => return internal(reason, "suggestion pay"),
+            };
+            return reply(status, reason);
+        }
+    };
+    let tone = settings.tone.unwrap_or_default();
+    let name = rules::safe_name(item.author_name.as_deref());
+    let limit = ai::budget(&account.provider, Via::Public);
+    let (system, user) = ai::suggest_prompt(
+        &tone,
+        (&item.text, name.as_deref()),
+        (&account.provider, limit),
+        &ctx,
+        &input.previous,
+    );
+    // An address may come from the tone or the caption, as the person can see them.
+    let allowed = format!("{tone}\n{}", ctx.caption.as_deref().unwrap_or_default());
+    let shown: Vec<String> = input.previous.iter().map(|p| p.to_lowercase()).collect();
+    let (texts, model) = match app.ai.write(&target, &system, &user).await {
+        Ok((answer, model)) => {
+            let mut seen = shown.clone();
+            let mut out = Vec::new();
+            for s in ai::parse_suggestions(&answer) {
+                let low = s.to_lowercase();
+                let usable = !ai::invents_link(&s, &allowed)
+                    && !ai::repeats_prompt(&s, &tone)
+                    && inbox::fits_for(&account, Via::Public, &s)
+                    && !seen.contains(&low);
+                if usable && out.len() < ai::SUGGESTIONS {
+                    seen.push(low);
+                    out.push(s);
+                }
+            }
+            (out, Some(model))
+        }
+        Err(status) => {
+            tracing::warn!(?status, provider = %target.provider, item = %item.id, "suggestions not written");
+            (Vec::new(), None)
+        }
+    };
+    if texts.is_empty() {
+        rules::ai_refund(&app, t.team.id, paid, &reference, "ai suggestions unusable").await;
+        return reply(StatusCode::BAD_GATEWAY, "ai_failed");
+    }
+    Json(Suggestions {
+        suggestions: texts,
+        model,
+    })
+    .into_response()
+}
+
+pub fn api() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(show, update))
+        .routes(routes!(suggest))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_auto_prompt_fits_an_ai_reply() {
+        let long = "t".repeat(MAX_TONE_CHARS);
+        assert!(auto_prompt(Some(&long)).chars().count() <= ai::MAX_PROMPT_CHARS);
+        assert!(auto_prompt(None).contains("Friendly"));
+    }
+}
