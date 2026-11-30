@@ -74,10 +74,11 @@ pub async fn key_of(app: &AppState, team: Uuid) -> Result<Option<(String, String
     Ok(Some((provider, key)))
 }
 
-/// The team's AI key, without the key itself; `404` when it has none. Owners and admins.
+/// The team's AI key, without the key itself; `null` when it has none, so a page that only asks
+/// whether one is set logs no error. Owners and admins.
 #[utoipa::path(get, path = "/team/ai-key", tag = "billing",
-    responses((status = 200, body = AiKey), (status = 401, body = Error),
-        (status = 403, body = Error), (status = 404, body = Error)))]
+    responses((status = 200, body = Option<AiKey>), (status = 401, body = Error),
+        (status = 403, body = Error)))]
 async fn show(State(app): State<AppState>, t: InTeam) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
@@ -98,7 +99,7 @@ async fn show(State(app): State<AppState>, t: InTeam) -> Response {
     };
     match found.and_then(|r| r.map(read).transpose()) {
         Ok(Some(k)) => Json(k).into_response(),
-        Ok(None) => reply(StatusCode::NOT_FOUND, "not_found"),
+        Ok(None) => Json(None::<AiKey>).into_response(),
         Err(e) => internal(e, "ai key read"),
     }
 }
