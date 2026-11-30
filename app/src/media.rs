@@ -1337,14 +1337,16 @@ where
     }
 }
 
-/// An upload lives at least this long, then as long as a post that may still publish names it.
+/// An upload lives at least this long, then as long as a post that may still publish, or the
+/// team's media library, names it.
 pub const UPLOAD_HOURS: i32 = 24;
 
 /// An upload still in progress this long is a lost one (a restart, a dropped request): long
 /// enough for 1 GiB on a slow link, short enough to free the team's slot the same day.
 pub const PENDING_HOURS: i32 = 6;
 
-/// Which uploads `release_uploads` deletes, of `u`: `$1` hours old and needed by no post, or
+/// Which uploads `release_uploads` deletes, of `u`: `$1` hours old and needed by no post and
+/// not saved in the team's media library (deleting the library item lets it go), or
 /// in progress for `$2` hours. A post names an upload by its exact link (`uploads::foreign`
 /// refuses any other spelling), so its sealed token is in the post's text as is. `$3` is
 /// billing on: an upload older than `$1` whose team has no live plan goes too, since no post of
@@ -1355,6 +1357,8 @@ const RELEASABLE: &str = "(NOT u.pending AND u.created_at <= now() - make_interv
        WHERE t.post_id = p.id AND t.status = 'failed')) \
      AND strpos(p.media::text || p.thread::text || coalesce(p.cover, ''), \
        split_part(split_part(u.url, '/media/', 2), '.', 1)) > 0) \
+     AND NOT EXISTS (SELECT 1 FROM media_library l WHERE l.team_id = u.team_id \
+       AND strpos(l.url, split_part(split_part(u.url, '/media/', 2), '.', 1)) > 0) \
      OR ($3 AND NOT EXISTS (SELECT 1 FROM subscriptions s WHERE s.team_id = u.team_id \
        AND s.status IN ('trialing', 'active', 'past_due'))))) \
  OR (u.pending AND u.created_at <= now() - make_interval(hours => $2))";
