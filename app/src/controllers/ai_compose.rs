@@ -104,7 +104,8 @@ pub fn compose_prompt(task: &str, text: &str, targets: &[(String, usize)]) -> (S
                 .join(", ");
             format!(
                 "Rewrite the draft for each network, in the tone that network suits and within \
-                 its limit ({list}). Answer one JSON object with exactly those keys, each a \
+                 its limit ({list}). Keep each close to the draft's length: a limit is a \
+                 ceiling, not a target. Answer one JSON object with exactly those keys, each a \
                  string."
             )
         }
