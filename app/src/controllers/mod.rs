@@ -5,6 +5,7 @@
 //! `/media/{name}` (stored post files for platforms that download them).
 pub mod account;
 pub mod admin;
+pub mod ai_compose;
 pub mod ai_key;
 pub mod ai_settings;
 pub mod analytics;
@@ -93,7 +94,7 @@ const MAX_PASSKEY_BODY_BYTES: usize = 16 * 1024;
 /// 50 sign-up domains can pass 4 KiB.
 const MAX_ADMIN_BODY_BYTES: usize = 16 * 1024;
 const MAX_AUTOMATION_BODY_BYTES: usize = 32 * 1024;
-/// A contact message of 5000 characters can pass 4 KiB.
+/// A contact message, or a draft for AI writing help, of 5000 characters can pass 4 KiB.
 const MAX_CONTACT_BODY_BYTES: usize = 32 * 1024;
 /// A post group carries a body and media per platform, a post a thread of up to 26 posts;
 /// `/mcp` takes the same.
@@ -125,6 +126,7 @@ fn api() -> OpenApiRouter<AppState> {
         .merge(billing::api())
         .merge(ai_key::api())
         .merge(ai_settings::api())
+        .merge(ai_compose::api().layer(DefaultBodyLimit::max(MAX_CONTACT_BODY_BYTES)))
         .merge(stripe::api())
         .merge(webhooks::api())
         .merge(connections::api())

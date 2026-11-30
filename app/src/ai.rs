@@ -242,7 +242,7 @@ pub fn budget(platform: &str, via: Via) -> usize {
 }
 
 /// `<` and `>` of untrusted text as entities, so it can never close the block it is put in.
-fn fenced(text: &str) -> String {
+pub(crate) fn fenced(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")

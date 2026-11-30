@@ -63,6 +63,7 @@ cargo run -p socialreins-brain
   addresses and follows no redirect) and `model` (needed with a base URL), plus `last4`. `/v1/team/ai-key` is owner
   and admin only and never answers the key; saving one sets the team's source to `own`. `POST
   /v1/team/ai-key/test` makes one call with it (50 a day). `key_of` gives the clear key to `ai_pay`.
+- `app/src/controllers/ai_compose.rs`: `POST /v1/ai/compose`, AI writing help in the composer (ideas, a rewrite per network, hashtags). Pays like AI steps through `automations::ai_pay` and `ai_refund` (keyed by team), so the team's AI source (`off` answers `422 ai_off`), `AI_DAILY_CAP` and credits apply the same; a per-person limit of 10 calls in 10 minutes; the answer is JSON the model writes, read by `read_answer`, which drops a text over its limit or with an invented link. Nothing is stored.
 - `app/src/ai.rs`: AI steps in automations (`ai_send_dm`, `ai_reply_publicly`, as actions or flow steps;
   `automations::ai_send`) and reply suggestions (`suggest_prompt`, `parse_suggestions`). The team's source decides
   the key: `own` is free and unmetered; `ours` is `ANTHROPIC_API_KEY`, which
