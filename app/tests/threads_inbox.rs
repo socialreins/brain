@@ -1155,3 +1155,96 @@ async fn one_tick_reads_every_account_that_is_due_across_chunks() {
         .unwrap();
     assert_eq!(r.try_get::<i64>("", "n").unwrap(), 0, "all were stamped");
 }
+
+/// A Threads post cut off midway ("may have posted") is settled by looking at the account:
+/// found with the same text, it is published with its link; nothing posted in its window, it
+/// fails as retryable; another post in the window leaves it to the owner.
+#[tokio::test]
+#[serial]
+async fn a_cut_off_post_is_settled_by_looking_at_the_account() {
+    use socialreins_brain::unknown_outcome;
+    let e = env().await;
+    let set = Uuid::now_v7();
+    e.sql(&format!(
+        "INSERT INTO social_sets (id, team_id, name) VALUES ('{set}', '{}', 'u-{set}')",
+        e.team
+    ))
+    .await;
+    let stuck = "Unknown, check the account: publishing stopped midway and it may have posted.";
+    let mut rows = Vec::new();
+    for body in ["went out", "never went", "unsure"] {
+        let (post, target) = (Uuid::now_v7(), Uuid::now_v7());
+        e.sql(&format!(
+            "INSERT INTO posts (id, team_id, social_set_id, platform, status, body, scheduled_at) \
+             VALUES ('{post}', '{}', '{set}', 'threads', 'failed', '{body}', \
+             now() - interval '40 minutes'); \
+             INSERT INTO post_targets (id, post_id, social_account_id, status, error, updated_at) \
+             VALUES ('{target}', '{post}', '{}', 'failed', '{stuck}', now() - interval '5 minutes')",
+            e.team, e.account
+        ))
+        .await;
+        rows.push((post, target));
+    }
+    let read = |t: Uuid| {
+        let db = e.db.clone();
+        async move {
+            let r = db
+                .query_one_raw(Statement::from_string(
+                    DbBackend::Postgres,
+                    format!(
+                        "SELECT t.status, t.remote_id, t.remote_url, t.error, p.status AS post \
+                         FROM post_targets t JOIN posts p ON p.id = t.post_id WHERE t.id = '{t}'"
+                    ),
+                ))
+                .await
+                .unwrap()
+                .unwrap();
+            let s = |k: &str| r.try_get::<Option<String>>("", k).unwrap();
+            (
+                s("status"),
+                s("remote_id"),
+                s("remote_url"),
+                s("error"),
+                s("post"),
+            )
+        }
+    };
+    // Round 1: the account shows "went out" in the window (and its later copy outside it).
+    *e.mock.posts.lock().unwrap() = json!({"data": [
+        {"id": "900", "text": "went out", "timestamp": ago(30),
+         "permalink": "https://www.threads.com/@us/post/900"},
+        {"id": "901", "text": "unsure copy", "timestamp": ago(-60)}]});
+    let (up, _) = unknown_outcome::tick(&e.state).await.unwrap();
+    assert!(up >= 1);
+    let calls = e.mock.seen("GET", "/v1.0/1/threads");
+    assert!(calls
+        .iter()
+        .any(|c| c.0.contains("since=") && c.0.contains("until=")));
+    let went = read(rows[0].1).await;
+    assert_eq!(went.0.as_deref(), Some("published"));
+    assert_eq!(went.1.as_deref(), Some("900"));
+    assert_eq!(
+        went.2.as_deref(),
+        Some("https://www.threads.com/@us/post/900")
+    );
+    assert_eq!(went.3, None);
+    assert_eq!(went.4.as_deref(), Some("published"));
+    // The same answer leaves the other two as they were: "went out" is not their text.
+    for &(_, t) in &rows[1..] {
+        assert_eq!(read(t).await.3.as_deref(), Some(stuck));
+    }
+    // Round 2: nothing in the window. Both left fail as retryable, nothing is resent.
+    *e.mock.posts.lock().unwrap() = json!({"data": []});
+    unknown_outcome::tick(&e.state).await.unwrap();
+    for &(_, t) in &rows[1..] {
+        let r = read(t).await;
+        assert_eq!(r.0.as_deref(), Some("failed"));
+        assert_eq!(r.3.as_deref(), Some(unknown_outcome::NOT_POSTED));
+        assert!(!socialreins_brain::publish::outcome_unknown(r.3.as_deref()));
+        assert_eq!(r.4.as_deref(), Some("failed"));
+    }
+    assert!(
+        e.mock.seen("POST", "/v1.0/1/threads").is_empty(),
+        "nothing was published"
+    );
+}

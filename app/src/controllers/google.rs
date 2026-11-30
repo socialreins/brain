@@ -45,10 +45,20 @@ fn not_configured() -> Response {
     error(StatusCode::NOT_FOUND, "not_found").into_response()
 }
 
-/// `GET /auth/providers`: the optional sign-in methods this install offers.
+/// `GET /auth/providers`: the optional sign-in methods this install offers, and the sign-up mode
+/// (`open`, `closed`, `domains`; `null` when it cannot be read) so the sign-up page can say when
+/// it is closed. The domain list stays private.
 async fn providers(State(app): State<AppState>) -> Json<serde_json::Value> {
     let turnstile_site_key = app.turnstile.as_ref().map(|t| &t.site_key);
-    Json(json!({ "google": app.google.is_some(), "turnstile_site_key": turnstile_site_key }))
+    let signup = crate::controllers::auth::signup_rules(&app)
+        .await
+        .ok()
+        .map(|r| r.mode);
+    Json(json!({
+        "google": app.google.is_some(),
+        "turnstile_site_key": turnstile_site_key,
+        "signup": signup,
+    }))
 }
 
 #[derive(Deserialize)]
