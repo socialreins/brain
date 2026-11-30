@@ -122,6 +122,7 @@ mod m20270135_000001_inbox_digests;
 mod m20270136_000001_inbox_posts;
 mod m20270137_000001_visibility_note;
 mod m20270138_000001_team_ai;
+mod m20270139_000001_replies_elsewhere;
 mod url_numbers;
 
 pub struct Migrator;
@@ -252,6 +253,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20270136_000001_inbox_posts::Migration),
             Box::new(m20270137_000001_visibility_note::Migration),
             Box::new(m20270138_000001_team_ai::Migration),
+            Box::new(m20270139_000001_replies_elsewhere::Migration),
             // inject-above (do not remove this comment)
         ]
     }

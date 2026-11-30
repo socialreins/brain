@@ -1399,6 +1399,20 @@ impl Bluesky {
         Ok(got["posts"].as_array().cloned().unwrap_or_default())
     }
 
+    /// The account's own latest posts and replies (`getAuthorFeed`, `posts_with_replies`), newest
+    /// first, at most 50: where the account answers a comment on Bluesky itself.
+    pub async fn own_posts(&self, c: &Creds<'_>) -> Result<Vec<Value>, InboxError> {
+        let query = [
+            ("actor", c.did),
+            ("filter", "posts_with_replies"),
+            ("limit", "50"),
+        ];
+        let got = self
+            .xrpc(c, "app.bsky.feed.getAuthorFeed", &query, None)
+            .await?;
+        Ok(got["feed"].as_array().cloned().unwrap_or_default())
+    }
+
     /// The posts above `uri` in its thread, oldest first, as `account` sees them. `truncated`
     /// when the chain ends at a post that is gone or hidden from the account. `PostGone` when
     /// `uri` itself is gone.

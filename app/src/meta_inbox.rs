@@ -375,6 +375,8 @@ pub async fn ingest(app: &AppState, payload: &Value, fresh: &mut Stored) -> Resu
         for account in accounts {
             for event in &found {
                 if is_ours(app, &account, event).await? {
+                    // A reply the Page wrote on Facebook or Instagram: it answers its parent.
+                    inbox::answered_elsewhere(&app.db, account.id, event).await?;
                     continue;
                 }
                 if let Some(item) =
@@ -639,6 +641,9 @@ async fn private_reply_sent(app: &AppState, item: Uuid) -> Result<bool, DbErr> {
 struct Found {
     items: Vec<Fresh>,
     answered: HashSet<String>,
+    /// The Page's own Facebook comments, which `items` leaves out (Instagram's own stay in `items`
+    /// until `backfill` sorts them out).
+    own: Vec<Fresh>,
 }
 
 /// A time as Graph writes it (`2026-11-25T10:00:00+0000`).
@@ -824,6 +829,8 @@ async fn facebook_comments(
             |c| {
                 if sid(&c["from"]["id"]).as_deref() == Some(page) {
                     out.answered.extend(sid(&c["parent"]["id"]));
+                    // Read as anyone's ("" is no Page), so it is kept: answered on Facebook.
+                    out.own.extend(listed_facebook_comment(c, &post, ""));
                 }
                 let found = listed_facebook_comment(c, &post, page).filter(|f| f.at >= floor);
                 out.items.extend(found);
@@ -1046,10 +1053,20 @@ pub async fn backfill(
     }
     // Whatever the account itself wrote, by id (a comment's name may differ from its handle).
     let Found {
-        mut items,
+        items,
         answered,
+        own,
     } = found;
-    items.retain(|f| f.author.did != account.external_id);
+    let handle = account.handle.as_deref();
+    let mine = |f: &Fresh| {
+        f.author.did == account.external_id
+            || (f.kind == "comment"
+                && handle
+                    .zip(f.author.handle.as_deref())
+                    .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b)))
+    };
+    let (theirs, ours): (Vec<Fresh>, Vec<Fresh>) = items.into_iter().partition(|f| !mine(f));
+    let mut items = theirs;
     // Oldest first, as a webhook would have delivered them.
     items.sort_by_key(|f| f.at);
     let mut added = 0;
@@ -1071,6 +1088,10 @@ pub async fn backfill(
         {
             added += 1;
         }
+    }
+    // The account's own replies, written on Facebook or Instagram, answer what they are under.
+    for reply in own.iter().chain(&ours).filter(|f| f.kind == "comment") {
+        inbox::answered_elsewhere(&app.db, account.id, reply).await?;
     }
     Ok(added)
 }

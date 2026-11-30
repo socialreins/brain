@@ -95,7 +95,8 @@ pub struct Author {
     pub avatar_url: Option<String>,
 }
 
-/// A reply sent from SocialReins, by a person or an automation.
+/// A reply sent from SocialReins, by a person or an automation, or one the account wrote on the
+/// network itself (`elsewhere`).
 #[derive(Serialize, ToSchema)]
 pub struct Reply {
     pub id: Uuid,
@@ -110,6 +111,8 @@ pub struct Reply {
     pub sent_by: Option<Uuid>,
     pub automation_id: Option<Uuid>,
     pub created_at: DateTime<FixedOffset>,
+    /// Written on the network itself, outside SocialReins (found by the inbox sync).
+    pub elsewhere: bool,
 }
 
 /// The member an item is assigned to.
@@ -834,6 +837,7 @@ pub(super) async fn items_json(
             sent_by: r.sent_by,
             automation_id: r.automation_id,
             created_at: r.created_at,
+            elsewhere: r.elsewhere,
         });
     }
     let now = chrono::Utc::now();
