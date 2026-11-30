@@ -25249,6 +25249,115 @@ mod teams {
 
             #[tokio::test]
             #[serial]
+            async fn comments_carry_the_post_they_sit_under_from_our_posts_or_the_cache() {
+                let (s, db) = server_where(|_| {}).await;
+                let (_, cookie, _) = user(&s, &db).await;
+                let t = current(&s, &cookie).await;
+                let (team, tcode) = (t["id"].as_str().unwrap().to_owned(), code(&t));
+                let set: uuid::Uuid = db
+                    .query_one_raw(Statement::from_string(
+                        DbBackend::Postgres,
+                        format!("SELECT id FROM social_sets WHERE team_id = '{team}' LIMIT 1"),
+                    ))
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .try_get("", "id")
+                    .unwrap();
+                let (bsky, fb) = (
+                    account(&db, &team, "bluesky").await,
+                    account(&db, &team, "facebook").await,
+                );
+                let post = uuid::Uuid::now_v7();
+                exec(&db, &format!(
+                    "INSERT INTO posts (id, team_id, social_set_id, platform, body, status, media, published_at) \
+                     VALUES ('{post}', '{team}', '{set}', 'bluesky', 'Summer range', 'published', \
+                     '[\"https://img.test/a.jpg\", \"https://img.test/b.jpg\"]', now() - interval '2 days'); \
+                     INSERT INTO post_targets (id, post_id, social_account_id, status, remote_id, remote_url, published_at) \
+                     VALUES (gen_random_uuid(), '{post}', '{bsky}', 'published', 'at://did:x/app.bsky.feed.post/1', \
+                     'https://bsky.app/profile/x/post/1', now() - interval '1 day'); \
+                     INSERT INTO inbox_posts (social_account_id, remote_id, text, media_url, url) \
+                     VALUES ('{fb}', 'root-9', 'Their post', 'https://img.test/c.jpg', 'https://fb.test/9')"
+                )).await;
+                let ours = item(
+                    &db,
+                    &team,
+                    &bsky,
+                    "bluesky",
+                    "comment",
+                    "1 hour",
+                    &[("post_id", &format!("'{post}'"))],
+                )
+                .await;
+                let cached = item(
+                    &db,
+                    &team,
+                    &fb,
+                    "facebook",
+                    "comment",
+                    "2 hours",
+                    &[("root_remote_id", "'root-9'")],
+                )
+                .await;
+                let unknown = item(
+                    &db,
+                    &team,
+                    &fb,
+                    "facebook",
+                    "comment",
+                    "3 hours",
+                    &[("root_remote_id", "'root-x'")],
+                )
+                .await;
+                let dm = item(&db, &team, &bsky, "bluesky", "dm", "4 hours", &[]).await;
+
+                let all = call(&s, Method::GET, "/v1/inboxes", &cookie, &tcode)
+                    .await
+                    .json::<Value>();
+                let inbox = all[0]["id"].as_str().unwrap();
+                let page = list_of(&s, &cookie, &tcode, inbox, "items", "kind=comments").await;
+                let of = |id: &str| {
+                    page["items"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|i| i["id"] == id)
+                        .cloned()
+                        .unwrap()
+                };
+                let p = &of(&ours)["post"];
+                assert_eq!(p["id"], post.to_string());
+                assert_eq!(p["text"], "Summer range");
+                assert_eq!(p["media_url"], "https://img.test/a.jpg");
+                assert_eq!(p["url"], "https://bsky.app/profile/x/post/1");
+                assert_eq!(p["remote_id"], "at://did:x/app.bsky.feed.post/1");
+                // The account's own published time, not the post's.
+                assert!(p["posted_at"].as_str().is_some());
+                let p = &of(&cached)["post"];
+                assert_eq!(
+                    (
+                        p["id"].clone(),
+                        p["text"].clone(),
+                        p["media_url"].clone(),
+                        p["url"].clone()
+                    ),
+                    (
+                        Value::Null,
+                        json!("Their post"),
+                        json!("https://img.test/c.jpg"),
+                        json!("https://fb.test/9")
+                    )
+                );
+                // Unknown post: no `post` at all; the page groups it by its thread.
+                assert!(of(&unknown).get("post").is_none());
+                // Another account's cached post is not this account's.
+                let page = list_of(&s, &cookie, &tcode, inbox, "items", "kind=dm").await;
+                assert_eq!(page["items"][0]["id"], dm.as_str());
+                assert!(page["items"][0].get("post").is_none());
+            }
+
+            #[tokio::test]
+            #[serial]
             async fn comments_are_the_all_inboxs_comments_and_mentions_under_the_filters_sent() {
                 let (s, db) = server_where(|_| {}).await;
                 let (_, cookie, _) = user(&s, &db).await;
@@ -26366,6 +26475,64 @@ mod teams {
                     item["root_remote_id"],
                     format!("at://{me}/app.bsky.feed.post/root")
                 );
+            }
+
+            /// The post a comment sits under, when it is not ours, is read once from Bluesky and
+            /// kept: the list shows it with no call, and a second comment under it reads nothing.
+            #[tokio::test]
+            #[serial]
+            async fn the_post_a_comment_sits_under_is_read_once_and_kept() {
+                let (s, db, state) = on_mock().await;
+                let (cookie, _, account, me) = owner(&s, &db).await;
+                let root = "at://did:plc:host/app.bsky.feed.post/root".to_owned();
+                let reply = |id: &str, at_: &str| {
+                    json!({
+                        "uri": format!("at://did:plc:fan/app.bsky.feed.post/{id}"), "cid": format!("cid-{id}"),
+                        "reason": "mention", "author": {"did": "did:plc:fan", "handle": "fan.test"},
+                        "record": {"text": format!("@me {id}"), "reply": {
+                            "root": {"uri": root, "cid": "cid-root"}, "parent": {"uri": root, "cid": "cid-root"}}},
+                        "indexedAt": at_,
+                    })
+                };
+                let post = json!({"uri": root, "author": {"did": "did:plc:host", "handle": "host.test"},
+                    "record": {"text": "The host's post", "createdAt": "2026-11-20T10:00:00Z"},
+                    "embed": {"$type": "app.bsky.embed.images#view", "images": [{"thumb": "https://cdn.test/t.jpg"}]}});
+                set_inbox(
+                    &me,
+                    json!({"notifications": [reply("m1", &at(10))], "posts": {root.clone(): post}}),
+                );
+                ingest(&db, &state, &account).await;
+                let all = all_inbox(&s, &cookie).await;
+                let page = items(&s, &cookie, all["id"].as_str().unwrap(), "").await;
+                let p = &page["items"][0]["post"];
+                assert_eq!(p["text"], "The host's post");
+                assert_eq!(p["media_url"], "https://cdn.test/t.jpg");
+                assert_eq!(p["url"], "https://bsky.app/profile/did:plc:host/post/root");
+                assert_eq!(p["posted_at"], "2026-11-20T10:00:00Z");
+                // Once kept, the post is not read again: Bluesky no longer serves it, the row stays.
+                set_inbox(
+                    &me,
+                    json!({"notifications": [reply("m2", &at(5))], "posts": {}}),
+                );
+                ingest(&db, &state, &account).await;
+                use sea_orm::ConnectionTrait;
+                let n: i64 = db
+                    .query_one_raw(sea_orm::Statement::from_string(
+                        sea_orm::DbBackend::Postgres,
+                        format!("SELECT count(*) AS n FROM inbox_posts WHERE social_account_id = '{account}'"),
+                    ))
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .try_get("", "n")
+                    .unwrap();
+                assert_eq!(n, 1);
+                let page = items(&s, &cookie, all["id"].as_str().unwrap(), "").await;
+                assert!(page["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|i| i["post"]["text"] == "The host's post"));
             }
 
             #[tokio::test]
