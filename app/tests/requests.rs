@@ -37087,8 +37087,8 @@ mod teams {
                         .await
                         .json::<Value>()["number"]
                         .clone();
-                    let want =
-                        json!([{"id": list, "number": number, "name": "Series", "position": 2}]);
+                    let want = json!([{"id": list, "number": number, "name": "Series",
+                        "position": 2, "playlists": []}]);
                     assert_eq!(post_lists(&s, &team, &p2).await, want);
                     let all = bearer(&s, Method::GET, "/v1/posts", &team)
                         .await

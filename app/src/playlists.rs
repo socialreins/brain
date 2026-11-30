@@ -184,13 +184,21 @@ pub async fn of_posts(
         .collect()
 }
 
-/// Makes a failed playlist due now. `false` when the list has no failed playlist on the account.
-pub async fn retry(db: &impl ConnectionTrait, list: Uuid, account: Uuid) -> Result<bool, DbErr> {
+/// Makes a failed playlist due now. `false` when the list has no failed playlist on the account,
+/// or the account is outside `set` (a set token's set), as `of_list` shows it.
+pub async fn retry(
+    db: &impl ConnectionTrait,
+    list: Uuid,
+    account: Uuid,
+    set: Option<Uuid>,
+) -> Result<bool, DbErr> {
     let text = "UPDATE list_playlists SET error = NULL, attempts = 0, retry_at = NULL, \
                 updated_at = now() WHERE list_id = $1 AND social_account_id = $2 \
-                AND error IS NOT NULL";
+                AND error IS NOT NULL AND ($3::uuid IS NULL OR EXISTS (SELECT 1 \
+                FROM social_account_social_set m WHERE m.social_account_id = $2 \
+                  AND m.social_set_id = $3))";
     let done = db
-        .execute_raw(sql(text, vec![list.into(), account.into()]))
+        .execute_raw(sql(text, vec![list.into(), account.into(), set.into()]))
         .await?;
     Ok(done.rows_affected() > 0)
 }

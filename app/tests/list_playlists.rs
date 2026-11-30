@@ -188,10 +188,14 @@ async fn env() -> Env {
     y.token_url = format!("{base}/token");
     config.youtube = y;
     let db = connect(&config).await.expect("database reachable");
-    // Lists other runs left would be worked on by this test's rounds, through this test's mock.
-    db.execute_unprepared("UPDATE post_lists SET deleted_at = now() WHERE deleted_at IS NULL")
-        .await
-        .unwrap();
+    // Lists other runs left would be worked on by this test's rounds, through this test's mock,
+    // and their videos count towards the day's limit.
+    db.execute_unprepared(
+        "UPDATE post_lists SET deleted_at = now() WHERE deleted_at IS NULL; \
+         DELETE FROM list_playlist_items",
+    )
+    .await
+    .unwrap();
     let state = AppState::new(db.clone(), &config);
     let s = TestServer::new(controllers::router(state.clone(), &config)).unwrap();
     let secret = token::new();

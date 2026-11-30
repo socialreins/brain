@@ -609,7 +609,10 @@ async fn retry_playlist(
 ) -> Response {
     let done = async {
         match find(&app.db, &a, id, false).await? {
-            Some(_) => playlists::retry(&app.db, id, account).await,
+            Some(l) => {
+                let set = l.social_set_id.or(a.set_id());
+                playlists::retry(&app.db, id, account, set).await
+            }
             None => Ok(false),
         }
     };
