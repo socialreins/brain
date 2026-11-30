@@ -3049,7 +3049,7 @@ pub(crate) async fn asks_question(
         }
     }
     let reference = format!("ai:q:{automation}:{}", item.id);
-    let access = ai_pay(app, item, &reference).await;
+    let access = ai_pay(app, item.team_id, &reference).await;
     let AiAccess {
         provider,
         key,
@@ -3069,7 +3069,7 @@ pub(crate) async fn asks_question(
         Some("no") => Ok(false),
         _ => {
             tracing::warn!(status = ?answer.err(), %provider, item = %item.id, "question not judged");
-            ai_refund(app, item, paid, &reference, "ai question unjudged").await;
+            ai_refund(app, item.team_id, paid, &reference, "ai question unjudged").await;
             Err("ai_failed")
         }
     }
@@ -3080,17 +3080,17 @@ const JUDGES_PER_DAY: i64 = 300;
 
 /// Who pays for one AI call and with which key: the team's own key, free, else ours, which with
 /// billing on is paid under `reference` from the plan's monthly allowance, then an `ai` credit.
-struct AiAccess {
-    provider: String,
-    key: String,
+pub(crate) struct AiAccess {
+    pub provider: String,
+    pub key: String,
     /// What was paid, to give back when nothing usable came of the call.
-    paid: Paid,
+    pub paid: Paid,
 }
 
 /// What a call took: a credit or allowance use (billing on) and a hit of the daily cap on our key
 /// (billing off). Both come back when nothing usable came of the call.
 #[derive(Default)]
-struct Paid {
+pub(crate) struct Paid {
     kind: Option<billing::Kind>,
     slot: Vec<i64>,
 }
@@ -3098,15 +3098,15 @@ struct Paid {
 /// Picks the key and pays for the call before it is made. `Err` is the (status, reason) of the
 /// step that ends there: `skipped` `no_ai_key` or `no_ai_credits`, `failed` `ai_failed` (the
 /// reference was given back before) or `internal`.
-async fn ai_pay(
+pub(crate) async fn ai_pay(
     app: &AppState,
-    item: &inbox_items::Model,
+    team: Uuid,
     reference: &str,
 ) -> Result<AiAccess, (&'static str, &'static str)> {
-    let team_key = match key_of(app, item.team_id).await {
+    let team_key = match key_of(app, team).await {
         Ok(k) => k,
         Err(e) => {
-            tracing::error!(error = %e, item = %item.id, "ai key unreadable");
+            tracing::error!(error = %e, team = %team, "ai key unreadable");
             return Err(("failed", "internal"));
         }
     };
@@ -3120,30 +3120,23 @@ async fn ai_pay(
     // Billing off is a free install, but our own key is never open: a team gets so many calls a day.
     let ours_unmetered = team_key_none && !app.billing_enabled && app.ai.own_key.is_some();
     if ours_unmetered && app.ai.daily_cap > 0 {
-        let cap = [(format!("ai-own:team:{}", item.team_id), app.ai.daily_cap)];
+        let cap = [(format!("ai-own:team:{}", team), app.ai.daily_cap)];
         match crate::rate_limit::daily_reserve(&app.db, &cap).await {
             Ok(Some(slot)) => paid.slot = slot,
             Ok(None) => return Err(("skipped", "ai_daily_cap")),
             Err(e) => {
-                tracing::error!(error = %e, item = %item.id, "ai daily cap not read");
+                tracing::error!(error = %e, team = %team, "ai daily cap not read");
                 return Err(("failed", "internal"));
             }
         }
     }
     if metered {
-        let monthly = billing::limits_of(true, &app.db, item.team_id)
+        let monthly = billing::limits_of(true, &app.db, team)
             .await
             .map(|l| l.ai_monthly.unwrap_or(0));
         let spent = match monthly {
             Ok(monthly) => {
-                billing::spend_ai(
-                    &app.db,
-                    item.team_id,
-                    monthly,
-                    reference,
-                    chrono::Utc::now(),
-                )
-                .await
+                billing::spend_ai(&app.db, team, monthly, reference, chrono::Utc::now()).await
             }
             Err(e) => Err(e),
         };
@@ -3152,7 +3145,7 @@ async fn ai_pay(
             Ok(AiSpent::Short) => return Err(("skipped", "no_ai_credits")),
             Ok(AiSpent::Refunded) => return Err(("failed", "ai_failed")),
             Err(e) => {
-                tracing::error!(error = %e, item = %item.id, "ai reply not paid");
+                tracing::error!(error = %e, team = %team, "ai reply not paid");
                 return Err(("failed", "internal"));
             }
         }
@@ -3165,18 +3158,12 @@ async fn ai_pay(
 }
 
 /// Gives back what `ai_pay` took, when nothing usable came of the call.
-async fn ai_refund(
-    app: &AppState,
-    item: &inbox_items::Model,
-    paid: Paid,
-    reference: &str,
-    why: &str,
-) {
+pub(crate) async fn ai_refund(app: &AppState, team: Uuid, paid: Paid, reference: &str, why: &str) {
     crate::rate_limit::daily_refund(&app.db, &paid.slot).await;
     if let Some(kind) = paid.kind {
-        let back = billing::grant(&app.db, item.team_id, kind, 1, why, Some(reference));
+        let back = billing::grant(&app.db, team, kind, 1, why, Some(reference));
         if let Err(e) = back.await {
-            tracing::error!(error = %e, item = %item.id, "ai reply not given back");
+            tracing::error!(error = %e, team = %team, "ai reply not given back");
         }
     }
 }
@@ -3236,7 +3223,7 @@ pub(crate) async fn ai_write(
         provider,
         key,
         paid,
-    } = match ai_pay(app, item, reference).await {
+    } = match ai_pay(app, item.team_id, reference).await {
         Ok(a) => a,
         Err((status, reason)) => return Err(ended(status, reason)),
     };
@@ -3287,7 +3274,7 @@ pub(crate) async fn ai_write(
             paid,
         }),
         Err(reason) => {
-            ai_refund(app, item, paid, reference, "ai reply unsent").await;
+            ai_refund(app, item.team_id, paid, reference, "ai reply unsent").await;
             Err(ActionResult {
                 provider: Some(provider),
                 model,
@@ -3374,7 +3361,7 @@ async fn ai_draft(
             // A member answered, or another automation's draft landed, while the model was
             // writing: the text has no home and the call is given back, as one that came back
             // unusable.
-            ai_refund(app, item, paid, &reference, "ai draft unsent").await;
+            ai_refund(app, item.team_id, paid, &reference, "ai draft unsent").await;
             let why = match draft_state(&app.db, item.id).await {
                 Ok(Some((false, true))) => "already_drafted",
                 _ => "already_replied",
@@ -3390,7 +3377,7 @@ async fn ai_draft(
         },
         Err(e) => {
             tracing::error!(error = %e, item = %item.id, "ai draft not stored");
-            ai_refund(app, item, paid, &reference, "ai draft unsent").await;
+            ai_refund(app, item.team_id, paid, &reference, "ai draft unsent").await;
             ended("failed", "internal")
         }
     }
