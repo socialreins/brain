@@ -106,6 +106,15 @@ impl YouTube {
         Ok(found.and_then(|p| p["id"].as_str()).map(str::to_owned))
     }
 
+    /// Whether the channel still has playlist `id` (`playlists.list` by id).
+    pub async fn playlist_exists(&self, token: &str, id: &str) -> Result<bool, PostError> {
+        let url = self.playlists_url("playlists", &[("part", "id"), ("id", id)])?;
+        let (_, body) = self
+            .send(self.client.get(url).bearer_auth(token), "Playlist")
+            .await?;
+        Ok(body["items"].as_array().is_some_and(|i| !i.is_empty()))
+    }
+
     /// The playlist item holding `video` in `playlist`, when it is there (`playlistItems.list`).
     pub async fn playlist_item(
         &self,
