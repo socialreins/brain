@@ -233,7 +233,7 @@ pub const TEAM_PARTS: &[Part] = &[
          convo_id, post_id, author_id, author_avatar, story_reply, story_id, story_url, \
          button_payload, automated_at, attachments, moderation", TEAM),
     part("inbox_replies", "inbox_replies",
-        "id, inbox_item_id, kind, text, sent_by, automation_id, created_at", "remote_id",
+        "id, inbox_item_id, kind, text, sent_by, automation_id, created_at, elsewhere", "remote_id",
         "inbox_item_id IN (SELECT id FROM inbox_items WHERE team_id = $1)"),
     part("broadcasts", "broadcasts",
         "id, number, name, text, tag, platform, status, pause_reason, created_by, created_at, \
