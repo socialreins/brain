@@ -32895,6 +32895,27 @@ mod teams {
 
             /// Clears the digests an earlier test left, and the day's bucket, so this test's
             /// round queues only what it sets up.
+            /// Sends rounds until no digest is waiting: a round takes 50, and other tests leave teams
+            /// with unanswered comments in the shared database, so one round may not reach this team.
+            async fn send_all_digests(state: &AppState, db: &DatabaseConnection) {
+                for _ in 0..40 {
+                    socialreins_brain::inbox_mail::send_digests(state).await;
+                    let row = db
+                        .query_one_raw(Statement::from_string(
+                            DbBackend::Postgres,
+                            "SELECT count(*) AS n FROM inbox_digests WHERE sent_at IS NULL \
+                             AND (retry_at IS NULL OR retry_at <= now())"
+                                .to_owned(),
+                        ))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    if row.try_get::<i64>("", "n").unwrap() == 0 {
+                        break;
+                    }
+                }
+            }
+
             async fn fresh_digests(db: &DatabaseConnection) {
                 exec(db, "DELETE FROM inbox_digests".to_owned()).await;
                 exec(
@@ -33101,7 +33122,7 @@ mod teams {
                 socialreins_brain::inbox_mail::queue_digests(&state, digest_hour())
                     .await
                     .unwrap();
-                socialreins_brain::inbox_mail::send_digests(&state).await;
+                send_all_digests(&state, &db).await;
                 for email in [&owner_email, &admin_email] {
                     let mails = mail_for(&seen.lock().unwrap(), email);
                     assert_eq!(mails.len(), 1, "{email}: {mails:?}");
@@ -33133,7 +33154,7 @@ mod teams {
                 socialreins_brain::inbox_mail::queue_digests(&state, digest_hour())
                     .await
                     .unwrap();
-                socialreins_brain::inbox_mail::send_digests(&state).await;
+                send_all_digests(&state, &db).await;
                 assert_eq!(mail_for(&seen.lock().unwrap(), &owner_email).len(), 1);
                 assert_eq!(mail_for(&seen.lock().unwrap(), &admin_email).len(), 1);
             }
@@ -33150,7 +33171,7 @@ mod teams {
                 socialreins_brain::inbox_mail::queue_digests(&state, digest_hour())
                     .await
                     .unwrap();
-                socialreins_brain::inbox_mail::send_digests(&state).await;
+                send_all_digests(&state, &db).await;
                 assert!(mail_for(&seen.lock().unwrap(), &owner_email).is_empty());
             }
 
@@ -33172,7 +33193,7 @@ mod teams {
                     format!("UPDATE inbox_items SET replied_at = now() WHERE id = '{id}'"),
                 )
                 .await;
-                socialreins_brain::inbox_mail::send_digests(&state).await;
+                send_all_digests(&state, &db).await;
                 assert!(mail_for(&seen.lock().unwrap(), &owner_email).is_empty());
             }
         }
