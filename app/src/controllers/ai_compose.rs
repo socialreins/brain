@@ -53,18 +53,18 @@ pub struct ComposeInput {
     /// The networks and the most characters each takes. `rewrite` needs 1 to 9; `ideas` keeps
     /// to the smallest limit given.
     #[serde(default)]
-    pub platforms: Vec<Target>,
+    pub platforms: Vec<ComposeTarget>,
 }
 
 #[derive(Deserialize, ToSchema)]
-pub struct Target {
+pub struct ComposeTarget {
     pub platform: String,
     /// The most characters, 1 to 5000.
     pub limit: usize,
 }
 
 #[derive(Serialize, ToSchema)]
-pub struct Suggestion {
+pub struct ComposeSuggestion {
     /// The network a rewrite is for; null for an idea or the hashtags.
     pub platform: Option<String>,
     pub text: String,
@@ -72,7 +72,7 @@ pub struct Suggestion {
 
 #[derive(Serialize, ToSchema)]
 pub struct Composed {
-    pub suggestions: Vec<Suggestion>,
+    pub suggestions: Vec<ComposeSuggestion>,
     /// Rewrites the model got wrong (over the limit, or a link the draft does not hold), left out.
     pub dropped: Vec<String>,
     pub provider: String,
@@ -133,7 +133,7 @@ pub fn read_answer(
     answer: &str,
     draft: &str,
     targets: &[(String, usize)],
-) -> Option<(Vec<Suggestion>, Vec<String>)> {
+) -> Option<(Vec<ComposeSuggestion>, Vec<String>)> {
     let obj = object(answer)?;
     let ok = |t: &str, limit: usize| {
         !t.is_empty() && t.chars().count() <= limit && !ai::invents_link(t, draft)
@@ -151,11 +151,11 @@ pub fn read_answer(
     match task {
         "ideas" => {
             let shortest = targets.iter().map(|t| t.1).min().unwrap_or(MAX_LIMIT);
-            let list: Vec<Suggestion> = strings(obj.get("suggestions"))
+            let list: Vec<ComposeSuggestion> = strings(obj.get("suggestions"))
                 .into_iter()
                 .filter(|t| ok(t, shortest))
                 .take(3)
-                .map(|text| Suggestion {
+                .map(|text| ComposeSuggestion {
                     platform: None,
                     text,
                 })
@@ -166,7 +166,7 @@ pub fn read_answer(
             let (mut list, mut dropped) = (Vec::new(), Vec::new());
             for (p, limit) in targets {
                 match obj.get(p).and_then(Value::as_str).map(str::trim) {
-                    Some(t) if ok(t, *limit) => list.push(Suggestion {
+                    Some(t) if ok(t, *limit) => list.push(ComposeSuggestion {
                         platform: Some(p.clone()),
                         text: t.to_owned(),
                     }),
@@ -187,7 +187,7 @@ pub fn read_answer(
             }
             tags.truncate(10);
             (!tags.is_empty()).then(|| {
-                let one = Suggestion {
+                let one = ComposeSuggestion {
                     platform: None,
                     text: tags.join(" "),
                 };
