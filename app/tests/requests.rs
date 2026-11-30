@@ -20904,11 +20904,26 @@ mod teams {
                                      "from": {"id": "101", "name": "Cafe"}, "parent": {"id": "101_9_5"}},
                                     {"id": "101_9_7", "message": "already here",
                                      "created_time": ago(30), "from": {"id": "888", "name": "Bo"},
+                                     "parent": {"id": "101_9_5"}},
+                                    // Two replies to Ada's comment, then the Page answering the
+                                    // second one: Facebook lists it under the top comment, with
+                                    // the person it answers tagged at its start.
+                                    {"id": "101_9_8", "message": "me too", "created_time": ago(25),
+                                     "from": {"id": "999", "name": "Cy"}, "parent": {"id": "101_9_5"}},
+                                    {"id": "101_9_9", "message": "how much?",
+                                     "created_time": ago(22), "from": {"id": "555", "name": "Dee"},
+                                     "parent": {"id": "101_9_5"}},
+                                    {"id": "101_9_10", "message": "Dee it is free",
+                                     "created_time": ago(20), "from": {"id": "101", "name": "Cafe"},
                                      "parent": {"id": "101_9_5"}}]}),
-                                // Older than the window: never asked for.
+                                // Older than the window: read only for the unanswered comment it
+                                // holds, which the Page answered on Facebook today.
                                 ("101_1", "comments", _) => json!({"data": [
                                     {"id": "101_1_1", "message": "ancient",
-                                     "created_time": ago(60 * 24 * 30), "from": {"id": "999"}}]}),
+                                     "created_time": ago(60 * 24 * 30), "from": {"id": "999"}},
+                                    {"id": "101_1_2", "message": "late but here",
+                                     "created_time": ago(5), "from": {"id": "101", "name": "Cafe"},
+                                     "parent": {"id": "101_1_3"}}]}),
                                 ("101", "conversations", None) => json!({"data": [
                                     {"updated_time": ago(10), "messages": {"data": [
                                         {"id": "m_new", "message": "hello", "created_time": ago(10),
@@ -22645,7 +22660,12 @@ mod teams {
                     // Another person said `stop`, then something else: still opted out.
                     let thanks = page_message("101", "m_thanks", "666", "thanks");
                     assert_eq!(deliver(&s, &thanks).await.status_code(), 200);
-                    assert_eq!(stored(&db, &team_id).await.len(), 4);
+                    // A comment of ten days ago on a month-old post, still unanswered here.
+                    let mut old = page_comment("101_1_3", "still there?", "444", now() - 864_000);
+                    old["entry"][0]["changes"][0]["value"]["post_id"] = json!("101_1");
+                    old["entry"][0]["changes"][0]["value"]["parent_id"] = json!("101_1");
+                    assert_eq!(deliver(&s, &old).await.status_code(), 200);
+                    assert_eq!(stored(&db, &team_id).await.len(), 5);
                     // The accounts were connected a month ago.
                     let stmt = sea_orm::Statement::from_string(
                         sea_orm::DbBackend::Postgres,
@@ -22657,7 +22677,7 @@ mod teams {
                     let fb = account(&db, &team_id, "facebook", "101").await;
                     let ig = account(&db, &team_id, "instagram", "1784").await;
 
-                    assert_eq!(meta_inbox::backfill(&state, &fb, false).await.unwrap(), 4);
+                    assert_eq!(meta_inbox::backfill(&state, &fb, false).await.unwrap(), 6);
                     assert_eq!(meta_inbox::backfill(&state, &fb, false).await.unwrap(), 0);
                     assert_eq!(meta_inbox::backfill(&state, &ig, false).await.unwrap(), 4);
                     let items = stored(&db, &team_id).await;
@@ -22668,8 +22688,11 @@ mod teams {
                     assert_eq!(
                         ids,
                         [
+                            "101_1_3",
                             "101_9_5",
                             "101_9_7",
+                            "101_9_8",
+                            "101_9_9",
                             "17900001",
                             "ig7",
                             "ig8",
@@ -22687,7 +22710,14 @@ mod teams {
                     // Answered on the network itself: the Page's reply on Facebook and the
                     // account's own on Instagram (ig6) answer their comments, and are kept as
                     // replies written elsewhere; an unanswered one stays unanswered.
-                    for (id, text) in [("101_9_5", "the page"), ("17900001", "thanks")] {
+                    // The Page's tagged reply answers the reply it names, not the top comment again,
+                    // and one on an older post answers that post's waiting comment.
+                    for (id, text) in [
+                        ("101_9_5", "the page"),
+                        ("101_9_9", "Dee it is free"),
+                        ("101_1_3", "late but here"),
+                        ("17900001", "thanks"),
+                    ] {
                         assert!(by(id).replied_at.is_some(), "{id}");
                         let stmt = sea_orm::Statement::from_sql_and_values(
                             sea_orm::DbBackend::Postgres,
@@ -22702,6 +22732,23 @@ mod teams {
                         assert!(rows[0].try_get::<bool>("", "elsewhere").unwrap());
                     }
                     assert!(by("101_9_7").replied_at.is_none());
+                    assert!(by("101_9_8").replied_at.is_none());
+                    // A tagged reply kept under the top comment before (as the first release did)
+                    // still answers the reply it names on the next read.
+                    let stmt = sea_orm::Statement::from_sql_and_values(
+                        sea_orm::DbBackend::Postgres,
+                        "WITH m AS (UPDATE inbox_replies SET inbox_item_id = $1 \
+                         WHERE inbox_item_id = $2 RETURNING 1) \
+                         UPDATE inbox_items SET replied_at = NULL WHERE id = $2",
+                        [by("101_9_5").id.into(), by("101_9_9").id.into()],
+                    );
+                    sea_orm::ConnectionTrait::execute_raw(&db, stmt)
+                        .await
+                        .unwrap();
+                    meta_inbox::backfill(&state, &fb, false).await.unwrap();
+                    let again = stored(&db, &team_id).await;
+                    let nine = again.iter().find(|i| i.remote_id == "101_9_9").unwrap();
+                    assert!(nine.replied_at.is_some());
                     // Read again: nothing is kept twice.
                     meta_inbox::backfill(&state, &ig, false).await.unwrap();
                     let stmt = sea_orm::Statement::from_sql_and_values(
@@ -22716,7 +22763,8 @@ mod teams {
                         .unwrap()
                         .try_get("", "n")
                         .unwrap();
-                    assert_eq!(n, 2);
+                    // The moved reply stays under the top comment too: five rows, four items.
+                    assert_eq!(n, 5);
                     let comment = by("101_9_5");
                     assert_eq!(comment.author_name.as_deref(), Some("Ada"));
                     assert_eq!(comment.parent_remote_id.as_deref(), Some("101_9"));

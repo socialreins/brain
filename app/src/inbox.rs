@@ -597,7 +597,9 @@ async fn store_new(
 /// comment or mention the inbox holds (`reply.parent`), it is kept with that item's replies
 /// (`elsewhere`) and the item is answered from the reply's time on, so it leaves Unanswered, any
 /// AI draft goes, and no automation answers it (`automations::run`). A parent the inbox does not
-/// hold, or a reply it already has (one sent from here comes back this way too), changes nothing.
+/// hold, a reply sent from here (it comes back this way too) or one this item already has changes
+/// nothing. One written on the network is checked per item: a Facebook reply first kept under its
+/// top comment may later be found to answer a reply there (`meta_inbox::facebook_answered`).
 /// Whether it was new.
 pub async fn answered_elsewhere(
     db: &impl ConnectionTrait,
@@ -616,7 +618,8 @@ pub async fn answered_elsewhere(
          ins AS (INSERT INTO inbox_replies (id, inbox_item_id, kind, text, remote_id, created_at, \
          elsewhere) SELECT $3, p.id, 'public', $4, $5, $6, true FROM p WHERE NOT EXISTS \
          (SELECT 1 FROM inbox_replies r JOIN inbox_items i ON i.id = r.inbox_item_id \
-         WHERE i.social_account_id = $1 AND r.remote_id = $5) RETURNING inbox_item_id) \
+         WHERE i.social_account_id = $1 AND r.remote_id = $5 \
+         AND (NOT r.elsewhere OR r.inbox_item_id = p.id)) RETURNING inbox_item_id) \
          UPDATE inbox_items i SET replied_at = GREATEST(COALESCE(i.replied_at, $6), $6), \
          ai_draft = NULL FROM ins WHERE i.id = ins.inbox_item_id",
         vec![
