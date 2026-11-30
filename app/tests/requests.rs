@@ -22733,6 +22733,22 @@ mod teams {
                     }
                     assert!(by("101_9_7").replied_at.is_none());
                     assert!(by("101_9_8").replied_at.is_none());
+                    // A tagged reply kept under the top comment before (as the first release did)
+                    // still answers the reply it names on the next read.
+                    let stmt = sea_orm::Statement::from_sql_and_values(
+                        sea_orm::DbBackend::Postgres,
+                        "WITH m AS (UPDATE inbox_replies SET inbox_item_id = $1 \
+                         WHERE inbox_item_id = $2 RETURNING 1) \
+                         UPDATE inbox_items SET replied_at = NULL WHERE id = $2",
+                        [by("101_9_5").id.into(), by("101_9_9").id.into()],
+                    );
+                    sea_orm::ConnectionTrait::execute_raw(&db, stmt)
+                        .await
+                        .unwrap();
+                    meta_inbox::backfill(&state, &fb, false).await.unwrap();
+                    let again = stored(&db, &team_id).await;
+                    let nine = again.iter().find(|i| i.remote_id == "101_9_9").unwrap();
+                    assert!(nine.replied_at.is_some());
                     // Read again: nothing is kept twice.
                     meta_inbox::backfill(&state, &ig, false).await.unwrap();
                     let stmt = sea_orm::Statement::from_sql_and_values(
@@ -22747,7 +22763,8 @@ mod teams {
                         .unwrap()
                         .try_get("", "n")
                         .unwrap();
-                    assert_eq!(n, 4);
+                    // The moved reply stays under the top comment too: five rows, four items.
+                    assert_eq!(n, 5);
                     let comment = by("101_9_5");
                     assert_eq!(comment.author_name.as_deref(), Some("Ada"));
                     assert_eq!(comment.parent_remote_id.as_deref(), Some("101_9"));
