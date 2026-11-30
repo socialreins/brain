@@ -20913,6 +20913,10 @@ mod teams {
                                     {"id": "101_9_9", "message": "how much?",
                                      "created_time": ago(22), "from": {"id": "555", "name": "Dee"},
                                      "parent": {"id": "101_9_5"}},
+                                    // Dee asks again before the Page answers: one answer, both.
+                                    {"id": "101_9_11", "message": "still there?",
+                                     "created_time": ago(21), "from": {"id": "555", "name": "Dee"},
+                                     "parent": {"id": "101_9_5"}},
                                     {"id": "101_9_10", "message": "Dee it is free",
                                      "created_time": ago(20), "from": {"id": "101", "name": "Cafe"},
                                      "parent": {"id": "101_9_5"}}]}),
@@ -20953,7 +20957,12 @@ mod teams {
                                         {"id": "ig6", "text": "thanks", "timestamp": ago(60 * 47),
                                          "username": "cafe", "from": {"id": "1784", "username": "cafe"}},
                                         {"id": "ig7", "text": "me too", "timestamp": ago(15),
-                                         "username": "kim", "from": {"id": "556", "username": "kim"}}],
+                                         "username": "kim", "from": {"id": "556", "username": "kim"}},
+                                        {"id": "ig9", "text": "price?", "timestamp": ago(14),
+                                         "username": "kim", "from": {"id": "556", "username": "kim"}},
+                                        // The account answering Kim, listed under Jane's comment.
+                                        {"id": "ig10", "text": "@Kim it is free", "timestamp": ago(12),
+                                         "username": "cafe", "from": {"id": "1784", "username": "cafe"}}],
                                       "paging": {"cursors": {"after": "R1"},
                                         "next": "https://graph.facebook.com/next"}}}]}),
                                 // A reply to the account's own reply (ig6), on the next page.
@@ -22677,9 +22686,9 @@ mod teams {
                     let fb = account(&db, &team_id, "facebook", "101").await;
                     let ig = account(&db, &team_id, "instagram", "1784").await;
 
-                    assert_eq!(meta_inbox::backfill(&state, &fb, false).await.unwrap(), 6);
+                    assert_eq!(meta_inbox::backfill(&state, &fb, false).await.unwrap(), 7);
                     assert_eq!(meta_inbox::backfill(&state, &fb, false).await.unwrap(), 0);
-                    assert_eq!(meta_inbox::backfill(&state, &ig, false).await.unwrap(), 4);
+                    assert_eq!(meta_inbox::backfill(&state, &ig, false).await.unwrap(), 5);
                     let items = stored(&db, &team_id).await;
                     let mut ids: Vec<_> = items.iter().map(|i| i.remote_id.as_str()).collect();
                     // Sorted here, by byte: a database collation may rank `ig_m1` and `17900001` either way.
@@ -22689,6 +22698,7 @@ mod teams {
                         ids,
                         [
                             "101_1_3",
+                            "101_9_11",
                             "101_9_5",
                             "101_9_7",
                             "101_9_8",
@@ -22696,6 +22706,7 @@ mod teams {
                             "17900001",
                             "ig7",
                             "ig8",
+                            "ig9",
                             "ig_m1",
                             "m_new",
                             "m_start",
@@ -22715,8 +22726,12 @@ mod teams {
                     for (id, text) in [
                         ("101_9_5", "the page"),
                         ("101_9_9", "Dee it is free"),
+                        ("101_9_11", "Dee it is free"),
                         ("101_1_3", "late but here"),
                         ("17900001", "thanks"),
+                        // Instagram's `@handle`: every comment of Kim's in the thread.
+                        ("ig7", "@Kim it is free"),
+                        ("ig9", "@Kim it is free"),
                     ] {
                         assert!(by(id).replied_at.is_some(), "{id}");
                         let stmt = sea_orm::Statement::from_sql_and_values(
@@ -22733,8 +22748,9 @@ mod teams {
                     }
                     assert!(by("101_9_7").replied_at.is_none());
                     assert!(by("101_9_8").replied_at.is_none());
+                    assert!(by("ig8").replied_at.is_none());
                     // A tagged reply kept under the top comment before (as the first release did)
-                    // still answers the reply it names on the next read.
+                    // moves, once, to the replies it names (the migration's repair).
                     let stmt = sea_orm::Statement::from_sql_and_values(
                         sea_orm::DbBackend::Postgres,
                         "WITH m AS (UPDATE inbox_replies SET inbox_item_id = $1 \
@@ -22745,10 +22761,22 @@ mod teams {
                     sea_orm::ConnectionTrait::execute_raw(&db, stmt)
                         .await
                         .unwrap();
-                    meta_inbox::backfill(&state, &fb, false).await.unwrap();
+                    let repair = migration::m20270140_000001_answered_threads::REPAIR;
+                    sea_orm::ConnectionTrait::execute_unprepared(&db, repair)
+                        .await
+                        .unwrap();
                     let again = stored(&db, &team_id).await;
                     let nine = again.iter().find(|i| i.remote_id == "101_9_9").unwrap();
                     assert!(nine.replied_at.is_some());
+                    let stmt = sea_orm::Statement::from_sql_and_values(
+                        sea_orm::DbBackend::Postgres,
+                        "SELECT text FROM inbox_replies WHERE inbox_item_id = $1",
+                        [by("101_9_5").id.into()],
+                    );
+                    let left = sea_orm::ConnectionTrait::query_all_raw(&db, stmt)
+                        .await
+                        .unwrap();
+                    assert_eq!(left.len(), 1, "only the Page's own answer to Ada stays");
                     // Read again: nothing is kept twice.
                     meta_inbox::backfill(&state, &ig, false).await.unwrap();
                     let stmt = sea_orm::Statement::from_sql_and_values(
@@ -22763,8 +22791,7 @@ mod teams {
                         .unwrap()
                         .try_get("", "n")
                         .unwrap();
-                    // The moved reply stays under the top comment too: five rows, four items.
-                    assert_eq!(n, 5);
+                    assert_eq!(n, 7);
                     let comment = by("101_9_5");
                     assert_eq!(comment.author_name.as_deref(), Some("Ada"));
                     assert_eq!(comment.parent_remote_id.as_deref(), Some("101_9"));
@@ -26700,6 +26727,38 @@ mod teams {
                     .find(|i| i["remote_id"].as_str().unwrap().ends_with("/a1"))
                     .unwrap();
                 assert_eq!(again["replies"].as_array().unwrap().len(), 1);
+                // A comment of twenty days ago, marked done but never answered, answered in the app
+                // today: the read still looks that far back, whatever its state.
+                let mine: uuid::Uuid = account.parse().unwrap();
+                let stmt = sea_orm::Statement::from_sql_and_values(
+                    sea_orm::DbBackend::Postgres,
+                    "UPDATE inbox_items SET received_at = now() - interval '20 days', \
+                     state = 'done' WHERE remote_id LIKE '%/a2' AND social_account_id = $1",
+                    [mine.into()],
+                );
+                sea_orm::ConnectionTrait::execute_raw(&db, stmt)
+                    .await
+                    .unwrap();
+                set_inbox(
+                    &me,
+                    json!({"notifications": [], "feed": [
+                        ours("r2", "at://did:plc:two/app.bsky.feed.post/a2")]}),
+                );
+                ingest(&db, &state, &account).await;
+                let stmt = sea_orm::Statement::from_sql_and_values(
+                    sea_orm::DbBackend::Postgres,
+                    "SELECT replied_at IS NOT NULL AS ok FROM inbox_items \
+                     WHERE remote_id LIKE '%/a2' AND social_account_id = $1",
+                    [mine.into()],
+                );
+                let row = sea_orm::ConnectionTrait::query_one_raw(&db, stmt)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(
+                    row.try_get::<bool>("", "ok").unwrap(),
+                    "a2 still unanswered"
+                );
             }
 
             /// The post a comment sits under, when it is not ours, is read once from Bluesky and

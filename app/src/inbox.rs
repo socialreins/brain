@@ -5,7 +5,7 @@
 //! once: nothing here retries a send.
 use std::{sync::LazyLock, time::Instant};
 
-use chrono::{DateTime, Duration, FixedOffset, Utc};
+use chrono::{DateTime, Duration, FixedOffset, Timelike, Utc};
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, DbErr, EntityTrait, QueryFilter,
     Statement, TransactionTrait, Value,
@@ -646,46 +646,71 @@ pub async fn answered_by_hand(db: &impl ConnectionTrait, item: Uuid) -> Result<b
     }
 }
 
-/// Reads the account's own latest replies on Bluesky (one `getAuthorFeed` call) when it holds an
-/// unanswered comment or mention from the last `FIRST_DAYS`, and marks each one they answer as
+/// How far back a reply written on the network is looked for: comments unanswered for up to
+/// this many days (the Meta read uses the same window).
+pub const ANSWERED_DAYS: i32 = 30;
+/// Pages of the account's own Bluesky feed read in a deep round (one page otherwise).
+const OWN_PAGES: usize = 5;
+
+/// Reads the account's own latest replies on Bluesky (`getAuthorFeed`) when it holds an
+/// unanswered comment or mention from the last `ANSWERED_DAYS`, and marks each one they answer as
 /// answered (`answered_elsewhere`). Bluesky never notifies an account of its own posts, so this is
-/// how a reply written in the Bluesky app is seen. A failed read waits for the next round.
+/// how a reply written in the Bluesky app is seen. A round reads one page (the newest 50); a round
+/// in the first minute of an hour reads back to the oldest waiting comment, `OWN_PAGES` at most.
+/// shortcut: the hour decides the deep round, not a stored cursor; store one if an account's own
+/// feed ever outruns 250 posts in `ANSWERED_DAYS`. A failed read waits for the next round.
 async fn own_replies(
     app: &AppState,
     c: &Creds<'_>,
     account: &social_accounts::Model,
 ) -> Result<(), DbErr> {
-    let waiting = app
+    let oldest: Option<DateTime<FixedOffset>> = app
         .db
         .query_one_raw(sql(
-            "SELECT EXISTS (SELECT 1 FROM inbox_items WHERE social_account_id = $1 \
-             AND kind IN ('comment', 'mention') AND state = 'open' AND replied_at IS NULL \
-             AND received_at > now() - make_interval(days => $2)) AS ok",
-            vec![account.id.into(), (FIRST_DAYS as i32).into()],
+            "SELECT min(received_at) AS t FROM inbox_items WHERE social_account_id = $1 \
+             AND kind IN ('comment', 'mention') AND replied_at IS NULL \
+             AND received_at > now() - make_interval(days => $2)",
+            vec![account.id.into(), ANSWERED_DAYS.into()],
         ))
         .await?
-        .map(|r| r.try_get::<bool>("", "ok"))
+        .map(|r| r.try_get("", "t"))
         .transpose()?
-        .unwrap_or(false);
-    if !waiting {
+        .flatten();
+    let Some(oldest) = oldest else {
         return Ok(());
-    }
-    let feed = match app.bluesky.own_posts(c).await {
-        Ok(f) => f,
-        Err(e) => {
-            tracing::warn!(code = e.code(), account = %account.id, "own replies read failed");
-            return Ok(());
-        }
     };
-    for entry in feed {
-        // A repost in the feed is someone else's post: only the account's own replies count.
-        if entry["reason"].is_object()
-            || entry["post"]["author"]["did"] != account.external_id.as_str()
-        {
-            continue;
+    let pages = if Utc::now().minute() == 0 {
+        OWN_PAGES
+    } else {
+        1
+    };
+    let mut cursor: Option<String> = None;
+    for _ in 0..pages {
+        let (feed, next) = match app.bluesky.own_posts(c, cursor.as_deref()).await {
+            Ok(f) => f,
+            Err(e) => {
+                tracing::warn!(code = e.code(), account = %account.id, "own replies read failed");
+                return Ok(());
+            }
+        };
+        let mut reached = feed.is_empty();
+        for entry in feed {
+            let at = entry["post"]["record"]["createdAt"].as_str();
+            let at = at.and_then(|t| DateTime::parse_from_rfc3339(t).ok());
+            reached |= at.is_some_and(|t| t < oldest);
+            // A repost in the feed is someone else's post: only the account's own replies count.
+            if entry["reason"].is_object()
+                || entry["post"]["author"]["did"] != account.external_id.as_str()
+            {
+                continue;
+            }
+            if let Some(reply) = own_reply(&entry["post"]) {
+                answered_elsewhere(&app.db, account.id, &reply).await?;
+            }
         }
-        if let Some(reply) = own_reply(&entry["post"]) {
-            answered_elsewhere(&app.db, account.id, &reply).await?;
+        match next {
+            Some(next) if !reached => cursor = Some(next),
+            _ => break,
         }
     }
     Ok(())

@@ -19,7 +19,7 @@
 //! account marks every item automated, so connecting an account (or deploying this) never
 //! answers a week of old comments.
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::LazyLock,
     time::{Duration as Wait, Instant},
 };
@@ -79,7 +79,7 @@ const REPLY_COMMENTS: usize = 10;
 /// `OPEN_POSTS` a round picked at random, for the replies the account wrote there on the network.
 /// shortcut: random, not a cursor, so every such post comes round within a few hours; add a
 /// cursor if a Page ever holds hundreds of them.
-const OPEN_DAYS: i32 = 30;
+const OPEN_DAYS: i32 = inbox::ANSWERED_DAYS;
 const OPEN_POSTS: i64 = 8;
 /// Messages read of each conversation (the newest).
 const CONVERSATION_MESSAGES: &str = "10";
@@ -650,6 +650,8 @@ struct Found {
     /// The Page's own Facebook comments, which `items` leaves out (Instagram's own stay in `items`
     /// until `backfill` sorts them out).
     own: Vec<Fresh>,
+    /// The names a Page's own Facebook reply tags at its start (`message_tags`), by its id.
+    tags: HashMap<String, Vec<String>>,
 }
 
 /// A time as Graph writes it (`2026-11-25T10:00:00+0000`).
@@ -823,7 +825,7 @@ async fn facebook_comments(
             posts.push(post);
         }
     }
-    let fields = "id,message,from,created_time,parent{id},attachment{type,url,media}";
+    let fields = "id,message,from,created_time,parent{id},attachment{type,url,media},message_tags";
     for post in posts {
         let path = format!("{post}/comments");
         let query = [
@@ -832,7 +834,7 @@ async fn facebook_comments(
             ("fields", fields),
             ("limit", "100"),
         ];
-        read_pages(
+        let read = read_pages(
             app,
             token,
             (&path, &query),
@@ -842,15 +844,36 @@ async fn facebook_comments(
                     out.answered.extend(sid(&c["parent"]["id"]));
                     // Read as anyone's ("" is no Page), so it is kept: answered on Facebook.
                     out.own.extend(listed_facebook_comment(c, &post, ""));
+                    let tagged = leading_tags(c);
+                    if let (Some(id), false) = (sid(&c["id"]), tagged.is_empty()) {
+                        out.tags.insert(id, tagged);
+                    }
                 }
                 let found = listed_facebook_comment(c, &post, page).filter(|f| f.at >= floor);
                 out.items.extend(found);
                 true
             },
         )
-        .await?;
+        .await;
+        // One post gone or refused leaves the others to read; a dead token ends the read.
+        match read {
+            Err(InboxError::MetaReconnect) => return Err(InboxError::MetaReconnect),
+            Err(e) => {
+                tracing::warn!(code = e.code(), post = %post, "facebook comments read failed")
+            }
+            Ok(()) => {}
+        }
     }
     Ok(())
+}
+
+/// The names a listed Facebook comment tags at its very start (`message_tags` at offset 0, as
+/// Facebook writes a reply to a reply).
+fn leading_tags(c: &Value) -> Vec<String> {
+    let tags = c["message_tags"].as_array().into_iter().flatten();
+    tags.filter(|t| t["offset"].as_i64() == Some(0))
+        .filter_map(|t| sid(&t["name"]))
+        .collect()
 }
 
 /// Whether the account itself wrote a listed Instagram reply: its id, or its handle when a
@@ -936,7 +959,7 @@ async fn instagram_comments(
         let path = format!("{id}/comments");
         let query = [("fields", fields.as_str()), ("limit", "50")];
         let mut listed = Vec::new();
-        read_pages(
+        let read = read_pages(
             app,
             token,
             (&path, &query),
@@ -946,7 +969,15 @@ async fn instagram_comments(
                 true
             },
         )
-        .await?;
+        .await;
+        // One media gone or refused leaves the others to read; a dead token ends the read.
+        match read {
+            Err(InboxError::MetaReconnect) => return Err(InboxError::MetaReconnect),
+            Err(e) => {
+                tracing::warn!(code = e.code(), media = %id, "instagram comments read failed")
+            }
+            Ok(()) => {}
+        }
         for c in &listed {
             let top = sid(&c["id"]).unwrap_or_default();
             if top.is_empty() {
@@ -1081,6 +1112,7 @@ pub async fn backfill(
         items,
         answered,
         own,
+        tags,
     } = found;
     let handle = account.handle.as_deref();
     let mine = |f: &Fresh| {
@@ -1116,8 +1148,15 @@ pub async fn backfill(
     }
     // The account's own replies, written on Facebook or Instagram, answer what they are under.
     for reply in own.iter().chain(&ours).filter(|f| f.kind == "comment") {
-        let reply = facebook_answered(app, account, reply).await?;
-        inbox::answered_elsewhere(&app.db, account.id, &reply).await?;
+        let tagged = tags
+            .get(&reply.remote_id)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        for target in answered_targets(app, account, reply, tagged).await? {
+            let mut reply = reply.clone();
+            reply.parent = Some(target);
+            inbox::answered_elsewhere(&app.db, account.id, &reply).await?;
+        }
     }
     Ok(added)
 }
@@ -1136,45 +1175,91 @@ async fn open_posts(app: &AppState, account: Uuid) -> Result<Vec<String>, DbErr>
     rows.iter().map(|r| r.try_get("", "id")).collect()
 }
 
-/// Facebook keeps two levels: a reply to a reply is listed under the top comment, with the
-/// person it answers tagged at its start. So the Page's reply that starts with the name of
-/// someone who replied under the same comment before it answers that person's latest reply
-/// there; any other answers the comment it is under. Instagram's are left as they are.
-async fn facebook_answered(
+/// What a reply the account wrote on Facebook or Instagram answers. Both keep two levels: a reply
+/// to a reply is listed under the top comment, with the person it answers named at its start
+/// (Facebook: a tag; Instagram: `@handle`). When that person wrote in the thread before it (the
+/// top comment or a reply under it), it answers every one of theirs there; otherwise the comment
+/// it is under.
+async fn answered_targets(
     app: &AppState,
     account: &social_accounts::Model,
     reply: &Fresh,
-) -> Result<Fresh, DbErr> {
-    let mut reply = reply.clone();
-    let Some(parent) = reply
-        .parent
-        .clone()
-        .filter(|_| account.provider == "facebook")
-    else {
-        return Ok(reply);
+    tagged: &[String],
+) -> Result<Vec<String>, DbErr> {
+    let Some(parent) = reply.parent.clone() else {
+        return Ok(Vec::new());
     };
     let stmt = sql(
-        "SELECT remote_id, author_name FROM inbox_items WHERE social_account_id = $1 \
-         AND parent_remote_id = $2 AND kind = 'comment' AND author_name IS NOT NULL \
-         AND received_at <= $3 ORDER BY received_at DESC",
-        vec![account.id.into(), parent.into(), reply.at.into()],
+        "SELECT remote_id, author_name, author_handle FROM inbox_items \
+         WHERE social_account_id = $1 AND kind = 'comment' AND received_at <= $3 \
+         AND (remote_id = $2 OR parent_remote_id = $2)",
+        vec![account.id.into(), parent.clone().into(), reply.at.into()],
     );
+    let mut thread = Vec::new();
     for row in app.db.query_all_raw(stmt).await? {
-        let name: String = row.try_get("", "author_name")?;
-        if tags(&reply.text, &name) {
-            reply.parent = Some(row.try_get("", "remote_id")?);
-            break;
-        }
+        let id: String = row.try_get("", "remote_id")?;
+        let name: Option<String> = row.try_get("", "author_name")?;
+        let handle: Option<String> = row.try_get("", "author_handle")?;
+        thread.push((id, name, handle));
     }
-    Ok(reply)
+    let instagram = account.provider == "instagram";
+    let named = if instagram {
+        let handles = thread.iter().filter_map(|t| t.2.as_deref());
+        addressed(&reply.text, handles, true)
+    } else if tagged.is_empty() {
+        addressed(
+            &reply.text,
+            thread.iter().filter_map(|t| t.1.as_deref()),
+            false,
+        )
+    } else {
+        // Facebook said exactly whom it tags.
+        thread
+            .iter()
+            .filter_map(|t| t.1.clone())
+            .find(|n| tagged.contains(n))
+    };
+    let Some(named) = named else {
+        return Ok(vec![parent]);
+    };
+    let by = |t: &(String, Option<String>, Option<String>)| {
+        if instagram {
+            t.2.as_deref()
+                .is_some_and(|h| h.eq_ignore_ascii_case(&named))
+        } else {
+            t.1.as_deref() == Some(named.as_str())
+        }
+    };
+    Ok(thread
+        .iter()
+        .filter(|t| by(t))
+        .map(|t| t.0.clone())
+        .collect())
 }
 
-/// Whether `text` starts with `name` as a whole name (a tag), not a longer word.
-fn tags(text: &str, name: &str) -> bool {
-    !name.trim().is_empty()
-        && text
-            .strip_prefix(name)
-            .is_some_and(|rest| rest.chars().next().is_none_or(|c| !c.is_alphanumeric()))
+/// The one of `names` that `text` starts with as a whole word (Instagram: `@name`), the longest
+/// when several do ("Ada Fan" over "Ada").
+fn addressed<'a>(text: &str, names: impl Iterator<Item = &'a str>, at: bool) -> Option<String> {
+    let text = if at { text.strip_prefix('@')? } else { text };
+    names
+        .filter(|n| !n.trim().is_empty())
+        .filter(|n| {
+            let rest = if at {
+                let head = text.get(..n.len()).filter(|h| h.eq_ignore_ascii_case(n));
+                head.map(|_| &text[n.len()..])
+            } else {
+                text.strip_prefix(*n)
+            };
+            rest.is_some_and(|r| {
+                r.chars().next().is_none_or(|c| {
+                    // An Instagram handle also holds `.` and `_`.
+                    c.is_whitespace()
+                        || (c.is_ascii_punctuation() && !(at && (c == '.' || c == '_')))
+                })
+            })
+        })
+        .max_by_key(|n| n.len())
+        .map(str::to_owned)
 }
 
 /// Whether a DM with this text from this author is already stored within two minutes of it,
@@ -1376,13 +1461,35 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn a_reply_tags_a_whole_name_at_its_start() {
-        assert!(tags("Ada Fan thanks!", "Ada Fan"));
-        assert!(tags("হাসান মুন্না, ঠিক আছে", "হাসান মুন্না"));
-        assert!(tags("Ada Fan", "Ada Fan"));
-        assert!(!tags("Ada Fanning the flames", "Ada Fan"));
-        assert!(!tags("Thanks Ada Fan", "Ada Fan"));
-        assert!(!tags("anything", " "));
+    fn a_reply_names_a_whole_name_at_its_start() {
+        let one = |text: &str, names: &[&str], at: bool| addressed(text, names.iter().copied(), at);
+        assert_eq!(
+            one("Ada Fan thanks!", &["Ada Fan"], false).as_deref(),
+            Some("Ada Fan")
+        );
+        let bn = one("হাসান মুন্না, ঠিক আছে", &["হাসান মুন্না"], false);
+        assert_eq!(bn.as_deref(), Some("হাসান মুন্না"));
+        assert_eq!(
+            one("Ada Fan", &["Ada Fan"], false).as_deref(),
+            Some("Ada Fan")
+        );
+        assert_eq!(one("Ada Fanning the flames", &["Ada Fan"], false), None);
+        assert_eq!(one("Thanks Ada Fan", &["Ada Fan"], false), None);
+        assert_eq!(one("anything", &[" "], false), None);
+        // The longest whole name: "Ada" never takes a reply to "Ada Fan".
+        let both = one("Ada Fan sure", &["Ada", "Ada Fan"], false);
+        assert_eq!(both.as_deref(), Some("Ada Fan"));
+        assert_eq!(
+            one("Ada sure", &["Ada", "Ada Fan"], false).as_deref(),
+            Some("Ada")
+        );
+        // Instagram: `@handle`, any case, the whole handle.
+        assert_eq!(
+            one("@Dee.x thanks", &["dee.x"], true).as_deref(),
+            Some("dee.x")
+        );
+        assert_eq!(one("@dee.xy thanks", &["dee.x"], true), None);
+        assert_eq!(one("dee.x thanks", &["dee.x"], true), None);
     }
 
     #[test]
