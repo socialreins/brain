@@ -27229,6 +27229,17 @@ mod teams {
                     runs(t.0, cookie, id).await[0].clone()
                 }
 
+                /// AI is off until a team turns it on; these teams use ours.
+                async fn ai_on(s: &TestServer, db: &DatabaseConnection, cookie: &str) {
+                    let team = current(s, cookie).await["id"].as_str().unwrap().to_owned();
+                    let sql = format!(
+                        "INSERT INTO team_ai (team_id, source) VALUES ('{team}', 'ours') ON CONFLICT DO NOTHING"
+                    );
+                    sea_orm::ConnectionTrait::execute_unprepared(db, &sql)
+                        .await
+                        .unwrap();
+                }
+
                 fn reply(text: &str) {
                     *AI_REPLY.lock().unwrap() = text.to_owned();
                 }
@@ -27655,6 +27666,7 @@ mod teams {
                     credits: i64,
                 ) -> (String, uuid::Uuid, String, String) {
                     let (_, cookie, _) = user(s, db).await;
+                    ai_on(s, db, &cookie).await;
                     // With billing on, the plan comes before the account.
                     let team = on_credits(s, db, &cookie, credits).await;
                     let res = connect(s, &cookie, &new_handle(), DM_APP_PASSWORD).await;
@@ -27897,6 +27909,7 @@ mod teams {
                     use billing::{AiSpent, Spent};
                     let (s, db, _) = on_ai(true, Some(OUR_KEY)).await;
                     let (_, cookie, _) = user(&s, &db).await;
+                    ai_on(&s, &db, &cookie).await;
                     let team = on_credits(&s, &db, &cookie, 1).await;
                     let balance = || billing::balance(&db, team, Kind::Ai);
                     assert_eq!(balance().await.unwrap(), 1);
@@ -27958,6 +27971,7 @@ mod teams {
                     let (s, db, state) = on_ai(true, Some(OUR_KEY)).await;
                     // With billing on, the plan comes before the account.
                     let (_, cookie, _) = user(&s, &db).await;
+                    ai_on(&s, &db, &cookie).await;
                     let team_id = current(&s, &cookie).await["id"]
                         .as_str()
                         .unwrap()
@@ -28058,6 +28072,7 @@ mod teams {
                     use sea_orm::ConnectionTrait;
                     let (s, db, state) = on_ai(true, Some(OUR_KEY)).await;
                     let (_, cookie, _) = user(&s, &db).await;
+                    ai_on(&s, &db, &cookie).await;
                     let team: uuid::Uuid = current(&s, &cookie).await["id"]
                         .as_str()
                         .unwrap()
@@ -28145,6 +28160,7 @@ mod teams {
                     use sea_orm::ConnectionTrait;
                     let (s, db, state) = on_ai(true, Some(OUR_KEY)).await;
                     let (_, cookie, _) = user(&s, &db).await;
+                    ai_on(&s, &db, &cookie).await;
                     let team: uuid::Uuid = current(&s, &cookie).await["id"]
                         .as_str()
                         .unwrap()
@@ -28305,6 +28321,7 @@ mod teams {
                     use billing::AiSpent::{Paid, Refunded, Short};
                     let (s, db, _) = on_ai(true, Some(OUR_KEY)).await;
                     let (_, cookie, _) = user(&s, &db).await;
+                    ai_on(&s, &db, &cookie).await;
                     let team: uuid::Uuid = current(&s, &cookie).await["id"]
                         .as_str()
                         .unwrap()
@@ -28558,6 +28575,7 @@ mod teams {
                     use sea_orm::ConnectionTrait;
                     let (s, db, _) = on_ai(true, Some(OUR_KEY)).await;
                     let (_, cookie, _) = user(&s, &db).await;
+                    ai_on(&s, &db, &cookie).await;
                     let team: uuid::Uuid = current(&s, &cookie).await["id"]
                         .as_str()
                         .unwrap()

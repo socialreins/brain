@@ -71,7 +71,10 @@ async fn handler(State(m): State<Arc<Mock>>, method: Method, uri: Uri, body: Byt
     let openai = uri.path().ends_with("/chat/completions");
     if uri.path() == "/v1/messages" || openai {
         m.ai_calls.fetch_add(1, Ordering::SeqCst);
-        let asked = (uri.path().to_owned(), String::from_utf8_lossy(&body).into_owned());
+        let asked = (
+            uri.path().to_owned(),
+            String::from_utf8_lossy(&body).into_owned(),
+        );
         m.ai_asked.lock().unwrap().push(asked);
         if m.ai_hold.load(Ordering::SeqCst) {
             m.ai_started.notify_one();

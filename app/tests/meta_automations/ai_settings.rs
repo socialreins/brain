@@ -22,11 +22,8 @@ async fn ai_is_off_until_the_team_turns_it_on() {
         ..Opts::default()
     })
     .await;
-    e.sql(&format!(
-        "DELETE FROM team_ai WHERE team_id = '{}'",
-        e.team
-    ))
-    .await;
+    e.sql(&format!("DELETE FROM team_ai WHERE team_id = '{}'", e.team))
+        .await;
     let got = e.get("/v1/team/ai").await.json::<Value>();
     assert_eq!(got["source"], "off", "{got}");
     assert_eq!(got["features"]["comment_replies"]["mode"], "off");
@@ -39,16 +36,30 @@ async fn ai_is_off_until_the_team_turns_it_on() {
         .await;
     let item = e.item("comment", &digits(), "love it", 0).await;
     let run = e.run(&a, item.id).await.unwrap();
-    assert_eq!((run.0.as_str(), run.1.as_deref()), ("skipped", Some("ai_off")));
+    assert_eq!(
+        (run.0.as_str(), run.1.as_deref()),
+        ("skipped", Some("ai_off"))
+    );
     assert_eq!(e.mock.ai_calls.load(Ordering::SeqCst), 0);
 
     // A feature needs a source, and "own" needs a key.
     let res = e.put("/v1/team/ai", settings("off", "suggest")).await;
-    assert_eq!((res.status_code().as_u16(), res.json::<Value>()["error"].clone()), (422, json!("ai_off")));
+    assert_eq!(
+        (
+            res.status_code().as_u16(),
+            res.json::<Value>()["error"].clone()
+        ),
+        (422, json!("ai_off"))
+    );
     let res = e.put("/v1/team/ai", settings("own", "off")).await;
     assert_eq!(res.json::<Value>()["error"], "no_ai_key");
-    let res = e.put("/v1/team/ai", json!({"source": "ours", "tone": "{name}",
-        "features": {"comment_replies": {"mode": "off"}}})).await;
+    let res = e
+        .put(
+            "/v1/team/ai",
+            json!({"source": "ours", "tone": "{name}",
+        "features": {"comment_replies": {"mode": "off"}}}),
+        )
+        .await;
     assert_eq!(res.json::<Value>()["error"], "invalid_tone");
 
     let res = e.put("/v1/team/ai", settings("ours", "off")).await;
@@ -89,16 +100,26 @@ async fn a_compatible_endpoint_is_saved_tested_and_used() {
     let got = e.get("/v1/team/ai").await.json::<Value>();
     assert_eq!(got["source"], "own");
     assert_eq!(got["key"]["model"], "llama-x");
-    assert_eq!(got["usage"], Value::Null, "the team's own key is not metered");
+    assert_eq!(
+        got["usage"],
+        Value::Null,
+        "the team's own key is not metered"
+    );
 
     *e.mock.ai_reply.lock().unwrap() = "OK".into();
     let res = e.post("/v1/team/ai-key/test", json!({})).await;
-    assert_eq!(res.json::<Value>(), json!({"ok": true, "status": null, "model": "llama-x"}));
+    assert_eq!(
+        res.json::<Value>(),
+        json!({"ok": true, "status": null, "model": "llama-x"})
+    );
     let asked = e.mock.ai_asked.lock().unwrap().clone();
     assert_eq!(asked[0].0, "/openai/v1/chat/completions");
     let body: Value = serde_json::from_str(&asked[0].1).unwrap();
     assert_eq!(body["model"], "llama-x");
-    assert_eq!(body["max_tokens"], 800, "compatible servers take max_tokens");
+    assert_eq!(
+        body["max_tokens"], 800,
+        "compatible servers take max_tokens"
+    );
 }
 
 #[tokio::test]
@@ -143,7 +164,13 @@ async fn suggestions_read_the_post_and_the_thread_and_send_nothing() {
     );
     let asked = e.mock.ai_asked.lock().unwrap().clone();
     let prompt = &asked[0].1;
-    for part in ["Our new red bike", "a red bike by a lake", "Is it in blue?", "How much is it?", "Playful, short"] {
+    for part in [
+        "Our new red bike",
+        "a red bike by a lake",
+        "Is it in blue?",
+        "How much is it?",
+        "Playful, short",
+    ] {
         assert!(prompt.contains(part), "{part} in {prompt}");
     }
     assert_eq!(e.mock.sent(), 0, "a suggestion is never sent");
@@ -154,8 +181,16 @@ async fn suggestions_read_the_post_and_the_thread_and_send_nothing() {
     let res = e
         .post(&path(item.id), json!({"previous": ["It is 300 dollars!"]}))
         .await;
-    assert_eq!((res.status_code().as_u16(), res.json::<Value>()["error"].clone()), (502, json!("ai_failed")));
-    assert!(e.mock.ai_asked.lock().unwrap()[1].1.contains("unlike these already shown"));
+    assert_eq!(
+        (
+            res.status_code().as_u16(),
+            res.json::<Value>()["error"].clone()
+        ),
+        (502, json!("ai_failed"))
+    );
+    assert!(e.mock.ai_asked.lock().unwrap()[1]
+        .1
+        .contains("unlike these already shown"));
     assert_eq!(e.count_hits(&format!("ai-own:team:{}", e.team)).await, 1);
 
     let dm = e.item("dm", &digits(), "hi", 0).await;
@@ -183,15 +218,29 @@ async fn automatic_replies_answer_once_and_skip_what_an_automation_handled() {
     assert_eq!(res.status_code(), 200, "{}", res.text());
     assert!(res.json::<Value>()["auto_automation"].is_i64());
     let list = e.get("/v1/automations").await.json::<Vec<Value>>();
-    let managed = list.iter().find(|a| a["managed"] == true).expect("the managed one");
+    let managed = list
+        .iter()
+        .find(|a| a["managed"] == true)
+        .expect("the managed one");
     let id = managed["id"].as_str().unwrap().to_owned();
     assert_eq!(managed["cooldown_minutes"], 10);
     assert_eq!(managed["actions"][0]["type"], "ai_reply_publicly");
-    assert!(managed["actions"][0]["prompt"].as_str().unwrap().contains("Playful, short"));
+    assert!(managed["actions"][0]["prompt"]
+        .as_str()
+        .unwrap()
+        .contains("Playful, short"));
     // Changed only in the AI settings.
     let res = e.delete(&format!("/v1/automations/{id}")).await;
-    assert_eq!((res.status_code().as_u16(), res.json::<Value>()["error"].clone()), (409, json!("managed")));
-    let res = e.post(&format!("/v1/automations/{id}/disable"), json!({})).await;
+    assert_eq!(
+        (
+            res.status_code().as_u16(),
+            res.json::<Value>()["error"].clone()
+        ),
+        (409, json!("managed"))
+    );
+    let res = e
+        .post(&format!("/v1/automations/{id}/disable"), json!({}))
+        .await;
     assert_eq!(res.status_code(), 409);
 
     let plain = e.item("comment", &digits(), "love this", 0).await;
@@ -206,7 +255,10 @@ async fn automatic_replies_answer_once_and_skip_what_an_automation_handled() {
     let priced = e.item("comment", &digits(), "what is the price", 0).await;
     assert_eq!(e.run(&draft, priced.id).await.unwrap().0, "sent");
     let run = e.run(&id, priced.id).await.unwrap();
-    assert_eq!((run.0.as_str(), run.1.as_deref()), ("skipped", Some("handled")));
+    assert_eq!(
+        (run.0.as_str(), run.1.as_deref()),
+        ("skipped", Some("handled"))
+    );
     assert_eq!(e.mock.to("/comments").len(), 1);
 
     // With the sub-option off it answers that kind too.
@@ -220,8 +272,14 @@ async fn automatic_replies_answer_once_and_skip_what_an_automation_handled() {
     // Off switches the automation off and keeps it for its history.
     let off = e.put("/v1/team/ai", settings("ours", "suggest")).await;
     assert_eq!(off.json::<Value>()["auto_automation"], Value::Null);
-    let shown = e.get(&format!("/v1/automations/{id}")).await.json::<Value>();
-    assert_eq!((shown["active"].clone(), shown["managed"].clone()), (json!(false), json!(true)));
+    let shown = e
+        .get(&format!("/v1/automations/{id}"))
+        .await
+        .json::<Value>();
+    assert_eq!(
+        (shown["active"].clone(), shown["managed"].clone()),
+        (json!(false), json!(true))
+    );
     let quiet = e.item("comment", &digits(), "nice", 0).await;
     assert_eq!(e.run(&id, quiet.id).await, None);
 }
