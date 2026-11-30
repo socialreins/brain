@@ -97,6 +97,21 @@ async fn env(own_key: Option<&str>, daily_cap: i64) -> Env {
         .next()
         .unwrap()
         .to_owned();
+    // AI is off until a team turns it on; these teams use ours (a saved key makes it their own).
+    let team = s
+        .get("/v1/team")
+        .add_header("cookie", cookie.clone())
+        .await
+        .json::<Value>()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    sea_orm::ConnectionTrait::execute_unprepared(
+        &db,
+        &format!("INSERT INTO team_ai (team_id, source) VALUES ('{team}', 'ours')"),
+    )
+    .await
+    .unwrap();
     Env { s, cookie, model }
 }
 
@@ -262,4 +277,21 @@ async fn a_long_limit_is_held_to_5000_not_refused() {
         res.json::<Value>()["suggestions"].as_array().unwrap().len(),
         2
     );
+}
+
+#[tokio::test]
+#[serial]
+async fn a_team_with_ai_off_gets_no_writing_help() {
+    let e = env(Some("sk-ant-api03-oursoursoursoursoursours"), 200).await;
+    let off =
+        e.s.put("/v1/team/ai")
+            .add_header("origin", WEB)
+            .add_header("cookie", e.cookie.clone())
+            .json(&json!({"source": "off", "features": {"comment_replies": {"mode": "off"}}}))
+            .await;
+    off.assert_status_ok();
+    e.answer(r#"{"bluesky": "Launch day!", "linkedin": "Launch day!"}"#);
+    let res = e.compose(rewrite()).await;
+    assert_eq!(res.status_code(), 422);
+    assert_eq!(res.json::<Value>()["error"], "ai_off");
 }

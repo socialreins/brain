@@ -237,6 +237,14 @@ async fn env(scope: &str, billing: bool) -> Env {
         .unwrap()
         .parse()
         .unwrap();
+    // AI is off until a team turns it on; this team uses ours.
+    db.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "INSERT INTO team_ai (team_id, source) VALUES ($1, 'ours')",
+        vec![team.into()],
+    ))
+    .await
+    .unwrap();
     let account = Uuid::now_v7();
     db.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,

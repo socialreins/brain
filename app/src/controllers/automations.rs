@@ -69,6 +69,10 @@ pub struct Automation {
     /// How often it ran, by status; in the list and on `GET /automations/{id}`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runs: Option<RunStats>,
+    /// It is the team's AI comment replies (`/v1/team/ai`): changed, switched and deleted only
+    /// there (`409 managed`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub managed: bool,
 }
 
 #[derive(Serialize, ToSchema, Default, Debug, PartialEq, Eq)]
@@ -253,6 +257,16 @@ fn automation_json(a: automations::Model) -> Automation {
         created_at: a.created_at,
         updated_at: a.updated_at,
         runs: None,
+        managed: false,
+    }
+}
+
+/// `409 managed` when `id` is the automation the team's AI settings own.
+async fn refuse_managed(db: &impl ConnectionTrait, team: Uuid, id: Uuid) -> Option<Response> {
+    match super::ai_settings::managed_id(db, team).await {
+        Ok(m) if m != Some(id) => None,
+        Ok(_) => Some(reply(StatusCode::CONFLICT, "managed")),
+        Err(e) => Some(internal(e, "automation managed read")),
     }
 }
 
@@ -529,12 +543,14 @@ async fn list(State(app): State<AppState>, t: InTeam) -> Response {
             .all(&app.db)
             .await?;
         let mut stats = run_stats(&app.db, t.team.id, None).await?;
+        let managed = super::ai_settings::managed_id(&app.db, t.team.id).await?;
         Ok::<_, DbErr>(
             rows.into_iter()
                 .map(|a| {
                     let runs = stats.remove(&a.id).unwrap_or_default();
                     Automation {
                         runs: Some(runs),
+                        managed: managed == Some(a.id),
                         ..automation_json(a)
                     }
                 })
@@ -557,8 +573,10 @@ async fn show(State(app): State<AppState>, t: InTeam, AutomationId(id): Automati
             return Ok(None);
         };
         let runs = run_stats(&app.db, t.team.id, Some(id)).await?.remove(&id);
+        let managed = super::ai_settings::managed_id(&app.db, t.team.id).await? == Some(id);
         Ok::<_, DbErr>(Some(Automation {
             runs: Some(runs.unwrap_or_default()),
+            managed,
             ..automation_json(a)
         }))
     };
@@ -683,6 +701,9 @@ async fn update(
     if !t.role.manages() {
         return forbidden();
     }
+    if let Some(res) = refuse_managed(&app.db, t.team.id, id).await {
+        return res;
+    }
     if input.active {
         if let Some(res) = super::billing::needs_automation(&app, t.team.id).await {
             return res;
@@ -751,6 +772,9 @@ async fn update(
 async fn set_active(app: &AppState, t: &InTeam, id: Uuid, active: bool) -> Response {
     if !t.role.manages() {
         return forbidden();
+    }
+    if let Some(res) = refuse_managed(&app.db, t.team.id, id).await {
+        return res;
     }
     if active {
         if let Some(res) = super::billing::needs_automation(app, t.team.id).await {
@@ -838,6 +862,9 @@ async fn destroy(
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
+    }
+    if let Some(res) = refuse_managed(&app.db, t.team.id, id).await {
+        return res;
     }
     let gone = automations::Entity::delete_many()
         .filter(automations::Column::Id.eq(id))

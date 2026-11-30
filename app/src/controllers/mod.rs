@@ -7,6 +7,7 @@ pub mod account;
 pub mod admin;
 pub mod ai_compose;
 pub mod ai_key;
+pub mod ai_settings;
 pub mod analytics;
 pub mod api_tokens;
 pub mod auth;
@@ -124,6 +125,7 @@ fn api() -> OpenApiRouter<AppState> {
         .merge(api_tokens::api())
         .merge(billing::api())
         .merge(ai_key::api())
+        .merge(ai_settings::api())
         .merge(ai_compose::api().layer(DefaultBodyLimit::max(MAX_CONTACT_BODY_BYTES)))
         .merge(stripe::api())
         .merge(webhooks::api())

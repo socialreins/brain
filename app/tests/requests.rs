@@ -522,7 +522,7 @@ mod auth {
         let me = s.get("/auth/me").add_header("cookie", cookie.clone()).await;
         assert_eq!(
             me.json::<Value>()["terms"],
-            json!({"accepted": false, "version": null, "current": "2026-11-29"})
+            json!({"accepted": false, "version": null, "current": "2026-11-30"})
         );
 
         // A page left open across a change of the text: refused, and nothing is recorded.
@@ -541,13 +541,13 @@ mod auth {
             .post("/auth/terms")
             .add_header("origin", "https://evil.example")
             .add_header("cookie", cookie.clone())
-            .json(&json!({"version": "2026-11-29"}))
+            .json(&json!({"version": "2026-11-30"}))
             .await;
         assert_eq!(foreign.status_code(), 403);
         let signed_out = s
             .post("/auth/terms")
             .add_header("origin", "http://localhost:3000")
-            .json(&json!({"version": "2026-11-29"}))
+            .json(&json!({"version": "2026-11-30"}))
             .await;
         assert_eq!(signed_out.status_code(), 401);
         assert!(user(&db, &email).await.unwrap().terms_accepted_at.is_none());
@@ -566,13 +566,13 @@ mod auth {
             s.post("/auth/terms")
                 .add_header("origin", "http://localhost:3000")
                 .add_header("cookie", cookie.clone())
-                .json(&json!({"version": "2026-11-29"}))
+                .json(&json!({"version": "2026-11-30"}))
         };
         let res = accept().await;
         assert_eq!(res.status_code(), 200);
         assert_eq!(
             res.json::<Value>(),
-            json!({"accepted": true, "version": "2026-11-29", "current": "2026-11-29"})
+            json!({"accepted": true, "version": "2026-11-30", "current": "2026-11-30"})
         );
         let first = user(&db, &email)
             .await
@@ -587,7 +587,7 @@ mod auth {
             "posting it again is harmless"
         );
         let row = user(&db, &email).await.unwrap();
-        assert_eq!(row.terms_version.as_deref(), Some("2026-11-29"));
+        assert_eq!(row.terms_version.as_deref(), Some("2026-11-30"));
         assert_eq!(
             row.terms_accepted_at,
             Some(first),
@@ -600,8 +600,8 @@ mod auth {
             .await
             .json::<Value>();
         assert_eq!(me["terms"]["accepted"], true);
-        assert_eq!(me["terms"]["version"], "2026-11-29");
-        assert_eq!(me["terms"]["current"], "2026-11-29");
+        assert_eq!(me["terms"]["version"], "2026-11-30");
+        assert_eq!(me["terms"]["current"], "2026-11-30");
     }
 
     #[tokio::test]
@@ -25902,6 +25902,13 @@ mod teams {
             ) -> (String, String, String, String) {
                 let (_, cookie, _) = user(s, db).await;
                 let team_id = current(s, &cookie).await["id"].as_str().unwrap().to_owned();
+                // AI is off until a team turns it on; these teams use ours.
+                sea_orm::ConnectionTrait::execute_unprepared(
+                    db,
+                    &format!("INSERT INTO team_ai (team_id, source) VALUES ('{team_id}', 'ours')"),
+                )
+                .await
+                .unwrap();
                 let res = connect(s, &cookie, &new_handle(), DM_APP_PASSWORD).await;
                 assert_eq!(res.status_code(), 201);
                 let body = res.json::<Value>();
@@ -27269,6 +27276,17 @@ mod teams {
                     runs(t.0, cookie, id).await[0].clone()
                 }
 
+                /// AI is off until a team turns it on; these teams use ours.
+                async fn ai_on(s: &TestServer, db: &DatabaseConnection, cookie: &str) {
+                    let team = current(s, cookie).await["id"].as_str().unwrap().to_owned();
+                    let sql = format!(
+                        "INSERT INTO team_ai (team_id, source) VALUES ('{team}', 'ours') ON CONFLICT DO NOTHING"
+                    );
+                    sea_orm::ConnectionTrait::execute_unprepared(db, &sql)
+                        .await
+                        .unwrap();
+                }
+
                 fn reply(text: &str) {
                     *AI_REPLY.lock().unwrap() = text.to_owned();
                 }
@@ -27695,6 +27713,7 @@ mod teams {
                     credits: i64,
                 ) -> (String, uuid::Uuid, String, String) {
                     let (_, cookie, _) = user(s, db).await;
+                    ai_on(s, db, &cookie).await;
                     // With billing on, the plan comes before the account.
                     let team = on_credits(s, db, &cookie, credits).await;
                     let res = connect(s, &cookie, &new_handle(), DM_APP_PASSWORD).await;
@@ -27937,6 +27956,7 @@ mod teams {
                     use billing::{AiSpent, Spent};
                     let (s, db, _) = on_ai(true, Some(OUR_KEY)).await;
                     let (_, cookie, _) = user(&s, &db).await;
+                    ai_on(&s, &db, &cookie).await;
                     let team = on_credits(&s, &db, &cookie, 1).await;
                     let balance = || billing::balance(&db, team, Kind::Ai);
                     assert_eq!(balance().await.unwrap(), 1);
@@ -27998,6 +28018,7 @@ mod teams {
                     let (s, db, state) = on_ai(true, Some(OUR_KEY)).await;
                     // With billing on, the plan comes before the account.
                     let (_, cookie, _) = user(&s, &db).await;
+                    ai_on(&s, &db, &cookie).await;
                     let team_id = current(&s, &cookie).await["id"]
                         .as_str()
                         .unwrap()
@@ -28098,6 +28119,7 @@ mod teams {
                     use sea_orm::ConnectionTrait;
                     let (s, db, state) = on_ai(true, Some(OUR_KEY)).await;
                     let (_, cookie, _) = user(&s, &db).await;
+                    ai_on(&s, &db, &cookie).await;
                     let team: uuid::Uuid = current(&s, &cookie).await["id"]
                         .as_str()
                         .unwrap()
@@ -28185,6 +28207,7 @@ mod teams {
                     use sea_orm::ConnectionTrait;
                     let (s, db, state) = on_ai(true, Some(OUR_KEY)).await;
                     let (_, cookie, _) = user(&s, &db).await;
+                    ai_on(&s, &db, &cookie).await;
                     let team: uuid::Uuid = current(&s, &cookie).await["id"]
                         .as_str()
                         .unwrap()
@@ -28345,6 +28368,7 @@ mod teams {
                     use billing::AiSpent::{Paid, Refunded, Short};
                     let (s, db, _) = on_ai(true, Some(OUR_KEY)).await;
                     let (_, cookie, _) = user(&s, &db).await;
+                    ai_on(&s, &db, &cookie).await;
                     let team: uuid::Uuid = current(&s, &cookie).await["id"]
                         .as_str()
                         .unwrap()
@@ -28598,6 +28622,7 @@ mod teams {
                     use sea_orm::ConnectionTrait;
                     let (s, db, _) = on_ai(true, Some(OUR_KEY)).await;
                     let (_, cookie, _) = user(&s, &db).await;
+                    ai_on(&s, &db, &cookie).await;
                     let team: uuid::Uuid = current(&s, &cookie).await["id"]
                         .as_str()
                         .unwrap()
@@ -42917,7 +42942,11 @@ mod teams {
             );
             let id: uuid::Uuid = team.parse().unwrap();
             let got = controllers::ai_key::key_of(&app, id).await.unwrap();
-            assert_eq!(got, Some(("anthropic".to_owned(), KEY.to_owned())));
+            let got = got.map(|t| (t.provider, t.key, t.base_url, t.model));
+            assert_eq!(
+                got,
+                Some(("anthropic".to_owned(), KEY.to_owned(), None, None))
+            );
             let res = put(&s, &owner, "openai", "sk-proj-0123456789abcdefghij").await;
             res.assert_status_ok();
             assert_eq!(res.json::<Value>()["last4"], "ghij");
@@ -42926,7 +42955,7 @@ mod teams {
                     .await
                     .unwrap()
                     .unwrap()
-                    .0,
+                    .provider,
                 "openai"
             );
 
