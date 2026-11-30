@@ -205,6 +205,10 @@ pub struct Posted {
     pub video_id: Option<String>,
 }
 
+/// The note on a post TikTok took only as "only me" (`post`).
+pub const KEPT_PRIVATE: &str = "TikTok kept it visible to only you: until TikTok has reviewed \
+                                SocialReins, it takes posts from it as private only.";
+
 /// A video TikTok never reported done: it may still post, so a retry leaves it alone
 /// (`publish::outcome_unknown`).
 pub const NOT_DONE: &str =
@@ -575,6 +579,9 @@ impl TikTok {
             && !(o.commercial_content && o.branded_content)
         {
             (status, answer) = init("SELF_ONLY").await?;
+            if status.is_success() && matches!(code(&answer), "ok" | "") {
+                super::kept_private(KEPT_PRIVATE);
+            }
         }
         if !status.is_success() || !matches!(code(&answer), "ok" | "") {
             let log_id = answer["error"]["log_id"].as_str().unwrap_or_default();

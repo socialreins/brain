@@ -2710,6 +2710,13 @@ pub async fn claim_target(db: &DatabaseConnection, id: Uuid) -> Result<bool, DbE
     Ok(db.execute_raw(stmt).await?.rows_affected() == 1)
 }
 
+/// What a publish could not do as asked, though the post went out: the alt text not sent
+/// (`alt_error`), and the network keeping it more private (`visibility_note`).
+struct Notes {
+    alt: Option<String>,
+    visibility: Option<String>,
+}
+
 /// What `send` posts: the body, the media links with their alt texts, and the cover, TikTok,
 /// YouTube and Pinterest settings.
 type Content<'a> = (
@@ -2730,7 +2737,7 @@ async fn send(
     secret: &str,
     (body, (media, alt), cover, tiktok, youtube, pinterest): Content<'_>,
     reply: Option<(&Remote, &Remote)>,
-) -> Result<(Remote, Option<String>), String> {
+) -> Result<(Remote, Notes), String> {
     let how = (publisher.by_url(), account.provider.as_str());
     let mut media = load(app, stored, media, how).await?;
     for (file, text) in media.iter_mut().zip(alt) {
@@ -2786,13 +2793,24 @@ async fn send(
         let notes = crate::connectors::ALT_NOTES.with(|n| n.take());
         (made, notes)
     });
+    let sent = crate::connectors::VISIBILITY.scope(Default::default(), async {
+        let (made, notes) = sent.await;
+        let kept = crate::connectors::VISIBILITY.with(|n| n.take());
+        (made, (notes, kept))
+    });
     // YouTube's token lasts an hour and a large upload many minutes: `upload` may renew it.
     let refresh = (account.provider == "youtube")
         .then(|| crate::controllers::youtube::unseal(app, account))
         .flatten();
     let sent = youtube::REFRESH.scope(refresh, sent);
     match tokio::time::timeout(limit, sent).await {
-        Ok((Ok(remote), notes)) => Ok((remote, (!notes.is_empty()).then(|| notes.join(" ")))),
+        Ok((Ok(remote), (notes, kept))) => Ok((
+            remote,
+            Notes {
+                alt: (!notes.is_empty()).then(|| notes.join(" ")),
+                visibility: kept,
+            },
+        )),
         Ok((Err(PublishError::Reconnect), _)) => Err(refused(app, publisher, account).await),
         Ok((Err(PublishError::Denied), _)) => Err(denied(publisher)),
         Ok((Err(PublishError::Failed(msg)), _)) => Err(msg),
@@ -3041,11 +3059,12 @@ async fn publish_claimed(
                     return fail_target(db, id, &msg).await;
                 }
             };
-            let (root, alt_note) = root;
+            let (root, notes) = root;
             // The remote id first: whatever fails after this, the post is known to be live.
             let stmt = sql(
                 "UPDATE post_targets SET remote_id = $2, remote_cid = $3, remote_url = $4, \
-                 alt_error = $5, published_at = now(), updated_at = now() WHERE id = $1",
+                 alt_error = $5, visibility_note = $6, published_at = now(), updated_at = now() \
+                 WHERE id = $1",
                 vec![
                     id.into(),
                     root.id.clone().into(),
@@ -3054,7 +3073,8 @@ async fn publish_claimed(
                         .clone()
                         .or_else(|| publisher.url(&account, &root.id))
                         .into(),
-                    alt_note.into(),
+                    notes.alt.into(),
+                    notes.visibility.into(),
                 ],
             );
             let lost = "It went out but could not be saved: it may be live, check the account.";
@@ -3112,7 +3132,10 @@ async fn publish_claimed(
                 if let Some(h) = hold.as_mut() {
                     h.sent += 1;
                 }
-                (remote, note.map(|n| format!("Thread post {}: {n}", i + 1)))
+                (
+                    remote,
+                    note.alt.map(|n| format!("Thread post {}: {n}", i + 1)),
+                )
             }
             Err(msg) => {
                 let msg = format!(

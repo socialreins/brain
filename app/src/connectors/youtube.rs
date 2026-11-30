@@ -142,6 +142,11 @@ pub struct File<'a> {
     pub content_type: &'a str,
 }
 
+/// The note on a video YouTube kept private though the post asked for more (`upload`).
+pub const KEPT_PRIVATE: &str = "YouTube kept the video private: until Google has audited the \
+                                API project behind SocialReins, YouTube makes its uploads private. \
+                                Change it in YouTube Studio.";
+
 /// An upload YouTube answered without a video id: it may have posted, so a retry leaves it alone
 /// (`publish::outcome_unknown`).
 pub const NO_VIDEO_ID: &str =
@@ -468,6 +473,10 @@ impl YouTube {
                 let held = loop {
                     match answer {
                         Ok((status, _, body)) if status.is_success() => {
+                            let kept = body["status"]["privacyStatus"].as_str();
+                            if kept == Some("private") && privacy != "private" {
+                                super::kept_private(KEPT_PRIVATE);
+                            }
                             return body["id"]
                                 .as_str()
                                 .filter(|id| video_id(id))
