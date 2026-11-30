@@ -32960,6 +32960,15 @@ mod teams {
                 socialreins_brain::inbox_mail::queue_digests(&state, digest_hour())
                     .await
                     .unwrap();
+                // Every team in the shared database with an unanswered comment is queued, and a
+                // round sends the oldest 50 only: past 50 such teams this one could miss it.
+                exec(
+                    &db,
+                    format!(
+                        "DELETE FROM inbox_digests WHERE team_id <> '{team}' AND sent_at IS NULL"
+                    ),
+                )
+                .await;
                 socialreins_brain::inbox_mail::send_digests(&state).await;
                 for email in [&owner_email, &admin_email] {
                     let mails = mail_for(&seen.lock().unwrap(), email);
