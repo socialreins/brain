@@ -203,7 +203,7 @@ pub const TEAM_PARTS: &[Part] = &[
     part("post_targets", "post_targets",
         "id, post_id, social_account_id, status, remote_id, remote_url, error, published_at, \
          created_at, updated_at, parts, comment_status, comment_id, comment_error, cover_error, \
-         alt_error", "remote_cid, retry_at, retried",
+         alt_error, visibility_note", "remote_cid, retry_at, retried",
         "post_id IN (SELECT id FROM posts WHERE team_id = $1)"),
     part("post_events", "post_events",
         "id, post_id, target_id, kind, detail, created_at", "team_id",
