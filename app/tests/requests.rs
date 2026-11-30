@@ -25855,6 +25855,13 @@ mod teams {
             ) -> (String, String, String, String) {
                 let (_, cookie, _) = user(s, db).await;
                 let team_id = current(s, &cookie).await["id"].as_str().unwrap().to_owned();
+                // AI is off until a team turns it on; these teams use ours.
+                sea_orm::ConnectionTrait::execute_unprepared(
+                    db,
+                    &format!("INSERT INTO team_ai (team_id, source) VALUES ('{team_id}', 'ours')"),
+                )
+                .await
+                .unwrap();
                 let res = connect(s, &cookie, &new_handle(), DM_APP_PASSWORD).await;
                 assert_eq!(res.status_code(), 201);
                 let body = res.json::<Value>();
@@ -42863,7 +42870,11 @@ mod teams {
             );
             let id: uuid::Uuid = team.parse().unwrap();
             let got = controllers::ai_key::key_of(&app, id).await.unwrap();
-            assert_eq!(got, Some(("anthropic".to_owned(), KEY.to_owned())));
+            let got = got.map(|t| (t.provider, t.key, t.base_url, t.model));
+            assert_eq!(
+                got,
+                Some(("anthropic".to_owned(), KEY.to_owned(), None, None))
+            );
             let res = put(&s, &owner, "openai", "sk-proj-0123456789abcdefghij").await;
             res.assert_status_ok();
             assert_eq!(res.json::<Value>()["last4"], "ghij");
@@ -42872,7 +42883,7 @@ mod teams {
                     .await
                     .unwrap()
                     .unwrap()
-                    .0,
+                    .provider,
                 "openai"
             );
 

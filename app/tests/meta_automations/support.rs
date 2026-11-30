@@ -47,6 +47,8 @@ pub struct Mock {
     pub ai_hold: AtomicBool,
     pub ai_started: tokio::sync::Notify,
     pub ai_release: tokio::sync::Notify,
+    /// (path, body) of every model call, oldest first.
+    pub ai_asked: Mutex<Vec<(String, String)>>,
 }
 
 impl Mock {
@@ -65,13 +67,20 @@ async fn handler(State(m): State<Arc<Mock>>, method: Method, uri: Uri, body: Byt
     if method != Method::POST {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if uri.path() == "/v1/messages" {
+    // Anthropic's API, and an OpenAI-compatible one under any base path.
+    let openai = uri.path().ends_with("/chat/completions");
+    if uri.path() == "/v1/messages" || openai {
         m.ai_calls.fetch_add(1, Ordering::SeqCst);
+        let asked = (uri.path().to_owned(), String::from_utf8_lossy(&body).into_owned());
+        m.ai_asked.lock().unwrap().push(asked);
         if m.ai_hold.load(Ordering::SeqCst) {
             m.ai_started.notify_one();
             m.ai_release.notified().await;
         }
         let text = m.ai_reply.lock().unwrap().clone();
+        if openai {
+            return Json(json!({"choices": [{"message": {"content": text}}]})).into_response();
+        }
         return Json(json!({"content": [{"type": "text", "text": text}]})).into_response();
     }
     let form = String::from_utf8_lossy(&body).into_owned();
@@ -114,6 +123,8 @@ impl<'a> Sent<'a> {
 }
 
 pub struct Env {
+    /// The mock's address, for a team's own base URL.
+    pub base: String,
     pub s: TestServer,
     pub db: DatabaseConnection,
     pub state: AppState,
@@ -153,6 +164,8 @@ pub async fn env_with(opts: Opts) -> Env {
         .ai_key
         .then(|| "sk-ant-api03-oursoursoursoursoursours".into());
     config.ai.anthropic_url = base.clone();
+    // A team's own base URL may point at the mock on 127.0.0.1.
+    config.ai.allow_private = true;
     if let Some(cap) = opts.ai_cap {
         config.ai.daily_cap = cap;
     }
@@ -196,7 +209,14 @@ pub async fn env_with(opts: Opts) -> Env {
         .parse()
         .unwrap();
     let account = new_account(&state, &db, team, "facebook", &digits()).await;
+    // AI is off until a team turns it on; these teams use ours.
+    db.execute_unprepared(&format!(
+        "INSERT INTO team_ai (team_id, source) VALUES ('{team}', 'ours')"
+    ))
+    .await
+    .unwrap();
     Env {
+        base,
         s,
         db,
         state,
@@ -251,6 +271,30 @@ impl Env {
             .add_header("origin", WEB)
             .add_header("cookie", self.cookie.clone())
             .json(&body)
+            .await
+    }
+
+    pub async fn put(&self, path: &str, body: Value) -> axum_test::TestResponse {
+        self.s
+            .put(path)
+            .add_header("origin", WEB)
+            .add_header("cookie", self.cookie.clone())
+            .json(&body)
+            .await
+    }
+
+    pub async fn get(&self, path: &str) -> axum_test::TestResponse {
+        self.s
+            .get(path)
+            .add_header("cookie", self.cookie.clone())
+            .await
+    }
+
+    pub async fn delete(&self, path: &str) -> axum_test::TestResponse {
+        self.s
+            .delete(path)
+            .add_header("origin", WEB)
+            .add_header("cookie", self.cookie.clone())
             .await
     }
 

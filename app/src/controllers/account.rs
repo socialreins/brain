@@ -186,6 +186,8 @@ pub const TEAM_PARTS: &[Part] = &[
          created_at", "team_id, token_hash, prefix_hint", TEAM),
     keyed(one(part("webhook", "team_webhooks", "url, created_at, updated_at", "team_id, secret",
         TEAM)), "team_id::text"),
+    keyed(one(part("ai", "team_ai", "source, tone, comment_replies, skip_handled, updated_at",
+        "team_id, auto_automation_id", TEAM)), "team_id::text"),
     part("social_sets", "social_sets",
         "id, name, is_default, created_at, updated_at, deleted_at", "team_id", TEAM),
     part("social_accounts", "social_accounts",
