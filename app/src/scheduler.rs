@@ -111,6 +111,11 @@ pub fn spawn(app: AppState) {
                 Ok(n) => tracing::info!(accounts = n, "renewed pinterest tokens"),
                 Err(e) => tracing::warn!(error = %e, "pinterest token refresh failed"),
             }
+            match crate::meta_avatars::refresh(&app).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(accounts = n, "refreshed meta pictures"),
+                Err(e) => tracing::warn!(error = %e, "meta picture refresh failed"),
+            }
             match expiry::notify(&app).await {
                 Ok(0) => {}
                 Ok(n) => tracing::info!(accounts = n, "mailed about expiring or refused tokens"),
@@ -317,6 +322,21 @@ pub fn spawn(app: AppState) {
                 }
                 Ok(_) => {}
                 Err(e) => tracing::warn!(error = %e, "operator digest failed"),
+            }
+        },
+    );
+    // A Threads post cut off midway: look at the account and settle it (`unknown_outcome`).
+    start(
+        "unknown outcomes",
+        Duration::from_secs(15 * 60),
+        &app,
+        |app| async move {
+            match crate::unknown_outcome::tick(&app).await {
+                Ok((0, 0)) => {}
+                Ok((published, not_posted)) => {
+                    tracing::info!(published, not_posted, "settled unknown threads outcomes")
+                }
+                Err(e) => tracing::warn!(error = %e, "unknown outcome check failed"),
             }
         },
     );
