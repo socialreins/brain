@@ -1462,9 +1462,9 @@ mod auth {
         #[serial]
         async fn without_credentials_google_is_off() {
             let (s, _) = server_where(|c| c.google = None).await;
-            s.get("/auth/providers")
-                .await
-                .assert_json(&json!({"google": false, "turnstile_site_key": null}));
+            s.get("/auth/providers").await.assert_json(
+                &json!({"google": false, "turnstile_site_key": null, "signup": "open"}),
+            );
             assert_eq!(s.get("/auth/google/start").await.status_code(), 404);
             assert_eq!(s.get("/auth/google/callback").await.status_code(), 404);
         }
@@ -1473,9 +1473,9 @@ mod auth {
         #[serial]
         async fn a_new_google_account_signs_up_and_lands_on_welcome() {
             let (s, db) = google_server(|_| {}).await;
-            s.get("/auth/providers")
-                .await
-                .assert_json(&json!({"google": true, "turnstile_site_key": null}));
+            s.get("/auth/providers").await.assert_json(
+                &json!({"google": true, "turnstile_site_key": null, "signup": "open"}),
+            );
             let st = begin(&s, "?next=/app/team").await;
             let email = unique_email();
             let id = sub();
@@ -42664,7 +42664,7 @@ mod teams {
             let (s, db) = server_where(|_| {}).await;
             let (_, owner, _) = user(&s, &db).await;
             let team = current(&s, &owner).await["id"].as_str().unwrap().to_owned();
-            assert_eq!(show(&s, &owner).await.status_code(), 404);
+            show(&s, &owner).await.assert_json(&Value::Null);
 
             let res = put(&s, &owner, "anthropic", KEY).await;
             res.assert_status_ok();
@@ -42711,7 +42711,7 @@ mod teams {
 
             let res = req(&s, Method::DELETE, "/v1/team/ai-key", &owner).await;
             assert_eq!(res.status_code(), 204);
-            assert_eq!(show(&s, &owner).await.status_code(), 404);
+            show(&s, &owner).await.assert_json(&Value::Null);
             assert!(controllers::ai_key::key_of(&app, id)
                 .await
                 .unwrap()
@@ -47475,6 +47475,12 @@ mod admin_console {
             env,
             json!({"mode": "domains", "domains": ["env-only.test", ADMIN], "source": "env"})
         );
+        let public = c.s.get("/auth/providers").await.json::<Value>();
+        assert_eq!(
+            public["signup"], "domains",
+            "the mode is public, its domains are not"
+        );
+        assert!(!public.to_string().contains("env-only.test"));
         assert!(c.sign_in(&at("env-only.test")).await.is_some());
         assert!(c.sign_in(&at("saved.test")).await.is_none());
 
@@ -47544,6 +47550,8 @@ mod admin_console {
         let closed = put(json!({"mode": "closed", "domains": ["saved.test"]})).await;
         closed.assert_status_ok();
         assert_eq!(closed.json::<Value>()["mode"], "closed");
+        let public = c.s.get("/auth/providers").await.json::<Value>();
+        assert_eq!(public["signup"], "closed");
         assert!(c.sign_in(&at("saved.test")).await.is_none());
         assert!(c.sign_in(&owner).await.is_some(), "OWNER_EMAIL");
         let invited = at("invited.test");
