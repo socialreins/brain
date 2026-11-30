@@ -416,6 +416,9 @@ async fn sync(app: &AppState, list: Uuid, account: Uuid) -> Result<(), Stop> {
                 }
             };
             db.execute_raw(saved(&id)).await?;
+            let made = "UPDATE list_playlists SET made_at = now() WHERE list_id = $1 \
+                        AND social_account_id = $2";
+            db.execute_raw(sql(made, key())).await?;
             id
         }
     };
@@ -445,7 +448,9 @@ async fn sync(app: &AppState, list: Uuid, account: Uuid) -> Result<(), Stop> {
         };
         let held = match yt.playlist_item(&token, &playlist, &video).await {
             Ok(Some(item)) => Ok(item),
-            Ok(None) => {
+            // "Playlist not found" on this read is no news: YouTube says it for a playlist it
+            // has just made (seen live). Only the write below can say the playlist is gone.
+            Ok(None) | Err(PlaylistError::Gone) => {
                 spend(db, team).await?;
                 yt.add_to_playlist(&token, &playlist, &video, Some(n as u32))
                     .await
@@ -468,7 +473,7 @@ async fn sync(app: &AppState, list: Uuid, account: Uuid) -> Result<(), Stop> {
 /// What "playlist not found" means: deleted only when the playlist is not new and YouTube, asked
 /// for the playlist itself, has none. Anything else keeps the playlist and is tried again.
 async fn gone(app: &AppState, list: Uuid, account: Uuid) -> Result<(), Stop> {
-    let text = "SELECT remote_id, started_at > now() - make_interval(mins => $3) AS fresh \
+    let text = "SELECT remote_id, made_at > now() - make_interval(mins => $3) AS fresh \
                 FROM list_playlists WHERE list_id = $1 AND social_account_id = $2";
     let values = vec![list.into(), account.into(), NEW_MINUTES.into()];
     let (Some(row), Some(acct)) = (
@@ -514,7 +519,7 @@ async fn settle(db: &DatabaseConnection, list: Uuid, account: Uuid, end: Result<
             let text = "WITH gone AS (DELETE FROM list_playlist_items WHERE list_id = $1 \
                           AND social_account_id = $2) \
                         UPDATE list_playlists SET remote_id = NULL, synced = NULL, \
-                          started_at = NULL, error = $3, retry_at = 'infinity', \
+                          started_at = NULL, made_at = NULL, error = $3, retry_at = 'infinity', \
                           updated_at = now() WHERE list_id = $1 AND social_account_id = $2";
             let mut v = key;
             v.push(GONE.into());

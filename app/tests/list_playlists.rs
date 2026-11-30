@@ -30,8 +30,8 @@ use uuid::Uuid;
 const WEB: &str = "http://localhost:3000";
 
 /// 0 works, 1 quota used up, 2 a create is made but its answer is a server error, 3 the same for
-/// adding a video, 4 the playlist is gone, 5 YouTube does not find a playlist it just made when
-/// asked for its items, though the playlist is there.
+/// adding a video, 4 the playlist is gone, 5 YouTube answers "playlist not found" when asked for
+/// the items of a playlist that is there (it never clears), 6 the same for adding a video.
 #[derive(Default)]
 struct Mock {
     mode: AtomicU8,
@@ -146,6 +146,9 @@ async fn handler(State(m): State<Arc<Mock>>, method: Method, uri: Uri, body: Byt
             );
             if video == "deleted" {
                 return refused(StatusCode::NOT_FOUND, "videoNotFound");
+            }
+            if mode == 4 || mode == 6 {
+                return refused(StatusCode::NOT_FOUND, "playlistNotFound");
             }
             let mut items = m.items.lock().unwrap();
             if !items.iter().any(|(p, _)| *p == playlist) {
@@ -516,7 +519,7 @@ async fn a_playlist_deleted_on_youtube_waits_for_a_person() {
     e.tick().await;
     e.post(Some("vidB")).await;
     // A playlist made a while ago: one just made is never taken as deleted.
-    e.sql("UPDATE list_playlists SET started_at = now() - interval '1 hour'")
+    e.sql("UPDATE list_playlists SET made_at = now() - interval '1 hour'")
         .await;
     e.mock.mode.store(4, Ordering::SeqCst);
     e.tick().await;
@@ -697,22 +700,53 @@ async fn a_set_token_cannot_retry_the_playlist_of_a_team_wide_list() {
 
 #[tokio::test]
 #[serial]
-async fn a_playlist_youtube_does_not_find_yet_is_kept_and_tried_again() {
+async fn a_read_that_never_finds_the_playlist_still_adds_the_videos() {
     let e = env().await;
     e.post(Some("vidA")).await;
-    // Seen live: right after making a playlist YouTube answered `playlistNotFound` for it.
+    e.post(Some("vidB")).await;
+    // Seen live: asked for the items of a playlist it had just made, YouTube answered
+    // `playlistNotFound`. Here it never stops saying so.
     e.mock.mode.store(5, Ordering::SeqCst);
+    e.tick().await;
+    assert_eq!(e.mock.playlists.lock().unwrap().len(), 1);
+    assert_eq!(e.mock.videos("PL1"), ["vidA", "vidB"]);
+    let p = e.playlist().await;
+    assert_eq!(
+        (&p["status"], &p["error"]),
+        (&json!("created"), &Value::Null)
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn an_add_refused_as_not_found_keeps_a_playlist_youtube_still_has() {
+    let e = env().await;
+    e.post(Some("vidA")).await;
+    e.mock.mode.store(6, Ordering::SeqCst);
     e.tick().await;
     let p = e.playlist().await;
     assert_eq!(p["status"], "failed");
     assert_ne!(p["error"], playlists::GONE);
-    // Later too, as long as YouTube has the playlist itself.
-    e.sql("UPDATE list_playlists SET started_at = now() - interval '1 hour'")
-        .await;
+    // A new playlist is never taken as deleted, and YouTube is not even asked.
+    assert!(e
+        .mock
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|c| !(c.0 == "GET" && c.1 == "/youtube/v3/playlists")));
+    // An older one is asked for by id, and kept while YouTube has it. The time of the first
+    // attempt does not count: only when the playlist was made.
+    e.sql(
+        "UPDATE list_playlists SET made_at = now() - interval '1 hour', \
+         started_at = now()",
+    )
+    .await;
     e.later().await;
     e.tick().await;
     assert_ne!(e.playlist().await["error"], playlists::GONE);
-    // The playlist is kept, and the video goes in once YouTube finds it: no second playlist.
+    assert_eq!(e.mock.seen("GET", "/youtube/v3/playlists").len(), 1);
+    // The video goes in once YouTube takes it: no second playlist.
     e.mock.mode.store(0, Ordering::SeqCst);
     e.later().await;
     e.tick().await;
