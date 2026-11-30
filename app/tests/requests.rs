@@ -32826,6 +32826,13 @@ mod teams {
                 socialreins_brain::inbox_mail::queue_digests(&state, digest_hour())
                     .await
                     .unwrap();
+                // Other tests' teams queue too, and a round mails 50: keep only this team's row so
+                // it is in the round whatever else the database holds.
+                exec(
+                    &db,
+                    format!("DELETE FROM inbox_digests WHERE team_id <> '{team}'"),
+                )
+                .await;
                 socialreins_brain::inbox_mail::send_digests(&state).await;
                 for email in [&owner_email, &admin_email] {
                     let mails = mail_for(&seen.lock().unwrap(), email);
