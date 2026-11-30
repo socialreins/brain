@@ -34,9 +34,20 @@ const PER_TICK: i64 = 20;
 const LEASE_MINUTES: i64 = 10;
 /// The longest wait between tries of a failing playlist.
 const MAX_WAIT_MINUTES: i64 = 6 * 60;
-/// Videos all playlists together take in a day: about 2,000 of YouTube's 10,000 quota units, so a
-/// long list never uses up what uploads need. The rest wait, which is no failure.
-const DAILY_VIDEOS: i64 = 40;
+/// YouTube quota units one write call costs (a create, an update or a video added).
+const WRITE_UNITS: i32 = 50;
+/// Units a team's playlists may write in a day: 10 calls.
+pub const TEAM_UNITS: i64 = 500;
+/// Units every team's playlists together may write in a day, of the project's 10,000: the rest
+/// stays with uploads (1,600 each) and the inbox, whatever lists are renamed or filled. A
+/// playlist with no budget left waits for the reset, which is no failure.
+pub const PROJECT_UNITS: i64 = 1500;
+/// A playlist's title, description and privacy are sent at most this often, so a run of renames
+/// goes out as one update with the latest values.
+const UPDATE_EVERY_MINUTES: i32 = 15;
+/// When the day began: midnight Pacific time, when YouTube's quota resets.
+const DAY: &str = "(date_trunc('day', now() AT TIME ZONE 'America/Los_Angeles') \
+                   AT TIME ZONE 'America/Los_Angeles')";
 /// Longest description, in characters (YouTube takes 5,000 bytes).
 pub const MAX_DESCRIPTION_CHARS: usize = 1000;
 pub const PRIVACIES: [&str; 3] = ["public", "unlisted", "private"];
@@ -205,6 +216,8 @@ pub async fn retry(
 
 /// Why a round stopped on one playlist.
 enum Stop {
+    /// The day's write budget is used up: the playlist waits for the reset.
+    Capped,
     /// The playlist is gone from the network: nothing is tried until a person asks.
     Gone,
     Failed(String),
@@ -249,7 +262,9 @@ async fn take(db: &DatabaseConnection) -> Result<Vec<(Uuid, Uuid)>, DbErr> {
            SELECT pl.list_id, pl.social_account_id FROM list_playlists pl \
            JOIN post_lists l ON l.id = pl.list_id AND l.deleted_at IS NULL \
            WHERE pl.remote_id IS NOT NULL AND pl.synced IS DISTINCT FROM jsonb_build_object( \
-             'title', l.name, 'description', l.description, 'privacy', l.privacy)) \
+             'title', l.name, 'description', l.description, 'privacy', l.privacy) \
+             AND (pl.synced_at IS NULL \
+               OR pl.synced_at <= now() - make_interval(mins => $3))) \
          INSERT INTO list_playlists (list_id, social_account_id, retry_at) \
          SELECT d.list_id, d.social_account_id, now() + make_interval(mins => $1) FROM due d \
          LEFT JOIN list_playlists pl USING (list_id, social_account_id) \
@@ -259,7 +274,11 @@ async fn take(db: &DatabaseConnection) -> Result<Vec<(Uuid, Uuid)>, DbErr> {
            WHERE list_playlists.retry_at IS NULL OR list_playlists.retry_at <= now() \
          RETURNING list_id, social_account_id"
     );
-    let values = vec![(LEASE_MINUTES as i32).into(), PER_TICK.into()];
+    let values = vec![
+        (LEASE_MINUTES as i32).into(),
+        PER_TICK.into(),
+        UPDATE_EVERY_MINUTES.into(),
+    ];
     let rows = db.query_all_raw(sql(&text, values)).await?;
     rows.iter()
         .map(|r| {
@@ -271,15 +290,56 @@ async fn take(db: &DatabaseConnection) -> Result<Vec<(Uuid, Uuid)>, DbErr> {
         .collect()
 }
 
+/// Whether `team` may make one more write call today, within its own budget and the project's.
+/// `take` also records the call, in the same statement, so two rounds never both fit the last
+/// one. A call that then fails keeps its units: Google counts it too.
+async fn room(db: &impl ConnectionTrait, team: Uuid, take: bool) -> Result<bool, DbErr> {
+    let fits = format!(
+        "(SELECT COALESCE(sum(units), 0) FROM playlist_writes WHERE team_id = $1 \
+            AND created_at >= {DAY}) + $2 <= $3 \
+         AND (SELECT COALESCE(sum(units), 0) FROM playlist_writes \
+            WHERE created_at >= {DAY}) + $2 <= $4"
+    );
+    let values = vec![
+        team.into(),
+        WRITE_UNITS.into(),
+        TEAM_UNITS.into(),
+        PROJECT_UNITS.into(),
+    ];
+    if take {
+        let text =
+            format!("INSERT INTO playlist_writes (team_id, units) SELECT $1, $2 WHERE {fits}");
+        return Ok(db.execute_raw(sql(&text, values)).await?.rows_affected() > 0);
+    }
+    let text = format!("SELECT {fits} AS ok");
+    match db.query_one_raw(sql(&text, values)).await? {
+        Some(r) => r.try_get("", "ok"),
+        None => Ok(false),
+    }
+}
+
+/// Takes one write call from the day's budgets, or stops the round on this playlist.
+async fn spend(db: &impl ConnectionTrait, team: Uuid) -> Result<(), Stop> {
+    if room(db, team, true).await? {
+        Ok(())
+    } else {
+        Err(Stop::Capped)
+    }
+}
+
 /// Brings one playlist up to date: makes it, sends a changed list, adds the videos waiting.
 async fn sync(app: &AppState, list: Uuid, account: Uuid) -> Result<(), Stop> {
     let db = &app.db;
     let key = || vec![list.into(), account.into()];
-    let text = "SELECT pl.remote_id, pl.synced, pl.started_at, l.name, l.description, l.privacy \
+    let text = "SELECT pl.remote_id, pl.synced, pl.started_at, l.name, l.description, l.privacy, \
+                  (pl.synced_at IS NULL OR pl.synced_at <= now() - make_interval(mins => $3)) \
+                    AS settled \
                 FROM list_playlists pl JOIN post_lists l ON l.id = pl.list_id \
                 WHERE pl.list_id = $1 AND pl.social_account_id = $2 AND l.deleted_at IS NULL";
+    let mut with_wait = key();
+    with_wait.push(UPDATE_EVERY_MINUTES.into());
     let (Some(row), Some(acct)) = (
-        db.query_one_raw(sql(text, key())).await?,
+        db.query_one_raw(sql(text, with_wait)).await?,
         social_accounts::Entity::find_by_id(account).one(db).await?,
     ) else {
         return Ok(());
@@ -293,9 +353,16 @@ async fn sync(app: &AppState, list: Uuid, account: Uuid) -> Result<(), Stop> {
         row.try_get("", "privacy")?,
     );
     let want = json!({"title": title, "description": description, "privacy": privacy});
+    let settled: bool = row.try_get("", "settled")?;
+    let team = acct.team_id;
+    // Nothing is asked of Google, a token included, for a playlist that cannot write today.
+    if !room(db, team, false).await? {
+        return Err(Stop::Capped);
+    }
     let token = crate::controllers::youtube::fresh_token(app, &acct).await?;
     let yt = &app.youtube;
-    let save = "UPDATE list_playlists SET remote_id = $3, synced = $4, updated_at = now() \
+    let save = "UPDATE list_playlists SET remote_id = $3, synced = $4, synced_at = now(), \
+                updated_at = now() \
                 WHERE list_id = $1 AND social_account_id = $2";
     let saved = |id: &str| {
         let mut v = key();
@@ -304,7 +371,8 @@ async fn sync(app: &AppState, list: Uuid, account: Uuid) -> Result<(), Stop> {
     };
     let playlist = match remote {
         Some(id) => {
-            if synced.as_ref() != Some(&want) {
+            if settled && synced.as_ref() != Some(&want) {
+                spend(db, team).await?;
                 yt.update_playlist(&token, &id, &title, &description, &privacy)
                     .await?;
                 db.execute_raw(saved(&id)).await?;
@@ -338,6 +406,7 @@ async fn sync(app: &AppState, list: Uuid, account: Uuid) -> Result<(), Stop> {
                     let mark = "UPDATE list_playlists SET started_at = COALESCE(started_at, \
                                 now()) WHERE list_id = $1 AND social_account_id = $2";
                     db.execute_raw(sql(mark, key())).await?;
+                    spend(db, team).await?;
                     yt.create_playlist(&token, &title, &description, &privacy)
                         .await?
                 }
@@ -360,16 +429,7 @@ async fn sync(app: &AppState, list: Uuid, account: Uuid) -> Result<(), Stop> {
                     AND i.position < $3";
     let add = "INSERT INTO list_playlist_items (list_id, social_account_id, post_target_id, \
                remote_id) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING";
-    let today = "SELECT count(*) AS n FROM list_playlist_items \
-                 WHERE created_at > now() - interval '1 day'";
     for r in db.query_all_raw(sql(&waiting, key())).await? {
-        let used: i64 = match db.query_one_raw(sql(today, vec![])).await? {
-            Some(r) => r.try_get("", "n")?,
-            None => 0,
-        };
-        if used >= DAILY_VIDEOS {
-            break;
-        }
         let target: Uuid = r.try_get("", "id")?;
         let video: String = r.try_get("", "remote_id")?;
         let position: i32 = r.try_get("", "position")?;
@@ -382,6 +442,7 @@ async fn sync(app: &AppState, list: Uuid, account: Uuid) -> Result<(), Stop> {
         let held = match yt.playlist_item(&token, &playlist, &video).await {
             Ok(Some(item)) => Ok(item),
             Ok(None) => {
+                spend(db, team).await?;
                 yt.add_to_playlist(&token, &playlist, &video, Some(n as u32))
                     .await
             }
@@ -408,6 +469,13 @@ async fn settle(db: &DatabaseConnection, list: Uuid, account: Uuid, end: Result<
             let text = "UPDATE list_playlists SET error = NULL, attempts = 0, retry_at = NULL, \
                         updated_at = now() WHERE list_id = $1 AND social_account_id = $2";
             db.execute_raw(sql(text, key)).await
+        }
+        Err(Stop::Capped) => {
+            let text = format!(
+                "UPDATE list_playlists SET retry_at = {DAY} + interval '1 day', \
+                 updated_at = now() WHERE list_id = $1 AND social_account_id = $2"
+            );
+            db.execute_raw(sql(&text, key)).await
         }
         Err(Stop::Gone) => {
             // The videos are due again once a person asks for a new playlist.
@@ -449,6 +517,8 @@ async fn settle(db: &DatabaseConnection, list: Uuid, account: Uuid, end: Result<
 
 /// One round: every playlist with something to do, one after the other.
 pub async fn tick(app: &AppState) -> Result<(), DbErr> {
+    let old = "DELETE FROM playlist_writes WHERE created_at < now() - interval '7 days'";
+    app.db.execute_raw(sql(old, vec![])).await?;
     for (list, account) in take(&app.db).await? {
         let end = sync(app, list, account).await;
         settle(&app.db, list, account, end).await;

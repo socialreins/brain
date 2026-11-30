@@ -276,6 +276,7 @@ pub const NOT_EXPORTED: &[&str] = &[
     "meta_picks",
     "oauth_states",
     "page_reports",
+    "playlist_writes",
     "post_metrics",
     "post_notices",
     "saved_views",

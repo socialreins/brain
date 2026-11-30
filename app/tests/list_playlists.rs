@@ -189,10 +189,10 @@ async fn env() -> Env {
     config.youtube = y;
     let db = connect(&config).await.expect("database reachable");
     // Lists other runs left would be worked on by this test's rounds, through this test's mock,
-    // and their videos count towards the day's limit.
+    // and their writes count towards the day's budget.
     db.execute_unprepared(
         "UPDATE post_lists SET deleted_at = now() WHERE deleted_at IS NULL; \
-         DELETE FROM list_playlist_items",
+         DELETE FROM list_playlist_items; DELETE FROM playlist_writes",
     )
     .await
     .unwrap();
@@ -312,6 +312,11 @@ impl Env {
     }
     async fn tick(&self) {
         playlists::tick(&self.state).await.unwrap();
+    }
+    /// Makes every playlist's last write old enough for the next update to go out.
+    async fn settled(&self) {
+        self.sql("UPDATE list_playlists SET synced_at = now() - interval '16 minutes'")
+            .await;
     }
     /// Ends every back-off, as time passing would.
     async fn later(&self) {
@@ -484,11 +489,13 @@ async fn an_edited_list_updates_its_playlist() {
     assert_eq!(res.status_code(), 200, "{}", res.text());
     // The description and privacy it had are kept.
     assert_eq!(res.json::<Value>()["description"], "All parts");
+    e.settled().await;
     e.tick().await;
     let res = e
         .send(Method::PATCH, &path, json!({"privacy": "unlisted"}))
         .await;
     assert_eq!(res.status_code(), 200);
+    e.settled().await;
     e.tick().await;
     e.tick().await;
     assert_eq!(e.mock.seen("PUT", "/youtube/v3/playlists").len(), 2);
@@ -569,32 +576,115 @@ async fn other_networks_are_unsupported_and_a_deleted_list_leaves_youtube_alone(
 
 #[tokio::test]
 #[serial]
-async fn a_long_list_waits_for_the_next_day_instead_of_using_the_quota_up() {
+async fn writes_keep_to_the_team_and_project_budgets_and_wait_for_the_reset() {
+    let other = env().await;
+    let e = env().await;
+    for n in 1..=12 {
+        e.post(Some(&format!("vid{n:02}"))).await;
+    }
+    // A team's day: 500 units, so the playlist and nine videos.
+    e.tick().await;
+    assert_eq!(e.mock.writes(), 10);
+    assert_eq!(e.mock.videos("PL1").len(), 9);
+    // Waiting is no failure, and a playlist that cannot write is left alone until the reset:
+    // no call at all, however many rounds pass.
+    assert_eq!(e.playlist().await["status"], "created");
+    let waits =
+        e.db.query_one_raw(sea_orm::Statement::from_string(
+            sea_orm::DbBackend::Postgres,
+            format!(
+                "SELECT retry_at > now() + interval '1 minute' AS w FROM list_playlists \
+                 WHERE list_id = '{}'",
+                e.list
+            ),
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(waits.try_get::<bool>("", "w").unwrap());
+    let calls = e.mock.calls.lock().unwrap().len();
+    e.tick().await;
+    e.tick().await;
+    assert_eq!(e.mock.calls.lock().unwrap().len(), calls);
+    // The next day the team may write again, but the project's own budget (1,500 units over
+    // every team) is used up by another team.
+    e.sql(&format!(
+        "UPDATE playlist_writes SET created_at = now() - interval '2 days'; \
+         INSERT INTO playlist_writes (team_id, units) VALUES ('{}', 1500)",
+        other.team
+    ))
+    .await;
+    e.later().await;
+    e.tick().await;
+    assert_eq!(e.mock.calls.lock().unwrap().len(), calls);
+    // Once that is over too, the rest go in, in list order.
+    e.sql(&format!(
+        "DELETE FROM playlist_writes WHERE team_id = '{}'",
+        other.team
+    ))
+    .await;
+    e.later().await;
+    e.tick().await;
+    let want: Vec<String> = (1..=12).map(|n| format!("vid{n:02}")).collect();
+    assert_eq!(e.mock.videos("PL1"), want);
+}
+
+#[tokio::test]
+#[serial]
+async fn quick_renames_send_only_the_latest_name_once() {
     let e = env().await;
     e.post(Some("vidA")).await;
     e.tick().await;
-    // 40 videos went into playlists in the last day.
+    let path = format!("/v1/lists/{}", e.list);
+    for name in ["One", "Two", "Three"] {
+        let res = e.send(Method::PATCH, &path, json!({"name": name})).await;
+        assert_eq!(res.status_code(), 200);
+        e.tick().await;
+    }
+    // The playlist was written less than 15 minutes ago: nothing is sent yet.
+    assert!(e.mock.seen("PUT", "/youtube/v3/playlists").is_empty());
+    e.settled().await;
+    e.tick().await;
+    e.send(Method::PATCH, &path, json!({"name": "Four"})).await;
+    e.tick().await;
+    let sent = e.mock.seen("PUT", "/youtube/v3/playlists");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["snippet"]["title"], "Three");
+}
+
+#[tokio::test]
+#[serial]
+async fn a_set_token_cannot_retry_the_playlist_of_a_team_wide_list() {
+    let e = env().await;
+    let made = e
+        .send(Method::POST, "/v1/lists", json!({"name": "Whole team"}))
+        .await;
+    let list = made.json::<Value>()["id"].as_str().unwrap().to_owned();
     e.sql(&format!(
-        "WITH p AS (INSERT INTO posts (id, team_id, social_set_id, platform, status) \
-           SELECT gen_random_uuid(), '{team}', '{set}', 'youtube', 'draft' \
-           FROM generate_series(1, 40) RETURNING id), \
-         t AS (INSERT INTO post_targets (id, post_id, social_account_id, status) \
-           SELECT gen_random_uuid(), id, '{account}', 'pending' FROM p RETURNING id) \
-         INSERT INTO list_playlist_items (list_id, social_account_id, post_target_id, remote_id) \
-           SELECT '{list}', '{account}', id, 'x' FROM t",
-        team = e.team,
-        set = e.set,
-        account = e.account,
-        list = e.list
+        "INSERT INTO list_playlists (list_id, social_account_id, error, retry_at) \
+         VALUES ('{list}', '{}', 'failed', 'infinity')",
+        e.account
     ))
     .await;
-    e.post(Some("vidB")).await;
-    e.tick().await;
-    assert_eq!(e.mock.videos("PL1"), ["vidA"]);
-    // Waiting is no failure.
-    assert_eq!(e.playlist().await["status"], "created");
-    e.sql("UPDATE list_playlist_items SET created_at = now() - interval '2 days' WHERE remote_id = 'x'")
+    let token = e
+        .send(
+            Method::POST,
+            "/v1/api-tokens",
+            json!({"name": "t", "social_set_id": e.set}),
+        )
         .await;
-    e.tick().await;
-    assert_eq!(e.mock.videos("PL1"), ["vidA", "vidB"]);
+    assert_eq!(token.status_code(), 201, "{}", token.text());
+    let secret = token.json::<Value>()["secret"].as_str().unwrap().to_owned();
+    let path = format!("/v1/lists/{list}/playlists/{}/retry", e.account);
+    let res =
+        e.s.post(&path)
+            .add_header("authorization", format!("Bearer {secret}"))
+            .json(&json!({}))
+            .await;
+    assert_eq!(res.status_code(), 403, "{}", res.text());
+    // A member may.
+    assert_eq!(
+        e.send(Method::POST, &path, json!({})).await.status_code(),
+        200
+    );
 }

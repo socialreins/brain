@@ -595,7 +595,8 @@ async fn rename(
 
 /// Tries a failed playlist of the list again now (it is also tried again by itself, with a
 /// growing wait). A playlist deleted on the network is made anew. `404` when the list has no
-/// failed playlist on that account.
+/// failed playlist on that account. As with a rename, a set token cannot do it on a team-wide
+/// list (`403`).
 #[utoipa::path(post, path = "/lists/{id}/playlists/{account_id}/retry", tag = "lists",
     security(("session" = []), ("api_token" = [])),
     params(("id" = String, Path, description = ID_PARAM), ("account_id" = Uuid, Path), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
@@ -609,15 +610,17 @@ async fn retry_playlist(
 ) -> Response {
     let done = async {
         match find(&app.db, &a, id, false).await? {
+            Some(l) if !may_edit(&a, &l) => Ok(Err(reply(StatusCode::FORBIDDEN, "forbidden"))),
             Some(l) => {
                 let set = l.social_set_id.or(a.set_id());
-                playlists::retry(&app.db, id, account, set).await
+                playlists::retry(&app.db, id, account, set).await.map(Ok)
             }
-            None => Ok(false),
+            None => Ok::<_, DbErr>(Ok(false)),
         }
     };
     match done.await {
-        Ok(true) => {
+        Ok(Err(res)) => res,
+        Ok(Ok(true)) => {
             // The round goes on by itself when it takes longer than the answer waits.
             let round = app.clone();
             let run = tokio::spawn(async move {
@@ -628,7 +631,7 @@ async fn retry_playlist(
             let _ = tokio::time::timeout(std::time::Duration::from_secs(10), run).await;
             detail_reply(&app, &a, id, "list read").await
         }
-        Ok(false) => not_found(),
+        Ok(Ok(false)) => not_found(),
         Err(e) => internal(e, "playlist retry"),
     }
 }
