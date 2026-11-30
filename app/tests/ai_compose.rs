@@ -1,5 +1,5 @@
 //! `POST /v1/ai/compose` against a mock model: the team key goes first, our key keeps to the
-//! daily cap, a person gets 10 calls in 10 minutes, and an unusable answer costs nothing.
+//! daily cap, a person gets 10 calls in 10 minutes, and only a failed call is given back.
 //! Needs `DATABASE_URL` like the request tests.
 use std::sync::{Arc, Mutex};
 
@@ -197,7 +197,7 @@ async fn a_bad_body_is_refused_before_any_call() {
 
 #[tokio::test]
 #[serial]
-async fn our_key_keeps_to_the_daily_cap_and_an_unusable_answer_costs_nothing() {
+async fn our_key_keeps_to_the_daily_cap_and_only_a_failed_call_is_given_back() {
     let e = env(Some("sk-ant-api03-oursoursoursoursoursours"), 1).await;
     let ideas = json!({"task": "ideas", "text": "Spring sale", "platforms": [{"platform": "x", "limit": 280}]});
     e.answer("500");
@@ -205,9 +205,7 @@ async fn our_key_keeps_to_the_daily_cap_and_an_unusable_answer_costs_nothing() {
         e.compose(ideas.clone()).await.json::<Value>()["error"],
         "ai_failed"
     );
-    e.answer("not json");
-    assert_eq!(e.compose(ideas.clone()).await.status_code(), 502);
-    // Neither took the one call of the day.
+    // The failed call came back, so the one call of the day is still there.
     e.answer(r#"{"suggestions": ["Spring sale starts today", "Our spring sale is on"]}"#);
     let res = e.compose(ideas.clone()).await;
     res.assert_status_ok();
@@ -215,7 +213,7 @@ async fn our_key_keeps_to_the_daily_cap_and_an_unusable_answer_costs_nothing() {
         res.json::<Value>()["suggestions"].as_array().unwrap().len(),
         2
     );
-    let res = e.compose(ideas).await;
+    let res = e.compose(ideas.clone()).await;
     assert_eq!(res.status_code(), 422);
     assert_eq!(res.json::<Value>()["error"], "ai_daily_cap");
 }
@@ -235,4 +233,17 @@ async fn no_key_anywhere_and_the_ten_minute_limit_are_said() {
     let res = e.compose(ideas).await;
     assert_eq!(res.status_code(), 429);
     assert_eq!(res.json::<Value>()["error"], "rate_limited");
+}
+
+#[tokio::test]
+#[serial]
+async fn an_answer_the_limits_drop_is_still_paid() {
+    let e = env(Some("sk-ant-api03-oursoursoursoursoursours"), 1).await;
+    let tiny = json!({"task": "ideas", "text": "Spring sale", "platforms": [{"platform": "x", "limit": 1}]});
+    e.answer(r#"{"suggestions": ["Far too long"]}"#);
+    assert_eq!(e.compose(tiny.clone()).await.status_code(), 502);
+    assert_eq!(
+        e.compose(tiny).await.json::<Value>()["error"],
+        "ai_daily_cap"
+    );
 }

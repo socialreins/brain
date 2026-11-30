@@ -200,7 +200,7 @@ pub fn read_answer(
 /// invalid_task`, `invalid_text` or `invalid_platforms` for a bad body; `422 no_ai_key` when
 /// neither the team nor this server has a key, `ai_daily_cap` or `no_ai_credits` when ours is
 /// used up; `429 rate_limited` past 10 calls in 10 minutes; `502 ai_failed` when the model
-/// gives nothing usable (nothing is spent then).
+/// gives nothing usable (given back only when the call itself failed).
 #[utoipa::path(post, path = "/ai/compose", tag = "posts", request_body = ComposeInput,
     responses((status = 200, body = Composed), (status = 401, body = Error),
         (status = 422, body = Error), (status = 429, body = Error), (status = 502, body = Error)))]
@@ -263,15 +263,19 @@ async fn compose(
         })
         .into_response(),
         None => {
-            tracing::warn!(status = ?written.err(), provider = %access.provider, team = %t.team.id, "ai compose unusable");
-            ai_refund(
-                &app,
-                t.team.id,
-                access.paid,
-                &reference,
-                "ai compose unusable",
-            )
-            .await;
+            tracing::warn!(status = ?written.as_ref().err(), provider = %access.provider, team = %t.team.id, "ai compose unusable");
+            // Only a call that failed is given back: an answer the model gave was paid for, even
+            // one this request's own limits then dropped, so a crafted request never calls free.
+            if written.is_err() {
+                ai_refund(
+                    &app,
+                    t.team.id,
+                    access.paid,
+                    &reference,
+                    "ai compose failed",
+                )
+                .await;
+            }
             reply(StatusCode::BAD_GATEWAY, "ai_failed")
         }
     }
