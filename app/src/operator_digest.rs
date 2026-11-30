@@ -93,7 +93,7 @@ impl Facts {
     }
 
     fn problems(&self) -> bool {
-        !self.counts.is_empty()
+        self.counts.keys().any(|(k, _)| k != "recovered")
             || self.stuck > 0
             || self.reconnect > 0
             || self.x_paused > 0
@@ -106,6 +106,12 @@ impl Facts {
                 .is_some_and(|s| s.as_ref().map_or(true, |m| !m.is_empty()))
     }
 }
+
+/// A notice's kind as the post stands now: a failed or part failed post that has since
+/// published on every account (a retry) is `recovered`, counted on its own line.
+const KIND_NOW: &str = "CASE WHEN n.kind IN ('failed', 'partial') AND p.status = 'published' \
+    AND NOT EXISTS (SELECT 1 FROM post_targets x WHERE x.post_id = p.id AND x.status = 'failed') \
+    THEN 'recovered' ELSE n.kind END";
 
 fn sql(sql: &str, values: Vec<Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
@@ -177,10 +183,12 @@ async fn collect(app: &AppState, from: DateTime<Utc>, now: DateTime<Utc>) -> Res
     let mut counts = BTreeMap::new();
     let rows = db
         .query_all_raw(sql(
-            "SELECT n.kind, p.platform, count(*) AS n FROM post_notices n \
-             JOIN posts p ON p.id = n.post_id WHERE n.created_at >= $1 AND n.created_at < $2 \
-             AND n.kind IN ('failed', 'partial', 'late', 'repeat_ended') \
-             GROUP BY n.kind, p.platform",
+            &format!(
+                "SELECT {KIND_NOW} AS kind, p.platform, count(DISTINCT p.id) AS n \
+                 FROM post_notices n JOIN posts p ON p.id = n.post_id \
+                 WHERE n.created_at >= $1 AND n.created_at < $2 \
+                 AND n.kind IN ('failed', 'partial', 'late', 'repeat_ended') GROUP BY 1, 2"
+            ),
             vec![from.into(), now.into()],
         ))
         .await?;
@@ -192,11 +200,19 @@ async fn collect(app: &AppState, from: DateTime<Utc>, now: DateTime<Utc>) -> Res
     }
     let rows = db
         .query_all_raw(sql(
-            "SELECT n.kind, p.error, p.number, COALESCE(t.slug, t.code) AS team \
-             FROM post_notices n JOIN posts p ON p.id = n.post_id JOIN teams t ON t.id = n.team_id \
-             WHERE n.created_at >= $1 AND n.created_at < $2 \
-             AND n.kind IN ('failed', 'partial', 'late', 'repeat_ended') \
-             ORDER BY n.created_at DESC LIMIT $3",
+            // The reason the timeline shows (the newest failure event) when the post's own
+            // error is gone.
+            &format!(
+                "SELECT {KIND_NOW} AS kind, p.error, p.number, COALESCE(t.slug, t.code) AS team, \
+                 (SELECT e.detail FROM post_events e WHERE e.post_id = p.id \
+                   AND e.kind = 'failed' AND e.detail IS NOT NULL \
+                   ORDER BY e.created_at DESC LIMIT 1) AS event \
+                 FROM post_notices n JOIN posts p ON p.id = n.post_id \
+                 JOIN teams t ON t.id = n.team_id \
+                 WHERE n.created_at >= $1 AND n.created_at < $2 \
+                 AND n.kind IN ('failed', 'partial', 'late', 'repeat_ended') \
+                 ORDER BY n.created_at DESC LIMIT $3"
+            ),
             vec![from.into(), now.into(), ROWS.into()],
         ))
         .await?;
@@ -204,7 +220,11 @@ async fn collect(app: &AppState, from: DateTime<Utc>, now: DateTime<Utc>) -> Res
     let mut teams: BTreeMap<String, Vec<i64>> = BTreeMap::new();
     for r in rows {
         let kind: String = r.try_get("", "kind")?;
+        if kind == "recovered" {
+            continue;
+        }
         let error: Option<String> = r.try_get("", "error")?;
+        let event: Option<String> = r.try_get("", "event")?;
         let numbers = teams.entry(r.try_get("", "team")?).or_default();
         let number = r.try_get("", "number")?;
         // A post that failed and went late has two notices.
@@ -213,7 +233,12 @@ async fn collect(app: &AppState, from: DateTime<Utc>, now: DateTime<Utc>) -> Res
         }
         // A late post's text is its due time, a stopped repeat's is not about publishing.
         if matches!(kind.as_str(), "failed" | "partial") {
-            for reason in reasons_of(error.as_deref().unwrap_or("No reason was stored.")) {
+            let found = match (error, event) {
+                (Some(e), _) => reasons_of(&e),
+                (None, Some(e)) => vec![clean(&e)],
+                (None, None) => vec!["No reason was stored.".to_owned()],
+            };
+            for reason in found {
                 *reasons.entry(reason).or_default() += 1;
             }
         }
@@ -427,6 +452,7 @@ fn age(age: Duration) -> String {
 fn compose(facts: &Facts, day: &str) -> (String, String) {
     let (failed, partial) = (facts.kind("failed"), facts.kind("partial"));
     let (late, repeat) = (facts.kind("late"), facts.kind("repeat_ended"));
+    let recovered = facts.kind("recovered");
     let backup = match facts.backup {
         Backup::Age(a) if !facts.backup_bad() => format!("Last database backup: {} old.", age(a)),
         Backup::Age(a) => format!(
@@ -459,6 +485,12 @@ fn compose(facts: &Facts, day: &str) -> (String, String) {
         lines.push(format!(
             "Repeat stopped: {repeat}{}",
             by_network(facts, "repeat_ended")
+        ));
+    }
+    if recovered > 0 {
+        lines.push(format!(
+            "Recovered after retry: {recovered}{}",
+            by_network(facts, "recovered")
         ));
     }
     if !facts.reasons.is_empty() {
@@ -590,12 +622,19 @@ mod tests {
         facts.counts.insert(("failed".into(), "x".into()), 2);
         facts.counts.insert(("failed".into(), "bluesky".into()), 1);
         facts.counts.insert(("late".into(), "facebook".into()), 1);
+        facts
+            .counts
+            .insert(("recovered".into(), "instagram".into()), 1);
         let (subject, text) = compose(&facts, "2026-11-27");
         assert_eq!(
             subject,
             "SocialReins digest 2026-11-27: 4 posts not out, 1 stuck, 2 to reconnect, 3 sign-in mails failed, 1 Stripe"
         );
         assert!(text.contains("Failed: 3 (Bluesky 1, X 2)"), "{text}");
+        assert!(
+            text.contains("Recovered after retry: 1 (Instagram 1)"),
+            "{text}"
+        );
         assert!(
             text.contains("Late, back to draft: 1 (Facebook 1)"),
             "{text}"

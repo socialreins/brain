@@ -11502,11 +11502,53 @@ mod teams {
                             .into(),
                     )
                     .await;
+                    // A post that failed and then published on a retry is only "recovered"; a
+                    // failed post whose own error is gone gives the reason its timeline shows.
+                    let (healed, bare) = (uuid::Uuid::now_v7(), uuid::Uuid::now_v7());
+                    exec(
+                        &db,
+                        format!(
+                            "INSERT INTO posts (id, team_id, social_set_id, platform, status, body) \
+                             VALUES ('{healed}', '{team_id}', '{set}', 'instagram', 'published', 'h'), \
+                             ('{bare}', '{team_id}', '{set}', 'instagram', 'failed', 'b'); \
+                             INSERT INTO post_targets (id, post_id, status) VALUES \
+                             (gen_random_uuid(), '{healed}', 'published'), \
+                             (gen_random_uuid(), '{bare}', 'failed'); \
+                             INSERT INTO post_events (team_id, post_id, kind, detail) VALUES \
+                             ('{team_id}', '{healed}', 'failed', 'Instagram did not finish processing the media in time.'), \
+                             ('{team_id}', '{bare}', 'failed', 'Instagram did not finish processing the media in time.'); \
+                             INSERT INTO post_notices (post_id, team_id, kind, created_at) VALUES \
+                             ('{healed}', '{team_id}', 'failed', '2026-11-25T20:00:00Z'), \
+                             ('{bare}', '{team_id}', 'failed', '2026-11-25T20:00:00Z')"
+                        ),
+                    )
+                    .await;
                     backup(thu, 8);
                     assert_eq!(run(&state, thu).await.unwrap(), Outcome::Sent(1));
                     let mails = digests();
-                    assert_eq!(mails[2].0, "SocialReins digest 2026-11-26: backup");
+                    assert_eq!(
+                        mails[2].0,
+                        "SocialReins digest 2026-11-26: 1 post not out, backup"
+                    );
                     assert!(mails[2].1.contains("STALE"), "{}", mails[2].1);
+                    let text = &mails[2].1;
+                    assert!(text.contains("Failed: 1 (Instagram 1)"), "{text}");
+                    assert!(
+                        text.contains("Recovered after retry: 1 (Instagram 1)"),
+                        "{text}"
+                    );
+                    assert!(
+                        text.contains(
+                            "- 1 x Instagram did not finish processing the media in time."
+                        ),
+                        "{text}"
+                    );
+                    assert!(!text.contains("No reason was stored"), "{text}");
+                    exec(
+                        &db,
+                        format!("DELETE FROM posts WHERE id IN ('{healed}', '{bare}')"),
+                    )
+                    .await;
                     std::fs::remove_file(media_dir().join("backups/latest.json")).unwrap();
                     // A credit pack take-back from the day before is counted: one that took 30
                     // credits and found 70 already spent.
