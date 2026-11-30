@@ -39,6 +39,9 @@ pub struct Model {
     /// Why a network did not get the images' alt text (a warning; the post went out without it).
     #[sea_orm(column_type = "Text", nullable)]
     pub alt_error: Option<String>,
+    /// The network kept the published post more private than the post asked, and how.
+    #[sea_orm(column_type = "Text", nullable)]
+    pub visibility_note: Option<String>,
     /// A target waiting for its one automatic retry is not claimed before this.
     pub retry_at: Option<DateTimeWithTimeZone>,
     /// The target was sent again once automatically, after an error that sent nothing.

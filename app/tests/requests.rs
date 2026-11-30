@@ -15454,8 +15454,9 @@ mod teams {
                         let n = NEXT.fetch_add(1, Ordering::SeqCst);
                         (
                             StatusCode::OK,
+                            // As YouTube does until the API project is audited.
                             Json(json!({"kind": "youtube#video", "id": format!("vid{n}"),
-                                "status": {"privacyStatus": "public"}})),
+                                "status": {"privacyStatus": "private"}})),
                         )
                     };
                     let remove = |h: HeaderMap, Query(q): Query<HashMap<String, String>>| async move {
@@ -15954,6 +15955,13 @@ mod teams {
                         let meta = STARTS.lock().unwrap()[starts].0.clone();
                         let want = privacy.unwrap_or("private");
                         assert_eq!(meta["status"]["privacyStatus"], want);
+                        // YouTube answered private: said on the post when more was asked.
+                        let note = &p["targets"][0]["visibility_note"];
+                        if want == "private" {
+                            assert_eq!(note, &Value::Null);
+                        } else {
+                            assert_eq!(note, socialreins_brain::connectors::youtube::KEPT_PRIVATE);
+                        }
                     }
                 }
 
@@ -17072,6 +17080,8 @@ mod teams {
                     assert_eq!(sent["post_info"]["privacy_level"], "SELF_ONLY");
                     // A private post has no public video id, so no link.
                     assert_eq!(p["targets"][0]["remote_url"], Value::Null);
+                    // Private is all the account offers, so nothing was kept from it.
+                    assert_eq!(p["targets"][0]["visibility_note"], Value::Null);
                 }
 
                 #[tokio::test]
@@ -17089,6 +17099,10 @@ mod teams {
                         .map(|(_, b)| b["post_info"]["privacy_level"].as_str().unwrap())
                         .collect();
                     assert_eq!(levels, ["PUBLIC_TO_EVERYONE", "SELF_ONLY"]);
+                    assert_eq!(
+                        p["targets"][0]["visibility_note"],
+                        socialreins_brain::connectors::tiktok::KEPT_PRIVATE
+                    );
                 }
 
                 #[tokio::test]
