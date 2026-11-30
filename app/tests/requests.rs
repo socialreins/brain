@@ -2456,7 +2456,7 @@ mod teams {
             json!({"id": team["id"], "name": team["name"], "code": team["code"],
                 "slug": null, "public_pages": false, "newsletter": false,
                 "newsletter_sender": null, "require_approval": false,
-                "automations_paused": false, "role": "admin"})
+                "automations_paused": false, "audience": false, "role": "admin"})
         );
         assert_eq!(current(&s, &invited).await["id"], team["id"]);
         assert_eq!(memberships(&db, invited_id).await, 2);
@@ -11779,6 +11779,32 @@ mod teams {
                     for field in ["approval_note", "approval_by", "approval_at"] {
                         assert_eq!(p[field], Value::Null, "{field}: {p}");
                     }
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn the_audience_switch_is_off_until_a_manager_turns_it_on() {
+                    let (s, db, _) = on_mock().await;
+                    let t = team(&s, &db, false).await;
+                    assert_eq!(current(&s, &t.member).await["audience"], false);
+                    let res = req(&s, Method::PATCH, "/v1/team", &t.member)
+                        .json(&json!({"audience": true}))
+                        .await;
+                    assert_eq!(res.status_code(), 403);
+                    let res = req(&s, Method::PATCH, "/v1/team", &t.admin)
+                        .json(&json!({"audience": true}))
+                        .await;
+                    assert_eq!(res.json::<Value>()["audience"], true);
+                    assert_eq!(current(&s, &t.member).await["audience"], true);
+                    // Another change leaves it alone.
+                    let res = req(&s, Method::PATCH, "/v1/team", &t.owner)
+                        .json(&json!({"newsletter": true}))
+                        .await;
+                    assert_eq!(res.json::<Value>()["audience"], true);
+                    let res = req(&s, Method::PATCH, "/v1/team", &t.owner)
+                        .json(&json!({"audience": false}))
+                        .await;
+                    assert_eq!(res.json::<Value>()["audience"], false);
                 }
 
                 #[tokio::test]

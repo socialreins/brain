@@ -72,6 +72,8 @@ pub struct Team {
     pub require_approval: bool,
     /// All of the team's automations are paused: none sends, and waiting runs end.
     pub automations_paused: bool,
+    /// The team uses Contacts, Broadcasts and Newsletters; the web app shows them in its sidebar.
+    pub audience: bool,
     /// The caller's role: `owner`, `admin` or `member`.
     pub role: String,
 }
@@ -183,6 +185,8 @@ pub struct TeamChange {
     pub require_approval: Option<bool>,
     /// Pauses (`true`) or resumes every automation of the team. Absent: unchanged.
     pub automations_paused: Option<bool>,
+    /// Shows (`true`) or hides the team's audience pages in the web app. Absent: unchanged.
+    pub audience: Option<bool>,
     /// Who the team's newsletters are from, with the postal address. `null` clears it. Absent:
     /// unchanged.
     #[serde(default, deserialize_with = "present")]
@@ -254,6 +258,7 @@ pub(crate) fn team_json(team: &teams::Model, role: Role) -> Team {
             }),
         require_approval: team.require_approval,
         automations_paused: team.automations_paused,
+        audience: team.audience,
         role: role.as_str().into(),
     }
 }
@@ -653,7 +658,7 @@ async fn show(t: InTeam) -> Response {
 
 /// Renames the current team (`name`) or switches its public pages (`public_pages`) or their
 /// newsletter sign-up (`newsletter`) or post approvals (`require_approval`), or pauses every
-/// automation (`automations_paused`), or sets or clears who its newsletters are from
+/// automation (`automations_paused`), or shows its audience pages (`audience`), or sets or clears who its newsletters are from
 /// (`newsletter_sender`, `422 invalid_sender` with the bad `field`, `name`, `address` or `logo`;
 /// a change clears `tested_at` of the team's draft newsletters). Owners and admins only. The
 /// slug has its own route, `PATCH /team/slug`.
@@ -691,6 +696,9 @@ async fn rename(
     }
     if let Some(on) = body.automations_paused {
         row.automations_paused = Set(on);
+    }
+    if let Some(on) = body.audience {
+        row.audience = Set(on);
     }
     let mut sender_changed = false;
     if let Some(from) = body.newsletter_sender {
