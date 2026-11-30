@@ -1673,15 +1673,16 @@ async fn run_matching(
     Ok(())
 }
 
-/// Whether an automation other than `managed` acted on `item` (a DM sent, a draft held, a
-/// reply), or the item holds a draft: "Skip comments an automation already handled".
+/// Whether an automation other than `managed` answered `item` (a reply or a DM sent) or held a
+/// draft for it, or the item holds a draft: "Skip comments an automation already handled". A
+/// run that only tagged, assigned, hid or mailed the team did not answer anyone.
 async fn handled(db: &impl ConnectionTrait, managed: Uuid, item: Uuid) -> Result<bool, DbErr> {
     let stmt = sql(
-        &format!(
-            "SELECT EXISTS (SELECT 1 FROM automation_runs r WHERE r.inbox_item_id = $1 \
-             AND r.automation_id <> $2 AND NOT {NOT_ACTED}) \
-             OR EXISTS (SELECT 1 FROM inbox_items WHERE id = $1 AND ai_draft IS NOT NULL) AS yes"
-        ),
+        "SELECT EXISTS (SELECT 1 FROM automation_runs r, jsonb_array_elements(r.results) x \
+         WHERE r.inbox_item_id = $1 AND r.automation_id <> $2 \
+         AND x->>'type' IN ('reply_publicly', 'ai_reply_publicly', 'send_dm', 'ai_send_dm', \
+         'fallback_public_reply', 'ai_draft_reply') AND x->>'status' IN ('sent', 'done')) \
+         OR EXISTS (SELECT 1 FROM inbox_items WHERE id = $1 AND ai_draft IS NOT NULL) AS yes",
         vec![item.into(), managed.into()],
     );
     match db.query_one_raw(stmt).await? {

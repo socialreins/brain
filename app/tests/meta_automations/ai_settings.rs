@@ -283,3 +283,54 @@ async fn automatic_replies_answer_once_and_skip_what_an_automation_handled() {
     let quiet = e.item("comment", &digits(), "nice", 0).await;
     assert_eq!(e.run(&id, quiet.id).await, None);
 }
+
+#[tokio::test]
+#[serial]
+async fn only_a_reply_dm_or_draft_counts_as_handled() {
+    let e = env_with(Opts {
+        ai_key: true,
+        ..Opts::default()
+    })
+    .await;
+    *e.mock.ai_reply.lock().unwrap() = "Thanks so much!".into();
+    let me = e.get("/auth/me").await.json::<Value>();
+    let assign = e
+        .automation(json!({"name": "Assign", "trigger": "comment_received",
+            "conditions": {"keywords": ["help"]},
+            "actions": [{"type": "assign", "user_id": me["id"]}]}))
+        .await;
+    let dm = e
+        .automation(json!({"name": "DM", "trigger": "comment_received",
+            "conditions": {"keywords": ["link"]},
+            "actions": [{"type": "send_dm", "text": "Here you go"}]}))
+        .await;
+    e.put("/v1/team/ai", settings("ours", "auto"))
+        .await
+        .assert_status_ok();
+    let id = e
+        .get("/v1/automations")
+        .await
+        .json::<Vec<Value>>()
+        .into_iter()
+        .find(|a| a["managed"] == true)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Assigning answered nobody: the automatic reply still goes.
+    let assigned = e.item("comment", &digits(), "help please", 0).await;
+    assert_eq!(e.run(&assign, assigned.id).await.unwrap().0, "sent");
+    assert_eq!(e.run(&id, assigned.id).await.unwrap().0, "sent");
+    assert_eq!(e.mock.to("/comments").len(), 1);
+
+    // A DM did: the automatic reply leaves it alone.
+    let linked = e.item("comment", &digits(), "send the link", 0).await;
+    assert_eq!(e.run(&dm, linked.id).await.unwrap().0, "sent");
+    let run = e.run(&id, linked.id).await.unwrap();
+    assert_eq!(
+        (run.0.as_str(), run.1.as_deref()),
+        ("skipped", Some("handled"))
+    );
+    assert_eq!(e.mock.to("/comments").len(), 1);
+}
