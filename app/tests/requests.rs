@@ -26486,8 +26486,7 @@ mod teams {
                 let n: i64 = db
                     .query_one_raw(sea_orm::Statement::from_string(
                         sea_orm::DbBackend::Postgres,
-                        "SELECT count(*) AS n FROM inbox_posts WHERE text = 'The host''s post'"
-                            .to_owned(),
+                        format!("SELECT count(*) AS n FROM inbox_posts WHERE social_account_id = '{account}'"),
                     ))
                     .await
                     .unwrap()
