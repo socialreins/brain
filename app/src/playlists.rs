@@ -54,6 +54,10 @@ pub const PRIVACIES: [&str; 3] = ["public", "unlisted", "private"];
 
 pub const GONE: &str = "The playlist was deleted on YouTube. Retry makes a new one.";
 pub const VIDEO_GONE: &str = "The video is no longer on YouTube.";
+const NOT_FOUND_YET: &str = "YouTube does not find the playlist yet. It is tried again by itself.";
+/// How long after a playlist was made "not found" is never taken as deleted: YouTube can answer
+/// that for a playlist it has only just made (seen live on 2026-12-01).
+const NEW_MINUTES: i32 = 30;
 const RECONNECT: &str = "Reconnect this YouTube channel to keep its playlist up to date.";
 const DENIED: &str = "YouTube refused the permission for playlists. Reconnect the channel and \
                       allow every permission.";
@@ -461,6 +465,34 @@ async fn sync(app: &AppState, list: Uuid, account: Uuid) -> Result<(), Stop> {
     Ok(())
 }
 
+/// What "playlist not found" means: deleted only when the playlist is not new and YouTube, asked
+/// for the playlist itself, has none. Anything else keeps the playlist and is tried again.
+async fn gone(app: &AppState, list: Uuid, account: Uuid) -> Result<(), Stop> {
+    let text = "SELECT remote_id, started_at > now() - make_interval(mins => $3) AS fresh \
+                FROM list_playlists WHERE list_id = $1 AND social_account_id = $2";
+    let values = vec![list.into(), account.into(), NEW_MINUTES.into()];
+    let (Some(row), Some(acct)) = (
+        app.db.query_one_raw(sql(text, values)).await?,
+        social_accounts::Entity::find_by_id(account)
+            .one(&app.db)
+            .await?,
+    ) else {
+        return Err(Stop::Gone);
+    };
+    let Some(id) = row.try_get::<Option<String>>("", "remote_id")? else {
+        return Err(Stop::Gone);
+    };
+    if row.try_get::<Option<bool>>("", "fresh")?.unwrap_or(false) {
+        return Err(Stop::Failed(NOT_FOUND_YET.into()));
+    }
+    let token = crate::controllers::youtube::fresh_token(app, &acct).await?;
+    if app.youtube.playlist_exists(&token, &id).await? {
+        Err(Stop::Failed(NOT_FOUND_YET.into()))
+    } else {
+        Err(Stop::Gone)
+    }
+}
+
 /// Records how `sync` ended and when the playlist is next due.
 async fn settle(db: &DatabaseConnection, list: Uuid, account: Uuid, end: Result<(), Stop>) {
     let key = vec![list.into(), account.into()];
@@ -520,7 +552,10 @@ pub async fn tick(app: &AppState) -> Result<(), DbErr> {
     let old = "DELETE FROM playlist_writes WHERE created_at < now() - interval '7 days'";
     app.db.execute_raw(sql(old, vec![])).await?;
     for (list, account) in take(&app.db).await? {
-        let end = sync(app, list, account).await;
+        let end = match sync(app, list, account).await {
+            Err(Stop::Gone) => gone(app, list, account).await,
+            end => end,
+        };
         settle(&app.db, list, account, end).await;
     }
     Ok(())
