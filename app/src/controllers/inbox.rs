@@ -169,6 +169,11 @@ pub struct Item {
     /// comment on the channel itself, a video not read yet, or any other item.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub video: Option<Video>,
+    /// Comments and mentions: the post they sit under, for grouping by post. One of ours (`id`
+    /// set) from what was published, else what the network said when the inbox first read it
+    /// (Bluesky today); `null` when neither is known (a YouTube comment has `video` instead).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub post: Option<PostSummary>,
     /// YouTube replies: the comment it answers, while it is still kept; `null` otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<ReplyTo>,
@@ -203,6 +208,23 @@ pub struct Video {
     pub title: String,
     pub thumbnail_url: Option<String>,
     pub url: String,
+}
+
+/// The post a comment or mention sits under.
+#[derive(Serialize, ToSchema, Clone)]
+pub struct PostSummary {
+    /// Our post, when it was published through SocialReins.
+    pub id: Option<Uuid>,
+    pub number: Option<i64>,
+    /// The network's id of the post: the thread's first post.
+    pub remote_id: Option<String>,
+    /// Its text as published.
+    pub text: String,
+    /// Its first image or video, as a link (show images through `/v1/public/image`).
+    pub media_url: Option<String>,
+    pub posted_at: Option<DateTime<FixedOffset>>,
+    /// The post on the network.
+    pub url: Option<String>,
 }
 
 /// The YouTube comment a reply answers.
@@ -691,6 +713,91 @@ async fn youtube_context(
     Ok((videos, parents))
 }
 
+/// The posts the comments and mentions in `rows` sit under: ours by `post_id` (with this
+/// account's published link and time), else the cached `inbox_posts` row of the thread's first
+/// post. Two reads for the whole page; no network call.
+async fn post_context(
+    db: &impl ConnectionTrait,
+    rows: &[inbox_items::Model],
+) -> Result<
+    (
+        HashMap<(Uuid, Uuid), PostSummary>,
+        HashMap<(Uuid, String), PostSummary>,
+    ),
+    DbErr,
+> {
+    let talk = |i: &&inbox_items::Model| i.kind == "comment" || i.kind == "mention";
+    let ours: Vec<&inbox_items::Model> = rows
+        .iter()
+        .filter(talk)
+        .filter(|i| i.post_id.is_some())
+        .collect();
+    let mut by_post = HashMap::new();
+    if !ours.is_empty() {
+        let posts: Vec<Uuid> = ours.iter().filter_map(|i| i.post_id).collect();
+        let accounts: Vec<Uuid> = ours.iter().map(|i| i.social_account_id).collect();
+        let found = db
+            .query_all_raw(sql(
+                "SELECT p.id, p.number, p.body, p.media->>0 AS media, p.published_at,                  t.social_account_id, t.remote_id, t.remote_url, t.published_at AS target_at                  FROM posts p JOIN post_targets t ON t.post_id = p.id                  WHERE p.id = ANY($1) AND t.social_account_id = ANY($2)",
+                vec![posts.into(), accounts.into()],
+            ))
+            .await?;
+        for r in found {
+            let id: Uuid = r.try_get("", "id")?;
+            let account: Uuid = r.try_get("", "social_account_id")?;
+            let at: Option<DateTime<FixedOffset>> = r.try_get("", "target_at")?;
+            let summary = PostSummary {
+                id: Some(id),
+                number: r.try_get("", "number")?,
+                remote_id: r.try_get("", "remote_id")?,
+                text: r.try_get("", "body")?,
+                media_url: r.try_get("", "media")?,
+                posted_at: at.or(r.try_get("", "published_at")?),
+                url: r.try_get("", "remote_url")?,
+            };
+            by_post.insert((account, id), summary);
+        }
+    }
+    let theirs: Vec<&inbox_items::Model> = rows
+        .iter()
+        .filter(talk)
+        .filter(|i| i.post_id.is_none())
+        .collect();
+    let mut by_root = HashMap::new();
+    if !theirs.is_empty() {
+        let accounts: Vec<Uuid> = theirs.iter().map(|i| i.social_account_id).collect();
+        let roots: Vec<String> = theirs
+            .iter()
+            .map(|i| {
+                i.root_remote_id
+                    .clone()
+                    .unwrap_or_else(|| i.remote_id.clone())
+            })
+            .collect();
+        let found = db
+            .query_all_raw(sql(
+                "SELECT social_account_id, remote_id, text, media_url, url, posted_at                  FROM inbox_posts WHERE social_account_id = ANY($1) AND remote_id = ANY($2)",
+                vec![accounts.into(), roots.into()],
+            ))
+            .await?;
+        for r in found {
+            let account: Uuid = r.try_get("", "social_account_id")?;
+            let remote: String = r.try_get("", "remote_id")?;
+            let summary = PostSummary {
+                id: None,
+                number: None,
+                remote_id: Some(remote.clone()),
+                text: r.try_get("", "text")?,
+                media_url: r.try_get("", "media_url")?,
+                posted_at: r.try_get("", "posted_at")?,
+                url: r.try_get("", "url")?,
+            };
+            by_root.insert((account, remote), summary);
+        }
+    }
+    Ok((by_post, by_root))
+}
+
 pub(super) async fn items_json(
     db: &impl ConnectionTrait,
     rows: Vec<inbox_items::Model>,
@@ -699,6 +806,7 @@ pub(super) async fn items_json(
     let mut held = held_by(db, &rows).await?;
     let last = last_messages(db, &rows).await?;
     let (videos, parents) = youtube_context(db, &rows).await?;
+    let (by_post, by_root) = post_context(db, &rows).await?;
     let tags = tags_of(db, rows.iter().filter_map(|i| i.contact_id)).await?;
     let contacts =
         numbered::numbers(db, "contacts", rows.iter().filter_map(|i| i.contact_id)).await?;
@@ -758,6 +866,16 @@ pub(super) async fn items_json(
                 .as_ref()
                 .and_then(|v| videos.get(v))
                 .cloned(),
+            post: match i.post_id {
+                Some(p) => by_post.get(&(i.social_account_id, p)).cloned(),
+                None => {
+                    let root = i
+                        .root_remote_id
+                        .clone()
+                        .unwrap_or_else(|| i.remote_id.clone());
+                    by_root.get(&(i.social_account_id, root)).cloned()
+                }
+            },
             reply_to: i
                 .parent_remote_id
                 .as_ref()
