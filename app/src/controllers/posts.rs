@@ -263,6 +263,9 @@ pub struct Target {
     /// Why the images' alt text was not sent to this account's network; the post went out
     /// without it.
     pub alt_error: Option<String>,
+    /// The network kept the published post more private than the post asked (YouTube private,
+    /// TikTok only me), and why.
+    pub visibility_note: Option<String>,
     /// The target was sent again once by itself, about 5 minutes after an error that certainly
     /// posted nothing (a rate limit, or the platform out of reach). A waiting retry is `pending`
     /// with that error.
@@ -739,6 +742,7 @@ async fn targets_of(
             comment_error: t.comment_error,
             cover_error: t.cover_error,
             alt_error: t.alt_error,
+            visibility_note: t.visibility_note,
             retried: t.retried,
             metrics: read.map(|m| Metrics {
                 likes: m.likes,

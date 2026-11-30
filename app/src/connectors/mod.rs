@@ -112,6 +112,17 @@ tokio::task_local! {
     pub static ALT_NOTES: std::cell::RefCell<Vec<String>>;
 }
 
+tokio::task_local! {
+    /// Set by a connector when the network kept the post more private than asked:
+    /// `publish::send` saves it as the target's `visibility_note`.
+    pub static VISIBILITY: std::cell::RefCell<Option<String>>;
+}
+
+/// Records that the network kept the post more private than asked, and how.
+pub fn kept_private(note: &str) {
+    let _ = VISIBILITY.try_with(|n| *n.borrow_mut() = Some(note.to_owned()));
+}
+
 /// Records that the alt text of image `n` (1-based) was not sent, and `why`.
 pub fn alt_note(n: usize, why: &bluesky::PostError) {
     let why = match why {
