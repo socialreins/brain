@@ -522,7 +522,7 @@ mod auth {
         let me = s.get("/auth/me").add_header("cookie", cookie.clone()).await;
         assert_eq!(
             me.json::<Value>()["terms"],
-            json!({"accepted": false, "version": null, "current": "2026-11-29"})
+            json!({"accepted": false, "version": null, "current": "2026-11-30"})
         );
 
         // A page left open across a change of the text: refused, and nothing is recorded.
@@ -541,13 +541,13 @@ mod auth {
             .post("/auth/terms")
             .add_header("origin", "https://evil.example")
             .add_header("cookie", cookie.clone())
-            .json(&json!({"version": "2026-11-29"}))
+            .json(&json!({"version": "2026-11-30"}))
             .await;
         assert_eq!(foreign.status_code(), 403);
         let signed_out = s
             .post("/auth/terms")
             .add_header("origin", "http://localhost:3000")
-            .json(&json!({"version": "2026-11-29"}))
+            .json(&json!({"version": "2026-11-30"}))
             .await;
         assert_eq!(signed_out.status_code(), 401);
         assert!(user(&db, &email).await.unwrap().terms_accepted_at.is_none());
@@ -566,13 +566,13 @@ mod auth {
             s.post("/auth/terms")
                 .add_header("origin", "http://localhost:3000")
                 .add_header("cookie", cookie.clone())
-                .json(&json!({"version": "2026-11-29"}))
+                .json(&json!({"version": "2026-11-30"}))
         };
         let res = accept().await;
         assert_eq!(res.status_code(), 200);
         assert_eq!(
             res.json::<Value>(),
-            json!({"accepted": true, "version": "2026-11-29", "current": "2026-11-29"})
+            json!({"accepted": true, "version": "2026-11-30", "current": "2026-11-30"})
         );
         let first = user(&db, &email)
             .await
@@ -587,7 +587,7 @@ mod auth {
             "posting it again is harmless"
         );
         let row = user(&db, &email).await.unwrap();
-        assert_eq!(row.terms_version.as_deref(), Some("2026-11-29"));
+        assert_eq!(row.terms_version.as_deref(), Some("2026-11-30"));
         assert_eq!(
             row.terms_accepted_at,
             Some(first),
@@ -600,8 +600,8 @@ mod auth {
             .await
             .json::<Value>();
         assert_eq!(me["terms"]["accepted"], true);
-        assert_eq!(me["terms"]["version"], "2026-11-29");
-        assert_eq!(me["terms"]["current"], "2026-11-29");
+        assert_eq!(me["terms"]["version"], "2026-11-30");
+        assert_eq!(me["terms"]["current"], "2026-11-30");
     }
 
     #[tokio::test]
@@ -6835,6 +6835,39 @@ mod teams {
                     1
                 );
                 assert_eq!(rows(&db).await, 1, "the young unattached one stays");
+                // Saved in the library, an upload stays past its day until the item is deleted.
+                let kept = unattached.json::<Value>()["url"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                let saved = req(&s, Method::POST, "/v1/media-library", &cookie)
+                    .json(&json!({"url": kept, "name": "Logo"}))
+                    .await;
+                assert_eq!(saved.status_code(), 201, "{}", saved.text());
+                db.execute_unprepared(&format!(
+                    "UPDATE media_uploads SET created_at = now() - interval '25 hours' \
+                     WHERE team_id = '{team_id}'"
+                ))
+                .await
+                .unwrap();
+                assert_eq!(
+                    state.media.release_uploads(&db, 24, false).await.unwrap(),
+                    0
+                );
+                let item = saved.json::<Value>()["id"].as_str().unwrap().to_owned();
+                let res = req(
+                    &s,
+                    Method::DELETE,
+                    &format!("/v1/media-library/{item}"),
+                    &cookie,
+                )
+                .await;
+                assert!(res.status_code().is_success(), "{}", res.text());
+                assert_eq!(
+                    state.media.release_uploads(&db, 24, false).await.unwrap(),
+                    1
+                );
+                assert_eq!(rows(&db).await, 0);
                 s.get(url.strip_prefix(BRAIN).unwrap())
                     .await
                     .assert_status_not_found();
@@ -15434,8 +15467,9 @@ mod teams {
                         let n = NEXT.fetch_add(1, Ordering::SeqCst);
                         (
                             StatusCode::OK,
+                            // As YouTube does until the API project is audited.
                             Json(json!({"kind": "youtube#video", "id": format!("vid{n}"),
-                                "status": {"privacyStatus": "public"}})),
+                                "status": {"privacyStatus": "private"}})),
                         )
                     };
                     let remove = |h: HeaderMap, Query(q): Query<HashMap<String, String>>| async move {
@@ -15934,6 +15968,13 @@ mod teams {
                         let meta = STARTS.lock().unwrap()[starts].0.clone();
                         let want = privacy.unwrap_or("private");
                         assert_eq!(meta["status"]["privacyStatus"], want);
+                        // YouTube answered private: said on the post when more was asked.
+                        let note = &p["targets"][0]["visibility_note"];
+                        if want == "private" {
+                            assert_eq!(note, &Value::Null);
+                        } else {
+                            assert_eq!(note, socialreins_brain::connectors::youtube::KEPT_PRIVATE);
+                        }
                     }
                 }
 
@@ -17052,6 +17093,8 @@ mod teams {
                     assert_eq!(sent["post_info"]["privacy_level"], "SELF_ONLY");
                     // A private post has no public video id, so no link.
                     assert_eq!(p["targets"][0]["remote_url"], Value::Null);
+                    // Private is all the account offers, so nothing was kept from it.
+                    assert_eq!(p["targets"][0]["visibility_note"], Value::Null);
                 }
 
                 #[tokio::test]
@@ -17069,6 +17112,10 @@ mod teams {
                         .map(|(_, b)| b["post_info"]["privacy_level"].as_str().unwrap())
                         .collect();
                     assert_eq!(levels, ["PUBLIC_TO_EVERYONE", "SELF_ONLY"]);
+                    assert_eq!(
+                        p["targets"][0]["visibility_note"],
+                        socialreins_brain::connectors::tiktok::KEPT_PRIVATE
+                    );
                 }
 
                 #[tokio::test]
@@ -25902,6 +25949,13 @@ mod teams {
             ) -> (String, String, String, String) {
                 let (_, cookie, _) = user(s, db).await;
                 let team_id = current(s, &cookie).await["id"].as_str().unwrap().to_owned();
+                // AI is off until a team turns it on; these teams use ours.
+                sea_orm::ConnectionTrait::execute_unprepared(
+                    db,
+                    &format!("INSERT INTO team_ai (team_id, source) VALUES ('{team_id}', 'ours')"),
+                )
+                .await
+                .unwrap();
                 let res = connect(s, &cookie, &new_handle(), DM_APP_PASSWORD).await;
                 assert_eq!(res.status_code(), 201);
                 let body = res.json::<Value>();
@@ -27336,6 +27390,17 @@ mod teams {
                     runs(t.0, cookie, id).await[0].clone()
                 }
 
+                /// AI is off until a team turns it on; these teams use ours.
+                async fn ai_on(s: &TestServer, db: &DatabaseConnection, cookie: &str) {
+                    let team = current(s, cookie).await["id"].as_str().unwrap().to_owned();
+                    let sql = format!(
+                        "INSERT INTO team_ai (team_id, source) VALUES ('{team}', 'ours') ON CONFLICT DO NOTHING"
+                    );
+                    sea_orm::ConnectionTrait::execute_unprepared(db, &sql)
+                        .await
+                        .unwrap();
+                }
+
                 fn reply(text: &str) {
                     *AI_REPLY.lock().unwrap() = text.to_owned();
                 }
@@ -27789,6 +27854,7 @@ mod teams {
                     credits: i64,
                 ) -> (String, uuid::Uuid, String, String) {
                     let (_, cookie, _) = user(s, db).await;
+                    ai_on(s, db, &cookie).await;
                     // With billing on, the plan comes before the account.
                     let team = on_credits(s, db, &cookie, credits).await;
                     let res = connect(s, &cookie, &new_handle(), DM_APP_PASSWORD).await;
@@ -28031,6 +28097,7 @@ mod teams {
                     use billing::{AiSpent, Spent};
                     let (s, db, _) = on_ai(true, Some(OUR_KEY)).await;
                     let (_, cookie, _) = user(&s, &db).await;
+                    ai_on(&s, &db, &cookie).await;
                     let team = on_credits(&s, &db, &cookie, 1).await;
                     let balance = || billing::balance(&db, team, Kind::Ai);
                     assert_eq!(balance().await.unwrap(), 1);
@@ -28092,6 +28159,7 @@ mod teams {
                     let (s, db, state) = on_ai(true, Some(OUR_KEY)).await;
                     // With billing on, the plan comes before the account.
                     let (_, cookie, _) = user(&s, &db).await;
+                    ai_on(&s, &db, &cookie).await;
                     let team_id = current(&s, &cookie).await["id"]
                         .as_str()
                         .unwrap()
@@ -28192,6 +28260,7 @@ mod teams {
                     use sea_orm::ConnectionTrait;
                     let (s, db, state) = on_ai(true, Some(OUR_KEY)).await;
                     let (_, cookie, _) = user(&s, &db).await;
+                    ai_on(&s, &db, &cookie).await;
                     let team: uuid::Uuid = current(&s, &cookie).await["id"]
                         .as_str()
                         .unwrap()
@@ -28279,6 +28348,7 @@ mod teams {
                     use sea_orm::ConnectionTrait;
                     let (s, db, state) = on_ai(true, Some(OUR_KEY)).await;
                     let (_, cookie, _) = user(&s, &db).await;
+                    ai_on(&s, &db, &cookie).await;
                     let team: uuid::Uuid = current(&s, &cookie).await["id"]
                         .as_str()
                         .unwrap()
@@ -28439,6 +28509,7 @@ mod teams {
                     use billing::AiSpent::{Paid, Refunded, Short};
                     let (s, db, _) = on_ai(true, Some(OUR_KEY)).await;
                     let (_, cookie, _) = user(&s, &db).await;
+                    ai_on(&s, &db, &cookie).await;
                     let team: uuid::Uuid = current(&s, &cookie).await["id"]
                         .as_str()
                         .unwrap()
@@ -28692,6 +28763,7 @@ mod teams {
                     use sea_orm::ConnectionTrait;
                     let (s, db, _) = on_ai(true, Some(OUR_KEY)).await;
                     let (_, cookie, _) = user(&s, &db).await;
+                    ai_on(&s, &db, &cookie).await;
                     let team: uuid::Uuid = current(&s, &cookie).await["id"]
                         .as_str()
                         .unwrap()
@@ -33122,7 +33194,14 @@ mod teams {
                 socialreins_brain::inbox_mail::queue_digests(&state, digest_hour())
                     .await
                     .unwrap();
-                send_all_digests(&state, &db).await;
+                // Other tests' teams queue too, and a round mails 50: keep only this team's row so
+                // it is in the round whatever else the database holds.
+                exec(
+                    &db,
+                    format!("DELETE FROM inbox_digests WHERE team_id <> '{team}'"),
+                )
+                .await;
+                socialreins_brain::inbox_mail::send_digests(&state).await;
                 for email in [&owner_email, &admin_email] {
                     let mails = mail_for(&seen.lock().unwrap(), email);
                     assert_eq!(mails.len(), 1, "{email}: {mails:?}");
@@ -43025,7 +43104,11 @@ mod teams {
             );
             let id: uuid::Uuid = team.parse().unwrap();
             let got = controllers::ai_key::key_of(&app, id).await.unwrap();
-            assert_eq!(got, Some(("anthropic".to_owned(), KEY.to_owned())));
+            let got = got.map(|t| (t.provider, t.key, t.base_url, t.model));
+            assert_eq!(
+                got,
+                Some(("anthropic".to_owned(), KEY.to_owned(), None, None))
+            );
             let res = put(&s, &owner, "openai", "sk-proj-0123456789abcdefghij").await;
             res.assert_status_ok();
             assert_eq!(res.json::<Value>()["last4"], "ghij");
@@ -43034,7 +43117,7 @@ mod teams {
                     .await
                     .unwrap()
                     .unwrap()
-                    .0,
+                    .provider,
                 "openai"
             );
 

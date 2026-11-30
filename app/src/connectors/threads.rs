@@ -564,6 +564,25 @@ impl Threads {
             .await
     }
 
+    /// The account's own posts between two unix times, newest first, one page of 50, with their
+    /// text and link (`unknown_outcome`). Needs `threads_basic`.
+    pub async fn posts_between(
+        &self,
+        user: &str,
+        token: &str,
+        (since, until): (i64, i64),
+    ) -> Result<Value, InboxError> {
+        let (since, until) = (since.to_string(), until.to_string());
+        let q = [
+            ("fields", "id,text,permalink,timestamp"),
+            ("since", since.as_str()),
+            ("until", until.as_str()),
+            ("limit", "50"),
+        ];
+        self.inbox_call(Method::GET, &format!("{user}/threads"), token, &q, None)
+            .await
+    }
+
     /// Every reply under the post `media`, at any depth, newest first, one page. Needs
     /// `threads_read_replies`.
     pub async fn conversation(

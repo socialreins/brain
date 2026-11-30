@@ -2710,6 +2710,13 @@ pub async fn claim_target(db: &DatabaseConnection, id: Uuid) -> Result<bool, DbE
     Ok(db.execute_raw(stmt).await?.rows_affected() == 1)
 }
 
+/// What a publish could not do as asked, though the post went out: the alt text not sent
+/// (`alt_error`), and the network keeping it more private (`visibility_note`).
+struct Notes {
+    alt: Option<String>,
+    visibility: Option<String>,
+}
+
 /// What `send` posts: the body, the media links with their alt texts, and the cover, TikTok,
 /// YouTube and Pinterest settings.
 type Content<'a> = (
@@ -2730,7 +2737,7 @@ async fn send(
     secret: &str,
     (body, (media, alt), cover, tiktok, youtube, pinterest): Content<'_>,
     reply: Option<(&Remote, &Remote)>,
-) -> Result<(Remote, Option<String>), String> {
+) -> Result<(Remote, Notes), String> {
     let how = (publisher.by_url(), account.provider.as_str());
     let mut media = load(app, stored, media, how).await?;
     for (file, text) in media.iter_mut().zip(alt) {
@@ -2786,13 +2793,24 @@ async fn send(
         let notes = crate::connectors::ALT_NOTES.with(|n| n.take());
         (made, notes)
     });
+    let sent = crate::connectors::VISIBILITY.scope(Default::default(), async {
+        let (made, notes) = sent.await;
+        let kept = crate::connectors::VISIBILITY.with(|n| n.take());
+        (made, (notes, kept))
+    });
     // YouTube's token lasts an hour and a large upload many minutes: `upload` may renew it.
     let refresh = (account.provider == "youtube")
         .then(|| crate::controllers::youtube::unseal(app, account))
         .flatten();
     let sent = youtube::REFRESH.scope(refresh, sent);
     match tokio::time::timeout(limit, sent).await {
-        Ok((Ok(remote), notes)) => Ok((remote, (!notes.is_empty()).then(|| notes.join(" ")))),
+        Ok((Ok(remote), (notes, kept))) => Ok((
+            remote,
+            Notes {
+                alt: (!notes.is_empty()).then(|| notes.join(" ")),
+                visibility: kept,
+            },
+        )),
         Ok((Err(PublishError::Reconnect), _)) => Err(refused(app, publisher, account).await),
         Ok((Err(PublishError::Denied), _)) => Err(denied(publisher)),
         Ok((Err(PublishError::Failed(msg)), _)) => Err(msg),
@@ -3041,11 +3059,12 @@ async fn publish_claimed(
                     return fail_target(db, id, &msg).await;
                 }
             };
-            let (root, alt_note) = root;
+            let (root, notes) = root;
             // The remote id first: whatever fails after this, the post is known to be live.
             let stmt = sql(
                 "UPDATE post_targets SET remote_id = $2, remote_cid = $3, remote_url = $4, \
-                 alt_error = $5, published_at = now(), updated_at = now() WHERE id = $1",
+                 alt_error = $5, visibility_note = $6, published_at = now(), updated_at = now() \
+                 WHERE id = $1",
                 vec![
                     id.into(),
                     root.id.clone().into(),
@@ -3054,7 +3073,8 @@ async fn publish_claimed(
                         .clone()
                         .or_else(|| publisher.url(&account, &root.id))
                         .into(),
-                    alt_note.into(),
+                    notes.alt.into(),
+                    notes.visibility.into(),
                 ],
             );
             let lost = "It went out but could not be saved: it may be live, check the account.";
@@ -3112,7 +3132,10 @@ async fn publish_claimed(
                 if let Some(h) = hold.as_mut() {
                     h.sent += 1;
                 }
-                (remote, note.map(|n| format!("Thread post {}: {n}", i + 1)))
+                (
+                    remote,
+                    note.alt.map(|n| format!("Thread post {}: {n}", i + 1)),
+                )
             }
             Err(msg) => {
                 let msg = format!(
@@ -3281,14 +3304,32 @@ fn named(a: &social_accounts::Model) -> String {
 /// target failed with nothing up, else `published`, with each failed account named in `error`. The post row
 /// is locked, so concurrent settles agree.
 pub async fn settle(db: &DatabaseConnection, id: Uuid) -> Result<(), DbErr> {
+    settle_from(db, id, false).await
+}
+
+/// Settles an already settled post again after one of its targets changed outcome
+/// (`unknown_outcome`), without a second failure mail.
+pub async fn resettle(db: &DatabaseConnection, id: Uuid) -> Result<(), DbErr> {
+    settle_from(db, id, true).await
+}
+
+async fn settle_from(db: &DatabaseConnection, id: Uuid, again: bool) -> Result<(), DbErr> {
     let txn = db.begin().await?;
     let post = posts::Entity::find_by_id(id)
         .lock_exclusive()
         .one(&txn)
         .await?;
-    if !post.is_some_and(|p| p.status == "queued") {
+    let from = if again {
+        ["failed", "published"]
+    } else {
+        ["queued", "queued"]
+    };
+    let Some(was) = post
+        .map(|p| p.status)
+        .filter(|s| from.contains(&s.as_str()))
+    else {
         return txn.commit().await;
-    }
+    };
     let targets = post_targets::Entity::find()
         .filter(post_targets::Column::PostId.eq(id))
         .all(&txn)
@@ -3324,11 +3365,11 @@ pub async fn settle(db: &DatabaseConnection, id: Uuid) -> Result<(), DbErr> {
         "UPDATE posts SET status = $2, error = $3, updated_at = now(), lease_until = NULL, \
          published_at = CASE WHEN $2 = 'published' THEN COALESCE(published_at, now()) \
            ELSE published_at END \
-         WHERE id = $1 AND status = 'queued'",
-        vec![id.into(), status.into(), error.into()],
+         WHERE id = $1 AND status = $4",
+        vec![id.into(), status.into(), error.into(), was.into()],
     );
     txn.execute_raw(stmt).await?;
-    if !failed.is_empty() {
+    if !failed.is_empty() && !again {
         let kind = match status {
             "failed" => crate::post_mail::Kind::Failed,
             _ => crate::post_mail::Kind::Partial,
