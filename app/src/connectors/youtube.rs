@@ -11,7 +11,9 @@ use serde_json::{json, Value};
 use utoipa::ToSchema;
 
 mod comments;
+mod playlists;
 pub use comments::{Comment, Thread, Threads, Video};
+pub use playlists::{playlist_url, PlaylistError};
 
 use super::{
     bluesky::PostError,

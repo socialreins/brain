@@ -5,7 +5,9 @@
 //! posts; positions are numbered over the posts the caller sees, so a deleted post (or one out
 //! of reach) never leaves a gap. Item writes lock the list row and rewrite every position in one
 //! transaction. Every route takes an API token too (`Actor`), and token writes take an optional
-//! `Idempotency-Key` header (see `idempotency`).
+//! `Idempotency-Key` header (see `idempotency`). On a network with playlists a list is also a
+//! playlist of each account its posts publish on (`crate::playlists`): `playlists` of a list and
+//! of each `lists` entry of a post say how that stands.
 use std::collections::HashMap;
 
 use axum::{
@@ -26,7 +28,7 @@ use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::numbered::{ListId, PostParam, ID_PARAM};
+use super::numbered::{AccountParam, ListId, PostParam, ID_PARAM};
 use super::{
     api_tokens::Actor,
     auth::{internal, Body},
@@ -37,6 +39,7 @@ use super::{
 };
 use crate::{
     models::{post_lists, posts as post_rows, social_sets},
+    playlists::{self, InPlaylist, Playlist},
     state::AppState,
 };
 
@@ -49,7 +52,11 @@ pub struct PostList {
     /// `null` for a team-wide list.
     pub social_set_id: Option<Uuid>,
     pub name: String,
-    /// Platform playlist ids by platform. Reserved: always `{}` today.
+    /// The description of the list's playlists; may be empty.
+    pub description: String,
+    /// `public` (the default), `unlisted` or `private`: the privacy of the list's playlists.
+    pub privacy: String,
+    /// Unused, always `{}`: see `playlists` of the list.
     #[schema(value_type = Object)]
     pub remote_ids: serde_json::Value,
     pub created_at: DateTime<FixedOffset>,
@@ -62,6 +69,9 @@ pub struct ListDetail {
     #[serde(flatten)]
     pub list: PostList,
     pub items: Vec<Item>,
+    /// The list's playlist on each account of its set (a team-wide list: of the team), made by
+    /// itself the first time a post of the list publishes there.
+    pub playlists: Vec<Playlist>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -80,6 +90,9 @@ pub struct ListRef {
     pub number: i64,
     pub name: String,
     pub position: i64,
+    /// Where the post stands in the list's playlists: one entry per account it is published on
+    /// whose network has playlists.
+    pub playlists: Vec<InPlaylist>,
 }
 
 #[derive(Deserialize, ToSchema, JsonSchema)]
@@ -88,11 +101,38 @@ pub struct ListInput {
     pub name: String,
     /// A live set of the team; absent for a team-wide list, or a set token's own set.
     pub social_set_id: Option<Uuid>,
+    /// The description of the list's playlists, at most 1000 characters; absent is none.
+    pub description: Option<String>,
+    /// `public` (the default), `unlisted` or `private`.
+    pub privacy: Option<String>,
 }
 
+/// Any of the three; an absent one keeps its value. Playlists that exist are updated to match.
 #[derive(Deserialize, ToSchema, JsonSchema)]
-pub struct ListName {
-    pub name: String,
+pub struct ListEdit {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub privacy: Option<String>,
+}
+
+/// A playlist description: trimmed, at most `MAX_DESCRIPTION_CHARS`, no `<` or `>` (YouTube
+/// refuses them) and no control character but a line break.
+fn description(raw: &str) -> Option<String> {
+    let d = raw.trim();
+    let ok = d.chars().count() <= playlists::MAX_DESCRIPTION_CHARS
+        && !d
+            .chars()
+            .any(|c| "<>".contains(c) || (c.is_control() && c != '\n'));
+    ok.then(|| d.to_owned())
+}
+
+/// A list name the networks take as a playlist title too.
+fn list_name(raw: &str) -> Option<String> {
+    team::name(raw).filter(|n| !n.contains(['<', '>']))
+}
+
+fn privacy(raw: &str) -> Option<String> {
+    playlists::PRIVACIES.contains(&raw).then(|| raw.to_owned())
 }
 
 #[derive(Deserialize, ToSchema, JsonSchema)]
@@ -126,6 +166,8 @@ fn list_json(l: post_lists::Model) -> PostList {
         number: l.number,
         social_set_id: l.social_set_id,
         name: l.name,
+        description: l.description,
+        privacy: l.privacy,
         remote_ids: l.remote_ids,
         created_at: l.created_at,
         updated_at: l.updated_at,
@@ -241,12 +283,22 @@ pub(crate) async fn lists_of(
     if posts.is_empty() {
         return Ok(map);
     }
-    for p in placed(db, a, None, Some(posts)).await? {
+    let placed = placed(db, a, None, Some(posts)).await?;
+    // Only posts in a list are asked about.
+    let mut held: HashMap<(Uuid, Uuid), Vec<InPlaylist>> = HashMap::new();
+    if !placed.is_empty() {
+        let ids: Vec<Uuid> = placed.iter().map(|p| p.post_id).collect();
+        for (key, p) in playlists::of_posts(db, &ids).await? {
+            held.entry(key).or_default().push(p);
+        }
+    }
+    for p in placed {
         map.entry(p.post_id).or_default().push(ListRef {
             id: p.list_id,
             number: p.number,
             name: p.name,
             position: p.position,
+            playlists: held.remove(&(p.list_id, p.post_id)).unwrap_or_default(),
         });
     }
     Ok(map)
@@ -362,9 +414,12 @@ async fn detail(
             })
         })
         .collect();
+    let set = list.social_set_id.or(a.set_id());
+    let playlists = playlists::of_list(db, a.team.id, list.id, set).await?;
     Ok(ListDetail {
         list: list_json(list),
         items,
+        playlists,
     })
 }
 
@@ -418,8 +473,14 @@ async fn create(State(app): State<AppState>, a: Actor, Body(input): Body<ListInp
 
 /// The body of `POST /lists`, shared with the MCP `create-list` tool.
 pub async fn create_list(app: &AppState, a: &Actor, input: ListInput) -> Response {
-    let Some(name) = team::name(&input.name) else {
+    let Some(name) = list_name(&input.name) else {
         return invalid("invalid_name");
+    };
+    let Some(about) = description(input.description.as_deref().unwrap_or_default()) else {
+        return invalid("invalid_description");
+    };
+    let Some(privacy) = privacy(input.privacy.as_deref().unwrap_or("public")) else {
+        return invalid("invalid_privacy");
     };
     let set = match (a.set_id(), input.social_set_id) {
         (Some(own), None) => Some(own),
@@ -443,16 +504,15 @@ pub async fn create_list(app: &AppState, a: &Actor, input: ListInput) -> Respons
             team_id: Set(a.team.id),
             social_set_id: Set(set),
             name: Set(name),
+            description: Set(about),
+            privacy: Set(privacy),
             remote_ids: Set(serde_json::json!({})),
             ..Default::default()
         };
         let l = post_lists::Entity::insert(row)
             .exec_with_returning(&app.db)
             .await?;
-        Ok::<_, DbErr>(Some(ListDetail {
-            list: list_json(l),
-            items: Vec::new(),
-        }))
+        Ok::<_, DbErr>(Some(detail(&app.db, a, l).await?))
     };
     match made.await {
         Ok(Some(d)) => (StatusCode::CREATED, Json(d)).into_response(),
@@ -480,9 +540,10 @@ fn may_edit(a: &Actor, l: &post_lists::Model) -> bool {
     a.set_id().is_none() || l.social_set_id.is_some()
 }
 
-/// Renames a list. A set token cannot rename a team-wide list (`403`).
+/// Renames a list or changes the description and privacy of its playlists; playlists that
+/// exist follow within a minute. A set token cannot change a team-wide list (`403`).
 #[utoipa::path(patch, path = "/lists/{id}", tag = "lists",
-    security(("session" = []), ("api_token" = [])), request_body = ListName,
+    security(("session" = []), ("api_token" = [])), request_body = ListEdit,
     params(("id" = String, Path, description = ID_PARAM), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 200, body = ListDetail), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
@@ -490,11 +551,8 @@ async fn rename(
     State(app): State<AppState>,
     a: Actor,
     ListId(id): ListId,
-    Body(input): Body<ListName>,
+    Body(input): Body<ListEdit>,
 ) -> Response {
-    let Some(name) = team::name(&input.name) else {
-        return invalid("invalid_name");
-    };
     let done = async {
         let Some(l) = find(&app.db, &a, id, false).await? else {
             return Ok(Err(not_found()));
@@ -502,8 +560,22 @@ async fn rename(
         if !may_edit(&a, &l) {
             return Ok(Err(reply(StatusCode::FORBIDDEN, "forbidden")));
         }
+        let Some(name) = input.name.map_or(Some(l.name), |n| list_name(&n)) else {
+            return Ok(Err(invalid("invalid_name")));
+        };
+        let Some(about) = input
+            .description
+            .map_or(Some(l.description), |d| description(&d))
+        else {
+            return Ok(Err(invalid("invalid_description")));
+        };
+        let Some(privacy) = input.privacy.map_or(Some(l.privacy), |p| privacy(&p)) else {
+            return Ok(Err(invalid("invalid_privacy")));
+        };
         post_lists::Entity::update_many()
             .col_expr(post_lists::Column::Name, name.into())
+            .col_expr(post_lists::Column::Description, about.into())
+            .col_expr(post_lists::Column::Privacy, privacy.into())
             .col_expr(
                 post_lists::Column::UpdatedAt,
                 Utc::now().fixed_offset().into(),
@@ -518,6 +590,49 @@ async fn rename(
         Ok(Ok(())) => detail_reply(&app, &a, id, "list read").await,
         Ok(Err(res)) => res,
         Err(e) => internal(e, "list rename"),
+    }
+}
+
+/// Tries a failed playlist of the list again now (it is also tried again by itself, with a
+/// growing wait). A playlist deleted on the network is made anew. `404` when the list has no
+/// failed playlist on that account. As with a rename, a set token cannot do it on a team-wide
+/// list (`403`).
+#[utoipa::path(post, path = "/lists/{id}/playlists/{account_id}/retry", tag = "lists",
+    security(("session" = []), ("api_token" = [])),
+    params(("id" = String, Path, description = ID_PARAM), ("account_id" = Uuid, Path), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
+    responses((status = 200, body = ListDetail), (status = 401, body = Error),
+        (status = 403, body = Error), (status = 404, body = Error)))]
+async fn retry_playlist(
+    State(app): State<AppState>,
+    a: Actor,
+    ListId(id): ListId,
+    AccountParam(account): AccountParam,
+) -> Response {
+    let done = async {
+        match find(&app.db, &a, id, false).await? {
+            Some(l) if !may_edit(&a, &l) => Ok(Err(reply(StatusCode::FORBIDDEN, "forbidden"))),
+            Some(l) => {
+                let set = l.social_set_id.or(a.set_id());
+                playlists::retry(&app.db, id, account, set).await.map(Ok)
+            }
+            None => Ok::<_, DbErr>(Ok(false)),
+        }
+    };
+    match done.await {
+        Ok(Err(res)) => res,
+        Ok(Ok(true)) => {
+            // The round goes on by itself when it takes longer than the answer waits.
+            let round = app.clone();
+            let run = tokio::spawn(async move {
+                if let Err(e) = playlists::tick(&round).await {
+                    tracing::warn!(error = %e, "playlists tick failed");
+                }
+            });
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(10), run).await;
+            detail_reply(&app, &a, id, "list read").await
+        }
+        Ok(Ok(false)) => not_found(),
+        Err(e) => internal(e, "playlist retry"),
     }
 }
 
@@ -685,4 +800,5 @@ pub fn api() -> OpenApiRouter<AppState> {
         .routes(routes!(add))
         .routes(routes!(remove))
         .routes(routes!(reorder))
+        .routes(routes!(retry_playlist))
 }
