@@ -322,6 +322,16 @@ async fn sync(app: &AppState, list: Uuid, account: Uuid) -> Result<(), Stop> {
                 }
                 None => None,
             };
+            // Another list of the same name may hold the playlist that was found.
+            let taken = "SELECT 1 AS x FROM list_playlists WHERE social_account_id = $1 \
+                         AND remote_id = $2";
+            let lost = match lost {
+                Some(id) => {
+                    let held = sql(taken, vec![account.into(), id.clone().into()]);
+                    db.query_one_raw(held).await?.is_none().then_some(id)
+                }
+                None => None,
+            };
             let id = match lost {
                 Some(id) => id,
                 None => {
