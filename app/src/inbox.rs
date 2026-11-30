@@ -675,6 +675,12 @@ async fn own_replies(
         }
     };
     for entry in feed {
+        // A repost in the feed is someone else's post: only the account's own replies count.
+        if entry["reason"].is_object()
+            || entry["post"]["author"]["did"] != account.external_id.as_str()
+        {
+            continue;
+        }
         if let Some(reply) = own_reply(&entry["post"]) {
             answered_elsewhere(&app.db, account.id, &reply).await?;
         }

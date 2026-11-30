@@ -26515,7 +26515,12 @@ mod teams {
                             note("reply", "did:plc:two", "a2", "and mine?", &at(20), &me),
                         ],
                         "feed": [ours("r1", "at://did:plc:one/app.bsky.feed.post/a1"),
-                                 // A plain post of ours, not a reply: nothing to answer.
+                                 // Someone else's reply to a2, reposted by the account: not an answer.
+                             {"reason": {"$type": "app.bsky.feed.defs#reasonRepost"}, "post": {
+                                 "uri": "at://did:plc:x/app.bsky.feed.post/rp", "author": {"did": "did:plc:x"},
+                                 "record": {"text": "me too", "createdAt": "2026-11-30T04:00:00Z",
+                                     "reply": {"parent": {"uri": "at://did:plc:two/app.bsky.feed.post/a2"}}}}},
+                             // A plain post of ours, not a reply: nothing to answer.
                                  {"post": {"uri": format!("at://{me}/app.bsky.feed.post/p1"), "author": {"did": me},
                                            "record": {"text": "news", "createdAt": "2026-11-30T04:00:00Z"}}}],
                     }),
