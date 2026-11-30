@@ -522,7 +522,7 @@ mod auth {
         let me = s.get("/auth/me").add_header("cookie", cookie.clone()).await;
         assert_eq!(
             me.json::<Value>()["terms"],
-            json!({"accepted": false, "version": null, "current": "2026-11-29"})
+            json!({"accepted": false, "version": null, "current": "2026-11-30"})
         );
 
         // A page left open across a change of the text: refused, and nothing is recorded.
@@ -541,13 +541,13 @@ mod auth {
             .post("/auth/terms")
             .add_header("origin", "https://evil.example")
             .add_header("cookie", cookie.clone())
-            .json(&json!({"version": "2026-11-29"}))
+            .json(&json!({"version": "2026-11-30"}))
             .await;
         assert_eq!(foreign.status_code(), 403);
         let signed_out = s
             .post("/auth/terms")
             .add_header("origin", "http://localhost:3000")
-            .json(&json!({"version": "2026-11-29"}))
+            .json(&json!({"version": "2026-11-30"}))
             .await;
         assert_eq!(signed_out.status_code(), 401);
         assert!(user(&db, &email).await.unwrap().terms_accepted_at.is_none());
@@ -566,13 +566,13 @@ mod auth {
             s.post("/auth/terms")
                 .add_header("origin", "http://localhost:3000")
                 .add_header("cookie", cookie.clone())
-                .json(&json!({"version": "2026-11-29"}))
+                .json(&json!({"version": "2026-11-30"}))
         };
         let res = accept().await;
         assert_eq!(res.status_code(), 200);
         assert_eq!(
             res.json::<Value>(),
-            json!({"accepted": true, "version": "2026-11-29", "current": "2026-11-29"})
+            json!({"accepted": true, "version": "2026-11-30", "current": "2026-11-30"})
         );
         let first = user(&db, &email)
             .await
@@ -587,7 +587,7 @@ mod auth {
             "posting it again is harmless"
         );
         let row = user(&db, &email).await.unwrap();
-        assert_eq!(row.terms_version.as_deref(), Some("2026-11-29"));
+        assert_eq!(row.terms_version.as_deref(), Some("2026-11-30"));
         assert_eq!(
             row.terms_accepted_at,
             Some(first),
@@ -600,8 +600,8 @@ mod auth {
             .await
             .json::<Value>();
         assert_eq!(me["terms"]["accepted"], true);
-        assert_eq!(me["terms"]["version"], "2026-11-29");
-        assert_eq!(me["terms"]["current"], "2026-11-29");
+        assert_eq!(me["terms"]["version"], "2026-11-30");
+        assert_eq!(me["terms"]["current"], "2026-11-30");
     }
 
     #[tokio::test]
