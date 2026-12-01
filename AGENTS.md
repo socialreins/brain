@@ -254,6 +254,12 @@ cargo run -p socialreins-brain
   on account and remote id, so redeliveries are harmless), names, links and automations run
   after it. Meta replies and DMs go out through `inbox::send` like Bluesky ones, once, never
   retried.
+  Opening a DM item (`GET /v1/inbox-items/{id}`) marks its conversation seen on Messenger or
+  Instagram (`sender_action=mark_seen` on the Page's `/messages`; `pages_messaging`, and
+  `instagram_manage_messages` through the linked Page) once a minute for a conversation, never
+  from a list: it runs in the background, a refusal or a timeout is logged and dropped so the
+  read always answers, and a permission the account lacks stops it for that account for the day
+  (`rate_limit_hits` bucket `meta-seen-denied:<account>`).
   `meta_inbox::tick` (every minute, 4 accounts; each account at connect and then hourly,
   `social_accounts.meta_synced_at`) reads the last 7 days of a Page's posts and comments, an
   Instagram account's media and comments, and the conversations (`meta_inbox::backfill`), so a

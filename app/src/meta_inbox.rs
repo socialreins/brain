@@ -39,6 +39,7 @@ use crate::{
     },
     inbox::{self, Attachment, Button, Fresh, Via},
     models::{inbox_items, social_accounts},
+    rate_limit,
     state::AppState,
 };
 
@@ -1449,6 +1450,85 @@ async fn round(app: &AppState) -> Result<usize, DbErr> {
         let _ = r.await;
     }
     Ok(claimed)
+}
+
+/// Whether `mark_seen` was refused for this account today for a permission it does not hold, so
+/// nothing more is tried until the day turns.
+async fn seen_denied(app: &AppState, account: Uuid) -> bool {
+    let stmt = sql(
+        "SELECT EXISTS (SELECT 1 FROM rate_limit_hits WHERE bucket = $1 \
+         AND created_at > now() - interval '1 day') AS ok",
+        vec![format!("meta-seen-denied:{account}").into()],
+    );
+    match app.db.query_one_raw(stmt).await {
+        Ok(Some(r)) => r.try_get("", "ok").unwrap_or(true),
+        // Unreadable: try once more rather than never.
+        Ok(None) => false,
+        Err(e) => {
+            tracing::warn!(error = %e, account = %account, "meta mark_seen state unreadable");
+            false
+        }
+    }
+}
+
+/// Marks the conversation a member opened seen on Messenger or Instagram, so the person's phone
+/// stops showing it unread until a reply goes out. A DM item only, once a minute for a
+/// conversation, and never from a list: the item read calls it. Best effort: a refusal or a
+/// timeout is logged and dropped, so the read always answers; a permission the account lacks is
+/// recorded once and stops the tries for that account for the day.
+pub async fn mark_seen(app: &AppState, item: &inbox_items::Model) {
+    if item.kind != "dm" || !matches!(item.platform.as_str(), "facebook" | "instagram") {
+        return;
+    }
+    let account = match social_accounts::Entity::find_by_id(item.social_account_id)
+        .one(&app.db)
+        .await
+    {
+        Ok(Some(account)) => account,
+        Ok(None) => return,
+        Err(e) => {
+            return tracing::warn!(error = %e, account = %item.social_account_id,
+                "meta mark_seen account read failed")
+        }
+    };
+    if !matches!(account.provider.as_str(), "facebook" | "instagram") {
+        return;
+    }
+    if seen_denied(app, account.id).await {
+        return;
+    }
+    // The person, on this account: one conversation, however many of its items are opened.
+    let conversation = format!("{}:{}", account.id, item.author_id);
+    if !app.meta_seen_limiter.hit(&app.db, conversation).await {
+        return;
+    }
+    let Some(token) = inbox::secret(app, &account) else {
+        return;
+    };
+    // Instagram messages go out through the linked Page, and its mark_seen does too.
+    let page = if account.provider == "instagram" {
+        account.meta["page_id"].as_str().unwrap_or_default()
+    } else {
+        account.external_id.as_str()
+    };
+    if page.is_empty() {
+        return;
+    }
+    let call = app.meta.mark_seen(page, &token, &item.author_id);
+    match tokio::time::timeout(Wait::from_secs(5), call).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e @ InboxError::MetaDenied(_))) => {
+            // A permission this account does not hold: once is enough, and none more today.
+            let bucket = format!("meta-seen-denied:{}", account.id);
+            rate_limit::note(&app.db, &bucket).await;
+            tracing::warn!(code = e.code(), account = %account.id,
+                "meta mark_seen denied; not tried again today");
+        }
+        Ok(Err(e)) => {
+            tracing::warn!(code = e.code(), account = %account.id, "meta mark_seen failed")
+        }
+        Err(_) => tracing::warn!(account = %account.id, "meta mark_seen timed out"),
+    }
 }
 
 /// Sends `text` for `item` from a Facebook or Instagram `account`, once: a public reply under

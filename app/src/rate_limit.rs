@@ -42,6 +42,12 @@ impl Key for uuid::Uuid {
     }
 }
 
+impl Key for String {
+    fn key(&self) -> String {
+        self.clone()
+    }
+}
+
 impl Key for IpAddr {
     fn key(&self) -> String {
         bucket(*self).to_string()
