@@ -72,6 +72,9 @@ pub struct Team {
     pub require_approval: bool,
     /// All of the team's automations are paused: none sends, and waiting runs end.
     pub automations_paused: bool,
+    /// A like (or reaction) by a person on a reply this team sent answers the comment it answers.
+    /// Off by default, and a like is not a reply.
+    pub likes_answer: bool,
     /// The caller's role: `owner`, `admin` or `member`.
     pub role: String,
 }
@@ -183,6 +186,10 @@ pub struct TeamChange {
     pub require_approval: Option<bool>,
     /// Pauses (`true`) or resumes every automation of the team. Absent: unchanged.
     pub automations_paused: Option<bool>,
+    /// Whether a like (or reaction) on a reply the team sent answers the comment it answers, as
+    /// a reply written on the network does. An answer the comment already has stays. Absent:
+    /// unchanged.
+    pub likes_answer: Option<bool>,
     /// Who the team's newsletters are from, with the postal address. `null` clears it. Absent:
     /// unchanged.
     #[serde(default, deserialize_with = "present")]
@@ -254,6 +261,7 @@ pub(crate) fn team_json(team: &teams::Model, role: Role) -> Team {
             }),
         require_approval: team.require_approval,
         automations_paused: team.automations_paused,
+        likes_answer: team.likes_answer,
         role: role.as_str().into(),
     }
 }
@@ -652,8 +660,9 @@ async fn show(t: InTeam) -> Response {
 }
 
 /// Renames the current team (`name`) or switches its public pages (`public_pages`) or their
-/// newsletter sign-up (`newsletter`) or post approvals (`require_approval`), or pauses every
-/// automation (`automations_paused`), or sets or clears who its newsletters are from
+/// newsletter sign-up (`newsletter`) or post approvals (`require_approval`) or likes answering
+/// comments (`likes_answer`), or pauses every automation (`automations_paused`), or sets or clears
+/// who its newsletters are from
 /// (`newsletter_sender`, `422 invalid_sender` with the bad `field`, `name`, `address` or `logo`;
 /// a change clears `tested_at` of the team's draft newsletters). Owners and admins only. The
 /// slug has its own route, `PATCH /team/slug`.
@@ -691,6 +700,9 @@ async fn rename(
     }
     if let Some(on) = body.automations_paused {
         row.automations_paused = Set(on);
+    }
+    if let Some(on) = body.likes_answer {
+        row.likes_answer = Set(on);
     }
     let mut sender_changed = false;
     if let Some(from) = body.newsletter_sender {

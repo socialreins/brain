@@ -2456,7 +2456,7 @@ mod teams {
             json!({"id": team["id"], "name": team["name"], "code": team["code"],
                 "slug": null, "public_pages": false, "newsletter": false,
                 "newsletter_sender": null, "require_approval": false,
-                "automations_paused": false, "role": "admin"})
+                "automations_paused": false, "likes_answer": false, "role": "admin"})
         );
         assert_eq!(current(&s, &invited).await["id"], team["id"]);
         assert_eq!(memberships(&db, invited_id).await, 2);
@@ -11970,6 +11970,8 @@ mod teams {
                     let schemas = &doc["components"]["schemas"];
                     assert!(schemas["Team"]["properties"]["require_approval"].is_object());
                     assert!(schemas["TeamChange"]["properties"]["require_approval"].is_object());
+                    assert!(schemas["Team"]["properties"]["likes_answer"].is_object());
+                    assert!(schemas["TeamChange"]["properties"]["likes_answer"].is_object());
                     for field in ["approval", "approval_note", "approval_by", "approval_at"] {
                         assert!(schemas["Post"]["properties"][field].is_object(), "{field}");
                     }
@@ -26972,6 +26974,149 @@ mod teams {
                 assert!(
                     row.try_get::<bool>("", "ok").unwrap(),
                     "a2 still unanswered"
+                );
+            }
+
+            /// Our reply to the comment whose remote id ends with `rkey`, as the inbox keeps it
+            /// while the comment still waits for an answer.
+            async fn our_reply(db: &DatabaseConnection, account: &str, rkey: &str, remote: &str) {
+                let stmt = sea_orm::Statement::from_sql_and_values(
+                    sea_orm::DbBackend::Postgres,
+                    "INSERT INTO inbox_replies (id, inbox_item_id, kind, text, remote_id, \
+                     created_at) SELECT $1, i.id, 'public', 'Thanks!', $2, now() \
+                     FROM inbox_items i WHERE i.social_account_id = $3 \
+                     AND i.remote_id LIKE $4",
+                    [
+                        uuid::Uuid::now_v7().into(),
+                        remote.into(),
+                        account.parse::<uuid::Uuid>().unwrap().into(),
+                        format!("%/{rkey}").into(),
+                    ],
+                );
+                sea_orm::ConnectionTrait::execute_raw(db, stmt)
+                    .await
+                    .unwrap();
+            }
+
+            /// A like by `from` on `subject`, as Bluesky notifies it.
+            fn like(from: &str, rkey: &str, subject: &str, when: &str) -> Value {
+                json!({
+                    "uri": format!("at://{from}/app.bsky.feed.like/{rkey}"),
+                    "cid": format!("cid-{rkey}"),
+                    "reason": "like",
+                    "reasonSubject": subject,
+                    "author": {"did": from, "handle": format!("{rkey}.fan.test")},
+                    "record": {"$type": "app.bsky.feed.like",
+                        "subject": {"uri": subject, "cid": "cid-liked"}},
+                    "indexedAt": when,
+                })
+            }
+
+            /// A like on a reply we sent answers the comment it answers, once the team says so:
+            /// off (the default) nothing changes, a like on the post itself changes nothing, and
+            /// the account's own like is never read.
+            #[tokio::test]
+            #[serial]
+            async fn a_like_on_our_reply_answers_its_comment_only_when_the_team_asks() {
+                let (s, db, state) = on_mock().await;
+                let (cookie, _, account, me) = owner(&s, &db).await;
+                let ours = format!("at://{me}/app.bsky.feed.post/our1");
+                let root = format!("at://{me}/app.bsky.feed.post/root");
+                set_inbox(
+                    &me,
+                    json!({"notifications": [
+                        note("reply", "did:plc:fan1", "a1", "how do I reset it?", &at(60), &me),
+                        note("reply", "did:plc:fan2", "a2", "and mine?", &at(60), &me),
+                    ]}),
+                );
+                ingest(&db, &state, &account).await;
+                our_reply(&db, &account, "a1", &ours).await;
+                our_reply(
+                    &db,
+                    &account,
+                    "a2",
+                    &format!("at://{me}/app.bsky.feed.post/our2"),
+                )
+                .await;
+                let all = all_inbox(&s, &cookie).await;
+                let id = all["id"].as_str().unwrap().to_owned();
+                let open = |page: Value| page["items"].as_array().unwrap().len();
+                assert_eq!(
+                    open(items(&s, &cookie, &id, "?kind=comments&unanswered=true").await),
+                    2
+                );
+
+                // Off (the default): the like is stored as quiet activity and answers nothing.
+                set_inbox(
+                    &me,
+                    json!({"notifications": [like("did:plc:fan3", "l1", &ours, &at(30))]}),
+                );
+                ingest(&db, &state, &account).await;
+                assert_eq!(
+                    open(items(&s, &cookie, &id, "?kind=comments&unanswered=true").await),
+                    2
+                );
+                assert_eq!(
+                    open(items(&s, &cookie, &id, "?kind=like").await),
+                    1,
+                    "kept as activity"
+                );
+
+                // On: a like on our reply answers its comment and no other.
+                let res = req(&s, Method::PATCH, "/v1/team", &cookie)
+                    .json(&json!({"likes_answer": true}))
+                    .await;
+                res.assert_status_ok();
+                assert_eq!(res.json::<Value>()["likes_answer"], true);
+                assert_eq!(current(&s, &cookie).await["likes_answer"], true);
+                set_inbox(
+                    &me,
+                    json!({"notifications": [
+                        // The post itself, not a reply: no comment of ours to answer.
+                        like("did:plc:fan3", "l2", &root, &at(20)),
+                        // Our own like, read back by a mock that should never say it: not an answer.
+                        like(&me, "l3", &format!("at://{me}/app.bsky.feed.post/our2"), &at(15)),
+                        like("did:plc:fan4", "l4", &ours, &at(10)),
+                    ]}),
+                );
+                ingest(&db, &state, &account).await;
+                let still = items(&s, &cookie, &id, "?kind=comments&unanswered=true").await;
+                assert_eq!(open(still.clone()), 1, "a2 still waits");
+                assert!(still["items"][0]["remote_id"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("/a2"));
+                let answered = items(&s, &cookie, &id, "?kind=comments&unanswered=false").await;
+                let a1 = &answered["items"][0];
+                assert!(a1["remote_id"].as_str().unwrap().ends_with("/a1"));
+                assert!(a1["replied_at"].is_string());
+                // Nothing was sent, and the like is still only activity.
+                assert_eq!(a1["replies"].as_array().unwrap().len(), 1);
+                assert_eq!(a1["replies"][0]["elsewhere"], false);
+
+                // A team with the switch off again changes nothing.
+                let res = req(&s, Method::PATCH, "/v1/team", &cookie)
+                    .json(&json!({"likes_answer": false}))
+                    .await;
+                res.assert_status_ok();
+                assert_eq!(res.json::<Value>()["likes_answer"], false);
+                let stmt = sea_orm::Statement::from_sql_and_values(
+                    sea_orm::DbBackend::Postgres,
+                    "UPDATE inbox_items SET replied_at = NULL \
+                     WHERE social_account_id = $1 AND remote_id LIKE '%/a1'",
+                    [account.parse::<uuid::Uuid>().unwrap().into()],
+                );
+                sea_orm::ConnectionTrait::execute_raw(&db, stmt)
+                    .await
+                    .unwrap();
+                set_inbox(
+                    &me,
+                    json!({"notifications": [like("did:plc:fan5", "l5", &ours, &at(5))]}),
+                );
+                ingest(&db, &state, &account).await;
+                assert_eq!(
+                    open(items(&s, &cookie, &id, "?kind=comments&unanswered=true").await),
+                    2
                 );
             }
 
