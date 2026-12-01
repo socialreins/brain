@@ -75,11 +75,9 @@ const CONVERSATION_PAGES: usize = 4;
 const COMMENT_REPLIES: &str = "25";
 const REPLY_PAGES: usize = 2;
 const REPLY_COMMENTS: usize = 10;
-/// Older posts that still hold an unanswered comment from the last `OPEN_DAYS` are read again,
-/// `OPEN_POSTS` a round picked at random, for the replies the account wrote there on the network.
-/// shortcut: random, not a cursor, so every such post comes round within a few hours; add a
-/// cursor if a Page ever holds hundreds of them.
-const OPEN_DAYS: i32 = inbox::ANSWERED_DAYS;
+/// Older posts that still hold an unanswered comment from the last `inbox::ANSWERED_DAYS` days
+/// are read again, `OPEN_POSTS` a round, resumed after the account's saved cursor, for the replies
+/// the account wrote there.
 const OPEN_POSTS: i64 = 8;
 /// Messages read of each conversation (the newest).
 const CONVERSATION_MESSAGES: &str = "10";
@@ -1276,18 +1274,16 @@ fn instagram_caption(v: &Value) -> inbox::Caption {
     }
 }
 
-/// The posts (Instagram: media) of `account`'s unanswered comments from the last `OPEN_DAYS`,
-/// at most `OPEN_POSTS`, at random: read again whatever their age, for the account's replies.
+/// The posts (Instagram: media) of `account`'s unanswered comments from the last
+/// `inbox::ANSWERED_DAYS` days, at most `OPEN_POSTS` a round, resumed after the saved cursor: read
+/// again whatever their age, for the replies the account wrote there. A post the feed read above
+/// already holds is not read twice.
 async fn open_posts(app: &AppState, account: Uuid) -> Result<Vec<String>, DbErr> {
-    let stmt = sql(
-        "SELECT root_remote_id AS id FROM inbox_items WHERE social_account_id = $1 \
-         AND kind = 'comment' AND replied_at IS NULL AND root_remote_id IS NOT NULL \
-         AND received_at > now() - make_interval(days => $2) \
-         GROUP BY root_remote_id ORDER BY random() LIMIT $3",
-        vec![account.into(), OPEN_DAYS.into(), OPEN_POSTS.into()],
-    );
-    let rows = app.db.query_all_raw(stmt).await?;
-    rows.iter().map(|r| r.try_get("", "id")).collect()
+    let cursor = inbox::older_cursor(&app.db, account).await?;
+    let (roots, next) =
+        inbox::older_roots(&app.db, account, (OPEN_POSTS, &[]), cursor.as_deref()).await?;
+    inbox::keep_older(&app.db, account, next.as_deref()).await?;
+    Ok(roots)
 }
 
 /// What a reply the account wrote on Facebook or Instagram answers. Both keep two levels: a reply

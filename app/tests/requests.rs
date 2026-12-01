@@ -20746,6 +20746,8 @@ mod teams {
                 /// Every POST the mock took: (path, form), oldest first.
                 static CALLS: std::sync::Mutex<Vec<(String, HashMap<String, String>)>> =
                     std::sync::Mutex::new(Vec::new());
+                /// The Graph edges the backfill asked for, `node/edge`, oldest first.
+                static READS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
                 /// Every rupload `file_url`, and every deleted id.
                 static UPLOADS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
                 static REMOVED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -20953,6 +20955,7 @@ mod teams {
                             if !page_token(&h) {
                                 return refused(190, "Error validating access token");
                             }
+                            READS.lock().unwrap().push(format!("{node}/{edge}"));
                             let ago = |mins: i64| {
                                 let t = chrono::Utc::now() - chrono::Duration::minutes(mins);
                                 t.format("%Y-%m-%dT%H:%M:%S+0000").to_string()
@@ -22935,6 +22938,135 @@ mod teams {
                     let fb = account(&db, &team_id, "facebook", "101").await;
                     assert_eq!(fb.meta["reconnect"], true);
                     assert!(fb.inbox_error_at.is_some());
+                }
+
+                /// The older posts and media this round asked for, in the order it asked.
+                fn older_reads() -> Vec<String> {
+                    READS
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|r| r.ends_with("/comments") && *r != "101_9/comments")
+                        .cloned()
+                        .collect()
+                }
+
+                /// A comment `20` days ago under `root`, as the read stores it, answered or not.
+                async fn old_comment(
+                    db: &DatabaseConnection,
+                    account: &social_accounts::Model,
+                    root: &str,
+                    remote: &str,
+                    answered: bool,
+                ) {
+                    use sea_orm::ConnectionTrait;
+                    let sql = format!(
+                        "INSERT INTO inbox_items (id, team_id, social_account_id, platform, kind, \
+                         remote_id, parent_remote_id, root_remote_id, author_id, text, received_at, \
+                         replied_at) VALUES ('{}', '{}', '{}', '{}', 'comment', '{remote}', \
+                         '{root}', '{root}', '777', 'older', now() - interval '20 days', {})",
+                        uuid::Uuid::now_v7(),
+                        account.team_id,
+                        account.id,
+                        account.provider,
+                        if answered { "now()" } else { "NULL" }
+                    );
+                    db.execute_unprepared(&sql).await.unwrap();
+                }
+
+                /// The slow pass over older posts and media: one that still holds an unanswered
+                /// comment is read again, one whose comments are all answered is not, the saved
+                /// cursor resumes where a round stopped and 8 a round bound it.
+                #[tokio::test]
+                #[serial]
+                async fn older_posts_and_media_are_read_for_answers_written_elsewhere() {
+                    use socialreins_brain::meta_inbox;
+                    let (s, db, state, _) = on_meta(true).await;
+                    clean(&db).await;
+                    let (_, team_id) = owner_connected(&s, &db).await;
+                    let fb = account(&db, &team_id, "facebook", "101").await;
+                    let ig = account(&db, &team_id, "instagram", "1784").await;
+                    READS.lock().unwrap().clear();
+                    // One old post the Page answered on Facebook, and one whose only comment is
+                    // answered here already: the first is read, the second is not.
+                    old_comment(&db, &fb, "101_1", "101_1_3", false).await;
+                    old_comment(&db, &fb, "101_3", "101_3_1", true).await;
+                    // The same for Instagram's media, one unanswered and one answered.
+                    old_comment(&db, &ig, "17900009", "ig-old", false).await;
+                    old_comment(&db, &ig, "17900008", "ig-done", true).await;
+                    meta_inbox::backfill(&state, &fb, false).await.unwrap();
+                    meta_inbox::backfill(&state, &ig, false).await.unwrap();
+                    let read = |edge: &str| READS.lock().unwrap().iter().any(|r| r == edge);
+                    assert!(read("101_1/comments"), "the post with a waiting comment");
+                    assert!(!read("101_3/comments"), "only answered there");
+                    assert!(
+                        read("17900009/comments"),
+                        "the media with a waiting comment"
+                    );
+                    assert!(!read("17900008/comments"), "only answered there");
+                    // The answer the Page wrote there clears the old comment.
+                    let items = stored(&db, &team_id).await;
+                    assert!(items
+                        .iter()
+                        .find(|i| i.remote_id == "101_1_3")
+                        .is_some_and(|i| i.replied_at.is_some()));
+
+                    // Nine more waiting posts, ordered after 101_9: 8 a round, then the cursor
+                    // resumes at the rest.
+                    for n in 400..409 {
+                        let root = format!("90{n}");
+                        old_comment(&db, &fb, &root, &format!("{root}_1"), false).await;
+                    }
+                    READS.lock().unwrap().clear();
+                    meta_inbox::backfill(&state, &fb, false).await.unwrap();
+                    let done = older_reads();
+                    // The eight are 101_9 (read with the feed) and the first seven of the nine.
+                    assert_eq!(
+                        done,
+                        [
+                            "90400/comments",
+                            "90401/comments",
+                            "90402/comments",
+                            "90403/comments",
+                            "90404/comments",
+                            "90405/comments",
+                            "90406/comments"
+                        ]
+                    );
+                    let row = sea_orm::ConnectionTrait::query_one_raw(
+                        &db,
+                        sea_orm::Statement::from_sql_and_values(
+                            sea_orm::DbBackend::Postgres,
+                            "SELECT older_cursor FROM social_accounts WHERE id = $1",
+                            [fb.id.into()],
+                        ),
+                    )
+                    .await
+                    .unwrap()
+                    .unwrap();
+                    assert_eq!(
+                        row.try_get::<Option<String>>("", "older_cursor").unwrap(),
+                        Some("90406".to_owned())
+                    );
+                    // The next round reads the rest and starts over after it.
+                    READS.lock().unwrap().clear();
+                    meta_inbox::backfill(&state, &fb, false).await.unwrap();
+                    assert_eq!(older_reads(), ["90407/comments", "90408/comments"]);
+                    let row = sea_orm::ConnectionTrait::query_one_raw(
+                        &db,
+                        sea_orm::Statement::from_sql_and_values(
+                            sea_orm::DbBackend::Postgres,
+                            "SELECT older_cursor FROM social_accounts WHERE id = $1",
+                            [fb.id.into()],
+                        ),
+                    )
+                    .await
+                    .unwrap()
+                    .unwrap();
+                    assert!(row
+                        .try_get::<Option<String>>("", "older_cursor")
+                        .unwrap()
+                        .is_none());
                 }
 
                 /// The slow schedule: a new connection is read at the next tick, then hourly, and an

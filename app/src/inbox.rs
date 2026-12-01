@@ -749,6 +749,105 @@ fn own_reply(post: &serde_json::Value) -> Option<Fresh> {
     })
 }
 
+/// The posts (a Facebook post, an Instagram media, a Threads thread, a YouTube video) that still
+/// hold an unanswered comment from the last `ANSWERED_DAYS` days, at most `limit` a round,
+/// resuming after `cursor` (the last root a round read). The cursor that comes back is where this
+/// round ended, NULL when it reached the end, so the round after starts over and every such post
+/// comes round again. One read a post a round: `skip` are the posts the caller's normal pass read
+/// this round, and they are left out before the limit, so they cost the round nothing.
+pub(crate) async fn older_roots(
+    db: &impl ConnectionTrait,
+    account: Uuid,
+    (limit, skip): (i64, &[String]),
+    cursor: Option<&str>,
+) -> Result<(Vec<String>, Option<String>), DbErr> {
+    let mut roots = roots_between(db, account, limit, cursor, skip).await?;
+    // A cursor past the end starts the next round at the beginning, so a pass never idles.
+    if roots.is_empty() && cursor.is_some() {
+        roots = roots_between(db, account, limit, None, skip).await?;
+    }
+    let next = if roots.len() as i64 >= limit {
+        roots.last().cloned()
+    } else {
+        None
+    };
+    Ok((roots, next))
+}
+
+async fn roots_between(
+    db: &impl ConnectionTrait,
+    account: Uuid,
+    limit: i64,
+    after: Option<&str>,
+    skip: &[String],
+) -> Result<Vec<String>, DbErr> {
+    let rows = db
+        .query_all_raw(sql(
+            "SELECT root_remote_id AS id FROM inbox_items \
+             WHERE social_account_id = $1 AND kind = 'comment' AND replied_at IS NULL \
+             AND root_remote_id IS NOT NULL \
+             AND received_at > now() - make_interval(days => $2) \
+             AND ($3::text IS NULL OR root_remote_id > $3) \
+             AND root_remote_id <> ALL($5::text[]) \
+             GROUP BY root_remote_id ORDER BY root_remote_id LIMIT $4",
+            vec![
+                account.into(),
+                ANSWERED_DAYS.into(),
+                after.map(str::to_owned).into(),
+                limit.into(),
+                skip.to_vec().into(),
+            ],
+        ))
+        .await?;
+    rows.iter().map(|r| r.try_get("", "id")).collect()
+}
+
+/// Where the account's slow pass resumes (`older_cursor`): the last root it read, NULL at the end.
+pub(crate) async fn older_cursor(
+    db: &impl ConnectionTrait,
+    account: Uuid,
+) -> Result<Option<String>, DbErr> {
+    db.query_one_raw(sql(
+        "SELECT older_cursor FROM social_accounts WHERE id = $1",
+        vec![account.into()],
+    ))
+    .await?
+    .map(|r| r.try_get("", "older_cursor"))
+    .transpose()
+    .map(Option::flatten)
+}
+
+/// Keeps where the slow pass reached; NULL means the next round starts over.
+pub(crate) async fn keep_older(
+    db: &impl ConnectionTrait,
+    account: Uuid,
+    next: Option<&str>,
+) -> Result<(), DbErr> {
+    db.execute_raw(sql(
+        "UPDATE social_accounts SET older_cursor = $2 WHERE id = $1",
+        vec![account.into(), next.map(str::to_owned).into()],
+    ))
+    .await
+    .map(|_| ())
+}
+
+/// Whether the account's slow pass is due (not for `minutes`), stamping it when it is, so two
+/// instances never run one account's pass twice.
+pub(crate) async fn older_due(
+    db: &impl ConnectionTrait,
+    account: Uuid,
+    minutes: i32,
+) -> Result<bool, DbErr> {
+    let rows = db
+        .execute_raw(sql(
+            "UPDATE social_accounts SET older_at = now() WHERE id = $1 \
+             AND (older_at IS NULL OR older_at < now() - make_interval(mins => $2))",
+            vec![account.into(), minutes.into()],
+        ))
+        .await?;
+    Ok(rows.rows_affected() == 1)
+}
+
 /// The most posts read a round for `remember_posts`: two `getPosts` calls.
 const POSTS_A_ROUND: usize = 50;
 

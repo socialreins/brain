@@ -41,6 +41,8 @@ struct Mock {
     calls: Mutex<Vec<(String, String, String, Value)>>,
     /// Thread pages by `pageToken` ("" is the first).
     pages: Mutex<Vec<(String, Value)>>,
+    /// Thread pages of one video, by video id, for the slow pass over older videos.
+    videos: Mutex<std::collections::HashMap<String, Value>>,
     replies: Mutex<Value>,
 }
 
@@ -82,6 +84,14 @@ async fn handler(State(m): State<Arc<Mock>>, method: Method, uri: Uri, body: Byt
     }
     match (method.as_str(), path.as_str()) {
         ("GET", "/youtube/v3/commentThreads") => {
+            if let Some(video) = query
+                .split('&')
+                .find_map(|p| p.strip_prefix("videoId="))
+            {
+                let pages = m.videos.lock().unwrap();
+                let page = pages.get(video).cloned().unwrap_or(json!({"items": []}));
+                return Json(page).into_response();
+            }
             let token = query
                 .split('&')
                 .find_map(|p| p.strip_prefix("pageToken="))
@@ -297,6 +307,44 @@ impl Env {
             .unwrap()
             .unwrap();
         r.try_get("", "id").unwrap()
+    }
+    /// Another person's comment `20` days ago under `video`, as the sweep stores it.
+    async fn old_comment(&self, remote: &str, video: &str, answered: bool) {
+        self.sql(&format!(
+            "INSERT INTO inbox_items (id, team_id, social_account_id, platform, kind, remote_id, \
+             parent_remote_id, root_remote_id, author_id, text, received_at, replied_at) \
+             SELECT '{}', team_id, id, 'youtube', 'comment', '{remote}', '{video}', '{video}', \
+             'UCann', 'older', now() - interval '20 days', {} \
+             FROM social_accounts WHERE id = '{}'",
+            Uuid::now_v7(),
+            if answered { "now()" } else { "NULL" },
+            self.account
+        ))
+        .await;
+    }
+    /// Where the slow pass resumes.
+    async fn older_cursor(&self) -> Option<String> {
+        let r = self
+            .db
+            .query_one_raw(Statement::from_string(
+                DbBackend::Postgres,
+                format!(
+                    "SELECT older_cursor FROM social_accounts WHERE id = '{}'",
+                    self.account
+                ),
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        r.try_get("", "older_cursor").unwrap()
+    }
+    /// Makes the slow pass due again (it runs every 6 hours).
+    async fn reset_older(&self) {
+        self.sql(&format!(
+            "UPDATE social_accounts SET older_at = NULL WHERE id = '{}'",
+            self.account
+        ))
+        .await;
     }
     async fn cursor(&self) -> (bool, Option<String>) {
         let r = self
@@ -1010,4 +1058,70 @@ async fn a_dm_step_of_an_unscoped_automation_is_skipped_on_youtube_and_nothing_i
         (json!("skipped"), json!("youtube_no_dm")),
         "{runs}"
     );
+}
+
+#[tokio::test]
+#[serial]
+async fn the_slow_pass_reads_older_videos_where_the_channel_replied() {
+    let e = env(false).await;
+    e.put(json!({"enabled": true})).await.assert_status_ok();
+    // Six videos from 20 days ago, each still holding an unanswered comment; the mock answers
+    // each with the channel's own reply under that comment.
+    for n in 0..6 {
+        let video = format!("old_{n}");
+        let top = format!("{video}.T");
+        e.old_comment(&top, &video, false).await;
+        let mut page = json!({"items": [thread(&top, "ann", "older comment", 480, vec![
+            comment(&format!("{top}.R"), "us", "answered", 470, Some(&top))], 1)]});
+        page["items"][0]["snippet"]["videoId"] = json!(video);
+        e.mock.videos.lock().unwrap().insert(video, page);
+    }
+    // One whose only comment is answered here already: never read.
+    e.old_comment("old_9.T", "old_9", true).await;
+    e.mock
+        .videos
+        .lock()
+        .unwrap()
+        .insert("old_9".into(), json!({"items": []}));
+
+    let asked = |video: &str| {
+        e.mock
+            .seen("GET", "/youtube/v3/commentThreads")
+            .iter()
+            .filter(|(q, _)| q.contains(&format!("videoId={video}")))
+            .count()
+    };
+
+    e.tick().await;
+    for n in 0..5 {
+        assert_eq!(asked(&format!("old_{n}")), 1, "old_{n}");
+    }
+    // Five a round: the sixth waits, and the answered one is never read.
+    assert_eq!(asked("old_5"), 0);
+    assert_eq!(asked("old_9"), 0);
+    // The channel's own reply there answers the comment it is under, as history.
+    let row =
+        e.db.query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            format!(
+                "SELECT replied_at IS NOT NULL AS ok, automated_at IS NOT NULL AS auto \
+                 FROM inbox_items WHERE social_account_id = '{}' AND remote_id = 'old_0.T'",
+                e.account
+            ),
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(row.try_get::<bool>("", "ok").unwrap());
+    // The cursor says where the round stopped.
+    assert_eq!(e.older_cursor().await, Some("old_4".to_owned()));
+    // Not due again for 6 hours.
+    e.tick().await;
+    assert_eq!(asked("old_5"), 0);
+    // The next round resumes at the sixth, then starts over after it.
+    e.reset_older().await;
+    e.tick().await;
+    assert_eq!(asked("old_5"), 1);
+    assert_eq!(asked("old_9"), 0);
+    assert_eq!(e.older_cursor().await, None);
 }

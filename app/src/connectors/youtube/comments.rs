@@ -81,6 +81,17 @@ fn comment(v: &Value, video: Option<&str>, parent: Option<&str>) -> Option<Comme
     })
 }
 
+/// A `commentThreads.list` answer as its threads, newest first.
+fn threads_of(body: &Value) -> Threads {
+    Threads {
+        items: body["items"]
+            .as_array()
+            .map(|a| a.iter().filter_map(thread).collect())
+            .unwrap_or_default(),
+        next: body["nextPageToken"].as_str().map(str::to_owned),
+    }
+}
+
 fn thread(v: &Value) -> Option<Thread> {
     let video = v["snippet"]["videoId"].as_str().filter(|i| video_id(i));
     let top = comment(&v["snippet"]["topLevelComment"], video, video)?;
@@ -138,13 +149,29 @@ impl YouTube {
         let body = self
             .list_as("commentThreads", &params, "Comments", token)
             .await?;
-        Ok(Threads {
-            items: body["items"]
-                .as_array()
-                .map(|a| a.iter().filter_map(thread).collect())
-                .unwrap_or_default(),
-            next: body["nextPageToken"].as_str().map(str::to_owned),
-        })
+        Ok(threads_of(&body))
+    }
+
+    /// One page (100) of the comment threads on one video, newest first (1 quota unit), for the
+    /// slow pass over an older video whose comments were never reached by the channel sweep.
+    pub async fn video_threads(
+        &self,
+        token: &str,
+        video: &str,
+        page: Option<&str>,
+    ) -> Result<Threads, PostError> {
+        let mut params = vec![
+            ("part", "snippet,replies"),
+            ("videoId", video),
+            ("maxResults", "100"),
+            ("order", "time"),
+            ("textFormat", "plainText"),
+        ];
+        params.extend(page.map(|p| ("pageToken", p)));
+        let body = self
+            .list_as("commentThreads", &params, "Comments", token)
+            .await?;
+        Ok(threads_of(&body))
     }
 
     /// Every reply under a top-level comment, oldest first (1 unit a page of 100; one page is
