@@ -30,6 +30,9 @@ pub struct Model {
     pub require_approval: bool,
     /// "Pause all automations": none of the team's automations send while it is on.
     pub automations_paused: bool,
+    /// A like (or reaction) a person leaves on a reply we sent answers its comment
+    /// (`inbox::liked_reply_answers`). Off by default.
+    pub likes_answer: bool,
     /// An admin took the team's public wall down (`/wall/<team>`): it answers `404` until an
     /// admin brings it back. The team cannot clear it.
     pub wall_hidden: bool,
