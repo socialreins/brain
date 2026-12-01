@@ -195,7 +195,8 @@ pub const TEAM_PARTS: &[Part] = &[
          created_at, updated_at",
         "team_id, access_token, token_expires_at, meta, notifications_seen_at, messages_seen_at, \
          inbox_error_at, notifications_cursor, notifications_pending_at, messages_resume_at, \
-         inbox_retry_at, meta_synced_at, threads_synced_at, threads_full_at, inbox_read_at", TEAM),
+         inbox_retry_at, meta_synced_at, threads_synced_at, threads_full_at, inbox_read_at, \
+         older_cursor, older_at", TEAM),
     keyed(part("account_sets", "social_account_social_set", "social_account_id, social_set_id", "",
         "social_account_id IN (SELECT id FROM social_accounts WHERE team_id = $1)"),
         "social_account_id::text || social_set_id::text"),

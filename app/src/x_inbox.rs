@@ -18,6 +18,12 @@
 //!
 //! With `BILLING_ENABLED` the team pays in its `x` credits too: 1 per reply, DM or action, and 1
 //! for every `READS_PER_CREDIT` items read. Amounts here are millionths of a US dollar.
+//!
+//! X has no slow pass over older posts, unlike Threads, Instagram, Facebook and YouTube: the
+//! mentions timeline is the only read already paid for, it goes forward from `mentions_since_id`,
+//! and the replies under an older post of the account need `search/recent` or a conversation call
+//! of their own, a paid read per post. A reply written under an old post is seen only when it also
+//! @s the account, which the mentions read then brings in.
 use std::sync::LazyLock;
 
 use chrono::{DateTime, Datelike, Duration, Utc};

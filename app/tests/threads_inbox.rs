@@ -335,6 +335,61 @@ impl Env {
             .unwrap();
         r.try_get("", "meta").unwrap()
     }
+    /// Another person's reply `days` days ago under `root`, as a pass stores it.
+    async fn old_reply(&self, remote: &str, root: &str, days: i64, answered: bool) {
+        self.sql(&format!(
+            "INSERT INTO inbox_items (id, team_id, social_account_id, platform, kind, remote_id, \
+             parent_remote_id, root_remote_id, author_id, author_handle, text, received_at, \
+             replied_at) VALUES ('{}', '{}', '{}', 'threads', 'comment', '{remote}', '{root}', \
+             '{root}', 'ann', 'ann', 'older', now() - interval '{days} days', {})",
+            Uuid::now_v7(),
+            self.team,
+            self.account,
+            if answered { "now()" } else { "NULL" }
+        ))
+        .await;
+    }
+    /// Whether the item `remote` holds the account's answer.
+    async fn replied(&self, remote: &str) -> bool {
+        let r = self
+            .db
+            .query_one_raw(Statement::from_string(
+                DbBackend::Postgres,
+                format!(
+                    "SELECT replied_at IS NOT NULL AS ok FROM inbox_items \
+                     WHERE social_account_id = '{}' AND remote_id = '{remote}'",
+                    self.account
+                ),
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        r.try_get("", "ok").unwrap()
+    }
+    /// Where the slow pass resumes.
+    async fn older_cursor(&self) -> Option<String> {
+        let r = self
+            .db
+            .query_one_raw(Statement::from_string(
+                DbBackend::Postgres,
+                format!(
+                    "SELECT older_cursor FROM social_accounts WHERE id = '{}'",
+                    self.account
+                ),
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        r.try_get("", "older_cursor").unwrap()
+    }
+    /// Makes the slow pass due again (it runs every 6 hours).
+    async fn reset_older(&self) {
+        self.sql(&format!(
+            "UPDATE social_accounts SET older_at = NULL WHERE id = '{}'",
+            self.account
+        ))
+        .await;
+    }
     async fn post(&self, path: &str, body: Value) -> axum_test::TestResponse {
         self.s
             .post(path)
@@ -1247,4 +1302,56 @@ async fn a_cut_off_post_is_settled_by_looking_at_the_account() {
         e.mock.seen("POST", "/v1.0/1/threads").is_empty(),
         "nothing was published"
     );
+}
+
+#[tokio::test]
+#[serial]
+async fn the_slow_pass_reads_the_older_posts_where_the_account_replied() {
+    let env = env().await;
+    // Six threads from 20 days ago, each still holding an unanswered reply; the mock answers
+    // each with the account's own reply under that person's reply.
+    for n in 600..606 {
+        let root = n.to_string();
+        env.old_reply(&format!("c-{root}"), &root, 20, false).await;
+        env.mock.conversations.lock().unwrap().insert(
+            root.clone(),
+            json!({"data": [reply(&format!("own-{root}"), "us", &format!("c-{root}"), 60 * 24 * 9)]}),
+        );
+    }
+    // One whose only reply is answered here already: never read.
+    env.old_reply("c-610", "610", 20, true).await;
+    env.mock
+        .conversations
+        .lock()
+        .unwrap()
+        .insert("610".into(), json!({"data": []}));
+
+    let asked = |root: &str| {
+        env.mock
+            .seen("GET", &format!("/v1.0/{root}/conversation"))
+            .len()
+    };
+
+    env.tick(false).await;
+    // Five a round, the budget of one tick.
+    for root in ["600", "601", "602", "603", "604"] {
+        assert_eq!(asked(root), 1, "{root}");
+    }
+    assert_eq!(asked("605"), 0);
+    assert_eq!(asked("610"), 0);
+    // The reply the account wrote there answers the person's reply it is under.
+    assert!(env.replied("c-600").await);
+    assert_eq!(env.older_cursor().await, Some("604".to_owned()));
+    // Not due again for 6 hours.
+    env.tick(false).await;
+    assert_eq!(asked("605"), 0);
+    // The next round resumes at the sixth, then starts over after it.
+    env.reset_older().await;
+    env.tick(false).await;
+    assert_eq!(asked("605"), 1);
+    for root in ["600", "601", "602", "603", "604"] {
+        assert_eq!(asked(root), 1, "{root}");
+    }
+    assert_eq!(asked("610"), 0);
+    assert_eq!(env.older_cursor().await, None);
 }

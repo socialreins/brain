@@ -18,7 +18,12 @@
 //!   the next interval and is never retried in a loop; five in a row pause the channel (`errors`).
 //!
 //! A first read goes back `inbox::FIRST_DAYS` and stores what it finds as already automated, so
-//! no automation answers old comments. YouTube's developer policy allows stored API data 30 days
+//! no automation answers old comments. A sweep moves back from the newest thread, so a comment on
+//! an older video is never reached: a slow pass every 6 hours reads one page of threads on up to 5
+//! videos that still hold an unanswered comment from the last 30 days (`inbox::older_roots`,
+//! resumed after `older_cursor`, never on a video the sweep just read), after the sweep, for the
+//! channel's own replies there.
+//! YouTube's developer policy allows stored API data 30 days
 //! before it must be refreshed or deleted: `purge` deletes comments, thread counts, video titles
 //! and contact names older than that.
 use std::{
@@ -61,6 +66,12 @@ const MAX_PAGES: usize = 5;
 const READ_LIMIT: Wait = Wait::from_secs(20);
 /// Threads one tick may read in full (1 unit each) because their reply count changed.
 const MAX_REPLY_READS: usize = 10;
+/// The slow pass over older videos: every 6 hours, at most `OLDER_VIDEOS` of the videos whose
+/// unanswered comment the sweep never reached (one page of threads each, 1 unit), within
+/// `OLDER_LIMIT`. It runs after the sweep, so it never delays it.
+const OLDER_EVERY_MINUTES: i32 = 360;
+const OLDER_VIDEOS: i64 = 5;
+const OLDER_LIMIT: Wait = Wait::from_secs(15);
 /// A video title is read again after this many days (a title can change).
 const VIDEO_DAYS: i64 = 7;
 /// YouTube's rule for stored API data.
@@ -302,6 +313,8 @@ struct Round {
     /// Read again at the next tick, not after the interval.
     soon: bool,
     videos: Vec<String>,
+    /// The videos whose comment threads this sweep read, so the slow pass after it skips them.
+    swept: Vec<String>,
     reply_reads: usize,
     /// Units this round may spend: what is left of the channel's day and of every channel's share.
     limit: i32,
@@ -399,18 +412,28 @@ impl Sweep<'_> {
     }
 
     /// Stores a page of threads, oldest first, reading again (1 unit) the ones whose replies
-    /// YouTube did not send in full and whose count changed.
-    async fn threads(&self, round: &mut Round, page: &[Thread]) -> Result<(), Stop> {
+    /// YouTube did not send in full and whose count changed. `follow`: the sweep follows those
+    /// replies; the slow pass over older videos reads only what the page sent inline.
+    async fn threads(&self, round: &mut Round, page: &[Thread], follow: bool) -> Result<(), Stop> {
         let known = seen(&self.app.db, self.account.id, page).await?;
         for t in page.iter().rev() {
             self.keep(round, &t.comment).await?;
+            if let Some(v) = t
+                .comment
+                .video
+                .as_ref()
+                .filter(|v| !round.swept.contains(v))
+            {
+                round.swept.push(v.clone());
+            }
             let mut replies = t.replies.clone();
             let total = t.total_replies as usize;
             let changed = known
                 .get(&t.comment.id)
                 .map_or(total > 0, |n| *n as usize != total);
             let mut complete = replies.len() >= total;
-            if changed
+            if follow
+                && changed
                 && !complete
                 && round.reply_reads < MAX_REPLY_READS
                 && self.started.elapsed() < READ_LIMIT
@@ -471,7 +494,7 @@ impl Sweep<'_> {
             if round.pending.is_none() {
                 round.pending = r.items.first().map(|t| t.comment.at);
             }
-            self.threads(round, &r.items).await?;
+            self.threads(round, &r.items, true).await?;
             let reached = r.items.last().is_none_or(|t| t.comment.at <= cursor);
             match r.next {
                 Some(next) if !reached => page = Some(next),
@@ -754,6 +777,109 @@ async fn poll(app: &AppState, id: Uuid) -> Result<(), DbErr> {
         if let Err(e) = automations::run(app, &account, item).await {
             tracing::error!(error = %e, item = %item.id, "youtube automations failed");
         }
+    }
+    // The slow pass over older videos, after the sweep and its automations; its failure is its own.
+    if let Err(e) = older(app, &account, &round.swept).await {
+        tracing::warn!(error = %e, account = %id, "youtube older read failed");
+    }
+    Ok(())
+}
+
+/// The slow pass: every `OLDER_EVERY_MINUTES`, one page of comment threads on a few videos that
+/// still hold an unanswered comment from the last `inbox::ANSWERED_DAYS` days, for the channel's
+/// own replies there and any comment the sweep never reached. `skip` are the videos the sweep read
+/// this round, never read twice. A saved cursor (`older_cursor`) resumes the next round,
+/// `OLDER_VIDEOS` bounds one round. Units are the channel's own, under its daily and every
+/// channel's share.
+async fn older(
+    app: &AppState,
+    account: &social_accounts::Model,
+    skip: &[String],
+) -> Result<(), DbErr> {
+    let db = &app.db;
+    let Some(s) = load(db, account.id).await? else {
+        return Ok(());
+    };
+    if !s.enabled || s.paused_reason.is_some() {
+        return Ok(());
+    }
+    if !inbox::older_due(db, account.id, OLDER_EVERY_MINUTES).await? {
+        return Ok(());
+    }
+    let cursor = inbox::older_cursor(db, account.id).await?;
+    let (videos, next) =
+        inbox::older_roots(db, account.id, (OLDER_VIDEOS, skip), cursor.as_deref()).await?;
+    inbox::keep_older(db, account.id, next.as_deref()).await?;
+    if videos.is_empty() {
+        return Ok(());
+    }
+    let token = match controllers::youtube::fresh_token(app, account).await {
+        Ok(t) => t,
+        Err(e) => return on_error(db, account.id, e).await,
+    };
+    let shared_left = app.youtube.inbox_units - shared_used(db).await?;
+    let mut round = Round {
+        limit: i64::from(s.daily_units - s.units_today)
+            .min(shared_left)
+            .clamp(0, i32::MAX.into()) as i32,
+        ..Round::default()
+    };
+    let sweep = Sweep {
+        app,
+        account,
+        token: &token,
+        s: &s,
+        started: Instant::now(),
+        floor: (Utc::now() - Duration::days(i64::from(inbox::ANSWERED_DAYS))).fixed_offset(),
+        // Old comments are history: stored automated, never answered by an automation.
+        first: true,
+    };
+    let mut stop = None;
+    for video in videos {
+        if sweep.started.elapsed() > OLDER_LIMIT {
+            break;
+        }
+        if let Err(e) = round.room() {
+            stop = Some(e);
+            break;
+        }
+        round.units += 1; // YouTube charges a refused call too
+        match app.youtube.video_threads(&token, &video, None).await {
+            Ok(page) => {
+                if let Err(e) = sweep.threads(&mut round, &page.items, false).await {
+                    stop = Some(e);
+                    break;
+                }
+            }
+            // A video gone or with comments off is its own; quota and a dead token end the pass.
+            Err(e @ PostError::Failed(_)) if matches!(&e, PostError::Failed(w) if is_quota(w)) => {
+                stop = Some(Stop::Api(e));
+                break;
+            }
+            Err(PostError::Reconnect) => {
+                stop = Some(Stop::Api(PostError::Reconnect));
+                break;
+            }
+            Err(e) => {
+                tracing::warn!(account = %account.id, video = %video, error = ?e,
+                    "youtube older video not read");
+            }
+        }
+    }
+    db.execute_raw(sql(
+        &format!(
+            "UPDATE youtube_inbox SET \
+             units_today = (CASE WHEN period < {TODAY} THEN 0 ELSE units_today END) + $2, \
+             period = {TODAY}, updated_at = now() WHERE social_account_id = $1"
+        ),
+        vec![account.id.into(), round.units.into()],
+    ))
+    .await?;
+    match stop {
+        None => {}
+        Some(Stop::Db(e)) => return Err(e),
+        Some(Stop::Budget) => pause(db, account.id, "budget", None).await?,
+        Some(Stop::Api(e)) => on_error(db, account.id, e).await?,
     }
     Ok(())
 }

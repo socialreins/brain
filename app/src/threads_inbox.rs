@@ -8,6 +8,9 @@
 //!   replies under those that have any;
 //! - an hourly pass reads the whole 7 days again (the gap recovery), and probes that
 //!   `threads_read_replies` was granted (a reply to a post older than 7 days is not read);
+//! - a slow pass every 6 hours reads up to 5 conversations of posts that still hold an unanswered
+//!   reply from the last 30 days (`inbox::older_roots`, resumed after `older_cursor`, leaving out
+//!   the posts the pass above just read), right after it, for the replies the account wrote there;
 //! - a new connection (`threads_synced_at` null) reads the 7 days once and stores everything as
 //!   already automated, and so does any item older than a day when it is first read, so no
 //!   automation answers old ones.
@@ -58,6 +61,13 @@ static SLOTS: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(READ_SLOTS))
 const FULL_EVERY_MINUTES: i64 = 60;
 /// A fast pass reads this many days of posts; a full or first pass `inbox::FIRST_DAYS`.
 const FAST_DAYS: i64 = 2;
+/// The slow pass over older posts runs this often, reads at most `OLDER_POSTS` of them a round,
+/// `OLDER_PAGES` pages each, and never takes longer than `OLDER_BUDGET`: it runs after the fast
+/// pass and its own budget, so a book of old posts never holds up a new reply.
+const OLDER_EVERY_MINUTES: i32 = 360;
+const OLDER_POSTS: i64 = 5;
+const OLDER_PAGES: usize = 2;
+const OLDER_BUDGET: Wait = Wait::from_secs(15);
 /// Longest one account's read takes; what it did not reach waits for the next pass.
 const READ_BUDGET: Wait = Wait::from_secs(25);
 /// Pages one list is followed for, and the most posts whose replies one pass reads.
@@ -232,15 +242,16 @@ fn denied(account: &social_accounts::Model, key: &str) -> bool {
 }
 
 /// The account's replies and mentions of the last days, stored; the new items an automation may
-/// still answer (younger than a day, and not the first read of the account).
-/// `first`: the account was never read. `full`: read the whole window, not the last 2 days.
+/// still answer (younger than a day, and not the first read of the account), and the posts whose
+/// conversations this pass read. `first`: the account was never read. `full`: read the whole
+/// window, not the last 2 days.
 pub async fn read(
     app: &AppState,
     account: &social_accounts::Model,
     (first, full): (bool, bool),
-) -> Result<Vec<inbox_items::Model>, DbErr> {
+) -> Result<(Vec<inbox_items::Model>, Vec<String>), DbErr> {
     let Some(token) = inbox::secret(app, account) else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     };
     let deadline = Instant::now() + READ_BUDGET;
     let days = if first || full {
@@ -268,7 +279,7 @@ pub async fn read(
     if (first || full) && !denied(account, "replies_denied") {
         if let Err(e) = t.probe_replies(user, &token).await {
             if failed(app, account, "probe", &e).await? {
-                return Ok(Vec::new());
+                return Ok((Vec::new(), Vec::new()));
             }
         }
     }
@@ -297,7 +308,7 @@ pub async fn read(
                 }
                 Err(e) => {
                     if failed(app, account, "mentions", &e).await? {
-                        return Ok(Vec::new());
+                        return Ok((Vec::new(), Vec::new()));
                     }
                     break;
                 }
@@ -319,7 +330,7 @@ pub async fn read(
             Ok(p) => p,
             Err(e) => {
                 if failed(app, account, "posts", &e).await? {
-                    return Ok(Vec::new());
+                    return Ok((Vec::new(), Vec::new()));
                 }
                 break;
             }
@@ -339,6 +350,8 @@ pub async fn read(
             break;
         }
     }
+    // What this pass read, so the slow pass after it never reads one of them again.
+    let read: Vec<String> = posts.clone();
     if !denied(account, "replies_denied") {
         for post in &posts {
             if Instant::now() >= deadline {
@@ -360,7 +373,8 @@ pub async fn read(
                     }
                     Err(e) => {
                         if failed(app, account, "replies", &e).await? {
-                            return store(app, account, found, first).await;
+                            let items = store(app, account, found, first).await?;
+                            return Ok((items, read));
                         }
                         break;
                     }
@@ -381,7 +395,81 @@ pub async fn read(
             );
         }
     }
-    store(app, account, found, first).await
+    let items = store(app, account, found, first).await?;
+    Ok((items, read))
+}
+
+/// The slow pass: every `OLDER_EVERY_MINUTES`, the conversations of a few posts that still hold
+/// an unanswered reply from the last `inbox::ANSWERED_DAYS` days, for the replies the account
+/// wrote on Threads there and any reply the fast pass never reached. `skip` are the posts the
+/// fast pass read this round, never read twice. A saved cursor (`older_cursor`) resumes the next
+/// round, `OLDER_POSTS` bounds one round and `OLDER_BUDGET` its time. It runs after the fast pass
+/// has stored and handed its items on, so it never delays it. The new items an automation may
+/// answer, as the fast pass gives them.
+pub async fn older(
+    app: &AppState,
+    account: &social_accounts::Model,
+    skip: &[String],
+) -> Result<Vec<inbox_items::Model>, DbErr> {
+    if denied(account, "replies_denied") {
+        return Ok(Vec::new());
+    }
+    if !inbox::older_due(&app.db, account.id, OLDER_EVERY_MINUTES).await? {
+        return Ok(Vec::new());
+    }
+    let Some(token) = inbox::secret(app, account) else {
+        return Ok(Vec::new());
+    };
+    let cursor = inbox::older_cursor(&app.db, account.id).await?;
+    let (posts, next) =
+        inbox::older_roots(&app.db, account.id, (OLDER_POSTS, skip), cursor.as_deref()).await?;
+    inbox::keep_older(&app.db, account.id, next.as_deref()).await?;
+    let deadline = Instant::now() + OLDER_BUDGET;
+    let mut found = Found::default();
+    for post in posts {
+        if Instant::now() >= deadline {
+            tracing::warn!(account = %account.id, "threads older read out of time");
+            break;
+        }
+        let mut all: Vec<Value> = Vec::new();
+        let mut after: Option<String> = None;
+        let mut stop = false;
+        for _ in 0..OLDER_PAGES {
+            match app
+                .threads
+                .conversation(&token, &post, after.as_deref())
+                .await
+            {
+                Ok(page) => {
+                    all.extend(page["data"].as_array().cloned().unwrap_or_default());
+                    after = text(&page["paging"]["cursors"], "after")
+                        .filter(|_| page["paging"]["next"].is_string());
+                }
+                // One post gone or refused leaves the others to read; a dead token ends the pass.
+                Err(e) => {
+                    stop = failed(app, account, "older", &e).await?;
+                    break;
+                }
+            }
+            if after.is_none() {
+                break;
+            }
+        }
+        found.items.extend(
+            replies_to_us(&post, &all)
+                .iter()
+                .filter_map(|r| fresh(r, "comment")),
+        );
+        found.own.extend(
+            all.iter()
+                .filter(|r| r["is_reply_owned_by_me"] == true)
+                .filter_map(|r| fresh(r, "comment")),
+        );
+        if stop {
+            break;
+        }
+    }
+    store(app, account, found, false).await
 }
 
 /// Stores what a pass found, oldest first, and gives back the new items an automation may
@@ -459,6 +547,19 @@ pub async fn captions(app: &AppState, account: &social_accounts::Model) -> Resul
     Ok(read)
 }
 
+/// Runs the automations of the items a pass found, in the background, so a reply goes out after
+/// about 30 seconds without holding up the next account (nor this slot).
+fn hand_on(app: &AppState, account: &social_accounts::Model, items: Vec<inbox_items::Model>) {
+    let (app, account) = (app.clone(), account.clone());
+    tokio::spawn(async move {
+        for item in items {
+            if let Err(e) = automations::run(&app, &account, &item).await {
+                tracing::error!(error = %e, item = %item.id, "automations failed");
+            }
+        }
+    });
+}
+
 /// One tick: rounds of due accounts, oldest read first, until none is due or `TICK_BUDGET` is
 /// spent. A round claims at most `READ_CHUNK` accounts (never read, or not for 5 minutes) that
 /// are not known to need a reconnect or the replies permission, by stamping them so a second
@@ -513,14 +614,16 @@ async fn round(app: &AppState) -> Result<usize, DbErr> {
             match read(&app, &account, (first, full)).await {
                 // A reply goes out after about 30 seconds, so the sends do not hold up the next
                 // account (nor this slot).
-                Ok(items) => {
-                    tokio::spawn(async move {
-                        for item in items {
-                            if let Err(e) = automations::run(&app, &account, &item).await {
-                                tracing::error!(error = %e, item = %item.id, "automations failed");
-                            }
+                Ok((items, read)) => {
+                    hand_on(&app, &account, items);
+                    // The slow pass over older posts only after the fast one is stored and handed
+                    // on, so a book of old posts never holds up a new reply.
+                    match older(&app, &account, &read).await {
+                        Ok(late) => hand_on(&app, &account, late),
+                        Err(e) => {
+                            tracing::warn!(error = %e, account = %id, "threads older read failed")
                         }
-                    });
+                    }
                 }
                 Err(e) => tracing::error!(error = %e, account = %id, "threads read failed"),
             }
