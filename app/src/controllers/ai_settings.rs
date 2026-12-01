@@ -1,7 +1,8 @@
 //! A team's AI settings (decision 0024 in ArchBoss): the source of every AI call (`off` until
 //! the team turns it on, `ours` for our key, `own` for the team's key, see `ai_key`), the team's
 //! tone, and the features. The first feature is Comment replies: `suggest` gives a member 3 to 5
-//! reply suggestions for one comment (`POST /v1/inbox-items/{id}/suggestions`), nothing sent;
+//! reply suggestions for one comment, mention or DM (`POST /v1/inbox-items/{id}/suggestions`),
+//! nothing sent;
 //! `auto` also replies to comments by itself, as one automation these settings own (an
 //! `ai_reply_publicly` on every account, 10 minute cool-down, run after the team's other
 //! automations and, unless `skip_handled` is off, never on a comment one of them handled).
@@ -397,12 +398,14 @@ pub struct Suggestions {
     pub model: Option<String>,
 }
 
-/// The post a comment is under and the earlier messages of its thread, ours included.
+/// The post a comment is under and the earlier messages of its thread, ours included; for a DM,
+/// the earlier messages of its conversation instead (a DM has no post).
 async fn context_of(
     db: &impl ConnectionTrait,
     item: &inbox_items::Model,
 ) -> Result<ai::Context, DbErr> {
     let mut ctx = ai::Context::default();
+    let dm = item.kind == "dm";
     if let Some(post) = item.post_id {
         let found = posts::Entity::find_by_id(post)
             .filter(posts::Column::TeamId.eq(item.team_id))
@@ -426,24 +429,41 @@ async fn context_of(
             ctx.caption = Some(p.body);
         }
     }
-    let Some(root) = item.root_remote_id.as_deref() else {
-        return Ok(ctx);
+    let earlier = if dm {
+        let Some(contact) = item.contact_id else {
+            return Ok(ctx);
+        };
+        inbox_items::Entity::find()
+            .filter(inbox_items::Column::SocialAccountId.eq(item.social_account_id))
+            .filter(inbox_items::Column::Kind.eq("dm"))
+            .filter(inbox_items::Column::ContactId.eq(contact))
+            .filter(inbox_items::Column::Id.ne(item.id))
+            .filter(inbox_items::Column::ReceivedAt.lte(item.received_at))
+            .order_by_desc(inbox_items::Column::ReceivedAt)
+            .limit(ai::MAX_THREAD as u64)
+            .all(db)
+            .await?
+    } else {
+        let Some(root) = item.root_remote_id.as_deref() else {
+            return Ok(ctx);
+        };
+        inbox_items::Entity::find()
+            .filter(inbox_items::Column::SocialAccountId.eq(item.social_account_id))
+            .filter(inbox_items::Column::RootRemoteId.eq(root))
+            .filter(inbox_items::Column::Id.ne(item.id))
+            .filter(inbox_items::Column::ReceivedAt.lte(item.received_at))
+            .order_by_desc(inbox_items::Column::ReceivedAt)
+            .limit(ai::MAX_THREAD as u64)
+            .all(db)
+            .await?
     };
-    let mut earlier = inbox_items::Entity::find()
-        .filter(inbox_items::Column::SocialAccountId.eq(item.social_account_id))
-        .filter(inbox_items::Column::RootRemoteId.eq(root))
-        .filter(inbox_items::Column::Id.ne(item.id))
-        .filter(inbox_items::Column::ReceivedAt.lte(item.received_at))
-        .order_by_desc(inbox_items::Column::ReceivedAt)
-        .limit(ai::MAX_THREAD as u64)
-        .all(db)
-        .await?;
+    let mut earlier = earlier;
     earlier.reverse();
     let mut ids: Vec<Uuid> = earlier.iter().map(|i| i.id).collect();
     ids.push(item.id);
     let ours = inbox_replies::Entity::find()
         .filter(inbox_replies::Column::InboxItemId.is_in(ids))
-        .filter(inbox_replies::Column::Kind.eq("public"))
+        .filter(inbox_replies::Column::Kind.eq(if dm { "dm" } else { "public" }))
         .order_by_asc(inbox_replies::Column::CreatedAt)
         .all(db)
         .await?;
@@ -457,12 +477,37 @@ async fn context_of(
     Ok(ctx)
 }
 
-/// 3 to 5 reply suggestions for a comment or mention, written by AI from the comment, its post's
-/// caption and media, the earlier messages of its thread and the team's tone. Nothing is sent: a
-/// person picks one, edits it and sends it. Every member, when the team's Comment replies are on.
-/// One AI call, paid like any other (`automations::ai_pay`); a call that gave nothing usable is
-/// given back. `422` `not_a_comment`, `ai_off`, `feature_off`, `no_ai_key`; `402
-/// no_ai_credits`; `429` `ai_daily_cap` or `rate_limited`; `502 ai_failed`.
+/// Why a DM reply to `item` would be refused right now, as `inbox::send` finds it, or `None`
+/// when a message could go. The same codes a person's DM reply gives.
+async fn dm_refusal(
+    app: &AppState,
+    account: &social_accounts::Model,
+    item: &inbox_items::Model,
+) -> Result<Option<&'static str>, DbErr> {
+    let code = match account.provider.as_str() {
+        "threads" => Some("threads_no_dm"),
+        "youtube" => Some("youtube_no_dm"),
+        "linkedin" => Some("linkedin_no_dm"),
+        "bluesky" if !account.dm_access => Some("no_dm_access"),
+        "x" if !crate::connectors::x::inbox::Granted::of(account.meta["scope"].as_str()).dms => {
+            Some("x_reconnect_required")
+        }
+        "facebook" | "instagram" => crate::meta_inbox::dm_refusal(app, account, item).await?,
+        "bluesky" | "x" => None,
+        _ => Some("unsupported_platform"),
+    };
+    Ok(code)
+}
+
+/// 3 to 5 reply suggestions for a comment, mention or DM, written by AI from the comment (its
+/// post's caption and media, the earlier messages of its thread) or the DM (its conversation)
+/// and the team's tone. Nothing is sent: a person picks one, edits it and sends it. Every
+/// member, when the team's Comment replies are on. One AI call, paid like any other
+/// (`automations::ai_pay`); a call that gave nothing usable is given back. `422`
+/// `not_a_comment` (a like, a follow or anything else that is not a reply), a DM's refusal as
+/// its reply gives it (`threads_no_dm`, `no_dm_access`, `outside_window`, ...), `ai_off`,
+/// `feature_off`, `no_ai_key`; `402 no_ai_credits`; `429` `ai_daily_cap` or `rate_limited`;
+/// `502 ai_failed`.
 #[utoipa::path(post, path = "/inbox-items/{id}/suggestions", tag = "inbox",
     request_body = SuggestInput, params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 200, body = Suggestions), (status = 401, body = Error),
@@ -497,9 +542,11 @@ async fn suggest(
         Ok(None) => return reply(StatusCode::NOT_FOUND, "not_found"),
         Err(e) => return internal(e, "inbox item read"),
     };
-    if !matches!(item.kind.as_str(), "comment" | "mention") {
-        return unprocessable("not_a_comment");
-    }
+    let via = match item.kind.as_str() {
+        "comment" | "mention" => Via::Public,
+        "dm" => Via::Dm,
+        _ => return unprocessable("not_a_comment"),
+    };
     let settings = match row_of(&app.db, t.team.id).await {
         Ok(r) => r,
         Err(e) => return internal(e, "ai settings read"),
@@ -512,6 +559,14 @@ async fn suggest(
     }
     if !app.live_limiter.hit(&app.db, t.current.0.id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+    }
+    // A DM has to be one a reply could go to: the same reasons a person's reply gives.
+    if via == Via::Dm {
+        match dm_refusal(&app, &account, &item).await {
+            Ok(None) => {}
+            Ok(Some(code)) => return unprocessable(code),
+            Err(e) => return internal(e, "suggestion dm check"),
+        }
     }
     let ctx = match context_of(&app.db, &item).await {
         Ok(c) => c,
@@ -533,14 +588,23 @@ async fn suggest(
     };
     let tone = settings.tone.unwrap_or_default();
     let name = rules::safe_name(item.author_name.as_deref());
-    let limit = ai::budget(&account.provider, Via::Public);
-    let (system, user) = ai::suggest_prompt(
-        &tone,
-        (&item.text, name.as_deref()),
-        (&account.provider, limit),
-        &ctx,
-        &input.previous,
-    );
+    let limit = ai::budget(&account.provider, via);
+    let (system, user) = match via {
+        Via::Public => ai::suggest_prompt(
+            &tone,
+            (&item.text, name.as_deref()),
+            (&account.provider, limit),
+            &ctx,
+            &input.previous,
+        ),
+        Via::Dm => ai::suggest_dm_prompt(
+            &tone,
+            (&item.text, name.as_deref()),
+            (&account.provider, limit),
+            &ctx,
+            &input.previous,
+        ),
+    };
     // An address may come from the tone or the caption, as the person can see them.
     let allowed = format!("{tone}\n{}", ctx.caption.as_deref().unwrap_or_default());
     let shown: Vec<String> = input.previous.iter().map(|p| p.to_lowercase()).collect();
@@ -552,7 +616,7 @@ async fn suggest(
                 let low = s.to_lowercase();
                 let usable = !ai::invents_link(&s, &allowed)
                     && !ai::repeats_prompt(&s, &tone)
-                    && inbox::fits_for(&account, Via::Public, &s)
+                    && inbox::fits_for(&account, via, &s)
                     && !seen.contains(&low);
                 if usable && out.len() < ai::SUGGESTIONS {
                     seen.push(low);

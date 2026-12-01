@@ -50,9 +50,11 @@ cargo run -p socialreins-brain
   call of a team (automations, suggestions, and any new AI feature: never call `Ai::write` around it). `GET
   /v1/team/ai` (every member; the key only for owners and admins; `usage` is the last 24 hours on our key with
   billing off), `PUT` (owners and admins). The feature Comment replies: `suggest` lets any member ask `POST
-  /v1/inbox-items/{id}/suggestions` (a comment or mention, 1 to 5 replies from the comment, its post's caption and
-  image descriptions, up to 6 earlier messages of its thread and the team's `tone`; nothing is sent; a call with
-  nothing usable is given back), `auto` also runs one automation the settings own (`team_ai.auto_automation_id`:
+  /v1/inbox-items/{id}/suggestions` (a comment, mention or DM, 1 to 5 replies from the comment, its post's caption
+  and image descriptions, up to 6 earlier messages of its thread, or from a DM's conversation, and the team's `tone`;
+  a DM's prompt says the reply is a private message and the item's DM reply refusals apply, such as
+  `threads_no_dm`, `no_dm_access` and Meta's `outside_window`; nothing is sent; a call with nothing usable is given
+  back), `auto` also runs one automation the settings own (`team_ai.auto_automation_id`:
   `ai_reply_publicly` on every account, 10 minute cool-down): `run_matching` runs it after the team's other
   automations and, with `skip_handled` (default on), skips a comment another automation acted on or holds a draft
   for (`skipped: handled`). That automation answers `409 managed` to `PUT`, enable, disable and `DELETE` on

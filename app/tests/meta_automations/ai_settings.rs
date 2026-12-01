@@ -193,10 +193,163 @@ async fn suggestions_read_the_post_and_the_thread_and_send_nothing() {
         .contains("unlike these already shown"));
     assert_eq!(e.count_hits(&format!("ai-own:team:{}", e.team)).await, 1);
 
-    let dm = e.item("dm", &digits(), "hi", 0).await;
-    let res = e.post(&path(dm.id), json!({})).await;
+    let like = e.item("like", &digits(), "liked our post", 0).await;
+    let res = e.post(&path(like.id), json!({})).await;
     assert_eq!(res.json::<Value>()["error"], "not_a_comment");
     let _ = first;
+}
+
+#[tokio::test]
+#[serial]
+async fn a_dm_gets_suggestions_within_its_message_limit() {
+    let e = env_with(Opts {
+        ai_key: true,
+        ..Opts::default()
+    })
+    .await;
+    let path = |id: uuid::Uuid| format!("/v1/inbox-items/{id}/suggestions");
+    e.put("/v1/team/ai", settings("ours", "suggest"))
+        .await
+        .assert_status_ok();
+
+    // Two messages of one conversation, so the prompt reads the thread.
+    let person = digits();
+    e.store_dm(&e.account, &person, "Hello, do you ship to Spain?", 20)
+        .await;
+    let dm = e
+        .store_dm(&e.account, &person, "And how long does it take?", 5)
+        .await;
+    let long = "x".repeat(2001);
+    let fits = "y".repeat(1500);
+    *e.mock.ai_reply.lock().unwrap() = json!(["Yes, we ship to Spain.", long, fits]).to_string();
+    let res = e.post(&path(dm.id), json!({})).await;
+    assert_eq!(res.status_code(), 200, "{}", res.text());
+    let got = res.json::<Value>();
+    let shown = got["suggestions"].as_array().unwrap();
+    assert_eq!(
+        shown,
+        &vec![json!("Yes, we ship to Spain."), json!("y".repeat(1500))],
+        "a 2001 character reply is over Facebook's 2000 limit, 1500 is not: {got}"
+    );
+    let asked = e.mock.ai_asked.lock().unwrap().clone();
+    let prompt = &asked[0].1;
+    for part in [
+        "direct message",
+        "at most 1000 characters",
+        "Hello, do you ship to Spain?",
+        "And how long does it take?",
+        "Playful, short",
+    ] {
+        assert!(prompt.contains(part), "{part} in {prompt}");
+    }
+    assert!(!prompt.contains("<post>"), "a DM has no post: {prompt}");
+    assert_eq!(e.mock.sent(), 0, "a suggestion is never sent");
+
+    // `previous` asks for different ones, and an answer that repeats them gives its slot back.
+    *e.mock.ai_reply.lock().unwrap() = "Yes, we ship to Spain.".into();
+    let res = e
+        .post(
+            &path(dm.id),
+            json!({"previous": ["Yes, we ship to Spain."]}),
+        )
+        .await;
+    assert_eq!(
+        (
+            res.status_code().as_u16(),
+            res.json::<Value>()["error"].clone()
+        ),
+        (502, json!("ai_failed"))
+    );
+    assert!(e.mock.ai_asked.lock().unwrap()[1]
+        .1
+        .contains("unlike these already shown"));
+}
+
+#[tokio::test]
+#[serial]
+async fn a_dm_a_reply_could_not_take_is_refused_with_its_code() {
+    let e = env_with(Opts {
+        ai_key: true,
+        ..Opts::default()
+    })
+    .await;
+    let path = |id: uuid::Uuid| format!("/v1/inbox-items/{id}/suggestions");
+    e.put("/v1/team/ai", settings("ours", "suggest"))
+        .await
+        .assert_status_ok();
+    *e.mock.ai_reply.lock().unwrap() = "Sure!".into();
+
+    // Threads has no messages at all.
+    let threads = new_account(&e.state, &e.db, e.team, "threads", &digits()).await;
+    let dm = e.store_dm(&threads, &digits(), "hi", 0).await;
+    let res = e.post(&path(dm.id), json!({})).await;
+    assert_eq!(
+        (
+            res.status_code().as_u16(),
+            res.json::<Value>()["error"].clone()
+        ),
+        (422, json!("threads_no_dm"))
+    );
+
+    // Meta takes a message for 24 hours after the person's last one.
+    let late = e.store_dm(&e.account, &digits(), "hello?", 25 * 60).await;
+    let res = e.post(&path(late.id), json!({})).await;
+    assert_eq!(
+        (
+            res.status_code().as_u16(),
+            res.json::<Value>()["error"].clone()
+        ),
+        (422, json!("outside_window"))
+    );
+    assert_eq!(e.mock.ai_calls.load(Ordering::SeqCst), 0, "nobody is asked");
+    assert_eq!(
+        e.count_hits(&format!("ai-own:team:{}", e.team)).await,
+        0,
+        "and nothing is charged"
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn a_dm_suggestion_is_charged_like_a_comment_one() {
+    let e = env_with(Opts {
+        ai_key: true,
+        ai_cap: Some(2),
+        ..Opts::default()
+    })
+    .await;
+    let path = |id: uuid::Uuid| format!("/v1/inbox-items/{id}/suggestions");
+    e.put("/v1/team/ai", settings("ours", "suggest"))
+        .await
+        .assert_status_ok();
+    *e.mock.ai_reply.lock().unwrap() = r#"["Thanks!"]"#.into();
+    let bucket = format!("ai-own:team:{}", e.team);
+
+    let comment = e.store_item(&digits(), "love it").await;
+    let res = e.post(&path(comment.id), json!({})).await;
+    assert_eq!(res.status_code(), 200, "{}", res.text());
+    assert_eq!(e.count_hits(&bucket).await, 1);
+
+    let dm = e.store_dm(&e.account, &digits(), "hello", 0).await;
+    let res = e.post(&path(dm.id), json!({})).await;
+    assert_eq!(res.status_code(), 200, "{}", res.text());
+    assert_eq!(
+        e.count_hits(&bucket).await,
+        2,
+        "a DM takes the same slot as a comment"
+    );
+
+    // The same cap: the next call, on a DM, is refused before anyone is asked.
+    let next = e.store_dm(&e.account, &digits(), "and again", 0).await;
+    let res = e.post(&path(next.id), json!({})).await;
+    assert_eq!(
+        (
+            res.status_code().as_u16(),
+            res.json::<Value>()["error"].clone()
+        ),
+        (429, json!("ai_daily_cap"))
+    );
+    assert_eq!(e.mock.ai_calls.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]
