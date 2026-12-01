@@ -178,6 +178,7 @@ pub const RESERVED_SLUGS: &[&str] = &[
     "testimonials",
     "threads",
     "tiktok",
+    "tools",
     "twitter",
     "v1",
     "version",
