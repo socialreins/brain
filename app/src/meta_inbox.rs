@@ -788,6 +788,21 @@ async fn last_message(
     }
 }
 
+/// Why a DM reply to `item` would be refused right now, as `send` finds it: `outside_window`
+/// once the person's last message is more than `MESSAGE_HOURS` old, or no message of theirs is
+/// stored at all.
+pub async fn dm_refusal(
+    app: &AppState,
+    account: &social_accounts::Model,
+    item: &inbox_items::Model,
+) -> Result<Option<&'static str>, DbErr> {
+    let Some(last) = last_message(app, account.id, &item.author_id).await? else {
+        return Ok(Some("outside_window"));
+    };
+    let open = last + Duration::hours(MESSAGE_HOURS) > Utc::now();
+    Ok((!open).then_some("outside_window"))
+}
+
 /// How long a conversation stays open for a reply, from the person's last message `last`: Meta
 /// takes a message for 24 hours, and a person's reply for 7 days with the HUMAN_AGENT tag when
 /// the app holds that feature (`human_agent`, else `None`).

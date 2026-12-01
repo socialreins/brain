@@ -417,6 +417,28 @@ impl Env {
             .await
     }
 
+    /// Stores a DM for `account` on `age_minutes` and runs no automation.
+    pub async fn store_dm(
+        &self,
+        account: &social_accounts::Model,
+        author: &str,
+        text: &str,
+        age_minutes: i64,
+    ) -> inbox_items::Model {
+        self.stored(
+            account,
+            Sent {
+                kind: "dm",
+                author,
+                text,
+                age_minutes,
+                post: "101_post",
+                attachments: Vec::new(),
+            },
+        )
+        .await
+    }
+
     async fn stored(&self, account: &social_accounts::Model, sent: Sent<'_>) -> inbox_items::Model {
         // Graph ids are digits and underscores.
         let remote = format!("101_{}", Uuid::now_v7().as_u128() % 1_000_000_000_000);
