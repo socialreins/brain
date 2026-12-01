@@ -310,6 +310,28 @@ impl Env {
             .await
     }
 
+    /// A delivery as Meta signs it with the app secret (`Meta::new`'s `msecret`).
+    pub async fn deliver(&self, payload: &Value) -> axum_test::TestResponse {
+        let body = serde_json::to_vec(payload).unwrap();
+        let sig = socialreins_core::webhook::sign_sha256("msecret", &body);
+        self.s
+            .post("/webhooks/meta")
+            .add_header("x-hub-signature-256", sig)
+            .content_type("application/json")
+            .bytes(body.into())
+            .await
+    }
+
+    /// One number from SQL, aliased `n`; 0 when the query finds nothing.
+    pub async fn count(&self, sql: &str) -> i64 {
+        self.db
+            .query_one_raw(Statement::from_string(DbBackend::Postgres, sql.to_owned()))
+            .await
+            .unwrap()
+            .map(|r| r.try_get("", "n").unwrap())
+            .unwrap_or(0)
+    }
+
     /// Creates an automation limited to the Page, unless the body names its own accounts; its id.
     pub async fn automation(&self, mut body: Value) -> String {
         if body["conditions"]["account_ids"].is_null() {

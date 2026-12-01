@@ -4,6 +4,7 @@ pub mod automations;
 pub mod feed_items;
 pub mod feeds;
 pub mod inbox_items;
+pub mod inbox_reactions;
 pub mod inbox_replies;
 pub mod inboxes;
 pub mod magic_links;

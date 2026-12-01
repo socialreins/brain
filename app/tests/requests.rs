@@ -23293,7 +23293,10 @@ mod teams {
                         .filter(|(path, _)| path == "101/subscribed_apps")
                         .collect::<Vec<_>>();
                     assert_eq!(subscribed.len(), 1);
-                    assert_eq!(subscribed[0].1["subscribed_fields"], "feed,messages");
+                    assert_eq!(
+                        subscribed[0].1["subscribed_fields"],
+                        "feed,messages,message_reactions"
+                    );
                     let accounts = list(&s, &cookie).await;
                     assert!(accounts.iter().all(|a| a.get("webhook_error").is_none()));
 
@@ -45818,6 +45821,14 @@ mod teams {
             .await;
             exec(
                 db,
+                "INSERT INTO inbox_reactions (id, team_id, inbox_item_id, platform, author_id, \
+                 author_name, author_handle, reaction, emoji, reacted_at) VALUES ($1, $2, $3, \
+                 'bluesky', 'fan-777', 'Ada Fan', 'ada.fan', 'love', '\u{2764}\u{fe0f}', now())",
+                vec![u().into(), team.into(), item.into()],
+            )
+            .await;
+            exec(
+                db,
                 "INSERT INTO credit_ledger (id, team_id, kind, amount, reason) \
                  VALUES ($1, $2, 'ai', 5, 'grant')",
                 vec![u().into(), team.into()],
@@ -45942,6 +45953,10 @@ mod teams {
             assert_eq!(t["social_accounts"][0]["handle"], "alpha.bsky.social");
             assert_eq!(t["contacts"][0]["notes"], "note alpha");
             assert_eq!(t["inbox_items"][0]["text"], "dm alpha");
+            assert_eq!(t["inbox_reactions"][0]["author_name"], "Ada Fan");
+            assert_eq!(t["inbox_reactions"][0]["emoji"], "\u{2764}\u{fe0f}");
+            // The person's platform id stays out, as it does on the item.
+            assert!(t["inbox_reactions"][0].get("author_id").is_none());
             assert_eq!(t["tasks"][0]["title"], "Reach the fan");
             assert_eq!(t["credit_ledger"][0]["amount"], 5);
             assert_eq!(t["api_tokens"][0]["name"], "ci");

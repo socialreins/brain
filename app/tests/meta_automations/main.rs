@@ -7,6 +7,7 @@ mod conditions;
 mod draft;
 mod log;
 mod meta;
+mod reactions;
 mod reply;
 mod rules;
 mod support;

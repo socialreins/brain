@@ -39,7 +39,9 @@ use crate::{
     },
     inbox::{self, filter_sql, Filters, Via},
     meta_inbox,
-    models::{inbox_items, inbox_replies, inboxes, social_accounts, team_user, users},
+    models::{
+        inbox_items, inbox_reactions, inbox_replies, inboxes, social_accounts, team_user, users,
+    },
     state::AppState,
     youtube_inbox,
 };
@@ -122,6 +124,20 @@ pub struct Assignee {
     pub name: String,
 }
 
+/// A person's reaction to a message on Messenger or Instagram: one per person and message, the
+/// latest wins. Meta sends none on a comment, so there is none there.
+#[derive(Serialize, ToSchema, Clone)]
+pub struct Reaction {
+    /// The person's name, from their contact or what the network said; `null` when unknown.
+    pub name: Option<String>,
+    /// Their handle on the network, when it gives one.
+    pub handle: Option<String>,
+    /// The emoji Meta sent, or its own name for the reaction (`love`) when it sent no emoji.
+    pub emoji: String,
+    /// When they reacted, or last changed it.
+    pub reacted_at: DateTime<FixedOffset>,
+}
+
 #[derive(Serialize, ToSchema)]
 pub struct Item {
     pub id: Uuid,
@@ -183,6 +199,9 @@ pub struct Item {
     /// Facebook and Instagram DMs: until when Meta takes a reply; `null` for any other item.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reply_window: Option<ReplyWindow>,
+    /// Messenger and Instagram: the reactions people put on the message, one each, oldest first;
+    /// empty elsewhere, since Meta sends none on a comment.
+    pub reactions: Vec<Reaction>,
     /// The author's contact (`GET /contacts/{id}`).
     pub contact_id: Option<Uuid>,
     /// The contact's `number`.
@@ -831,6 +850,28 @@ pub(super) async fn items_json(
         .order_by_asc(inbox_replies::Column::Id)
         .all(db)
         .await?;
+    let reactions = inbox_reactions::Entity::find()
+        .filter(inbox_reactions::Column::InboxItemId.is_in(rows.iter().map(|i| i.id)))
+        .order_by_asc(inbox_reactions::Column::ReactedAt)
+        .order_by_asc(inbox_reactions::Column::Id)
+        .all(db)
+        .await?;
+    let mut by_reaction: HashMap<Uuid, Vec<Reaction>> = HashMap::new();
+    for r in reactions {
+        by_reaction
+            .entry(r.inbox_item_id)
+            .or_default()
+            .push(Reaction {
+                name: r.author_name,
+                handle: r.author_handle,
+                emoji: if r.emoji.is_empty() {
+                    r.reaction
+                } else {
+                    r.emoji
+                },
+                reacted_at: r.reacted_at,
+            });
+    }
     let mut by_item: HashMap<Uuid, Vec<Reply>> = HashMap::new();
     for r in replies {
         by_item.entry(r.inbox_item_id).or_default().push(Reply {
@@ -905,6 +946,7 @@ pub(super) async fn items_json(
                 .filter(|_| i.kind == "dm"),
             inbox_ids: held.remove(&i.id).unwrap_or_default(),
             replies: by_item.remove(&i.id).unwrap_or_default(),
+            reactions: by_reaction.remove(&i.id).unwrap_or_default(),
             id: i.id,
             number: i.number,
             social_account_id: i.social_account_id,
