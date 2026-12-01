@@ -3,7 +3,7 @@
 //! team has an "All" inbox (made on first list) that holds every item and cannot be changed or
 //! deleted. A custom inbox holds the items of its accounts (`inbox_accounts`; an account may be
 //! in several), narrowed by its `filters`.
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use axum::{
     extract::{rejection::QueryRejection, Query, State},
@@ -14,9 +14,9 @@ use axum::{
 use chrono::{DateTime, FixedOffset, NaiveDate, TimeZone, Utc};
 use chrono_tz::Tz;
 use sea_orm::{
-    sea_query::Expr, ActiveValue::Set, ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait,
-    FromQueryResult, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Statement,
-    TransactionTrait, Value,
+    sea_query::Expr, ActiveValue::Set, ColumnTrait, ConnectionTrait, DatabaseTransaction,
+    DbBackend, DbErr, EntityTrait, FromQueryResult, PaginatorTrait, QueryFilter, QueryOrder,
+    QuerySelect, Statement, TransactionTrait, Value,
 };
 use serde::{Deserialize, Serialize};
 use socialreins_core::team;
@@ -2259,71 +2259,10 @@ async fn change_item(
                 return Ok(Err(unprocessable("invalid_assignee")));
             }
         }
-        // The item a DM conversation changes, or `None` for a single item.
-        let conversation = if input.conversation {
-            match find_item(&txn, t.team.id, id).await? {
-                Some(item) => Some(item),
-                None => return Ok(Ok(None)),
-            }
-        } else {
-            None
-        };
-        // Giving it to someone new mails them once (inbox_mail), queued with the change. For a
-        // DM conversation the oldest item that was not already theirs is the one mailed about.
-        let notice = match input.assigned_to {
-            Some(Some(user)) => {
-                let candidates = match &conversation {
-                    Some(item) => {
-                        inbox_items::Entity::find()
-                            .filter(conversation_of(item))
-                            .filter(inbox_items::Column::Kind.is_in(["comment", "mention", "dm"]))
-                            .order_by_asc(inbox_items::Column::ReceivedAt)
-                            .all(&txn)
-                            .await?
-                    }
-                    None => {
-                        inbox_items::Entity::find()
-                            .filter(inbox_items::Column::Id.eq(id))
-                            .filter(inbox_items::Column::TeamId.eq(t.team.id))
-                            .all(&txn)
-                            .await?
-                    }
-                };
-                candidates
-                    .into_iter()
-                    .find(|i| i.assigned_to != Some(user))
-                    .map(|item| (item.id, user))
-            }
-            _ => None,
-        };
-        let mut change = inbox_items::Entity::update_many();
-        if let Some(item) = &conversation {
-            change = change.filter(conversation_of(item));
-        } else {
-            change = change
-                .filter(inbox_items::Column::Id.eq(id))
-                .filter(inbox_items::Column::TeamId.eq(t.team.id));
-        }
-        if let Some(state) = input.state {
-            change = change.col_expr(inbox_items::Column::State, state.into());
-        }
-        if let Some(user) = input.assigned_to {
-            change = change.col_expr(inbox_items::Column::AssignedTo, Expr::value(user));
-        }
-        if input.discard_draft {
-            change = change.col_expr(
-                inbox_items::Column::AiDraft,
-                Expr::value(Option::<String>::None),
-            );
-        }
-        let done = change.exec(&txn).await?;
-        if done.rows_affected == 0 {
+        let mut told = HashSet::new();
+        let changed = change_one(&txn, t.team.id, t.current.0.id, id, &input, &mut told).await?;
+        if changed.is_none() {
             return Ok(Ok(None));
-        }
-        // Queued after the change, so the notice reads the new assignee; the guard above means
-        // only an item that was not already theirs is mailed about.
-        if let Some((item, user)) = notice {
-            crate::inbox_mail::queue_assigned(&txn, item, user, Some(t.current.0.id)).await?;
         }
         txn.commit().await?;
         Ok::<_, DbErr>(Ok(match find_item(&app.db, t.team.id, id).await? {
@@ -2336,6 +2275,228 @@ async fn change_item(
         Ok(Ok(None)) => not_found(),
         Ok(Err(res)) => res,
         Err(e) => internal(e, "inbox item change"),
+    }
+}
+
+/// Applies one item change in `txn`: `id`'s row, or with `conversation` every DM of its
+/// conversation. `Some(changed)` says whether the item's own row moved (the same change again
+/// changes nothing); `None` says the id is not the team's. An assignment queues the mail the new
+/// assignee gets, once per person in a request (`told`), about the oldest item they were not
+/// already on. The single PATCH and the bulk change both go through here, so they validate and
+/// act alike.
+async fn change_one(
+    txn: &DatabaseTransaction,
+    team: Uuid,
+    by: Uuid,
+    id: Uuid,
+    input: &ItemChange,
+    told: &mut HashSet<Uuid>,
+) -> Result<Option<bool>, DbErr> {
+    let Some(item) = find_item(txn, team, id).await? else {
+        return Ok(None);
+    };
+    // Giving it to someone new mails them once (inbox_mail), queued with the change. For a DM
+    // conversation the oldest item that was not already theirs is the one mailed about.
+    let notice = match input.assigned_to {
+        Some(Some(user)) => {
+            let candidates = if input.conversation {
+                inbox_items::Entity::find()
+                    .filter(conversation_of(&item))
+                    .filter(inbox_items::Column::Kind.is_in(["comment", "mention", "dm"]))
+                    .order_by_asc(inbox_items::Column::ReceivedAt)
+                    .all(txn)
+                    .await?
+            } else if matches!(item.kind.as_str(), "comment" | "mention" | "dm") {
+                vec![item.clone()]
+            } else {
+                Vec::new()
+            };
+            candidates
+                .into_iter()
+                .find(|i| i.assigned_to != Some(user))
+                .map(|i| (i.id, user))
+        }
+        _ => None,
+    };
+    let mut change = inbox_items::Entity::update_many();
+    if input.conversation {
+        change = change.filter(conversation_of(&item));
+    } else {
+        change = change
+            .filter(inbox_items::Column::Id.eq(id))
+            .filter(inbox_items::Column::TeamId.eq(team));
+    }
+    if let Some(state) = &input.state {
+        change = change.col_expr(inbox_items::Column::State, state.clone().into());
+    }
+    if let Some(user) = input.assigned_to {
+        change = change.col_expr(inbox_items::Column::AssignedTo, Expr::value(user));
+    }
+    if input.discard_draft {
+        change = change.col_expr(
+            inbox_items::Column::AiDraft,
+            Expr::value(Option::<String>::None),
+        );
+    }
+    change.exec(txn).await?;
+    // Queued after the change, so the notice reads the new assignee; the guard above means only
+    // an item that was not already theirs is mailed about.
+    if let Some((item, user)) = notice {
+        if told.insert(user) {
+            crate::inbox_mail::queue_assigned(txn, item, user, Some(by)).await?;
+        }
+    }
+    let moved = input.state.as_deref().is_some_and(|s| item.state != s)
+        || input
+            .assigned_to
+            .is_some_and(|user| item.assigned_to != user);
+    Ok(Some(moved))
+}
+
+/// The most items one bulk change takes.
+const MAX_BULK: usize = 200;
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BulkChange {
+    /// The items to change: 1 to 200 ids, once each, all of the team's.
+    pub ids: Vec<Uuid>,
+    /// `open` or `done`. Absent: unchanged.
+    #[serde(default)]
+    pub state: Option<String>,
+    /// The user id of a member of the team, or `null` for nobody. Absent: unchanged.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<Uuid>)]
+    pub assigned_to: Option<Option<Uuid>>,
+    /// For a DM: the change reaches every DM item of its conversation. Ignored for other kinds.
+    #[serde(default)]
+    pub conversation: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct BulkItemResult {
+    /// The item, as it was sent.
+    pub id: Uuid,
+    /// Whether this item itself changed; `false` when it already was as asked, so a retry is
+    /// safe and says so.
+    pub changed: bool,
+    /// Why it did not change, when it did not: `unchanged`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct BulkChanged {
+    /// How many of the items changed.
+    pub changed: usize,
+    /// One row per id, in the order the ids came.
+    pub results: Vec<BulkItemResult>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ForeignIds {
+    pub error: String,
+    /// The ids that are not the team's. Nothing changed.
+    pub ids: Vec<Uuid>,
+}
+
+/// The reply the bulk change gives when one id is not the team's: the ids, so the page can name
+/// them, and nothing changed.
+fn not_found_ids(ids: &[Uuid]) -> Response {
+    let body = ForeignIds {
+        error: "not_found".to_owned(),
+        ids: ids.to_vec(),
+    };
+    (StatusCode::NOT_FOUND, Json(body)).into_response()
+}
+
+/// Marks items `done` or `open` again, assigns them to a member or to nobody, or both, exactly as
+/// `PATCH /inbox-items/{id}` does (`invalid_body`, `invalid_state`, `invalid_assignee`), in one
+/// transaction: either every id changes or none does. `404` with the `ids` that are not the
+/// team's refuses the whole request. `422 invalid_ids` for no ids or more than 200. The answer
+/// carries one result per id, `changed: false` with `unchanged` for an item already as asked, so a
+/// repeat changes nothing. The new assignee gets one mail, not one per item. Every member.
+#[utoipa::path(patch, path = "/inbox-items/bulk", tag = "inbox", request_body = BulkChange,
+    responses((status = 200, body = BulkChanged), (status = 401, body = Error),
+        (status = 403, body = Error), (status = 404, body = ForeignIds), (status = 422, body = Error)))]
+async fn bulk_change(
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    Body(input): Body<BulkChange>,
+) -> Response {
+    let unprocessable = |code| reply(StatusCode::UNPROCESSABLE_ENTITY, code);
+    if input.state.is_none() && input.assigned_to.is_none() {
+        return unprocessable("invalid_body");
+    }
+    if input
+        .state
+        .as_deref()
+        .is_some_and(|s| s != "open" && s != "done")
+    {
+        return unprocessable("invalid_state");
+    }
+    if input.ids.is_empty() || input.ids.len() > MAX_BULK {
+        return unprocessable("invalid_ids");
+    }
+    // Once each, in the order sent, so the answer's rows line up with the request.
+    let mut ids: Vec<Uuid> = Vec::with_capacity(input.ids.len());
+    for id in &input.ids {
+        if !ids.contains(id) {
+            ids.push(*id);
+        }
+    }
+    let saved = async {
+        // One input for every id: the same rules as the single PATCH, which shares `change_one`.
+        let one = ItemChange {
+            state: input.state.clone(),
+            assigned_to: input.assigned_to,
+            discard_draft: false,
+            conversation: input.conversation,
+        };
+        let txn = app.db.begin().await?;
+        // Held to the commit, so a removal of the member waits and then clears this too.
+        if let Some(Some(user)) = one.assigned_to {
+            let member = team_user::Entity::find_by_id((t.team.id, user))
+                .lock_shared()
+                .one(&txn)
+                .await?;
+            if member.is_none() {
+                return Ok(Err(unprocessable("invalid_assignee")));
+            }
+        }
+        let mut told = HashSet::new();
+        let mut results = Vec::with_capacity(ids.len());
+        let mut missing = Vec::new();
+        let mut changed = 0;
+        for id in &ids {
+            match change_one(&txn, t.team.id, t.current.0.id, *id, &one, &mut told).await? {
+                None => missing.push(*id),
+                Some(moved) => {
+                    if moved {
+                        changed += 1;
+                    }
+                    results.push(BulkItemResult {
+                        id: *id,
+                        changed: moved,
+                        error: (!moved).then(|| "unchanged".to_owned()),
+                    });
+                }
+            }
+        }
+        // One id that is not the team's refuses the whole request: roll back what the earlier
+        // ids changed, and name them.
+        if !missing.is_empty() {
+            txn.rollback().await?;
+            return Ok(Err(not_found_ids(&missing)));
+        }
+        txn.commit().await?;
+        Ok::<_, DbErr>(Ok(BulkChanged { changed, results }))
+    };
+    match saved.await {
+        Ok(Ok(body)) => Json(body).into_response(),
+        Ok(Err(res)) => res,
+        Err(e) => internal(e, "inbox bulk change"),
     }
 }
 
@@ -2539,6 +2700,7 @@ pub fn api() -> OpenApiRouter<AppState> {
         .routes(routes!(items))
         .routes(routes!(count))
         .routes(routes!(comment_counts))
+        .routes(routes!(bulk_change))
         .routes(routes!(show_item, change_item))
         .routes(routes!(conversation))
         .routes(routes!(thread))

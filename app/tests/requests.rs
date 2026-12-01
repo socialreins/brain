@@ -32016,6 +32016,156 @@ mod teams {
                 res.assert_json(&json!({"error": "invalid_assignee"}));
             }
 
+            #[tokio::test]
+            #[serial]
+            async fn bulk_changes_apply_together_or_not_at_all() {
+                let (s, db, state) = on_mock().await;
+                let (cookie, team_id, account, me) = owner(&s, &db).await;
+                set_inbox(&me, three_people(&me));
+                ingest(&db, &state, &account).await;
+                let all = all_inbox(&s, &cookie).await;
+                let all_id = all["id"].as_str().unwrap();
+                let listed = items(&s, &cookie, all_id, "").await;
+                let ids: Vec<String> = listed["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|i| i["id"].as_str().unwrap().to_owned())
+                    .collect();
+                assert_eq!(ids.len(), 4);
+                let bulk = |cookie: &str, body: Value| {
+                    req(&s, Method::PATCH, "/v1/inbox-items/bulk", cookie).json(&body)
+                };
+
+                // Mark done: the three comments and the mention, the DM left out.
+                let res = bulk(&cookie, json!({"ids": &ids[1..], "state": "done"})).await;
+                assert_eq!(res.status_code(), 200, "{}", res.text());
+                let body = res.json::<Value>();
+                assert_eq!(body["changed"], 3);
+                let results = body["results"].as_array().unwrap();
+                assert_eq!(results.len(), 3);
+                for (n, r) in results.iter().enumerate() {
+                    assert_eq!(r["id"], json!(ids[n + 1]));
+                    assert_eq!(r["changed"], true);
+                    assert!(r["error"].is_null(), "{r}");
+                }
+                for id in &ids[1..] {
+                    let one = fetch(&s, &cookie, &format!("/v1/inbox-items/{id}")).await;
+                    assert_eq!(one["state"], "done", "{id}");
+                }
+                // The same request again changes nothing, and says so per item.
+                let res = bulk(&cookie, json!({"ids": &ids[1..], "state": "done"})).await;
+                assert_eq!(res.status_code(), 200, "{}", res.text());
+                let body = res.json::<Value>();
+                assert_eq!(body["changed"], 0);
+                for r in body["results"].as_array().unwrap() {
+                    assert_eq!(r["changed"], false);
+                    assert_eq!(r["error"], "unchanged");
+                }
+
+                // Assigning two of them mails the member once, not once per item.
+                let (_member, member_id) = joined(&s, &db, &team_id, "member").await;
+                let res = bulk(
+                    &cookie,
+                    json!({"ids": [&ids[1], &ids[2]], "assigned_to": member_id}),
+                )
+                .await;
+                assert_eq!(res.status_code(), 200, "{}", res.text());
+                assert_eq!(res.json::<Value>()["changed"], 2);
+                for id in [&ids[1], &ids[2]] {
+                    let one = fetch(&s, &cookie, &format!("/v1/inbox-items/{id}")).await;
+                    assert_eq!(one["assigned_to"]["id"], json!(member_id), "{id}");
+                    assert_eq!(one["state"], "done", "the state stays");
+                }
+                assert_eq!(
+                    notices(&db, &team_id).await,
+                    1,
+                    "one mail for a bulk assignment"
+                );
+                // The same assignment again mails nobody new.
+                let res = bulk(
+                    &cookie,
+                    json!({"ids": [&ids[1], &ids[2]], "assigned_to": member_id}),
+                )
+                .await;
+                assert_eq!(res.json::<Value>()["changed"], 0);
+                assert_eq!(notices(&db, &team_id).await, 1);
+
+                // A stranger is no assignee, and a bad body or state is refused as on one item.
+                let (_, _, stranger) = user(&s, &db).await;
+                for (body, code) in [
+                    (
+                        json!({"ids": [&ids[0]], "assigned_to": stranger}),
+                        "invalid_assignee",
+                    ),
+                    (
+                        json!({"ids": [&ids[0]], "state": "closed"}),
+                        "invalid_state",
+                    ),
+                    (json!({"ids": [&ids[0]]}), "invalid_body"),
+                    (json!({"ids": [], "state": "done"}), "invalid_ids"),
+                    (
+                        json!({"ids": vec![uuid::Uuid::now_v7(); 201], "state": "done"}),
+                        "invalid_ids",
+                    ),
+                    (
+                        json!({"ids": [&ids[0]], "assignee": stranger}),
+                        "invalid_body",
+                    ),
+                ] {
+                    let res = bulk(&cookie, body.clone()).await;
+                    assert_eq!(res.status_code(), 422, "{body}: {}", res.text());
+                    let got = res.json::<Value>();
+                    assert_eq!(got, json!({"error": code}), "{body}");
+                }
+
+                // One id of another team refuses the whole request and changes nothing.
+                let (other, _, other_account, other_me) = owner(&s, &db).await;
+                set_inbox(&other_me, three_people(&other_me));
+                ingest(&db, &state, &other_account).await;
+                let other_all = all_inbox(&s, &other).await;
+                let other_id = items(&s, &other, other_all["id"].as_str().unwrap(), "").await
+                    ["items"][0]["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                let res = bulk(
+                    &cookie,
+                    json!({"ids": [&ids[0], &other_id], "state": "done"}),
+                )
+                .await;
+                assert_eq!(res.status_code(), 404, "{}", res.text());
+                assert_eq!(res.json::<Value>()["ids"], json!([other_id]));
+                let one = fetch(&s, &cookie, &format!("/v1/inbox-items/{}", ids[0])).await;
+                assert_eq!(one["state"], "open", "the team's own item was not changed");
+                let theirs = fetch(&s, &other, &format!("/v1/inbox-items/{other_id}")).await;
+                assert_eq!(theirs["state"], "open", "nor the other team's");
+
+                // Without a session there is nothing to change.
+                let res = s
+                    .method(Method::PATCH, "/v1/inbox-items/bulk")
+                    .add_header("origin", WEB)
+                    .json(&json!({"ids": [&ids[0]], "state": "done"}))
+                    .await;
+                assert_eq!(res.status_code(), 401);
+            }
+
+            /// The notices a team's assignments queued (not sent yet, or sent).
+            async fn notices(db: &DatabaseConnection, team_id: &str) -> i64 {
+                use sea_orm::{ConnectionTrait, DbBackend, Statement};
+                let stmt = Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "SELECT count(*) AS n FROM inbox_notices WHERE team_id = $1::uuid",
+                    [team_id.to_owned().into()],
+                );
+                db.query_one_raw(stmt)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .try_get("", "n")
+                    .unwrap()
+            }
+
             /// Ann wrote four DMs and Bob two, between a comment and a mention: the ids by
             /// text, and the "All" inbox's id.
             async fn two_conversations(
