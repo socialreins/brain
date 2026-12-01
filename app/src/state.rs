@@ -29,6 +29,9 @@ pub struct AppState {
     pub post_limiter: Arc<RateLimiter>,
     /// Per-user limit on moderating comments from the inbox (a spam wave takes many).
     pub moderate_limiter: Arc<RateLimiter>,
+    /// One Meta `mark_seen` a minute for a conversation (`meta_inbox::mark_seen`), keyed by the
+    /// account and the person: opening the same conversation again adds nothing.
+    pub meta_seen_limiter: Arc<RateLimiter>,
     /// Per-user limit on what an inbox item asks Bluesky live: a thread read
     /// (`GET /inbox-items/{id}/thread`) or an action (`POST /inbox-items/{id}/actions`).
     pub live_limiter: Arc<RateLimiter>,
@@ -114,6 +117,7 @@ impl AppState {
             connect_limiter: Arc::new(RateLimiter::per_minute("connect", 5)),
             post_limiter: Arc::new(RateLimiter::per_minute("post", 10)),
             moderate_limiter: Arc::new(RateLimiter::per_minute("moderate", 60)),
+            meta_seen_limiter: Arc::new(RateLimiter::per_minute("meta-seen", 1)),
             live_limiter: Arc::new(RateLimiter::per_minute("live", 60)),
             upload_limiter: Arc::new(RateLimiter::per_minute("upload", 60)),
             team_storage_bytes: config.team_storage_bytes,

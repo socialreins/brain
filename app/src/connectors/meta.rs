@@ -1006,6 +1006,25 @@ impl Meta {
         text(&made["message_id"]).ok_or_else(|| InboxError::Meta("Meta sent no id.".into()))
     }
 
+    /// Marks the conversation with `person` seen: Messenger's `sender_action=mark_seen` on
+    /// `{page}/messages` (`pages_messaging`, and `instagram_manage_messages` for an Instagram
+    /// account's conversation, which goes through the linked Page like a message). It takes no
+    /// message. Once, never retried.
+    pub async fn mark_seen(&self, page: &str, token: &str, person: &str) -> Result<(), InboxError> {
+        if !graph_id(page) || !graph_id(person) {
+            return Err(InboxError::Invalid("not_repliable"));
+        }
+        let recipient = serde_json::json!({ "id": person }).to_string();
+        let form = [
+            ("recipient", recipient.as_str()),
+            ("sender_action", "mark_seen"),
+        ];
+        let path = format!("{page}/messages");
+        self.inbox_call(Method::POST, &path, token, Some(&form))
+            .await
+            .map(|_| ())
+    }
+
     /// The name, handle and picture of a person who messaged: a Messenger page-scoped id, or an
     /// Instagram-scoped id. `None` when Meta will not say.
     pub async fn profile(&self, instagram: bool, token: &str, id: &str) -> Option<Profile> {

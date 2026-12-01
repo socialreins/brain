@@ -1980,7 +1980,13 @@ async fn comment_counts(
 async fn show_item(State(app): State<AppState>, t: InTeam, ItemId(id): ItemId) -> Response {
     let found = async {
         match find_item(&app.db, t.team.id, id).await? {
-            Some(i) => item_json(&app.db, i, app.meta.human_agent).await.map(Some),
+            Some(i) => {
+                // Opening a Meta DM marks its conversation seen on the person's phone. The read
+                // never waits for it, and a refusal there never reaches this answer.
+                let seen = (app.clone(), i.clone());
+                tokio::spawn(async move { meta_inbox::mark_seen(&seen.0, &seen.1).await });
+                item_json(&app.db, i, app.meta.human_agent).await.map(Some)
+            }
             None => Ok(None),
         }
     };
