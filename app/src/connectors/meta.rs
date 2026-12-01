@@ -23,10 +23,12 @@ const SCOPES: &str = "pages_show_list,pages_read_engagement,pages_manage_posts,\
 business_management,instagram_basic,instagram_content_publish,instagram_manage_contents,\
 pages_manage_metadata,pages_messaging,pages_manage_engagement,pages_read_user_content,\
 instagram_manage_comments,instagram_manage_messages";
-/// What a Page subscribes to. Instagram messages and comments, and a reaction on a message
-/// (`message_reactions`), come through the same Page subscription (the app's Instagram webhooks
-/// need no field of their own here).
-const WEBHOOK_FIELDS: &str = "feed,messages,message_reactions";
+/// What a Page subscribes to. Instagram messages and comments, a reaction on a message
+/// (`message_reactions`) and a read receipt (`message_reads`) come through the same Page
+/// subscription (the app's Instagram webhooks need no field of their own here). A Page
+/// subscribed before `message_reads` was added keeps working without it: it simply never sends
+/// a read event until the account is connected again.
+const WEBHOOK_FIELDS: &str = "feed,messages,message_reactions,message_reads";
 const PAGE_FIELDS: &str =
     "id,name,access_token,picture,instagram_business_account{id,username,profile_picture_url}";
 /// Pages read per call, and calls at most: 1000 Pages.

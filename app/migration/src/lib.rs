@@ -130,6 +130,7 @@ mod m20270143_000001_post_caption_reads;
 mod m20270144_000001_older_reads;
 mod m20270145_000001_team_likes_answer;
 mod m20270146_000001_inbox_reactions;
+mod m20270147_000001_inbox_read_by_them;
 mod url_numbers;
 
 pub struct Migrator;
@@ -268,6 +269,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20270144_000001_older_reads::Migration),
             Box::new(m20270145_000001_team_likes_answer::Migration),
             Box::new(m20270146_000001_inbox_reactions::Migration),
+            Box::new(m20270147_000001_inbox_read_by_them::Migration),
             // inject-above (do not remove this comment)
         ]
     }

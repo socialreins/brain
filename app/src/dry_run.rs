@@ -265,6 +265,7 @@ fn item_of(
         received_at: chrono::Utc::now().fixed_offset(),
         state: "open".into(),
         replied_at: None,
+        read_by_them_at: None,
         permalink: None,
         story_reply: trigger == "story_reply",
         story_id: None,

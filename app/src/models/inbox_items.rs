@@ -76,6 +76,10 @@ pub struct Model {
     /// An AI reply held for a member to review (`ai_draft_reply`); cleared when a reply goes out.
     #[sea_orm(column_type = "Text", nullable)]
     pub ai_draft: Option<String>,
+    /// A Meta DM: when the person last read the conversation, from their `read` event; it only
+    /// moves forward. `None` when Meta never said, so a page without the subscription shows
+    /// nothing.
+    pub read_by_them_at: Option<DateTimeWithTimeZone>,
     pub created_at: DateTimeWithTimeZone,
 }
 

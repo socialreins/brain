@@ -8,6 +8,7 @@ mod draft;
 mod log;
 mod meta;
 mod reactions;
+mod reads;
 mod reply;
 mod rules;
 mod support;
