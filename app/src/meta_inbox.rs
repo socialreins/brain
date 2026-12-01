@@ -1461,8 +1461,7 @@ async fn seen_denied(app: &AppState, account: Uuid) -> bool {
         vec![format!("meta-seen-denied:{account}").into()],
     );
     match app.db.query_one_raw(stmt).await {
-        Ok(Some(r)) => r.try_get("", "ok").unwrap_or(true),
-        // Unreadable: try once more rather than never.
+        Ok(Some(r)) => r.try_get("", "ok").unwrap_or(false),
         Ok(None) => false,
         Err(e) => {
             tracing::warn!(error = %e, account = %account, "meta mark_seen state unreadable");
