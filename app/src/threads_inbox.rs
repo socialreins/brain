@@ -415,7 +415,48 @@ async fn store(
     for reply in &found.own {
         inbox::answered_elsewhere(&app.db, account.id, reply).await?;
     }
+    // The text of the posts these replies sit under, once each. A failure costs the caption, not
+    // the reply.
+    if let Err(e) = captions(app, account).await {
+        tracing::warn!(error = %e, account = %account.id, "threads post captions not read");
+    }
     Ok(fresh)
+}
+
+/// Reads the text of the posts the account's replies sit under, once each (`inbox_posts`), so the
+/// Comments page shows what a reply answers without calling Threads. A thread gives its `text`,
+/// picture, link and time by its id. At most `inbox::CAPTIONS_A_ROUND` posts a pass; a read that
+/// fails is recorded and tried again later.
+pub async fn captions(app: &AppState, account: &social_accounts::Model) -> Result<usize, DbErr> {
+    let Some(token) = inbox::secret(app, account) else {
+        return Ok(0);
+    };
+    let posts = inbox::captions_due(&app.db, account.id).await?;
+    let mut read = 0;
+    for post in posts {
+        match app.threads.post(&token, &post).await {
+            Ok(v) => {
+                let caption = inbox::Caption {
+                    text: text(&v, "text").unwrap_or_default(),
+                    media_url: ["thumbnail_url", "media_url"]
+                        .iter()
+                        .find_map(|k| https(&v, k)),
+                    url: https(&v, "permalink"),
+                    posted_at: time(&v["timestamp"]),
+                };
+                inbox::keep_caption(&app.db, account.id, &post, &caption).await?;
+                read += 1;
+            }
+            // A dead token fails every post: the account is flagged, and the captions wait for a
+            // reconnect.
+            Err(InboxError::ThreadsReconnect) => break,
+            Err(e) => {
+                tracing::warn!(code = e.code(), account = %account.id, post = %post, "post caption read failed");
+                inbox::caption_failed(&app.db, account.id, &post, e.code()).await?;
+            }
+        }
+    }
+    Ok(read)
 }
 
 /// One tick: rounds of due accounts, oldest read first, until none is due or `TICK_BUDGET` is

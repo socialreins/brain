@@ -49,6 +49,8 @@ pub struct Threads {
 pub struct Video {
     pub id: String,
     pub title: String,
+    /// The video's description, which is most of the post's caption on YouTube (empty when it has none).
+    pub description: String,
     pub thumbnail: Option<String>,
 }
 
@@ -190,8 +192,8 @@ impl YouTube {
         }
     }
 
-    /// Titles and thumbnails of up to 50 videos (`videos.list`, 1 unit). A video that is gone or
-    /// private is left out.
+    /// Titles, descriptions and thumbnails of up to 50 videos (`videos.list`, 1 unit). A video that
+    /// is gone or private is left out.
     pub async fn videos(&self, token: &str, ids: &[&str]) -> Result<Vec<Video>, PostError> {
         let ids: Vec<&str> = ids.iter().copied().filter(|i| video_id(i)).collect();
         if ids.is_empty() {
@@ -219,6 +221,10 @@ impl YouTube {
                         Some(Video {
                             id: v["id"].as_str()?.to_owned(),
                             title: v["snippet"]["title"].as_str()?.to_owned(),
+                            description: v["snippet"]["description"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_owned(),
                             thumbnail: thumb.map(str::to_owned),
                         })
                     })

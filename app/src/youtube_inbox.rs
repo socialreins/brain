@@ -519,15 +519,65 @@ async fn videos(app: &AppState, token: &str, round: &mut Round) -> Result<(), St
         let found = app.youtube.videos(token, ids).await?;
         for v in found {
             let stmt = sql(
-                "INSERT INTO youtube_videos (video_id, title, thumbnail) VALUES ($1, $2, $3) \
-                 ON CONFLICT (video_id) DO UPDATE SET title = EXCLUDED.title, \
+                "INSERT INTO youtube_videos (video_id, title, description, thumbnail) \
+                 VALUES ($1, $2, $3, $4) ON CONFLICT (video_id) DO UPDATE SET \
+                 title = EXCLUDED.title, description = EXCLUDED.description, \
                  thumbnail = EXCLUDED.thumbnail, fetched_at = now()",
-                vec![v.id.into(), v.title.into(), v.thumbnail.into()],
+                vec![
+                    v.id.into(),
+                    v.title.into(),
+                    v.description.into(),
+                    v.thumbnail.into(),
+                ],
             );
             app.db.execute_raw(stmt).await?;
         }
     }
     Ok(())
+}
+
+/// The caption of a YouTube post: its title, then its description when it has one.
+fn caption_of(title: &str, description: &str) -> String {
+    let description = description.trim();
+    if description.is_empty() {
+        title.to_owned()
+    } else {
+        format!("{title}\n\n{description}")
+    }
+}
+
+/// Keeps the caption of the videos the account's comments sit under, once each (`inbox_posts`):
+/// the title and description already read for `videos` below, so this makes no call. A video whose
+/// title was not read yet keeps no caption here; the next `videos` pass fills it and this follows.
+pub async fn captions(app: &AppState, account: &social_accounts::Model) -> Result<usize, DbErr> {
+    let posts = inbox::captions_due(&app.db, account.id).await?;
+    if posts.is_empty() {
+        return Ok(0);
+    }
+    let rows = app
+        .db
+        .query_all_raw(sql(
+            "SELECT video_id, title, description, thumbnail FROM youtube_videos \
+             WHERE video_id = ANY($1)",
+            vec![posts.into()],
+        ))
+        .await?;
+    let mut read = 0;
+    for r in rows {
+        let id: String = r.try_get("", "video_id")?;
+        let caption = inbox::Caption {
+            text: caption_of(
+                &r.try_get::<String>("", "title")?,
+                &r.try_get::<String>("", "description")?,
+            ),
+            media_url: r.try_get::<Option<String>>("", "thumbnail")?,
+            url: Some(crate::connectors::youtube::watch_url(&id)),
+            posted_at: None,
+        };
+        inbox::keep_caption(&app.db, account.id, &id, &caption).await?;
+        read += 1;
+    }
+    Ok(read)
 }
 
 /// Notes a problem without pausing or counting an error.
@@ -656,6 +706,10 @@ async fn poll(app: &AppState, id: Uuid) -> Result<(), DbErr> {
             }
             Err(Stop::Db(e)) => return Err(e),
             _ => {}
+        }
+        // The text of the videos these comments sit under, from the titles just read: no call.
+        if let Err(e) = captions(app, &account).await {
+            tracing::warn!(error = %e, account = %id, "youtube post captions not kept");
         }
     }
     if matches!(stop, Some(Stop::Budget)) {

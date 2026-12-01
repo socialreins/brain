@@ -126,6 +126,7 @@ mod m20270139_000001_replies_elsewhere;
 pub mod m20270140_000001_answered_threads;
 mod m20270141_000001_list_playlists;
 mod m20270142_000001_playlist_made_at;
+mod m20270143_000001_post_caption_reads;
 mod url_numbers;
 
 pub struct Migrator;
@@ -260,6 +261,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20270140_000001_answered_threads::Migration),
             Box::new(m20270141_000001_list_playlists::Migration),
             Box::new(m20270142_000001_playlist_made_at::Migration),
+            Box::new(m20270143_000001_post_caption_reads::Migration),
             // inject-above (do not remove this comment)
         ]
     }

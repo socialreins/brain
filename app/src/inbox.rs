@@ -824,6 +824,105 @@ async fn remember_posts(
     Ok(())
 }
 
+/// The post a comment or mention sits under, as its network gave it: the text shown above the
+/// comment on the Comments page.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Caption {
+    pub text: String,
+    pub media_url: Option<String>,
+    pub url: Option<String>,
+    pub posted_at: Option<DateTime<FixedOffset>>,
+}
+
+/// Captions read in one pass: one call each, so a small number, never one per comment.
+pub(crate) const CAPTIONS_A_ROUND: i64 = 10;
+/// A caption that could not be read is tried again after this many minutes, longer each time.
+const CAPTION_RETRY_MINUTES: i32 = 60;
+/// Attempts after which a post's caption is left alone (an empty one, never shown).
+const CAPTION_ATTEMPTS: i32 = 4;
+/// Comments older than this are not read a caption for: the page shows what it did before.
+const CAPTION_DAYS: i32 = 30;
+
+/// The posts `account`'s comments and mentions of the last `CAPTION_DAYS` days sit under that
+/// still need a caption: never read, or a read that failed and is due again. Ours (`post_id`
+/// set) are not here: `posts` already holds their text. At most `CAPTIONS_A_ROUND`, so one pass
+/// stays cheap, and a post is read once ever: its row in `inbox_posts` is the record of it.
+pub(crate) async fn captions_due(
+    db: &impl ConnectionTrait,
+    account: Uuid,
+) -> Result<Vec<String>, DbErr> {
+    let rows = db
+        .query_all_raw(sql(
+            "SELECT DISTINCT COALESCE(i.root_remote_id, i.remote_id) AS id \
+             FROM inbox_items i \
+             LEFT JOIN inbox_posts p ON p.social_account_id = i.social_account_id \
+               AND p.remote_id = COALESCE(i.root_remote_id, i.remote_id) \
+             WHERE i.social_account_id = $1 AND i.kind IN ('comment', 'mention') \
+               AND i.post_id IS NULL AND i.root_remote_id IS NOT NULL \
+               AND i.received_at > now() - make_interval(days => $2) \
+               AND (p.remote_id IS NULL OR (p.next_try_at IS NOT NULL AND p.next_try_at <= now())) \
+             ORDER BY 1 LIMIT $3",
+            vec![account.into(), CAPTION_DAYS.into(), CAPTIONS_A_ROUND.into()],
+        ))
+        .await?;
+    rows.iter().map(|r| r.try_get("", "id")).collect()
+}
+
+/// Keeps a caption read from the network, an empty one included (the post has none): the row is
+/// the record of the one read, so it is never read again.
+pub(crate) async fn keep_caption(
+    db: &impl ConnectionTrait,
+    account: Uuid,
+    remote_id: &str,
+    c: &Caption,
+) -> Result<(), DbErr> {
+    db.execute_raw(sql(
+        "INSERT INTO inbox_posts (social_account_id, remote_id, text, media_url, url, posted_at, \
+         attempts, next_try_at, last_error) VALUES ($1, $2, $3, $4, $5, $6, 0, NULL, NULL) \
+         ON CONFLICT (social_account_id, remote_id) DO UPDATE SET text = EXCLUDED.text, \
+         media_url = EXCLUDED.media_url, url = EXCLUDED.url, posted_at = EXCLUDED.posted_at, \
+         fetched_at = now(), next_try_at = NULL, last_error = NULL",
+        vec![
+            account.into(),
+            remote_id.into(),
+            clip(&c.text).into(),
+            c.media_url.clone().into(),
+            c.url.clone().into(),
+            c.posted_at.into(),
+        ],
+    ))
+    .await
+    .map(|_| ())
+}
+
+/// Notes a caption read that failed: the post is tried again later, and the comment it sits under
+/// stays exactly as it arrived. After `CAPTION_ATTEMPTS` it is left alone with no caption.
+pub(crate) async fn caption_failed(
+    db: &impl ConnectionTrait,
+    account: Uuid,
+    remote_id: &str,
+    why: &str,
+) -> Result<(), DbErr> {
+    db.execute_raw(sql(
+        "INSERT INTO inbox_posts (social_account_id, remote_id, attempts, next_try_at, last_error) \
+         VALUES ($1, $2, 1, now() + make_interval(mins => $3), $4) \
+         ON CONFLICT (social_account_id, remote_id) DO UPDATE SET \
+         attempts = inbox_posts.attempts + 1, \
+         next_try_at = CASE WHEN inbox_posts.attempts + 1 >= $5 THEN NULL \
+           ELSE now() + make_interval(mins => $3 * (inbox_posts.attempts + 1)) END, \
+         last_error = $4, fetched_at = now()",
+        vec![
+            account.into(),
+            remote_id.into(),
+            CAPTION_RETRY_MINUTES.into(),
+            why.into(),
+            CAPTION_ATTEMPTS.into(),
+        ],
+    ))
+    .await
+    .map(|_| ())
+}
+
 /// The first picture of a Bluesky post view's embed: an image, a video's thumbnail or a link
 /// card's image, also inside a quote with media. https only.
 pub(crate) fn first_media(embed: &serde_json::Value) -> Option<String> {

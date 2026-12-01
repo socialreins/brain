@@ -693,6 +693,19 @@ impl LinkedIn {
             .unwrap_or_default())
     }
 
+    /// A post's own text (`GET /rest/posts/{urn}`), for the caption the inbox shows above the
+    /// comments under it. Needs `r_organization_social_feed` for a Page's post. Once, never
+    /// retried; a post whose text cannot be read keeps no caption rather than a guess.
+    pub async fn post(&self, token: &str, urn: &str) -> Result<String, PostError> {
+        let Some(path) = encoded(urn).map(|e| format!("posts/{e}")) else {
+            return Err(failed("This is not a LinkedIn post id."));
+        };
+        let (_, body) = self
+            .send(self.rest(Method::GET, &path, token), "Post")
+            .await?;
+        Ok(body["commentary"].as_str().unwrap_or_default().to_owned())
+    }
+
     /// Answers `parent` (a comment URN) on `post` as `actor` (`urn:li:organization:...`): `POST
     /// /rest/socialActions/{parent}/comments` with `parentComment`, which needs
     /// `w_organization_social_feed`. The new comment's id. Once, never retried.
