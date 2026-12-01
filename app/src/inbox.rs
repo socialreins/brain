@@ -437,6 +437,25 @@ async fn read_failed(
     Ok(true)
 }
 
+/// What one of the account's like notifications means to the inbox (`liked_reply_answers`). A like
+/// that answers nothing is ordinary (an account's posts are liked all day), so it is said at debug;
+/// a failed write is logged and the read carries on.
+async fn like_answers(app: &AppState, account: &social_accounts::Model, n: &Notification) {
+    let Some(liked) = n.parent_uri.as_deref() else {
+        tracing::debug!(account = %account.id, "a like points at no post");
+        return;
+    };
+    match liked_reply_answers(&app.db, account, &n.author.did, liked, n.indexed_at).await {
+        Ok(true) => {
+            tracing::debug!(account = %account.id, post = liked, "a like answered a comment")
+        }
+        Ok(false) => {
+            tracing::debug!(account = %account.id, post = liked, "a like answers no reply of ours")
+        }
+        Err(e) => tracing::error!(error = %e, account = %account.id, "like answer not stored"),
+    }
+}
+
 /// The storing half of `ingest`: the account as it now is and its new items, or `None` when
 /// nothing was read (no slot, no secret, a refused token).
 async fn store_new(
@@ -486,6 +505,11 @@ async fn store_new(
             for n in read.found.iter().rev() {
                 if n.author.did == account.external_id {
                     continue;
+                }
+                // A like on a reply we sent answers the comment it answers, when the team asks for
+                // that; anything else a like points at changes nothing.
+                if n.kind == "like" {
+                    like_answers(app, &account, n).await;
                 }
                 if let Some(item) = store_notification(db, &account, n, app.billing_enabled).await?
                 {
@@ -634,10 +658,48 @@ pub async fn answered_elsewhere(
     Ok(db.execute_raw(stmt).await?.rows_affected() > 0)
 }
 
-/// Whether someone answered `item` on the network itself (`answered_elsewhere`).
+/// A like (or reaction) a person left on a reply we sent answers the comment that reply answers,
+/// for a team that turned `teams.likes_answer` on: the item leaves Unanswered, its AI draft goes
+/// and no automation answers it, as a reply written on the network does (`answered_elsewhere`).
+/// The liked post is matched against the replies the inbox keeps for the account, so a like on one
+/// of our own posts, on someone else's reply, by the account itself, or on a reply the inbox has
+/// not read changes nothing. Whether it answered one.
+pub async fn liked_reply_answers(
+    db: &impl ConnectionTrait,
+    account: &social_accounts::Model,
+    from: &str,
+    liked: &str,
+    at: DateTime<FixedOffset>,
+) -> Result<bool, DbErr> {
+    // Bluesky never notifies an account of its own activity; a read of it that came anyway is
+    // not someone answering us.
+    if from == account.external_id {
+        return Ok(false);
+    }
+    let stmt = sql(
+        "WITH hit AS (SELECT i.id FROM inbox_replies r JOIN inbox_items i ON i.id = r.inbox_item_id \
+         JOIN teams t ON t.id = i.team_id WHERE i.social_account_id = $1 AND r.remote_id = $2 \
+         AND r.kind = 'public' AND i.kind IN ('comment', 'mention') AND t.likes_answer LIMIT 1), \
+         u AS (UPDATE inbox_items i SET replied_at = GREATEST(COALESCE(i.replied_at, $3), $3), \
+         ai_draft = NULL FROM hit WHERE i.id = hit.id RETURNING i.id) \
+         SELECT count(*) AS n FROM u",
+        vec![account.id.into(), liked.into(), at.into()],
+    );
+    let row = db.query_one_raw(stmt).await?;
+    Ok(row
+        .map(|r| r.try_get::<i64>("", "n"))
+        .transpose()?
+        .is_some_and(|n| n > 0))
+}
+
+/// Whether someone answered `item` on the network itself (`answered_elsewhere`), or a like on our
+/// reply did it for a team with `teams.likes_answer` on (`liked_reply_answers`).
 pub async fn answered_by_hand(db: &impl ConnectionTrait, item: Uuid) -> Result<bool, DbErr> {
     let stmt = sql(
-        "SELECT EXISTS (SELECT 1 FROM inbox_replies WHERE inbox_item_id = $1 AND elsewhere) AS ok",
+        "SELECT EXISTS (SELECT 1 FROM inbox_items i JOIN teams t ON t.id = i.team_id \
+         WHERE i.id = $1 AND (EXISTS (SELECT 1 FROM inbox_replies r \
+           WHERE r.inbox_item_id = i.id AND r.elsewhere) \
+           OR (t.likes_answer AND i.replied_at IS NOT NULL))) AS ok",
         vec![item.into()],
     );
     match db.query_one_raw(stmt).await? {
