@@ -2326,7 +2326,7 @@ mod teams {
             ..Default::default()
         };
         sessions::Entity::update(aged).exec(&db).await.unwrap();
-        let delete = || req(&s, Method::DELETE, "/v1/team", &cookie).json(&json!({}));
+        let delete = || delete_team(&s, &cookie);
         let res = delete().await;
         assert_eq!(res.status_code(), 403);
         res.assert_json(&json!({"error": "reauth_required"}));
@@ -2764,8 +2764,20 @@ mod teams {
         format!("s-{}", team::random_code(12))
     }
 
-    fn set_slug(s: &TestServer, cookie: &str, slug: Value) -> TestRequest {
-        req(s, Method::PATCH, "/v1/team/slug", cookie).json(&json!({"slug": slug}))
+    // The change names the team it is meant for, as the web app does: the account's current one.
+    async fn set_slug(s: &TestServer, cookie: &str, slug: Value) -> axum_test::TestResponse {
+        let team = current(s, cookie).await["code"].clone();
+        req(s, Method::PATCH, "/v1/team/slug", cookie)
+            .json(&json!({"slug": slug, "team": team}))
+            .await
+    }
+
+    // Deletes the account's current team, naming it in the body as the web app does.
+    async fn delete_team(s: &TestServer, cookie: &str) -> axum_test::TestResponse {
+        let team = current(s, cookie).await["code"].clone();
+        req(s, Method::DELETE, "/v1/team", cookie)
+            .json(&json!({"team": team}))
+            .await
     }
 
     /// Moves what the team gave up `slug` back in time, past the slug window (hold and redirect).
@@ -2867,7 +2879,7 @@ mod teams {
             .json(&json!({"name": "Short lived"}))
             .await;
         set_slug(&s, &other, json!(gone)).await.assert_status_ok();
-        let res = req(&s, Method::DELETE, "/v1/team", &other).await;
+        let res = delete_team(&s, &other).await;
         assert_eq!(res.status_code(), 204);
         assert_eq!(set_slug(&s, &owner, json!(gone)).await.status_code(), 409);
         assert_eq!(redirect_for(&s, &gone).await, None);
@@ -2922,7 +2934,11 @@ mod teams {
         aged(&owner, 9).await;
         set_slug(&s, &owner, json!(slug)).await.assert_status_ok();
         // The field is required: no body can clear the slug by leaving it out.
-        for body in [json!({}), json!({"slag": "x"})] {
+        for body in [
+            json!({}),
+            json!({"slag": "x"}),
+            json!({"slug": "no-team-named"}),
+        ] {
             let res = req(&s, Method::PATCH, "/v1/team/slug", &owner)
                 .json(&body)
                 .await;
@@ -3159,7 +3175,7 @@ mod teams {
             .await
             .assert_status_ok();
         assert!(redirect_for(&s, &old).await.is_some());
-        let res = req(&s, Method::DELETE, "/v1/team", &doomed).await;
+        let res = delete_team(&s, &doomed).await;
         assert_eq!(res.status_code(), 204);
         assert_eq!(redirect_for(&s, &old).await, None);
     }
@@ -3324,7 +3340,9 @@ mod teams {
                 .run_until(async {
                     let mut set = tokio::task::JoinSet::new();
                     for cookie in [&first, &second] {
-                        let call = set_slug(&s, cookie, json!(slug));
+                        let team = current(&s, cookie).await["code"].clone();
+                        let call = req(&s, Method::PATCH, "/v1/team/slug", cookie)
+                            .json(&json!({"slug": slug, "team": team}));
                         set.spawn_local(async move { call.await.status_code().as_u16() });
                     }
                     set.join_all().await
@@ -3339,6 +3357,55 @@ mod teams {
         }
     }
 
+    // The web app sends a refused call again after a fresh sign-in. If the tab moved to another
+    // team meanwhile, the call lands there: naming the team in the body is what stops it.
+    #[tokio::test]
+    #[serial]
+    async fn a_delete_or_an_address_change_meant_for_another_team_is_refused() {
+        let (s, db) = server_where(|_| {}).await;
+        let (_, cookie, id) = user(&s, &db).await;
+        let personal = current(&s, &cookie).await;
+        req(&s, Method::POST, "/v1/teams", &cookie)
+            .json(&json!({"name": "Acme"}))
+            .await;
+        let acme = current(&s, &cookie).await;
+        let slug = fresh_slug();
+        // Meant for the personal team, landing on Acme (the current one): nothing happens.
+        for named in [&personal["code"], &personal["id"], &json!("no-such-team")] {
+            let res = req(&s, Method::DELETE, "/v1/team", &cookie)
+                .json(&json!({"team": named}))
+                .await;
+            assert_eq!(res.status_code(), 409, "{named}");
+            res.assert_json(&json!({"error": "wrong_team"}));
+            let res = req(&s, Method::PATCH, "/v1/team/slug", &cookie)
+                .json(&json!({"slug": slug, "team": named}))
+                .await;
+            assert_eq!(res.status_code(), 409, "{named}");
+            res.assert_json(&json!({"error": "wrong_team"}));
+        }
+        assert_eq!(memberships(&db, id).await, 2);
+        assert_eq!(current(&s, &cookie).await["slug"], Value::Null);
+        // No team named: refused before anything is read.
+        let res = req(&s, Method::DELETE, "/v1/team", &cookie)
+            .json(&json!({}))
+            .await;
+        assert_eq!(res.status_code(), 422);
+        assert_eq!(memberships(&db, id).await, 2);
+        // Named by code, by id, and by slug in any case: it is the team the call landed on.
+        let change = |named: Value| {
+            req(&s, Method::PATCH, "/v1/team/slug", &cookie)
+                .json(&json!({"slug": slug, "team": named}))
+        };
+        change(acme["code"].clone()).await.assert_status_ok();
+        change(acme["id"].clone()).await.assert_status_ok();
+        change(json!(slug.to_uppercase())).await.assert_status_ok();
+        let res = req(&s, Method::DELETE, "/v1/team", &cookie)
+            .json(&json!({"team": slug}))
+            .await;
+        assert_eq!(res.status_code(), 204);
+        assert_eq!(current(&s, &cookie).await["id"], personal["id"]);
+    }
+
     #[tokio::test]
     #[serial]
     async fn members_cannot_manage_the_team() {
@@ -3348,7 +3415,7 @@ mod teams {
         let (member, _) = joined(&s, &db, &team_id, "member").await;
         let calls = [
             req(&s, Method::PATCH, "/v1/team", &member).json(&json!({"name": "Mine"})),
-            req(&s, Method::DELETE, "/v1/team", &member).json(&json!({})),
+            req(&s, Method::DELETE, "/v1/team", &member).json(&json!({"team": team_id})),
             req(&s, Method::POST, "/v1/team/invitations", &member)
                 .json(&json!({"email": unique_email(), "role": "member"})),
             req(&s, Method::GET, "/v1/team/invitations", &member),
@@ -3694,8 +3761,7 @@ mod teams {
             assert_eq!(create(&s).await.status_code(), 201);
         }
         // Deleting a team does not give its slot back, and a restart does not reset the count.
-        req(&s, Method::DELETE, "/v1/team", &cookie)
-            .json(&json!({}))
+        delete_team(&s, &cookie)
             .await
             .assert_status(axum::http::StatusCode::NO_CONTENT);
         let (s, _) = server_where(|_| {}).await;
@@ -3801,7 +3867,7 @@ mod teams {
             req(&s, Method::PATCH, &format!("/v1/team/members/{b_id}"), &a)
                 .json(&json!({"role": role}))
         };
-        let delete = || req(&s, Method::DELETE, "/v1/team", &b).json(&json!({}));
+        let delete = || req(&s, Method::DELETE, "/v1/team", &b).json(&json!({"team": team_id}));
         set("owner").await.assert_status_ok();
         set("admin").await.assert_status_ok();
         let res = delete().await;
@@ -13378,7 +13444,7 @@ mod teams {
                     let slug = format!("s-{}", team::random_code(12));
                     req(&s, Method::PATCH, "/v1/team/slug", &cookie)
                         .add_header("x-team", personal["code"].as_str().unwrap().to_owned())
-                        .json(&json!({"slug": slug}))
+                        .json(&json!({"slug": slug, "team": personal["code"]}))
                         .await
                         .assert_status_ok();
                     let start = s
