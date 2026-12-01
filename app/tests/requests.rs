@@ -22158,7 +22158,7 @@ mod teams {
                         "media": {"image": {"src": "https://scontent.xx.fbcdn.net/s.png",
                             "height": 240, "width": 240}}});
                     // `messaging` shapes: a Messenger sticker, a photo and a file over http,
-                    // and an Instagram reel share and audio note.
+                    // and an Instagram reel share, an audio note, a sticker and a shared post.
                     let mut dm = page_message("101", "m_att", "777", "");
                     dm["entry"][0]["messaging"][0]["message"] = json!({"mid": "m_att",
                         "attachments": [
@@ -22171,7 +22171,11 @@ mod teams {
                         "attachments": [
                             {"type": "ig_reel", "payload": {"url": "https://lookaside.fbsbx.com/r.mp4",
                                 "title": "reel", "reel_video_id": "1"}},
-                            {"type": "audio", "payload": {"url": "https://cdn.fbsbx.com/a.mp4"}}]});
+                            {"type": "audio", "payload": {"url": "https://cdn.fbsbx.com/a.mp4"}},
+                            {"type": "sticker", "payload": {"url": "https://cdn.fbsbx.com/s.png",
+                                "sticker_id": 369239263222822i64}},
+                            {"type": "ig_post", "payload": {"url": "https://www.instagram.com/p/abc/",
+                                "id": 17900000i64}}]});
                     for payload in [&photo, &sticker, &dm, &ig] {
                         assert_eq!(deliver(&s, payload).await.status_code(), 200);
                     }
@@ -22216,8 +22220,17 @@ mod teams {
                         .collect();
                     assert_eq!(kinds, ["sticker", "image"], "the http file is dropped");
                     let ig = by("ig_att");
-                    assert_eq!(ig["attachments"][0]["kind"], "video");
-                    assert_eq!(ig["attachments"][1]["kind"], "audio");
+                    let kinds: Vec<_> = ig["attachments"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|a| a["kind"].as_str().unwrap())
+                        .collect();
+                    assert_eq!(kinds, ["video", "audio", "sticker", "link"]);
+                    assert_eq!(
+                        ig["attachments"][3]["url"],
+                        "https://www.instagram.com/p/abc/"
+                    );
 
                     // Only https links of a few kinds are kept, at most 10 an item.
                     let mut many = page_message("101", "m_many", "777", "");
