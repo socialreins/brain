@@ -1153,11 +1153,13 @@ const INSERT: &str = concat!(
     remote_id, remote_cid, parent_remote_id, root_remote_id, root_remote_cid, convo_id, \
     author_id, author_handle, author_name, author_avatar, text, received_at, permalink, \
     story_reply, story_id, story_url, state, button_payload, attachments, post_id, contact_id, \
-    automated_at) \
+    automated_at, read_by_them_at) \
     SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, \
     $19, $20, $21, $22, $23, $25, (SELECT t.post_id FROM post_targets t WHERE t.social_account_id = $3 \
      AND t.remote_id IN ($8, $9) LIMIT 1), (SELECT id FROM hit UNION ALL SELECT id FROM c LIMIT 1), \
-     CASE WHEN $26 THEN now() END \
+     CASE WHEN $26 THEN now() END, \
+     CASE WHEN $5 = 'dm' THEN (SELECT max(x.read_by_them_at) FROM inbox_items x \
+       WHERE x.social_account_id = $3 AND x.kind = 'dm' AND x.author_id = $12) END \
     WHERE NOT EXISTS (SELECT 1 FROM inbox_items e WHERE e.social_account_id = $3 AND e.remote_id = $6) \
     ON CONFLICT (social_account_id, remote_id) DO NOTHING RETURNING *"
 );
