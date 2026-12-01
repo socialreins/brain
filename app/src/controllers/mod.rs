@@ -101,6 +101,8 @@ const MAX_CONTACT_BODY_BYTES: usize = 32 * 1024;
 pub(crate) const MAX_GROUP_BODY_BYTES: usize = 64 * 1024;
 /// A newsletter body of 20000 characters, each up to 4 bytes and some escaped.
 const MAX_NEWSLETTER_BODY_BYTES: usize = 128 * 1024;
+/// A bulk inbox change names up to 200 items, each a UUID: about 8 KB.
+const MAX_BULK_BODY_BYTES: usize = 16 * 1024;
 
 #[derive(OpenApi)]
 #[openapi(
@@ -149,7 +151,7 @@ fn api() -> OpenApiRouter<AppState> {
         .merge(library::snippets_api().layer(DefaultBodyLimit::max(MAX_CONTACT_BODY_BYTES)))
         // A URL of 2048 characters and a template of 2000 can pass 4 KiB.
         .merge(feeds::api().layer(DefaultBodyLimit::max(MAX_CONTACT_BODY_BYTES)))
-        .merge(inbox::api())
+        .merge(inbox::api().layer(DefaultBodyLimit::max(MAX_BULK_BODY_BYTES)))
         .merge(inbox_actions::api())
         .merge(x_inbox::api())
         .merge(youtube_inbox::api())
