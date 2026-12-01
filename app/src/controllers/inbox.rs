@@ -795,6 +795,11 @@ async fn post_context(
                 posted_at: r.try_get("", "posted_at")?,
                 url: r.try_get("", "url")?,
             };
+            // A read that failed, or a post with nothing to show: the item keeps what it had
+            // before the caption existed rather than an empty post over it.
+            if summary.text.is_empty() && summary.media_url.is_none() && summary.url.is_none() {
+                continue;
+            }
             by_root.insert((account, remote), summary);
         }
     }

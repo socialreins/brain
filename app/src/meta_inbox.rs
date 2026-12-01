@@ -1158,7 +1158,85 @@ pub async fn backfill(
             inbox::answered_elsewhere(&app.db, account.id, &reply).await?;
         }
     }
+    // The text of the posts these comments sit under, once each. A failure costs the caption, not
+    // the comment, and is tried again later.
+    if let Err(e) = captions(app, account).await {
+        tracing::warn!(error = %e, account = %account.id, "meta post captions not read");
+    }
     Ok(added)
+}
+
+/// Reads the text of the posts the account's comments sit under, once each (`inbox_posts`), so the
+/// Comments page shows what a comment answers without calling the network. Facebook gives a post's
+/// `message`, Instagram its `caption`, by the id the comment carries. At most
+/// `inbox::CAPTIONS_A_ROUND` posts a pass; a read that fails is recorded and tried again later.
+pub async fn captions(app: &AppState, account: &social_accounts::Model) -> Result<usize, DbErr> {
+    let Some(token) = inbox::secret(app, account) else {
+        return Ok(0);
+    };
+    let instagram = account.provider == "instagram";
+    let posts = inbox::captions_due(&app.db, account.id).await?;
+    let mut read = 0;
+    for post in posts {
+        let fields = if instagram {
+            "caption,media_url,thumbnail_url,permalink,timestamp"
+        } else {
+            "message,full_picture,permalink_url,created_time"
+        };
+        let query = [("fields", fields)];
+        match app.meta.history(&token, &post, &query).await {
+            Ok(v) => {
+                let caption = if instagram {
+                    instagram_caption(&v)
+                } else {
+                    facebook_caption(&v)
+                };
+                inbox::keep_caption(&app.db, account.id, &post, &caption).await?;
+                read += 1;
+            }
+            // A dead token would fail every post: the account is flagged by the read that came
+            // before this, and the captions wait for a reconnect.
+            Err(InboxError::MetaReconnect) => break,
+            Err(e) => {
+                tracing::warn!(code = e.code(), account = %account.id, post = %post, "post caption read failed");
+                inbox::caption_failed(&app.db, account.id, &post, e.code()).await?;
+            }
+        }
+    }
+    Ok(read)
+}
+
+/// A Facebook post's text, picture, link and time, as Graph gives them.
+fn facebook_caption(v: &Value) -> inbox::Caption {
+    inbox::Caption {
+        text: v["message"].as_str().unwrap_or_default().to_owned(),
+        media_url: v["full_picture"]
+            .as_str()
+            .filter(|u| u.starts_with("https://"))
+            .map(str::to_owned),
+        url: v["permalink_url"]
+            .as_str()
+            .filter(|u| u.starts_with("https://"))
+            .map(str::to_owned),
+        posted_at: graph_time(&v["created_time"]),
+    }
+}
+
+/// An Instagram post's caption, picture, link and time. A video's still comes first.
+fn instagram_caption(v: &Value) -> inbox::Caption {
+    inbox::Caption {
+        text: v["caption"].as_str().unwrap_or_default().to_owned(),
+        media_url: ["thumbnail_url", "media_url"]
+            .iter()
+            .find_map(|k| v[*k].as_str())
+            .filter(|u| u.starts_with("https://"))
+            .map(str::to_owned),
+        url: v["permalink"]
+            .as_str()
+            .filter(|u| u.starts_with("https://"))
+            .map(str::to_owned),
+        posted_at: graph_time(&v["timestamp"]),
+    }
 }
 
 /// The posts (Instagram: media) of `account`'s unanswered comments from the last `OPEN_DAYS`,

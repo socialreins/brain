@@ -396,6 +396,10 @@ async fn keep<T>(
     Ok(())
 }
 
+/// Mentions of the account and replies to it. X sends the id of the post a reply answers but not
+/// its text: reading that would be a paid read of its own for every comment, so a reply here shows
+/// no caption for the post it answers rather than a guessed one. `expansions` names only the
+/// author and media, which the mention already pays for.
 async fn read_mentions(
     app: &AppState,
     account: &social_accounts::Model,

@@ -302,12 +302,58 @@ async fn poll(app: &AppState, id: Uuid) -> Result<(), DbErr> {
             ))
             .await?;
     }
+    // The text of the posts these comments sit under, once each. A failure costs the caption, not
+    // the comment.
+    if let Err(e) = captions(app, &account).await {
+        tracing::warn!(error = %e, account = %id, "linkedin post captions not read");
+    }
     for item in fresh {
         if let Err(e) = automations::run(app, &account, &item).await {
             tracing::error!(error = %e, "linkedin automation failed");
         }
     }
     Ok(())
+}
+
+/// Reads the text of the posts the Page's comments sit under, once each (`inbox_posts`), by the
+/// post urn a comment carries. Comments here are on the Page's own posts, whose text `posts` holds
+/// already, so this only runs for a post that is not ours (a comment read on an older post whose
+/// target was removed). At most `inbox::CAPTIONS_A_ROUND` posts a pass; a failed read is recorded
+/// and tried again later.
+pub async fn captions(app: &AppState, account: &social_accounts::Model) -> Result<usize, DbErr> {
+    let Some(token) = inbox::secret(app, account) else {
+        return Ok(0);
+    };
+    let posts = inbox::captions_due(&app.db, account.id).await?;
+    let mut read = 0;
+    for post in posts {
+        // A call is a call: the day's budget bounds the read like any other.
+        if !reserve(&app.db, account.id, READ_CALLS).await? {
+            break;
+        }
+        match app.linkedin.post(&token, &post).await {
+            Ok(text) => {
+                let caption = inbox::Caption {
+                    text,
+                    media_url: None,
+                    url: Some(post_url(&post)),
+                    posted_at: None,
+                };
+                inbox::keep_caption(&app.db, account.id, &post, &caption).await?;
+                read += 1;
+            }
+            Err(PostError::Reconnect) => break,
+            Err(e) => {
+                let why = match e {
+                    PostError::Failed(why) => why,
+                    _ => "refused".to_owned(),
+                };
+                tracing::warn!(account = %account.id, post = %post, "post caption read failed");
+                inbox::caption_failed(&app.db, account.id, &post, &why).await?;
+            }
+        }
+    }
+    Ok(read)
 }
 
 /// Reads the Pages that are due. Does nothing until the capability is on.
