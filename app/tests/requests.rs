@@ -23295,7 +23295,7 @@ mod teams {
                     assert_eq!(subscribed.len(), 1);
                     assert_eq!(
                         subscribed[0].1["subscribed_fields"],
-                        "feed,messages,message_reactions"
+                        "feed,messages,message_reactions,message_reads"
                     );
                     let accounts = list(&s, &cookie).await;
                     assert!(accounts.iter().all(|a| a.get("webhook_error").is_none()));
