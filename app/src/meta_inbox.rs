@@ -131,39 +131,58 @@ fn comment_attachments(v: &Value) -> Vec<Attachment> {
 }
 
 /// The files a message carries: a webhook lists them as an array, a Graph conversation under
-/// `attachments.data`.
-fn message_files(msg: &Value) -> &[Value] {
-    msg["attachments"]
+/// `attachments.data`, and a shared post, reel or product a listed message carries under
+/// `shares.data`.
+fn message_files(msg: &Value) -> Vec<&Value> {
+    let attached = msg["attachments"]
         .as_array()
         .or_else(|| msg["attachments"]["data"].as_array())
-        .map_or(&[], Vec::as_slice)
+        .into_iter()
+        .flatten();
+    let shares = msg["shares"]["data"].as_array().into_iter().flatten();
+    attached.chain(shares).collect()
+}
+
+/// The picture of a webhook product template: `product.elements`, an array in the webhook and
+/// `{data: [...]}` in a listed message.
+fn template_picture(p: &Value) -> Option<&str> {
+    let elements = &p["product"]["elements"];
+    elements[0]["image_url"]
+        .as_str()
+        .or_else(|| elements["data"][0]["image_url"].as_str())
 }
 
 /// One file of a message: a webhook's `{type, payload{url, sticker_id}}` (Messenger sends a
-/// sticker as an `image` with a `sticker_id`) or a listed one's `{mime_type, image_data,
-/// video_data, file_url}`, which names no type.
+/// sticker as `sticker`, and until 30 August 2026 also as an `image` with a `sticker_id`) or a
+/// listed one's `{mime_type, image_data, video_data, file_url}`, which names no type. A shared
+/// post is a `post` or `ig_post` attachment, or a listed `share`.
 fn message_attachment(f: &Value) -> Option<Attachment> {
     let p = &f["payload"];
     let (kind, url, preview) = if p.is_object() {
         let kind = match f["type"].as_str()? {
             "image" if !p["sticker_id"].is_null() => "sticker",
             "image" => "image",
+            "sticker" => "sticker",
             "animated_image" => "gif",
-            "video" | "ig_reel" | "reel" => "video",
+            "video" | "reel" | "ig_reel" => "video",
             "audio" => "audio",
             "file" => "file",
             "story_mention" => "story_mention",
-            "share" | "fallback" | "template" => "link",
+            "post" | "ig_post" | "share" | "fallback" | "template" => "link",
             _ => return None,
         };
-        (kind, p["url"].as_str(), None)
+        let picture = template_picture(p);
+        (kind, p["url"].as_str().or(picture), picture)
     } else {
         let (image, video) = (&f["image_data"], &f["video_data"]);
+        let animated = image["animated_gif_url"].as_str();
         let kind = if !video.is_null() {
             "video"
         } else if !image.is_null() {
             if image["render_as_sticker"] == true {
                 "sticker"
+            } else if animated.is_some() {
+                "gif"
             } else {
                 "image"
             }
@@ -177,25 +196,42 @@ fn message_attachment(f: &Value) -> Option<Attachment> {
                 _ => return None,
             }
         };
-        let url = image["url"]
-            .as_str()
-            .or_else(|| video["url"].as_str())
-            .or_else(|| f["file_url"].as_str())
-            .or_else(|| f["url"].as_str())
-            .or_else(|| f["generic_template"]["media_url"].as_str());
         let preview = image["preview_url"]
             .as_str()
+            .or_else(|| image["animated_gif_preview_url"].as_str())
             .or_else(|| video["preview_url"].as_str());
+        // A listed file can come with only its preview: the reader still shows that.
+        let url = if kind == "gif" {
+            animated.or_else(|| image["url"].as_str())
+        } else {
+            image["url"].as_str()
+        }
+        .or_else(|| video["url"].as_str())
+        .or_else(|| f["file_url"].as_str())
+        .or_else(|| f["url"].as_str())
+        .or_else(|| f["generic_template"]["media_url"].as_str())
+        .or(preview);
         (kind, url, preview)
     };
     Attachment::new(kind, url, preview)
 }
 
-/// A message's attachments (Messenger and Instagram), webhook or listed.
+/// A share a listed message carries: a post or a reel someone forwarded, which the message's
+/// `attachments` do not hold.
+fn share_attachment(s: &Value) -> Option<Attachment> {
+    let kind = match s["type"].as_str().unwrap_or_default() {
+        "reel" | "ig_reel" => "video",
+        _ => "link",
+    };
+    Attachment::new(kind, s["url"].as_str(), None)
+}
+
+/// A message's attachments (Messenger and Instagram), webhook or listed, at most
+/// `inbox::MAX_ATTACHMENTS`.
 fn message_attachments(msg: &Value) -> Vec<Attachment> {
     message_files(msg)
-        .iter()
-        .filter_map(message_attachment)
+        .into_iter()
+        .filter_map(|f| message_attachment(f).or_else(|| share_attachment(f)))
         .take(inbox::MAX_ATTACHMENTS)
         .collect()
 }
@@ -1028,11 +1064,12 @@ async fn conversations(
     out: &mut Found,
 ) -> Result<(), InboxError> {
     let path = format!("{page}/conversations");
-    let files = "mime_type,file_url,image_data{url,preview_url,render_as_sticker},\
-                 video_data{url,preview_url},generic_template{media_url}";
+    let files = "mime_type,file_url,image_data{url,preview_url,render_as_sticker,\
+                 animated_gif_url,animated_gif_preview_url},video_data{url,preview_url},\
+                 generic_template{media_url}";
     let fields = format!(
         "updated_time,messages.limit({CONVERSATION_MESSAGES}){{id,message,from,created_time,\
-         attachments{{{files}}}}}"
+         attachments{{{files}}},shares{{name,description,type,url,id}}}}"
     );
     let mut query = vec![("fields", fields.as_str()), ("limit", PAGE_SIZE)];
     if instagram {
@@ -1725,5 +1762,166 @@ mod tests {
         );
         assert_eq!(got[2].attachments[0].kind, "video");
         assert_eq!(got[0].convo_id.as_deref(), Some("777"));
+    }
+
+    /// A listed message of a conversation, as Graph gives one.
+    fn listed(id: &str, attachments: Value, shares: Value) -> Value {
+        json!({"id": id, "created_time": "2026-11-20T10:00:00+0000", "from": {"id": "777"},
+            "attachments": {"data": attachments}, "shares": {"data": shares}})
+    }
+
+    #[test]
+    fn a_dm_keeps_one_photo_and_two_photos() {
+        // A webhook lists every file of the message, so both photos are kept.
+        let entry = json!({"id": "101", "time": 1_700_000_000, "messaging": [
+            {"sender": {"id": "777"}, "recipient": {"id": "101"},
+             "message": {"mid": "two", "attachments": [
+                {"type": "image", "payload": {"url": "https://cdn.example/1.jpg"}},
+                {"type": "image", "payload": {"url": "https://cdn.example/2.jpg"}}]}}]});
+        let got = events("page", &entry);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].text, "", "a shown file needs no stand-in text");
+        let urls: Vec<_> = got[0]
+            .attachments
+            .iter()
+            .map(|a| (a.kind.as_str(), a.url.as_str()))
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                ("image", "https://cdn.example/1.jpg"),
+                ("image", "https://cdn.example/2.jpg")
+            ]
+        );
+
+        // A listed message gives the file and the still to show for it.
+        let m = listed(
+            "l1",
+            json!([{"mime_type": "image/jpeg",
+                "image_data": {"url": "https://scontent.example/p.jpg",
+                    "preview_url": "https://scontent.example/p2.jpg"}}]),
+            json!([]),
+        );
+        let files = message_attachments(&m);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].kind, "image");
+        assert_eq!(files[0].url, "https://scontent.example/p.jpg");
+        assert_eq!(
+            files[0].preview_url.as_deref(),
+            Some("https://scontent.example/p2.jpg")
+        );
+
+        // A listed photo that only names its preview is still shown.
+        let m = listed(
+            "l2",
+            json!([{"image_data": {"preview_url": "https://scontent.example/only.jpg"}}]),
+            json!([]),
+        );
+        let files = message_attachments(&m);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].url, "https://scontent.example/only.jpg");
+    }
+
+    #[test]
+    fn a_dm_keeps_a_video_a_voice_note_and_a_file() {
+        let entry = json!({"id": "101", "time": 1_700_000_000, "messaging": [
+            {"sender": {"id": "777"}, "recipient": {"id": "101"},
+             "message": {"mid": "mixed", "attachments": [
+                {"type": "video", "payload": {"url": "https://cdn.example/v.mp4"}},
+                {"type": "audio", "payload": {"url": "https://cdn.example/voice.mp4"}},
+                {"type": "file", "payload": {"url": "https://cdn.example/doc.pdf"}}]}}]});
+        let got = events("page", &entry);
+        assert_eq!(got.len(), 1);
+        let kinds: Vec<_> = got[0].attachments.iter().map(|a| a.kind.as_str()).collect();
+        assert_eq!(kinds, ["video", "audio", "file"]);
+        assert_eq!(got[0].attachments[1].url, "https://cdn.example/voice.mp4");
+
+        // The listed shape names no type: the mime type does, and the file link carries it.
+        let m = listed(
+            "l3",
+            json!([
+                {"mime_type": "video/mp4", "video_data": {"url": "https://scontent.example/v.mp4",
+                    "preview_url": "https://scontent.example/v.jpg"}},
+                {"mime_type": "audio/mp4", "file_url": "https://scontent.example/voice.mp4"},
+                {"mime_type": "application/pdf", "file_url": "https://scontent.example/doc.pdf"}]),
+            json!([]),
+        );
+        let files = message_attachments(&m);
+        let kinds: Vec<_> = files.iter().map(|a| a.kind.as_str()).collect();
+        assert_eq!(kinds, ["video", "audio", "file"]);
+        assert_eq!(
+            files[0].preview_url.as_deref(),
+            Some("https://scontent.example/v.jpg")
+        );
+        assert_eq!(files[2].url, "https://scontent.example/doc.pdf");
+    }
+
+    #[test]
+    fn a_shared_post_is_kept_webhook_and_listed() {
+        // Messenger and Instagram send a forwarded post as `post` or `ig_post`.
+        let entry = json!({"id": "1784", "time": 1_700_000_000, "messaging": [
+            {"sender": {"id": "555"}, "recipient": {"id": "1784"},
+             "message": {"mid": "sh1", "attachments": [
+                {"type": "ig_post", "payload": {"url": "https://www.instagram.com/p/abc/",
+                    "id": 17900000i64}}]}}]});
+        let got = events("instagram", &entry);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].attachments[0].kind, "link");
+        assert_eq!(
+            got[0].attachments[0].url,
+            "https://www.instagram.com/p/abc/"
+        );
+
+        // A listed message keeps it under `shares`, not `attachments`, and it is an item on its
+        // own even with no text.
+        let floor = DateTime::parse_from_rfc3339("2026-11-19T00:00:00+00:00").unwrap();
+        let convo = json!({"messages": {"data": [listed(
+            "sh2",
+            json!([]),
+            json!([{"name": "Ada", "description": "a post",
+                "type": "ig_post", "url": "https://www.instagram.com/p/xyz/", "id": "1"}])
+        )]}});
+        let got = listed_messages(&convo, "101", floor);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].text, "");
+        assert_eq!(got[0].attachments.len(), 1);
+        assert_eq!(got[0].attachments[0].kind, "link");
+        assert_eq!(
+            got[0].attachments[0].url,
+            "https://www.instagram.com/p/xyz/"
+        );
+    }
+
+    #[test]
+    fn a_sticker_and_a_gif_are_kept_in_either_shape() {
+        // Since 30 August 2026 a sticker comes as its own type, with no `image` beside it.
+        let entry = json!({"id": "101", "time": 1_700_000_000, "messaging": [
+            {"sender": {"id": "777"}, "recipient": {"id": "101"},
+             "message": {"mid": "st2", "attachments": [
+                {"type": "sticker", "payload": {"url": "https://cdn.example/s.png",
+                    "sticker_id": 369239263222822i64}}]}}]});
+        let got = events("page", &entry);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].attachments[0].kind, "sticker");
+        assert_eq!(got[0].attachments[0].url, "https://cdn.example/s.png");
+
+        // A listed sticker and GIF name their still and the GIF itself.
+        let m = listed(
+            "l4",
+            json!([
+                {"image_data": {"url": "https://scontent.example/s.png", "render_as_sticker": true}},
+                {"image_data": {"url": "https://scontent.example/g.png",
+                    "animated_gif_url": "https://scontent.example/g.gif",
+                    "animated_gif_preview_url": "https://scontent.example/g-preview.png"}}]),
+            json!([]),
+        );
+        let files = message_attachments(&m);
+        let kinds: Vec<_> = files.iter().map(|a| a.kind.as_str()).collect();
+        assert_eq!(kinds, ["sticker", "gif"]);
+        assert_eq!(files[1].url, "https://scontent.example/g.gif");
+        assert_eq!(
+            files[1].preview_url.as_deref(),
+            Some("https://scontent.example/g-preview.png")
+        );
     }
 }

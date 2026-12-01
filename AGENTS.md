@@ -264,12 +264,17 @@ cargo run -p socialreins-brain
   2 pages, at most 10 comments a pass). Items older than a day are marked
   `automated_at`, so no automation answers them. A comment or DM with no text but a photo,
   sticker or video is still an item: its files are read (the listed conversation asks for
-  `attachments{...}` too), its body is empty so the reader names the file, or
-  `inbox::ATTACHMENT_ONLY` when nothing can be shown; a placeholder matches no keyword and an
-  AI step is told the kind instead of reading it. `POST /v1/inbox-items/{id}/moderate` hides,
-  deletes or likes a Meta comment (`meta_inbox::moderate`; what was done is kept in
-  `inbox_items.moderation`); a person's DM reply after 24 hours goes out with the HUMAN_AGENT tag
-  only with `META_HUMAN_AGENT`.
+  `attachments{...}` and `shares{...}` too), and every one it can show is kept on the item
+  (`inbox::MAX_ATTACHMENTS`, 10, https links only, with the still the API gave as `preview_url`;
+  a listed photo that names only its preview keeps that). A shared post or reel is a `link`, a
+  sticker a `sticker` (Meta sends it as its own type since 30 August 2026, before as an `image`
+  with a `sticker_id`), a voice note an `audio`. Its body is empty so the reader names the file,
+  or `inbox::ATTACHMENT_ONLY` when nothing can be shown; a placeholder matches no keyword and an
+  AI step is told the kind instead of reading it. Meta's CDN links expire: the link is kept as
+  Meta gave it and the reader says when it no longer loads, nothing is copied.
+  `POST /v1/inbox-items/{id}/moderate` hides, deletes or likes a Meta comment
+  (`meta_inbox::moderate`; what was done is kept in `inbox_items.moderation`); a person's DM
+  reply after 24 hours goes out with the HUMAN_AGENT tag only with `META_HUMAN_AGENT`.
 - `app/src/linkedin_inbox.rs`: LinkedIn comments for automations, all behind `capability` (off until
   `LINKEDIN_COMMUNITY_API=true`, the account is a Page with `meta.organization` and its token holds
   `r_organization_social_feed` and `w_organization_social_feed` in `meta.scopes`, which connect records from
