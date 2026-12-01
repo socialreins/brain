@@ -301,6 +301,29 @@ async fn a_dm_a_reply_could_not_take_is_refused_with_its_code() {
         ),
         (422, json!("outside_window"))
     );
+
+    // A Bluesky account connected without DM access, and an X token without the DM scope.
+    let bluesky = new_account(&e.state, &e.db, e.team, "bluesky", &digits()).await;
+    let dm = e.store_dm(&bluesky, &digits(), "hi", 0).await;
+    let res = e.post(&path(dm.id), json!({})).await;
+    assert_eq!(
+        (
+            res.status_code().as_u16(),
+            res.json::<Value>()["error"].clone()
+        ),
+        (422, json!("no_dm_access"))
+    );
+    let x = new_account(&e.state, &e.db, e.team, "x", &digits()).await;
+    let dm = e.store_dm(&x, &digits(), "hi", 0).await;
+    let res = e.post(&path(dm.id), json!({})).await;
+    assert_eq!(
+        (
+            res.status_code().as_u16(),
+            res.json::<Value>()["error"].clone()
+        ),
+        (422, json!("x_reconnect_required"))
+    );
+
     assert_eq!(e.mock.ai_calls.load(Ordering::SeqCst), 0, "nobody is asked");
     assert_eq!(
         e.count_hits(&format!("ai-own:team:{}", e.team)).await,
