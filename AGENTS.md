@@ -286,6 +286,13 @@ cargo run -p socialreins-brain
   latest wins, `author_name` from their contact or their newest item, a removal deletes it), and
   the item read answers them as `reactions` (name, handle, emoji); a reaction to a message the
   inbox does not hold makes no item, and Meta sends none on a comment.
+  A read receipt (`message_reads`, in `messaging` for both objects and in `changes` for a Page)
+  is when the person read the conversation: its `watermark` (or, on Instagram, the last message
+  it names) is kept on the conversation's DM items as `inbox_items.read_by_them_at`, moving
+  forward only, and the item read answers it as `read_by_them_at`. A read for a conversation the
+  inbox does not hold makes no item. Meta only sends reads to a Page subscribed to
+  `message_reads`, so an account connected before that field was added shows nothing until it is
+  connected again, and one without it works exactly as before.
 - `app/src/linkedin_inbox.rs`: LinkedIn comments for automations, all behind `capability` (off until
   `LINKEDIN_COMMUNITY_API=true`, the account is a Page with `meta.organization` and its token holds
   `r_organization_social_feed` and `w_organization_social_feed` in `meta.scopes`, which connect records from

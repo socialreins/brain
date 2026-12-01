@@ -168,6 +168,10 @@ pub struct Item {
     pub state: String,
     /// When the last reply went out.
     pub replied_at: Option<DateTime<FixedOffset>>,
+    /// A Facebook or Instagram DM: when the person last read the conversation, from Meta's read
+    /// `watermark`. `null` for a comment or when Meta never said (a Page subscribed before
+    /// `message_reads`), so the reader shows nothing.
+    pub read_by_them_at: Option<DateTime<FixedOffset>>,
     /// Replies sent from SocialReins, oldest first.
     pub replies: Vec<Reply>,
     /// A DM replying to one of the account's stories (Instagram).
@@ -968,6 +972,7 @@ pub(super) async fn items_json(
             received_at: i.received_at,
             state: i.state,
             replied_at: i.replied_at,
+            read_by_them_at: i.read_by_them_at,
             story_reply: i.story_reply,
             story_id: i.story_id,
             story_url: i.story_url,

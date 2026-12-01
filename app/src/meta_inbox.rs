@@ -444,6 +444,60 @@ pub fn reactions(entry: &Value) -> Vec<Reacted> {
     out
 }
 
+/// A person read their side of a DM conversation up to a point (`message_reads`). Messenger
+/// sends the point as a `watermark` in milliseconds; Instagram names the last message read.
+#[derive(Clone, Debug)]
+pub struct Read {
+    /// The platform's id of the person who read.
+    pub author_id: String,
+    /// The watermark, when Meta sent one.
+    pub at: Option<DateTime<FixedOffset>>,
+    /// The last message read, when Meta named it instead.
+    pub mid: Option<String>,
+}
+
+/// One read event, from a `messaging` entry (both objects) or a `message_reads` change of a Page.
+/// Anything without a `read` object is not one.
+fn read(container: &Value) -> Option<Read> {
+    let r = &container["read"];
+    if !r.is_object() {
+        return None;
+    }
+    let watermark = r["watermark"]
+        .as_i64()
+        .or_else(|| r["watermark"].as_str().and_then(|s| s.parse().ok()))
+        .and_then(DateTime::from_timestamp_millis)
+        .map(|t| t.fixed_offset());
+    let mid = sid(&r["mid"]).or_else(|| sid(&r["message_id"]));
+    if watermark.is_none() && mid.is_none() {
+        return None;
+    }
+    Some(Read {
+        author_id: sid(&container["sender"]["id"])?,
+        at: watermark,
+        mid,
+    })
+}
+
+/// The read events one delivery holds: `message_reads` changes and `messaging` entries that carry
+/// a `read` object. A read never makes an item of its own; it only says when the person last saw
+/// a conversation the inbox already holds. The account's own reads are left out, as Meta sends
+/// none of them.
+pub fn reads(entry: &Value) -> Vec<Read> {
+    let mut out = Vec::new();
+    for change in entry["changes"].as_array().into_iter().flatten() {
+        if change["field"].as_str() == Some("message_reads") {
+            out.extend(read(&change["value"]));
+        }
+    }
+    for m in entry["messaging"].as_array().into_iter().flatten() {
+        out.extend(read(m));
+    }
+    let me = sid(&entry["id"]).unwrap_or_default();
+    out.retain(|r| r.author_id != me);
+    out
+}
+
 /// What `ingest` stored, for `follow_up`.
 pub type Stored = Vec<(social_accounts::Model, inbox_items::Model)>;
 
@@ -465,7 +519,8 @@ pub async fn ingest(app: &AppState, payload: &Value, fresh: &mut Stored) -> Resu
         };
         let found = events(object, entry);
         let reacted = reactions(entry);
-        if found.is_empty() && reacted.is_empty() {
+        let read = reads(entry);
+        if found.is_empty() && reacted.is_empty() && read.is_empty() {
             continue;
         }
         let accounts = social_accounts::Entity::find()
@@ -487,9 +542,12 @@ pub async fn ingest(app: &AppState, payload: &Value, fresh: &mut Stored) -> Resu
                 }
             }
             // After the items of the same delivery, so a reaction to a message it also carries
-            // finds that message.
+            // finds that message, and so does a read that names it.
             for r in &reacted {
                 record_reaction(app, &account, r).await?;
+            }
+            for r in &read {
+                record_read(app, &account, r).await?;
             }
         }
     }
@@ -547,6 +605,43 @@ async fn record_reaction(
             account.id.into(),
             r.mid.clone().into(),
         ],
+    );
+    app.db.execute_raw(stmt).await?;
+    Ok(())
+}
+
+/// Records that the person read their DM conversation with `account` up to `r`'s point, on every
+/// DM item of that conversation, so the item read can say whether our last reply was seen. It
+/// only moves forward (a late delivery changes nothing), and a conversation the inbox does not
+/// hold is left alone: a read never makes an item.
+async fn record_read(
+    app: &AppState,
+    account: &social_accounts::Model,
+    r: &Read,
+) -> Result<(), DbErr> {
+    let at = match (r.at, r.mid.as_deref()) {
+        (Some(at), _) => at,
+        (None, Some(mid)) => {
+            // Instagram names the last message read instead of a time.
+            let named = inbox_items::Entity::find()
+                .filter(inbox_items::Column::SocialAccountId.eq(account.id))
+                .filter(inbox_items::Column::Kind.eq("dm"))
+                .filter(inbox_items::Column::AuthorId.eq(r.author_id.clone()))
+                .filter(inbox_items::Column::RemoteId.eq(mid))
+                .one(&app.db)
+                .await?;
+            match named {
+                Some(item) => item.received_at,
+                None => return Ok(()),
+            }
+        }
+        (None, None) => return Ok(()),
+    };
+    let stmt = sql(
+        "UPDATE inbox_items SET read_by_them_at = $3 WHERE social_account_id = $1 \
+         AND kind = 'dm' AND author_id = $2 \
+         AND (read_by_them_at IS NULL OR read_by_them_at < $3)",
+        vec![account.id.into(), r.author_id.clone().into(), at.into()],
     );
     app.db.execute_raw(stmt).await?;
     Ok(())
