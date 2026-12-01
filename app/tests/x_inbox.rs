@@ -160,7 +160,7 @@ struct Env {
 
 fn tweet(id: &str, author: &str, text: &str, reply_to: Option<(&str, &str)>) -> Value {
     let mut t = json!({"id": id, "text": text, "author_id": author,
-        "created_at": "2026-11-24T10:00:00.000Z", "conversation_id": "100"});
+        "created_at": recent(5), "conversation_id": "100"});
     if let Some((tweet, user)) = reply_to {
         t["in_reply_to_user_id"] = json!(user);
         t["referenced_tweets"] = json!([{"type": "replied_to", "id": tweet}]);
@@ -608,6 +608,10 @@ async fn other_failures_wait_for_the_interval_and_five_in_a_row_pause() {
     assert_eq!(e.get().await["paused"], "budget");
 }
 
+fn recent(minutes: i64) -> String {
+    (Utc::now() - Duration::minutes(minutes)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
 #[tokio::test]
 #[serial]
 async fn dms_are_read_with_a_probe_and_only_new_ones_are_paged() {
@@ -615,9 +619,9 @@ async fn dms_are_read_with_a_probe_and_only_new_ones_are_paged() {
     *e.mock.dms.lock().unwrap() = json!({
         "data": [
             {"id": "502", "event_type": "MessageCreate", "text": "hi there", "sender_id": "7",
-             "dm_conversation_id": "7-1", "created_at": "2026-11-24T10:05:00.000Z"},
+             "dm_conversation_id": "7-1", "created_at": recent(5)},
             {"id": "501", "event_type": "MessageCreate", "text": "our reply", "sender_id": "1",
-             "dm_conversation_id": "7-1", "created_at": "2026-11-24T10:04:00.000Z"}],
+             "dm_conversation_id": "7-1", "created_at": recent(6)}],
         "includes": {"users": users()}, "meta": {"result_count": 2}});
     e.put(json!({"enabled": true, "read_dms": true}))
         .await
@@ -861,7 +865,7 @@ async fn the_dm_probe_is_paid_once_a_day_not_every_poll() {
     let e = env(ALL, false).await;
     *e.mock.dms.lock().unwrap() = json!({
         "data": [{"id": "502", "event_type": "MessageCreate", "text": "hi", "sender_id": "7",
-                  "dm_conversation_id": "7-1", "created_at": "2026-11-24T10:05:00.000Z"}],
+                  "dm_conversation_id": "7-1", "created_at": recent(5)}],
         "includes": {"users": users()}, "meta": {"result_count": 1}});
     e.put(json!({"enabled": true, "read_dms": true}))
         .await
