@@ -22554,7 +22554,12 @@ mod teams {
                     );
                     assert_eq!(moderate(item("1790"), "hide").await.status_code(), 200);
                     assert_eq!(moderate(item("101_9_5"), "unhide").await.status_code(), 200);
-                    let calls = calls_since(before);
+                    // Opening the DM above marks the conversation seen in the background, so only the
+                    // moderation calls count here.
+                    let calls: Vec<_> = calls_since(before)
+                        .into_iter()
+                        .filter(|(_, body)| body.get("sender_action").is_none())
+                        .collect();
                     assert_eq!(calls[0].0, "101_9_5");
                     assert_eq!(calls[0].1["is_hidden"], "true");
                     assert_eq!(calls[1].0, "1790");
