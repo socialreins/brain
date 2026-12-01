@@ -239,6 +239,10 @@ pub const TEAM_PARTS: &[Part] = &[
     part("inbox_replies", "inbox_replies",
         "id, inbox_item_id, kind, text, sent_by, automation_id, created_at, elsewhere", "remote_id",
         "inbox_item_id IN (SELECT id FROM inbox_items WHERE team_id = $1)"),
+    part("inbox_reactions", "inbox_reactions",
+        "id, inbox_item_id, platform, author_name, author_handle, reaction, emoji, reacted_at",
+        "team_id, author_id",
+        "inbox_item_id IN (SELECT id FROM inbox_items WHERE team_id = $1)"),
     part("broadcasts", "broadcasts",
         "id, number, name, text, tag, platform, status, pause_reason, created_by, created_at, \
          started_at, resumed_at, finished_at", "team_id", TEAM),
@@ -303,6 +307,7 @@ credit ledger, API tokens (names only), webhook address, sets, connected account
 passwords), posts with their targets, status and timeline, lists, public pages, automations, \
 contacts and \
 their notes, inbox items and our replies (the text people sent to the team's accounts), \
+reactions on their messages, \
 broadcasts, newsletters, media library, saved replies, testimonials, tasks, feeds and \
 posting queues. Contacts and \
 inbox text are the team's data, not only yours: they are in the export of an owner or admin and \

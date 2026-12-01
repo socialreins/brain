@@ -385,6 +385,65 @@ pub fn events(object: &str, entry: &Value) -> Vec<Fresh> {
     out
 }
 
+/// A reaction someone put on a message already stored. Meta sends `emoji` (the character) and
+/// `reaction` (its own word for it, `love`, `like`); a removal (`unreact`) carries neither.
+#[derive(Clone, Debug)]
+pub struct Reacted {
+    /// The message reacted to: its `mid`, the id the message was stored with.
+    pub mid: String,
+    /// The platform's id of the person who reacted.
+    pub author_id: String,
+    /// Meta's word for the reaction; `None` on a removal.
+    pub reaction: Option<String>,
+    /// The character; `None` on a removal, and sometimes on an add.
+    pub emoji: Option<String>,
+    pub at: DateTime<FixedOffset>,
+}
+
+impl Reacted {
+    /// A removal names no reaction at all.
+    fn removed(&self) -> bool {
+        self.reaction.is_none() && self.emoji.is_none()
+    }
+}
+
+/// One reaction event, from a `messaging` entry (both objects) or a `message_reactions` change
+/// of a Page. Anything without a `reaction` object is not one.
+fn reaction(container: &Value, entry_time: Option<i64>) -> Option<Reacted> {
+    let r = &container["reaction"];
+    if !r.is_object() {
+        return None;
+    }
+    let word = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    Some(Reacted {
+        mid: sid(&r["mid"]).or_else(|| sid(&r["message_id"]))?,
+        author_id: sid(&container["sender"]["id"])?,
+        reaction: word(&r["reaction"]),
+        emoji: word(&r["emoji"]),
+        at: at(entry_time, container["timestamp"].as_i64()),
+    })
+}
+
+/// The reactions one delivery holds: `message_reactions` changes (the Page field) and `messaging`
+/// events that carry a `reaction` object instead of a message (Instagram, and Messenger's live
+/// shape). A reaction never makes an item of its own; it is recorded on the message already
+/// stored. The account's own reactions are left out, as Meta sends none of them.
+pub fn reactions(entry: &Value) -> Vec<Reacted> {
+    let time = entry["time"].as_i64();
+    let mut out = Vec::new();
+    for change in entry["changes"].as_array().into_iter().flatten() {
+        if change["field"].as_str() == Some("message_reactions") {
+            out.extend(reaction(&change["value"], time));
+        }
+    }
+    for m in entry["messaging"].as_array().into_iter().flatten() {
+        out.extend(reaction(m, time));
+    }
+    let me = sid(&entry["id"]).unwrap_or_default();
+    out.retain(|r| r.author_id != me);
+    out
+}
+
 /// What `ingest` stored, for `follow_up`.
 pub type Stored = Vec<(social_accounts::Model, inbox_items::Model)>;
 
@@ -405,7 +464,8 @@ pub async fn ingest(app: &AppState, payload: &Value, fresh: &mut Stored) -> Resu
             continue;
         };
         let found = events(object, entry);
-        if found.is_empty() {
+        let reacted = reactions(entry);
+        if found.is_empty() && reacted.is_empty() {
             continue;
         }
         let accounts = social_accounts::Entity::find()
@@ -426,8 +486,69 @@ pub async fn ingest(app: &AppState, payload: &Value, fresh: &mut Stored) -> Resu
                     fresh.push((account.clone(), item));
                 }
             }
+            // After the items of the same delivery, so a reaction to a message it also carries
+            // finds that message.
+            for r in &reacted {
+                record_reaction(app, &account, r).await?;
+            }
         }
     }
+    Ok(())
+}
+
+/// Records `r` on the message it names for `account`, one row per person and message: a new
+/// emoji replaces that person's last one, and a removal deletes it. A message the inbox does not
+/// hold is left alone (no item is made for a reaction), and an event older than what is stored
+/// changes nothing. The person's name and handle come from their contact, else from the newest
+/// item they sent this account, so a reader can say who reacted.
+async fn record_reaction(
+    app: &AppState,
+    account: &social_accounts::Model,
+    r: &Reacted,
+) -> Result<(), DbErr> {
+    if r.removed() {
+        let stmt = sql(
+            "DELETE FROM inbox_reactions got USING inbox_items i \
+             WHERE got.inbox_item_id = i.id AND got.author_id = $2 \
+             AND i.social_account_id = $1 AND i.remote_id = $3 AND got.reacted_at <= $4",
+            vec![
+                account.id.into(),
+                r.author_id.clone().into(),
+                r.mid.clone().into(),
+                r.at.into(),
+            ],
+        );
+        app.db.execute_raw(stmt).await?;
+        return Ok(());
+    }
+    let stmt = sql(
+        "INSERT INTO inbox_reactions AS got (id, team_id, inbox_item_id, platform, author_id, \
+         author_name, author_handle, reaction, emoji, reacted_at) \
+         SELECT $1, i.team_id, i.id, i.platform, $2, COALESCE(c.display_name, p.author_name), \
+         COALESCE(c.handle, p.author_handle), $3, $4, $5 \
+         FROM inbox_items i \
+         LEFT JOIN contacts c ON c.team_id = i.team_id AND c.platform = i.platform \
+           AND c.external_id = $2 \
+         LEFT JOIN LATERAL (SELECT a.author_name, a.author_handle FROM inbox_items a \
+           WHERE a.social_account_id = i.social_account_id AND a.author_id = $2 \
+           ORDER BY a.received_at DESC LIMIT 1) p ON true \
+         WHERE i.social_account_id = $6 AND i.remote_id = $7 \
+         ON CONFLICT (inbox_item_id, author_id) DO UPDATE SET reaction = EXCLUDED.reaction, \
+         emoji = EXCLUDED.emoji, reacted_at = EXCLUDED.reacted_at, \
+         author_name = COALESCE(EXCLUDED.author_name, got.author_name), \
+         author_handle = COALESCE(EXCLUDED.author_handle, got.author_handle) \
+         WHERE got.reacted_at <= EXCLUDED.reacted_at",
+        vec![
+            Uuid::now_v7().into(),
+            r.author_id.clone().into(),
+            r.reaction.clone().unwrap_or_default().into(),
+            r.emoji.clone().unwrap_or_default().into(),
+            r.at.into(),
+            account.id.into(),
+            r.mid.clone().into(),
+        ],
+    );
+    app.db.execute_raw(stmt).await?;
     Ok(())
 }
 
@@ -1680,6 +1801,38 @@ mod tests {
         );
         assert_eq!(one("@dee.xy thanks", &["dee.x"], true), None);
         assert_eq!(one("dee.x thanks", &["dee.x"], true), None);
+    }
+
+    #[test]
+    fn a_reaction_names_its_message_and_a_removal_names_nothing() {
+        let entry = json!({"id": "101", "time": 1_700_000_000, "messaging": [
+            {"sender": {"id": "777"}, "recipient": {"id": "101"}, "timestamp": 1_700_000_200_000i64,
+                "reaction": {"mid": "m1", "action": "react", "reaction": "love", "emoji": "\u{2764}\u{fe0f}"}},
+            {"sender": {"id": "101"}, "recipient": {"id": "777"},
+                "reaction": {"mid": "m2", "action": "react", "reaction": "like", "emoji": "\u{1f44d}"}},
+            {"sender": {"id": "777"}, "recipient": {"id": "101"},
+                "reaction": {"mid": "m1", "action": "unreact"}}],
+            "changes": [{"field": "message_reactions", "value": {"sender": {"id": "777"},
+                "recipient": {"id": "101"}, "timestamp": 1_700_000_300_000i64,
+                "reaction": {"mid": "m3", "action": "react", "reaction": "wow", "emoji": "\u{1f632}"}}}]});
+        let got = reactions(&entry);
+        let named: Vec<_> = got
+            .iter()
+            .map(|r| (r.mid.as_str(), r.emoji.as_deref(), r.removed()))
+            .collect();
+        // The account's own reaction (its id is the entry's) is left out; a Page sends its
+        // reaction in `changes`, Instagram in `messaging`.
+        assert_eq!(
+            named,
+            [
+                ("m3", Some("\u{1f632}"), false),
+                ("m1", Some("\u{2764}\u{fe0f}"), false),
+                ("m1", None, true),
+            ]
+        );
+        assert_eq!(got[1].author_id, "777");
+        assert_eq!(got[1].reaction.as_deref(), Some("love"));
+        assert_eq!(got[1].at.timestamp(), 1_700_000_200);
     }
 
     #[test]

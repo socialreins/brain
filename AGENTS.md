@@ -281,6 +281,11 @@ cargo run -p socialreins-brain
   `POST /v1/inbox-items/{id}/moderate` hides, deletes or likes a Meta comment
   (`meta_inbox::moderate`; what was done is kept in `inbox_items.moderation`); a person's DM
   reply after 24 hours goes out with the HUMAN_AGENT tag only with `META_HUMAN_AGENT`.
+  A reaction on a message (`message_reactions`, in `messaging` for Instagram and in `changes` for
+  a Page) is kept on the DM it names (`inbox_reactions`: one row per person and message, the
+  latest wins, `author_name` from their contact or their newest item, a removal deletes it), and
+  the item read answers them as `reactions` (name, handle, emoji); a reaction to a message the
+  inbox does not hold makes no item, and Meta sends none on a comment.
 - `app/src/linkedin_inbox.rs`: LinkedIn comments for automations, all behind `capability` (off until
   `LINKEDIN_COMMUNITY_API=true`, the account is a Page with `meta.organization` and its token holds
   `r_organization_social_feed` and `w_organization_social_feed` in `meta.scopes`, which connect records from
