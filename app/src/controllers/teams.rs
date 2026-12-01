@@ -735,15 +735,44 @@ async fn rename(
     }
 }
 
+/// The team a destructive call is meant for, said in the body as well as by `X-Team`.
+#[derive(Deserialize, ToSchema)]
+pub struct TeamNamed {
+    /// The code, slug (any case) or id of the team the call is meant for. Required.
+    pub team: String,
+}
+
+/// Whether `named` (a body's `team`) is the team the request landed on: its code, its slug or
+/// its id. A call that names another team is one the client sent to the wrong place (a tab that
+/// moved to another team before an old request went out), so it is refused, never guessed at.
+pub(super) fn names(team: &teams::Model, named: &str) -> bool {
+    let named = named.trim().to_lowercase();
+    named == team.code
+        || team
+            .slug
+            .as_ref()
+            .is_some_and(|s| s.to_lowercase() == named)
+        || named == team.id.to_string()
+}
+
 /// Deletes the current team with its members, invitations and sets. Owner only, with a sign-in
 /// from the last 10 minutes (else `403 reauth_required`). The caller's last team cannot go.
-/// Any body is ignored.
-#[utoipa::path(delete, path = "/team", tag = "teams",
+/// The body names the team (`team`: its code, slug or id); when that is not the team the request
+/// landed on, nothing is deleted (`409 wrong_team`).
+#[utoipa::path(delete, path = "/team", tag = "teams", request_body = TeamNamed,
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
-        (status = 409, body = Error)))]
-async fn destroy(_: FromWeb, State(app): State<AppState>, t: InTeam) -> Response {
+        (status = 409, body = Error), (status = 422, body = Error)))]
+async fn destroy(
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    Body(body): Body<TeamNamed>,
+) -> Response {
     if t.role != Role::Owner {
         return forbidden();
+    }
+    if !names(&t.team, &body.team) {
+        return reply(StatusCode::CONFLICT, "wrong_team");
     }
     if !t.current.recent() {
         return reply(StatusCode::FORBIDDEN, "reauth_required");

@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 use super::{
     auth::{internal, Body, CurrentUser, FromWeb},
-    teams::{team_by_code, team_json, InTeam, Team},
+    teams::{names, team_by_code, team_json, InTeam, Team},
     waitlist::{error, Error},
 };
 use crate::{models::teams, rate_limit::ClientIp, state::AppState};
@@ -67,6 +67,8 @@ pub struct SlugChange {
     #[serde(deserialize_with = "Option::deserialize")]
     #[schema(required = true)]
     pub slug: Option<String>,
+    /// The code, slug (any case) or id of the team the change is meant for. Required.
+    pub team: String,
 }
 
 /// Sets or clears the current team's slug. Owner only, with a sign-in from the last 10 minutes
@@ -75,6 +77,8 @@ pub struct SlugChange {
 /// one another team gave up in the last `team::SLUG_WINDOW_DAYS` (400 days) is `409 slug_taken`.
 /// A team gives up a slug (changes or clears it) at most 3 times in 30 days, then `429
 /// slug_changed_too_often`; sending the slug it already has changes nothing and costs nothing.
+/// The body also names the team (`team`); when that is not the team the request landed on,
+/// nothing changes (`409 wrong_team`).
 /// The slug given up stops naming the team for API calls at once, but the web app redirects its
 /// links to the new address for the same 400 days it is held, so its links never open another
 /// team's address.
@@ -90,6 +94,9 @@ async fn change(
 ) -> Response {
     if t.role != Role::Owner {
         return reply(StatusCode::FORBIDDEN, "forbidden");
+    }
+    if !names(&t.team, &body.team) {
+        return reply(StatusCode::CONFLICT, "wrong_team");
     }
     if !t.current.recent() {
         return reply(StatusCode::FORBIDDEN, "reauth_required");
