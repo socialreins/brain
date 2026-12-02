@@ -19,7 +19,7 @@ async fn server_with(trust_proxy: bool) -> (TestServer, sea_orm::DatabaseConnect
     config.trust_proxy = trust_proxy;
     let db = connect(&config).await.expect("database reachable");
     let app = controllers::router(AppState::new(db.clone(), &config), &config);
-    (TestServer::new(app).unwrap(), db)
+    (TestServer::new(app), db)
 }
 
 fn unique_email() -> String {
@@ -60,7 +60,7 @@ async fn health_is_503_when_the_database_is_gone() {
     config.git_commit = "dev".into();
     let db = connect(&config).await.expect("database reachable");
     let app = controllers::router(AppState::new(db.clone(), &config), &config);
-    let s = TestServer::new(app).unwrap();
+    let s = TestServer::new(app);
     s.get("/health").await.assert_status_ok();
     // Closing the pool is what a dead database looks like to a handler: every query errors.
     db.close().await.unwrap();
@@ -279,7 +279,7 @@ mod auth {
         edit(&mut config);
         let db = connect(&config).await.expect("database reachable");
         let app = controllers::router(AppState::new(db.clone(), &config), &config);
-        (TestServer::new(app).unwrap(), db)
+        (TestServer::new(app), db)
     }
 
     /// Stores a link for `email` the way `POST /auth/link` does and returns its token.
@@ -2075,7 +2075,7 @@ mod teams {
         edit(&mut config);
         let db = connect(&config).await.expect("database reachable");
         let app = controllers::router(AppState::new(db.clone(), &config), &config);
-        (TestServer::new(app).unwrap(), db)
+        (TestServer::new(app), db)
     }
 
     /// Signs `email` in by link (creating the account), returning the `sr_session=...` cookie.
@@ -5757,7 +5757,7 @@ mod teams {
                     state.media = state.media.clone().linked(url, state.cipher.clone());
                 }
                 let app = controllers::router(state.clone(), &config);
-                (TestServer::new(app).unwrap(), db, state)
+                (TestServer::new(app), db, state)
             }
 
             fn input(set: &str, body: &str, at: Option<&str>) -> Value {
@@ -7389,8 +7389,7 @@ mod teams {
                 let other = TestServer::new(controllers::router(
                     state.clone(),
                     &Config::from_env().unwrap(),
-                ))
-                .unwrap();
+                ));
                 async fn at_once(s: &TestServer, cookie: &str, bytes: Vec<u8>) -> (u16, Value) {
                     let res = upload(s, cookie, bytes).await;
                     (res.status_code().as_u16(), res.json::<Value>())
@@ -13321,7 +13320,7 @@ mod teams {
                         .expect("database reachable");
                     let state = AppState::new(db.clone(), &config);
                     let app = controllers::router(state.clone(), &config);
-                    (TestServer::new(app).unwrap(), db, state, base)
+                    (TestServer::new(app), db, state, base)
                 }
 
                 /// The query of a redirect's `Location`.
@@ -14251,7 +14250,7 @@ mod teams {
                         .expect("database reachable");
                     let state = AppState::new(db.clone(), &config);
                     let app = controllers::router(state.clone(), &config);
-                    (TestServer::new(app).unwrap(), db, state, base)
+                    (TestServer::new(app), db, state, base)
                 }
 
                 /// Starts a connect: (state, `sr_linkedin=...`).
@@ -15706,7 +15705,7 @@ mod teams {
                         .expect("database reachable");
                     let state = AppState::new(db.clone(), &config);
                     let app = controllers::router(state.clone(), &config);
-                    (TestServer::new(app).unwrap(), db, state, base)
+                    (TestServer::new(app), db, state, base)
                 }
 
                 /// Starts a connect: (state, `sr_youtube=...`).
@@ -16863,7 +16862,7 @@ mod teams {
                         .expect("database reachable");
                     let state = AppState::new(db.clone(), &config);
                     let app = controllers::router(state.clone(), &config);
-                    (TestServer::new(app).unwrap(), db, state, base)
+                    (TestServer::new(app), db, state, base)
                 }
 
                 /// Starts a connect: (state, `sr_tiktok=...`).
@@ -18245,7 +18244,7 @@ mod teams {
                         .expect("database reachable");
                     let state = AppState::new(db.clone(), &config);
                     let app = controllers::router(state.clone(), &config);
-                    (TestServer::new(app).unwrap(), db, state, base)
+                    (TestServer::new(app), db, state, base)
                 }
 
                 /// Starts a connect: (state, `sr_pinterest=...`).
@@ -19401,7 +19400,7 @@ mod teams {
                         .expect("database reachable");
                     let state = AppState::new(db.clone(), &config);
                     let app = controllers::router(state.clone(), &config);
-                    (TestServer::new(app).unwrap(), db, state, base, mock)
+                    (TestServer::new(app), db, state, base, mock)
                 }
 
                 /// Starts a connect: (state, `sr_x=...`, the PKCE challenge sent to X).
@@ -21170,7 +21169,7 @@ mod teams {
                         .expect("database reachable");
                     let state = AppState::new(db.clone(), &config);
                     let app = controllers::router(state.clone(), &config);
-                    (TestServer::new(app).unwrap(), db, state, base)
+                    (TestServer::new(app), db, state, base)
                 }
 
                 /// Starts a connect: (state, `sr_meta=...`).
@@ -23925,7 +23924,7 @@ mod teams {
                         clean(&db).await;
                         let state = AppState::new(db.clone(), &config);
                         let app = controllers::router(state.clone(), &config);
-                        (TestServer::new(app).unwrap(), db, state)
+                        (TestServer::new(app), db, state)
                     }
 
                     async fn exec(db: &DatabaseConnection, sql: &str) {
@@ -26374,7 +26373,7 @@ mod teams {
                     .expect("database reachable");
                 let state = AppState::new(db.clone(), &config);
                 let app = controllers::router(state.clone(), &config);
-                (TestServer::new(app).unwrap(), db, state)
+                (TestServer::new(app), db, state)
             }
 
             /// An owner whose account has DM access: (cookie, team id, account id, DID).
@@ -27982,7 +27981,7 @@ mod teams {
                         .expect("database reachable");
                     let state = AppState::new(db.clone(), &config);
                     let app = controllers::router(state.clone(), &config);
-                    (TestServer::new(app).unwrap(), db, state)
+                    (TestServer::new(app), db, state)
                 }
 
                 /// One new comment from `did:plc:<rkey>` is ingested; the latest run of `id`.
@@ -33227,7 +33226,7 @@ mod teams {
                 let config = Config::from_env().expect("test config");
                 let db = socialreins_brain::connect(&config).await.unwrap();
                 let state = AppState::new(db.clone(), &config);
-                let s = TestServer::new(controllers::router(state.clone(), &config)).unwrap();
+                let s = TestServer::new(controllers::router(state.clone(), &config));
                 let (_, cookie, _) = user(&s, &db).await;
                 let res = connect(&s, &cookie, &handle, &password).await;
                 assert!(res.status_code().is_success(), "connect: {}", res.text());
@@ -33459,7 +33458,7 @@ mod teams {
                 let config = Config::from_env().expect("test config");
                 let db = socialreins_brain::connect(&config).await.unwrap();
                 let state = AppState::new(db.clone(), &config);
-                let s = TestServer::new(controllers::router(state.clone(), &config)).unwrap();
+                let s = TestServer::new(controllers::router(state.clone(), &config));
                 let (_, cookie, _) = user(&s, &db).await;
                 let res = connect(&s, &cookie, &handle, &password).await;
                 assert!(res.status_code().is_success(), "connect: {}", res.text());
@@ -33558,7 +33557,7 @@ mod teams {
                 let config = Config::from_env().expect("test config");
                 let db = socialreins_brain::connect(&config).await.unwrap();
                 let state = AppState::new(db.clone(), &config);
-                let s = TestServer::new(controllers::router(state.clone(), &config)).unwrap();
+                let s = TestServer::new(controllers::router(state.clone(), &config));
                 let (_, cookie, _) = user(&s, &db).await;
                 let res = connect(&s, &cookie, &handle, &password).await;
                 assert!(res.status_code().is_success(), "connect: {}", res.text());
@@ -33592,7 +33591,7 @@ mod teams {
                     .expect("database reachable");
                 let state = AppState::new(db.clone(), &config);
                 let app = controllers::router(state.clone(), &config);
-                (TestServer::new(app).unwrap(), db, state)
+                (TestServer::new(app), db, state)
             }
 
             /// An owner's team and one Bluesky account: (cookie, team id, team code, account id).
@@ -34065,7 +34064,7 @@ mod teams {
                 state.api_token_limiter =
                     Arc::new(RateLimiter::per_minute("api-token", per_minute));
                 let app = controllers::router(state.clone(), &config);
-                (TestServer::new(app).unwrap(), db, state)
+                (TestServer::new(app), db, state)
             }
 
             async fn make_token(s: &TestServer, cookie: &str, body: Value) -> Value {
@@ -35074,7 +35073,7 @@ mod teams {
                     let db = socialreins_brain::connect(&config).await.unwrap();
                     let state = AppState::new(db.clone(), &config);
                     let app = controllers::router(state, &config);
-                    (TestServer::new(app).unwrap(), db, seen)
+                    (TestServer::new(app), db, seen)
                 }
 
                 /// The texts mailed to `to` once `n` have arrived (the mail goes out after the
@@ -35800,7 +35799,7 @@ mod teams {
                         tokio::spawn(async move { axum::serve(listener, mock).await });
                         let state = AppState::new(db.clone(), &config);
                         let app = controllers::router(state.clone(), &config);
-                        let s = TestServer::new(app).unwrap();
+                        let s = TestServer::new(app);
                         Brain {
                             s,
                             db,
@@ -39646,7 +39645,7 @@ mod teams {
                     let mut state = AppState::new(db.clone(), &config);
                     state.feeds = reader::Fetcher::new(Some(blog.base.clone()));
                     let app = controllers::router(state.clone(), &config);
-                    (TestServer::new(app).unwrap(), db, state, blog)
+                    (TestServer::new(app), db, state, blog)
                 }
 
                 /// `<item>`s as an RSS 2.0 document; each is `(guid, title, more XML)`.
@@ -40590,7 +40589,7 @@ mod teams {
                     exec(&db, quiet.into()).await;
                     let state = AppState::new(db.clone(), &config);
                     let app = controllers::router(state.clone(), &config);
-                    (TestServer::new(app).unwrap(), db, state, base)
+                    (TestServer::new(app), db, state, base)
                 }
 
                 /// An owner: (cookie, team id, default set id).
@@ -41803,7 +41802,7 @@ mod teams {
                             }),
                         )
                         .layer(from_fn_with_state(state.clone(), idempotency::layer));
-                    (TestServer::new(app).unwrap(), runs)
+                    (TestServer::new(app), runs)
                 }
 
                 #[tokio::test]
@@ -41812,7 +41811,7 @@ mod teams {
                     let config = Config::from_env().expect("test config");
                     let db = socialreins_brain::connect(&config).await.unwrap();
                     let state = AppState::new(db.clone(), &config);
-                    let s = TestServer::new(controllers::router(state.clone(), &config)).unwrap();
+                    let s = TestServer::new(controllers::router(state.clone(), &config));
                     let (_, owner, _) = user(&s, &db).await;
                     let team_id = current(&s, &owner).await["id"].as_str().unwrap().to_owned();
                     let cm = make_token(&s, &owner, json!({"name": "cm"})).await;
@@ -43086,7 +43085,7 @@ mod teams {
                 let mut state = AppState::new(db.clone(), &config);
                 state.webhooks.allow_private = true;
                 let app = controllers::router(state.clone(), &config);
-                (TestServer::new(app).unwrap(), db, state)
+                (TestServer::new(app), db, state)
             }
 
             async fn put(s: &TestServer, cookie: &str, url: &str) -> axum_test::TestResponse {
@@ -43141,8 +43140,7 @@ mod teams {
                 let prod = TestServer::new(controllers::router(
                     AppState::new(db.clone(), &strict),
                     &strict,
-                ))
-                .unwrap();
+                ));
                 let (_, owner, _) = user(&s, &db).await;
                 let team_id = current(&s, &owner).await["id"].as_str().unwrap().to_owned();
                 let (member, _) = joined(&s, &db, &team_id, "member").await;
@@ -46874,7 +46872,7 @@ mod captcha_and_contact {
         config.mailer = Mailer::resend_at(&url, "re_test", "brain@example.com").unwrap();
         let db = connect(&config).await.expect("database reachable");
         let app = controllers::router(AppState::new(db.clone(), &config), &config);
-        (TestServer::new(app).unwrap(), db, seen)
+        (TestServer::new(app), db, seen)
     }
 
     fn contact_body(token: Option<&str>) -> Value {
@@ -47090,7 +47088,6 @@ mod captcha_and_contact {
         let db = connect(&config).await.unwrap();
         let app = controllers::router(AppState::new(db, &config), &config);
         let res = TestServer::new(app)
-            .unwrap()
             .post("/v1/contact")
             .json(&contact_body(None))
             .await;
@@ -47163,7 +47160,7 @@ mod waitlist_confirm {
         let db = connect(&config).await.expect("database reachable");
         reset_cap(&db).await;
         let app = controllers::router(AppState::new(db.clone(), &config), &config);
-        (TestServer::new(app).unwrap(), db, seen, web)
+        (TestServer::new(app), db, seen, web)
     }
 
     /// The mails sent to `email` so far, after giving the background send a moment.
@@ -47400,8 +47397,7 @@ mod waitlist_confirm {
         let s = TestServer::new(controllers::router(
             AppState::new(db.clone(), &config),
             &config,
-        ))
-        .unwrap();
+        ));
         let email = unique_email();
         join(&s, &email).await;
         assert_eq!(rows(&db, &email).await, 1);
@@ -47432,8 +47428,7 @@ mod waitlist_confirm {
         let s = TestServer::new(controllers::router(
             AppState::new(db.clone(), &config),
             &config,
-        ))
-        .unwrap();
+        ));
         let fill = "INSERT INTO rate_limit_hits (bucket) \
                     SELECT 'waitlist:confirm:ip:203.0.113.50' FROM generate_series(1, 20)";
         db.execute_unprepared(fill).await.unwrap();
@@ -47913,7 +47908,7 @@ mod admin_console {
         let db = connect(&config).await.expect("database reachable");
         let app = controllers::router(AppState::new(db.clone(), &config), &config);
         Console {
-            s: TestServer::new(app).unwrap(),
+            s: TestServer::new(app),
             db,
             seen,
             name,

@@ -346,7 +346,7 @@ mod tests {
             .route("/boom", get(|| async { boom() }))
             .route("/ok", get(|| async { "fine" }))
             .layer(CatchPanicLayer::custom(panic_response));
-        let s = axum_test::TestServer::new(app).unwrap();
+        let s = axum_test::TestServer::new(app);
         let res = s.get("/boom").await;
         res.assert_status(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
         res.assert_json(&serde_json::json!({"error": "internal_error"}));

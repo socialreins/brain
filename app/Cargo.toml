@@ -47,7 +47,7 @@ name = "socialreins-brain"
 path = "src/bin/main.rs"
 
 [dev-dependencies]
-axum-test = "17"
+axum-test = "21"
 serial_test = "4"
 webauthn-authenticator-rs = { version = "0.5.5", features = ["softpasskey"] }
 
