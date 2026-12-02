@@ -38,6 +38,15 @@ mod tests {
     }
 
     #[test]
+    fn hash_matches_a_known_vector() {
+        // The digest a stored token is looked up by: changing it signs everyone out.
+        assert_eq!(
+            super::hash("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
     fn tokens_are_random_and_hashes_stable() {
         let (a, b) = (super::new(), super::new());
         assert_eq!(a.len(), 64);

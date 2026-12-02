@@ -33758,7 +33758,8 @@ mod teams {
             }
 
             /// A time past the digest's hour, so a round queues today's rows. Once 08:00 UTC has
-            /// passed it is simply now, so the 24 hour window holds what the test just stored.
+            /// passed it is simply now; before that it is today at 08:00, whose 24 hour window
+            /// still starts before everything the test stored, which a later hour would not.
             fn digest_hour() -> chrono::DateTime<chrono::Utc> {
                 use chrono::Timelike;
                 let now = chrono::Utc::now();
@@ -33767,7 +33768,7 @@ mod teams {
                 }
                 let today = now.date_naive();
                 chrono::DateTime::from_naive_utc_and_offset(
-                    today.and_hms_opt(23, 0, 0).unwrap(),
+                    today.and_hms_opt(8, 0, 0).unwrap(),
                     chrono::Utc,
                 )
             }

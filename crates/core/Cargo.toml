@@ -11,7 +11,7 @@ getrandom = "0.4"
 hex = "0.4"
 # Already in the tree through rustls; its AES-256-GCM seals tokens at rest.
 ring = "0.17"
-sha2 = "0.10"
+sha2 = "0.11"
 unicode-segmentation = "1"
 
 [lints]
