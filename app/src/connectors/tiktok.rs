@@ -316,6 +316,10 @@ impl TikTok {
     }
 
     /// Where `GET /connections/tiktok/redirect` sends the browser; `None` when not configured.
+    ///
+    /// `disable_auto_auth` makes TikTok show the permission screen every time, even when the person
+    /// allowed this app before. TikTok's Content Sharing Guidelines want each scope granted on that
+    /// screen, and a silent bounce back gives nobody the chance to read or change it.
     pub fn authorize_url(&self, redirect_uri: &str, state: &str) -> Option<String> {
         let (key, _) = self.app.as_ref()?;
         let params = [
@@ -324,6 +328,7 @@ impl TikTok {
             ("response_type", "code"),
             ("redirect_uri", redirect_uri),
             ("state", state),
+            ("disable_auto_auth", "1"),
         ];
         Url::parse_with_params(&self.auth_url, params)
             .ok()
@@ -667,6 +672,7 @@ mod tests {
         assert_eq!(q["state"], "st");
         assert_eq!(q["response_type"], "code");
         assert_eq!(q["scope"], "user.info.basic,video.upload,video.publish");
+        assert_eq!(q["disable_auto_auth"], "1");
         assert!(!url.contains("secret"));
         assert!(TikTok::new(None)
             .unwrap()
