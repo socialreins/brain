@@ -274,6 +274,17 @@ pub fn router(state: AppState, config: &Config) -> Router {
                 .layer(DefaultBodyLimit::max(MAX_BODY_BYTES)),
         )
         .route("/openapi.json", get(move || async move { Json(doc) }))
+        // brain is an API, never a page: no crawler should index any of it. The header keeps a
+        // URL that was already indexed from being read again; robots.txt is for the rest.
+        .route(
+            "/robots.txt",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                    "User-agent: *\nDisallow: /\n",
+                )
+            }),
+        )
         .merge(
             Router::new()
                 .nest_service("/mcp", mcp::service(&state))
@@ -287,6 +298,11 @@ pub fn router(state: AppState, config: &Config) -> Router {
         .layer(SetResponseHeaderLayer::overriding(
             header::STRICT_TRANSPORT_SECURITY,
             HeaderValue::from_static("max-age=31536000"),
+        ))
+        // No page here is for people, so no search engine should index one.
+        .layer(SetResponseHeaderLayer::overriding(
+            header::HeaderName::from_static("x-robots-tag"),
+            HeaderValue::from_static("noindex, nofollow"),
         ))
         // JSON only: a post list is several MB and compresses 5 to 8 times, while media streams
         // (`/media`) are already compressed and are sent with a length and ranges.
