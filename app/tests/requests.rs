@@ -45,6 +45,12 @@ async fn health_and_version() {
     s.get("/version")
         .await
         .assert_json(&json!({"commit": "dev"}));
+    // An API is never a page: crawlers get a blanket disallow, and every answer is noindex.
+    let robots = s.get("/robots.txt").await;
+    robots.assert_status_ok();
+    assert!(robots.text().contains("Disallow: /"));
+    assert_eq!(robots.header("x-robots-tag"), "noindex, nofollow");
+    assert_eq!(res.header("x-robots-tag"), "noindex, nofollow");
 }
 
 #[tokio::test]
