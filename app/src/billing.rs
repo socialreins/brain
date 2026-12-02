@@ -155,6 +155,8 @@ pub enum Limit {
     Members,
     Automation,
     Inboxes,
+    /// Contacts of the team, for an import that would pass `plans.max_contacts`.
+    Contacts,
     /// No live plan at all: publishing waits for one.
     Plan,
 }
@@ -166,6 +168,7 @@ impl Limit {
             Self::Members => "members",
             Self::Automation => "automation",
             Self::Inboxes => "inboxes",
+            Self::Contacts => "contacts",
             Self::Plan => "plan",
         }
     }

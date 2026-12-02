@@ -656,8 +656,10 @@ async fn disconnect(
             .exec(&txn)
             .await?;
         if done.rows_affected == 1 {
-            let orphans = "DELETE FROM contacts c WHERE c.team_id = $1 AND NOT EXISTS \
-                           (SELECT 1 FROM inbox_items i WHERE i.contact_id = c.id)";
+            // Imported contacts have no items and are the team's own; only the ones the inbox
+            // made, with nothing left, go.
+            let orphans = "DELETE FROM contacts c WHERE c.team_id = $1 AND c.platform <> 'import' \
+                           AND NOT EXISTS (SELECT 1 FROM inbox_items i WHERE i.contact_id = c.id)";
             txn.execute_raw(sea_orm::Statement::from_sql_and_values(
                 sea_orm::DbBackend::Postgres,
                 orphans,

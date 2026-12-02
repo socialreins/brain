@@ -1,8 +1,12 @@
 //! Contacts of the current team: the people who wrote to its accounts, one per platform and
-//! author id, made and kept up by the inbox (`inbox::store`). Every member reads them and writes
-//! their notes and tags, as with inbox items; owners and admins delete one. `opted_out` keeps a
-//! contact out of broadcasts (`crate::broadcasts`). Like the inbox,
+//! author id, made and kept up by the inbox (`inbox::store`). A team can also import a
+//! spreadsheet (`POST /contacts/import`): a row has no network, so it is one contact of the
+//! platform `import`, matched to an existing contact by handle in any case. Every member reads
+//! them and writes their notes and tags, as with inbox items; owners and admins delete one.
+//! `opted_out` keeps a contact out of broadcasts (`crate::broadcasts`). Like the inbox,
 //! these routes take a session only.
+use std::collections::HashSet;
+
 use axum::{
     extract::{rejection::QueryRejection, Query, State},
     http::StatusCode,
@@ -22,13 +26,16 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
 use super::numbered::{ContactId, ID_PARAM};
+
 use super::{
     auth::{internal, Body, FromWeb},
+    billing::plan_limit,
     inbox::{items_json, tags_of, Item},
     teams::{present, InTeam},
     waitlist::{error, Error},
 };
 use crate::{
+    billing::{self, Limit},
     inbox::{self, MAX_TAGS},
     models::inbox_items,
     state::AppState,
@@ -39,6 +46,9 @@ const MAX_PAGE: u64 = 100;
 const MAX_NOTES: usize = 2000;
 /// Items in a contact's `recent`.
 const RECENT: u64 = 20;
+/// Rows one import takes.
+const MAX_IMPORT: usize = 2000;
+const MAX_HANDLE_CHARS: usize = 100;
 
 #[derive(Serialize, ToSchema)]
 pub struct Contact {
@@ -51,6 +61,8 @@ pub struct Contact {
     pub external_id: String,
     pub handle: Option<String>,
     pub display_name: Option<String>,
+    /// Kept from an import; no inbox item sets it.
+    pub email: Option<String>,
     pub avatar_url: Option<String>,
     /// By name.
     pub tags: Vec<String>,
@@ -164,6 +176,7 @@ async fn contacts_json(
                 external_id: r.try_get("", "external_id")?,
                 handle: r.try_get("", "handle")?,
                 display_name: r.try_get("", "display_name")?,
+                email: r.try_get("", "email")?,
                 avatar_url: r.try_get("", "avatar_url")?,
                 tags: tags.remove(&id).unwrap_or_default(),
                 notes: r.try_get("", "notes")?,
@@ -456,9 +469,279 @@ async fn tags(State(app): State<AppState>, t: InTeam) -> Response {
     }
 }
 
+/// One row of a contacts CSV: a person without a network, so its handle is the identity.
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImportRow {
+    /// Required. Trimmed, without a leading `@`, 1 to 100 characters and no spaces: it is
+    /// matched to an existing contact's handle in any case. A row without one is `invalid`.
+    #[serde(default)]
+    pub handle: String,
+    /// Absent or blank: the contact keeps the name it has, and a new one has none.
+    pub display_name: Option<String>,
+    /// Kept on the contact; no inbox item sets it.
+    pub email: Option<String>,
+    /// Created if the team has them not: each 1 to 30 characters after trimming and
+    /// lowercasing, no commas, at most 20 with the ones the contact already has.
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContactImport {
+    /// 1 to 2000 rows, in the file's order.
+    pub rows: Vec<ImportRow>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct InvalidRow {
+    /// Its place in `rows`: 1 for the first row under the header.
+    pub row: usize,
+    /// `handle_required`, `invalid_handle`, `invalid_tag` or `too_many_tags`. Nothing was
+    /// written for this row.
+    pub reason: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ImportSummary {
+    /// Contacts made new.
+    pub created: usize,
+    /// Rows that matched a contact with their handle: its name took the row's, or kept its own
+    /// when the row had none, and its tags gained the row's.
+    pub updated: usize,
+    /// Rows whose handle another row of the file had already named.
+    pub skipped: usize,
+    /// Rows left out, with their numbers and why.
+    pub invalid: Vec<InvalidRow>,
+}
+
+/// `handle` trimmed and without its leading `@`, for matching; `None` when it cannot be one.
+fn import_handle(raw: &str) -> Option<String> {
+    let handle = raw.trim().strip_prefix('@').unwrap_or(raw.trim()).trim();
+    let ok = (1..=MAX_HANDLE_CHARS).contains(&handle.chars().count())
+        && !handle.chars().any(|c| c.is_control() || c.is_whitespace());
+    ok.then(|| handle.to_owned())
+}
+
+/// A row's tags, checked with `inbox::tag` and each once. `Err` is the row's reason.
+fn import_tags(raw: &[String]) -> Result<Vec<String>, &'static str> {
+    let mut tags: Vec<String> = Vec::new();
+    for raw in raw {
+        let tag = inbox::tag(raw).ok_or("invalid_tag")?;
+        if !tags.contains(&tag) {
+            tags.push(tag);
+        }
+    }
+    if tags.len() > MAX_TAGS {
+        return Err("too_many_tags");
+    }
+    Ok(tags)
+}
+
+/// Every contact of `team` with `handle` as a lowercased, `@`-stripped comparison, and the tags
+/// each already has.
+const MATCHES: &str = "SELECT c.id, COALESCE(array_agg(t.tag) FILTER (WHERE t.tag IS NOT NULL), \
+    '{}') AS tags FROM contacts c LEFT JOIN contact_tags t ON t.contact_id = c.id \
+    WHERE c.team_id = $1 AND c.handle IS NOT NULL \
+    AND lower(btrim(c.handle, '@')) = $2 GROUP BY c.id ORDER BY c.id";
+
+async fn add_tags(txn: &impl ConnectionTrait, contact: Uuid, tags: &[String]) -> Result<(), DbErr> {
+    for tag in tags {
+        let sql = "INSERT INTO contact_tags (contact_id, tag) SELECT c.id, $2 FROM contacts c \
+                   WHERE c.id = $1 AND (SELECT count(*) FROM contact_tags \
+                   WHERE contact_id = $1) < $3 ON CONFLICT DO NOTHING";
+        let values = vec![contact.into(), tag.clone().into(), (MAX_TAGS as i64).into()];
+        txn.execute_raw(stmt(sql.into(), values)).await?;
+    }
+    Ok(())
+}
+
+/// Imports a team's spreadsheet: one contact per row, matched on handle in any case, the
+/// contact's name and tags taking the row's. All or nothing.
+async fn import_rows(
+    app: &AppState,
+    team: Uuid,
+    rows: Vec<ImportRow>,
+) -> Result<Result<ImportSummary, Response>, DbErr> {
+    let limits = billing::limits_of(app.billing_enabled, &app.db, team).await?;
+    let txn = app.db.begin().await?;
+    // One import at a time per team, so a plan's contact cap cannot be passed by two at once.
+    let lock = stmt(
+        "SELECT 1 FROM teams WHERE id = $1 FOR UPDATE".into(),
+        vec![team.into()],
+    );
+    txn.query_one_raw(lock).await?;
+    let mut contacts = if limits.contacts.is_some() {
+        let count = stmt(
+            "SELECT count(*) AS n FROM contacts WHERE team_id = $1".into(),
+            vec![team.into()],
+        );
+        match txn.query_one_raw(count).await? {
+            Some(row) => row.try_get::<i64>("", "n")?,
+            None => 0,
+        }
+    } else {
+        0
+    };
+    let mut summary = ImportSummary {
+        created: 0,
+        updated: 0,
+        skipped: 0,
+        invalid: Vec::new(),
+    };
+    let mut seen: HashSet<String> = HashSet::new();
+    for (n, row) in rows.into_iter().enumerate() {
+        let number = n + 1;
+        if row.handle.trim().is_empty() {
+            summary.invalid.push(InvalidRow {
+                row: number,
+                reason: "handle_required".to_owned(),
+            });
+            continue;
+        }
+        let Some(handle) = import_handle(&row.handle) else {
+            summary.invalid.push(InvalidRow {
+                row: number,
+                reason: "invalid_handle".to_owned(),
+            });
+            continue;
+        };
+        let tags = match import_tags(&row.tags) {
+            Ok(tags) => tags,
+            Err(reason) => {
+                summary.invalid.push(InvalidRow {
+                    row: number,
+                    reason: reason.to_owned(),
+                });
+                continue;
+            }
+        };
+        let key = handle.to_lowercase();
+        if !seen.insert(key.clone()) {
+            summary.skipped += 1;
+            continue;
+        }
+        let name = row
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_owned);
+        let email = row
+            .email
+            .as_deref()
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+            .map(str::to_owned);
+        let matches = txn
+            .query_all_raw(stmt(MATCHES.into(), vec![team.into(), key.clone().into()]))
+            .await?;
+        if matches.is_empty() {
+            if limits.contacts.is_some_and(|max| contacts >= max) {
+                return Ok(Err(plan_limit(Limit::Contacts)));
+            }
+            // A row's contact has no network: `platform` says where it came from.
+            let sql = "INSERT INTO contacts AS k (id, team_id, platform, external_id, handle, \
+                       display_name, email, first_seen_at, last_seen_at) \
+                       VALUES ($1, $2, 'import', $3, $4, $5, $6, now(), now()) \
+                       ON CONFLICT (team_id, platform, external_id) DO UPDATE SET \
+                       display_name = COALESCE(EXCLUDED.display_name, k.display_name), \
+                       email = COALESCE(EXCLUDED.email, k.email) \
+                       RETURNING k.id, (xmax = 0) AS inserted";
+            let values = vec![
+                Uuid::now_v7().into(),
+                team.into(),
+                key.into(),
+                handle.into(),
+                name.into(),
+                email.into(),
+            ];
+            let made = txn
+                .query_one_raw(stmt(sql.into(), values))
+                .await?
+                .ok_or_else(|| DbErr::RecordNotFound("contact import insert".into()))?;
+            if made.try_get::<bool>("", "inserted")? {
+                summary.created += 1;
+                contacts += 1;
+            } else {
+                summary.updated += 1;
+            }
+            add_tags(&txn, made.try_get("", "id")?, &tags).await?;
+        } else {
+            let mut got: Vec<(Uuid, Vec<String>)> = Vec::new();
+            for found in &matches {
+                let existing: Vec<String> = found.try_get("", "tags")?;
+                let union = existing
+                    .iter()
+                    .chain(tags.iter())
+                    .cloned()
+                    .collect::<HashSet<String>>();
+                if union.len() > MAX_TAGS {
+                    break;
+                }
+                got.push((found.try_get("", "id")?, existing));
+            }
+            if got.len() != matches.len() {
+                summary.invalid.push(InvalidRow {
+                    row: number,
+                    reason: "too_many_tags".to_owned(),
+                });
+                continue;
+            }
+            for (id, existing) in got {
+                let sql = "UPDATE contacts SET display_name = COALESCE($2, display_name), \
+                           email = COALESCE($3, email) WHERE id = $1";
+                let values = vec![id.into(), name.clone().into(), email.clone().into()];
+                txn.execute_raw(stmt(sql.into(), values)).await?;
+                let missing: Vec<String> = tags
+                    .iter()
+                    .filter(|t| !existing.contains(t))
+                    .cloned()
+                    .collect();
+                add_tags(&txn, id, &missing).await?;
+            }
+            summary.updated += 1;
+        }
+    }
+    txn.commit().await?;
+    Ok(Ok(summary))
+}
+
+/// Imports up to 2000 contacts from a CSV export, for a team moving in from a spreadsheet. A
+/// handle is required; a row whose handle an existing contact has, in any case, updates that
+/// contact's name and adds its tags instead of making a second one. A handle the file repeats is
+/// skipped, and a row with no handle, a tag that cannot be one, or tags over the contact's 20 is
+/// `invalid` with its number, without writing anything. Any member. `429 rate_limited` like
+/// other bulk writes, `422 too_many_rows` over 2000, and `402 plan_limit` (with `limit:
+/// "contacts"`) when billing is on and the new contacts would pass the plan's cap.
+#[utoipa::path(post, path = "/contacts/import", tag = "contacts", request_body = ContactImport,
+    responses((status = 200, body = ImportSummary), (status = 401, body = Error),
+        (status = 402, body = Error), (status = 403, body = Error),
+        (status = 422, body = Error), (status = 429, body = Error)))]
+async fn import(
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    Body(body): Body<ContactImport>,
+) -> Response {
+    if body.rows.len() > MAX_IMPORT {
+        return reply(StatusCode::UNPROCESSABLE_ENTITY, "too_many_rows");
+    }
+    if !app.post_limiter.hit(&app.db, t.current.0.id).await {
+        return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+    }
+    match import_rows(&app, t.team.id, body.rows).await {
+        Ok(Ok(summary)) => Json(summary).into_response(),
+        Ok(Err(response)) => response,
+        Err(e) => internal(e, "contact import"),
+    }
+}
+
 pub fn api() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list))
+        .routes(routes!(import))
         .routes(routes!(show, change, destroy))
         .routes(routes!(tags))
 }

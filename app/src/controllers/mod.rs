@@ -103,6 +103,9 @@ pub(crate) const MAX_GROUP_BODY_BYTES: usize = 64 * 1024;
 const MAX_NEWSLETTER_BODY_BYTES: usize = 128 * 1024;
 /// A bulk inbox change names up to 200 items, each a UUID: about 8 KB.
 const MAX_BULK_BODY_BYTES: usize = 16 * 1024;
+/// 2000 contacts with a handle, a name, an email and 20 tags each; the web app caps its CSV at
+/// 1 MB, which a JSON array can grow past.
+const MAX_CONTACTS_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(OpenApi)]
 #[openapi(
@@ -155,7 +158,7 @@ fn api() -> OpenApiRouter<AppState> {
         .merge(inbox_actions::api())
         .merge(x_inbox::api())
         .merge(youtube_inbox::api())
-        .merge(contacts::api())
+        .merge(contacts::api().layer(DefaultBodyLimit::max(MAX_CONTACTS_BODY_BYTES)))
         .merge(broadcasts::api().layer(DefaultBodyLimit::max(MAX_CONTACT_BODY_BYTES)))
         .merge(newsletters::api().layer(DefaultBodyLimit::max(MAX_NEWSLETTER_BODY_BYTES)))
         .merge(analytics::api())
