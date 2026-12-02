@@ -224,7 +224,7 @@ pub const TEAM_PARTS: &[Part] = &[
          fallback_public_reply, cooldown_minutes, daily_cap, created_by, created_at, updated_at",
         "team_id", TEAM),
     part("contacts", "contacts",
-        "id, number, platform, external_id, handle, display_name, avatar_url, notes, \
+        "id, number, platform, external_id, handle, display_name, email, avatar_url, notes, \
          first_seen_at, last_seen_at, last_broadcast_at", "team_id", TEAM),
     keyed(part("contact_tags", "contact_tags", "contact_id, tag", "",
         "contact_id IN (SELECT id FROM contacts WHERE team_id = $1)"), "contact_id::text || tag"),

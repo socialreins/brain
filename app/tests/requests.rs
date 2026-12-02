@@ -24661,6 +24661,97 @@ mod teams {
 
                     #[tokio::test]
                     #[serial]
+                    async fn a_csv_import_creates_updates_skips_and_names_what_it_refuses() {
+                        let (s, db) = server().await;
+                        let (_, cookie, _) = user(&s, &db).await;
+                        let team = current(&s, &cookie).await;
+                        let team_id = team["id"].as_str().unwrap().to_owned();
+                        let import = |cookie: &str, rows: Value| {
+                            req(&s, Method::POST, "/v1/contacts/import", cookie)
+                                .json(&json!({"rows": rows}))
+                        };
+
+                        // A handle with its @, a name and a tag, in another case: one contact.
+                        let res = import(
+                            &cookie,
+                            json!([{"handle": "@Ada",
+                            "display_name": "Ada", "tags": ["Vip"]}]),
+                        )
+                        .await;
+                        assert_eq!(res.status_code(), 200, "{}", res.text());
+                        assert_eq!(
+                            res.json::<Value>(),
+                            json!({"created":1,"updated":0,"skipped":0,"invalid":[]})
+                        );
+                        let ada = read(&s, &cookie, "/v1/contacts?q=Ada").await["items"][0].clone();
+                        assert_eq!(ada["platform"], "import");
+                        assert_eq!(ada["handle"], "Ada");
+                        assert_eq!(ada["tags"], json!(["vip"]));
+
+                        // The same handle in another case updates that contact's name and adds
+                        // its tags, a repeat inside the file is skipped, and a new handle is made.
+                        let res = import(
+                            &cookie,
+                            json!([
+                                {"handle": "ada", "display_name": "Ada Lovelace", "tags": ["Lead"]},
+                                {"handle": "ADA", "display_name": "Not this", "tags": ["lead"]},
+                                {"handle": "grace", "display_name": "Grace"},
+                                {"display_name": "No handle"},
+                                {"handle": "bad", "tags": ["a,b"]}
+                            ]),
+                        )
+                        .await;
+                        assert_eq!(res.status_code(), 200, "{}", res.text());
+                        assert_eq!(
+                            res.json::<Value>(),
+                            json!({"created":1,"updated":1,"skipped":1,"invalid":[
+                                {"row":4,"reason":"handle_required"},
+                                {"row":5,"reason":"invalid_tag"}
+                            ]})
+                        );
+                        let ada = read(&s, &cookie, "/v1/contacts?q=Ada").await["items"][0].clone();
+                        assert_eq!(ada["display_name"], "Ada Lovelace");
+                        assert_eq!(ada["tags"], json!(["lead", "vip"]));
+                        let grace =
+                            read(&s, &cookie, "/v1/contacts?q=Grace").await["items"][0].clone();
+                        assert_eq!(grace["display_name"], "Grace");
+                        assert_eq!(
+                            read(&s, &cookie, "/v1/contacts").await["items"]
+                                .as_array()
+                                .unwrap()
+                                .len(),
+                            2
+                        );
+
+                        // Any member may import; a member of another team cannot reach this one.
+                        let (member, _) = joined(&s, &db, &team_id, "member").await;
+                        let res = import(&member, json!([{"handle": "from-member"}])).await;
+                        assert_eq!(res.status_code(), 200, "{}", res.text());
+                        let (_, stranger, _) = user(&s, &db).await;
+                        let res = import(&stranger, json!([{"handle": "not-mine"}]))
+                            .add_header("x-team", team["code"].as_str().unwrap())
+                            .await;
+                        assert_eq!(res.status_code(), 404);
+                    }
+
+                    #[tokio::test]
+                    #[serial]
+                    async fn a_csv_import_takes_2000_rows_at_most() {
+                        let (s, db) = server().await;
+                        let (_, cookie, _) = user(&s, &db).await;
+                        let rows: Vec<Value> = (0..=2000)
+                            .map(|n| json!({"handle": format!("h{n}")}))
+                            .collect();
+                        let res = req(&s, Method::POST, "/v1/contacts/import", &cookie)
+                            .json(&json!({"rows": rows}))
+                            .await;
+                        assert_eq!(res.status_code(), 422);
+                        res.assert_json(&json!({"error": "too_many_rows"}));
+                        assert_eq!(read(&s, &cookie, "/v1/contacts").await["items"], json!([]));
+                    }
+
+                    #[tokio::test]
+                    #[serial]
                     async fn the_backfill_opts_out_whoever_last_said_stop() {
                         use migration::m20261208_000001_broadcasts::BACKFILL_OPT_OUTS;
                         let (s, db, _) = on_both().await;
