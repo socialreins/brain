@@ -309,7 +309,12 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Item>, String> {
             link,
             summary: summary.chars().take(SUMMARY_CHARS).collect(),
             image,
-            date: e.published.or(e.updated),
+            // feed-rs 3.1 reads dates as jiff; the rest of brain speaks chrono.
+            date: e
+                .published
+                .map(|d| d.timestamp().as_second())
+                .or_else(|| e.updated.map(|d| d.timestamp().as_second()))
+                .and_then(|s| DateTime::from_timestamp(s, 0)),
         });
     }
     Ok(items)
