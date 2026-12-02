@@ -22649,6 +22649,107 @@ mod teams {
                     assert_eq!(fb_account.meta["reconnect"], true);
                 }
 
+                /// Hiding or showing several comments at once: what changed, what was already as
+                /// asked, what a network cannot do, and one foreign id refusing the whole request
+                /// before anything goes out.
+                #[tokio::test]
+                #[serial]
+                async fn comments_are_hidden_and_shown_in_bulk() {
+                    let (s, db, _, _) = on_meta(true).await;
+                    clean(&db).await;
+                    let (cookie, team_id) = owner_connected(&s, &db).await;
+                    deliver(&s, &page_comment("101_9_5", "Love it", "777", now())).await;
+                    deliver(&s, &page_comment("101_9_6", "Nice", "778", now())).await;
+                    deliver(&s, &ig_comment("1784", "1790", "555")).await;
+                    deliver(&s, &page_message("101", "m_1", "777", "hello")).await;
+                    let items = stored(&db, &team_id).await;
+                    let item =
+                        |remote: &str| items.iter().find(|i| i.remote_id == remote).unwrap().id;
+                    let bulk = |ids: Vec<uuid::Uuid>, action: &str| {
+                        req(&s, Method::POST, "/v1/inbox-items/bulk-moderate", &cookie)
+                            .json(&json!({ "ids": ids, "action": action }))
+                    };
+                    let states = |body: &Value| {
+                        body["results"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|r| {
+                                (
+                                    r["state"].as_str().unwrap().to_owned(),
+                                    r.get("error")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .to_owned(),
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    };
+
+                    // Two Facebook comments and one Instagram comment in one request.
+                    let before = calls_since(0).len();
+                    let res =
+                        bulk(vec![item("101_9_5"), item("101_9_6"), item("1790")], "hide").await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    let body = res.json::<Value>();
+                    assert_eq!(body["action"], "hide");
+                    assert_eq!(
+                        states(&body),
+                        [
+                            ("hid".into(), String::new()),
+                            ("hid".into(), String::new()),
+                            ("hid".into(), String::new())
+                        ]
+                    );
+                    // Opening the DM marks it seen in the background, so only the hides count here.
+                    let calls: Vec<_> = calls_since(before)
+                        .into_iter()
+                        .filter(|(_, b)| b.get("sender_action").is_none())
+                        .collect();
+                    assert_eq!(calls.len(), 3);
+                    assert_eq!(calls[0].1["is_hidden"], "true");
+                    assert_eq!(calls[2].1["hide"], "true");
+
+                    // A second run changes nothing and says why; a DM is skipped and named.
+                    let res = bulk(vec![item("101_9_5"), item("1790"), item("m_1")], "hide").await;
+                    assert_eq!(res.status_code(), 200);
+                    let body = res.json::<Value>();
+                    assert_eq!(
+                        states(&body),
+                        [
+                            ("unchanged".into(), "already_hidden".into()),
+                            ("unchanged".into(), "already_hidden".into()),
+                            ("skipped".into(), "not_supported".into())
+                        ]
+                    );
+
+                    // Showing them again.
+                    let res = bulk(vec![item("101_9_5"), item("1790")], "unhide").await;
+                    let body = res.json::<Value>();
+                    assert_eq!(
+                        states(&body),
+                        [
+                            ("shown".into(), String::new()),
+                            ("shown".into(), String::new())
+                        ]
+                    );
+
+                    // Every member may hide; a foreign id refuses the whole request first.
+                    let (member, _) = joined(&s, &db, &team_id, "member").await;
+                    let res = req(&s, Method::POST, "/v1/inbox-items/bulk-moderate", &member)
+                        .json(&json!({ "ids": [item("1790")], "action": "hide" }))
+                        .await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    let res = bulk(vec![item("101_9_5"), uuid::Uuid::nil()], "hide").await;
+                    assert_eq!(res.status_code(), 404);
+                    res.assert_json_contains(&json!({"error": "not_found"}));
+                    // What it cannot do.
+                    let res = bulk(vec![item("1790")], "delete").await;
+                    assert_eq!(res.status_code(), 422);
+                    res.assert_json_contains(&json!({"error": "invalid_action"}));
+                    assert_eq!(bulk(vec![], "hide").await.status_code(), 422);
+                }
+
                 /// A DM says how long it can still be answered; a person may answer later with Meta's
                 /// Human Agent feature, once the app holds it; a permission Meta denies is named.
                 #[tokio::test]
