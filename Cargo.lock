@@ -3737,7 +3737,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hex",
  "ring",
- "sha2 0.10.9",
+ "sha2 0.11.1",
  "unicode-segmentation",
 ]
 
