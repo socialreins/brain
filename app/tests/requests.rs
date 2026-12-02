@@ -16883,6 +16883,7 @@ mod teams {
                         "http://localhost:8080/connect/tiktok/callback"
                     );
                     assert_eq!(q["scope"], "user.info.basic,video.upload,video.publish");
+                    assert_eq!(q["disable_auto_auth"], "1");
                     let set = res
                         .iter_headers_by_name("set-cookie")
                         .map(|v| v.to_str().unwrap().to_owned())
