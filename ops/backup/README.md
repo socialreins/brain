@@ -45,6 +45,22 @@ docker run --rm --env-file backup.env backup      # cron it every 6 hours
 
 The dump is written to the container's temp dir, so it needs room for the compressed database.
 
+## Check it can be read
+
+A backup nobody has decrypted is a guess. `verify.sh` proves the newest one: it reads `backups/latest.json` (how old, how big, which key and sha256), fetches that dump, compares its sha256, decrypts it with the private key and lists the archive. The sha256 is what proves the bytes are exactly what the job uploaded; the listing proves the decrypted file is a Postgres archive rather than noise. It restores nothing and writes nothing to the bucket, so it is safe to run against production at any time.
+
+```sh
+AGE_KEY=backup-age.key ./verify.sh
+# latest: backups/db/socialreins-20261202T120004Z.dump.age, 2 hours old, 812345 bytes
+# ok: <the 64 hex digits from latest.json>, 812345 bytes, 41 tables, decrypts with backup-age.key
+```
+
+It exits non-zero at the first thing that is wrong, and names it: `latest.json` missing or lacking a time, key, size or 64-character sha256; a time that is not `YYYY-MM-DDTHH:MM:SSZ`, or in the future; a dump over `MAX_AGE_HOURS` old (default 7, the age limit this release checklist uses before a migration); a size or sha256 that differs from what the job recorded; a key that does not match; or an archive with no table data.
+
+`verify.sh --dump FILE.age --sha256 HEX` checks a dump already on disk. The file must be the encrypted `.age` one, not a decrypted `.dump`, and it needs no `S3_*` variables. Without `--sha256` it still decrypts and lists the archive but says plainly that the bytes were not compared.
+
+Run it after the private key is first stored somewhere safe, after a key rotation, and whenever a restore is being planned.
+
 ## Restore
 
 ```sh
