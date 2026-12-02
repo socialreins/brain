@@ -70,7 +70,7 @@ async fn env(own_key: Option<&str>, daily_cap: i64) -> Env {
     config.ai.anthropic_url = base;
     let db = connect(&config).await.expect("database reachable");
     let state = AppState::new(db.clone(), &config);
-    let s = TestServer::new(controllers::router(state, &config)).unwrap();
+    let s = TestServer::new(controllers::router(state, &config));
     let secret = token::new();
     let b = token::new().into_bytes();
     let row = magic_links::ActiveModel {

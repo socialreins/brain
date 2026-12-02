@@ -200,7 +200,7 @@ async fn env(scope: &str, billing: bool) -> Env {
         .await
         .unwrap();
     let state = AppState::new(db.clone(), &config);
-    let s = TestServer::new(controllers::router(state.clone(), &config)).unwrap();
+    let s = TestServer::new(controllers::router(state.clone(), &config));
     let email = format!("{}@example.com", Uuid::now_v7());
     let secret = token::new();
     let b = token::new().into_bytes();

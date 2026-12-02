@@ -23,7 +23,7 @@ async fn server(mailer_at: &str) -> (TestServer, AppState) {
     let mut state = AppState::new(db, &config);
     state.mailer = Mailer::resend_at(mailer_at, "re_test", "b@example.com").unwrap();
     let app = controllers::router(state.clone(), &config);
-    (TestServer::new(app).unwrap(), state)
+    (TestServer::new(app), state)
 }
 
 async fn failed(state: &AppState, since: chrono::DateTime<Utc>) -> i64 {

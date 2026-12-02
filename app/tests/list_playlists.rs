@@ -203,7 +203,7 @@ async fn env() -> Env {
     .await
     .unwrap();
     let state = AppState::new(db.clone(), &config);
-    let s = TestServer::new(controllers::router(state.clone(), &config)).unwrap();
+    let s = TestServer::new(controllers::router(state.clone(), &config));
     let secret = token::new();
     let b = token::new().into_bytes();
     let row = magic_links::ActiveModel {

@@ -18,7 +18,7 @@ async fn app(edit: impl FnOnce(&mut Config)) -> (TestServer, DatabaseConnection)
     edit(&mut config);
     let db = connect(&config).await.expect("database reachable");
     let app = controllers::router(AppState::new(db.clone(), &config), &config);
-    (TestServer::new(app).unwrap(), db)
+    (TestServer::new(app), db)
 }
 
 async fn enabled() -> (TestServer, DatabaseConnection) {

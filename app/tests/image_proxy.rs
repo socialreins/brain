@@ -112,7 +112,7 @@ async fn server(image_limit: u32) -> (TestServer, DatabaseConnection) {
         image_limit,
     ));
     let app = controllers::router(state, &config);
-    (TestServer::new(app).unwrap(), db)
+    (TestServer::new(app), db)
 }
 
 /// `s` percent-encoded the way a browser sends a query value.
@@ -249,7 +249,7 @@ async fn only_a_public_https_url_is_fetched() {
     config.media = Media::new(Arc::new(InMemory::new()), false);
     let db = connect(&config).await.expect("database reachable");
     let state = AppState::new(db, &config);
-    let s = TestServer::new(controllers::router(state, &config)).unwrap();
+    let s = TestServer::new(controllers::router(state, &config));
     for url in [
         "http://example.com/a.png",
         "https://127.0.0.1/a.png",
