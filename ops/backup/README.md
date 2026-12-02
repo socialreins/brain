@@ -45,6 +45,20 @@ docker run --rm --env-file backup.env backup      # cron it every 6 hours
 
 The dump is written to the container's temp dir, so it needs room for the compressed database.
 
+## Check it can be read
+
+A backup nobody has decrypted is a guess. `verify.sh` proves the newest one: it reads `backups/latest.json` (how old, how big, which key and sha256), fetches that dump, matches its bytes, decrypts it with the private key and lists the archive. It restores nothing and writes nothing to the bucket, so it is safe to run against production at any time.
+
+```sh
+AGE_KEY=backup-age.key ./verify.sh
+# latest: backups/db/socialreins-20261202T120004Z.dump.age, 2 hours old, 812345 bytes
+# ok: 8f1c...a7, 812345 bytes, 41 tables, decrypts with backup-age.key
+```
+
+It exits non-zero at the first thing that is wrong, and says which: the dump is over `MAX_AGE_HOURS` old (default 7, the same limit the pre-migration check uses), the bytes or sha256 differ from what the job recorded, the key does not match, or the archive carries no table data. To check a dump already on disk, `verify.sh --dump FILE --sha256 HEX` skips the bucket and needs no `S3_*` variables.
+
+Run it after the key is first stored somewhere safe, after a key rotation, and whenever a restore is being planned.
+
 ## Restore
 
 ```sh
