@@ -22743,11 +22743,19 @@ mod teams {
                     let res = bulk(vec![item("101_9_5"), uuid::Uuid::nil()], "hide").await;
                     assert_eq!(res.status_code(), 404);
                     res.assert_json_contains(&json!({"error": "not_found"}));
-                    // What it cannot do.
+                    // Nothing went out: the first id is untouched.
+                    let check = s
+                        .get(&format!("/v1/inbox-items/{}", item("101_9_5")))
+                        .add_header("cookie", &cookie)
+                        .await;
+                    assert_eq!(check.json::<Value>()["moderation"]["hidden"], false);
+                    // What it cannot do, and the cap.
                     let res = bulk(vec![item("1790")], "delete").await;
                     assert_eq!(res.status_code(), 422);
                     res.assert_json_contains(&json!({"error": "invalid_action"}));
                     assert_eq!(bulk(vec![], "hide").await.status_code(), 422);
+                    let many: Vec<uuid::Uuid> = (0..=200).map(|_| item("1790")).collect();
+                    assert_eq!(bulk(many, "hide").await.status_code(), 422);
                 }
 
                 /// A DM says how long it can still be answered; a person may answer later with Meta's

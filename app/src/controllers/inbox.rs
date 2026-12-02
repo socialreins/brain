@@ -2731,11 +2731,14 @@ pub struct BulkModerated {
 
 /// Hides or shows several Facebook and Instagram comments at once, as `POST /inbox-items/{id}/moderate`
 /// does one. Each comment is its own call to the network, so one refusal does not stop the rest:
-/// the answer carries one result per id. An item already as asked is `unchanged`, a network that
-/// cannot hide comments is `skipped`, and a Meta refusal is `failed` with its code. At most 200
-/// ids, once each, all of the team's; `404` with the `ids` that are not, before anything changes.
-/// The same 60 a minute per user as the single call: past that, the rest answer `rate_limited` and
-/// a second run finishes them. Every member.
+/// the answer carries one result per id. An item already as asked is `unchanged`, one deleted on
+/// Meta is `skipped` (`already_deleted`), a network that cannot hide comments is `skipped`
+/// (`not_supported`), and a Meta refusal is `failed` with its code (`internal` for a local
+/// failure). At most 200 ids, once each, all of the team's; `404` with the `ids` that are not,
+/// before anything changes. The same 60 a minute per user as the single call: past that, the rest
+/// answer `rate_limited` and a second run finishes them, so a batch of 200 takes three runs.
+/// Every member, as with the single call: only `hide` and `unhide` are accepted here, the
+/// owners-only actions are not part of this endpoint.
 #[utoipa::path(post, path = "/inbox-items/bulk-moderate", tag = "inbox",
     request_body = BulkModerateInput,
     responses((status = 200, body = BulkModerated), (status = 401, body = Error),
@@ -2762,23 +2765,45 @@ async fn bulk_moderate(
             ids.push(*id);
         }
     }
-    // Every id has to be the team's before anything changes on a network.
-    let mut items = Vec::with_capacity(ids.len());
-    let mut missing = Vec::new();
-    for id in &ids {
-        match find_item(&app.db, t.team.id, *id).await {
-            Ok(Some(i)) => items.push(i),
-            Ok(None) => missing.push(*id),
-            Err(e) => return internal(e, "inbox item read"),
-        }
-    }
+    // Every id has to be the team's before anything changes on a network. One query, not one a
+    // comment: a 200 id batch is the point of this call.
+    let found = match inbox_items::Entity::find()
+        .filter(inbox_items::Column::TeamId.eq(t.team.id))
+        .filter(inbox_items::Column::Id.is_in(ids.clone()))
+        .all(&app.db)
+        .await
+    {
+        Ok(rows) => rows,
+        Err(e) => return internal(e, "inbox item read"),
+    };
+    let by_id: HashMap<Uuid, inbox_items::Model> = found.into_iter().map(|i| (i.id, i)).collect();
+    let missing: Vec<Uuid> = ids
+        .iter()
+        .filter(|id| !by_id.contains_key(id))
+        .copied()
+        .collect();
     if !missing.is_empty() {
         return not_found_ids(&missing);
     }
+    // One read of the accounts they belong to, before anything goes to a network.
+    let account_ids: HashSet<Uuid> = ids
+        .iter()
+        .filter_map(|id| by_id.get(id))
+        .map(|i| i.social_account_id)
+        .collect();
+    let accounts: HashMap<Uuid, social_accounts::Model> = match social_accounts::Entity::find()
+        .filter(social_accounts::Column::Id.is_in(account_ids.into_iter().collect::<Vec<_>>()))
+        .all(&app.db)
+        .await
+    {
+        Ok(rows) => rows.into_iter().map(|a| (a.id, a)).collect(),
+        Err(e) => return internal(e, "account read"),
+    };
     let hide = action == Moderate::Hide;
-    let mut results = Vec::with_capacity(items.len());
+    let mut results = Vec::with_capacity(ids.len());
     let mut out_of_budget = false;
-    for item in items {
+    for id in &ids {
+        let item = by_id.get(id).expect("checked above");
         if !matches!(item.platform.as_str(), "facebook" | "instagram") {
             results.push(BulkModeratedItem {
                 id: item.id,
@@ -2793,6 +2818,15 @@ async fn bulk_moderate(
                 id: item.id,
                 state: "skipped".to_owned(),
                 error: Some("not_supported".to_owned()),
+            });
+            continue;
+        }
+        // Deleted on Meta: there is nothing left to hide or show.
+        if item.moderation.get("deleted").and_then(|v| v.as_bool()) == Some(true) {
+            results.push(BulkModeratedItem {
+                id: item.id,
+                state: "skipped".to_owned(),
+                error: Some("already_deleted".to_owned()),
             });
             continue;
         }
@@ -2824,23 +2858,16 @@ async fn bulk_moderate(
             });
             continue;
         }
-        let account = match social_accounts::Entity::find_by_id(item.social_account_id)
-            .one(&app.db)
-            .await
-        {
-            Ok(Some(a)) => a,
-            Ok(None) => {
-                results.push(BulkModeratedItem {
-                    id: item.id,
-                    state: "skipped".to_owned(),
-                    error: Some("not_supported".to_owned()),
-                });
-                continue;
-            }
-            Err(e) => return internal(e, "account read"),
+        let Some(account) = accounts.get(&item.social_account_id) else {
+            results.push(BulkModeratedItem {
+                id: item.id,
+                state: "skipped".to_owned(),
+                error: Some("not_supported".to_owned()),
+            });
+            continue;
         };
         results.push(
-            match meta_inbox::moderate(&app, &account, &item, action).await {
+            match meta_inbox::moderate(&app, account, item, action).await {
                 Ok(Ok(())) => BulkModeratedItem {
                     id: item.id,
                     state: if hide { "hid" } else { "shown" }.to_owned(),
@@ -2851,7 +2878,15 @@ async fn bulk_moderate(
                     state: "failed".to_owned(),
                     error: Some(e.code().to_owned()),
                 },
-                Err(e) => return internal(e, "inbox moderation"),
+                // A local failure on one comment does not take the answer away for the rest.
+                Err(e) => {
+                    tracing::error!(error = %e, id = %item.id, "inbox bulk moderation step failed");
+                    BulkModeratedItem {
+                        id: item.id,
+                        state: "failed".to_owned(),
+                        error: Some("internal".to_owned()),
+                    }
+                }
             },
         );
     }
