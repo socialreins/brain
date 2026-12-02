@@ -2698,6 +2698,205 @@ async fn moderate_item(
     }
 }
 
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BulkModerateInput {
+    /// The items to moderate: 1 to 200 ids, once each, all of the team's.
+    pub ids: Vec<Uuid>,
+    /// `hide` or `unhide`. Both work on Facebook and Instagram comments; anything else is
+    /// skipped and named.
+    pub action: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct BulkModeratedItem {
+    /// The item, as it was sent.
+    pub id: Uuid,
+    /// `hid`, `shown`, `unchanged` (it already was as asked), `skipped` (a network that cannot
+    /// hide comments) or `failed`.
+    pub state: String,
+    /// Why it is not `hid` or `shown`: `already_hidden`, `already_visible`, `not_supported`,
+    /// `rate_limited`, or the reason the network gave (`meta_reconnect_required`, `meta_failed`, ...).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct BulkModerated {
+    /// The action asked for, `hide` or `unhide`.
+    pub action: String,
+    /// One row per id, in the order the ids came.
+    pub results: Vec<BulkModeratedItem>,
+}
+
+/// Hides or shows several Facebook and Instagram comments at once, as `POST /inbox-items/{id}/moderate`
+/// does one. Each comment is its own call to the network, so one refusal does not stop the rest:
+/// the answer carries one result per id. An item already as asked is `unchanged`, one deleted on
+/// Meta is `skipped` (`already_deleted`), a network that cannot hide comments is `skipped`
+/// (`not_supported`), and a Meta refusal is `failed` with its code (`internal` for a local
+/// failure). At most 200 ids, once each, all of the team's; `404` with the `ids` that are not,
+/// before anything changes. The same 60 a minute per user as the single call: past that, the rest
+/// answer `rate_limited` and a second run finishes them, so a batch of 200 takes three runs.
+/// Every member, as with the single call: only `hide` and `unhide` are accepted here, the
+/// owners-only actions are not part of this endpoint.
+#[utoipa::path(post, path = "/inbox-items/bulk-moderate", tag = "inbox",
+    request_body = BulkModerateInput,
+    responses((status = 200, body = BulkModerated), (status = 401, body = Error),
+        (status = 404, body = ForeignIds), (status = 422, body = Error)))]
+async fn bulk_moderate(
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    Body(input): Body<BulkModerateInput>,
+) -> Response {
+    let unprocessable = |code| reply(StatusCode::UNPROCESSABLE_ENTITY, code);
+    let action = match input.action.trim() {
+        "hide" => Moderate::Hide,
+        "unhide" => Moderate::Unhide,
+        _ => return unprocessable("invalid_action"),
+    };
+    if input.ids.is_empty() || input.ids.len() > MAX_BULK {
+        return unprocessable("invalid_ids");
+    }
+    // Once each, in the order sent, so the answer's rows line up with the request.
+    let mut ids: Vec<Uuid> = Vec::with_capacity(input.ids.len());
+    for id in &input.ids {
+        if !ids.contains(id) {
+            ids.push(*id);
+        }
+    }
+    // Every id has to be the team's before anything changes on a network. One query, not one a
+    // comment: a 200 id batch is the point of this call.
+    let found = match inbox_items::Entity::find()
+        .filter(inbox_items::Column::TeamId.eq(t.team.id))
+        .filter(inbox_items::Column::Id.is_in(ids.clone()))
+        .all(&app.db)
+        .await
+    {
+        Ok(rows) => rows,
+        Err(e) => return internal(e, "inbox item read"),
+    };
+    let by_id: HashMap<Uuid, inbox_items::Model> = found.into_iter().map(|i| (i.id, i)).collect();
+    let missing: Vec<Uuid> = ids
+        .iter()
+        .filter(|id| !by_id.contains_key(id))
+        .copied()
+        .collect();
+    if !missing.is_empty() {
+        return not_found_ids(&missing);
+    }
+    // One read of the accounts they belong to, before anything goes to a network.
+    let account_ids: HashSet<Uuid> = ids
+        .iter()
+        .filter_map(|id| by_id.get(id))
+        .map(|i| i.social_account_id)
+        .collect();
+    let accounts: HashMap<Uuid, social_accounts::Model> = match social_accounts::Entity::find()
+        .filter(social_accounts::Column::Id.is_in(account_ids.into_iter().collect::<Vec<_>>()))
+        .all(&app.db)
+        .await
+    {
+        Ok(rows) => rows.into_iter().map(|a| (a.id, a)).collect(),
+        Err(e) => return internal(e, "account read"),
+    };
+    let hide = action == Moderate::Hide;
+    let mut results = Vec::with_capacity(ids.len());
+    let mut out_of_budget = false;
+    for id in &ids {
+        let item = by_id.get(id).expect("checked above");
+        if !matches!(item.platform.as_str(), "facebook" | "instagram") {
+            results.push(BulkModeratedItem {
+                id: item.id,
+                state: "skipped".to_owned(),
+                error: Some("not_supported".to_owned()),
+            });
+            continue;
+        }
+        // A DM or a like carries no moderation at all: it is not a comment anyone can hide.
+        if !matches!(item.kind.as_str(), "comment" | "mention") || !item.moderation.is_object() {
+            results.push(BulkModeratedItem {
+                id: item.id,
+                state: "skipped".to_owned(),
+                error: Some("not_supported".to_owned()),
+            });
+            continue;
+        }
+        // Deleted on Meta: there is nothing left to hide or show.
+        if item.moderation.get("deleted").and_then(|v| v.as_bool()) == Some(true) {
+            results.push(BulkModeratedItem {
+                id: item.id,
+                state: "skipped".to_owned(),
+                error: Some("already_deleted".to_owned()),
+            });
+            continue;
+        }
+        // Already hidden, or already visible: nothing to ask the network.
+        let hidden = item.moderation.get("hidden").and_then(|v| v.as_bool()) == Some(true);
+        if hidden == hide {
+            results.push(BulkModeratedItem {
+                id: item.id,
+                state: "unchanged".to_owned(),
+                error: Some(
+                    if hide {
+                        "already_hidden"
+                    } else {
+                        "already_visible"
+                    }
+                    .to_owned(),
+                ),
+            });
+            continue;
+        }
+        // The budget is checked once per comment, as the single call does; once it is spent the
+        // rest are told so rather than half done.
+        if out_of_budget || !app.moderate_limiter.hit(&app.db, t.current.0.id).await {
+            out_of_budget = true;
+            results.push(BulkModeratedItem {
+                id: item.id,
+                state: "failed".to_owned(),
+                error: Some("rate_limited".to_owned()),
+            });
+            continue;
+        }
+        let Some(account) = accounts.get(&item.social_account_id) else {
+            results.push(BulkModeratedItem {
+                id: item.id,
+                state: "skipped".to_owned(),
+                error: Some("not_supported".to_owned()),
+            });
+            continue;
+        };
+        results.push(
+            match meta_inbox::moderate(&app, account, item, action).await {
+                Ok(Ok(())) => BulkModeratedItem {
+                    id: item.id,
+                    state: if hide { "hid" } else { "shown" }.to_owned(),
+                    error: None,
+                },
+                Ok(Err(e)) => BulkModeratedItem {
+                    id: item.id,
+                    state: "failed".to_owned(),
+                    error: Some(e.code().to_owned()),
+                },
+                // A local failure on one comment does not take the answer away for the rest.
+                Err(e) => {
+                    tracing::error!(error = %e, id = %item.id, "inbox bulk moderation step failed");
+                    BulkModeratedItem {
+                        id: item.id,
+                        state: "failed".to_owned(),
+                        error: Some("internal".to_owned()),
+                    }
+                }
+            },
+        );
+    }
+    Json(BulkModerated {
+        action: input.action.trim().to_owned(),
+        results,
+    })
+    .into_response()
+}
+
 pub fn api() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list, create))
@@ -2706,6 +2905,7 @@ pub fn api() -> OpenApiRouter<AppState> {
         .routes(routes!(count))
         .routes(routes!(comment_counts))
         .routes(routes!(bulk_change))
+        .routes(routes!(bulk_moderate))
         .routes(routes!(show_item, change_item))
         .routes(routes!(conversation))
         .routes(routes!(thread))
