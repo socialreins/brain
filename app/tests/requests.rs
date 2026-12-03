@@ -22649,12 +22649,12 @@ mod teams {
                     assert_eq!(fb_account.meta["reconnect"], true);
                 }
 
-                /// Hiding or showing several comments at once: what changed, what was already as
-                /// asked, what a network cannot do, and one foreign id refusing the whole request
+                /// Moderating several comments at once: what changed, what was already as asked, what a
+                /// network cannot do, who may delete, and one foreign id refusing the whole request
                 /// before anything goes out.
                 #[tokio::test]
                 #[serial]
-                async fn comments_are_hidden_and_shown_in_bulk() {
+                async fn comments_are_moderated_in_bulk() {
                     let (s, db, _, _) = on_meta(true).await;
                     clean(&db).await;
                     let (cookie, team_id) = owner_connected(&s, &db).await;
@@ -22749,8 +22749,45 @@ mod teams {
                         .add_header("cookie", &cookie)
                         .await;
                     assert_eq!(check.json::<Value>()["moderation"]["hidden"], false);
+                    // Deleting is for owners and admins: a member is refused before anything goes out.
+                    let res = req(&s, Method::POST, "/v1/inbox-items/bulk-moderate", &member)
+                        .json(&json!({ "ids": [item("101_9_6")], "action": "delete" }))
+                        .await;
+                    assert_eq!(res.status_code(), 403);
+                    // The owner deletes it; the comment is done and cannot be answered.
+                    let res = bulk(vec![item("101_9_6")], "delete").await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    assert_eq!(
+                        states(&res.json::<Value>()),
+                        [("deleted".into(), String::new())]
+                    );
+                    let check = s
+                        .get(&format!("/v1/inbox-items/{}", item("101_9_6")))
+                        .add_header("cookie", &cookie)
+                        .await;
+                    let body = check.json::<Value>();
+                    assert_eq!(body["state"], "done");
+                    assert_eq!(body["moderation"]["deleted"], true);
+                    // Deleting it again changes nothing and says why; hiding one that is gone is
+                    // skipped instead, since there is nothing to hide.
+                    let res = bulk(vec![item("101_9_6")], "delete").await;
+                    assert_eq!(
+                        states(&res.json::<Value>()),
+                        [("unchanged".into(), "already_deleted".into())]
+                    );
+                    let res = bulk(vec![item("101_9_6")], "hide").await;
+                    assert_eq!(
+                        states(&res.json::<Value>()),
+                        [("skipped".into(), "already_deleted".into())]
+                    );
+                    // A YouTube action on an Instagram comment is skipped, never sent to Meta.
+                    let res = bulk(vec![item("1790")], "hold").await;
+                    assert_eq!(
+                        states(&res.json::<Value>()),
+                        [("skipped".into(), "not_supported".into())]
+                    );
                     // What it cannot do, and the cap.
-                    let res = bulk(vec![item("1790")], "delete").await;
+                    let res = bulk(vec![item("1790")], "shred").await;
                     assert_eq!(res.status_code(), 422);
                     res.assert_json_contains(&json!({"error": "invalid_action"}));
                     assert_eq!(bulk(vec![], "hide").await.status_code(), 422);
