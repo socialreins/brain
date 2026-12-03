@@ -26316,7 +26316,27 @@ mod teams {
                     item(&db, &team, &bsky, "bluesky", "comment", i, extra).await;
                 }
                 // Another post's comment must not be counted under this one.
-                item(&db, &team, &bsky, "bluesky", "comment", "4 hours", &[]).await;
+                let other = uuid::Uuid::now_v7();
+                exec(
+                    &db,
+                    &format!(
+                        "INSERT INTO posts (id, team_id, social_set_id, platform, body, status) \
+                         VALUES ('{other}', '{team}', '{set}', 'bluesky', 'other', 'published')"
+                    ),
+                )
+                .await;
+                let other_id = other.to_string();
+                let on_other = format!("'{other_id}'");
+                item(
+                    &db,
+                    &team,
+                    &bsky,
+                    "bluesky",
+                    "comment",
+                    "4 hours",
+                    &[("post_id", on_other.as_str())],
+                )
+                .await;
 
                 let all = {
                     let res = call(&s, Method::GET, "/v1/inboxes", &cookie, &tcode).await;
@@ -26348,6 +26368,20 @@ mod teams {
                     open["post_counts"][&post],
                     json!({"comments": 2, "unanswered": 2}),
                     "{open}"
+                );
+                // The page carried only the first post, so only it is counted; a page that holds
+                // both counts each on its own, with nothing leaking between them.
+                assert!(page["post_counts"].get(&other_id).is_none(), "{page}");
+                let both = list_of(&s, &cookie, &tcode, inbox, "items", "kind=comments").await;
+                assert_eq!(
+                    both["post_counts"][&other_id],
+                    json!({"comments": 1, "unanswered": 1}),
+                    "{both}"
+                );
+                assert_eq!(
+                    both["post_counts"][&post],
+                    json!({"comments": 3, "unanswered": 2}),
+                    "{both}"
                 );
                 // An item with no post carries none, and the map is left out.
                 let mentions = list_of(&s, &cookie, &tcode, inbox, "items", "kind=dm").await;

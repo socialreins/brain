@@ -317,7 +317,7 @@ pub struct ItemPage {
 pub struct PostCount {
     /// Every item on the post the filters leave.
     pub comments: i64,
-    /// How many of them nobody answered yet.
+    /// How many of them nobody answered yet (`replied_at IS NULL`, as `unanswered=true` reads it).
     pub unanswered: i64,
 }
 
@@ -1889,8 +1889,20 @@ async fn items(
             let mut counts_narrow = narrow;
             counts_narrow.cursor = None;
             let stmt = post_counts_sql(t.team.id, inbox_scope, &filters, &counts_narrow, &posts);
+            // The same custom plan as the list for a search: a generic plan cannot tell a rare
+            // term from a common one, and this statement runs on every load and refresh.
+            let rows = if search.is_some() || !filters.keywords.is_empty() {
+                let tx = app.db.begin().await?;
+                tx.execute_unprepared("SET LOCAL plan_cache_mode = force_custom_plan")
+                    .await?;
+                let rows = tx.query_all_raw(stmt).await?;
+                tx.commit().await?;
+                rows
+            } else {
+                app.db.query_all_raw(stmt).await?
+            };
             let mut counts = HashMap::new();
-            for r in app.db.query_all_raw(stmt).await? {
+            for r in rows {
                 let post: Uuid = r.try_get("", "post_id")?;
                 counts.insert(
                     post,
