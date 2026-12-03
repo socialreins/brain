@@ -12046,6 +12046,65 @@ mod teams {
 
                 #[tokio::test]
                 #[serial]
+                async fn a_team_turning_tags_on_leaves_the_posts_it_already_has() {
+                    let (s, db, state) = on_mock().await;
+                    let (cookie, team_id, _) = owner_with_account(&s, &db).await;
+                    let set = default_set(&db, &team_id).await.to_string();
+                    let text = "see https://example.com/a";
+                    let later = (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339();
+                    // Scheduled while tags are off.
+                    let old = id_of(&create(&s, &cookie, input(&set, text, Some(&later))).await);
+                    assert_eq!(get_post(&s, &cookie, &old).await["utm"]["on"], false);
+                    let res = req(&s, Method::PATCH, "/v1/team", &cookie)
+                        .json(&json!({"utm": {"on": true, "campaign": "spring"}}))
+                        .await;
+                    res.assert_status_ok();
+                    // An edit with no `utm` keeps what the post has; a new post takes the team's.
+                    let mut edit = input(&set, text, Some(&later));
+                    edit["body"] = json!("see https://example.com/a again");
+                    let res = req(&s, Method::PUT, &format!("/v1/posts/{old}"), &cookie)
+                        .json(&edit)
+                        .await;
+                    res.assert_status_ok();
+                    assert_eq!(res.json::<Value>()["utm"]["on"], false);
+                    let new = id_of(&create(&s, &cookie, input(&set, text, Some(&later))).await);
+                    let made = get_post(&s, &cookie, &new).await;
+                    assert_eq!(made["utm"]["on"], true);
+                    assert_eq!(made["utm"]["campaign"], "spring");
+                    // Both come due now: the old one goes out as written, the new one tagged.
+                    for id in [&old, &new] {
+                        let due = format!(
+                            "UPDATE posts SET scheduled_at = now() - interval '1 second' WHERE id = '{id}'"
+                        );
+                        db.execute_unprepared(&due).await.unwrap();
+                    }
+                    publish::tick(&state).await.unwrap();
+                    assert_eq!(get_post(&s, &cookie, &old).await["status"], "published");
+                    assert_eq!(get_post(&s, &cookie, &new).await["status"], "published");
+                    let texts: Vec<String> = RECORDS
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .rev()
+                        .take(2)
+                        .map(|r| r["record"]["text"].as_str().unwrap().to_owned())
+                        .collect();
+                    assert!(
+                        texts.contains(&"see https://example.com/a again".to_owned()),
+                        "{texts:?}"
+                    );
+                    assert_eq!(
+                        texts
+                            .iter()
+                            .filter(|t| t.contains("utm_campaign=spring"))
+                            .count(),
+                        1,
+                        "{texts:?}"
+                    );
+                }
+
+                #[tokio::test]
+                #[serial]
                 async fn only_managers_set_the_teams_utm_template() {
                     let (s, db, _) = on_mock().await;
                     let t = team(&s, &db, false).await;

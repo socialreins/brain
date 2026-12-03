@@ -1411,10 +1411,21 @@ fn stored_pinterest(input: &PostInput) -> Option<serde_json::Value> {
         .and_then(|p| serde_json::to_value(p).ok())
 }
 
-/// The post's own UTM template as saved (`rule_problems` refuses one that cannot be).
-fn stored_utm(input: &PostInput) -> Option<serde_json::Value> {
-    let utm = input.utm.as_ref()?.normal().ok()?;
-    serde_json::to_value(utm).ok()
+/// The post's UTM template as saved (`rule_problems` refuses one that cannot be): its own
+/// fields over the team's, with `on` settled now, so a later change of the team's template never
+/// reaches a post that is already made. An edit that sends no `utm` keeps the one it has.
+fn stored_utm(
+    input: &PostInput,
+    team: Option<&serde_json::Value>,
+    kept: Option<&serde_json::Value>,
+) -> Option<serde_json::Value> {
+    use crate::utm::{snapshot, Template};
+    let own = input.utm.as_ref().and_then(|u| u.normal().ok());
+    if own.is_none() && kept.is_some() {
+        return kept.cloned();
+    }
+    let team = Template::stored(team);
+    serde_json::to_value(snapshot(team.as_ref(), own.as_ref())).ok()
 }
 
 impl PostInput {
@@ -2127,7 +2138,7 @@ async fn store(
         tiktok: Set(stored_tiktok(input)),
         youtube: Set(stored_youtube(input)),
         pinterest: Set(stored_pinterest(input)),
-        utm: Set(stored_utm(input)),
+        utm: Set(stored_utm(input, a.team.utm.as_ref(), None)),
         account_ids: Set(stored_accounts(input)),
         status: Set(status_for(input).into()),
         scheduled_at: Set(when(input)),
@@ -2558,7 +2569,10 @@ pub async fn update_post(app: &AppState, a: &Actor, id: Uuid, mut input: PostInp
             .col_expr(posts::Column::Tiktok, stored_tiktok(&input).into())
             .col_expr(posts::Column::Youtube, stored_youtube(&input).into())
             .col_expr(posts::Column::Pinterest, stored_pinterest(&input).into())
-            .col_expr(posts::Column::Utm, stored_utm(&input).into())
+            .col_expr(
+                posts::Column::Utm,
+                stored_utm(&input, a.team.utm.as_ref(), found.utm.as_ref()).into(),
+            )
             .col_expr(
                 posts::Column::AccountIds,
                 kept.unwrap_or_else(|| stored_accounts(&input)).into(),

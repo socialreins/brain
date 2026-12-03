@@ -283,6 +283,17 @@ mod tests {
     }
 
     #[test]
+    fn tags_stop_before_the_sentence_mark_of_bengali_and_cjk_text() {
+        let t = tag("দেখুন https://example.com/a। আরও", &p("x"));
+        assert!(
+            t.contains(&format!("https://example.com/a?{TAGS}। আরও")),
+            "{t}"
+        );
+        let t = tag("見て https://example.com/b。", &p("x"));
+        assert!(t.ends_with(&format!("?{TAGS}。")), "{t}");
+    }
+
+    #[test]
     fn a_link_with_its_own_parentheses_is_left_alone() {
         let url = "https://en.wikipedia.org/wiki/Foo_(bar)";
         assert_eq!(tag(url, &p("x")), url);

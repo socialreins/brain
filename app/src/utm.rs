@@ -48,6 +48,24 @@ impl Template {
     }
 }
 
+/// What a post is saved with: its own fields over its team's, and `on` settled, so a team
+/// that later turns tags on, off or changes its campaign never changes a post already made.
+pub fn snapshot(team: Option<&Template>, post: Option<&Template>) -> Template {
+    let pick = |f: fn(&Template) -> Option<&String>| {
+        post.and_then(f).or_else(|| team.and_then(f)).cloned()
+    };
+    Template {
+        on: Some(
+            post.and_then(|p| p.on)
+                .or_else(|| team.and_then(|t| t.on))
+                .unwrap_or(false),
+        ),
+        source: pick(|t| t.source.as_ref()),
+        medium: pick(|t| t.medium.as_ref()),
+        campaign: pick(|t| t.campaign.as_ref()),
+    }
+}
+
 /// The tags for a post on `platform`, or `None` when its links stay as written: the post's
 /// own template over the team's, `list` (the post's list name) the campaign of last resort.
 pub fn params(
@@ -56,6 +74,9 @@ pub fn params(
     platform: &str,
     list: Option<&str>,
 ) -> Option<Params> {
+    // A post that says `on` either way carries its own whole template (`snapshot`): the team's
+    // is read only for a post made before the team's template, or by an old brain.
+    let team = team.filter(|_| post.and_then(|p| p.on).is_none());
     let pick = |f: fn(&Template) -> Option<&String>| post.and_then(f).or_else(|| team.and_then(f));
     let on = post.and_then(|p| p.on).or_else(|| team.and_then(|t| t.on));
     on.unwrap_or(false).then(|| Params {
@@ -114,6 +135,25 @@ mod tests {
         assert!(params(Some(&t(None, Some("a"))), None, "x", None).is_none());
         assert!(params(Some(&t(Some(true), None)), None, "x", None).is_some());
         assert!(params(None, Some(&t(Some(true), None)), "x", None).is_some());
+    }
+
+    #[test]
+    fn a_snapshot_settles_on_and_ignores_the_team_afterwards() {
+        let team = t(Some(true), Some("spring"));
+        let own = snapshot(Some(&team), None);
+        assert_eq!(own.on, Some(true));
+        assert_eq!(own.campaign.as_deref(), Some("spring"));
+        // The team turns tags off and renames its campaign: the post keeps what it was made with.
+        let later = t(Some(false), Some("autumn"));
+        let p = params(Some(&later), Some(&own), "x", None).unwrap();
+        assert_eq!(p.campaign.as_deref(), Some("spring"));
+        // Made while the team had no tags: it stays untagged when the team turns them on.
+        let none = snapshot(None, None);
+        assert_eq!(none.on, Some(false));
+        assert!(params(Some(&t(Some(true), Some("x"))), Some(&none), "x", None).is_none());
+        // The post's own fields win over the team's.
+        let mine = snapshot(Some(&team), Some(&t(None, Some("summer"))));
+        assert_eq!(mine.campaign.as_deref(), Some("summer"));
     }
 
     #[test]

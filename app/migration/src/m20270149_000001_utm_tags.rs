@@ -4,11 +4,11 @@ use sea_orm_migration::prelude::*;
 pub struct Migration;
 
 // UTM tags on a post's links (`socialreins_core::utm`): a team's template and a post's own, both
-// null for none. Additive, so the old brain keeps running while the new one boots.
-const UP: &str = "ALTER TABLE teams ADD COLUMN utm jsonb \
-    CHECK (utm IS NULL OR jsonb_typeof(utm) = 'object'); \
-    ALTER TABLE posts ADD COLUMN utm jsonb \
-    CHECK (utm IS NULL OR jsonb_typeof(utm) = 'object');";
+// null for none. Additive, so the old brain keeps running while the new one boots. A plain
+// nullable column is a catalog change only: a CHECK would scan `posts` under a lock, and the
+// code reads a value that is not an object as none anyway (`Template::stored`).
+const UP: &str = "ALTER TABLE teams ADD COLUMN utm jsonb; \
+    ALTER TABLE posts ADD COLUMN utm jsonb;";
 
 #[async_trait::async_trait]
 impl MigrationTrait for Migration {
