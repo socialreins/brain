@@ -109,7 +109,9 @@ pub fn tag_url(url: &str, params: &Params) -> Option<String> {
     let query = query.unwrap_or_default();
     let has_utm = query.split('&').any(|pair| {
         let key = pair.split('=').next().unwrap_or_default();
-        key.len() >= 4 && key[..4].eq_ignore_ascii_case("utm_")
+        key.as_bytes()
+            .get(..4)
+            .is_some_and(|b| b.eq_ignore_ascii_case(b"utm_"))
     });
     if has_utm {
         return None;
@@ -207,6 +209,16 @@ mod tests {
         }
         // `utm` without the underscore is an ordinary parameter.
         assert!(tag("https://example.com/?utmx=1", &p("x")).contains("utm_source="));
+    }
+
+    #[test]
+    fn a_multibyte_query_key_is_no_reason_to_panic() {
+        // Byte 4 falls inside the `é`: slicing the key there would panic.
+        let t = tag(
+            "https://example.com/?aaaé=1 and https://example.com/?ééé=2",
+            &p("x"),
+        );
+        assert_eq!(t.matches("utm_source=x").count(), 2, "{t}");
     }
 
     #[test]
