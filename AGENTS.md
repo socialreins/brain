@@ -237,7 +237,14 @@ cargo run -p socialreins-brain
   also sets `inbox_retry_at` (5 minutes) so the tick skips the account, a refused password sets
   `inbox_error_at` and flags the account for reconnecting (`inbox::read_failed`). A public reply
   first asks `getPosts` (`Bluesky::can_reply`) whether the post still shows, its author blocks
-  the account or its threadgate bars replies, and sends nothing when so.
+  the account or its threadgate bars replies, and sends nothing when so. A person's public reply
+  on Bluesky takes up to 4 `images` (`POST /inbox-items/{id}/reply`, each `{url, alt}`, `url` a
+  finished upload of the team): `inbox::reply_pictures` reads them (`Media::reply_image`, a JPEG
+  fit under 1 MB when over it, a GIF over it refused), `Bluesky::reply` uploads every blob before
+  `createRecord` makes the `app.bsky.embed.images` record, so a failed picture sends nothing
+  (`422 image_upload_failed`, `image_gone`, `image_too_large`, `too_many_images`,
+  `image_alt_invalid`; `images_not_supported` for any other network or a DM). Text is still
+  required and held to 300 graphemes. Automations and AI replies carry no images.
   Likes and reposts of the account's posts (`like`, `repost`; with follows, `inbox::ACTIVITY`) are
   stored `done` and left out of lists, counts and `kind`-less queries via `inbox::NOT_ACTIVITY`;
   `kind=activity` lists them. `GET /inbox-items/{id}/thread` reads `getPostThread` upwards live.

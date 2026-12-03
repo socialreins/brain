@@ -4569,6 +4569,13 @@ mod teams {
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or_default()
                 .to_owned();
+            // A picture ending in REFUSE is turned down, as when Bluesky does not take an image.
+            if bytes.ends_with(b"REFUSE") {
+                return (
+                    axum::http::StatusCode::BAD_REQUEST,
+                    Json(json!({"error": "BlobTooLarge"})),
+                );
+            }
             let blob = json!({"$type": "blob", "ref": {"$link": "bafkmock"},
                 "mimeType": mime, "size": bytes.len()});
             (axum::http::StatusCode::OK, Json(json!({ "blob": blob })))
@@ -27833,6 +27840,250 @@ mod teams {
                 ingest(&db, &state, &account).await;
                 let res = s.get("/v1/connections").add_header("cookie", &cookie).await;
                 assert_eq!(res.json::<Value>()[0]["dm_access"], true);
+            }
+
+            /// `on_mock` with brain's upload links on, so a picture can be uploaded and replied with.
+            async fn on_mock_uploads() -> (TestServer, DatabaseConnection, AppState) {
+                let base = mock_bluesky().await;
+                let mut config = Config::from_env().expect("test config");
+                config.trust_proxy = true;
+                config.bluesky.appview = base.clone();
+                config.bluesky.plc = base;
+                config.bluesky.allow_insecure_pds = true;
+                let dir = std::env::temp_dir().join(format!("reply-images-{}", std::process::id()));
+                std::fs::create_dir_all(&dir).unwrap();
+                let disk = object_store::local::LocalFileSystem::new_with_prefix(dir)
+                    .unwrap()
+                    .with_automatic_cleanup(true);
+                config.media =
+                    socialreins_brain::media::Media::new(std::sync::Arc::new(disk), true);
+                let db = socialreins_brain::connect(&config)
+                    .await
+                    .expect("database reachable");
+                let mut state = AppState::new(db.clone(), &config);
+                state.media = state
+                    .media
+                    .clone()
+                    .linked("https://brain.test", state.cipher.clone());
+                let app = controllers::router(state.clone(), &config);
+                (TestServer::new(app), db, state)
+            }
+
+            /// Uploads `bytes` as `cookie`'s team; returns the link.
+            async fn upload_picture(s: &TestServer, cookie: &str, bytes: Vec<u8>) -> String {
+                let res = req(s, Method::POST, "/v1/uploads", cookie)
+                    .content_type("application/octet-stream")
+                    .bytes(bytes.into())
+                    .await;
+                assert_eq!(res.status_code(), 201, "{}", res.text());
+                res.json::<Value>()["url"].as_str().unwrap().to_owned()
+            }
+
+            /// A small PNG-typed file (its first bytes are the signature) that ends with `end`.
+            fn small_png(end: &[u8]) -> Vec<u8> {
+                let mut bytes = vec![7u8; 64];
+                bytes[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+                bytes.extend_from_slice(end);
+                bytes
+            }
+
+            #[tokio::test]
+            #[serial]
+            async fn a_bluesky_reply_carries_up_to_four_pictures_with_alt_text() {
+                let (s, db, state) = on_mock_uploads().await;
+                let (cookie, _, account, me) = owner(&s, &db).await;
+                set_inbox(
+                    &me,
+                    json!({"notifications": [note("reply", "did:plc:fan1", "c1", "hi", &at(10), &me)]}),
+                );
+                ingest(&db, &state, &account).await;
+                let all = all_inbox(&s, &cookie).await;
+                let page = items(&s, &cookie, all["id"].as_str().unwrap(), "").await;
+                let comment = page["items"][0]["id"].as_str().unwrap().to_owned();
+                let reply = |body: Value| {
+                    req(
+                        &s,
+                        Method::POST,
+                        &format!("/v1/inbox-items/{comment}/reply"),
+                        &cookie,
+                    )
+                    .json(&body)
+                };
+                let records = || RECORDS.lock().unwrap().len();
+                let one = upload_picture(&s, &cookie, small_png(b"")).await;
+                let two = upload_picture(&s, &cookie, small_png(b"2")).await;
+                let bad = upload_picture(&s, &cookie, small_png(b"REFUSE")).await;
+
+                // Nothing goes out for what is refused before or while the pictures are sent.
+                let before = records();
+                let cases = [
+                    (
+                        json!({"text": "x", "images": vec![json!({"url": one}); 5]}),
+                        "too_many_images",
+                    ),
+                    (
+                        json!({"text": "x", "images": [{"url": one, "alt": "a".repeat(1001)}]}),
+                        "image_alt_invalid",
+                    ),
+                    (
+                        json!({"text": "x", "images": [{"url": "https://brain.test/media/nope"}]}),
+                        "image_gone",
+                    ),
+                    (
+                        json!({"text": "x", "images": [{"url": "https://example.com/a.png"}]}),
+                        "image_gone",
+                    ),
+                    // The second picture fails after the first one was taken: still nothing.
+                    (
+                        json!({"text": "keep me", "images": [{"url": one}, {"url": bad}]}),
+                        "image_upload_failed",
+                    ),
+                ];
+                for (body, error) in cases {
+                    let res = reply(body).await;
+                    assert_eq!(res.status_code(), 422, "{error}: {}", res.text());
+                    let got = res.json::<Value>();
+                    assert_eq!(got["error"], error);
+                    assert!(got["message"].as_str().unwrap().contains(
+                        if error == "image_upload_failed" {
+                            "not sent"
+                        } else {
+                            ""
+                        }
+                    ));
+                }
+                let res = reply(json!({"text": "a".repeat(301), "images": [{"url": one}]})).await;
+                assert_eq!(res.json::<Value>()["error"], "invalid_text");
+                assert_eq!(
+                    records(),
+                    before,
+                    "no text-only reply went out in its place"
+                );
+                let item = s
+                    .get(&format!("/v1/inbox-items/{comment}"))
+                    .add_header("cookie", &cookie)
+                    .await
+                    .json::<Value>();
+                assert_eq!(item["replies"], json!([]));
+                assert!(item["replied_at"].is_null());
+
+                // Four pictures, alt texts trimmed, thread refs as for any reply.
+                let res = reply(
+                    json!({"text": "Thanks! https://socialreins.com", "images": [
+                    {"url": one, "alt": "  A cat  "}, {"url": two}, {"url": one, "alt": "x"},
+                    {"url": two, "alt": "last"}]}),
+                )
+                .await;
+                assert_eq!(res.status_code(), 201, "{}", res.text());
+                assert_eq!(records(), before + 1);
+                let record = RECORDS.lock().unwrap().last().cloned().unwrap();
+                let embed = &record["record"]["embed"];
+                assert_eq!(embed["$type"], "app.bsky.embed.images");
+                let alts: Vec<_> = embed["images"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|i| i["alt"].as_str().unwrap().to_owned())
+                    .collect();
+                assert_eq!(alts, ["A cat", "", "x", "last"]);
+                assert_eq!(embed["images"][0]["image"]["mimeType"], "image/png");
+                assert_eq!(record["record"]["text"], "Thanks! https://socialreins.com");
+                assert_eq!(
+                    record["record"]["reply"]["parent"],
+                    json!({"uri": "at://did:plc:fan1/app.bsky.feed.post/c1", "cid": "cid-c1"})
+                );
+                assert_eq!(
+                    record["record"]["reply"]["root"],
+                    json!({"uri": format!("at://{me}/app.bsky.feed.post/root"), "cid": "cid-root"})
+                );
+                assert_eq!(res.json::<Value>()["replies"][0]["kind"], "public");
+
+                // Another team cannot use these uploads.
+                let (other, ..) = owner(&s, &db).await;
+                let theirs = upload_picture(&s, &other, small_png(b"3")).await;
+                assert_eq!(
+                    reply(json!({"text": "x", "images": [{"url": theirs}]}))
+                        .await
+                        .json::<Value>()["error"],
+                    "image_gone"
+                );
+                let res = req(
+                    &s,
+                    Method::POST,
+                    &format!("/v1/inbox-items/{comment}/reply"),
+                    &other,
+                )
+                .json(&json!({"text": "x", "images": [{"url": one}]}))
+                .await;
+                assert_eq!(res.status_code(), 404, "another team's item");
+            }
+
+            #[tokio::test]
+            #[serial]
+            async fn a_picture_over_blueskys_limit_is_shrunk_or_refused_and_a_dm_takes_none() {
+                let (s, db, state) = on_mock_uploads().await;
+                let (cookie, _, account, me) = owner(&s, &db).await;
+                set_inbox(
+                    &me,
+                    json!({
+                        "notifications": [note("reply", "did:plc:fan1", "c1", "hi", &at(10), &me)],
+                        "convos": [{"id": "cv9", "members": [], "lastMessage": {"sentAt": at(5)}}],
+                        "messages": {"cv9": [{"$type": "chat.bsky.convo.defs#messageView",
+                            "id": "msg9", "text": "yo", "sender": {"did": "did:plc:dmer"},
+                            "sentAt": at(5)}]},
+                    }),
+                );
+                ingest(&db, &state, &account).await;
+                let all = all_inbox(&s, &cookie).await;
+                let page = items(&s, &cookie, all["id"].as_str().unwrap(), "").await;
+                let dm = page["items"][0]["id"].as_str().unwrap().to_owned();
+                let comment = page["items"][1]["id"].as_str().unwrap().to_owned();
+                let reply = |id: &str, body: Value| {
+                    req(
+                        &s,
+                        Method::POST,
+                        &format!("/v1/inbox-items/{id}/reply"),
+                        &cookie,
+                    )
+                    .json(&body)
+                };
+                // 800 x 1000 noise: over 2 MB as a PNG, so over Bluesky's 1 MB.
+                let mut seed = 0x9E37_79B9u32;
+                let img = image::RgbImage::from_fn(800, 1000, |_, _| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    image::Rgb(seed.to_be_bytes()[..3].try_into().unwrap())
+                });
+                let mut png = Vec::new();
+                img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+                    .unwrap();
+                assert!(png.len() > 1_000_000);
+                let big = upload_picture(&s, &cookie, png).await;
+                let mut gif = vec![7u8; 1_000_001];
+                gif[..6].copy_from_slice(b"GIF89a");
+                let gif = upload_picture(&s, &cookie, gif).await;
+
+                let before = RECORDS.lock().unwrap().len();
+                let res = reply(&comment, json!({"text": "x", "images": [{"url": gif}]})).await;
+                assert_eq!(res.status_code(), 422);
+                assert_eq!(res.json::<Value>()["error"], "image_too_large");
+                let res = reply(&dm, json!({"text": "x", "images": [{"url": big}]})).await;
+                assert_eq!(res.status_code(), 422);
+                assert_eq!(res.json::<Value>()["error"], "images_not_supported");
+                assert_eq!(RECORDS.lock().unwrap().len(), before);
+                assert!(SENT
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .all(|m| m["message"]["text"] != "x"));
+
+                let res = reply(&comment, json!({"text": "big", "images": [{"url": big}]})).await;
+                assert_eq!(res.status_code(), 201, "{}", res.text());
+                let record = RECORDS.lock().unwrap().last().cloned().unwrap();
+                let blob = &record["record"]["embed"]["images"][0]["image"];
+                assert_eq!(blob["mimeType"], "image/jpeg");
+                assert!(blob["size"].as_u64().unwrap() <= 1_000_000);
             }
 
             #[tokio::test]
