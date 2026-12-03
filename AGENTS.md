@@ -510,6 +510,12 @@ cargo run -p socialreins-brain
 - `app/src/controllers/stripe.rs`: a checkout call carries Stripe's `Idempotency-Key` (`checkout_key`: team, price, minute), so a double click opens one session. What only a person can fix (a paid session with no team or pack, a refund or dispute, a second subscription that could not be cancelled) is mailed to `ADMIN_EMAILS` (`alert_admins`) as well as logged. There is still no reconciliation against Stripe's event list: subscription state comes only from webhooks.
 - Provider outages (`x_inbox::tick`, `youtube_inbox::tick`, `inbox::read_failed`, `automations::advance`): an X or YouTube inbox paused for `errors` ends the pause by itself after `RESUME_HOURS` (2) and reads once, re-pausing at once if that still fails (`budget`, `quota` and `credits` pauses are not touched); a Bluesky account whose read failed with an outage is left alone `OUTAGE_MINUTES`; a flow's AI step whose provider gave no answer (timeout, 429, 5xx) is parked and tried again in 5, 10 and 15 minutes like a rate-limited send (`ActionResult::unavailable`, `ai_reference`), the credit given back each time.
 
+- Link in bio: `controllers/bio.rs` (`PUT /bio` replaces a set's page and its whole button list; a button keeps its
+  `clicks` by its id, so a reorder never resets it; `GET /public/bio/{handle}/go/{link}` counts and redirects in one
+  `UPDATE ... RETURNING url`, no visitor data stored, `bio_go_limiter` 60 a minute per IP). `crates/core/src/bio.rs`
+  has the checks (handle = team slug rules, https to a public host only). Tables `bio_pages`, `bio_links` are
+  additive; the web's `/l/<handle>` page reads the public route.
+
 ## Rules
 
 - No em dashes in any text: code, comments, docs, commit messages, PR bodies. Use a comma, a
