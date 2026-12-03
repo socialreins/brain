@@ -43544,8 +43544,13 @@ mod teams {
                     req(&s, Method::POST, &path, &cookie).await.status_code(),
                     202
                 );
+                // Wait for the publish itself: the claim's `publishing` event lands first now.
                 for _ in 0..100 {
-                    if !deliveries(&db, &team_id).await.is_empty() {
+                    if deliveries(&db, &team_id)
+                        .await
+                        .iter()
+                        .any(|d| d.0 == "post.target.published")
+                    {
                         break;
                     }
                     tokio::time::sleep(std::time::Duration::from_millis(50)).await;

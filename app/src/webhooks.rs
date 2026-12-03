@@ -197,7 +197,7 @@ pub async fn tick(app: &AppState) -> Result<(), DbErr> {
             "SELECT d.id, d.event, d.payload, d.attempts, w.url, w.secret \
              FROM webhook_deliveries d JOIN team_webhooks w ON w.team_id = d.team_id \
              WHERE d.delivered_at IS NULL AND d.attempts < $1 AND d.next_attempt_at <= now() \
-             ORDER BY d.next_attempt_at LIMIT $2",
+             ORDER BY d.next_attempt_at, d.created_at, d.id LIMIT $2",
             vec![MAX_ATTEMPTS.into(), BATCH.into()],
         ))
         .await?;
