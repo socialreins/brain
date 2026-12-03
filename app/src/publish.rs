@@ -2707,7 +2707,18 @@ pub async fn claim_target(db: &DatabaseConnection, id: Uuid) -> Result<bool, DbE
         ),
         vec![id.into()],
     );
-    Ok(db.execute_raw(stmt).await?.rows_affected() == 1)
+    if db.execute_raw(stmt).await?.rows_affected() != 1 {
+        return Ok(false);
+    }
+    // The claim is a status change like the rest, so a team's webhook hears it: a consumer can
+    // then tell a leg that is on its way from one still scheduled. Queued after the row is
+    // claimed, and once per target and event.
+    let queued = sql(
+        &with_event("UPDATE post_targets SET status = status WHERE id = $1"),
+        vec![id.into()],
+    );
+    db.query_all_raw(queued).await?;
+    Ok(true)
 }
 
 /// What a publish could not do as asked, though the post went out: the alt text not sent
