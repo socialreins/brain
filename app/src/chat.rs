@@ -402,13 +402,14 @@ pub async fn tick(app: &AppState) -> Result<(), DbErr> {
         .db
         .query_all_raw(sql(
             "SELECT * FROM (SELECT d.id, d.channel_id, d.payload, d.attempts, c.kind, c.url, \
+               d.next_attempt_at, d.created_at, \
                d.created_at > now() - interval '1 day' AS fresh, \
                row_number() OVER (PARTITION BY d.channel_id \
                  ORDER BY d.next_attempt_at, d.created_at, d.id) AS rn \
              FROM chat_deliveries d JOIN chat_channels c ON c.id = d.channel_id \
              WHERE c.dead_at IS NULL AND d.delivered_at IS NULL AND d.attempts < $1 \
                AND d.next_attempt_at <= now()) due \
-             WHERE rn = 1 ORDER BY id LIMIT $2",
+             WHERE rn = 1 ORDER BY next_attempt_at, created_at, id LIMIT $2",
             vec![webhooks::MAX_ATTEMPTS.into(), BATCH.into()],
         ))
         .await?;
