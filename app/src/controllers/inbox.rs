@@ -305,6 +305,20 @@ pub struct ItemPage {
     pub items: Vec<Item>,
     /// Pass as `cursor` for the next page; `null` on the last.
     pub next_cursor: Option<Uuid>,
+    /// For each post the page shows, how many items the same filters leave on it, and how many of
+    /// those are unanswered. Counted over the whole post, not the page, so a group header does not
+    /// shrink to what fits in one page. Empty when nothing on the page belongs to a post.
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub post_counts: HashMap<Uuid, PostCount>,
+}
+
+/// What one post holds under the filters sent.
+#[derive(Serialize, ToSchema)]
+pub struct PostCount {
+    /// Every item on the post the filters leave.
+    pub comments: i64,
+    /// How many of them nobody answered yet (`replied_at IS NULL`, as `unanswered=true` reads it).
+    pub unanswered: i64,
 }
 
 /// An inbox's count under the filters sent.
@@ -1564,6 +1578,27 @@ pub fn items_sql(
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
 
+/// How many items the filters leave on each of `posts`, and how many of them are unanswered. The
+/// same scope and narrowing as the list, without its paging, grouped by post.
+fn post_counts_sql(
+    team_id: Uuid,
+    accounts_of: Option<Uuid>,
+    filters: &Filters,
+    n: &Narrow<'_>,
+    posts: &[Uuid],
+) -> Statement {
+    let mut values: Vec<Value> = vec![team_id.into()];
+    let (scope, rest, _) = narrow_sql(accounts_of, filters, n, &mut values, false);
+    let p = inbox::placeholders(&mut values, posts.iter().map(|id| (*id).into()));
+    let sql = format!(
+        "SELECT i.post_id, count(*) AS comments, \
+         count(*) FILTER (WHERE i.replied_at IS NULL) AS unanswered \
+         FROM inbox_items i WHERE i.team_id = $1{scope}{rest} AND i.post_id IN ({p}) \
+         GROUP BY i.post_id"
+    );
+    Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
+}
+
 /// `scope` (written for the alias `i`) for another alias of `inbox_items`.
 fn scope_as(scope: &str, alias: &str) -> String {
     scope
@@ -1779,6 +1814,8 @@ async fn items(
             return Ok(None);
         };
         let filters: Filters = serde_json::from_value(found.filters.clone()).unwrap_or_default();
+        // Kept before `found` is shadowed by the page's rows below.
+        let inbox_scope = accounts_of(&found);
         let narrow = Narrow {
             state: q.state.as_deref(),
             kind: q.kind.as_deref(),
@@ -1838,11 +1875,54 @@ async fn items(
             rows.push(row);
         }
         let next_cursor = more.then(|| rows.last().map(|r| r.id)).flatten();
+        // The whole post's counts under the same filters, for the posts this page shows: the
+        // group header must not say 3 when the post holds 40 and the page cut it.
+        let posts: Vec<Uuid> = rows
+            .iter()
+            .filter_map(|r| r.post_id)
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        let post_counts = if posts.is_empty() {
+            HashMap::new()
+        } else {
+            let mut counts_narrow = narrow;
+            counts_narrow.cursor = None;
+            let stmt = post_counts_sql(t.team.id, inbox_scope, &filters, &counts_narrow, &posts);
+            // The same custom plan as the list for a search: a generic plan cannot tell a rare
+            // term from a common one, and this statement runs on every load and refresh.
+            let rows = if search.is_some() || !filters.keywords.is_empty() {
+                let tx = app.db.begin().await?;
+                tx.execute_unprepared("SET LOCAL plan_cache_mode = force_custom_plan")
+                    .await?;
+                let rows = tx.query_all_raw(stmt).await?;
+                tx.commit().await?;
+                rows
+            } else {
+                app.db.query_all_raw(stmt).await?
+            };
+            let mut counts = HashMap::new();
+            for r in rows {
+                let post: Uuid = r.try_get("", "post_id")?;
+                counts.insert(
+                    post,
+                    PostCount {
+                        comments: r.try_get("", "comments")?,
+                        unanswered: r.try_get("", "unanswered")?,
+                    },
+                );
+            }
+            counts
+        };
         let mut items = items_json(&app.db, rows, app.meta.human_agent).await?;
         for (item, c) in items.iter_mut().zip(conversations) {
             item.conversation = Some(c);
         }
-        Ok::<_, DbErr>(Some(ItemPage { items, next_cursor }))
+        Ok::<_, DbErr>(Some(ItemPage {
+            items,
+            next_cursor,
+            post_counts,
+        }))
     };
     match found.await {
         Ok(Some(page)) => Json(page).into_response(),

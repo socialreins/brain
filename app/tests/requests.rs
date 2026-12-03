@@ -26276,6 +26276,118 @@ mod teams {
                 res.json()
             }
 
+            /// A post's header count covers the whole post, not just the rows one page carried.
+            #[tokio::test]
+            #[serial]
+            async fn a_post_carries_its_whole_count_not_only_the_page() {
+                let (s, db) = server_where(|_| {}).await;
+                let (_, cookie, _) = user(&s, &db).await;
+                let t = current(&s, &cookie).await;
+                let (team, tcode) = (t["id"].as_str().unwrap().to_owned(), code(&t));
+                let bsky = account(&db, &team, "bluesky").await;
+                let set: uuid::Uuid = db
+                    .query_one_raw(Statement::from_string(
+                        DbBackend::Postgres,
+                        format!("SELECT id FROM social_sets WHERE team_id = '{team}' LIMIT 1"),
+                    ))
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .try_get("", "id")
+                    .unwrap();
+                let post = uuid::Uuid::now_v7();
+                exec(
+                    &db,
+                    &format!(
+                        "INSERT INTO posts (id, team_id, social_set_id, platform, body, status) \
+                         VALUES ('{post}', '{team}', '{set}', 'bluesky', 'hello', 'published')"
+                    ),
+                )
+                .await;
+                let post = post.to_string();
+                let on_post = format!("'{post}'");
+                let one = [("post_id", on_post.as_str())];
+                let answered = [("post_id", on_post.as_str()), ("replied_at", "now()")];
+                for (i, extra) in [
+                    ("1 hour", &one[..]),
+                    ("2 hours", &answered[..]),
+                    ("3 hours", &one[..]),
+                ] {
+                    item(&db, &team, &bsky, "bluesky", "comment", i, extra).await;
+                }
+                // Another post's comment must not be counted under this one.
+                let other = uuid::Uuid::now_v7();
+                exec(
+                    &db,
+                    &format!(
+                        "INSERT INTO posts (id, team_id, social_set_id, platform, body, status) \
+                         VALUES ('{other}', '{team}', '{set}', 'bluesky', 'other', 'published')"
+                    ),
+                )
+                .await;
+                let other_id = other.to_string();
+                let on_other = format!("'{other_id}'");
+                item(
+                    &db,
+                    &team,
+                    &bsky,
+                    "bluesky",
+                    "comment",
+                    "4 hours",
+                    &[("post_id", on_other.as_str())],
+                )
+                .await;
+
+                let all = {
+                    let res = call(&s, Method::GET, "/v1/inboxes", &cookie, &tcode).await;
+                    res.assert_status_ok();
+                    res.json::<Value>()[0].clone()
+                };
+                let inbox = all["id"].as_str().unwrap();
+
+                // One row of the page, and the post's own totals beside it.
+                let page =
+                    list_of(&s, &cookie, &tcode, inbox, "items", "kind=comments&limit=1").await;
+                assert_eq!(page["items"].as_array().unwrap().len(), 1);
+                assert_eq!(
+                    page["post_counts"][&post],
+                    json!({"comments": 3, "unanswered": 2}),
+                    "{page}"
+                );
+                // The filter narrows the count the same way it narrows the list.
+                let open = list_of(
+                    &s,
+                    &cookie,
+                    &tcode,
+                    inbox,
+                    "items",
+                    "kind=comments&unanswered=true&limit=1",
+                )
+                .await;
+                assert_eq!(
+                    open["post_counts"][&post],
+                    json!({"comments": 2, "unanswered": 2}),
+                    "{open}"
+                );
+                // The page carried only the first post, so only it is counted; a page that holds
+                // both counts each on its own, with nothing leaking between them.
+                assert!(page["post_counts"].get(&other_id).is_none(), "{page}");
+                let both = list_of(&s, &cookie, &tcode, inbox, "items", "kind=comments").await;
+                assert_eq!(
+                    both["post_counts"][&other_id],
+                    json!({"comments": 1, "unanswered": 1}),
+                    "{both}"
+                );
+                assert_eq!(
+                    both["post_counts"][&post],
+                    json!({"comments": 3, "unanswered": 2}),
+                    "{both}"
+                );
+                // An item with no post carries none, and the map is left out.
+                let mentions = list_of(&s, &cookie, &tcode, inbox, "items", "kind=dm").await;
+                assert!(mentions.get("post_counts").is_none(), "{mentions}");
+            }
+
             #[tokio::test]
             #[serial]
             async fn comment_counts_are_the_lengths_of_their_filtered_lists() {
