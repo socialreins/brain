@@ -39,6 +39,7 @@ pub mod task_mail;
 pub mod threads_inbox;
 pub mod turnstile;
 pub mod unknown_outcome;
+pub mod utm;
 pub mod webhooks;
 pub mod x_automation;
 pub mod x_credit_sweep;

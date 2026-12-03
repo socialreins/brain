@@ -1042,7 +1042,8 @@ pub struct Link {
     pub url: String,
 }
 
-/// `http(s)://` links in `text`, each running to the next whitespace, without trailing
+/// `http(s)://` links in `text`, each running to the next whitespace or the sentence mark of
+/// a script that writes no space after it (`।` `。` `、` `，` and the like), without trailing
 /// punctuation such as `.` `,` `)` or `!`.
 pub fn links(text: &str) -> Vec<Link> {
     let mut found = Vec::new();
@@ -1050,7 +1051,9 @@ pub fn links(text: &str) -> Vec<Link> {
     while let Some(at) = next_scheme(&text[from..]) {
         let start = from + at;
         let tail = &text[start..];
-        let len = tail.find(char::is_whitespace).unwrap_or(tail.len());
+        let len = tail
+            .find(|c: char| c.is_whitespace() || ends_link(c))
+            .unwrap_or(tail.len());
         let url = tail[..len].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', '"', '\'']);
         let end = start + url.len();
         if url.len() > "https://".len() {
@@ -1063,6 +1066,28 @@ pub fn links(text: &str) -> Vec<Link> {
         from = start + len.max(1);
     }
     found
+}
+
+/// A sentence mark of Bengali, Hindi or East Asian text, which is no part of a link and often
+/// follows one with no space: the danda `।` `॥`, and the full-width or ideographic `。` `、`
+/// `，` `！` `？` `；` `：` `）` `」` `』` `】`.
+fn ends_link(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0964}'
+            | '\u{0965}'
+            | '\u{3002}'
+            | '\u{3001}'
+            | '\u{FF0C}'
+            | '\u{FF01}'
+            | '\u{FF1F}'
+            | '\u{FF1B}'
+            | '\u{FF1A}'
+            | '\u{FF09}'
+            | '\u{300D}'
+            | '\u{300F}'
+            | '\u{3011}'
+    )
 }
 
 /// Where the next `http://` or `https://` starts, at the start of the text or after
@@ -1764,6 +1789,26 @@ mod tests {
         assert_eq!(found[0].start, "🦀 see ".len());
         assert_eq!(found[1].url, "http://x.org/y");
         assert_eq!(&text[found[1].start..found[1].end], found[1].url);
+    }
+
+    #[test]
+    fn a_sentence_mark_of_another_script_ends_a_link() {
+        for (text, url) in [
+            ("দেখুন https://example.com/a। আরও", "https://example.com/a"),
+            ("見て https://example.com/b。次", "https://example.com/b"),
+            (
+                "https://example.com/c、https://example.com/d",
+                "https://example.com/c",
+            ),
+        ] {
+            let found = links(text);
+            assert_eq!(found[0].url, url, "{text}");
+            assert_eq!(&text[found[0].start..found[0].end], url);
+        }
+        assert_eq!(
+            links("https://example.com/c、https://example.com/d").len(),
+            1
+        );
     }
 
     #[test]
