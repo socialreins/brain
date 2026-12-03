@@ -471,6 +471,22 @@ pub struct ReplyInput {
     /// For a DM: once the reply went out, every open item of its conversation is marked `done`.
     #[serde(default)]
     pub conversation: bool,
+    /// Up to 4 pictures for a public reply on Bluesky (`text` is still required, 300 graphemes
+    /// at most). Any other reply: `422 images_not_supported`.
+    #[serde(default)]
+    pub images: Vec<ReplyImage>,
+}
+
+/// A picture on a reply.
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReplyImage {
+    /// The `url` of a finished upload of the team (`POST /v1/uploads`): a JPEG, PNG, WebP or
+    /// GIF. Over 1 MB it is shrunk to a JPEG that fits, except a GIF, which is refused.
+    pub url: String,
+    /// What the picture shows, for people who cannot see it: at most 1000 characters.
+    #[serde(default)]
+    pub alt: String,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -2646,6 +2662,19 @@ async fn send_reply(
     if item.platform == "x" && !inbox::fits_for(&account, via, text) {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_text");
     }
+    // Read and shrunk before the lock, so a slow picture does not hold it; a picture that fails
+    // here sends nothing, and the answer says so.
+    let images: Vec<_> = input.images.into_iter().map(|i| (i.url, i.alt)).collect();
+    let pictures = if images.is_empty() {
+        Vec::new()
+    } else if item.platform != "bluesky" || via != Via::Public {
+        return send_error(&InboxError::Invalid("images_not_supported"));
+    } else {
+        match inbox::reply_pictures(&app, t.team.id, &images).await {
+            Ok(p) => p,
+            Err(e) => return send_error(&e),
+        }
+    };
     // One reply per item at a time, so a double click cannot send twice: the lock lives in
     // this transaction, held across the send.
     let guard = async {
@@ -2666,7 +2695,15 @@ async fn send_reply(
         Ok(None) => return reply(StatusCode::CONFLICT, "reply_in_progress"),
         Err(e) => return internal(e, "inbox reply lock"),
     };
-    let sent = inbox::send_as_person(&app, &account, &item, via, text, t.current.0.id).await;
+    let sent = inbox::send_as_person(
+        &app,
+        &account,
+        &item,
+        via,
+        text,
+        (t.current.0.id, &pictures),
+    )
+    .await;
     let _ = guard.commit().await;
     match sent {
         Ok(Ok(_)) => {}

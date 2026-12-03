@@ -228,6 +228,19 @@ pub enum Fail {
     Stalled,
 }
 
+/// Why `Media::reply_image` gave no image.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReplyImageFail {
+    /// Not an upload of the team (or finished, or still stored).
+    Gone,
+    /// The store or database failed.
+    Unreadable,
+    /// The file is no JPEG, PNG, WebP or GIF.
+    NotImage,
+    /// Over the limit, and it cannot be shrunk.
+    TooLarge,
+}
+
 /// A stored file.
 #[derive(Clone, Debug)]
 pub struct Stored {
@@ -1200,6 +1213,59 @@ impl Media {
                 self.delete(&key).await;
                 file
             }
+        }
+    }
+
+    /// The image the upload `url` names, as `(bytes, type)`, for a reply with a picture: it must
+    /// be a finished upload of `team`. An image over `max` bytes is shrunk to a JPEG that fits
+    /// (`fit`, at most `side` pixels); a GIF or other animation that is over it is refused,
+    /// since shrinking would end the animation.
+    pub async fn reply_image(
+        &self,
+        db: &DatabaseConnection,
+        (team, url): (Uuid, &str),
+        (max, side): (usize, u32),
+    ) -> Result<(bytes::Bytes, &'static str), ReplyImageFail> {
+        let key = self.upload_key(url).ok_or(ReplyImageFail::Gone)?;
+        let stmt = sql(
+            "SELECT storage_key, content_type, size FROM media_uploads \
+             WHERE team_id = $1 AND storage_key = $2 AND NOT pending",
+            vec![team.into(), key.into()],
+        );
+        let row = db.query_one_raw(stmt).await.map_err(|e| {
+            tracing::warn!(error = %e, "reply image lookup failed");
+            ReplyImageFail::Unreadable
+        })?;
+        let file = row
+            .as_ref()
+            .and_then(|r| stored(r).ok())
+            .ok_or(ReplyImageFail::Gone)?;
+        let bytes = self.read(&file.key).await.map_err(|e| match e {
+            object_store::Error::NotFound { .. } => ReplyImageFail::Gone,
+            e => {
+                tracing::warn!(error = %e, "reply image read failed");
+                ReplyImageFail::Unreadable
+            }
+        })?;
+        // The type comes from the bytes, as when it was uploaded.
+        let kind = sniff(&bytes)
+            .filter(|t| t.starts_with("image/"))
+            .ok_or(ReplyImageFail::NotImage)?;
+        if bytes.len() <= max {
+            return Ok((bytes.into(), kind));
+        }
+        let turn = CONVERTING
+            .acquire()
+            .await
+            .map_err(|_| ReplyImageFail::Unreadable)?;
+        let shrunk = tokio::task::spawn_blocking(move || {
+            let _turn = turn;
+            fit(&bytes, max, side)
+        })
+        .await;
+        match shrunk {
+            Ok(Some(jpeg)) => Ok((jpeg.into(), "image/jpeg")),
+            _ => Err(ReplyImageFail::TooLarge),
         }
     }
 
