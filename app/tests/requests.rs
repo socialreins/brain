@@ -2462,7 +2462,8 @@ mod teams {
             json!({"id": team["id"], "name": team["name"], "code": team["code"],
                 "slug": null, "public_pages": false, "newsletter": false,
                 "newsletter_sender": null, "require_approval": false,
-                "automations_paused": false, "likes_answer": false, "role": "admin"})
+                "automations_paused": false, "likes_answer": false, "utm": null,
+                "role": "admin"})
         );
         assert_eq!(current(&s, &invited).await["id"], team["id"]);
         assert_eq!(memberships(&db, invited_id).await, 2);
@@ -6567,6 +6568,109 @@ mod teams {
                 assert_eq!(images[1]["image"]["mimeType"], "image/png");
                 assert_eq!(images[1]["image"]["size"], 64);
                 assert!(!media_dir().join("posts").join(&id).exists());
+            }
+
+            #[tokio::test]
+            #[serial]
+            async fn links_are_tagged_when_the_team_asks_and_a_post_can_say_otherwise() {
+                let (s, db, state) = on_mock().await;
+                let (cookie, team_id, _) = owner_with_account(&s, &db).await;
+                let set = default_set(&db, &team_id).await.to_string();
+                let text = "Read https://example.com/a?id=1#top, https://bit.ly/x and https://example.com/b?utm_source=mail. cc @acme";
+                let sent = |id: String| {
+                    let (s, state, cookie) = (&s, &state, &cookie);
+                    async move {
+                        // A past time means now, a moment ahead of the request that saved it.
+                        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                        publish::tick(state).await.unwrap();
+                        let p = get_post(s, cookie, &id).await;
+                        assert_eq!(p["status"], "published", "{p}");
+                        let record = RECORDS.lock().unwrap().last().cloned().unwrap();
+                        record["record"]["text"].as_str().unwrap().to_owned()
+                    }
+                };
+                let patch = |body: Value| req(&s, Method::PATCH, "/v1/team", &cookie).json(&body);
+
+                // Off by default: the text goes out as written.
+                assert_eq!(current(&s, &cookie).await["utm"], Value::Null);
+                let id = id_of(&create(&s, &cookie, input(&set, text, Some(&past()))).await);
+                assert_eq!(sent(id).await, text);
+
+                // The team's template: values saved as slugs, each link tagged once with the
+                // network's own source, the fragment kept, a shortener and a tagged link left.
+                let res = patch(json!({"utm": {"on": true, "campaign": "Spring Launch!"}})).await;
+                res.assert_status_ok();
+                assert_eq!(
+                    res.json::<Value>()["utm"],
+                    json!({"on": true, "source": null, "medium": null, "campaign": "spring-launch"})
+                );
+                let id = id_of(&create(&s, &cookie, input(&set, text, Some(&past()))).await);
+                assert_eq!(
+                    sent(id).await,
+                    "Read https://example.com/a?id=1&utm_source=bluesky&utm_medium=social&utm_campaign=spring-launch#top, \
+                     https://bit.ly/x and https://example.com/b?utm_source=mail. cc @acme"
+                );
+
+                // A post's own template wins over the team's: off, or another campaign.
+                let mut off = input(&set, text, Some(&past()));
+                off["utm"] = json!({"on": false});
+                let res = create(&s, &cookie, off).await;
+                assert_eq!(res.json::<Value>()["utm"]["on"], false);
+                assert_eq!(sent(id_of(&res)).await, text);
+                let mut own = input(&set, "https://example.com/c", Some(&past()));
+                own["utm"] = json!({"campaign": "Summer Sale", "medium": "Paid Social"});
+                let id = id_of(&create(&s, &cookie, own).await);
+                assert_eq!(
+                    sent(id).await,
+                    "https://example.com/c?utm_source=bluesky&utm_medium=paid-social&utm_campaign=summer-sale"
+                );
+
+                // Over the network's limit with the tags: it goes out without them.
+                let long = format!("{} https://example.com/d", "a".repeat(260));
+                let id = id_of(&create(&s, &cookie, input(&set, &long, Some(&past()))).await);
+                assert_eq!(sent(id).await, long);
+
+                // A value no tag can carry is refused, on a post and on the team.
+                let mut bad = input(&set, "hi", Some(&past()));
+                bad["utm"] = json!({"campaign": "!!!"});
+                let res = create(&s, &cookie, bad).await;
+                assert_eq!(res.status_code(), 422, "{}", res.text());
+                assert_eq!(res.json::<Value>()["error"], "invalid_utm");
+                assert_eq!(res.json::<Value>()["field"], "utm.campaign");
+                let res = patch(json!({"utm": {"source": "???"}})).await;
+                assert_eq!(res.status_code(), 422);
+                res.assert_json(&json!({"error": "invalid_utm", "field": "source"}));
+
+                // The preview shows what each network will get, saving nothing.
+                let preview = |body: Value| {
+                    req(&s, Method::POST, "/v1/team/utm-preview", &cookie).json(&body)
+                };
+                let res = preview(json!({"text": "see https://example.com/p #hi",
+                    "platforms": ["x", "linkedin"], "utm": {"campaign": "Own One"}}))
+                .await;
+                res.assert_status_ok();
+                res.assert_json(&json!({"previews": {
+                    "x": "see https://example.com/p?utm_source=x&utm_medium=social&utm_campaign=own-one #hi",
+                    "linkedin": "see https://example.com/p?utm_source=linkedin&utm_medium=social&utm_campaign=own-one #hi"}}));
+                let res = preview(
+                    json!({"text": "see https://example.com/p", "platforms": ["x"],
+                    "utm": {"on": false}}),
+                )
+                .await;
+                res.assert_json(&json!({"previews": {"x": "see https://example.com/p"}}));
+                let res =
+                    preview(json!({"text": "x", "platforms": ["x"], "utm": {"source": "!"}})).await;
+                assert_eq!(res.status_code(), 422);
+                res.assert_json(&json!({"error": "invalid_utm", "field": "source"}));
+                // The team's template is on at this point (set above and left on).
+
+                // `null` clears it.
+                let res = patch(json!({"utm": null})).await;
+                assert_eq!(res.json::<Value>()["utm"], Value::Null);
+                // Absent leaves it alone.
+                patch(json!({"utm": {"on": true}})).await.assert_status_ok();
+                let res = patch(json!({"newsletter": true})).await;
+                assert_eq!(res.json::<Value>()["utm"]["on"], true);
             }
 
             #[tokio::test]
@@ -11938,6 +12042,26 @@ mod teams {
                     for field in ["approval_note", "approval_by", "approval_at"] {
                         assert_eq!(p[field], Value::Null, "{field}: {p}");
                     }
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn only_managers_set_the_teams_utm_template() {
+                    let (s, db, _) = on_mock().await;
+                    let t = team(&s, &db, false).await;
+                    let body = json!({"utm": {"on": true}});
+                    let res = req(&s, Method::PATCH, "/v1/team", &t.member)
+                        .json(&body)
+                        .await;
+                    assert_eq!(res.status_code(), 403);
+                    res.assert_json(&json!({"error": "forbidden"}));
+                    assert_eq!(current(&s, &t.member).await["utm"], Value::Null);
+                    let res = req(&s, Method::PATCH, "/v1/team", &t.admin)
+                        .json(&body)
+                        .await;
+                    res.assert_status_ok();
+                    // Every member reads it, for the composer's toggle.
+                    assert_eq!(current(&s, &t.member).await["utm"]["on"], true);
                 }
 
                 #[tokio::test]

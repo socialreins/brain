@@ -2954,6 +2954,12 @@ async fn publish_claimed(
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default();
     let thread: Vec<ThreadPart> = serde_json::from_value(post.thread.clone()).unwrap_or_default();
+    let tags = utm_tags(app, post).await?;
+    let tag = |text: &str| match &tags {
+        Some(t) => crate::utm::tagged(&post.platform, text, t),
+        None => text.to_owned(),
+    };
+    let body = tag(&post.body);
     let limits = (post.platform.as_str(), app.media.max_bytes);
     if let Some(msg) = media_problem(stored, &media, &thread, limits) {
         return fail_target(db, id, &msg).await;
@@ -3049,7 +3055,7 @@ async fn publish_claimed(
                 &account,
                 &secret,
                 (
-                    &post.body,
+                    &body,
                     (&media, &alt),
                     in_call,
                     tiktok.as_ref(),
@@ -3128,8 +3134,9 @@ async fn publish_claimed(
                 return fail_target(db, id, &msg).await;
             }
         };
+        let part_body = tag(&part.body);
         let content = (
-            part.body.as_str(),
+            part_body.as_str(),
             (part.media.as_slice(), part.media_alt.as_slice()),
             None,
             None,
@@ -3199,9 +3206,50 @@ async fn publish_claimed(
         set_cover(app, publisher, &account, (id, &root.id), &cover).await;
     }
     match post.first_comment.as_deref() {
-        Some(text) => first_comment(app, publisher, &account, (id, &root.id), text).await,
+        Some(text) => {
+            let text = match &tags {
+                Some(t) => crate::utm::tagged_comment(&post.platform, text, t),
+                None => text.to_owned(),
+            };
+            first_comment(app, publisher, &account, (id, &root.id), &text).await
+        }
         None => Ok(()),
     }
+}
+
+/// The UTM tags this post's links get on its network (`crate::utm`), or `None` for none. The
+/// list's name is read only when the tags are on and no template names a campaign.
+async fn utm_tags(
+    app: &AppState,
+    post: &posts::Model,
+) -> Result<Option<socialreins_core::utm::Params>, DbErr> {
+    use crate::utm::{params, Template};
+    let team = crate::models::teams::Entity::find_by_id(post.team_id)
+        .one(&app.db)
+        .await?;
+    let team = team.and_then(|t| Template::stored(t.utm.as_ref()));
+    let own = Template::stored(post.utm.as_ref());
+    let tags = params(team.as_ref(), own.as_ref(), &post.platform, None);
+    if tags.as_ref().is_none_or(|t| t.campaign.is_some()) {
+        return Ok(tags);
+    }
+    let sql = "SELECT l.name FROM post_list_items i JOIN post_lists l ON l.id = i.list_id \
+               WHERE i.post_id = $1 AND l.deleted_at IS NULL LIMIT 1";
+    let row = app
+        .db
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            sql,
+            [post.id.into()],
+        ))
+        .await?;
+    let list: Option<String> = row.and_then(|r| r.try_get("", "name").ok());
+    Ok(params(
+        team.as_ref(),
+        own.as_ref(),
+        &post.platform,
+        list.as_deref(),
+    ))
 }
 
 /// Sets the cover of a live video, once. Whatever happens only sets the target's `cover_error`

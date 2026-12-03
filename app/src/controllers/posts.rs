@@ -185,6 +185,8 @@ pub struct Post {
     pub youtube: Option<youtube::Options>,
     /// Pinterest settings of a Pinterest post, when it has any.
     pub pinterest: Option<pinterest::Options>,
+    /// The post's own UTM template over its team's (`utm` of `GET /team`), or `null`.
+    pub utm: Option<crate::utm::Template>,
     /// `draft`, `scheduled`, `queued`, `published`, `failed` or `deleted`.
     pub status: String,
     pub scheduled_at: Option<DateTime<FixedOffset>>,
@@ -419,6 +421,16 @@ pub struct PostInput {
     /// (none named, and an account of the set without a default board) answers
     /// `pinterest_board_required` with that `social_account_id`.
     pub pinterest: Option<pinterest::Options>,
+    /// UTM tags for this post's links over its team's template (`utm` of `PATCH /team`): `on`
+    /// turns them on or off for this post, and a `source`, `medium` or `campaign` replaces the
+    /// team's. When the post publishes, each `http(s)` link in its text, thread and first
+    /// comment gets `utm_source` (the network's name unless set), `utm_medium` (`social`) and
+    /// `utm_campaign` (else the post's list name), per network. A link that already has a
+    /// `utm_` parameter, a shortener's link and anything that is not an http or https link are
+    /// left as written, the fragment stays, and text the tags would push over the network's
+    /// limit goes out without them. A value no tag can carry is `422 invalid_utm`. Absent or
+    /// `null` on an update clears the post's own template.
+    pub utm: Option<crate::utm::Template>,
     /// When to publish. Set: `scheduled`; absent or `null`: `draft`.
     pub scheduled_at: Option<DateTime<FixedOffset>>,
     /// `true` on a create: schedule the post at the earliest free slot of its set's queue
@@ -515,6 +527,8 @@ pub struct PostGroupInput {
     pub youtube: Option<youtube::Options>,
     /// The Pinterest post's settings, unless its override has some. Other platforms get none.
     pub pinterest: Option<pinterest::Options>,
+    /// As in `POST /posts`, for every post unless its override has one.
+    pub utm: Option<crate::utm::Template>,
     /// As in `POST /posts`, for every post.
     pub scheduled_at: Option<DateTime<FixedOffset>>,
     /// As in `POST /posts`: the group takes one slot, every post its time.
@@ -646,6 +660,7 @@ pub struct Override {
     pub tiktok: Option<tiktok::Options>,
     pub youtube: Option<youtube::Options>,
     pub pinterest: Option<pinterest::Options>,
+    pub utm: Option<crate::utm::Template>,
 }
 
 /// A failed target a retry left alone because it may already have posted.
@@ -779,6 +794,7 @@ fn post_json(
         tiktok: p.tiktok.and_then(|v| serde_json::from_value(v).ok()),
         youtube: p.youtube.and_then(|v| serde_json::from_value(v).ok()),
         pinterest: p.pinterest.and_then(|v| serde_json::from_value(v).ok()),
+        utm: crate::utm::Template::stored(p.utm.as_ref()),
         status: p.status,
         scheduled_at: p.scheduled_at,
         published_at: p.published_at,
@@ -1008,6 +1024,13 @@ fn rule_problems(input: &PostInput) -> Vec<Problem> {
         found.extend(post::check_pinterest(platform, choice));
     }
     let mut found: Vec<Problem> = found.into_iter().map(Problem::from).collect();
+    if let Some(Err(field)) = input.utm.as_ref().map(crate::utm::Template::normal) {
+        found.push(Problem {
+            code: "invalid_utm".into(),
+            field: Some(format!("utm.{field}")),
+            ..Default::default()
+        });
+    }
     // The visibility has no default: brain never posts at the most public level unasked. (Rows
     // saved before this still publish with the auto-picked level, and stay readable.)
     if platform == "tiktok" && input.tiktok.is_none() {
@@ -1386,6 +1409,12 @@ fn stored_pinterest(input: &PostInput) -> Option<serde_json::Value> {
         .pinterest
         .as_ref()
         .and_then(|p| serde_json::to_value(p).ok())
+}
+
+/// The post's own UTM template as saved (`rule_problems` refuses one that cannot be).
+fn stored_utm(input: &PostInput) -> Option<serde_json::Value> {
+    let utm = input.utm.as_ref()?.normal().ok()?;
+    serde_json::to_value(utm).ok()
 }
 
 impl PostInput {
@@ -2064,6 +2093,7 @@ fn stand_in(input: &PostInput) -> PostInput {
         tiktok: None,
         youtube: None,
         pinterest: None,
+        utm: None,
         scheduled_at: input.scheduled_at,
         queue: false,
         list_id: input.list_id,
@@ -2097,6 +2127,7 @@ async fn store(
         tiktok: Set(stored_tiktok(input)),
         youtube: Set(stored_youtube(input)),
         pinterest: Set(stored_pinterest(input)),
+        utm: Set(stored_utm(input)),
         account_ids: Set(stored_accounts(input)),
         status: Set(status_for(input).into()),
         scheduled_at: Set(when(input)),
@@ -2271,6 +2302,7 @@ pub(crate) async fn create_group_guarded(
                     pinterest: o
                         .and_then(|o| o.pinterest.clone())
                         .or_else(|| input.pinterest.clone().filter(|_| platform == "pinterest")),
+                    utm: o.and_then(|o| o.utm.clone()).or_else(|| input.utm.clone()),
                     // A platform none of the chosen accounts is on goes to every account of it.
                     account_ids: chosen.as_ref().and_then(|c| {
                         let mine: Vec<Uuid> = c
@@ -2526,6 +2558,7 @@ pub async fn update_post(app: &AppState, a: &Actor, id: Uuid, mut input: PostInp
             .col_expr(posts::Column::Tiktok, stored_tiktok(&input).into())
             .col_expr(posts::Column::Youtube, stored_youtube(&input).into())
             .col_expr(posts::Column::Pinterest, stored_pinterest(&input).into())
+            .col_expr(posts::Column::Utm, stored_utm(&input).into())
             .col_expr(
                 posts::Column::AccountIds,
                 kept.unwrap_or_else(|| stored_accounts(&input)).into(),
