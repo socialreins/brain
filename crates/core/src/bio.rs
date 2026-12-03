@@ -33,6 +33,39 @@ pub fn about(raw: &str) -> Option<String> {
     ok.then(|| text.replace("\r\n", "\n").replace('\r', "\n"))
 }
 
+/// Whether a request with this `User-Agent` is a person's click: not empty, and no crawler or
+/// link-preview fetcher (a chat app unfurling the page, a search bot), which would otherwise
+/// count every time a link is pasted.
+pub fn is_visit(user_agent: Option<&str>) -> bool {
+    const BOTS: &[&str] = &[
+        "bot",
+        "crawl",
+        "spider",
+        "slurp",
+        "preview",
+        "unfurl",
+        "fetch",
+        "scan",
+        "monitor",
+        "facebookexternalhit",
+        "whatsapp",
+        "telegram",
+        "slack",
+        "discord",
+        "skype",
+        "embedly",
+        "curl",
+        "wget",
+        "python-requests",
+        "go-http-client",
+        "okhttp",
+        "headless",
+        "lighthouse",
+    ];
+    let ua = user_agent.unwrap_or_default().trim().to_ascii_lowercase();
+    !ua.is_empty() && !BOTS.iter().any(|b| ua.contains(b))
+}
+
 /// A destination or picture: a public `https` link, at most 2048 bytes. A host that is not on the
 /// public web (`localhost`, an address, a name without a dot or ending `.local`, `.internal`,
 /// `.localhost`) is refused, so a page cannot aim a visitor's browser at their own network.
@@ -88,6 +121,33 @@ mod tests {
         assert_eq!(handle("a_b_c"), Err("characters"));
         assert_eq!(handle("-abc"), Err("characters"));
         assert!(handle("l").is_err());
+    }
+
+    #[test]
+    fn only_a_browser_counts_as_a_visit() {
+        for ua in [
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) Gecko/20100101 Firefox/121.0",
+        ] {
+            assert!(is_visit(Some(ua)), "{ua}");
+        }
+        for ua in [
+            "Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)",
+            "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)",
+            "WhatsApp/2.23.20.0 A",
+            "TelegramBot (like TwitterBot)",
+            "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+            "Twitterbot/1.0",
+            "Discordbot/2.0",
+            "LinkedInBot/1.0",
+            "curl/8.4.0",
+            "Mozilla/5.0 (compatible; bingbot/2.0)",
+            "   ",
+        ] {
+            assert!(!is_visit(Some(ua)), "{ua}");
+        }
+        assert!(!is_visit(None));
     }
 
     #[test]

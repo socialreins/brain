@@ -65,6 +65,8 @@ pub struct AppState {
     pub google: Option<crate::connectors::google::Google>,
     pub webhooks: crate::webhooks::Webhooks,
     pub turnstile: Option<crate::turnstile::Turnstile>,
+    /// `WEB_SERVER_KEY`: the web server's key for `X-Web-Key` (`is_web_server`).
+    pub web_server_key: Option<String>,
     pub contact_to: Option<String>,
     /// Per-IP limit on `POST /v1/contact`, each of which sends an email.
     pub contact_limiter: Arc<RateLimiter>,
@@ -107,6 +109,19 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// Whether a request carries the web server's own key (`WEB_SERVER_KEY`, `X-Web-Key`). Only
+    /// the web server's reads of a public page send it, to be left out of the per-IP limit.
+    pub fn is_web_server(&self, headers: &axum::http::HeaderMap) -> bool {
+        use socialreins_core::token::{hash, same};
+        let (Some(want), Some(got)) = (
+            &self.web_server_key,
+            headers.get("x-web-key").and_then(|v| v.to_str().ok()),
+        ) else {
+            return false;
+        };
+        same(&hash(got), &hash(want))
+    }
+
     pub fn new(db: DatabaseConnection, config: &Config) -> Self {
         Self {
             db,
@@ -142,6 +157,7 @@ impl AppState {
             google: config.google.clone(),
             webhooks: crate::webhooks::Webhooks::default(),
             turnstile: config.turnstile.clone(),
+            web_server_key: config.web_server_key.clone(),
             contact_to: config.contact_to.clone(),
             contact_limiter: Arc::new(RateLimiter::new(
                 "contact",
@@ -151,7 +167,7 @@ impl AppState {
             page_limiter: Arc::new(RateLimiter::per_minute("page", 120)),
             bio_go_limiter: Arc::new(RateLimiter::per_minute("bio-go", 60)),
             wall_limiter: Arc::new(RateLimiter::per_minute("wall", 120)),
-            image_limiter: Arc::new(RateLimiter::per_minute("image", 120)),
+            image_limiter: Arc::new(RateLimiter::per_minute("image", 600)),
             slug_check_limiter: Arc::new(RateLimiter::per_minute("slug-check", 120)),
             slug_lookup_limiter: Arc::new(RateLimiter::per_minute("slug-lookup", 600)),
             unsubscribe_limiter: Arc::new(RateLimiter::per_minute("unsubscribe", 120)),

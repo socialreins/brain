@@ -514,7 +514,7 @@ cargo run -p socialreins-brain
   `clicks` by its id, so a reorder never resets it; `GET /public/bio/{handle}/go/{link}` counts and redirects in one
   `UPDATE ... RETURNING url`, no visitor data stored, `bio_go_limiter` 60 a minute per IP). `crates/core/src/bio.rs`
   has the checks (handle = team slug rules, https to a public host only). Tables `bio_pages`, `bio_links` are
-  additive; the web's `/l/<handle>` page reads the public route.
+  additive; the web's `/l/<handle>` page reads the public route. A handle a page gives up (delete, rename, a set or team purged) goes into `bio_handle_history` by trigger and is the team's for `SLUG_WINDOW_DAYS`; a rename answers `moved_to` on the public `404`. A click counts only for a `GET` with a browser `User-Agent` (`bio::is_visit`). `WEB_SERVER_KEY` (`X-Web-Key`, `AppState::is_web_server`) exempts the web server's own page reads from the per-IP limit.
 
 ## Rules
 

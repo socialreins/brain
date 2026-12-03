@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use axum::{
     extract::{rejection::QueryRejection, Path, Query, State},
-    http::{header, HeaderValue, StatusCode},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -14,7 +14,7 @@ use sea_orm::{
     ConnectionTrait, DbBackend, DbErr, FromQueryResult, SqlErr, Statement, TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
-use socialreins_core::bio;
+use socialreins_core::{bio, team::SLUG_WINDOW_DAYS};
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
@@ -261,6 +261,9 @@ fn clean(input: &BioInput) -> Result<Clean, Response> {
     })
 }
 
+/// A page that has been off this long loses its handle to anyone who asks for it.
+const STALE_DAYS: i32 = 90;
+
 /// Makes or replaces a set's page, with its whole list of buttons. Owners and admins.
 #[utoipa::path(put, path = "/bio", tag = "bio", request_body = BioInput,
     responses((status = 200, body = BioPage), (status = 401, body = Error),
@@ -284,6 +287,38 @@ async fn save(
             return Ok(Err(reply(StatusCode::NOT_FOUND, "not_found")));
         };
         let txn = app.db.begin().await?;
+        // A page another team left off for STALE_DAYS gives its handle up to a new claim (the
+        // trigger's history row, made in this very transaction, is dropped: it holds nothing back).
+        let stale = sql(
+            "DELETE FROM bio_pages WHERE handle = $1 AND team_id <> $2 AND NOT enabled \
+             AND updated_at < now() - make_interval(days => $3::int)",
+            vec![
+                clean.handle.clone().into(),
+                t.team.id.into(),
+                STALE_DAYS.into(),
+            ],
+        );
+        if txn.execute_raw(stale).await?.rows_affected() > 0 {
+            let drop = sql(
+                "DELETE FROM bio_handle_history WHERE handle = $1 AND released_at = now()",
+                vec![clean.handle.clone().into()],
+            );
+            txn.execute_raw(drop).await?;
+        }
+        // A handle another team gave up lately is still theirs, so a link already shared never
+        // opens a stranger's page.
+        let reserved = sql(
+            "SELECT 1 FROM bio_handle_history WHERE handle = $1 AND team_id <> $2 \
+             AND released_at > now() - make_interval(days => $3::int) LIMIT 1",
+            vec![
+                clean.handle.clone().into(),
+                t.team.id.into(),
+                (SLUG_WINDOW_DAYS as i32).into(),
+            ],
+        );
+        if txn.query_one_raw(reserved).await?.is_some() {
+            return Ok(Err(reply(StatusCode::CONFLICT, "handle_taken")));
+        }
         let held = sql(
             "SELECT id FROM bio_pages WHERE social_set_id = $1 FOR UPDATE",
             vec![set.into()],
@@ -418,6 +453,33 @@ fn handle_in(path: &str) -> Option<String> {
     (h.len() <= 32).then_some(h)
 }
 
+/// Where a handle renamed within `SLUG_WINDOW_DAYS` leads now: the live page at the end of the
+/// renames (at most 5 steps), if there is one.
+async fn moved(db: &impl ConnectionTrait, handle: &str) -> Result<Option<String>, DbErr> {
+    let mut at = handle.to_owned();
+    for _ in 0..5 {
+        let q =
+            "SELECT moved_to FROM bio_handle_history WHERE handle = $1 AND moved_to IS NOT NULL \
+                 AND released_at > now() - make_interval(days => $2::int) \
+                 ORDER BY released_at DESC LIMIT 1";
+        let values = vec![at.clone().into(), (SLUG_WINDOW_DAYS as i32).into()];
+        let Some(row) = db.query_one_raw(sql(q, values)).await? else {
+            return Ok(None);
+        };
+        at = row.try_get("", "moved_to")?;
+        let q = "SELECT 1 FROM bio_pages p JOIN social_sets s ON s.id = p.social_set_id \
+                 WHERE p.handle = $1 AND p.enabled AND s.deleted_at IS NULL";
+        if db
+            .query_one_raw(sql(q, vec![at.clone().into()]))
+            .await?
+            .is_some()
+        {
+            return Ok(Some(at));
+        }
+    }
+    Ok(None)
+}
+
 /// The public page: `404` while it is off, unknown, or its set is deleted. No sign-in; limited
 /// per IP.
 #[utoipa::path(get, path = "/public/bio/{handle}", tag = "bio",
@@ -428,9 +490,11 @@ fn handle_in(path: &str) -> Option<String> {
 async fn public(
     State(app): State<AppState>,
     ClientIp(ip): ClientIp,
+    headers: HeaderMap,
     Path(handle): Path<String>,
 ) -> Response {
-    if !app.page_limiter.allow(&app.db, ip).await {
+    // The web server reads from one address for every visitor: it is counted by its key, not its IP.
+    if !app.is_web_server(&headers) && !app.page_limiter.allow(&app.db, ip).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let Some(handle) = handle_in(&handle) else {
@@ -440,7 +504,11 @@ async fn public(
         let q = "SELECT p.id, p.handle, p.title, p.bio, p.avatar_url FROM bio_pages p \
                  JOIN social_sets s ON s.id = p.social_set_id \
                  WHERE p.handle = $1 AND p.enabled AND s.deleted_at IS NULL";
-        let Some(row) = app.db.query_one_raw(sql(q, vec![handle.into()])).await? else {
+        let Some(row) = app
+            .db
+            .query_one_raw(sql(q, vec![handle.clone().into()]))
+            .await?
+        else {
             return Ok(None);
         };
         let id: Uuid = row.try_get("", "id")?;
@@ -466,7 +534,15 @@ async fn public(
             );
             res
         }
-        Ok(None) => reply(StatusCode::NOT_FOUND, "not_found"),
+        Ok(None) => match moved(&app.db, &handle).await {
+            Ok(Some(to)) => (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({"error": "not_found", "moved_to": to})),
+            )
+                .into_response(),
+            Ok(None) => reply(StatusCode::NOT_FOUND, "not_found"),
+            Err(e) => internal(e, "bio moved"),
+        },
         Err(e) => internal(e, "bio public"),
     }
 }
@@ -481,6 +557,8 @@ async fn public(
 async fn go(
     State(app): State<AppState>,
     ClientIp(ip): ClientIp,
+    method: Method,
+    headers: HeaderMap,
     Path((handle, link)): Path<(String, Uuid)>,
 ) -> Response {
     if !app.bio_go_limiter.allow(&app.db, ip).await {
@@ -491,9 +569,23 @@ async fn go(
     };
     // The count and the destination in one statement: a button turned off a moment ago is not
     // counted, and the link sent is the one that was counted.
-    let q = "UPDATE bio_links l SET clicks = l.clicks + 1 FROM bio_pages p, social_sets s \
-             WHERE l.id = $2 AND l.page_id = p.id AND p.handle = $1 AND p.enabled AND l.enabled \
-             AND s.id = p.social_set_id AND s.deleted_at IS NULL RETURNING l.url";
+    // Only a person's GET counts: a HEAD, a crawler and a chat app's link preview are sent on
+    // without a count (the page's own `GET` of a pasted link would otherwise add one each).
+    let counts = method == Method::GET
+        && bio::is_visit(
+            headers
+                .get(header::USER_AGENT)
+                .and_then(|v| v.to_str().ok()),
+        );
+    let q = if counts {
+        "UPDATE bio_links l SET clicks = l.clicks + 1 FROM bio_pages p, social_sets s \
+         WHERE l.id = $2 AND l.page_id = p.id AND p.handle = $1 AND p.enabled AND l.enabled \
+         AND s.id = p.social_set_id AND s.deleted_at IS NULL RETURNING l.url"
+    } else {
+        "SELECT l.url FROM bio_links l, bio_pages p, social_sets s \
+         WHERE l.id = $2 AND l.page_id = p.id AND p.handle = $1 AND p.enabled AND l.enabled \
+         AND s.id = p.social_set_id AND s.deleted_at IS NULL"
+    };
     let row = app
         .db
         .query_one_raw(sql(q, vec![handle.into(), link.into()]))
