@@ -5,6 +5,7 @@ pub mod automations;
 pub mod billing;
 pub mod bluesky_actions;
 pub mod broadcasts;
+pub mod chat;
 pub mod config;
 pub mod connectors;
 pub mod controllers;

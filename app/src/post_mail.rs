@@ -97,7 +97,9 @@ pub async fn queue_awaiting(db: &impl ConnectionTrait, post: Uuid) -> Result<(),
          ON CONFLICT (post_id, kind) DO NOTHING",
         vec![post.into(), Kind::Awaiting.as_str().into()],
     );
-    db.execute_raw(stmt).await.map(|_| ())
+    db.execute_raw(stmt).await?;
+    crate::chat::queue_approval(db, post, None).await;
+    Ok(())
 }
 
 /// Queues the notice of a decision (`approve`, else changes requested), with the note and who
@@ -126,7 +128,9 @@ pub async fn queue_decision(
             by.into(),
         ],
     );
-    db.execute_raw(stmt).await.map(|_| ())
+    db.execute_raw(stmt).await?;
+    crate::chat::queue_approval(db, post, Some((approve, by, note))).await;
+    Ok(())
 }
 
 /// Claims the notices not sent yet (each by one instance, `sent_at` first) and mails them, one

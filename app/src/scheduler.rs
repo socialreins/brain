@@ -377,6 +377,11 @@ pub fn spawn(app: AppState) {
             Ok(n) => tracing::info!(deliveries = n, "purged old webhook deliveries"),
             Err(e) => tracing::warn!(error = %e, "webhook delivery purge failed"),
         }
+        match purge(&app.db, &webhooks::purge_chat_sql()).await {
+            Ok(0) => {}
+            Ok(n) => tracing::info!(deliveries = n, "purged old chat deliveries"),
+            Err(e) => tracing::warn!(error = %e, "chat delivery purge failed"),
+        }
         match media::sweep(&app).await {
             Ok(0) => {}
             Ok(n) => tracing::info!(files = n, "deleted stored media"),
