@@ -133,6 +133,7 @@ mod m20270146_000001_inbox_reactions;
 mod m20270147_000001_inbox_read_by_them;
 mod m20270148_000001_contact_email;
 mod m20270149_000001_chat_channels;
+mod m20270150_000001_utm_tags;
 mod url_numbers;
 
 pub struct Migrator;
@@ -274,6 +275,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20270147_000001_inbox_read_by_them::Migration),
             Box::new(m20270148_000001_contact_email::Migration),
             Box::new(m20270149_000001_chat_channels::Migration),
+            Box::new(m20270150_000001_utm_tags::Migration),
             // inject-above (do not remove this comment)
         ]
     }

@@ -75,6 +75,9 @@ pub struct Team {
     /// A like (or reaction) by a person on a reply this team sent answers the comment it answers.
     /// Off by default, and a like is not a reply.
     pub likes_answer: bool,
+    /// UTM tags for the links of the team's posts; `null` until set, which is off. A post can
+    /// carry its own (`utm` of a post) over it.
+    pub utm: Option<crate::utm::Template>,
     /// The caller's role: `owner`, `admin` or `member`.
     pub role: String,
 }
@@ -190,6 +193,12 @@ pub struct TeamChange {
     /// a reply written on the network does. An answer the comment already has stays. Absent:
     /// unchanged.
     pub likes_answer: Option<bool>,
+    /// The team's UTM template, `on` and the defaults of `source`, `medium` and `campaign`
+    /// (saved in lower case with dashes); `null` clears it. A value no tag can carry is `422
+    /// invalid_utm` with the `field`. Absent: unchanged.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<crate::utm::Template>)]
+    pub utm: Option<Option<crate::utm::Template>>,
     /// Who the team's newsletters are from, with the postal address. `null` clears it. Absent:
     /// unchanged.
     #[serde(default, deserialize_with = "present")]
@@ -262,6 +271,7 @@ pub(crate) fn team_json(team: &teams::Model, role: Role) -> Team {
         require_approval: team.require_approval,
         automations_paused: team.automations_paused,
         likes_answer: team.likes_answer,
+        utm: crate::utm::Template::stored(team.utm.as_ref()),
         role: role.as_str().into(),
     }
 }
@@ -659,9 +669,82 @@ async fn show(t: InTeam) -> Response {
     Json(team_json(&t.team, t.role)).into_response()
 }
 
+#[derive(Deserialize, ToSchema)]
+pub struct UtmPreviewInput {
+    /// The text to show tagged, at most 20000 characters.
+    pub text: String,
+    /// The networks to show it for (up to 12).
+    #[serde(default)]
+    pub platforms: Vec<String>,
+    /// A post's own template over the team's, as in `POST /posts`.
+    pub utm: Option<crate::utm::Template>,
+    /// A list of the team whose name is the campaign when no template names one.
+    pub list_id: Option<Uuid>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct UtmPreview {
+    /// The text as each network gets it when it publishes (`utm` of `PATCH /team`): tagged, or
+    /// as written where the tags are off or would not fit the network's limit.
+    pub previews: std::collections::BTreeMap<String, String>,
+}
+
+/// What a post's text looks like to each network once its links are tagged, from the team's
+/// template and the post's own, with nothing saved or sent. Every member.
+#[utoipa::path(post, path = "/team/utm-preview", tag = "teams", request_body = UtmPreviewInput,
+    responses((status = 200, body = UtmPreview), (status = 401, body = Error),
+        (status = 422, body = Error)))]
+async fn utm_preview(
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    Body(body): Body<UtmPreviewInput>,
+) -> Response {
+    use crate::utm::{params, tagged, Template};
+    if body.text.chars().count() > 20_000 || body.platforms.len() > 12 {
+        return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_preview");
+    }
+    let own = match body.utm.as_ref().map(Template::normal).transpose() {
+        Ok(own) => own,
+        Err(field) => {
+            let body = serde_json::json!({"error": "invalid_utm", "field": field});
+            return (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response();
+        }
+    };
+    let list = match body.list_id {
+        Some(id) => {
+            let sql = "SELECT name FROM post_lists WHERE id = $1 AND team_id = $2 \
+                       AND deleted_at IS NULL";
+            let stmt = Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                sql,
+                [id.into(), t.team.id.into()],
+            );
+            match app.db.query_one_raw(stmt).await {
+                Ok(row) => row.and_then(|r| r.try_get::<String>("", "name").ok()),
+                Err(e) => return internal(e, "utm preview"),
+            }
+        }
+        None => None,
+    };
+    let team = Template::stored(t.team.utm.as_ref());
+    let previews = body
+        .platforms
+        .iter()
+        .map(|p| {
+            let text = match params(team.as_ref(), own.as_ref(), p, list.as_deref()) {
+                Some(tags) => tagged(p, &body.text, &tags),
+                None => body.text.clone(),
+            };
+            (p.clone(), text)
+        })
+        .collect();
+    Json(UtmPreview { previews }).into_response()
+}
+
 /// Renames the current team (`name`) or switches its public pages (`public_pages`) or their
 /// newsletter sign-up (`newsletter`) or post approvals (`require_approval`) or likes answering
-/// comments (`likes_answer`), or pauses every automation (`automations_paused`), or sets or clears
+/// comments (`likes_answer`), or sets its UTM template (`utm`), or pauses every automation (`automations_paused`), or sets or clears
 /// who its newsletters are from
 /// (`newsletter_sender`, `422 invalid_sender` with the bad `field`, `name`, `address` or `logo`;
 /// a change clears `tested_at` of the team's draft newsletters). Owners and admins only. The
@@ -703,6 +786,16 @@ async fn rename(
     }
     if let Some(on) = body.likes_answer {
         row.likes_answer = Set(on);
+    }
+    if let Some(utm) = body.utm {
+        let utm = match utm.map(|u| u.normal()).transpose() {
+            Ok(utm) => utm,
+            Err(field) => {
+                let body = serde_json::json!({"error": "invalid_utm", "field": field});
+                return (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response();
+            }
+        };
+        row.utm = Set(utm.and_then(|u| serde_json::to_value(u).ok()));
     }
     let mut sender_changed = false;
     if let Some(from) = body.newsletter_sender {
@@ -1358,6 +1451,7 @@ pub fn api() -> OpenApiRouter<AppState> {
         .routes(routes!(create, list))
         .routes(routes!(switch))
         .routes(routes!(show, rename, destroy))
+        .routes(routes!(utm_preview))
         .routes(routes!(members))
         .routes(routes!(set_role, remove))
         .routes(routes!(invite, invitations))

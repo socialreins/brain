@@ -132,7 +132,7 @@ pub const MEMBER: &[Part] = &[
         "id, name, code, slug, created_at",
         "updated_at, public_pages, newsletter, require_approval, newsletter_sender_name, \
          newsletter_sender_address, newsletter_sender_logo, automations_paused, likes_answer, \
-         storage_budget_bytes, wall_hidden, wall_hidden_at",
+         storage_budget_bytes, wall_hidden, wall_hidden_at, utm",
         "id = $1",
     )),
     part(
@@ -165,7 +165,7 @@ const TASK_COLS: &str = "id, title, notes, status, assignee_id, due_at, inbox_it
 const POST_COLS: &str = "id, number, social_set_id, platform, body, media, status, scheduled_at, \
     published_at, error, created_by, created_at, updated_at, group_id, thread, first_comment, \
     cover, tiktok, youtube, approval, approval_note, approval_by, approval_at, repeat, \
-    account_ids, media_alt, pinterest";
+    account_ids, media_alt, pinterest, utm";
 const POST_SKIP: &str = "team_id, quota_reserved, fanned_out, lease_until";
 
 /// What an owner or admin gets of a team (`$1` is the team). Subscribers, recipients and runs
@@ -174,7 +174,7 @@ pub const TEAM_PARTS: &[Part] = &[
     one(part("team", "teams",
         "id, name, code, slug, created_at, updated_at, public_pages, newsletter, require_approval, \
          newsletter_sender_name, newsletter_sender_address, newsletter_sender_logo, \
-         automations_paused, likes_answer, storage_budget_bytes, wall_hidden, wall_hidden_at", "", "id = $1")),
+         automations_paused, likes_answer, storage_budget_bytes, wall_hidden, wall_hidden_at, utm", "", "id = $1")),
     keyed(one(part("billing", "subscriptions",
         "plan_id, status, trial_ends_at, current_period_end, cancel_at_period_end, created_at",
         "team_id, provider, provider_customer_id, provider_subscription_id, updated_at, \

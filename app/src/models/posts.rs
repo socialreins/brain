@@ -50,6 +50,9 @@ pub struct Model {
     pub youtube: Option<Json>,
     /// Pinterest settings (`connectors::pinterest::Options`); null for none.
     pub pinterest: Option<Json>,
+    /// The post's own UTM template (`utm::Template`) over its team's; null for none.
+    #[sea_orm(column_type = "JsonBinary", nullable)]
+    pub utm: Option<Json>,
     /// The targets were created (one per account of the platform in the set); a retry never
     /// adds more.
     pub fanned_out: bool,

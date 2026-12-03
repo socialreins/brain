@@ -33,6 +33,9 @@ pub struct Model {
     /// A like (or reaction) a person leaves on a reply we sent answers its comment
     /// (`inbox::liked_reply_answers`). Off by default.
     pub likes_answer: bool,
+    /// The team's UTM template (`utm::Template`); null for none, which is off.
+    #[sea_orm(column_type = "JsonBinary", nullable)]
+    pub utm: Option<Json>,
     /// An admin took the team's public wall down (`/wall/<team>`): it answers `404` until an
     /// admin brings it back. The team cannot clear it.
     pub wall_hidden: bool,
