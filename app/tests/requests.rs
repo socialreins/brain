@@ -43405,12 +43405,21 @@ mod teams {
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let base = format!("http://{}", listener.local_addr().unwrap());
                 let hit = |uri: axum::http::Uri, body: String| async move {
+                    use axum::response::IntoResponse;
                     let path = uri.path().to_owned();
                     HITS.lock().unwrap().push((path.clone(), body));
                     if path.starts_with("/fail") {
-                        axum::http::StatusCode::INTERNAL_SERVER_ERROR
+                        axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
+                    } else if path.starts_with("/gone") {
+                        axum::http::StatusCode::NOT_FOUND.into_response()
+                    } else if path.starts_with("/limited") {
+                        (
+                            axum::http::StatusCode::TOO_MANY_REQUESTS,
+                            [("retry-after", "120")],
+                        )
+                            .into_response()
                     } else {
-                        axum::http::StatusCode::OK
+                        axum::http::StatusCode::OK.into_response()
                     }
                 };
                 let app = Router::new().fallback(hit);
@@ -43458,6 +43467,7 @@ mod teams {
             async fn connecting_checks_the_url_tests_it_and_never_answers_it() {
                 let (s, strict, db, _) = servers().await;
                 let hook = receiver().await;
+                HITS.lock().unwrap().clear();
                 let (_, owner, _) = user(&s, &db).await;
                 let team_id = current(&s, &owner).await["id"].as_str().unwrap().to_owned();
                 let (member, _) = joined(&s, &db, &team_id, "member").await;
@@ -43858,9 +43868,26 @@ mod teams {
                     );
                 }
 
+                // The platform's error text is stored only for a channel with snippets on.
+                for (name, has) in [("plain", false), ("snips", true)] {
+                    let payload = sql_text(
+                        &db,
+                        format!(
+                            "SELECT d.payload::text AS v FROM chat_deliveries d JOIN chat_channels c \
+                             ON c.id = d.channel_id WHERE c.team_id = '{team_id}' AND c.name = '{name}' \
+                             AND d.event = 'post_failed'"
+                        ),
+                    )
+                    .await;
+                    assert_eq!(payload.contains("\"error\": \""), has, "{name}: {payload}");
+                }
+
                 // The tick sends each in its channel's format; the bad one fails and waits.
                 HITS.lock().unwrap().clear();
-                webhooks::tick(&state).await.unwrap();
+                // A channel sends one message a round, so its four wait four rounds.
+                for _ in 0..4 {
+                    webhooks::tick(&state).await.unwrap();
+                }
                 let hits = HITS.lock().unwrap().clone();
                 let to = |prefix: &str| -> Vec<Value> {
                     hits.iter()
@@ -43965,6 +43992,258 @@ mod teams {
                 assert_eq!(
                     sql_text(&db, format!("SELECT count(*)::text AS v FROM chat_deliveries WHERE channel_id = '{id}'")).await,
                     "0"
+                );
+            }
+
+            /// A channel directly in the table: (id) of a Slack channel at `path` on the receiver.
+            async fn channel_at(
+                db: &DatabaseConnection,
+                team_id: &str,
+                hook: &str,
+                name: &str,
+                path: &str,
+            ) -> String {
+                let id = uuid::Uuid::now_v7();
+                db.execute_raw(Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "INSERT INTO chat_channels (id, team_id, kind, name, url, host, last4, events) \
+                     VALUES ($1, $2, 'slack', $3, $4, '127.0.0.1', 'test', '{post_failed}')",
+                    [
+                        id.into(),
+                        team_id.parse::<uuid::Uuid>().unwrap().into(),
+                        name.into(),
+                        cipher().encrypt(format!("{hook}{path}").as_bytes()).into(),
+                    ],
+                ))
+                .await
+                .unwrap();
+                id.to_string()
+            }
+
+            async fn rows_for(db: &DatabaseConnection, channel: &str, n: i32) {
+                db.execute_unprepared(&format!(
+                    "INSERT INTO chat_deliveries (id, channel_id, event, dedupe_key, payload, created_at) \
+                     SELECT gen_random_uuid(), '{channel}', 'post_failed', 'k' || g, \
+                       '{{\"event\": \"post_failed\", \"code\": \"c\", \"post_number\": 1, \"platform\": \"x\"}}', \
+                       now() - make_interval(secs => 1000 - g) FROM generate_series(1, {n}) g"
+                ))
+                .await
+                .unwrap();
+            }
+
+            #[tokio::test]
+            #[serial]
+            async fn a_failing_channel_takes_one_slot_and_a_gone_one_is_marked_dead() {
+                let (s, _, db, state) = servers().await;
+                let hook = receiver().await;
+                let (cookie, team_id, _) = owner_with_account(&s, &db).await;
+                let down = channel_at(&db, &team_id, &hook, "down", "/fail/one").await;
+                let healthy = channel_at(&db, &team_id, &hook, "healthy", "/ok/two").await;
+                let gone = channel_at(&db, &team_id, &hook, "gone", "/gone/three").await;
+                rows_for(&db, &down, 60).await;
+                rows_for(&db, &healthy, 1).await;
+                rows_for(&db, &gone, 3).await;
+
+                // One row a channel a tick: 60 due rows of a broken channel do not push the
+                // healthy one out of the batch of 50.
+                HITS.lock().unwrap().clear();
+                webhooks::tick(&state).await.unwrap();
+                let hits = HITS.lock().unwrap().clone();
+                let count = |prefix: &str| hits.iter().filter(|h| h.0.starts_with(prefix)).count();
+                assert_eq!(count("/fail/one"), 1);
+                assert_eq!(count("/ok/two"), 1);
+                assert_eq!(count("/gone/three"), 1);
+                assert_eq!(
+                    sql_text(&db, format!("SELECT count(*)::text AS v FROM chat_deliveries WHERE channel_id = '{healthy}' AND delivered_at IS NOT NULL")).await,
+                    "1"
+                );
+
+                // The platform said 404: the channel is dead, what waited for it is dropped, and
+                // nothing new queues for it.
+                assert_eq!(
+                    sql_text(&db, format!("SELECT (dead_at IS NOT NULL)::text AS v FROM chat_channels WHERE id = '{gone}'")).await,
+                    "true"
+                );
+                assert_eq!(
+                    sql_text(&db, format!("SELECT count(*)::text AS v FROM chat_deliveries WHERE channel_id = '{gone}'")).await,
+                    "0"
+                );
+                socialreins_brain::chat::queue(
+                    &db,
+                    team_id.parse().unwrap(),
+                    "post_failed",
+                    "again",
+                    json!({}),
+                    None,
+                )
+                .await
+                .unwrap();
+                assert_eq!(
+                    sql_text(&db, format!("SELECT count(*)::text AS v FROM chat_deliveries WHERE channel_id = '{gone}'")).await,
+                    "0"
+                );
+                assert_eq!(
+                    sql_text(&db, format!("SELECT count(*)::text AS v FROM chat_deliveries WHERE channel_id = '{healthy}' AND dedupe_key = 'again'")).await,
+                    "1"
+                );
+                let list = req(&s, Method::GET, "/v1/team/chat-channels", &cookie)
+                    .await
+                    .json::<Value>();
+                let flag = |name: &str| {
+                    list.as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|c| c["name"] == name)
+                        .unwrap()["needs_reconnect"]
+                        .clone()
+                };
+                assert_eq!(flag("gone"), true);
+                assert_eq!(flag("healthy"), false);
+                // A test message the platform takes brings it back.
+                db.execute_raw(Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "UPDATE chat_channels SET url = $2 WHERE id = $1",
+                    [
+                        gone.parse::<uuid::Uuid>().unwrap().into(),
+                        cipher()
+                            .encrypt(format!("{hook}/ok/back").as_bytes())
+                            .into(),
+                    ],
+                ))
+                .await
+                .unwrap();
+                let res = req(
+                    &s,
+                    Method::POST,
+                    &format!("/v1/team/chat-channels/{gone}/test"),
+                    &cookie,
+                )
+                .await;
+                assert_eq!(res.status_code(), 200);
+                let list = req(&s, Method::GET, "/v1/team/chat-channels", &cookie)
+                    .await
+                    .json::<Value>();
+                assert_eq!(
+                    list.as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|c| c["name"] == "gone")
+                        .unwrap()["needs_reconnect"],
+                    false
+                );
+            }
+
+            #[tokio::test]
+            #[serial]
+            async fn a_rate_limited_channel_waits_for_retry_after_and_keeps_its_attempts() {
+                let (s, _, db, state) = servers().await;
+                let hook = receiver().await;
+                let (_, team_id, _) = owner_with_account(&s, &db).await;
+                let slow = channel_at(&db, &team_id, &hook, "slow", "/limited/x").await;
+                rows_for(&db, &slow, 1).await;
+                webhooks::tick(&state).await.unwrap();
+                let row = |col: &'static str| {
+                    let (db, slow) = (&db, slow.clone());
+                    async move {
+                        sql_text(db, format!("SELECT {col}::text AS v FROM chat_deliveries WHERE channel_id = '{slow}'")).await
+                    }
+                };
+                assert_eq!(row("attempts").await, "0");
+                assert_eq!(row("last_error").await, "rate_limited");
+                assert_eq!(
+                    row("(next_attempt_at - now() BETWEEN interval '110 seconds' AND interval '121 seconds')").await,
+                    "true"
+                );
+                // Not due yet: nothing is sent again.
+                HITS.lock().unwrap().clear();
+                webhooks::tick(&state).await.unwrap();
+                assert!(HITS.lock().unwrap().is_empty());
+            }
+
+            #[tokio::test]
+            #[serial]
+            async fn every_approval_round_posts_and_a_chat_failure_never_breaks_approval() {
+                use sea_orm::TransactionTrait;
+                let (s, _, db, _) = servers().await;
+                let hook = receiver().await;
+                let (cookie, team_id, _) = owner_with_account(&s, &db).await;
+                let set = default_set(&db, &team_id).await.to_string();
+                let channel = channel_at(&db, &team_id, &hook, "approvals", "/ok/a").await;
+                db.execute_unprepared(&format!("UPDATE chat_channels SET events = '{{approval_requested,approval_decided}}' WHERE id = '{channel}'")).await.unwrap();
+                let res = req(&s, Method::POST, "/v1/posts", &cookie)
+                    .json(&json!({"social_set_id": set, "platform": "bluesky", "body": "x", "media": [], "scheduled_at": null}))
+                    .await;
+                let id = res.json::<Value>()["id"].as_str().unwrap().to_owned();
+                let post = id.parse::<uuid::Uuid>().unwrap();
+                let author = sql_text(
+                    &db,
+                    format!("SELECT created_by::text AS v FROM posts WHERE id = '{id}'"),
+                )
+                .await
+                .parse::<uuid::Uuid>()
+                .unwrap();
+                for round in 1..=2 {
+                    db.execute_unprepared(&format!("UPDATE posts SET approval = 'pending', approval_at = NULL WHERE id = '{id}'")).await.unwrap();
+                    // Saving again while it waits posts nothing new.
+                    for _ in 0..2 {
+                        let _ = socialreins_brain::post_mail::queue_awaiting(&db, post).await;
+                    }
+                    db.execute_unprepared(&format!("UPDATE posts SET approval = 'rejected', approval_at = now() WHERE id = '{id}'")).await.unwrap();
+                    for _ in 0..2 {
+                        let _ = socialreins_brain::post_mail::queue_decision(
+                            &db,
+                            post,
+                            false,
+                            None,
+                            Some(author),
+                        )
+                        .await;
+                    }
+                    let n = |event: &'static str| {
+                        let (db, channel) = (&db, channel.clone());
+                        async move {
+                            sql_text(db, format!("SELECT count(*)::text AS v FROM chat_deliveries WHERE channel_id = '{channel}' AND event = '{event}'")).await
+                        }
+                    };
+                    assert_eq!(
+                        n("approval_requested").await,
+                        round.to_string(),
+                        "round {round}"
+                    );
+                    assert_eq!(
+                        n("approval_decided").await,
+                        round.to_string(),
+                        "round {round}"
+                    );
+                }
+
+                // The chat table breaks inside the approval's own transaction: the mail notice
+                // is still queued and the transaction still commits.
+                db.execute_unprepared(&format!(
+                    "UPDATE posts SET approval = 'pending' WHERE id = '{id}'"
+                ))
+                .await
+                .unwrap();
+                db.execute_unprepared(&format!("DELETE FROM post_notices WHERE post_id = '{id}'"))
+                    .await
+                    .unwrap();
+                let txn = db.begin().await.unwrap();
+                txn.execute_unprepared(
+                    "ALTER TABLE chat_approval_rounds RENAME TO chat_approval_rounds_off",
+                )
+                .await
+                .unwrap();
+                let queued = socialreins_brain::post_mail::queue_awaiting(&txn, post).await;
+                assert!(queued.is_ok(), "{queued:?}");
+                txn.execute_unprepared(
+                    "ALTER TABLE chat_approval_rounds_off RENAME TO chat_approval_rounds",
+                )
+                .await
+                .unwrap();
+                txn.commit().await.unwrap();
+                assert_eq!(
+                    sql_text(&db, format!("SELECT count(*)::text AS v FROM post_notices WHERE post_id = '{id}' AND kind = 'awaiting_approval'")).await,
+                    "1"
                 );
             }
         }

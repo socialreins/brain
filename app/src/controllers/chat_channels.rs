@@ -40,6 +40,9 @@ pub struct ChatChannel {
     pub events: Vec<String>,
     /// Whether a comment digest and an approval note carry a short snippet.
     pub snippets: bool,
+    /// The platform said the webhook no longer exists (`404` or `410`): nothing is sent until a
+    /// test message works again, or the channel is removed and added anew.
+    pub needs_reconnect: bool,
     pub created_at: DateTime<FixedOffset>,
 }
 
@@ -80,7 +83,8 @@ fn stmt(sql: &str, values: Vec<sea_orm::Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
 
-const COLUMNS: &str = "id, kind, name, host, last4, events, snippets, created_at";
+const COLUMNS: &str =
+    "id, kind, name, host, last4, events, snippets, dead_at IS NOT NULL AS needs_reconnect, created_at";
 
 fn channel_json(r: &QueryResult) -> Result<ChatChannel, sea_orm::DbErr> {
     Ok(ChatChannel {
@@ -91,6 +95,7 @@ fn channel_json(r: &QueryResult) -> Result<ChatChannel, sea_orm::DbErr> {
         last4: r.try_get("", "last4")?,
         events: r.try_get("", "events")?,
         snippets: r.try_get("", "snippets")?,
+        needs_reconnect: r.try_get("", "needs_reconnect")?,
         created_at: r.try_get("", "created_at")?,
     })
 }
@@ -208,7 +213,7 @@ async fn create(
             chat::body(&body.kind, &chat::test_payload(), &app.web_url).to_string(),
         )
         .await;
-    if !matches!(sent, Ok(c) if (200..300).contains(&c)) {
+    if !matches!(sent, Ok(r) if (200..300).contains(&r.status)) {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "channel_unreachable");
     }
     let id = Uuid::now_v7();
@@ -318,7 +323,7 @@ async fn destroy(
     }
 }
 
-/// Sends the "SocialReins connected" message again and answers what the platform said. Owners
+/// Sends the "SocialReins connected" message again and answers what the platform said. A `404` or `410` marks the channel `needs_reconnect`; a `2xx` clears it. Owners
 /// and admins; 10 a minute per user, shared with publish now.
 #[utoipa::path(post, path = "/team/chat-channels/{id}/test", tag = "chat-channels",
     params(("id" = Uuid, Path)),
@@ -365,9 +370,27 @@ async fn test(
     };
     let body = chat::body(&kind, &chat::test_payload(), &app.web_url).to_string();
     let (status, error) = match app.webhooks.post_chat(&kind, &url, body).await {
-        Ok(code) => (Some(code), None),
+        Ok(r) => (Some(r.status), None),
         Err(code) => (None, Some(code.to_owned())),
     };
+    // What the platform says about the webhook decides whether the channel is alive.
+    let dead = match status {
+        Some(200..=299) => Some("NULL"),
+        Some(404 | 410) => Some("now()"),
+        _ => None,
+    };
+    if let Some(dead) = dead {
+        let set = app
+            .db
+            .execute_raw(stmt(
+                &format!("UPDATE chat_channels SET dead_at = {dead} WHERE id = $1"),
+                vec![id.into()],
+            ))
+            .await;
+        if let Err(e) = set {
+            return internal(e, "chat channel state");
+        }
+    }
     Json(ChannelTest { status, error }).into_response()
 }
 

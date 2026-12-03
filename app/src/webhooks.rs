@@ -107,7 +107,7 @@ impl Webhooks {
         kind: &str,
         url: &str,
         body: String,
-    ) -> Result<u16, &'static str> {
+    ) -> Result<ChatReply, &'static str> {
         let url = self.check_url(url).ok_or("blocked_address")?;
         if !self.allow_private && !crate::chat::host_ok(kind, &url) {
             return Err("blocked_address");
@@ -120,10 +120,26 @@ impl Webhooks {
             .send()
             .await;
         match sent {
-            Ok(res) => Ok(res.status().as_u16()),
+            Ok(res) => Ok(ChatReply {
+                status: res.status().as_u16(),
+                retry_after: res
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.trim().parse::<f64>().ok())
+                    .filter(|s| s.is_finite() && *s >= 0.0)
+                    .map(|s| s.ceil() as u64),
+            }),
             Err(e) => Err(error_code(&e)),
         }
     }
+}
+
+/// What a chat platform answered: the status, and `Retry-After` in seconds when it sent one.
+#[derive(Clone, Copy, Debug)]
+pub struct ChatReply {
+    pub status: u16,
+    pub retry_after: Option<u64>,
 }
 
 /// `https://`, no credentials, and a host that is a name other than `localhost` or a public
@@ -190,11 +206,12 @@ pub fn with_event(update: &str) -> String {
            SELECT gen_random_uuid(), ch.id, e.name, c.id::text || ':' || c.status, \
              jsonb_build_object('event', e.name, 'team', t.name, \
                'code', COALESCE(t.slug, t.code), 'post_number', p.number, \
-               'platform', p.platform, 'error', c.error) \
+               'platform', p.platform, 'error', CASE WHEN ch.snippets THEN c.error END) \
            FROM changed c JOIN posts p ON p.id = c.post_id JOIN teams t ON t.id = p.team_id \
            CROSS JOIN LATERAL (SELECT CASE c.status WHEN 'failed' THEN 'post_failed' \
              WHEN 'published' THEN 'post_published' END AS name) e \
-           JOIN chat_channels ch ON ch.team_id = p.team_id AND e.name = ANY(ch.events) \
+           JOIN chat_channels ch ON ch.team_id = p.team_id AND ch.dead_at IS NULL \
+             AND e.name = ANY(ch.events) \
            ON CONFLICT (channel_id, dedupe_key) DO NOTHING) \
          SELECT post_id FROM changed"
     )

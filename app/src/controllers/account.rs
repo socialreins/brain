@@ -187,7 +187,7 @@ pub const TEAM_PARTS: &[Part] = &[
     keyed(one(part("webhook", "team_webhooks", "url, created_at, updated_at", "team_id, secret",
         TEAM)), "team_id::text"),
     part("chat_channels", "chat_channels",
-        "id, kind, name, host, last4, events, snippets, created_at, updated_at",
+        "id, kind, name, host, last4, events, snippets, dead_at, created_at, updated_at",
         "team_id, url, created_by", TEAM),
     keyed(one(part("ai", "team_ai", "source, tone, comment_replies, skip_handled, updated_at",
         "team_id, auto_automation_id", TEAM)), "team_id::text"),

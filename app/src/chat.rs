@@ -7,8 +7,6 @@
 //! URL is sealed like every secret and never answered, and a message carries no token: post
 //! errors and snippets go through `operator_digest::clean`, and a snippet of a comment or note
 //! is only stored when the channel asked for snippets.
-use std::collections::BTreeMap;
-
 use reqwest::Url;
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
 use serde_json::{json, Value as Json};
@@ -85,7 +83,7 @@ pub async fn queue(
            jsonb_build_object('event', $2::text, 'team', t.name, 'code', COALESCE(t.slug, t.code)) \
            || CASE WHEN c.snippets AND $5::jsonb IS NOT NULL THEN $5::jsonb ELSE $4::jsonb END \
          FROM chat_channels c JOIN teams t ON t.id = c.team_id \
-         WHERE c.team_id = $1 AND $2 = ANY(c.events) \
+         WHERE c.team_id = $1 AND c.dead_at IS NULL AND $2 = ANY(c.events) \
          ON CONFLICT (channel_id, dedupe_key) DO NOTHING",
         vec![
             team.into(),
@@ -101,7 +99,31 @@ pub async fn queue(
 /// Queues an approval event about `post`: `approval_requested` (the author asked) or
 /// `approval_decided` (`decided_by` decided, with `note`, which only a channel with snippets
 /// sees).
+///
+/// A chat failure must never break an approval: it runs in a savepoint (when the caller is in a
+/// transaction), and an error is logged and dropped.
 pub async fn queue_approval(
+    db: &impl ConnectionTrait,
+    post: Uuid,
+    decided: Option<(bool, Option<Uuid>, Option<&str>)>,
+) {
+    // Outside a transaction a savepoint is refused, which is harmless: nothing is poisoned.
+    let saved = db.execute_unprepared("SAVEPOINT chat_queue").await.is_ok();
+    let done = try_queue_approval(db, post, decided).await;
+    if let Err(e) = &done {
+        tracing::warn!(error = %e, %post, "approval chat alert not queued");
+        if saved {
+            let _ = db
+                .execute_unprepared("ROLLBACK TO SAVEPOINT chat_queue")
+                .await;
+        }
+    }
+    if saved {
+        let _ = db.execute_unprepared("RELEASE SAVEPOINT chat_queue").await;
+    }
+}
+
+async fn try_queue_approval(
     db: &impl ConnectionTrait,
     post: Uuid,
     decided: Option<(bool, Option<Uuid>, Option<&str>)>,
@@ -123,10 +145,25 @@ pub async fn queue_approval(
     let number: i64 = p.try_get("", "number")?;
     let platform: String = p.try_get("", "platform")?;
     let author: String = p.try_get("", "author")?;
+    // The round: a request while the post already waits stays in it, one after a decision opens
+    // the next; a decision closes it.
+    let round: i32 = db
+        .query_one_raw(sql(
+            "INSERT INTO chat_approval_rounds (post_id, round, waiting) VALUES ($1, 1, $2) \
+             ON CONFLICT (post_id) DO UPDATE SET waiting = $2, \
+               round = chat_approval_rounds.round \
+                 + CASE WHEN $2 AND NOT chat_approval_rounds.waiting THEN 1 ELSE 0 END \
+             RETURNING round",
+            vec![post.into(), decided.is_none().into()],
+        ))
+        .await?
+        .map(|r| r.try_get("", "round"))
+        .transpose()?
+        .unwrap_or(1);
     let (event, key, lean, full) = match decided {
         None => (
             "approval_requested",
-            format!("awaiting:{post}"),
+            format!("awaiting:{post}:{round}"),
             json!({"post_number": number, "platform": platform, "by": author}),
             None,
         ),
@@ -148,7 +185,7 @@ pub async fn queue_approval(
             });
             (
                 "approval_decided",
-                format!("decision:{post}:{approved}"),
+                format!("decision:{post}:{round}:{approved}"),
                 lean,
                 full,
             )
@@ -204,7 +241,11 @@ fn message(p: &Json, web: &str) -> Message {
                 .collect::<Vec<_>>();
             (
                 format!("Post #{number} failed on {platform}"),
-                reasons,
+                if reasons.is_empty() {
+                    vec!["Open the post to see why.".to_owned()]
+                } else {
+                    reasons
+                },
                 post_link,
                 RED,
             )
@@ -351,58 +392,58 @@ pub fn body(kind: &str, payload: &Json, web: &str) -> Json {
     }
 }
 
-/// Sends the due deliveries: each channel's one after the other (a chat service rate limits a
-/// webhook), different channels at once; a channel stops at its first failure and tries again
-/// after the backoff. Run by `webhooks::tick`, under its lock.
+/// Sends the due deliveries: the oldest due one of each channel (a chat service rate limits a
+/// webhook, and a broken channel must not fill the batch and starve the others), channels at
+/// once. A `404` or `410` means the webhook is gone: the channel is marked dead and what waited
+/// for it dropped. A `429` waits for `Retry-After` without spending an attempt (for a day, then
+/// it counts). Run by `webhooks::tick`, under its lock.
 pub async fn tick(app: &AppState) -> Result<(), DbErr> {
     let due = app
         .db
         .query_all_raw(sql(
-            "SELECT d.id, d.channel_id, d.payload, d.attempts, c.kind, c.url, c.snippets \
+            "SELECT * FROM (SELECT d.id, d.channel_id, d.payload, d.attempts, c.kind, c.url, \
+               d.created_at > now() - interval '1 day' AS fresh, \
+               row_number() OVER (PARTITION BY d.channel_id \
+                 ORDER BY d.next_attempt_at, d.created_at, d.id) AS rn \
              FROM chat_deliveries d JOIN chat_channels c ON c.id = d.channel_id \
-             WHERE d.delivered_at IS NULL AND d.attempts < $1 AND d.next_attempt_at <= now() \
-             ORDER BY d.next_attempt_at, d.created_at, d.id LIMIT $2",
+             WHERE c.dead_at IS NULL AND d.delivered_at IS NULL AND d.attempts < $1 \
+               AND d.next_attempt_at <= now()) due \
+             WHERE rn = 1 ORDER BY id LIMIT $2",
             vec![webhooks::MAX_ATTEMPTS.into(), BATCH.into()],
         ))
         .await?;
-    // (delivery, payload, attempts so far, kind, sealed url) by channel.
-    type Due = (Uuid, Json, i32, String, Vec<u8>);
-    let mut by_channel: BTreeMap<Uuid, Vec<Due>> = BTreeMap::new();
-    for r in due {
-        let channel: Uuid = r.try_get("", "channel_id")?;
-        by_channel.entry(channel).or_default().push((
-            r.try_get("", "id")?,
-            r.try_get("", "payload")?,
-            r.try_get("", "attempts")?,
-            r.try_get("", "kind")?,
-            r.try_get("", "url")?,
-        ));
-    }
     let mut runs = Vec::new();
-    for rows in by_channel.into_values() {
+    for r in due {
+        let id: Uuid = r.try_get("", "id")?;
+        let channel: Uuid = r.try_get("", "channel_id")?;
+        let payload: Json = r.try_get("", "payload")?;
+        let attempts: i32 = r.try_get("", "attempts")?;
+        let kind: String = r.try_get("", "kind")?;
+        let sealed: Vec<u8> = r.try_get("", "url")?;
+        let fresh: bool = r.try_get("", "fresh")?;
         let app = app.clone();
         runs.push(tokio::spawn(async move {
-            for (id, payload, attempts, kind, sealed) in rows {
-                let url = app
-                    .cipher
-                    .decrypt(&sealed)
-                    .and_then(|b| String::from_utf8(b).ok());
-                let sent = match url {
-                    Some(u) => {
-                        let body = body(&kind, &payload, &app.web_url).to_string();
-                        app.webhooks.post_chat(&kind, &u, body).await
-                    }
-                    None => Err("secret_unreadable"),
-                };
-                let ok = matches!(sent, Ok(c) if (200..300).contains(&c));
-                if let Err(e) =
-                    webhooks::record(&app, "chat_deliveries", id, attempts + 1, sent).await
-                {
-                    tracing::error!(error = %e, delivery = %id, "chat outcome not saved");
+            let url = app
+                .cipher
+                .decrypt(&sealed)
+                .and_then(|b| String::from_utf8(b).ok());
+            let sent = match url {
+                Some(u) => {
+                    let body = body(&kind, &payload, &app.web_url).to_string();
+                    app.webhooks.post_chat(&kind, &u, body).await
                 }
-                if !ok {
-                    break;
+                None => Err("secret_unreadable"),
+            };
+            let done = match sent {
+                Ok(r) if matches!(r.status, 404 | 410) => gone(&app, channel).await,
+                Ok(r) if r.status == 429 && fresh => wait(&app, id, r.retry_after).await,
+                other => {
+                    let code = other.map(|r| r.status);
+                    webhooks::record(&app, "chat_deliveries", id, attempts + 1, code).await
                 }
+            };
+            if let Err(e) = done {
+                tracing::error!(error = %e, delivery = %id, "chat outcome not saved");
             }
         }));
     }
@@ -410,6 +451,32 @@ pub async fn tick(app: &AppState) -> Result<(), DbErr> {
         let _ = run.await;
     }
     Ok(())
+}
+
+/// The platform says the webhook does not exist: stop sending to it and drop what waits.
+async fn gone(app: &AppState, channel: Uuid) -> Result<(), DbErr> {
+    tracing::warn!(%channel, "chat webhook is gone: channel marked as needing a reconnect");
+    app.db
+        .execute_raw(sql(
+            "WITH dead AS (UPDATE chat_channels SET dead_at = now() WHERE id = $1) \
+             DELETE FROM chat_deliveries WHERE channel_id = $1 AND delivered_at IS NULL",
+            vec![channel.into()],
+        ))
+        .await
+        .map(|_| ())
+}
+
+/// A 429: try again after `Retry-After` (a minute without one, at most an hour), no attempt used.
+async fn wait(app: &AppState, id: Uuid, retry_after: Option<u64>) -> Result<(), DbErr> {
+    let secs = retry_after.unwrap_or(60).clamp(1, 3600) as i64;
+    app.db
+        .execute_raw(sql(
+            "UPDATE chat_deliveries SET last_status = 429, last_error = 'rate_limited', \
+             next_attempt_at = now() + make_interval(secs => $2) WHERE id = $1",
+            vec![id.into(), secs.into()],
+        ))
+        .await
+        .map(|_| ())
 }
 
 #[cfg(test)]
