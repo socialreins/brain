@@ -2707,7 +2707,25 @@ pub async fn claim_target(db: &DatabaseConnection, id: Uuid) -> Result<bool, DbE
         ),
         vec![id.into()],
     );
-    Ok(db.execute_raw(stmt).await?.rows_affected() == 1)
+    // The claim and its event commit together: a claim the webhook queue cannot record is no
+    // claim at all, rather than a target left `publishing` with nobody told it started.
+    let txn = db.begin().await?;
+    if txn.execute_raw(stmt).await?.rows_affected() != 1 {
+        txn.commit().await?;
+        return Ok(false);
+    }
+    // Read back through `with_event`, which queues `post.target.publishing` for the row as it is
+    // now, once per target and event. The guard means it stamps the claimed status and nothing
+    // else, even if the row moved between the two statements (it cannot: the claim holds it).
+    let queued = sql(
+        &with_event(
+            "UPDATE post_targets SET status = status WHERE id = $1 AND status = 'publishing'",
+        ),
+        vec![id.into()],
+    );
+    txn.query_all_raw(queued).await?;
+    txn.commit().await?;
+    Ok(true)
 }
 
 /// What a publish could not do as asked, though the post went out: the alt text not sent

@@ -43544,16 +43544,27 @@ mod teams {
                     req(&s, Method::POST, &path, &cookie).await.status_code(),
                     202
                 );
+                // Wait for the publish itself: the claim's `publishing` event lands first now.
                 for _ in 0..100 {
-                    if !deliveries(&db, &team_id).await.is_empty() {
+                    if deliveries(&db, &team_id)
+                        .await
+                        .iter()
+                        .any(|d| d.0 == "post.target.published")
+                    {
                         break;
                     }
                     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                 }
                 let got = deliveries(&db, &team_id).await;
-                assert_eq!(got.len(), 1);
-                assert_eq!(got[0].1["data"]["post_id"], id.as_str());
-                assert_eq!(got[0].1["data"]["group_id"], made["group_id"]);
+                // The claim and the publish: two events for the one taget of this post.
+                assert_eq!(got.len(), 2);
+                let published = got
+                    .iter()
+                    .map(|d| &d.1)
+                    .find(|e| e["type"] == "post.target.published")
+                    .expect("the published event");
+                assert_eq!(published["data"]["post_id"], id.as_str());
+                assert_eq!(published["data"]["group_id"], made["group_id"]);
             }
 
             #[tokio::test]
@@ -43628,14 +43639,28 @@ mod teams {
                 let mut got = deliveries(&db, &team_id).await;
                 got.sort_by(|a, b| a.0.cmp(&b.0));
                 let events: Vec<&str> = got.iter().map(|d| d.0.as_str()).collect();
+                // One publishing per target: the post that went out and the one that failed both
+                // started, then settled.
                 assert_eq!(
                     events,
                     [
                         "post.target.deleted",
                         "post.target.failed",
-                        "post.target.published"
+                        "post.target.published",
+                        "post.target.publishing",
+                        "post.target.publishing"
                     ]
                 );
+                let started = got
+                    .iter()
+                    .map(|d| &d.1)
+                    .find(|e| {
+                        e["type"] == "post.target.publishing"
+                            && e["data"]["post_id"] == json!(ok.as_str())
+                    })
+                    .expect("the started leg of the post that went out");
+                assert_eq!(started["data"]["target_id"], target.as_str());
+                assert_eq!(started["data"]["status"], "publishing");
                 let published = &got[2].1;
                 assert_eq!(published["type"], "post.target.published");
                 let data = &published["data"];
@@ -43656,7 +43681,7 @@ mod teams {
                 HITS.lock().unwrap().clear();
                 webhooks::tick(&state).await.unwrap();
                 let hits = HITS.lock().unwrap().clone();
-                assert_eq!(hits.len(), 3);
+                assert_eq!(hits.len(), 5);
                 for (path, headers, body) in &hits {
                     assert_eq!(path, "/hook");
                     let sig = headers["socialreins-signature"].to_str().unwrap();
@@ -43681,7 +43706,7 @@ mod teams {
                 webhooks::tick(&state).await.unwrap();
                 assert_eq!(
                     HITS.lock().unwrap().len(),
-                    3,
+                    5,
                     "delivered rows are not resent"
                 );
 
