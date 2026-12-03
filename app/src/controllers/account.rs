@@ -186,6 +186,9 @@ pub const TEAM_PARTS: &[Part] = &[
          created_at", "team_id, token_hash, prefix_hint", TEAM),
     keyed(one(part("webhook", "team_webhooks", "url, created_at, updated_at", "team_id, secret",
         TEAM)), "team_id::text"),
+    part("chat_channels", "chat_channels",
+        "id, kind, name, host, last4, events, snippets, dead_at, created_at, updated_at",
+        "team_id, url, created_by", TEAM),
     keyed(one(part("ai", "team_ai", "source, tone, comment_replies, skip_handled, updated_at",
         "team_id, auto_automation_id", TEAM)), "team_id::text"),
     part("social_sets", "social_sets",
@@ -310,7 +313,7 @@ holds when you accepted the Terms of Service and Privacy Policy, and which versi
 \n\
 `teams` has one entry for each team you belong to. For a team where you are an owner or admin it \
 holds the team's data: settings, billing summary (plan and status, no card or Stripe data), \
-credit ledger, API tokens (names only), webhook address, sets, connected accounts (no tokens or \
+credit ledger, API tokens (names only), webhook address, Slack and Discord channels (host and last 4 characters only), sets, connected accounts (no tokens or \
 passwords), posts with their targets, status and timeline, lists, public pages, automations, \
 contacts and \
 their notes, inbox items and our replies (the text people sent to the team's accounts), \

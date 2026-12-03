@@ -373,6 +373,26 @@ async fn send_digest(app: &AppState, queued: Digest) -> Result<(), DbErr> {
         .iter()
         .map(|r| r.try_get("", "email"))
         .collect::<Result<Vec<String>, DbErr>>()?;
+    // Slack and Discord channels: the count always, the first lines only where asked for. The
+    // key makes a retry of the mail post nothing new.
+    let lean = serde_json::json!({"count": total, "unassigned": unassigned});
+    let mut full = lean.clone();
+    full["items"] = oldest
+        .iter()
+        .map(|(platform, text, _)| serde_json::json!({"platform": platform.to_lowercase(), "text": text}))
+        .collect();
+    if let Err(e) = crate::chat::queue(
+        &app.db,
+        team,
+        "inbox_digest",
+        &format!("digest:{day}"),
+        lean,
+        Some(full),
+    )
+    .await
+    {
+        tracing::warn!(error = %e, %team, "inbox digest chat alert not queued");
+    }
     let (subject, text) = compose_digest(
         &app.web_url,
         &team_name,

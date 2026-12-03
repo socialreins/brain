@@ -15,6 +15,7 @@ pub mod automations;
 pub mod billing;
 pub mod bio;
 pub mod broadcasts;
+pub mod chat_channels;
 pub mod connections;
 pub mod contact;
 pub mod contacts;
@@ -136,6 +137,7 @@ fn api() -> OpenApiRouter<AppState> {
         .merge(ai_compose::api().layer(DefaultBodyLimit::max(MAX_CONTACT_BODY_BYTES)))
         .merge(stripe::api())
         .merge(webhooks::api())
+        .merge(chat_channels::api())
         .merge(connections::api())
         .merge(meta::api())
         .merge(pinterest::api())

@@ -632,11 +632,10 @@ impl Bluesky {
                 if !up["blob"].is_object() {
                     return Err(failed("Bluesky did not take an image."));
                 }
-                images.push(serde_json::json!({ "alt": alt, "image": up["blob"] }));
+                images.push((up["blob"].clone(), *alt));
             }
             if !images.is_empty() {
-                record["embed"] =
-                    serde_json::json!({ "$type": "app.bsky.embed.images", "images": images });
+                record["embed"] = images_embed(&images);
             }
         }
         let body =
@@ -986,6 +985,31 @@ impl InboxError {
                 .into(),
             Self::Invalid("youtube_no_dm") => "YouTube has no direct messages and no private \
                                                replies. Only a public reply works."
+                .into(),
+            Self::Invalid("images_not_supported") => "Only a public reply on Bluesky takes \
+                                                      images. Nothing was sent."
+                .into(),
+            Self::Invalid("too_many_images") => {
+                "Bluesky takes up to 4 images on a reply. Nothing was sent.".into()
+            }
+            Self::Invalid("image_gone") => "An image is no longer stored: add it again. \
+                                            Nothing was sent."
+                .into(),
+            Self::Invalid("image_not_supported") => "Bluesky takes JPEG, PNG, WebP or GIF \
+                                                     images. Nothing was sent."
+                .into(),
+            Self::Invalid("image_too_large") => "An image is over Bluesky's 1 MB limit and \
+                                                 could not be made smaller (a GIF cannot be). \
+                                                 Nothing was sent."
+                .into(),
+            Self::Invalid("image_unreadable") => "An image could not be read. Try again; \
+                                                  nothing was sent."
+                .into(),
+            Self::Invalid("image_upload_failed") => "Bluesky did not take an image, so the \
+                                                     reply was not sent. Try again."
+                .into(),
+            Self::Invalid("image_alt_invalid") => "An alt text is over 1000 characters or has \
+                                                   a control character. Nothing was sent."
                 .into(),
             Self::Invalid("reply_not_found") => "That reply is not on this comment.".into(),
             Self::Invalid("youtube_write_budget") => "This channel used the 40 replies and \
@@ -1709,18 +1733,68 @@ impl Bluesky {
         })
     }
 
-    /// Replies to `parent` in the thread of `root`; returns the reply's `at://` URI, empty when
-    /// Bluesky took it without saying which (it was still sent). `skip`: see `facets`.
+    /// Uploads one image to the account's repo and returns its blob. Run again once with a new
+    /// session when the cached one is refused, as `xrpc` does: a refused upload made nothing.
+    async fn upload_image(
+        &self,
+        c: &Creds<'_>,
+        (bytes, mime): (&bytes::Bytes, &str),
+    ) -> Result<Value, InboxError> {
+        for fresh in [false, true] {
+            let s = self.live(c, fresh).await?;
+            let res = self
+                .client
+                .post(format!("{}/xrpc/com.atproto.repo.uploadBlob", s.pds))
+                .bearer_auth(&s.jwt)
+                .header(reqwest::header::CONTENT_TYPE, mime)
+                .body(bytes.clone())
+                .send()
+                .await
+                .map_err(|e| {
+                    tracing::warn!(error = %e.without_url(), "bluesky image upload failed");
+                    InboxError::Unreachable
+                })?;
+            let status = res.status();
+            let answer: Value = json_capped(res, MAX_LIST_BODY, "uploadBlob")
+                .await
+                .unwrap_or_default();
+            let code = xrpc_code(&answer, status);
+            let expired = status == StatusCode::UNAUTHORIZED
+                || (status == StatusCode::BAD_REQUEST
+                    && matches!(code.as_str(), "ExpiredToken" | "InvalidToken"));
+            match status {
+                StatusCode::OK if answer["blob"].is_object() => return Ok(answer["blob"].clone()),
+                _ if expired => self.forget(c),
+                StatusCode::TOO_MANY_REQUESTS => return Err(InboxError::RateLimited),
+                // Whatever else, the picture did not go and so the reply must not.
+                _ => return Err(InboxError::Invalid("image_upload_failed")),
+            }
+        }
+        Err(InboxError::Reconnect)
+    }
+
+    /// Replies to `parent` in the thread of `root`, with up to 4 `images`; returns the reply's
+    /// `at://` URI, empty when Bluesky took it without saying which (it was still sent). Every
+    /// image is uploaded before the record is made, so one that fails sends nothing.
+    /// `skip`: see `facets`.
     pub async fn reply(
         &self,
         c: &Creds<'_>,
         text: &str,
         skip: &[Range<usize>],
-        parent: Ref<'_>,
-        root: Ref<'_>,
+        (parent, root): (Ref<'_>, Ref<'_>),
+        images: &[Picture],
     ) -> Result<String, InboxError> {
         let extra = self.rich_facets(text, skip).await;
-        let record = post_record_with(text, skip, Some((parent, root)), extra);
+        let mut record = post_record_with(text, skip, Some((parent, root)), extra);
+        if !images.is_empty() {
+            let mut blobs = Vec::new();
+            for p in images {
+                let blob = self.upload_image(c, (&p.bytes, p.mime)).await?;
+                blobs.push((blob, p.alt.as_str()));
+            }
+            record["embed"] = images_embed(&blobs);
+        }
         let body =
             serde_json::json!({ "repo": c.did, "collection": POST_COLLECTION, "record": record });
         let made = self
@@ -1993,6 +2067,25 @@ impl Bluesky {
     }
 }
 
+/// An image to attach to a reply: its bytes, type (one of `IMAGE_TYPES`) and alt text.
+pub struct Picture {
+    pub bytes: bytes::Bytes,
+    pub mime: &'static str,
+    pub alt: String,
+}
+
+/// Most images on one Bluesky post.
+pub const MAX_IMAGES: usize = 4;
+
+/// The `app.bsky.embed.images` embed of uploaded `(blob, alt text)` pairs (at most 4).
+pub fn images_embed(images: &[(Value, &str)]) -> Value {
+    let images: Vec<Value> = images
+        .iter()
+        .map(|(blob, alt)| serde_json::json!({ "alt": alt, "image": blob }))
+        .collect();
+    serde_json::json!({ "$type": "app.bsky.embed.images", "images": images })
+}
+
 /// A post record, a reply when `reply` holds `(parent, root)` as `(uri, cid)` pairs.
 pub fn post_record(text: &str, skip: &[Range<usize>], reply: Option<(Ref<'_>, Ref<'_>)>) -> Value {
     post_record_with(text, skip, reply, Vec::new())
@@ -2048,6 +2141,17 @@ fn full_access(jwt: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn images_embed_pairs_each_blob_with_its_alt_text_in_order() {
+        let blob = |n: &str| serde_json::json!({"$type": "blob", "ref": {"$link": n}});
+        let embed = images_embed(&[(blob("a"), "a cat"), (blob("b"), "")]);
+        assert_eq!(
+            embed,
+            serde_json::json!({"$type": "app.bsky.embed.images", "images": [
+                {"alt": "a cat", "image": blob("a")}, {"alt": "", "image": blob("b")}]})
+        );
+    }
 
     #[test]
     fn post_urls_come_from_at_uris() {

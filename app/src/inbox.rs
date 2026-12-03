@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use crate::{
     automations,
-    connectors::bluesky::{Author, Creds, InboxError, Message, Notification},
+    connectors::bluesky::{Author, Creds, InboxError, Message, Notification, Picture},
     meta_inbox,
     models::{inbox_items, inbox_replies, social_accounts},
     state::AppState,
@@ -1450,21 +1450,42 @@ pub async fn send_with(
     from: (Option<Uuid>, Option<Uuid>),
     buttons: &[Button],
 ) -> Result<Result<inbox_replies::Model, InboxError>, DbErr> {
-    send_inner(app, account, item, via, text, skip, from, (buttons, false)).await
+    send_inner(
+        app,
+        account,
+        item,
+        via,
+        text,
+        skip,
+        from,
+        (buttons, false, &[]),
+    )
+    .await
 }
 
 /// A reply a person typed in the inbox: the only send that may use Meta's Human Agent tag, after
-/// the 24 hours (`META_HUMAN_AGENT`). Automations and broadcasts never do.
+/// the 24 hours (`META_HUMAN_AGENT`), and the only one that carries `images` (a public reply on
+/// Bluesky; the caller checked). Automations and broadcasts never do.
 pub async fn send_as_person(
     app: &AppState,
     account: &social_accounts::Model,
     item: &inbox_items::Model,
     via: Via,
     text: &str,
-    user: Uuid,
+    (user, images): (Uuid, &[Picture]),
 ) -> Result<Result<inbox_replies::Model, InboxError>, DbErr> {
     let from = (Some(user), None);
-    send_inner(app, account, item, via, text, &[], from, (&[], true)).await
+    send_inner(
+        app,
+        account,
+        item,
+        via,
+        text,
+        &[],
+        from,
+        (&[], true, images),
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1476,7 +1497,7 @@ async fn send_inner(
     text: &str,
     skip: &[std::ops::Range<usize>],
     (sent_by, automation_id): (Option<Uuid>, Option<Uuid>),
-    (buttons, human): (&[Button], bool),
+    (buttons, human, images): (&[Button], bool, &[Picture]),
 ) -> Result<Result<inbox_replies::Model, InboxError>, DbErr> {
     let meta = matches!(account.provider.as_str(), "facebook" | "instagram");
     let lined = numbered(text, buttons);
@@ -1500,6 +1521,9 @@ async fn send_inner(
     if account.provider == "linkedin" && via == Via::Dm {
         return Ok(Err(InboxError::Invalid("linkedin_no_dm")));
     }
+    if !images.is_empty() && (account.provider != "bluesky" || via != Via::Public) {
+        return Ok(Err(InboxError::Invalid("images_not_supported")));
+    }
     if !fits_for(account, via, text) {
         return Ok(Err(InboxError::Invalid("too_long")));
     }
@@ -1522,7 +1546,7 @@ async fn send_inner(
     } else if account.provider == "linkedin" {
         crate::linkedin_inbox::send(app, account, item, text).await
     } else {
-        send_bluesky(app, account, item, (via, text, skip)).await
+        send_bluesky(app, account, item, (via, text, skip), images).await
     };
     // Every write X took is counted against the account's budget, a person's too (which the
     // budget never blocks); a failure to count is logged, as the reply is already out.
@@ -1563,6 +1587,46 @@ async fn send_inner(
     Ok(Ok(reply))
 }
 
+/// The pictures of a Bluesky reply, from `(upload link, alt text)` pairs: at most 4, each a
+/// finished upload of `team` in a type Bluesky takes, shrunk under its 1 MB limit when it can
+/// be. Nothing is sent here, so an `Err` leaves the reply unsent.
+pub async fn reply_pictures(
+    app: &AppState,
+    team: Uuid,
+    images: &[(String, String)],
+) -> Result<Vec<Picture>, InboxError> {
+    use crate::media::ReplyImageFail as Fail;
+    use socialreins_core::post::{check_alt, image_limit, normal_alt};
+    if images.len() > crate::connectors::bluesky::MAX_IMAGES {
+        return Err(InboxError::Invalid("too_many_images"));
+    }
+    let (urls, alts): (Vec<String>, Vec<String>) = images.iter().cloned().unzip();
+    if !check_alt(&urls, &alts).is_empty() {
+        return Err(InboxError::Invalid("image_alt_invalid"));
+    }
+    // `normal_alt` gives an empty list when no picture has alt text.
+    let alts = normal_alt(urls.len(), &alts);
+    let (_, max, side) = image_limit("bluesky").unwrap_or(("", 1_000_000, 2000));
+    let mut out = Vec::new();
+    for (i, url) in urls.iter().enumerate() {
+        let alt = alts.get(i).cloned().unwrap_or_default();
+        let got = app
+            .media
+            .reply_image(&app.db, (team, url), (max as usize, side))
+            .await;
+        let (bytes, mime) = got.map_err(|f| {
+            InboxError::Invalid(match f {
+                Fail::Gone => "image_gone",
+                Fail::Unreadable => "image_unreadable",
+                Fail::NotImage => "image_not_supported",
+                Fail::TooLarge => "image_too_large",
+            })
+        })?;
+        out.push(Picture { bytes, mime, alt });
+    }
+    Ok(out)
+}
+
 /// The posts above `uri` in its thread (and `uri` itself last, with `with_post`), read as
 /// `account` sees them.
 pub async fn thread_above(
@@ -1588,6 +1652,7 @@ async fn send_bluesky(
     account: &social_accounts::Model,
     item: &inbox_items::Model,
     (via, text, skip): (Via, &str, &[std::ops::Range<usize>]),
+    images: &[Picture],
 ) -> Result<String, InboxError> {
     if via == Via::Dm && !account.dm_access {
         return Err(InboxError::NoDmAccess);
@@ -1613,7 +1678,9 @@ async fn send_bluesky(
             match (item.kind.as_str(), parent, root) {
                 ("comment" | "mention", Some(parent), Some(root)) => {
                     app.bluesky.can_reply(&c, parent.0).await?;
-                    app.bluesky.reply(&c, text, skip, parent, root).await
+                    app.bluesky
+                        .reply(&c, text, skip, (parent, root), images)
+                        .await
                 }
                 _ => Err(InboxError::Invalid("not_repliable")),
             }

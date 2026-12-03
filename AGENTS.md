@@ -237,7 +237,14 @@ cargo run -p socialreins-brain
   also sets `inbox_retry_at` (5 minutes) so the tick skips the account, a refused password sets
   `inbox_error_at` and flags the account for reconnecting (`inbox::read_failed`). A public reply
   first asks `getPosts` (`Bluesky::can_reply`) whether the post still shows, its author blocks
-  the account or its threadgate bars replies, and sends nothing when so.
+  the account or its threadgate bars replies, and sends nothing when so. A person's public reply
+  on Bluesky takes up to 4 `images` (`POST /inbox-items/{id}/reply`, each `{url, alt}`, `url` a
+  finished upload of the team): `inbox::reply_pictures` reads them (`Media::reply_image`, a JPEG
+  fit under 1 MB when over it, a GIF over it refused), `Bluesky::reply` uploads every blob before
+  `createRecord` makes the `app.bsky.embed.images` record, so a failed picture sends nothing
+  (`422 image_upload_failed`, `image_gone`, `image_too_large`, `too_many_images`,
+  `image_alt_invalid`; `images_not_supported` for any other network or a DM). Text is still
+  required and held to 300 graphemes. Automations and AI replies carry no images.
   Likes and reposts of the account's posts (`like`, `repost`; with follows, `inbox::ACTIVITY`) are
   stored `done` and left out of lists, counts and `kind`-less queries via `inbox::NOT_ACTIVITY`;
   `kind=activity` lists them. `GET /inbox-items/{id}/thread` reads `getPostThread` upwards live.
@@ -502,6 +509,7 @@ cargo run -p socialreins-brain
   account, replies directly to its posts, and a reply to one of its replies only when that reply
   also @s it. A reply to our reply that names someone else is not in it, and X has no endpoint
   for a thread's replies short of the paid search API, so it is not read.
+- `app/src/chat.rs` and `controllers/chat_channels.rs`: team alerts to Slack and Discord. A channel is an incoming webhook URL (sealed in `chat_channels.url`, answered only as `host` and `last4`; `chat::host_ok` allows only `hooks.slack.com/services/` and `discord.com/api/webhooks/`, and a "SocialReins connected" message must be taken before it is saved) with the events it picked (`chat::EVENTS`) and `snippets`. Sources queue a neutral row with `chat::queue` (once per channel and key, `chat_deliveries`): `webhooks::with_event` for `post_failed` and `post_published`, `post_mail::queue_awaiting` and `queue_decision` (`chat::queue_approval`), `expiry::notify` (`account_reconnect`), `inbox_mail::send_digest` (`inbox_digest`, the first lines stored only for a channel with snippets). `webhooks::tick` sends them (`chat::tick`, one channel's rows one after the other, stopping at its first failure) through `Webhooks::post_chat` with the same public-address check and `retry_in` backoff, formatting at send time (`chat::body`: Slack mrkdwn escaped, Discord embeds with no mentions; errors and snippets go through `operator_digest::clean`). Add an event: a name in `EVENTS`, a branch in `chat::message`, a queue call at its source.
 - `app/src/webhooks.rs`: outbound webhooks. Every `post_targets` status change goes through
   `webhooks::with_event`, so its event is queued in the same statement; README documents the
   payload and signature.
