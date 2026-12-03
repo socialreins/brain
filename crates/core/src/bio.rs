@@ -26,8 +26,11 @@ pub fn line(raw: &str, max: usize, blank_ok: bool) -> Option<String> {
 /// The about text: like `line`, but line breaks may stay.
 pub fn about(raw: &str) -> Option<String> {
     let text = raw.trim();
-    let ok = text.chars().count() <= MAX_BIO && !text.chars().any(|c| c.is_control() && c != '\n');
-    ok.then(|| text.replace("\r\n", "\n"))
+    let ok = text.chars().count() <= MAX_BIO
+        && !text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r'));
+    ok.then(|| text.replace("\r\n", "\n").replace('\r', "\n"))
 }
 
 /// A destination or picture: a public `https` link, at most 2048 bytes. A host that is not on the
@@ -47,7 +50,6 @@ pub fn public_https(url: &str) -> bool {
         }
     });
     let host = host.to_ascii_lowercase();
-    let address = host.starts_with('[') || host.chars().all(|c| c.is_ascii_digit() || c == '.');
     let internal = [
         "localhost",
         "local",
@@ -56,12 +58,21 @@ pub fn public_https(url: &str) -> bool {
         "home",
         "lan",
     ];
+    // Letters, digits, hyphens and dots only: a `\` (a browser reads it as `/`), `%2e`, an
+    // IPv6 bracket or a non-ASCII dot is not a name this check can vouch for. The last label
+    // must be a word (or `xn--`), which also refuses `0x7f.0.0.1` and `127.0.0.1`.
+    let plain = host
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.');
     let tld = host.rsplit('.').next().unwrap_or_default();
-    !address
+    let word =
+        tld.len() >= 2 && (tld.bytes().all(|b| b.is_ascii_lowercase()) || tld.starts_with("xn--"));
+    plain
+        && word
         && host.contains('.')
-        && !host.ends_with('.')
+        && !host.starts_with('.')
+        && !host.contains("..")
         && !internal.contains(&tld)
-        && !authority.contains(' ')
 }
 
 #[cfg(test)]
@@ -116,6 +127,15 @@ mod tests {
             "https://example.com/a b",
             "https://example.",
             "//example.com",
+            // What a browser reads as an address although the check's slicing does not:
+            "https://127.0.0.1\\.example.com/",
+            "https://0x7f.0.0.1/",
+            "https://127%2e0.0.1/",
+            "https://2130706433.com.0/",
+            "https://[::1]:8080/x",
+            "https://exam\u{ff0e}ple.com/",
+            "https://example..com/",
+            "https://.example.com/",
         ] {
             assert!(!public_https(bad), "{bad}");
         }
