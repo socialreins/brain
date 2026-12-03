@@ -22768,13 +22768,19 @@ mod teams {
                     let body = check.json::<Value>();
                     assert_eq!(body["state"], "done");
                     assert_eq!(body["moderation"]["deleted"], true);
-                    // Deleting it again changes nothing and says why.
+                    // Deleting it again changes nothing and says why; hiding one that is gone is
+                    // skipped instead, since there is nothing to hide.
                     let res = bulk(vec![item("101_9_6")], "delete").await;
+                    assert_eq!(
+                        states(&res.json::<Value>()),
+                        [("unchanged".into(), "already_deleted".into())]
+                    );
+                    let res = bulk(vec![item("101_9_6")], "hide").await;
                     assert_eq!(
                         states(&res.json::<Value>()),
                         [("skipped".into(), "already_deleted".into())]
                     );
-                    // A YouTube action on a Facebook comment is skipped, never sent to Meta.
+                    // A YouTube action on an Instagram comment is skipped, never sent to Meta.
                     let res = bulk(vec![item("1790")], "hold").await;
                     assert_eq!(
                         states(&res.json::<Value>()),

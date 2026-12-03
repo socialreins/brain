@@ -2703,8 +2703,9 @@ async fn moderate_item(
 pub struct BulkModerateInput {
     /// The items to moderate: 1 to 200 ids, once each, all of the team's.
     pub ids: Vec<Uuid>,
-    /// `hide` or `unhide`. Both work on Facebook and Instagram comments; anything else is
-    /// skipped and named.
+    /// `hide`, `unhide` or `delete` on Facebook and Instagram comments, `hold` or `publish` on
+    /// YouTube comments. `delete` is for owners and admins. A comment of another network, a DM or
+    /// a like is skipped and named.
     pub action: String,
 }
 
@@ -2712,11 +2713,13 @@ pub struct BulkModerateInput {
 pub struct BulkModeratedItem {
     /// The item, as it was sent.
     pub id: Uuid,
-    /// `hid`, `shown`, `unchanged` (it already was as asked), `skipped` (a network that cannot
-    /// hide comments) or `failed`.
+    /// `hid`, `shown`, `deleted`, `held` or `published`; `unchanged` when it already was as
+    /// asked; `skipped` when the action does not apply to it; or `failed`.
     pub state: String,
-    /// Why it is not `hid` or `shown`: `already_hidden`, `already_visible`, `not_supported`,
-    /// `rate_limited`, or the reason the network gave (`meta_reconnect_required`, `meta_failed`, ...).
+    /// Why it did not change: `already_hidden`, `already_visible`, `already_deleted`,
+    /// `already_held`, `already_published`, `not_supported`, `rate_limited`,
+    /// `youtube_write_budget`, `internal`, or the reason the network gave
+    /// (`meta_reconnect_required`, `meta_failed`, ...).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -2745,7 +2748,8 @@ pub struct BulkModerated {
 #[utoipa::path(post, path = "/inbox-items/bulk-moderate", tag = "inbox",
     request_body = BulkModerateInput,
     responses((status = 200, body = BulkModerated), (status = 401, body = Error),
-        (status = 404, body = ForeignIds), (status = 422, body = Error)))]
+        (status = 403, body = Error), (status = 404, body = ForeignIds),
+        (status = 422, body = Error)))]
 async fn bulk_moderate(
     _: FromWeb,
     State(app): State<AppState>,
@@ -2817,64 +2821,67 @@ async fn bulk_moderate(
     };
     let mut results = Vec::with_capacity(ids.len());
     let mut out_of_budget = false;
-    // YouTube's own budget (40 write calls a channel a Pacific day): once one comment says it is
-    // spent, the rest of the channel's are told so instead of each asking and being refused.
-    let mut youtube_spent = false;
+    // YouTube's own budget (40 write calls a channel a Pacific day) is per channel: once one
+    // account says it is spent, the rest of that channel's comments are told so without asking,
+    // and another channel is untouched.
+    let mut youtube_spent: HashSet<Uuid> = HashSet::new();
     for id in &ids {
         let item = by_id.get(id).expect("checked above");
-        let meta_comment = matches!(item.platform.as_str(), "facebook" | "instagram")
-            && matches!(item.kind.as_str(), "comment" | "mention")
-            && item.moderation.is_object();
-        let youtube_comment =
-            item.platform == "youtube" && item.kind == "comment" && item.moderation.is_object();
+        let youtube_comment = item.platform == "youtube" && item.kind == "comment";
         let skip = |state: &str, error: &str| BulkModeratedItem {
             id: item.id,
             state: state.to_owned(),
             error: Some(error.to_owned()),
         };
-        // Already gone on the network, whatever the action: nothing to do.
-        let deleted = item.moderation.get("deleted").and_then(|v| v.as_bool()) == Some(true)
-            || item.moderation.get("rejected").and_then(|v| v.as_bool()) == Some(true);
-        if deleted {
-            results.push(skip("skipped", "already_deleted"));
-            continue;
-        }
-        // Already as asked: nothing to ask the network, and nothing to charge for.
-        let unchanged = match action {
-            Action::Meta(Moderate::Hide) => {
-                item.moderation.get("hidden").and_then(|v| v.as_bool()) == Some(true)
-            }
-            Action::Meta(Moderate::Unhide) => {
-                item.moderation.get("hidden").and_then(|v| v.as_bool()) != Some(true)
-            }
-            Action::Youtube(youtube_inbox::Moderate::Hold) => {
-                item.moderation.get("held").and_then(|v| v.as_bool()) == Some(true)
-            }
-            Action::Youtube(youtube_inbox::Moderate::Publish) => {
-                item.moderation.get("held").and_then(|v| v.as_bool()) != Some(true)
-            }
-            _ => false,
+        // Each action belongs to one network, and the item's own `can` says whether it applies,
+        // exactly as the single call reads it.
+        let wanted = match action {
+            Action::Meta(a) => a.as_str(),
+            Action::Youtube(a) => a.as_str(),
         };
-        // Each action belongs to one network: a YouTube hold is not a Facebook call.
-        let supported = match action {
-            Action::Meta(_) => meta_comment,
-            Action::Youtube(_) => youtube_comment,
+        // The actions this item offers, worked out from what it stores, as the single call does.
+        let can = match action {
+            Action::Meta(_) => meta_inbox::moderations(item).contains(&wanted),
+            Action::Youtube(_) => youtube_inbox::moderations(item).contains(&wanted),
         };
-        if !supported {
-            results.push(skip("skipped", "not_supported"));
-            continue;
-        }
-        if unchanged {
+        if !can {
+            // Already as asked is worth saying: nothing was missed.
+            let flag = |k: &str| item.moderation.get(k).and_then(|v| v.as_bool()) == Some(true);
+            let already = match action {
+                Action::Meta(Moderate::Hide) => flag("hidden"),
+                Action::Meta(Moderate::Unhide) => {
+                    item.moderation.get("hidden").is_some() && !flag("hidden")
+                }
+                Action::Meta(Moderate::Delete) => flag("deleted"),
+                Action::Youtube(youtube_inbox::Moderate::Hold) => flag("held"),
+                Action::Youtube(youtube_inbox::Moderate::Publish) => {
+                    item.moderation.get("held").is_some() && !flag("held")
+                }
+                // Not reachable: only the five actions above are parsed.
+                _ => false,
+            };
             let code = match action {
                 Action::Meta(Moderate::Hide) => "already_hidden",
                 Action::Meta(Moderate::Unhide) => "already_visible",
+                Action::Meta(Moderate::Delete) => "already_deleted",
                 Action::Youtube(youtube_inbox::Moderate::Hold) => "already_held",
-                _ => "already_published",
+                Action::Youtube(youtube_inbox::Moderate::Publish) => "already_published",
+                _ => "not_supported",
             };
-            results.push(skip("unchanged", code));
+            // Gone on the network: as asked when the action was delete, skipped for anything else.
+            let gone = flag("deleted") || flag("rejected");
+            results.push(
+                if gone && !matches!(action, Action::Meta(Moderate::Delete)) {
+                    skip("skipped", "already_deleted")
+                } else if already {
+                    skip("unchanged", code)
+                } else {
+                    skip("skipped", "not_supported")
+                },
+            );
             continue;
         }
-        if youtube_comment && youtube_spent {
+        if youtube_comment && youtube_spent.contains(&item.social_account_id) {
             results.push(skip("failed", "youtube_write_budget"));
             continue;
         }
@@ -2921,7 +2928,7 @@ async fn bulk_moderate(
             Ok((Err(e), _)) => {
                 let code = e.code();
                 if code == "youtube_write_budget" {
-                    youtube_spent = true;
+                    youtube_spent.insert(item.social_account_id);
                 }
                 BulkModeratedItem {
                     id: item.id,
