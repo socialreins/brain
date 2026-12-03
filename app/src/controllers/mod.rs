@@ -13,6 +13,7 @@ pub mod api_tokens;
 pub mod auth;
 pub mod automations;
 pub mod billing;
+pub mod bio;
 pub mod broadcasts;
 pub mod chat_channels;
 pub mod connections;
@@ -130,6 +131,7 @@ fn api() -> OpenApiRouter<AppState> {
         .merge(team_slugs::api())
         .merge(api_tokens::api())
         .merge(billing::api())
+        .merge(bio::api())
         .merge(ai_key::api())
         .merge(ai_settings::api())
         .merge(ai_compose::api().layer(DefaultBodyLimit::max(MAX_CONTACT_BODY_BYTES)))

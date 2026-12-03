@@ -282,6 +282,42 @@ mod auth {
         (TestServer::new(app), db)
     }
 
+    #[tokio::test]
+    #[serial]
+    async fn the_web_servers_key_leaves_its_reads_out_of_the_page_limit() {
+        let key = "k".repeat(40);
+        let (s, _db) = server_where(|c| c.web_server_key = Some(key.clone())).await;
+        let path = "/v1/public/bio/nobody-at-all";
+        // 120 a minute for an address; the web server's key is counted by nothing.
+        for _ in 0..125 {
+            let res = s.get(path).add_header("x-web-key", key.as_str()).await;
+            assert_eq!(res.status_code(), 404);
+        }
+        // A wrong key is no key at all.
+        let mut last = 0;
+        for _ in 0..125 {
+            last = s
+                .get(path)
+                .add_header("x-web-key", "wrong")
+                .await
+                .status_code()
+                .as_u16();
+        }
+        assert_eq!(last, 429);
+        // With no key set, the header means nothing.
+        let (off, _) = server_where(|c| c.web_server_key = None).await;
+        let mut last = 0;
+        for _ in 0..125 {
+            last = off
+                .get(path)
+                .add_header("x-web-key", key.as_str())
+                .await
+                .status_code()
+                .as_u16();
+        }
+        assert_eq!(last, 429);
+    }
+
     /// Stores a link for `email` the way `POST /auth/link` does and returns its token.
     pub(super) async fn link(db: &DatabaseConnection, email: &str, valid_for: Duration) -> String {
         let secret = token::new();
@@ -12049,6 +12085,443 @@ mod teams {
                     for field in ["approval_note", "approval_by", "approval_at"] {
                         assert_eq!(p[field], Value::Null, "{field}: {p}");
                     }
+                }
+
+                const BROWSER: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Safari/604.1";
+
+                fn bio_body(handle: &str, enabled: bool, links: Value) -> Value {
+                    json!({"handle": handle, "title": "Acme Coffee", "bio": "Beans.\nDaily.",
+                        "avatar_url": "https://img.example.com/a.png", "enabled": enabled,
+                        "links": links})
+                }
+
+                fn handle_of(prefix: &str) -> String {
+                    format!(
+                        "{prefix}-{}",
+                        &uuid::Uuid::now_v7().simple().to_string()[20..]
+                    )
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_bio_page_is_written_by_managers_read_by_members_and_public_only_when_on()
+                {
+                    let (s, db, _) = on_mock().await;
+                    let t = team(&s, &db, false).await;
+                    let handle = handle_of("acme");
+                    let put = |cookie: &str, body: Value| {
+                        req(&s, Method::PUT, "/v1/bio", cookie).json(&body)
+                    };
+                    // Nothing yet: every member reads null, and a member cannot make one.
+                    let res = req(&s, Method::GET, "/v1/bio", &t.member).await;
+                    res.assert_status_ok();
+                    assert_eq!(res.json::<Value>(), Value::Null);
+                    let links = json!([
+                        {"label": "Shop", "url": "https://shop.example.com/?a=1#top"},
+                        {"label": "Menu", "url": "https://example.com/menu.pdf",
+                            "image_url": "https://img.example.com/m.png", "enabled": false},
+                    ]);
+                    let res = put(&t.member, bio_body(&handle, true, links.clone())).await;
+                    assert_eq!(res.status_code(), 403);
+                    res.assert_json(&json!({"error": "forbidden"}));
+
+                    // An admin saves it, off: public is a 404, members read it with counts.
+                    let res = put(&t.admin, bio_body(&handle, false, links)).await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    let page = res.json::<Value>();
+                    assert_eq!(page["handle"], handle);
+                    assert_eq!(page["links"][0]["label"], "Shop");
+                    assert_eq!(page["links"][0]["clicks"], 0);
+                    assert_eq!(page["links"][1]["enabled"], false);
+                    assert_eq!(
+                        s.get(&format!("/v1/public/bio/{handle}"))
+                            .await
+                            .status_code(),
+                        404
+                    );
+                    assert_eq!(
+                        req(&s, Method::GET, "/v1/bio", &t.member)
+                            .await
+                            .json::<Value>()["handle"],
+                        handle
+                    );
+
+                    // On: anyone reads it, with only the buttons that are on, and no cookie.
+                    let shop = page["links"][0]["id"].as_str().unwrap().to_owned();
+                    let menu = page["links"][1]["id"].as_str().unwrap().to_owned();
+                    let mut body = bio_body(&handle, true, page["links"].clone());
+                    body["links"][0]["label"] = json!("Order online");
+                    let res = put(&t.owner, body).await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    let upper = format!("/v1/public/bio/{}", handle.to_uppercase());
+                    let res = s.get(&upper).await;
+                    res.assert_status_ok();
+                    assert_eq!(res.header("cache-control"), "public, max-age=60");
+                    let public = res.json::<Value>();
+                    assert_eq!(public["title"], "Acme Coffee");
+                    assert_eq!(public["links"].as_array().unwrap().len(), 1);
+                    assert_eq!(public["links"][0]["label"], "Order online");
+                    assert!(public["links"][0].get("clicks").is_none(), "{public}");
+
+                    // A click counts once and sends the visitor to the stored link; a button
+                    // that is off, another page's id and an unknown handle are 404.
+                    let go = |h: &str, id: &str| {
+                        s.get(&format!("/v1/public/bio/{h}/go/{id}"))
+                            .add_header("user-agent", BROWSER)
+                    };
+                    let res = go(&handle, &shop).await;
+                    assert_eq!(res.status_code(), 302);
+                    assert_eq!(res.header("location"), "https://shop.example.com/?a=1#top");
+                    assert_eq!(res.header("cache-control"), "no-store");
+                    assert_eq!(go(&handle, &shop).await.status_code(), 302);
+                    assert_eq!(go(&handle, &menu).await.status_code(), 404);
+                    assert_eq!(go("nobody-here", &shop).await.status_code(), 404);
+                    let rnd = uuid::Uuid::now_v7().to_string();
+                    assert_eq!(go(&handle, &rnd).await.status_code(), 404);
+                    let page = req(&s, Method::GET, "/v1/bio", &t.member)
+                        .await
+                        .json::<Value>();
+                    assert_eq!(page["links"][0]["clicks"], 2);
+                    assert_eq!(page["links"][1]["clicks"], 0);
+
+                    // Reordering keeps each count; a button left out goes with its count.
+                    let mut body =
+                        bio_body(&handle, true, json!([page["links"][1], page["links"][0]]));
+                    body["links"][1]["label"] = json!("Order online");
+                    let page = put(&t.admin, body).await.json::<Value>();
+                    assert_eq!(page["links"][0]["id"], menu);
+                    assert_eq!(page["links"][1]["clicks"], 2);
+                    let page = put(&t.admin, bio_body(&handle, true, json!([page["links"][0]])))
+                        .await
+                        .json::<Value>();
+                    assert_eq!(page["links"].as_array().unwrap().len(), 1);
+                    assert_eq!(go(&handle, &shop).await.status_code(), 404);
+
+                    // Another page cannot take one of this page's button ids.
+                    let other = owner_with_account(&s, &db).await;
+                    let other_set = default_set(&db, &other.1).await.to_string();
+                    let mut mine = bio_body(
+                        &handle_of("other"),
+                        true,
+                        json!([{"id": menu, "label": "x", "url": "https://example.com"}]),
+                    );
+                    mine["social_set_id"] = json!(other_set);
+                    let res = put(&other.0, mine).await;
+                    assert_eq!(res.status_code(), 422, "{}", res.text());
+                    res.assert_json(&json!({"error": "invalid_bio", "field": "links.1.id"}));
+
+                    // The handle is one page's: another team gets 409, and deleting frees it.
+                    let mut taken = bio_body(&handle, true, json!([]));
+                    taken["social_set_id"] = json!(other_set);
+                    let res = put(&other.0, taken.clone()).await;
+                    assert_eq!(res.status_code(), 409);
+                    res.assert_json(&json!({"error": "handle_taken"}));
+                    let res = req(&s, Method::DELETE, "/v1/bio", &t.member).await;
+                    assert_eq!(res.status_code(), 403);
+                    let res = req(&s, Method::DELETE, "/v1/bio", &t.admin).await;
+                    assert_eq!(res.status_code(), 204);
+                    assert_eq!(
+                        s.get(&format!("/v1/public/bio/{handle}"))
+                            .await
+                            .status_code(),
+                        404
+                    );
+                    // Held for its team for a while (a link already shared must not open a
+                    // stranger's page); past the window anyone may take it.
+                    assert_eq!(put(&other.0, taken.clone()).await.status_code(), 409);
+                    db.execute_unprepared(&format!(
+                        "UPDATE bio_handle_history SET released_at = now() - interval '401 days' WHERE handle = '{handle}'"
+                    ))
+                    .await
+                    .unwrap();
+                    assert_eq!(put(&other.0, taken).await.status_code(), 200);
+                    // Not another team's page to read or delete.
+                    assert_eq!(
+                        req(&s, Method::GET, "/v1/bio", &t.owner)
+                            .await
+                            .json::<Value>(),
+                        Value::Null
+                    );
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_bio_page_refuses_reserved_handles_unsafe_links_and_too_much() {
+                    let (s, db, _) = on_mock().await;
+                    let t = team(&s, &db, false).await;
+                    let put = |body: Value| req(&s, Method::PUT, "/v1/bio", &t.owner).json(&body);
+                    let ok = json!([{"label": "A", "url": "https://example.com"}]);
+                    for (handle, reason) in [
+                        ("admin", "reserved"),
+                        ("socialreins-shop", "reserved"),
+                        ("api", "reserved"),
+                        ("ab", "length"),
+                        ("has_underscore", "characters"),
+                    ] {
+                        let res = put(bio_body(handle, true, ok.clone())).await;
+                        assert_eq!(res.status_code(), 422, "{handle}");
+                        res.assert_json(&json!({"error": "invalid_handle", "reason": reason}));
+                    }
+                    let handle = handle_of("safe");
+                    for (links, field) in [
+                        (json!([{"label": "A", "url": "http://example.com"}]), "links.1.url"),
+                        (json!([{"label": "A", "url": "javascript:alert(1)"}]), "links.1.url"),
+                        (json!([{"label": "A", "url": "https://localhost/x"}]), "links.1.url"),
+                        (json!([{"label": "A", "url": "https://10.0.0.1/x"}]), "links.1.url"),
+                        (json!([{"label": "A", "url": "https://u:p@example.com"}]), "links.1.url"),
+                        (json!([{"label": "", "url": "https://example.com"}]), "links.1.label"),
+                        (json!([{"label": "A", "url": "https://example.com", "image_url": "http://img.example.com/a.png"}]), "links.1.image_url"),
+                        (json!((0..31).map(|i| json!({"label": format!("L{i}"), "url": "https://example.com"})).collect::<Vec<_>>()), "links"),
+                    ] {
+                        let res = put(bio_body(&handle, true, links)).await;
+                        assert_eq!(res.status_code(), 422, "{field}");
+                        res.assert_json(&json!({"error": "invalid_bio", "field": field}));
+                    }
+                    let mut body = bio_body(&handle, true, ok.clone());
+                    body["avatar_url"] = json!("http://img.example.com/a.png");
+                    assert_eq!(put(body).await.json::<Value>()["field"], "avatar_url");
+                    let mut body = bio_body(&handle, true, ok);
+                    body["title"] = json!("  ");
+                    assert_eq!(put(body).await.json::<Value>()["field"], "title");
+                    // Nothing was saved by any of those.
+                    assert_eq!(
+                        req(&s, Method::GET, "/v1/bio", &t.owner)
+                            .await
+                            .json::<Value>(),
+                        Value::Null
+                    );
+                    // A set that is not the team's is 404.
+                    let mut body = bio_body(&handle, true, json!([]));
+                    body["social_set_id"] = json!(uuid::Uuid::now_v7());
+                    assert_eq!(put(body).await.status_code(), 404);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn only_a_person_s_get_counts_as_a_click() {
+                    let (s, db, _) = on_mock().await;
+                    let (cookie, team_id, _) = owner_with_account(&s, &db).await;
+                    let _ = team_id;
+                    let handle = handle_of("count");
+                    let body = bio_body(
+                        &handle,
+                        true,
+                        json!([{"label": "A", "url": "https://example.com/x"}]),
+                    );
+                    let page = req(&s, Method::PUT, "/v1/bio", &cookie)
+                        .json(&body)
+                        .await
+                        .json::<Value>();
+                    let id = page["links"][0]["id"].as_str().unwrap().to_owned();
+                    let url = format!("/v1/public/bio/{handle}/go/{id}");
+                    let clicks = || async {
+                        req(&s, Method::GET, "/v1/bio", &cookie)
+                            .await
+                            .json::<Value>()["links"][0]["clicks"]
+                            .as_i64()
+                            .unwrap()
+                    };
+                    // None of these counts, and each is still sent on: a preview shows the real page.
+                    for ua in [
+                        Some("Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)"),
+                        Some("WhatsApp/2.23.20.0 A"),
+                        Some("facebookexternalhit/1.1"),
+                        Some("Mozilla/5.0 (compatible; Googlebot/2.1)"),
+                        None,
+                    ] {
+                        let mut r = s.get(&url);
+                        if let Some(ua) = ua {
+                            r = r.add_header("user-agent", ua);
+                        }
+                        let res = r.await;
+                        assert_eq!(res.status_code(), 302, "{ua:?}");
+                        assert_eq!(res.header("location"), "https://example.com/x");
+                    }
+                    let res = s
+                        .method(Method::HEAD, &url)
+                        .add_header("user-agent", BROWSER)
+                        .await;
+                    assert_eq!(res.status_code(), 302);
+                    assert_eq!(clicks().await, 0);
+                    // A browser's GET does.
+                    assert_eq!(
+                        s.get(&url)
+                            .add_header("user-agent", BROWSER)
+                            .await
+                            .status_code(),
+                        302
+                    );
+                    assert_eq!(clicks().await, 1);
+                    // And a button that is off is no 302 for anyone.
+                    let mut off = bio_body(
+                        &handle,
+                        true,
+                        json!([{"id": id, "label": "A", "url": "https://example.com/x", "enabled": false}]),
+                    );
+                    off["social_set_id"] = page["social_set_id"].clone();
+                    req(&s, Method::PUT, "/v1/bio", &cookie)
+                        .json(&off)
+                        .await
+                        .assert_status_ok();
+                    assert_eq!(s.get(&url).await.status_code(), 404);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_handle_given_up_stays_its_teams_and_a_rename_leads_on() {
+                    let (s, db, _) = on_mock().await;
+                    let (a, a_team, _) = owner_with_account(&s, &db).await;
+                    let (b, b_team, _) = owner_with_account(&s, &db).await;
+                    let (old, new) = (handle_of("old"), handle_of("new"));
+                    let links = json!([{"label": "A", "url": "https://example.com/x"}]);
+                    let put = |cookie: &str, handle: &str, set: Option<String>| {
+                        let mut body = bio_body(handle, true, links.clone());
+                        if let Some(set) = set {
+                            body["social_set_id"] = json!(set);
+                        }
+                        req(&s, Method::PUT, "/v1/bio", cookie).json(&body)
+                    };
+                    let b_set = default_set(&db, &b_team).await.to_string();
+                    assert_eq!(put(&a, &old, None).await.status_code(), 200);
+                    // A rename: the old address leads to the new one, and no other team takes it.
+                    assert_eq!(put(&a, &new, None).await.status_code(), 200);
+                    let res = s.get(&format!("/v1/public/bio/{old}")).await;
+                    assert_eq!(res.status_code(), 404);
+                    assert_eq!(res.json::<Value>()["moved_to"], new);
+                    assert_eq!(
+                        s.get(&format!("/v1/public/bio/{new}")).await.status_code(),
+                        200
+                    );
+                    let res = put(&b, &old, Some(b_set.clone())).await;
+                    assert_eq!(res.status_code(), 409, "{}", res.text());
+                    res.assert_json(&json!({"error": "handle_taken"}));
+                    // Another rename: the first address still leads to the live page.
+                    let third = handle_of("third");
+                    assert_eq!(put(&a, &third, None).await.status_code(), 200);
+                    let res = s.get(&format!("/v1/public/bio/{old}")).await;
+                    assert_eq!(res.json::<Value>()["moved_to"], third);
+                    // The team may take its own back; then the page is there and nothing leads away.
+                    assert_eq!(put(&a, &old, None).await.status_code(), 200);
+                    assert_eq!(
+                        s.get(&format!("/v1/public/bio/{old}")).await.status_code(),
+                        200
+                    );
+
+                    // A deleted page's handle is held too, and no redirect leads from it.
+                    req(&s, Method::DELETE, "/v1/bio", &a)
+                        .await
+                        .assert_status(axum::http::StatusCode::NO_CONTENT);
+                    let res = s.get(&format!("/v1/public/bio/{old}")).await;
+                    assert_eq!(res.status_code(), 404);
+                    assert!(res.json::<Value>().get("moved_to").is_none());
+                    assert_eq!(put(&b, &old, Some(b_set.clone())).await.status_code(), 409);
+                    // Past the window it is free to anyone.
+                    db.execute_unprepared(&format!(
+                        "UPDATE bio_handle_history SET released_at = now() - interval '401 days' WHERE handle = '{old}'"
+                    ))
+                    .await
+                    .unwrap();
+                    assert_eq!(put(&b, &old, Some(b_set.clone())).await.status_code(), 200);
+                    let _ = a_team;
+
+                    // A page left off for 90 days no longer holds its handle against a claim.
+                    let parked = handle_of("parked");
+                    let body = bio_body(&parked, false, json!([]));
+                    assert_eq!(
+                        req(&s, Method::PUT, "/v1/bio", &a)
+                            .json(&body)
+                            .await
+                            .status_code(),
+                        200
+                    );
+                    let claim = || {
+                        let mut body = bio_body(&parked, true, json!([]));
+                        body["social_set_id"] = json!(b_set.clone());
+                        req(&s, Method::PUT, "/v1/bio", &b).json(&body)
+                    };
+                    assert_eq!(claim().await.status_code(), 409);
+                    db.execute_unprepared(&format!(
+                        "UPDATE bio_pages SET updated_at = now() - interval '91 days' WHERE handle = '{parked}'"
+                    ))
+                    .await
+                    .unwrap();
+                    // The claimant takes it, and the page it replaced holds nothing back.
+                    let res = claim().await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    assert_eq!(
+                        s.get(&format!("/v1/public/bio/{parked}"))
+                            .await
+                            .status_code(),
+                        200
+                    );
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_deleted_set_takes_its_bio_page_off_and_the_redirect_is_rate_limited() {
+                    let (s, db, _) = on_mock().await;
+                    let (cookie, team_id, _) = owner_with_account(&s, &db).await;
+                    let res = req(&s, Method::POST, "/v1/social-sets", &cookie)
+                        .json(&json!({"name": format!("Bio {}", uuid::Uuid::now_v7())}))
+                        .await;
+                    let set = id_of(&res);
+                    let handle = handle_of("gone");
+                    let mut body = bio_body(
+                        &handle,
+                        true,
+                        json!([{"label": "A", "url": "https://example.com"}]),
+                    );
+                    body["social_set_id"] = json!(set);
+                    let page = req(&s, Method::PUT, "/v1/bio", &cookie)
+                        .json(&body)
+                        .await
+                        .json::<Value>();
+                    let id = page["links"][0]["id"].as_str().unwrap().to_owned();
+                    let go = format!("/v1/public/bio/{handle}/go/{id}");
+                    assert_eq!(
+                        s.get(&format!("/v1/public/bio/{handle}"))
+                            .await
+                            .status_code(),
+                        200
+                    );
+                    // 60 a minute for an address: the 61st is refused and not counted.
+                    for _ in 0..60 {
+                        assert_eq!(
+                            s.get(&go)
+                                .add_header("user-agent", BROWSER)
+                                .await
+                                .status_code(),
+                            302
+                        );
+                    }
+                    let res = s.get(&go).add_header("user-agent", BROWSER).await;
+                    assert_eq!(res.status_code(), 429);
+                    res.assert_json(&json!({"error": "rate_limited"}));
+                    let page = req(
+                        &s,
+                        Method::GET,
+                        &format!("/v1/bio?social_set_id={set}"),
+                        &cookie,
+                    )
+                    .await
+                    .json::<Value>();
+                    assert_eq!(page["links"][0]["clicks"], 60);
+                    req(
+                        &s,
+                        Method::DELETE,
+                        &format!("/v1/social-sets/{set}"),
+                        &cookie,
+                    )
+                    .json(&json!({}))
+                    .await
+                    .assert_status(axum::http::StatusCode::NO_CONTENT);
+                    assert_eq!(
+                        s.get(&format!("/v1/public/bio/{handle}"))
+                            .await
+                            .status_code(),
+                        404
+                    );
+                    let _ = team_id;
                 }
 
                 #[tokio::test]

@@ -104,6 +104,11 @@ pub struct Config {
     /// `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` (both or neither): a Cloudflare
     /// Turnstile captcha on sign-in links and the contact form. Off when unset.
     pub turnstile: Option<Turnstile>,
+    /// `WEB_SERVER_KEY` (at least 32 characters, `openssl rand -hex 32`; the web app has the
+    /// same): sent as `X-Web-Key` by the web server's own reads of the public pages, which then
+    /// do not count against the per-IP page limit (every one comes from one address). Unset:
+    /// no one is exempt.
+    pub web_server_key: Option<String>,
     /// `CONTACT_TO`, normalized: where `POST /v1/contact` mails messages. Off when unset.
     pub contact_to: Option<String>,
     /// `ADMIN_EMAILS`, comma-separated and normalized: users who may read `/v1/admin/*`.
@@ -276,6 +281,7 @@ impl Config {
             providers,
             google,
             turnstile,
+            web_server_key: web_server_key(var("WEB_SERVER_KEY"))?,
             contact_to,
             admin_emails: admin_emails(var("ADMIN_EMAILS"))?,
             review_login_token: review_login_token(var("REVIEW_LOGIN_TOKEN"))?,
@@ -386,6 +392,17 @@ fn review_login_token(raw: Option<String>) -> Result<Option<String>, String> {
     match raw {
         Some(t) if t.chars().count() < MIN_REVIEW_TOKEN_LEN => Err(format!(
             "REVIEW_LOGIN_TOKEN: needs at least {MIN_REVIEW_TOKEN_LEN} characters, \
+             e.g. `openssl rand -hex 32`"
+        )),
+        t => Ok(t),
+    }
+}
+
+/// `WEB_SERVER_KEY`: unset, or at least `MIN_REVIEW_TOKEN_LEN` characters.
+fn web_server_key(raw: Option<String>) -> Result<Option<String>, String> {
+    match raw {
+        Some(t) if t.chars().count() < MIN_REVIEW_TOKEN_LEN => Err(format!(
+            "WEB_SERVER_KEY: needs at least {MIN_REVIEW_TOKEN_LEN} characters, \
              e.g. `openssl rand -hex 32`"
         )),
         t => Ok(t),
