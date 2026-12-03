@@ -151,6 +151,21 @@ pub async fn notify(app: &AppState) -> Result<u64, DbErr> {
         if app.db.execute_raw(claim).await?.rows_affected() != 1 {
             continue;
         }
+        // Slack and Discord channels hear of it once a day at most, whatever the mail did.
+        let ends = (level == "expiring")
+            .then(|| a.token_expires_at.map(|e| e.format("%Y-%m-%d").to_string()))
+            .flatten();
+        let lean = serde_json::json!({
+            "platform": a.provider,
+            "account": a.display_name.as_deref().or(a.handle.as_deref()).map(inert).unwrap_or_default().trim(),
+            "ends": ends,
+        });
+        let key = format!("reconnect:{}:{level}:{}", a.id, now.format("%Y-%m-%d"));
+        if let Err(e) =
+            crate::chat::queue(&app.db, a.team_id, "account_reconnect", &key, lean, None).await
+        {
+            tracing::warn!(error = %e, account = %a.id, "reconnect alert not queued");
+        }
         // Nobody mailed, or the recipients could not be read: release the claim so the next
         // run tries again.
         match tell_admins(app, &a, level).await {
