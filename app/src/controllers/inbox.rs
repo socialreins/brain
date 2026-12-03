@@ -2729,16 +2729,19 @@ pub struct BulkModerated {
     pub results: Vec<BulkModeratedItem>,
 }
 
-/// Hides or shows several Facebook and Instagram comments at once, as `POST /inbox-items/{id}/moderate`
-/// does one. Each comment is its own call to the network, so one refusal does not stop the rest:
-/// the answer carries one result per id. An item already as asked is `unchanged`, one deleted on
-/// Meta is `skipped` (`already_deleted`), a network that cannot hide comments is `skipped`
-/// (`not_supported`), and a Meta refusal is `failed` with its code (`internal` for a local
-/// failure). At most 200 ids, once each, all of the team's; `404` with the `ids` that are not,
-/// before anything changes. The same 60 a minute per user as the single call: past that, the rest
-/// answer `rate_limited` and a second run finishes them, so a batch of 200 takes three runs.
-/// Every member, as with the single call: only `hide` and `unhide` are accepted here, the
-/// owners-only actions are not part of this endpoint.
+/// Moderates several comments at once, as `POST /inbox-items/{id}/moderate` does one: `hide`,
+/// `unhide` or `delete` on Facebook and Instagram, `hold` or `publish` on YouTube. Each comment is
+/// its own call to the network, so one refusal does not stop the rest: the answer carries one
+/// result per id, `hid`, `shown`, `deleted`, `held` or `published`, or `unchanged` (already as
+/// asked: `already_hidden`, `already_visible`, `already_held`, `already_published`), `skipped`
+/// (`already_deleted` on the network, `not_supported` for another network, a DM or a like) or
+/// `failed` with the network's code (`internal` for a local failure). `delete` is for owners and
+/// admins, as with the single call (`403` otherwise); every other action is for any member. At
+/// most 200 ids, once each, all of the team's; `404` with the `ids` that are not, before anything
+/// changes. The same 60 a minute per user as the single call: past that, the rest answer
+/// `rate_limited` and a second run finishes them, so a batch of 200 takes three runs. YouTube
+/// spends 50 quota units a call and allows 40 a channel a Pacific day: once one answers
+/// `youtube_write_budget`, the rest of that channel's answer it without asking.
 #[utoipa::path(post, path = "/inbox-items/bulk-moderate", tag = "inbox",
     request_body = BulkModerateInput,
     responses((status = 200, body = BulkModerated), (status = 401, body = Error),
@@ -2750,11 +2753,24 @@ async fn bulk_moderate(
     Body(input): Body<BulkModerateInput>,
 ) -> Response {
     let unprocessable = |code| reply(StatusCode::UNPROCESSABLE_ENTITY, code);
+    // What the action is, and which network's call it goes to.
+    enum Action {
+        Meta(Moderate),
+        Youtube(youtube_inbox::Moderate),
+    }
     let action = match input.action.trim() {
-        "hide" => Moderate::Hide,
-        "unhide" => Moderate::Unhide,
+        "hide" => Action::Meta(Moderate::Hide),
+        "unhide" => Action::Meta(Moderate::Unhide),
+        "delete" => Action::Meta(Moderate::Delete),
+        "hold" => Action::Youtube(youtube_inbox::Moderate::Hold),
+        "publish" => Action::Youtube(youtube_inbox::Moderate::Publish),
         _ => return unprocessable("invalid_action"),
     };
+    // Deleting a comment is for owners and admins, as with the single call; holding a YouTube
+    // comment for review is not.
+    if matches!(action, Action::Meta(Moderate::Delete)) && !t.role.manages() {
+        return forbidden();
+    }
     if input.ids.is_empty() || input.ids.len() > MAX_BULK {
         return unprocessable("invalid_ids");
     }
@@ -2799,96 +2815,130 @@ async fn bulk_moderate(
         Ok(rows) => rows.into_iter().map(|a| (a.id, a)).collect(),
         Err(e) => return internal(e, "account read"),
     };
-    let hide = action == Moderate::Hide;
     let mut results = Vec::with_capacity(ids.len());
     let mut out_of_budget = false;
+    // YouTube's own budget (40 write calls a channel a Pacific day): once one comment says it is
+    // spent, the rest of the channel's are told so instead of each asking and being refused.
+    let mut youtube_spent = false;
     for id in &ids {
         let item = by_id.get(id).expect("checked above");
-        if !matches!(item.platform.as_str(), "facebook" | "instagram") {
-            results.push(BulkModeratedItem {
-                id: item.id,
-                state: "skipped".to_owned(),
-                error: Some("not_supported".to_owned()),
-            });
+        let meta_comment = matches!(item.platform.as_str(), "facebook" | "instagram")
+            && matches!(item.kind.as_str(), "comment" | "mention")
+            && item.moderation.is_object();
+        let youtube_comment =
+            item.platform == "youtube" && item.kind == "comment" && item.moderation.is_object();
+        let skip = |state: &str, error: &str| BulkModeratedItem {
+            id: item.id,
+            state: state.to_owned(),
+            error: Some(error.to_owned()),
+        };
+        // Already gone on the network, whatever the action: nothing to do.
+        let deleted = item.moderation.get("deleted").and_then(|v| v.as_bool()) == Some(true)
+            || item.moderation.get("rejected").and_then(|v| v.as_bool()) == Some(true);
+        if deleted {
+            results.push(skip("skipped", "already_deleted"));
             continue;
         }
-        // A DM or a like carries no moderation at all: it is not a comment anyone can hide.
-        if !matches!(item.kind.as_str(), "comment" | "mention") || !item.moderation.is_object() {
-            results.push(BulkModeratedItem {
-                id: item.id,
-                state: "skipped".to_owned(),
-                error: Some("not_supported".to_owned()),
-            });
+        // Already as asked: nothing to ask the network, and nothing to charge for.
+        let unchanged = match action {
+            Action::Meta(Moderate::Hide) => {
+                item.moderation.get("hidden").and_then(|v| v.as_bool()) == Some(true)
+            }
+            Action::Meta(Moderate::Unhide) => {
+                item.moderation.get("hidden").and_then(|v| v.as_bool()) != Some(true)
+            }
+            Action::Youtube(youtube_inbox::Moderate::Hold) => {
+                item.moderation.get("held").and_then(|v| v.as_bool()) == Some(true)
+            }
+            Action::Youtube(youtube_inbox::Moderate::Publish) => {
+                item.moderation.get("held").and_then(|v| v.as_bool()) != Some(true)
+            }
+            _ => false,
+        };
+        // Each action belongs to one network: a YouTube hold is not a Facebook call.
+        let supported = match action {
+            Action::Meta(_) => meta_comment,
+            Action::Youtube(_) => youtube_comment,
+        };
+        if !supported {
+            results.push(skip("skipped", "not_supported"));
             continue;
         }
-        // Deleted on Meta: there is nothing left to hide or show.
-        if item.moderation.get("deleted").and_then(|v| v.as_bool()) == Some(true) {
-            results.push(BulkModeratedItem {
-                id: item.id,
-                state: "skipped".to_owned(),
-                error: Some("already_deleted".to_owned()),
-            });
+        if unchanged {
+            let code = match action {
+                Action::Meta(Moderate::Hide) => "already_hidden",
+                Action::Meta(Moderate::Unhide) => "already_visible",
+                Action::Youtube(youtube_inbox::Moderate::Hold) => "already_held",
+                _ => "already_published",
+            };
+            results.push(skip("unchanged", code));
             continue;
         }
-        // Already hidden, or already visible: nothing to ask the network.
-        let hidden = item.moderation.get("hidden").and_then(|v| v.as_bool()) == Some(true);
-        if hidden == hide {
-            results.push(BulkModeratedItem {
-                id: item.id,
-                state: "unchanged".to_owned(),
-                error: Some(
-                    if hide {
-                        "already_hidden"
-                    } else {
-                        "already_visible"
-                    }
-                    .to_owned(),
-                ),
-            });
+        if youtube_comment && youtube_spent {
+            results.push(skip("failed", "youtube_write_budget"));
             continue;
         }
         // The budget is checked once per comment, as the single call does; once it is spent the
         // rest are told so rather than half done.
         if out_of_budget || !app.moderate_limiter.hit(&app.db, t.current.0.id).await {
             out_of_budget = true;
-            results.push(BulkModeratedItem {
-                id: item.id,
-                state: "failed".to_owned(),
-                error: Some("rate_limited".to_owned()),
-            });
+            results.push(skip("failed", "rate_limited"));
             continue;
         }
         let Some(account) = accounts.get(&item.social_account_id) else {
-            results.push(BulkModeratedItem {
-                id: item.id,
-                state: "skipped".to_owned(),
-                error: Some("not_supported".to_owned()),
-            });
+            results.push(skip("skipped", "not_supported"));
             continue;
         };
-        results.push(
-            match meta_inbox::moderate(&app, account, item, action).await {
-                Ok(Ok(())) => BulkModeratedItem {
-                    id: item.id,
-                    state: if hide { "hid" } else { "shown" }.to_owned(),
-                    error: None,
-                },
-                Ok(Err(e)) => BulkModeratedItem {
+        let done = match action {
+            Action::Meta(a) => meta_inbox::moderate(&app, account, item, a).await.map(|r| {
+                (
+                    r,
+                    match a {
+                        Moderate::Hide => "hid",
+                        Moderate::Unhide => "shown",
+                        _ => "deleted",
+                    },
+                )
+            }),
+            Action::Youtube(a) => youtube_inbox::moderate(&app, account, item, a)
+                .await
+                .map(|r| {
+                    (
+                        r,
+                        match a {
+                            youtube_inbox::Moderate::Hold => "held",
+                            _ => "published",
+                        },
+                    )
+                }),
+        };
+        results.push(match done {
+            Ok((Ok(()), state)) => BulkModeratedItem {
+                id: item.id,
+                state: state.to_owned(),
+                error: None,
+            },
+            Ok((Err(e), _)) => {
+                let code = e.code();
+                if code == "youtube_write_budget" {
+                    youtube_spent = true;
+                }
+                BulkModeratedItem {
                     id: item.id,
                     state: "failed".to_owned(),
-                    error: Some(e.code().to_owned()),
-                },
-                // A local failure on one comment does not take the answer away for the rest.
-                Err(e) => {
-                    tracing::error!(error = %e, id = %item.id, "inbox bulk moderation step failed");
-                    BulkModeratedItem {
-                        id: item.id,
-                        state: "failed".to_owned(),
-                        error: Some("internal".to_owned()),
-                    }
+                    error: Some(code.to_owned()),
                 }
-            },
-        );
+            }
+            // A local failure on one comment does not take the answer away for the rest.
+            Err(e) => {
+                tracing::error!(error = %e, id = %item.id, "inbox bulk moderation step failed");
+                BulkModeratedItem {
+                    id: item.id,
+                    state: "failed".to_owned(),
+                    error: Some("internal".to_owned()),
+                }
+            }
+        });
     }
     Json(BulkModerated {
         action: input.action.trim().to_owned(),
