@@ -98,6 +98,34 @@ impl Webhooks {
     }
 }
 
+impl Webhooks {
+    /// POSTs `body` to a Slack or Discord channel's URL (`kind`), unsigned: only that platform's
+    /// own hosts and the public-address rule of `send`. The receiver's status code, or an error
+    /// code.
+    pub async fn post_chat(
+        &self,
+        kind: &str,
+        url: &str,
+        body: String,
+    ) -> Result<u16, &'static str> {
+        let url = self.check_url(url).ok_or("blocked_address")?;
+        if !self.allow_private && !crate::chat::host_ok(kind, &url) {
+            return Err("blocked_address");
+        }
+        let sent = self
+            .client
+            .post(url)
+            .header(CONTENT_TYPE, "application/json")
+            .body(body)
+            .send()
+            .await;
+        match sent {
+            Ok(res) => Ok(res.status().as_u16()),
+            Err(e) => Err(error_code(&e)),
+        }
+    }
+}
+
 /// `https://`, no credentials, and a host that is a name other than `localhost` or a public
 /// address. `allow_private` (tests only) also takes plain http and private address literals.
 pub fn public_url(url: &Url, allow_private: bool) -> bool {
@@ -157,15 +185,34 @@ pub fn with_event(update: &str) -> String {
            FROM (SELECT gen_random_uuid() AS did, * FROM changed) c \
            JOIN posts p ON p.id = c.post_id \
            JOIN team_webhooks w ON w.team_id = p.team_id \
-           ON CONFLICT (target_id, event) DO NOTHING) \
+           ON CONFLICT (target_id, event) DO NOTHING), \
+         chat AS (INSERT INTO chat_deliveries (id, channel_id, event, dedupe_key, payload) \
+           SELECT gen_random_uuid(), ch.id, e.name, c.id::text || ':' || c.status, \
+             jsonb_build_object('event', e.name, 'team', t.name, \
+               'code', COALESCE(t.slug, t.code), 'post_number', p.number, \
+               'platform', p.platform, 'error', c.error) \
+           FROM changed c JOIN posts p ON p.id = c.post_id JOIN teams t ON t.id = p.team_id \
+           CROSS JOIN LATERAL (SELECT CASE c.status WHEN 'failed' THEN 'post_failed' \
+             WHEN 'published' THEN 'post_published' END AS name) e \
+           JOIN chat_channels ch ON ch.team_id = p.team_id AND e.name = ANY(ch.events) \
+           ON CONFLICT (channel_id, dedupe_key) DO NOTHING) \
          SELECT post_id FROM changed"
     )
 }
 
 /// Delivered or given-up deliveries older than 30 days, for the hourly purge.
 pub fn purge_sql() -> String {
+    purge_table_sql("webhook_deliveries")
+}
+
+/// The same purge for `chat_deliveries`.
+pub fn purge_chat_sql() -> String {
+    purge_table_sql("chat_deliveries")
+}
+
+fn purge_table_sql(table: &str) -> String {
     format!(
-        "DELETE FROM webhook_deliveries WHERE created_at < now() - interval '30 days' \
+        "DELETE FROM {table} WHERE created_at < now() - interval '30 days' \
          AND (delivered_at IS NOT NULL OR attempts >= {MAX_ATTEMPTS})"
     )
 }
@@ -222,7 +269,7 @@ pub async fn tick(app: &AppState) -> Result<(), DbErr> {
                 }
                 None => Err("secret_unreadable"),
             };
-            if let Err(e) = record(&app, id, attempts + 1, sent).await {
+            if let Err(e) = record(&app, "webhook_deliveries", id, attempts + 1, sent).await {
                 tracing::error!(error = %e, delivery = %id, "webhook outcome not saved");
             }
         }));
@@ -230,12 +277,16 @@ pub async fn tick(app: &AppState) -> Result<(), DbErr> {
     for run in runs {
         let _ = run.await;
     }
+    // Slack and Discord alerts go out in the same round, under the same lock.
+    crate::chat::tick(app).await?;
     lock.commit().await
 }
 
-/// Saves one try: delivered on a 2xx, else the next try after the backoff, or none.
-async fn record(
+/// Saves one try of a delivery in `table` (`webhook_deliveries` or `chat_deliveries`):
+/// delivered on a 2xx, else the next try after the backoff, or none.
+pub(crate) async fn record(
     app: &AppState,
+    table: &str,
     id: Uuid,
     attempts: i32,
     sent: Result<u16, &'static str>,
@@ -247,14 +298,16 @@ async fn record(
     };
     let retry = if delivered { None } else { retry_in(attempts) };
     if !delivered {
-        tracing::warn!(delivery = %id, attempts, status, error, "webhook delivery failed");
+        tracing::warn!(delivery = %id, table, attempts, status, error, "webhook delivery failed");
     }
     let stmt = sql(
-        "UPDATE webhook_deliveries SET attempts = $2, last_status = $3, last_error = $4, \
-         delivered_at = CASE WHEN $5 THEN now() END, \
-         next_attempt_at = CASE WHEN $6::int IS NULL THEN next_attempt_at \
-           ELSE now() + make_interval(mins => $6::int) END \
-         WHERE id = $1",
+        &format!(
+            "UPDATE {table} SET attempts = $2, last_status = $3, last_error = $4, \
+             delivered_at = CASE WHEN $5 THEN now() END, \
+             next_attempt_at = CASE WHEN $6::int IS NULL THEN next_attempt_at \
+               ELSE now() + make_interval(mins => $6::int) END \
+             WHERE id = $1"
+        ),
         vec![
             id.into(),
             attempts.into(),
