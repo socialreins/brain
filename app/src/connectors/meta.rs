@@ -735,17 +735,21 @@ impl Meta {
             [one] => {
                 if one.video {
                     top.extend([("media_type", "REELS"), ("video_url", one.url)]);
-                    if let Some(trial) = &trial {
-                        top.push(("trial_params", trial));
-                    }
                     // `cover_url`: a JPEG on a public server, used over any frame offset.
                     if let Some(cover) = cover {
                         top.push(("cover_url", cover));
                     }
+                    if let Some(trial) = &trial {
+                        top.push(("trial_params", trial));
+                    }
                 } else {
                     top.push(("image_url", one.url));
                 }
-                self.container_alt(&path, token, &top, (1, one)).await?
+                if trial.is_some() {
+                    self.trial_container(&path, token, &top).await?
+                } else {
+                    self.container_alt(&path, token, &top, (1, one)).await?
+                }
             }
             many => {
                 let mut children = Vec::new();
@@ -809,6 +813,31 @@ impl Meta {
                 let why = failed(format!("Create: {}", reason(&body, status)));
                 super::alt_note(n, &why);
                 self.container(path, token, form).await
+            }
+            Err(refused) => Err(post_error(refused, "Create")),
+        }
+    }
+
+    /// `container` for a trial reel. Meta refuses a trial reel the account may not post with a
+    /// permission code (10 or 200 to 299), which elsewhere means "reconnect": here the target
+    /// says Meta's own words instead, so nobody reconnects an account that is fine.
+    async fn trial_container(
+        &self,
+        path: &str,
+        token: &str,
+        form: &[(&str, &str)],
+    ) -> Result<String, PostError> {
+        let url = format!("{}/{}/{path}", self.graph_url, self.version);
+        let req = self.client.request(Method::POST, url);
+        match self.raw(req, Some(token), Some(form), "Create").await {
+            Ok(made) => id_of(&made).ok_or_else(|| failed("Create: Meta sent no id.")),
+            Err(Refused::Graph(status, body))
+                if matches!(dead_or_denied(&body), Some(PostError::Denied)) =>
+            {
+                Err(failed(format!(
+                    "Instagram did not take this as a trial reel (Meta: {}). Turn Trial reel off to post it as a normal Reel.",
+                    reason(&body, status)
+                )))
             }
             Err(refused) => Err(post_error(refused, "Create")),
         }
@@ -1197,6 +1226,46 @@ mod tests {
         m.graph_url = base;
         m.poll_every = Duration::from_millis(20);
         (m, checks)
+    }
+
+    #[tokio::test]
+    async fn a_refused_trial_reel_says_metas_words_not_reconnect() {
+        use axum::{http::StatusCode, routing::post, Json, Router};
+        let router = Router::new().route(
+            "/v1.0/{ig}/media",
+            post(|| async {
+                let body =
+                    json!({"error": {"code": 10, "message": "Not eligible for trial reels"}});
+                (StatusCode::BAD_REQUEST, Json(body))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        let mut m = Meta::new(None, "v1.0").unwrap();
+        m.graph_url = base;
+        let items = [Item {
+            url: "https://x.test/v.mp4",
+            video: true,
+            alt: "",
+        }];
+        let trial = Some("MANUAL".to_owned());
+        let got = TRIAL
+            .scope(trial, m.publish_instagram("1", "tok", "hi", &items, None))
+            .await;
+        match got {
+            Err(PostError::Failed(e)) => {
+                assert!(
+                    e.starts_with("Instagram did not take this as a trial reel"),
+                    "{e}"
+                );
+                assert!(e.contains("Not eligible for trial reels"), "{e}");
+            }
+            other => panic!("{:?}", other.err()),
+        }
+        // Without a trial the same refusal is a missing permission, as before.
+        let got = m.publish_instagram("1", "tok", "hi", &items, None).await;
+        assert!(matches!(got, Err(PostError::Denied)), "{:?}", got.err());
     }
 
     #[tokio::test]
