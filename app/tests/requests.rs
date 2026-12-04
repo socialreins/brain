@@ -35865,6 +35865,66 @@ mod teams {
                 send_all_digests(&state, &db).await;
                 assert!(mail_for(&seen.lock().unwrap(), &owner_email).is_empty());
             }
+
+            /// A comment the team marked Done is not waiting, as on the Comments page
+            /// (`state = 'open'` and no reply): not queued, not counted, not listed. An open
+            /// unanswered one is; a replied one is not.
+            #[tokio::test]
+            #[serial]
+            async fn a_done_comment_is_not_counted_or_listed() {
+                let (s, db, state) = on_mock().await;
+                let (state, seen) = mail_to_fake(&state).await;
+                let (_cookie, team, _code, account) = owner(&s, &db).await;
+                let owner_email = email_of(&db, &user_of(&db, &team, "owner").await).await;
+                let (done, _) = item(&db, &team, &account, "comment", "Marked done", 2).await;
+                exec(
+                    &db,
+                    format!("UPDATE inbox_items SET state = 'done' WHERE id = '{done}'"),
+                )
+                .await;
+
+                // Only a Done comment: no digest is queued and nobody is mailed.
+                fresh_digests(&db).await;
+                socialreins_brain::inbox_mail::queue_digests(&state, digest_hour())
+                    .await
+                    .unwrap();
+                let queued = value_of(
+                    &db,
+                    format!(
+                        "SELECT count(*)::text AS v FROM inbox_digests WHERE team_id = '{team}'"
+                    ),
+                )
+                .await;
+                assert_eq!(queued, "0");
+                send_all_digests(&state, &db).await;
+                assert!(mail_for(&seen.lock().unwrap(), &owner_email).is_empty());
+
+                // Beside an open one and a replied one: only the open one is counted and listed.
+                item(&db, &team, &account, "comment", "Still waiting", 3).await;
+                let (replied, _) = item(&db, &team, &account, "comment", "Was replied", 4).await;
+                exec(
+                    &db,
+                    format!("UPDATE inbox_items SET replied_at = now() WHERE id = '{replied}'"),
+                )
+                .await;
+                fresh_digests(&db).await;
+                socialreins_brain::inbox_mail::queue_digests(&state, digest_hour())
+                    .await
+                    .unwrap();
+                exec(
+                    &db,
+                    format!("DELETE FROM inbox_digests WHERE team_id <> '{team}'"),
+                )
+                .await;
+                send_all_digests(&state, &db).await;
+                let mails = mail_for(&seen.lock().unwrap(), &owner_email);
+                assert_eq!(mails.len(), 1, "{mails:?}");
+                let text = &mails[0].1;
+                assert!(text.contains("has 1 unanswered comment"), "{text}");
+                assert!(text.contains("Still waiting"), "{text}");
+                assert!(!text.contains("Marked done"), "{text}");
+                assert!(!text.contains("Was replied"), "{text}");
+            }
         }
 
         /// `/v1/api-tokens` and bearer access to `/v1/me`, sets, connections and posts.
