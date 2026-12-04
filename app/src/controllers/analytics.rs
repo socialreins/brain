@@ -291,23 +291,23 @@ pub struct BestTimes {
     pub reason: Option<&'static str>,
 }
 
-fn median(v: &mut [i64]) -> f64 {
-    v.sort_unstable();
+fn median(v: &mut [f64]) -> f64 {
+    v.sort_unstable_by(f64::total_cmp);
     let n = v.len();
     if n == 0 {
         0.0
     } else if n % 2 == 1 {
-        v[n / 2] as f64
+        v[n / 2]
     } else {
-        (v[n / 2 - 1] + v[n / 2]) as f64 / 2.0
+        (v[n / 2 - 1] + v[n / 2]) / 2.0
     }
 }
 
 /// The days and hours (in `zone`) whose posts' median beat the median of all posts, from each
 /// post's time and its likes, comments and shares together. A median, so one viral post cannot
 /// lift a slot (or hide the others); only a slot with `MIN_SLOT` posts counts.
-fn best_slots(rows: &[(DateTime<Utc>, i64)], zone: Tz) -> Vec<Slot> {
-    let mut by: HashMap<(u32, u32), Vec<i64>> = HashMap::new();
+fn best_slots(rows: &[(DateTime<Utc>, f64)], zone: Tz) -> Vec<Slot> {
+    let mut by: HashMap<(u32, u32), Vec<f64>> = HashMap::new();
     for (at, n) in rows {
         let t = at.with_timezone(&zone);
         by.entry((t.weekday().number_from_monday(), t.hour()))
@@ -341,7 +341,7 @@ fn best_slots(rows: &[(DateTime<Utc>, i64)], zone: Tz) -> Vec<Slot> {
 
 /// The days and hours a network's posts did best at, read from this team's own published posts
 /// with numbers (posts 3 to 180 days old, at most the newest 5000; a post sent to several accounts
-/// is one post, its targets' numbers added, at its earliest time). The numbers are each target's
+/// is one post: the average of its targets' numbers, at its earliest time). The numbers are each target's
 /// last reading, which stops being refreshed 30 days after publishing. Likes, comments and shares
 /// together, because no network here gives reach or followers. Nothing is suggested under 20
 /// posts, and nothing is invented: the answer says how many posts and which days it rests on.
@@ -370,7 +370,7 @@ async fn best_times(
         // `post_metrics_team_idx` instead of scanning every team's (checked with EXPLAIN on 330k rows).
         let sql = format!(
             "SELECT min(t.published_at) AS published_at, \
-               sum(COALESCE(m.likes, 0) + COALESCE(m.comments, 0) + COALESCE(m.shares, 0))::bigint \
+               avg(COALESCE(m.likes, 0) + COALESCE(m.comments, 0) + COALESCE(m.shares, 0))::float8 \
                AS engagement \
              FROM post_metrics m JOIN post_targets t ON t.id = m.target_id \
              JOIN posts p ON p.id = m.post_id \
@@ -401,12 +401,12 @@ async fn best_times(
         for r in app.db.query_all_raw(stmt).await? {
             rows.push((
                 r.try_get::<DateTime<Utc>>("", "published_at")?,
-                r.try_get::<i64>("", "engagement")?,
+                r.try_get::<f64>("", "engagement")?,
             ));
         }
         Ok::<_, DbErr>(rows)
     };
-    let rows = match found.await {
+    let rows: Vec<(DateTime<Utc>, f64)> = match found.await {
         Ok(rows) => rows,
         Err(e) => return internal(e, "best times"),
     };
@@ -448,8 +448,8 @@ mod tests {
     fn at(day: u32, hour: u32) -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 11, day, hour, 0, 0).unwrap()
     }
-    fn quiet(n: u32, hour: u32) -> Vec<(DateTime<Utc>, i64)> {
-        (0..n).map(|i| (at(4 + i % 3, hour), 2)).collect()
+    fn quiet(n: u32, hour: u32) -> Vec<(DateTime<Utc>, f64)> {
+        (0..n).map(|i| (at(4 + i % 3, hour), 2.0)).collect()
     }
 
     #[test]
@@ -457,12 +457,12 @@ mod tests {
         // Three Monday 09:00 posts (10, 14, 12) beat the quiet posts' median of 2; a lone
         // Tuesday post of 100 and a pair on Wednesday are no slot.
         let mut rows = vec![
-            (at(2, 9), 10),
-            (at(9, 9), 14),
-            (at(16, 9), 12),
-            (at(3, 9), 100),
+            (at(2, 9), 10.0),
+            (at(9, 9), 14.0),
+            (at(16, 9), 12.0),
+            (at(3, 9), 100.0),
         ];
-        rows.extend([(at(4, 10), 50), (at(11, 10), 50)]);
+        rows.extend([(at(4, 10), 50.0), (at(11, 10), 50.0)]);
         rows.extend(quiet(12, 15));
         let got = best_slots(&rows, chrono_tz::UTC);
         assert_eq!(
@@ -480,8 +480,8 @@ mod tests {
     fn one_viral_post_neither_makes_a_slot_nor_hides_the_others() {
         // Friday 12:00 has a 5000 post among 1s: its mean is huge, its median is 1, the
         // overall median is 1, so it is not suggested. Monday 09:00 is steady at 6.
-        let mut rows = vec![(at(6, 12), 5000), (at(13, 12), 1), (at(20, 12), 1)];
-        rows.extend([(at(2, 9), 6), (at(9, 9), 6), (at(16, 9), 6)]);
+        let mut rows = vec![(at(6, 12), 5000.0), (at(13, 12), 1.0), (at(20, 12), 1.0)];
+        rows.extend([(at(2, 9), 6.0), (at(9, 9), 6.0), (at(16, 9), 6.0)]);
         rows.extend(quiet(12, 15));
         let got = best_slots(&rows, chrono_tz::UTC);
         assert_eq!(
@@ -492,7 +492,7 @@ mod tests {
 
     #[test]
     fn hours_are_read_in_the_zone_asked_for() {
-        let mut rows = vec![(at(2, 23), 5), (at(9, 23), 5), (at(16, 23), 5)];
+        let mut rows = vec![(at(2, 23), 5.0), (at(9, 23), 5.0), (at(16, 23), 5.0)];
         rows.extend(quiet(8, 12));
         // 23:00 UTC on a Monday is Tuesday 08:00 in Tokyo.
         let got = best_slots(&rows, chrono_tz::Asia::Tokyo);
@@ -504,8 +504,8 @@ mod tests {
         // Three Sundays at 03:30 in Berlin: 02:30 UTC on the 14th and 21st (CET), 01:30 UTC on
         // the 28th (CEST, the clocks went forward at 01:00 UTC).
         let utc = |d: u32, h: u32| Utc.with_ymd_and_hms(2027, 3, d, h, 30, 0).unwrap();
-        let mut rows = vec![(utc(14, 2), 9), (utc(21, 2), 9), (utc(28, 1), 9)];
-        rows.extend((0..9).map(|i| (Utc.with_ymd_and_hms(2027, 3, 2 + i, 20, 0, 0).unwrap(), 1)));
+        let mut rows = vec![(utc(14, 2), 9.0), (utc(21, 2), 9.0), (utc(28, 1), 9.0)];
+        rows.extend((0..9).map(|i| (Utc.with_ymd_and_hms(2027, 3, 2 + i, 20, 0, 0).unwrap(), 1.0)));
         let got = best_slots(&rows, chrono_tz::Europe::Berlin);
         assert_eq!(
             got,
@@ -522,7 +522,7 @@ mod tests {
     fn a_tie_goes_to_more_posts_then_the_earlier_day_and_hour() {
         let mut rows = Vec::new();
         for (day, hour, n) in [(3, 10, 3), (2, 11, 3), (2, 9, 4)] {
-            rows.extend((0..n).map(|i| (at(day + 7 * i, hour), 8)));
+            rows.extend((0..n).map(|i| (at(day + 7 * i, hour), 8.0)));
         }
         rows.extend(quiet(12, 20));
         let got = best_slots(&rows, chrono_tz::UTC);
@@ -532,7 +532,7 @@ mod tests {
 
     #[test]
     fn nothing_stands_out_when_every_slot_is_the_same() {
-        let rows: Vec<_> = (0..12).map(|i| (at(2 + i % 2, 9), 4)).collect();
+        let rows: Vec<_> = (0..12).map(|i| (at(2 + i % 2, 9), 4.0)).collect();
         assert!(best_slots(&rows, chrono_tz::UTC).is_empty());
     }
 }

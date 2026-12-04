@@ -43478,8 +43478,8 @@ mod teams {
                     }
 
                     // Partial numbers count: no likes at all, 5 comments and 3 shares is 8. Three
-                    // such posts, each sent to two accounts (a second target of 8 likes), are 3
-                    // posts of 8 + 8 = 16, not 6 posts.
+                    // such posts, each sent to two accounts (a second target of 4 likes), are 3
+                    // posts of (8 + 4) / 2 = 6, not 6 posts and not a score of 12.
                     for d in [4, 11, 18] {
                         let when = format!(
                             "date_trunc('day', now()) - interval '{d} days' + interval '9 hours'"
@@ -43498,18 +43498,18 @@ mod teams {
                             ),
                         )
                         .await;
-                        read_before(&db, &second.to_string(), 5, ["8", "0", "0", "NULL"]).await;
+                        read_before(&db, &second.to_string(), 5, ["4", "0", "0", "NULL"]).await;
                     }
                     let body = read("&tz=UTC").await.json::<Value>();
                     assert_eq!(body["posts"], 43);
                     let slot = &body["suggestions"][0];
-                    assert_eq!((&slot["posts"], &slot["median"]), (&json!(3), &json!(16.0)));
-                    // Only the second account's targets: one number per post, so 8.
+                    assert_eq!((&slot["posts"], &slot["median"]), (&json!(3), &json!(6.0)));
+                    // Only the second account's targets: 4 a post.
                     let body = read(&format!("&tz=UTC&account_id={two}"))
                         .await
                         .json::<Value>();
                     assert_eq!(body["posts"], 23);
-                    assert_eq!(body["suggestions"][0]["median"], 8.0);
+                    assert_eq!(body["suggestions"][0]["median"], 4.0);
 
                     // A set token reads its own set's posts, and one for another set none.
                     let secret = |made: Value| made["secret"].as_str().unwrap().to_owned();

@@ -461,7 +461,7 @@ cargo run -p socialreins-brain
   `GET /v1/analytics/best-times?platform=&tz=[&social_set_id=][&account_id=]` (decision 0031 in ArchBoss) is read
   only: it ranks day and hour slots (in `tz`) by the team's own published posts' likes, comments and shares together
   (no reach or followers exist), from `post_metrics` rows read without error on posts 3 to 180 days old, at most the
-  newest 5000. One post is one row however many accounts it went to (its targets' numbers added, its earliest time).
+  newest 5000. One post is one row however many accounts it went to (the average of its targets' numbers, its earliest time).
   Under 20 such posts nothing is suggested (`reason: too_few_posts`); a slot needs 3 posts and a median above the
   median post's (so one viral post moves nothing; `no_clear_time` otherwise); `posts`, `from` and `to` say what it
   rests on. The numbers are each target's last reading, and metrics stop refreshing 30 days after publishing.
