@@ -435,7 +435,9 @@ pub struct PostInput {
     /// shared to followers in the Instagram app; the API cannot do that). Absent or `null` is a
     /// normal post. A trial reel is one video: other media answer `trial_reel_needs_one_video`
     /// (several items on save, an image at publish, before anything goes out). Other platforms
-    /// answer `instagram_not_supported`, another value `invalid_trial_reel`.
+    /// answer `instagram_not_supported`, another value `invalid_trial_reel`. Trial reels are off
+    /// for now: a valid one answers `422 trial_reel_unavailable` ("Trial reels aren't available
+    /// yet."); posts saved before keep their setting.
     pub instagram: Option<meta::InstagramOptions>,
     /// UTM tags for this post's links over its team's template (`utm` of `PATCH /team`): `on`
     /// turns them on or off for this post, and a `source`, `medium` or `campaign` replaces the
@@ -1059,7 +1061,13 @@ fn rule_problems(input: &PostInput) -> Vec<Problem> {
         found.extend(youtube.err().map(post::Problem::from));
         let trial = input.instagram.as_ref().map(|i| i.trial_reel.as_deref());
         let instagram = post::validate_instagram(platform, trial, &input.media);
-        found.extend(instagram.err().map(post::Problem::from));
+        found.extend(instagram.err().map(|i| {
+            post::Problem {
+                detail: (i == post::Invalid::TrialReelUnavailable)
+                    .then(|| "Trial reels aren't available yet.".to_owned()),
+                ..i.into()
+            }
+        }));
         let choice = input.pinterest.as_ref().map(|p| post::PinterestChoice {
             board_id: p.board_id.as_deref(),
             title: p.title.as_deref(),

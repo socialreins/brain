@@ -23181,6 +23181,30 @@ mod teams {
                     (get_post(s, cookie, &id).await, calls)
                 }
 
+                /// `publish_one`, with `set` (an SQL `SET` list) written to the saved row before it
+                /// publishes: a setting a save no longer takes but older rows still carry.
+                async fn publish_saved(
+                    (s, db, state, base): (&TestServer, &DatabaseConnection, &AppState, &str),
+                    cookie: &str,
+                    mut post: Value,
+                    media: &[&str],
+                    set: &str,
+                ) -> (Value, Vec<(String, HashMap<String, String>)>) {
+                    post["media"] = json!(vec!["https://a.example/x.jpg"; media.len()]);
+                    let res = create(s, cookie, post).await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let id = id_of(&res);
+                    let sql = format!("UPDATE posts SET {set} WHERE id = '{id}'");
+                    sea_orm::ConnectionTrait::execute_unprepared(db, &sql)
+                        .await
+                        .unwrap();
+                    set_media(db, base, &id, media).await;
+                    let before = CALLS.lock().unwrap().len();
+                    publish::tick(state).await.unwrap();
+                    let calls = CALLS.lock().unwrap()[before..].to_vec();
+                    (get_post(s, cookie, &id).await, calls)
+                }
+
                 #[tokio::test]
                 #[serial]
                 async fn facebook_posts_text_photos_and_reels_and_takes_them_down() {
@@ -23495,14 +23519,31 @@ mod teams {
                     let set = default_set(&db, &team_id).await.to_string();
                     let ctx = (&s, &db, &state, base.as_str());
 
-                    let mut post = meta_post(&set, "instagram", "trial");
-                    post["instagram"] = json!({"trial_reel": "SS_PERFORMANCE"});
-                    let (p, calls) = publish_one(ctx, &cookie, post, &["/clip.mp4"]).await;
+                    // Trial reels are off: a save refuses one, saying so.
+                    let mut post = meta_post(&set, "instagram", "new");
+                    post["media"] = json!(["https://a.example/x.mp4"]);
+                    post["instagram"] = json!({"trial_reel": "MANUAL"});
+                    let res = create(&s, &cookie, post).await;
+                    assert_eq!(res.status_code(), 422);
+                    let body = res.json::<Value>();
+                    assert_eq!(body["error"], "trial_reel_unavailable");
+                    assert_eq!(body["detail"], "Trial reels aren't available yet.");
+
+                    // A post saved before keeps its setting and still publishes as a trial.
+                    let trial = |g: &str| format!("instagram = '{{\"trial_reel\":\"{g}\"}}'");
+                    let post = meta_post(&set, "instagram", "trial");
+                    let (p, calls) =
+                        publish_saved(ctx, &cookie, post, &["/clip.mp4"], &trial("SS_PERFORMANCE"))
+                            .await;
                     assert_eq!(p["status"], "published", "{p}");
                     assert_eq!(p["instagram"], json!({"trial_reel": "SS_PERFORMANCE"}));
                     assert_eq!(calls[0].1["media_type"], "REELS");
-                    let trial: Value = serde_json::from_str(&calls[0].1["trial_params"]).unwrap();
-                    assert_eq!(trial, json!({"graduation_strategy": "SS_PERFORMANCE"}));
+                    let trial_params: Value =
+                        serde_json::from_str(&calls[0].1["trial_params"]).unwrap();
+                    assert_eq!(
+                        trial_params,
+                        json!({"graduation_strategy": "SS_PERFORMANCE"})
+                    );
 
                     // Without settings nothing changes: no trial_params.
                     let post = meta_post(&set, "instagram", "normal");
@@ -23512,9 +23553,9 @@ mod teams {
                     assert!(!calls[0].1.contains_key("trial_params"));
 
                     // An image fails before anything goes out.
-                    let mut post = meta_post(&set, "instagram", "pic");
-                    post["instagram"] = json!({"trial_reel": "MANUAL"});
-                    let (p, calls) = publish_one(ctx, &cookie, post, &["/img.jpg"]).await;
+                    let post = meta_post(&set, "instagram", "pic");
+                    let (p, calls) =
+                        publish_saved(ctx, &cookie, post, &["/img.jpg"], &trial("MANUAL")).await;
                     assert_eq!(p["status"], "failed", "{p}");
                     let error = p["targets"][0]["error"].as_str().unwrap();
                     assert!(error.starts_with("A trial reel is a Reel"), "{error}");

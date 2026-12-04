@@ -102,6 +102,8 @@ pub enum Invalid {
     InvalidTrialReel,
     /// A trial reel is a Reel: exactly one video.
     TrialReelNeedsOneVideo,
+    /// Trial reels are switched off: Meta refuses them for our app (code 10).
+    TrialReelUnavailable,
     /// Pinterest settings on a post for another platform.
     PinterestUnsupported,
     /// A board id that is not digits.
@@ -158,6 +160,7 @@ impl Invalid {
             Self::InstagramUnsupported => "instagram_not_supported",
             Self::InvalidTrialReel => "invalid_trial_reel",
             Self::TrialReelNeedsOneVideo => "trial_reel_needs_one_video",
+            Self::TrialReelUnavailable => "trial_reel_unavailable",
             Self::PinterestUnsupported => "pinterest_not_supported",
             Self::InvalidPinterestBoard => "invalid_pinterest_board",
             Self::PinterestTitleTooLong => "pinterest_title_too_long",
@@ -202,9 +205,10 @@ impl Invalid {
             | Self::TikTokBrandedPrivate
             | Self::TikTokPrivacyNotOffered => "tiktok",
             Self::YouTubeUnsupported | Self::InvalidYouTubePrivacy => "youtube",
-            Self::InstagramUnsupported | Self::InvalidTrialReel | Self::TrialReelNeedsOneVideo => {
-                "instagram"
-            }
+            Self::InstagramUnsupported
+            | Self::InvalidTrialReel
+            | Self::TrialReelNeedsOneVideo
+            | Self::TrialReelUnavailable => "instagram",
             Self::PinterestUnsupported
             | Self::InvalidPinterestBoard
             | Self::PinterestTitleTooLong
@@ -889,7 +893,8 @@ pub const TRIAL_GRADUATION: [&str; 2] = ["MANUAL", "SS_PERFORMANCE"];
 /// reel's graduation must be one Meta knows. `settings` is `None` without settings, else their
 /// trial reel graduation (`None` there means a normal post). A trial reel is a Reel, so the post
 /// has exactly one media item; that it is a video is known only once it is downloaded, so
-/// publish checks that, before anything goes out.
+/// publish checks that, before anything goes out. A valid trial reel is then refused as
+/// `TrialReelUnavailable` while trial reels are off (decision 0033 in ArchBoss).
 pub fn validate_instagram(
     platform: &str,
     settings: Option<Option<&str>>,
@@ -904,7 +909,9 @@ pub fn validate_instagram(
     match trial {
         Some(t) if !TRIAL_GRADUATION.contains(&t) => Err(Invalid::InvalidTrialReel),
         Some(_) if media.len() != 1 => Err(Invalid::TrialReelNeedsOneVideo),
-        _ => Ok(()),
+        // Meta answers code 10 to our trial_params: off until Meta lets the app send them.
+        Some(_) => Err(Invalid::TrialReelUnavailable),
+        None => Ok(()),
     }
 }
 
@@ -1464,7 +1471,10 @@ mod tests {
         );
         assert_eq!(validate_instagram("instagram", Some(None), &two), Ok(()));
         for g in TRIAL_GRADUATION {
-            assert_eq!(validate_instagram("instagram", Some(Some(g)), &one), Ok(()));
+            assert_eq!(
+                validate_instagram("instagram", Some(Some(g)), &one),
+                Err(Invalid::TrialReelUnavailable)
+            );
             assert_eq!(
                 validate_instagram("instagram", Some(Some(g)), &two),
                 Err(Invalid::TrialReelNeedsOneVideo)

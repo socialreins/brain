@@ -471,7 +471,10 @@ that tells a trial's state). A trial reel is one video: several items answer `42
 trial_reel_needs_one_video` on save, and an image fails the target at publish before anything goes
 out. Another value is `invalid_trial_reel`, another platform `instagram_not_supported`. A group
 takes `instagram` for its Instagram post only, with an override (`overrides.instagram.instagram`).
-No new permission: the publishing scope the account already has.
+**Off for now**: Meta refuses our `trial_params` (code 10,
+"Application does not have permission for this action"), so a save with a valid `trial_reel`
+answers `422 trial_reel_unavailable`, `detail` "Trial reels aren't available yet." Posts saved
+before keep the setting and still publish with it (decision 0033 in ArchBoss).
 
 **Alt text.** A post (and each thread part) may carry `media_alt`, a list of strings parallel to
 `media`: one description per image, in order, at most 1000 characters each (the strictest limit of
