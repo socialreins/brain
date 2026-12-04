@@ -50,6 +50,9 @@ pub struct Model {
     pub youtube: Option<Json>,
     /// Pinterest settings (`connectors::pinterest::Options`); null for none.
     pub pinterest: Option<Json>,
+    /// Instagram settings (`connectors::meta::InstagramOptions`); null for none (a normal post).
+    #[sea_orm(column_type = "JsonBinary", nullable)]
+    pub instagram: Option<Json>,
     /// The post's own UTM template (`utm::Template`) over its team's; null for none.
     #[sea_orm(column_type = "JsonBinary", nullable)]
     pub utm: Option<Json>,

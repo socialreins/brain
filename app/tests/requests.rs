@@ -23489,6 +23489,57 @@ mod teams {
 
                 #[tokio::test]
                 #[serial]
+                async fn an_instagram_trial_reel_sends_trial_params_and_only_on_one_video() {
+                    let (s, db, state, base) = on_meta(true).await;
+                    let (cookie, team_id) = owner_connected(&s, &db).await;
+                    let set = default_set(&db, &team_id).await.to_string();
+                    let ctx = (&s, &db, &state, base.as_str());
+
+                    let mut post = meta_post(&set, "instagram", "trial");
+                    post["instagram"] = json!({"trial_reel": "SS_PERFORMANCE"});
+                    let (p, calls) = publish_one(ctx, &cookie, post, &["/clip.mp4"]).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    assert_eq!(p["instagram"], json!({"trial_reel": "SS_PERFORMANCE"}));
+                    assert_eq!(calls[0].1["media_type"], "REELS");
+                    let trial: Value = serde_json::from_str(&calls[0].1["trial_params"]).unwrap();
+                    assert_eq!(trial, json!({"graduation_strategy": "SS_PERFORMANCE"}));
+
+                    // Without settings nothing changes: no trial_params.
+                    let post = meta_post(&set, "instagram", "normal");
+                    let (p, calls) = publish_one(ctx, &cookie, post, &["/clip.mp4"]).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    assert_eq!(p["instagram"], Value::Null);
+                    assert!(!calls[0].1.contains_key("trial_params"));
+
+                    // An image fails before anything goes out.
+                    let mut post = meta_post(&set, "instagram", "pic");
+                    post["instagram"] = json!({"trial_reel": "MANUAL"});
+                    let (p, calls) = publish_one(ctx, &cookie, post, &["/img.jpg"]).await;
+                    assert_eq!(p["status"], "failed", "{p}");
+                    let error = p["targets"][0]["error"].as_str().unwrap();
+                    assert!(error.starts_with("A trial reel is a Reel"), "{error}");
+                    assert!(calls.is_empty());
+
+                    // Save refuses several items, another value and another platform.
+                    let mut post = meta_post(&set, "instagram", "two");
+                    post["media"] = json!(["https://a.example/x.mp4", "https://a.example/y.mp4"]);
+                    post["instagram"] = json!({"trial_reel": "MANUAL"});
+                    let res = create(&s, &cookie, post).await;
+                    assert_eq!(res.status_code(), 422);
+                    assert_eq!(res.json::<Value>()["error"], "trial_reel_needs_one_video");
+                    let mut post = meta_post(&set, "instagram", "odd");
+                    post["media"] = json!(["https://a.example/x.mp4"]);
+                    post["instagram"] = json!({"trial_reel": "manual"});
+                    let res = create(&s, &cookie, post).await;
+                    assert_eq!(res.json::<Value>()["error"], "invalid_trial_reel");
+                    let mut post = meta_post(&set, "facebook", "fb");
+                    post["instagram"] = json!({"trial_reel": "MANUAL"});
+                    let res = create(&s, &cookie, post).await;
+                    assert_eq!(res.json::<Value>()["error"], "instagram_not_supported");
+                }
+
+                #[tokio::test]
+                #[serial]
                 async fn a_facebook_reel_gets_its_cover_as_a_thumbnail_once_it_is_up() {
                     let (s, db, state, base) = on_meta(true).await;
                     let (cookie, team_id) = owner_connected(&s, &db).await;

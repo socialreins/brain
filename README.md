@@ -460,6 +460,19 @@ and never retried after the video is `published`: a refusal leaves the post publ
 as the target's `cover_error`. A post group takes `cover` with a per-platform override
 (`overrides.<platform>.cover`, `""` for none).
 
+Instagram trial reels: an Instagram post may carry `instagram`: `{"trial_reel": "SS_PERFORMANCE"}`
+or `{"trial_reel": "MANUAL"}` (saved as `posts.instagram`, returned on the post, copied by repeats).
+The Reel goes out as a trial reel, shown first only to people who don't follow the account:
+`trial_params` `{"graduation_strategy": ...}` on its `REELS` container
+([Content Publishing, Trial Reels](https://developers.facebook.com/docs/instagram-platform/content-publishing/)).
+With `SS_PERFORMANCE` Instagram shares it to followers if it performs well; with `MANUAL` it stays a
+trial until the account shares it in the Instagram app (the API has no call for that, nor a field
+that tells a trial's state). A trial reel is one video: several items answer `422
+trial_reel_needs_one_video` on save, and an image fails the target at publish before anything goes
+out. Another value is `invalid_trial_reel`, another platform `instagram_not_supported`. A group
+takes `instagram` for its Instagram post only, with an override (`overrides.instagram.instagram`).
+No new permission: the publishing scope the account already has.
+
 **Alt text.** A post (and each thread part) may carry `media_alt`, a list of strings parallel to
 `media`: one description per image, in order, at most 1000 characters each (the strictest limit of
 the networks that take one), trimmed, no control characters. A shorter list leaves the last images

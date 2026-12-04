@@ -137,6 +137,7 @@ mod m20270150_000001_utm_tags;
 mod m20270151_000001_bio_pages;
 mod m20270152_000001_post_labels;
 mod m20270153_000001_review_links;
+mod m20270154_000001_instagram_trial;
 mod url_numbers;
 
 pub struct Migrator;
@@ -282,6 +283,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20270151_000001_bio_pages::Migration),
             Box::new(m20270152_000001_post_labels::Migration),
             Box::new(m20270153_000001_review_links::Migration),
+            Box::new(m20270154_000001_instagram_trial::Migration),
             // inject-above (do not remove this comment)
         ]
     }

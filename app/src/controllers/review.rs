@@ -54,9 +54,11 @@ const MAX_BODY_BYTES: usize = 8 * 1024;
 /// What a client sees of a post, hashed: the same expression on every query, so "the post as the
 /// client saw it" means one thing. It leaves out the approval, the status and every label, which
 /// change without the post's words, media or time changing. `p` is the posts row.
-const FINGERPRINT: &str = "md5(jsonb_build_array(p.platform, p.body, p.media, p.media_alt, \
+/// `p.instagram` is added only when set, so posts without it keep the fingerprint they had.
+const FINGERPRINT: &str = "md5((jsonb_build_array(p.platform, p.body, p.media, p.media_alt, \
     p.thread, p.first_comment, p.cover, extract(epoch from p.scheduled_at), p.tiktok, p.youtube, \
-    p.pinterest, p.account_ids, p.utm)::text)";
+    p.pinterest, p.account_ids, p.utm) || CASE WHEN p.instagram IS NULL THEN '[]'::jsonb \
+    ELSE jsonb_build_array(p.instagram) END)::text)";
 
 /// The post is still up for review: not published, failed, queued or deleted, and its set is live.
 const OPEN: &str = "(p.status IN ('draft', 'scheduled') AND p.social_set_id IN \
