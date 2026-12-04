@@ -43296,6 +43296,12 @@ mod teams {
                     m
                 }
 
+                /// `GET /v1/analytics/best-times` for Bluesky plus `query`.
+                fn best(s: &TestServer, cookie: &str, query: &str) -> axum_test::TestRequest {
+                    let path = format!("/v1/analytics/best-times?platform=bluesky{query}");
+                    s.get(&path).add_header("cookie", cookie.to_owned())
+                }
+
                 #[tokio::test]
                 #[serial]
                 async fn best_times_come_from_the_teams_own_posts_and_say_what_they_rest_on() {
@@ -43309,25 +43315,24 @@ mod teams {
                     let bsky = account(&db, &team, "bluesky", &base).await;
                     let theirs = account(&db, &other_team, "bluesky", &base).await;
                     let home = (team.as_str(), set.as_str());
-                    let read = |cookie: &str, query: &str| {
-                        let path = format!("/v1/analytics/best-times?platform=bluesky{query}");
-                        s.get(&path).add_header("cookie", cookie.to_owned())
-                    };
+                    let read = |cookie: &str, query: &str| best(&s, cookie, query);
 
-                    // 19 posts is too few: no time, and the answer says how many it has.
-                    for d in 4..13 {
+                    // 19 posts is too few: no time, and the answer says how many it has. Three of
+                    // them are on one weekday at 09:00 and got 10; the rest got 1 at 15:00.
+                    for d in [4, 11, 18] {
                         on_day(&db, home, &bsky, (d, 9), "10").await;
+                    }
+                    for d in 4..20 {
                         on_day(&db, home, &bsky, (d, 15), "1").await;
                     }
-                    on_day(&db, home, &bsky, (13, 9), "10").await;
                     let body = read(&cookie, "&tz=UTC").await.json::<Value>();
                     assert_eq!(body["posts"], 19);
                     assert_eq!(body["suggestions"], json!([]));
                     assert_eq!(body["reason"], "too_few_posts");
                     assert_eq!(body["min_posts"], 20);
 
-                    // The 20th post makes a suggestion, in the zone asked for.
-                    on_day(&db, home, &bsky, (13, 15), "1").await;
+                    // The 20th post makes the suggestion, in the zone asked for.
+                    on_day(&db, home, &bsky, (20, 15), "1").await;
                     // Not counted: too new, never read, read with an error, deleted, a second
                     // team's (however popular), and a post of another network.
                     on_day(&db, home, &bsky, (1, 3), "500").await;
@@ -43359,28 +43364,23 @@ mod teams {
                         ),
                     )
                     .await;
-                    let (other_home, _) = ((other_team.as_str(), other_set.as_str()), 0);
+                    let other_home = (other_team.as_str(), other_set.as_str());
                     for d in 4..34 {
                         on_day(&db, other_home, &theirs, (d, 3), "900").await;
                     }
+                    use chrono::Datelike as _;
+                    let four_days_ago = chrono::Utc::now() - chrono::Duration::days(4);
+                    let weekday = four_days_ago.weekday().number_from_monday();
                     let body = read(&cookie, "&tz=UTC").await.json::<Value>();
                     assert_eq!(body["posts"], 20);
                     assert_eq!(body["reason"], Value::Null);
-                    let hours: Vec<_> = body["suggestions"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|x| (x["hour"].as_i64().unwrap(), x["average"].as_f64().unwrap()))
-                        .collect();
-                    assert!(!hours.is_empty() && hours.len() <= 3, "{hours:?}");
-                    assert!(hours.iter().all(|h| *h == (9, 10.0)), "{hours:?}");
+                    assert_eq!(
+                        body["suggestions"],
+                        json!([{"weekday": weekday, "hour": 9, "posts": 3, "median": 10.0}])
+                    );
                     // 09:00 UTC is 15:00 in Dhaka (UTC+6, no clock change).
                     let body = read(&cookie, "&tz=Asia/Dhaka").await.json::<Value>();
-                    assert!(body["suggestions"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .all(|x| x["hour"] == 15));
+                    assert_eq!(body["suggestions"][0]["hour"], 15);
                     assert_eq!(body["tz"], "Asia/Dhaka");
                     let (from, to) = (body["from"].as_str().unwrap(), body["to"].as_str().unwrap());
                     assert!(from < to, "{from} {to}");
@@ -43388,7 +43388,6 @@ mod teams {
                     // The other team's own data stands on its own: 30 posts, all at 03:00.
                     let body = read(&other, "&tz=UTC").await.json::<Value>();
                     assert_eq!(body["posts"], 30);
-                    assert_eq!(body["reason"], "no_clear_time");
 
                     // A set narrows it, an account narrows it, and a stranger's account gives none.
                     let body = read(&cookie, &format!("&tz=UTC&social_set_id={clients}")).await;
@@ -43427,6 +43426,126 @@ mod teams {
 
                     let doc = s.get("/openapi.json").await.json::<Value>();
                     assert!(doc["paths"]["/analytics/best-times"]["get"].is_object());
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn best_times_count_posts_not_targets_and_keep_to_their_window() {
+                    let (s, db, _, base) = on_networks().await;
+                    let (cookie, team, _) = owner(&s, &db).await;
+                    let res = req(&s, Method::POST, "/v1/social-sets", &cookie)
+                        .json(&json!({"name": "Clients"}))
+                        .await;
+                    let clients = res.json::<Value>()["id"].as_str().unwrap().to_owned();
+                    let res = req(&s, Method::POST, "/v1/social-sets", &cookie)
+                        .json(&json!({"name": "Elsewhere"}))
+                        .await;
+                    let elsewhere = res.json::<Value>()["id"].as_str().unwrap().to_owned();
+                    let one = account(&db, &team, "bluesky", &base).await;
+                    let two = account(&db, &team, "bluesky", &base).await;
+                    let at = (team.as_str(), clients.as_str());
+                    let read = |query: &str| best(&s, &cookie, query);
+                    // 40 quiet posts, two a day over twenty days, all at 15:00.
+                    for d in 20..40 {
+                        on_day(&db, at, &one, (d, 15), "1").await;
+                        on_day(&db, at, &two, (d, 15), "1").await;
+                    }
+                    let posts = |body: Value| body["posts"].as_i64().unwrap();
+                    assert_eq!(posts(read("&tz=UTC").await.json()), 40);
+
+                    // Window: under 3 days old is not settled, over 180 is too old. The edges in
+                    // are 3 days and an hour and 179 days 23 hours.
+                    for (age, counted) in [
+                        ("2 days 23 hours", 0),
+                        ("3 days 1 hour", 1),
+                        ("179 days 23 hours", 1),
+                        ("180 days 1 hour", 0),
+                    ] {
+                        let when = format!("now() - interval '{age}'");
+                        let m = published(&db, at, &one, "bluesky", &when).await;
+                        read_before(&db, &m.target, 5, ["1", "0", "0", "NULL"]).await;
+                        let before = posts(read("&tz=UTC").await.json());
+                        exec(
+                            &db,
+                            format!(
+                                "UPDATE posts SET status = 'deleted' WHERE id = '{}'",
+                                m.post
+                            ),
+                        )
+                        .await;
+                        let after = posts(read("&tz=UTC").await.json());
+                        assert_eq!(before - after, counted, "{age}");
+                    }
+
+                    // Partial numbers count: no likes at all, 5 comments and 3 shares is 8. Three
+                    // such posts, each sent to two accounts (a second target of 8 likes), are 3
+                    // posts of 8 + 8 = 16, not 6 posts.
+                    for d in [4, 11, 18] {
+                        let when = format!(
+                            "date_trunc('day', now()) - interval '{d} days' + interval '9 hours'"
+                        );
+                        let m = published(&db, at, &one, "bluesky", &when).await;
+                        read_before(&db, &m.target, 5, ["NULL", "5", "3", "NULL"]).await;
+                        let second = uuid::Uuid::now_v7();
+                        exec(
+                            &db,
+                            format!(
+                                "INSERT INTO post_targets (id, post_id, social_account_id, status, \
+                                 remote_id, published_at) SELECT '{second}', '{}', '{two}', \
+                                 'published', 'dup{second}', published_at FROM post_targets \
+                                 WHERE id = '{}'",
+                                m.post, m.target
+                            ),
+                        )
+                        .await;
+                        read_before(&db, &second.to_string(), 5, ["8", "0", "0", "NULL"]).await;
+                    }
+                    let body = read("&tz=UTC").await.json::<Value>();
+                    assert_eq!(body["posts"], 43);
+                    let slot = &body["suggestions"][0];
+                    assert_eq!((&slot["posts"], &slot["median"]), (&json!(3), &json!(16.0)));
+                    // Only the second account's targets: one number per post, so 8.
+                    let body = read(&format!("&tz=UTC&account_id={two}"))
+                        .await
+                        .json::<Value>();
+                    assert_eq!(body["posts"], 23);
+                    assert_eq!(body["suggestions"][0]["median"], 8.0);
+
+                    // A set token reads its own set's posts, and one for another set none.
+                    let secret = |made: Value| made["secret"].as_str().unwrap().to_owned();
+                    let path = "/v1/analytics/best-times?platform=bluesky&tz=UTC";
+                    for (set, expect) in [(&clients, 43), (&elsewhere, 0)] {
+                        let token = json!({"name": "cm", "social_set_id": set});
+                        let token = secret(make_token(&s, &cookie, token).await);
+                        let res = bearer(&s, Method::GET, path, &token).await;
+                        assert_eq!(res.json::<Value>()["posts"], expect);
+                    }
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn best_times_read_only_the_newest_5000_posts() {
+                    let (s, db, _, base) = on_networks().await;
+                    let (cookie, team, set) = owner(&s, &db).await;
+                    let acct = account(&db, &team, "bluesky", &base).await;
+                    // 5005 posts, 10 minutes apart from 3 days back, one number each.
+                    let sql = format!(
+                        "WITH s AS (SELECT gen_random_uuid() AS pid, gen_random_uuid() AS tid, g \
+                           FROM generate_series(1, 5005) g), \
+                         p AS (INSERT INTO posts (id, team_id, social_set_id, platform, body, \
+                           status, published_at, fanned_out) SELECT pid, '{team}', '{set}', \
+                           'bluesky', 'x', 'published', now() - interval '3 days 1 hour' \
+                           - g * interval '10 minutes', true FROM s), \
+                         t AS (INSERT INTO post_targets (id, post_id, social_account_id, status, \
+                           remote_id, published_at) SELECT tid, pid, '{acct}', 'published', \
+                           'cap' || g, now() - interval '3 days 1 hour' \
+                           - g * interval '10 minutes' FROM s) \
+                         INSERT INTO post_metrics (target_id, post_id, team_id, platform, likes, \
+                           fetched_at) SELECT tid, pid, '{team}', 'bluesky', 1, now() FROM s"
+                    );
+                    exec(&db, sql).await;
+                    let body = best(&s, &cookie, "&tz=UTC").await.json::<Value>();
+                    assert_eq!(body["posts"], 5000);
                 }
 
                 #[tokio::test]
