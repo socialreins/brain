@@ -8,8 +8,9 @@
 //! Besides an assignment, each team gets one waiting digest a day (`digest`): queued at
 //! `DIGEST_HOUR` UTC, one row a team a day in `inbox_digests`, mailed from the same queue. It
 //! goes to the team's owners and admins, and only when there is at least one unanswered comment
-//! or mention (still open: one marked Done is not waiting, as on the Comments page) from the last 24 hours: the count, the oldest few with their network, first line
-//! and age, how many are assigned to nobody, and a link to Comments with the unanswered filter.
+//! or mention (still open: one marked Done is not waiting, as on the Comments page) from the
+//! last 24 hours: the count, the oldest few with their network, first line and age, how many
+//! are assigned to nobody, and a link to Comments with the unanswered filter.
 //! A team with none is not mailed, the count is read again when the mail goes out (an item
 //! answered meanwhile is not counted), and a second round the same day sends nothing.
 //!
