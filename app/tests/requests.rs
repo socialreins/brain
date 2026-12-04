@@ -12383,6 +12383,25 @@ mod teams {
                     )
                     .await;
                     assert_eq!(res.json::<Value>()["totals"]["posts"], 1, "{}", res.text());
+                    // Another team's label id matches nothing and is no error.
+                    let other = team(&s, &db, false).await;
+                    let theirs = make_label(&s, &other.admin, "Theirs").await;
+                    let res = req(
+                        &s,
+                        Method::GET,
+                        &format!("/v1/posts?label_id={theirs}"),
+                        &t.member,
+                    )
+                    .await;
+                    assert_eq!(res.json::<Vec<Value>>().len(), 0);
+                    let res = req(
+                        &s,
+                        Method::GET,
+                        &format!("/v1/analytics?label_id={theirs}"),
+                        &t.member,
+                    )
+                    .await;
+                    assert_eq!(res.json::<Value>()["totals"]["posts"], 0);
                     let none = make_label(&s, &t.admin, "B").await;
                     let res = req(
                         &s,
@@ -12396,6 +12415,211 @@ mod teams {
                     assert_eq!(res.json::<Value>()["totals"]["posts"], 1);
                     let tools = req(&s, Method::GET, "/openapi.json", &t.member).await;
                     assert!(tools.json::<Value>()["paths"]["/labels"].is_object());
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_set_token_reads_labels_and_labels_its_sets_posts_only() {
+                    let (s, db, _) = on_mock().await;
+                    let t = team(&s, &db, false).await;
+                    let label = make_label(&s, &t.admin, "Mine").await;
+                    let clients = req(&s, Method::POST, "/v1/social-sets", &t.owner)
+                        .json(&json!({"name": "Clients"}))
+                        .await
+                        .json::<Value>()["id"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                    let set_token = |set: String| {
+                        let owner = t.owner.clone();
+                        let s = &s;
+                        async move {
+                            let res = req(s, Method::POST, "/v1/api-tokens", &owner)
+                                .json(&json!({"name": "d", "social_set_id": set}))
+                                .await;
+                            assert_eq!(res.status_code(), 201, "{}", res.text());
+                            res.json::<Value>()["secret"].as_str().unwrap().to_owned()
+                        }
+                    };
+                    let own = set_token(t.set.clone()).await;
+                    let other = set_token(clients).await;
+                    let id = scheduled(&s, &t.member, &t.set, &soon()).await;
+                    // Every set token reads the team's labels; none manages them.
+                    for secret in [&own, &other] {
+                        let res = bearer(&s, Method::GET, "/v1/labels", secret).await;
+                        assert_eq!(res.json::<Value>()[0]["name"], "Mine");
+                        let res = bearer(&s, Method::POST, "/v1/labels", secret)
+                            .json(&json!({"name": "New"}))
+                            .await;
+                        assert_eq!(res.status_code(), 403);
+                        res.assert_json(&json!({"error": "team_token_required"}));
+                        let path = format!("/v1/labels/{label}");
+                        assert_eq!(
+                            bearer(&s, Method::PUT, &path, secret)
+                                .json(&json!({"name": "X"}))
+                                .await
+                                .status_code(),
+                            403
+                        );
+                        assert_eq!(
+                            bearer(&s, Method::DELETE, &path, secret)
+                                .await
+                                .status_code(),
+                            403
+                        );
+                    }
+                    // It labels the posts of its own set, and a post of another set is a 404.
+                    let path = format!("/v1/posts/{id}/labels");
+                    let res = bearer(&s, Method::PUT, &path, &own)
+                        .json(&json!({"label_ids": [label]}))
+                        .await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    assert_eq!(label_names(&res.json::<Value>()), ["Mine"]);
+                    let res = bearer(&s, Method::PUT, &path, &other)
+                        .json(&json!({"label_ids": []}))
+                        .await;
+                    assert_eq!(res.status_code(), 404);
+                    assert_eq!(label_names(&get_post(&s, &t.member, &id).await), ["Mine"]);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_rename_keeps_the_colour_unless_one_is_sent() {
+                    let (s, db, _) = on_mock().await;
+                    let t = team(&s, &db, false).await;
+                    let id = make_label(&s, &t.admin, "Blue one").await;
+                    let path = format!("/v1/labels/{id}");
+                    let res = req(&s, Method::PUT, &path, &t.admin)
+                        .json(&json!({"name": "Renamed"}))
+                        .await;
+                    res.assert_status_ok();
+                    assert_eq!(
+                        res.json::<Value>(),
+                        json!({"id": id, "name": "Renamed", "color": "blue"})
+                    );
+                    let res = req(&s, Method::PUT, &path, &t.admin)
+                        .json(&json!({"name": "Renamed", "color": "teal"}))
+                        .await;
+                    assert_eq!(res.json::<Value>()["color"], "teal");
+                    let res = req(&s, Method::PUT, &path, &t.admin)
+                        .json(&json!({"name": "Renamed", "color": "pink"}))
+                        .await;
+                    assert_eq!(res.status_code(), 422);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_team_keeps_at_most_100_labels() {
+                    let (s, db, _) = on_mock().await;
+                    let t = team(&s, &db, false).await;
+                    db.execute_unprepared(&format!(
+                        "INSERT INTO labels (id, team_id, name, color) \
+                         SELECT gen_random_uuid(), '{}', 'L' || n, 'gray' FROM generate_series(1, 100) n",
+                        t.team_id
+                    ))
+                    .await
+                    .unwrap();
+                    let res = req(&s, Method::POST, "/v1/labels", &t.admin)
+                        .json(&json!({"name": "One more"}))
+                        .await;
+                    assert_eq!(res.status_code(), 422);
+                    res.assert_json(&json!({"error": "too_many_labels"}));
+                    // Another team has its own 100.
+                    let other = team(&s, &db, false).await;
+                    make_label(&s, &other.admin, "One more").await;
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_group_gives_every_post_its_labels_and_any_post_may_be_labelled_in_any_state(
+                ) {
+                    let (s, db, _) = on_mock().await;
+                    let t = team(&s, &db, false).await;
+                    let a = make_label(&s, &t.admin, "A").await;
+                    let mut group = input(&t.set, "grouped", Some(&soon()));
+                    group["platforms"] = json!(["bluesky"]);
+                    group["label_ids"] = json!([a]);
+                    let res = req(&s, Method::POST, "/v1/post-groups", &t.member)
+                        .json(&group)
+                        .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let posts = res.json::<Value>()["posts"].as_array().unwrap().clone();
+                    assert!(!posts.is_empty());
+                    assert!(posts.iter().all(|p| label_names(p) == ["A"]), "{posts:?}");
+                    // Intended: a post may be labelled whatever its state (published for the
+                    // analytics filter, queued while it publishes, failed), since nothing is
+                    // written to the post; only a deleted post is gone.
+                    let id = id_of(&create(&s, &t.member, input(&t.set, "x", Some(&soon()))).await);
+                    let path = format!("/v1/posts/{id}/labels");
+                    for status in ["queued", "published", "failed"] {
+                        db.execute_unprepared(&format!(
+                            "UPDATE posts SET status = '{status}' WHERE id = '{id}'"
+                        ))
+                        .await
+                        .unwrap();
+                        let before = one(
+                            &db,
+                            format!("SELECT updated_at::text AS v FROM posts WHERE id = '{id}'"),
+                        )
+                        .await;
+                        let res = req(&s, Method::PUT, &path, &t.member)
+                            .json(&json!({"label_ids": [a]}))
+                            .await;
+                        assert_eq!(res.status_code(), 200, "{status}: {}", res.text());
+                        let p = res.json::<Value>();
+                        assert_eq!(
+                            (p["status"].as_str(), label_names(&p)),
+                            (Some(status), vec!["A".to_owned()])
+                        );
+                        assert_eq!(
+                            before,
+                            one(
+                                &db,
+                                format!(
+                                    "SELECT updated_at::text AS v FROM posts WHERE id = '{id}'"
+                                )
+                            )
+                            .await
+                        );
+                        req(&s, Method::PUT, &path, &t.member)
+                            .json(&json!({"label_ids": []}))
+                            .await
+                            .assert_status_ok();
+                    }
+                    db.execute_unprepared(&format!(
+                        "UPDATE posts SET status = 'deleted' WHERE id = '{id}'"
+                    ))
+                    .await
+                    .unwrap();
+                    let res = req(&s, Method::PUT, &path, &t.member)
+                        .json(&json!({"label_ids": [a]}))
+                        .await;
+                    assert_eq!(res.status_code(), 404);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn two_labelling_calls_on_one_post_both_succeed() {
+                    let (s, db, _) = on_mock().await;
+                    let t = team(&s, &db, false).await;
+                    let a = make_label(&s, &t.admin, "A").await;
+                    let b = make_label(&s, &t.admin, "B").await;
+                    let id = scheduled(&s, &t.member, &t.set, &soon()).await;
+                    let path = format!("/v1/posts/{id}/labels");
+                    let calls = (0..8).map(|i| {
+                        use std::future::IntoFuture;
+                        let ids = if i % 2 == 0 {
+                            json!([a, b])
+                        } else {
+                            json!([b])
+                        };
+                        req(&s, Method::PUT, &path, &t.member)
+                            .json(&json!({"label_ids": ids}))
+                            .into_future()
+                    });
+                    for res in futures_util::future::join_all(calls).await {
+                        assert_eq!(res.status_code(), 200, "{}", res.text());
+                    }
                 }
 
                 async fn sql_published(db: &DatabaseConnection, id: &str) {

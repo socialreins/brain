@@ -5,8 +5,10 @@ pub struct Migration;
 
 // Post labels (decision 0030): a team's own list of names with a colour, and the links that put
 // them on posts. The links are a table of their own, so adding, changing or deleting a label never
-// writes to `posts`. A link carries its team and points at the label by (id, team_id), so a post
-// can never carry another team's label. Additive: two new tables, nothing old is touched, and the
+// writes to `posts`. A link carries its team and points at the label by (id, team_id), so a link
+// can never name another team's label. That the link's team is the post's team is kept by the
+// code that makes links (`labels::attach` and `labels::copy`); no constraint on `posts` checks
+// it. Additive: two new tables, nothing old is touched, and the
 // old brain ignores them while it still runs during a deploy.
 const UP: &str = r#"CREATE TABLE labels (
   id uuid PRIMARY KEY,

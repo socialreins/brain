@@ -134,6 +134,8 @@ pub(crate) async fn attach(
     if once.len() != ids.len() || ids.len() > MAX_PER_POST {
         return refused();
     }
+    // Two calls on one post take turns: neither deletes what the other is about to insert.
+    lock(db, "post_labels", post).await?;
     db.execute_raw(stmt(
         "DELETE FROM post_labels WHERE post_id = $1",
         vec![post.into()],
@@ -158,10 +160,14 @@ pub(crate) async fn attach(
     Ok(Ok(()))
 }
 
-/// Puts the labels of `from` on `to`, a copy the scheduler makes of a repeating post.
+/// Puts the labels of `from` on `to`, a copy the scheduler makes of a repeating post. A label
+/// deleted at the same moment is left off the copy (the join waits for the deleter, then drops
+/// it) instead of failing the copy and ending the series.
 pub(crate) async fn copy(db: &impl ConnectionTrait, from: Uuid, to: Uuid) -> Result<(), DbErr> {
     let sql = "INSERT INTO post_labels (post_id, label_id, team_id) \
-        SELECT $2, label_id, team_id FROM post_labels WHERE post_id = $1";
+        SELECT $2, l.id, l.team_id FROM post_labels pl \
+        JOIN labels l ON l.id = pl.label_id AND l.team_id = pl.team_id \
+        WHERE pl.post_id = $1 FOR KEY SHARE OF l";
     db.execute_raw(stmt(sql, vec![from.into(), to.into()]))
         .await
         .map(|_| ())
@@ -188,16 +194,15 @@ pub async fn list_labels(app: &AppState, a: &Actor) -> Response {
     }
 }
 
-/// The name and colour of an input, or the field that is wrong.
-fn checked(input: LabelInput) -> Result<(String, String), &'static str> {
+/// The name and the colour of an input (`None`: not sent), or the field that is wrong.
+fn checked(input: LabelInput) -> Result<(String, Option<String>), &'static str> {
     let Some(name) = name_up_to(&input.name, MAX_NAME) else {
         return Err("name");
     };
-    let color = input.color.unwrap_or_else(|| "gray".into());
-    COLORS
-        .contains(&color.as_str())
-        .then_some((name, color))
-        .ok_or("color")
+    match input.color {
+        Some(c) if !COLORS.contains(&c.as_str()) => Err("color"),
+        c => Ok((name, c)),
+    }
 }
 
 /// Owners and admins, and a whole-team token; anyone else is `403`.
@@ -252,7 +257,7 @@ async fn create(State(app): State<AppState>, a: Actor, Body(input): Body<LabelIn
                     Uuid::now_v7().into(),
                     team.into(),
                     name.into(),
-                    color.into(),
+                    color.unwrap_or_else(|| "gray".into()).into(),
                 ],
             ))
             .await?;
@@ -270,7 +275,7 @@ async fn create(State(app): State<AppState>, a: Actor, Body(input): Body<LabelIn
     }
 }
 
-/// Renames or recolours a label, checked as on create; every post that carries it shows the
+/// Renames or recolours a label, checked as on create (a `color` left out keeps the label's); every post that carries it shows the
 /// change and none is written to. Owners and admins.
 #[utoipa::path(put, path = "/labels/{id}", tag = "labels",
     security(("session" = []), ("api_token" = [])), request_body = LabelInput,
@@ -307,8 +312,8 @@ async fn update(
         }
         let row = txn
             .query_one_raw(stmt(
-                "UPDATE labels SET name = $3, color = $4 WHERE id = $1 AND team_id = $2 \
-                 RETURNING id, name, color",
+                "UPDATE labels SET name = $3, color = COALESCE($4, color) \
+                 WHERE id = $1 AND team_id = $2 RETURNING id, name, color",
                 vec![id.into(), team.into(), name.into(), color.into()],
             ))
             .await?;
