@@ -42,7 +42,7 @@ use super::{
     waitlist::{error, Error},
 };
 use crate::{
-    connectors::{pinterest, tiktok, youtube},
+    connectors::{meta, pinterest, tiktok, youtube},
     media::Probed,
     metrics,
     models::{
@@ -186,6 +186,8 @@ pub struct Post {
     pub youtube: Option<youtube::Options>,
     /// Pinterest settings of a Pinterest post, when it has any.
     pub pinterest: Option<pinterest::Options>,
+    /// Instagram settings of an Instagram post, when it has any (`trial_reel`).
+    pub instagram: Option<meta::InstagramOptions>,
     /// The post's own UTM template over its team's (`utm` of `GET /team`), or `null`.
     pub utm: Option<crate::utm::Template>,
     /// `draft`, `scheduled`, `queued`, `published`, `failed` or `deleted`.
@@ -427,6 +429,14 @@ pub struct PostInput {
     /// (none named, and an account of the set without a default board) answers
     /// `pinterest_board_required` with that `social_account_id`.
     pub pinterest: Option<pinterest::Options>,
+    /// Instagram's per-post settings: `trial_reel` publishes the Reel as a trial reel, shown
+    /// first only to non-followers, with Meta's `graduation_strategy`: `SS_PERFORMANCE`
+    /// (Instagram shares it to followers if it performs well) or `MANUAL` (it stays a trial until
+    /// shared to followers in the Instagram app; the API cannot do that). Absent or `null` is a
+    /// normal post. A trial reel is one video: other media answer `trial_reel_needs_one_video`
+    /// (several items on save, an image at publish, before anything goes out). Other platforms
+    /// answer `instagram_not_supported`, another value `invalid_trial_reel`.
+    pub instagram: Option<meta::InstagramOptions>,
     /// UTM tags for this post's links over its team's template (`utm` of `PATCH /team`): `on`
     /// turns them on or off for this post, and a `source`, `medium` or `campaign` replaces the
     /// team's. When the post publishes, each `http(s)` link in its text, thread and first
@@ -540,6 +550,8 @@ pub struct PostGroupInput {
     pub youtube: Option<youtube::Options>,
     /// The Pinterest post's settings, unless its override has some. Other platforms get none.
     pub pinterest: Option<pinterest::Options>,
+    /// The Instagram post's settings, unless its override has some. Other platforms get none.
+    pub instagram: Option<meta::InstagramOptions>,
     /// As in `POST /posts`, for every post unless its override has one.
     pub utm: Option<crate::utm::Template>,
     /// As in `POST /posts`, for every post.
@@ -675,6 +687,7 @@ pub struct Override {
     pub tiktok: Option<tiktok::Options>,
     pub youtube: Option<youtube::Options>,
     pub pinterest: Option<pinterest::Options>,
+    pub instagram: Option<meta::InstagramOptions>,
     pub utm: Option<crate::utm::Template>,
 }
 
@@ -811,6 +824,7 @@ fn post_json(
         tiktok: p.tiktok.and_then(|v| serde_json::from_value(v).ok()),
         youtube: p.youtube.and_then(|v| serde_json::from_value(v).ok()),
         pinterest: p.pinterest.and_then(|v| serde_json::from_value(v).ok()),
+        instagram: p.instagram.and_then(|v| serde_json::from_value(v).ok()),
         utm: crate::utm::Template::stored(p.utm.as_ref()),
         status: p.status,
         scheduled_at: p.scheduled_at,
@@ -1043,6 +1057,9 @@ fn rule_problems(input: &PostInput) -> Vec<Problem> {
         let privacy = input.youtube.as_ref().map(|y| y.privacy.as_deref());
         let youtube = post::validate_youtube(platform, privacy);
         found.extend(youtube.err().map(post::Problem::from));
+        let trial = input.instagram.as_ref().map(|i| i.trial_reel.as_deref());
+        let instagram = post::validate_instagram(platform, trial, &input.media);
+        found.extend(instagram.err().map(post::Problem::from));
         let choice = input.pinterest.as_ref().map(|p| post::PinterestChoice {
             board_id: p.board_id.as_deref(),
             title: p.title.as_deref(),
@@ -1428,6 +1445,14 @@ fn stored_youtube(input: &PostInput) -> Option<serde_json::Value> {
         .youtube
         .as_ref()
         .and_then(|y| serde_json::to_value(y).ok())
+}
+
+/// The Instagram settings as saved.
+fn stored_instagram(input: &PostInput) -> Option<serde_json::Value> {
+    input
+        .instagram
+        .as_ref()
+        .and_then(|i| serde_json::to_value(i).ok())
 }
 
 /// The Pinterest settings as saved.
@@ -2137,6 +2162,7 @@ fn stand_in(input: &PostInput) -> PostInput {
         tiktok: None,
         youtube: None,
         pinterest: None,
+        instagram: None,
         utm: None,
         scheduled_at: input.scheduled_at,
         queue: false,
@@ -2172,6 +2198,7 @@ async fn store(
         tiktok: Set(stored_tiktok(input)),
         youtube: Set(stored_youtube(input)),
         pinterest: Set(stored_pinterest(input)),
+        instagram: Set(stored_instagram(input)),
         utm: Set(stored_utm(input, a.team.utm.as_ref(), None)),
         account_ids: Set(stored_accounts(input)),
         status: Set(status_for(input).into()),
@@ -2352,6 +2379,9 @@ pub(crate) async fn create_group_guarded(
                     pinterest: o
                         .and_then(|o| o.pinterest.clone())
                         .or_else(|| input.pinterest.clone().filter(|_| platform == "pinterest")),
+                    instagram: o
+                        .and_then(|o| o.instagram.clone())
+                        .or_else(|| input.instagram.clone().filter(|_| platform == "instagram")),
                     utm: o.and_then(|o| o.utm.clone()).or_else(|| input.utm.clone()),
                     // A platform none of the chosen accounts is on goes to every account of it.
                     account_ids: chosen.as_ref().and_then(|c| {
@@ -2609,6 +2639,7 @@ pub async fn update_post(app: &AppState, a: &Actor, id: Uuid, mut input: PostInp
             .col_expr(posts::Column::Tiktok, stored_tiktok(&input).into())
             .col_expr(posts::Column::Youtube, stored_youtube(&input).into())
             .col_expr(posts::Column::Pinterest, stored_pinterest(&input).into())
+            .col_expr(posts::Column::Instagram, stored_instagram(&input).into())
             .col_expr(
                 posts::Column::Utm,
                 stored_utm(&input, a.team.utm.as_ref(), found.utm.as_ref()).into(),

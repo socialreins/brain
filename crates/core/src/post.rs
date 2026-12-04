@@ -96,6 +96,12 @@ pub enum Invalid {
     YouTubeUnsupported,
     /// Not `private`, `unlisted` or `public`.
     InvalidYouTubePrivacy,
+    /// Instagram settings on a post for another platform.
+    InstagramUnsupported,
+    /// A trial reel graduation that is not `MANUAL` or `SS_PERFORMANCE`.
+    InvalidTrialReel,
+    /// A trial reel is a Reel: exactly one video.
+    TrialReelNeedsOneVideo,
     /// Pinterest settings on a post for another platform.
     PinterestUnsupported,
     /// A board id that is not digits.
@@ -149,6 +155,9 @@ impl Invalid {
             Self::TikTokBrandedPrivate => "tiktok_branded_content_private",
             Self::YouTubeUnsupported => "youtube_not_supported",
             Self::InvalidYouTubePrivacy => "invalid_youtube_privacy",
+            Self::InstagramUnsupported => "instagram_not_supported",
+            Self::InvalidTrialReel => "invalid_trial_reel",
+            Self::TrialReelNeedsOneVideo => "trial_reel_needs_one_video",
             Self::PinterestUnsupported => "pinterest_not_supported",
             Self::InvalidPinterestBoard => "invalid_pinterest_board",
             Self::PinterestTitleTooLong => "pinterest_title_too_long",
@@ -193,6 +202,9 @@ impl Invalid {
             | Self::TikTokBrandedPrivate
             | Self::TikTokPrivacyNotOffered => "tiktok",
             Self::YouTubeUnsupported | Self::InvalidYouTubePrivacy => "youtube",
+            Self::InstagramUnsupported | Self::InvalidTrialReel | Self::TrialReelNeedsOneVideo => {
+                "instagram"
+            }
             Self::PinterestUnsupported
             | Self::InvalidPinterestBoard
             | Self::PinterestTitleTooLong
@@ -868,6 +880,34 @@ pub fn validate_youtube(platform: &str, settings: Option<Option<&str>>) -> Resul
     }
 }
 
+/// How a trial reel becomes a normal Reel shown to followers (Meta's `graduation_strategy`):
+/// `MANUAL` (the account shares it in the Instagram app) or `SS_PERFORMANCE` (Instagram shares
+/// it when it performs well with non-followers).
+pub const TRIAL_GRADUATION: [&str; 2] = ["MANUAL", "SS_PERFORMANCE"];
+
+/// Checks a post's Instagram settings for `platform`: only Instagram takes them, and a trial
+/// reel's graduation must be one Meta knows. `settings` is `None` without settings, else their
+/// trial reel graduation (`None` there means a normal post). A trial reel is a Reel, so the post
+/// has exactly one media item; that it is a video is known only once it is downloaded, so
+/// publish checks that, before anything goes out.
+pub fn validate_instagram(
+    platform: &str,
+    settings: Option<Option<&str>>,
+    media: &[String],
+) -> Result<(), Invalid> {
+    let Some(trial) = settings else {
+        return Ok(());
+    };
+    if platform != "instagram" {
+        return Err(Invalid::InstagramUnsupported);
+    }
+    match trial {
+        Some(t) if !TRIAL_GRADUATION.contains(&t) => Err(Invalid::InvalidTrialReel),
+        Some(_) if media.len() != 1 => Err(Invalid::TrialReelNeedsOneVideo),
+        _ => Ok(()),
+    }
+}
+
 /// What a user chose for a Pinterest pin, as far as its rules go without a call.
 pub struct PinterestChoice<'a> {
     pub board_id: Option<&'a str>,
@@ -1410,6 +1450,29 @@ mod tests {
         assert_eq!(
             validate_thread("youtube", &[("two", &video(0)[..])]),
             Err((Invalid::ThreadUnsupported, None))
+        );
+    }
+
+    #[test]
+    fn instagram_settings_are_a_trial_reel_of_one_item() {
+        let one = vec!["https://e.x/v.mp4".to_owned()];
+        let two = vec![one[0].clone(), one[0].clone()];
+        assert_eq!(validate_instagram("facebook", None, &one), Ok(()));
+        assert_eq!(
+            validate_instagram("facebook", Some(None), &one),
+            Err(Invalid::InstagramUnsupported)
+        );
+        assert_eq!(validate_instagram("instagram", Some(None), &two), Ok(()));
+        for g in TRIAL_GRADUATION {
+            assert_eq!(validate_instagram("instagram", Some(Some(g)), &one), Ok(()));
+            assert_eq!(
+                validate_instagram("instagram", Some(Some(g)), &two),
+                Err(Invalid::TrialReelNeedsOneVideo)
+            );
+        }
+        assert_eq!(
+            validate_instagram("instagram", Some(Some("manual")), &one),
+            Err(Invalid::InvalidTrialReel)
         );
     }
 

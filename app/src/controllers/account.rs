@@ -165,7 +165,7 @@ const TASK_COLS: &str = "id, title, notes, status, assignee_id, due_at, inbox_it
 const POST_COLS: &str = "id, number, social_set_id, platform, body, media, status, scheduled_at, \
     published_at, error, created_by, created_at, updated_at, group_id, thread, first_comment, \
     cover, tiktok, youtube, approval, approval_note, approval_by, approval_at, repeat, \
-    account_ids, media_alt, pinterest, utm";
+    account_ids, media_alt, pinterest, utm, instagram";
 const POST_SKIP: &str = "team_id, quota_reserved, fanned_out, lease_until";
 
 /// What an owner or admin gets of a team (`$1` is the team). Subscribers, recipients and runs

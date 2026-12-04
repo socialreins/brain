@@ -5,8 +5,10 @@
 use std::time::Duration;
 
 use reqwest::{Method, RequestBuilder, Url};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use utoipa::ToSchema;
 
 use super::{
     bluesky::{InboxError, PostError},
@@ -59,6 +61,23 @@ pub const FACEBOOK_TYPES: [&str; 5] = [
     "video/quicktime",
 ];
 pub const INSTAGRAM_TYPES: [&str; 3] = ["image/jpeg", "video/mp4", "video/quicktime"];
+
+/// An Instagram post's per-post settings. None, or no `trial_reel`, is a normal post.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InstagramOptions {
+    /// Publish the Reel as a trial reel, shown first only to non-followers, with this
+    /// `graduation_strategy`: `SS_PERFORMANCE` (Instagram shares it to followers if it performs
+    /// well) or `MANUAL` (it stays a trial until shared to followers in the Instagram app; the
+    /// API has no call for that).
+    pub trial_reel: Option<String>,
+}
+
+tokio::task_local! {
+    /// The trial reel graduation of the Instagram post published in this task
+    /// (`publish::publish_claimed` sets it from the post's `instagram` settings).
+    pub static TRIAL: Option<String>;
+}
 
 /// The Meta app (`META_APP_ID`, `META_APP_SECRET`) and the Graph API. No `Debug`: it holds the
 /// secret.
@@ -693,6 +712,17 @@ impl Meta {
             return Err(failed("This is not an Instagram account id."));
         }
         let path = format!("{ig}/media");
+        // `trial_params` is an object, sent as JSON in the form like Meta's other object fields.
+        let trial = TRIAL
+            .try_with(|t| t.clone())
+            .ok()
+            .flatten()
+            .map(|g| serde_json::json!({ "graduation_strategy": g }).to_string());
+        if trial.is_some() && !matches!(media, [one] if one.video) {
+            return Err(failed(
+                "A trial reel is a Reel: the post needs exactly one video. Turn Trial reel off or use one video.",
+            ));
+        }
         let mut top: Vec<(&str, &str)> = Vec::new();
         if !caption.is_empty() {
             top.push(("caption", caption));
@@ -705,6 +735,9 @@ impl Meta {
             [one] => {
                 if one.video {
                     top.extend([("media_type", "REELS"), ("video_url", one.url)]);
+                    if let Some(trial) = &trial {
+                        top.push(("trial_params", trial));
+                    }
                     // `cover_url`: a JPEG on a public server, used over any frame offset.
                     if let Some(cover) = cover {
                         top.push(("cover_url", cover));

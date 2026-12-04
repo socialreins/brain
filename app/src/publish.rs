@@ -3005,6 +3005,24 @@ async fn publish_claimed(
         Some(Ok(options)) => Some(options),
         None => None,
     };
+    let trial = match post
+        .instagram
+        .clone()
+        .map(serde_json::from_value::<meta::InstagramOptions>)
+    {
+        Some(Ok(o))
+            if o.trial_reel
+                .as_deref()
+                .is_none_or(|t| socialreins_core::post::TRIAL_GRADUATION.contains(&t)) =>
+        {
+            o.trial_reel.filter(|_| post.platform == "instagram")
+        }
+        None => None,
+        Some(_) => {
+            let msg = "The Instagram settings of this post could not be read. Open the post, choose them again and save it.";
+            return fail_target(db, id, msg).await;
+        }
+    };
     let with = (app, stored);
     let in_call = cover.as_ref().filter(|_| publisher.cover_in_publish());
     // A retried thread goes on from the parts already out: its root and saved parts stay.
@@ -3049,22 +3067,26 @@ async fn publish_claimed(
     let root = match resumed {
         Some(root) => root,
         None => {
-            let root = match send(
-                with,
-                publisher,
-                &account,
-                &secret,
-                (
-                    &body,
-                    (&media, &alt),
-                    in_call,
-                    tiktok.as_ref(),
-                    youtube.as_ref(),
-                    pinterest.as_ref(),
-                ),
-                None,
-            )
-            .await
+            let root = match meta::TRIAL
+                .scope(
+                    trial,
+                    send(
+                        with,
+                        publisher,
+                        &account,
+                        &secret,
+                        (
+                            &body,
+                            (&media, &alt),
+                            in_call,
+                            tiktok.as_ref(),
+                            youtube.as_ref(),
+                            pinterest.as_ref(),
+                        ),
+                        None,
+                    ),
+                )
+                .await
             {
                 Ok((remote, note)) => {
                     if let Some(h) = hold.as_mut() {
