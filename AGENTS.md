@@ -458,6 +458,14 @@ cargo run -p socialreins-brain
   (`metrics::reset`). Graph v26 refuses `/?ids=`, so `meta_counts` asks one id a call (and a Reel
   once more with a video node's fields); one post's error is its own.
   `GET /v1/analytics` sums in Postgres (`analytics::SCOPED`) and loads only the top posts.
+  `GET /v1/analytics/best-times?platform=&tz=[&social_set_id=][&account_id=]` (decision 0031 in ArchBoss) is read
+  only: it ranks day and hour slots (in `tz`) by the team's own published posts' likes, comments and shares together
+  (no reach or followers exist), from `post_metrics` rows read without error on posts 3 to 180 days old, at most the
+  newest 5000. One post is one row however many accounts it went to (the average of its targets' numbers, its earliest time).
+  Under 20 such posts nothing is suggested (`reason: too_few_posts`); a slot needs 3 posts and a median above the
+  median post's (so one viral post moves nothing; `no_clear_time` otherwise); `posts`, `from` and `to` say what it
+  rests on. The numbers are each target's last reading, and metrics stop refreshing 30 days after publishing.
+  Nothing is stored, no table or loop; the team, set token and set narrowing are the same as `GET /analytics`.
 - `app/src/feeds.rs` and `controllers/feeds.rs`: RSS and Atom feeds that post on their own
   (`feeds`, `feed_items`, at most 20 per team; owners, admins and full tokens write). `Fetcher`
   is the only way a feed is read: `public_url`, `PublicOnly`, at most 3 redirects each checked
