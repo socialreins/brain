@@ -43280,6 +43280,155 @@ mod teams {
                     assert!(schemas["Analytics"]["properties"]["by_day"].is_object());
                 }
 
+                /// A published Bluesky post `days` days ago at `hour` UTC, with `likes` read.
+                async fn on_day(
+                    db: &DatabaseConnection,
+                    at: (&str, &str),
+                    account: &str,
+                    (days, hour): (i64, i64),
+                    likes: &str,
+                ) -> Made {
+                    let when = format!(
+                        "date_trunc('day', now()) - interval '{days} days' + interval '{hour} hours'"
+                    );
+                    let m = published(db, at, account, "bluesky", &when).await;
+                    read_before(db, &m.target, 5, [likes, "0", "0", "NULL"]).await;
+                    m
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn best_times_come_from_the_teams_own_posts_and_say_what_they_rest_on() {
+                    let (s, db, _, base) = on_networks().await;
+                    let (cookie, team, set) = owner(&s, &db).await;
+                    let (other, other_team, other_set) = owner(&s, &db).await;
+                    let res = req(&s, Method::POST, "/v1/social-sets", &cookie)
+                        .json(&json!({"name": "Clients"}))
+                        .await;
+                    let clients = res.json::<Value>()["id"].as_str().unwrap().to_owned();
+                    let bsky = account(&db, &team, "bluesky", &base).await;
+                    let theirs = account(&db, &other_team, "bluesky", &base).await;
+                    let home = (team.as_str(), set.as_str());
+                    let read = |cookie: &str, query: &str| {
+                        let path = format!("/v1/analytics/best-times?platform=bluesky{query}");
+                        s.get(&path).add_header("cookie", cookie.to_owned())
+                    };
+
+                    // 19 posts is too few: no time, and the answer says how many it has.
+                    for d in 4..13 {
+                        on_day(&db, home, &bsky, (d, 9), "10").await;
+                        on_day(&db, home, &bsky, (d, 15), "1").await;
+                    }
+                    on_day(&db, home, &bsky, (13, 9), "10").await;
+                    let body = read(&cookie, "&tz=UTC").await.json::<Value>();
+                    assert_eq!(body["posts"], 19);
+                    assert_eq!(body["suggestions"], json!([]));
+                    assert_eq!(body["reason"], "too_few_posts");
+                    assert_eq!(body["min_posts"], 20);
+
+                    // The 20th post makes a suggestion, in the zone asked for.
+                    on_day(&db, home, &bsky, (13, 15), "1").await;
+                    // Not counted: too new, never read, read with an error, deleted, a second
+                    // team's (however popular), and a post of another network.
+                    on_day(&db, home, &bsky, (1, 3), "500").await;
+                    let unread = published(&db, home, &bsky, "bluesky", &ago(60 * 24 * 10)).await;
+                    exec(
+                        &db,
+                        format!(
+                            "INSERT INTO post_metrics (target_id, post_id, team_id, platform, \
+                             fetched_at) VALUES ('{}', '{}', '{team}', 'bluesky', now())",
+                            unread.target, unread.post
+                        ),
+                    )
+                    .await;
+                    let bad = on_day(&db, home, &bsky, (6, 3), "500").await;
+                    exec(
+                        &db,
+                        format!(
+                            "UPDATE post_metrics SET error = 'gone' WHERE target_id = '{}'",
+                            bad.target
+                        ),
+                    )
+                    .await;
+                    let dead = on_day(&db, home, &bsky, (7, 3), "500").await;
+                    exec(
+                        &db,
+                        format!(
+                            "UPDATE posts SET status = 'deleted' WHERE id = '{}'",
+                            dead.post
+                        ),
+                    )
+                    .await;
+                    let (other_home, _) = ((other_team.as_str(), other_set.as_str()), 0);
+                    for d in 4..34 {
+                        on_day(&db, other_home, &theirs, (d, 3), "900").await;
+                    }
+                    let body = read(&cookie, "&tz=UTC").await.json::<Value>();
+                    assert_eq!(body["posts"], 20);
+                    assert_eq!(body["reason"], Value::Null);
+                    let hours: Vec<_> = body["suggestions"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|x| (x["hour"].as_i64().unwrap(), x["average"].as_f64().unwrap()))
+                        .collect();
+                    assert!(!hours.is_empty() && hours.len() <= 3, "{hours:?}");
+                    assert!(hours.iter().all(|h| *h == (9, 10.0)), "{hours:?}");
+                    // 09:00 UTC is 15:00 in Dhaka (UTC+6, no clock change).
+                    let body = read(&cookie, "&tz=Asia/Dhaka").await.json::<Value>();
+                    assert!(body["suggestions"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .all(|x| x["hour"] == 15));
+                    assert_eq!(body["tz"], "Asia/Dhaka");
+                    let (from, to) = (body["from"].as_str().unwrap(), body["to"].as_str().unwrap());
+                    assert!(from < to, "{from} {to}");
+
+                    // The other team's own data stands on its own: 30 posts, all at 03:00.
+                    let body = read(&other, "&tz=UTC").await.json::<Value>();
+                    assert_eq!(body["posts"], 30);
+                    assert_eq!(body["reason"], "no_clear_time");
+
+                    // A set narrows it, an account narrows it, and a stranger's account gives none.
+                    let body = read(&cookie, &format!("&tz=UTC&social_set_id={clients}")).await;
+                    assert_eq!(body.json::<Value>()["posts"], 0);
+                    let body = read(&cookie, &format!("&tz=UTC&social_set_id={set}")).await;
+                    assert_eq!(body.json::<Value>()["posts"], 20);
+                    let body = read(&cookie, &format!("&tz=UTC&account_id={bsky}")).await;
+                    assert_eq!(body.json::<Value>()["posts"], 20);
+                    let body = read(&cookie, &format!("&tz=UTC&account_id={theirs}")).await;
+                    assert_eq!(body.json::<Value>()["posts"], 0);
+
+                    // A network with no metrics, a bad zone, a missing one and no sign-in.
+                    for (query, code) in [
+                        ("?platform=threads&tz=UTC", "unsupported_platform"),
+                        ("?platform=bluesky&tz=Mars/Base", "invalid_tz"),
+                        ("?platform=bluesky", "invalid_query"),
+                    ] {
+                        let path = format!("/v1/analytics/best-times{query}");
+                        let res = s.get(&path).add_header("cookie", cookie.clone()).await;
+                        assert_eq!(res.status_code(), 422, "{query}");
+                        assert_eq!(res.json::<Value>()["error"], code);
+                    }
+                    let path = "/v1/analytics/best-times?platform=bluesky&tz=UTC";
+                    assert_eq!(s.get(path).await.status_code(), 401);
+
+                    // A read-only token reads; a set token for another set sees none of this one's.
+                    let secret = |made: Value| made["secret"].as_str().unwrap().to_owned();
+                    let ro = json!({"name": "ro", "read_only": true});
+                    let ro = secret(make_token(&s, &cookie, ro).await);
+                    let res = bearer(&s, Method::GET, path, &ro).await;
+                    assert_eq!(res.json::<Value>()["posts"], 20);
+                    let cm = json!({"name": "cm", "social_set_id": clients});
+                    let cm = secret(make_token(&s, &cookie, cm).await);
+                    let res = bearer(&s, Method::GET, path, &cm).await;
+                    assert_eq!(res.json::<Value>()["posts"], 0);
+
+                    let doc = s.get("/openapi.json").await.json::<Value>();
+                    assert!(doc["paths"]["/analytics/best-times"]["get"].is_object());
+                }
+
                 #[tokio::test]
                 #[serial]
                 async fn a_refresh_reads_a_post_now_at_most_once_a_minute() {

@@ -1,6 +1,6 @@
 //! Analytics of the current team: the metrics `metrics.rs` keeps for published posts, summed
 //! over a range of days. Any member reads it, and so does a token (a set token for its set).
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use axum::{
     extract::{rejection::QueryRejection, Query, State},
@@ -8,7 +8,8 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::{Duration, NaiveDate, NaiveTime, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveTime, Timelike, Utc};
+use chrono_tz::Tz;
 use schemars::JsonSchema;
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter, Statement,
@@ -236,6 +237,229 @@ pub async fn get_analytics(app: &AppState, a: &Actor, q: AnalyticsQuery) -> Resp
     }
 }
 
+/// Fewer posts with numbers than this on a network and no time is suggested.
+const MIN_POSTS: usize = 20;
+/// A day and hour needs this many posts before it can be suggested.
+const MIN_SLOT: usize = 2;
+const SUGGEST: usize = 3;
+/// The newest this many posts are read, from at most `WINDOW_DAYS` back.
+const READ_LIMIT: i64 = 5000;
+const WINDOW_DAYS: i64 = 180;
+/// A post younger than this still collects its likes, so it is not compared yet.
+const SETTLE_DAYS: i64 = 3;
+
+#[derive(Deserialize, IntoParams, JsonSchema)]
+pub struct BestTimesQuery {
+    /// One of the platforms metrics are read from (`supported` of `GET /analytics`).
+    pub platform: String,
+    /// An IANA time zone, such as `Europe/Berlin`: the days and hours are read in it.
+    pub tz: String,
+    /// Only this set's posts; absent or the default set gives every set's.
+    pub social_set_id: Option<Uuid>,
+    /// Only the posts of this connected account.
+    pub account_id: Option<Uuid>,
+}
+
+#[derive(Debug, PartialEq, Serialize, ToSchema)]
+pub struct Slot {
+    /// 1 is Monday, 7 is Sunday.
+    pub weekday: u32,
+    /// 0 to 23, the hour the post went out.
+    pub hour: u32,
+    /// Posts in this day and hour.
+    pub posts: usize,
+    /// Their average likes, comments and shares together, to one decimal.
+    pub average: f64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct BestTimes {
+    pub platform: String,
+    pub tz: String,
+    /// Posts with numbers behind the answer.
+    pub posts: usize,
+    /// The first and last day of those posts, in `tz` (`YYYY-MM-DD`); null with none.
+    pub from: Option<String>,
+    pub to: Option<String>,
+    /// The posts needed before a time is suggested.
+    pub min_posts: usize,
+    /// Up to 3 days and hours, best first. Empty with a `reason`.
+    pub suggestions: Vec<Slot>,
+    /// `too_few_posts`: under `min_posts`. `no_clear_time`: enough posts but no day and hour
+    /// has 2 or more that beat the average.
+    pub reason: Option<&'static str>,
+}
+
+/// The days and hours (in `zone`) whose posts got more than the average post, from each post's
+/// time and its likes, comments and shares together. Only a slot with `MIN_SLOT` posts counts.
+fn best_slots(rows: &[(DateTime<Utc>, i64)], zone: Tz) -> Vec<Slot> {
+    let mut by: HashMap<(u32, u32), (usize, i64)> = HashMap::new();
+    for (at, n) in rows {
+        let t = at.with_timezone(&zone);
+        let e = by
+            .entry((t.weekday().number_from_monday(), t.hour()))
+            .or_default();
+        *e = (e.0 + 1, e.1 + n);
+    }
+    let mean = rows.iter().map(|r| r.1).sum::<i64>() as f64 / rows.len().max(1) as f64;
+    let mut slots: Vec<Slot> = by
+        .into_iter()
+        .filter(|(_, (n, _))| *n >= MIN_SLOT)
+        .map(|((weekday, hour), (posts, sum))| Slot {
+            weekday,
+            hour,
+            posts,
+            average: (sum as f64 / posts as f64 * 10.0).round() / 10.0,
+        })
+        .filter(|s| s.average > mean)
+        .collect();
+    slots.sort_by(|a, b| {
+        (b.average, b.posts, a.weekday, a.hour)
+            .partial_cmp(&(a.average, a.posts, b.weekday, b.hour))
+            .unwrap()
+    });
+    slots.truncate(SUGGEST);
+    slots
+}
+
+/// The days and hours a network's posts did best at, read from this team's own published posts
+/// with numbers (posts 3 to 180 days old, at most the newest 5000). Likes, comments and shares
+/// together, because no network here gives reach or followers. Nothing is suggested under 20
+/// posts, and nothing is invented: the answer says how many posts and which days it rests on.
+/// `422 unsupported_platform` or `invalid_tz`. Read only.
+#[utoipa::path(get, path = "/analytics/best-times", tag = "analytics",
+    security(("session" = []), ("api_token" = [])), params(BestTimesQuery),
+    responses((status = 200, body = BestTimes), (status = 401, body = Error),
+        (status = 422, body = Error)))]
+async fn best_times(
+    State(app): State<AppState>,
+    a: Actor,
+    q: Result<Query<BestTimesQuery>, QueryRejection>,
+) -> Response {
+    let Ok(Query(q)) = q else {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query").into_response();
+    };
+    if !SUPPORTED.contains(&q.platform.as_str()) {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, "unsupported_platform").into_response();
+    }
+    let Ok(zone) = q.tz.parse::<Tz>() else {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_tz").into_response();
+    };
+    let found = async {
+        let set = posts::narrowed(&app.db, &a, q.social_set_id).await?;
+        let sql = format!(
+            "SELECT t.published_at, COALESCE(m.likes, 0) + COALESCE(m.comments, 0) \
+               + COALESCE(m.shares, 0) AS engagement \
+             FROM post_metrics m JOIN post_targets t ON t.id = m.target_id \
+             JOIN posts p ON p.id = m.post_id \
+             WHERE p.team_id = $1 AND p.platform = $2 AND p.status = 'published' \
+               AND t.status = 'published' AND m.error IS NULL \
+               AND (m.likes IS NOT NULL OR m.comments IS NOT NULL OR m.shares IS NOT NULL) \
+               AND t.published_at >= now() - interval '{WINDOW_DAYS} days' \
+               AND t.published_at <= now() - interval '{SETTLE_DAYS} days' \
+               AND p.social_set_id IN (SELECT id FROM social_sets WHERE deleted_at IS NULL) \
+               AND ($3::uuid IS NULL OR p.social_set_id = $3) \
+               AND ($4::uuid IS NULL OR p.social_set_id = $4) \
+               AND ($5::uuid IS NULL OR t.social_account_id = $5) \
+             ORDER BY t.published_at DESC LIMIT {READ_LIMIT}"
+        );
+        let stmt = Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            sql,
+            [
+                a.team.id.into(),
+                q.platform.clone().into(),
+                a.set_id().into(),
+                set.into(),
+                q.account_id.into(),
+            ],
+        );
+        let mut rows = Vec::new();
+        for r in app.db.query_all_raw(stmt).await? {
+            rows.push((
+                r.try_get::<DateTime<Utc>>("", "published_at")?,
+                r.try_get::<i64>("", "engagement")?,
+            ));
+        }
+        Ok::<_, DbErr>(rows)
+    };
+    let rows = match found.await {
+        Ok(rows) => rows,
+        Err(e) => return internal(e, "best times"),
+    };
+    let local = |at: DateTime<Utc>| at.with_timezone(&zone).date_naive().to_string();
+    let suggestions = if rows.len() >= MIN_POSTS {
+        best_slots(&rows, zone)
+    } else {
+        Vec::new()
+    };
+    let reason = match (rows.len() >= MIN_POSTS, suggestions.is_empty()) {
+        (false, _) => Some("too_few_posts"),
+        (true, true) => Some("no_clear_time"),
+        _ => None,
+    };
+    Json(BestTimes {
+        platform: q.platform,
+        tz: q.tz,
+        posts: rows.len(),
+        from: rows.iter().map(|r| r.0).min().map(local),
+        to: rows.iter().map(|r| r.0).max().map(local),
+        min_posts: MIN_POSTS,
+        suggestions,
+        reason,
+    })
+    .into_response()
+}
+
 pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(show))
+    OpenApiRouter::new()
+        .routes(routes!(show))
+        .routes(routes!(best_times))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    fn at(day: u32, hour: u32) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 11, day, hour, 0, 0).unwrap()
+    }
+
+    #[test]
+    fn a_slot_needs_two_posts_and_must_beat_the_average() {
+        // Mon 2 Nov and Mon 9 Nov at 09:00 got 10 and 14; a lone Tuesday post got 100 (one post
+        // is no slot); the rest are quiet.
+        let mut rows = vec![(at(2, 9), 10), (at(9, 9), 14), (at(3, 9), 100)];
+        rows.extend((0..10).map(|i| (at(4 + i % 3, 15), 2)));
+        let got = best_slots(&rows, chrono_tz::UTC);
+        assert_eq!(
+            got,
+            vec![Slot {
+                weekday: 1,
+                hour: 9,
+                posts: 2,
+                average: 12.0
+            }]
+        );
+    }
+
+    #[test]
+    fn hours_are_read_in_the_zone_asked_for() {
+        let rows = vec![
+            (at(2, 23), 5),
+            (at(9, 23), 5),
+            (at(3, 12), 0),
+            (at(4, 12), 0),
+        ];
+        // 23:00 UTC on a Monday is Tuesday 08:00 in Tokyo.
+        let got = best_slots(&rows, chrono_tz::Asia::Tokyo);
+        assert_eq!((got[0].weekday, got[0].hour), (2, 8));
+    }
+
+    #[test]
+    fn nothing_stands_out_when_every_slot_is_the_same() {
+        let rows: Vec<_> = (0..10).map(|i| (at(2 + i % 2, 9), 4)).collect();
+        assert!(best_slots(&rows, chrono_tz::UTC).is_empty());
+    }
 }
