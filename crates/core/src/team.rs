@@ -157,6 +157,8 @@ pub const RESERVED_SLUGS: &[&str] = &[
     "privacy",
     "profile",
     "queue",
+    "r",
+    "review",
     "robots",
     "root",
     "security",

@@ -74,6 +74,13 @@ pub struct AppState {
     pub page_limiter: Arc<RateLimiter>,
     /// A link in bio's redirect (`/public/bio/{handle}/go/{link}`), per IP.
     pub bio_go_limiter: Arc<RateLimiter>,
+    /// Client review links (`controllers/review.rs`): a visitor's reads and answers per IP, a
+    /// link's own reads and answers per hour, and a person's new links per hour.
+    pub review_read_limiter: Arc<RateLimiter>,
+    pub review_decide_limiter: Arc<RateLimiter>,
+    pub review_link_read_limiter: Arc<RateLimiter>,
+    pub review_link_decide_limiter: Arc<RateLimiter>,
+    pub review_make_limiter: Arc<RateLimiter>,
     /// Per-IP limit on `GET /v1/public/testimonials/{team}`, a team's public wall.
     pub wall_limiter: Arc<RateLimiter>,
     /// Per-IP limit on `GET /v1/public/image`, which fetches an image for a public page's visitor.
@@ -166,6 +173,23 @@ impl AppState {
             )),
             page_limiter: Arc::new(RateLimiter::per_minute("page", 120)),
             bio_go_limiter: Arc::new(RateLimiter::per_minute("bio-go", 60)),
+            review_read_limiter: Arc::new(RateLimiter::per_minute("review-read", 60)),
+            review_decide_limiter: Arc::new(RateLimiter::per_minute("review-decide", 20)),
+            review_link_read_limiter: Arc::new(RateLimiter::new(
+                "review-link-read",
+                600,
+                std::time::Duration::from_secs(3600),
+            )),
+            review_link_decide_limiter: Arc::new(RateLimiter::new(
+                "review-link-decide",
+                60,
+                std::time::Duration::from_secs(3600),
+            )),
+            review_make_limiter: Arc::new(RateLimiter::new(
+                "review-make",
+                30,
+                std::time::Duration::from_secs(3600),
+            )),
             wall_limiter: Arc::new(RateLimiter::per_minute("wall", 120)),
             image_limiter: Arc::new(RateLimiter::per_minute("image", 600)),
             slug_check_limiter: Arc::new(RateLimiter::per_minute("slug-check", 120)),

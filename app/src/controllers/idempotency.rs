@@ -73,13 +73,13 @@ fn kept(status: StatusCode) -> bool {
 }
 
 /// Whether a route's answer may be stored for replay. Every route stores, except the ones whose
-/// answer carries a secret or another one-time value: `POST /api-tokens` (the bearer secret) and
-/// `PUT /team/webhook` (the signing secret, once). Passkey challenges live under `/auth`, outside
+/// answer carries a secret or another one-time value: `POST /api-tokens` (the bearer secret),
+/// `POST /review-links` (the link's token) and `PUT /team/webhook` (the signing secret, once). Passkey challenges live under `/auth`, outside
 /// this layer. Stored, a secret would sit in `response_body` for 30 days, readable by every token
 /// of the team through `GET /idempotency/{key}`.
 fn stores(method: &Method, path: &str) -> bool {
     let path = path.strip_prefix("/v1").unwrap_or(path);
-    !((method == Method::POST && path == "/api-tokens")
+    !((method == Method::POST && (path == "/api-tokens" || path == "/review-links"))
         || (method == Method::PUT && path == "/team/webhook"))
 }
 

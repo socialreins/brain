@@ -229,6 +229,15 @@ pub const TEAM_PARTS: &[Part] = &[
     keyed(part("post_labels", "post_labels", "post_id, label_id", "team_id",
         "post_id IN (SELECT id FROM posts WHERE team_id = $1)"),
         "post_id::text || label_id::text"),
+    // The token's hash is left out: it is a secret in the database, not the team's to take away.
+    part("review_links", "review_links", "id, name, created_by, expires_at, revoked_at, created_at",
+        "team_id, token_hash", TEAM),
+    part("review_items", "review_items", "id, link_id, post_id", "",
+        "link_id IN (SELECT id FROM review_links WHERE team_id = $1)"),
+    // What a client said, without the fingerprint (an internal value).
+    part("review_decisions", "review_decisions",
+        "id, link_id, item_id, post_id, decision, comment, created_at", "seen",
+        "link_id IN (SELECT id FROM review_links WHERE team_id = $1)"),
     part("public_pages", "post_pages",
         "id, subject, code, details, enabled, created_at, updated_at, taken_down_at", "team_id",
         TEAM),
