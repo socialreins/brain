@@ -34,6 +34,7 @@ use crate::{
         api_tokens::{read_only_token, Actor},
         connections,
         feeds::{self, FeedId, FeedInput},
+        labels,
         library::{self, MediaInput, MediaQuery, SnippetInput, SnippetQuery},
         lists::{self, AddPost, ListInput, Order},
         numbered::Ref,
@@ -191,6 +192,7 @@ fn specs() -> Vec<(&'static str, &'static str, Value, bool)> {
         ("reorder-list", "Reorders a list: post_ids holds every post of the list, each once. Same as PUT /v1/lists/{id}/order.", schema::<Reorder>(), false),
         ("list-media", "The team's media library (saved media URLs), newest first, a page at a time; q searches names and URLs. Same as GET /v1/media-library.", schema::<MediaQuery>(), true),
         ("add-media", "Adds an https media URL to the team's media library, named by its last path segment unless name is given. Same as POST /v1/media-library.", schema::<MediaInput>(), false),
+        ("list-labels", "The team's post labels (name and colour) by name; put them on a post with label_ids in create-post, create-post-group and update-post, and filter list-posts and get-analytics by label_id. Same as GET /v1/labels.", schema::<NoArgs>(), true),
         ("list-feeds", "The team's RSS and Atom feeds, which post their new items on their own. Same as GET /v1/feeds.", schema::<NoArgs>(), true),
         ("add-feed", "Adds an RSS or Atom feed (https URL) whose new items are posted to the given platforms of a set: mode draft, queue or now; template with {title}, {link} and {summary}. The items it holds now are not posted. Same as POST /v1/feeds.", schema::<FeedInput>(), false),
         ("remove-feed", "Removes a feed; the posts it made stay. Same as DELETE /v1/feeds/{id}.", schema::<FeedId>(), false),
@@ -363,6 +365,7 @@ async fn run(app: &AppState, a: &Actor, name: &str, v: Value) -> Option<Response
             Some(m) => library::add_media(app, a, m).await,
             None => invalid("invalid_body"),
         },
+        "list-labels" => labels::list_labels(app, a).await,
         "list-feeds" => feeds::list_feeds(app, a).await,
         "add-feed" => match args(v) {
             Some(f) => feeds::add_feed(app, a, f).await,

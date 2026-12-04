@@ -224,6 +224,7 @@ async fn copy(
         tracing::warn!(post = %p.id, "team at its post cap: repeat ends");
         return post_mail::queue(txn, p.id, post_mail::Kind::RepeatEnded).await;
     }
+    let from = p.id;
     let copy = posts::ActiveModel {
         id: Set(Uuid::now_v7()),
         // The column's identity gives the copy its own; `reset_all` would copy the original's.
@@ -240,7 +241,9 @@ async fn copy(
         updated_at: Set(now.fixed_offset()),
         ..p.into_active_model().reset_all()
     };
-    posts::Entity::insert(copy).exec(txn).await.map(|_| ())
+    let made = posts::Entity::insert(copy).exec_with_returning(txn).await?;
+    // The series keeps its labels: the copy is made by the scheduler, not by a person's edit.
+    crate::controllers::labels::copy(txn, from, made.id).await
 }
 
 #[cfg(test)]
