@@ -40,6 +40,8 @@ pub struct AnalyticsQuery {
     pub from: Option<String>,
     /// The last day, `YYYY-MM-DD` in UTC. Default: today. At most 366 days from `from`.
     pub to: Option<String>,
+    /// Only the posts that carry this label (`GET /labels`).
+    pub label_id: Option<Uuid>,
 }
 
 /// Sums over posts; a number a platform does not give counts as 0.
@@ -123,7 +125,7 @@ async fn show(
 }
 
 /// The caller's published posts of the range, each with the numbers of its targets together.
-/// `$4` is a set token's set and `$5` the set asked for; either may be null.
+/// `$4` is a set token's set, `$5` the set asked for and `$6` a label; each may be null.
 const SCOPED: &str = "WITH scoped AS (SELECT p.id, p.platform, p.published_at, \
     COALESCE(sum(m.likes), 0)::bigint AS likes, COALESCE(sum(m.comments), 0)::bigint AS comments, \
     COALESCE(sum(m.shares), 0)::bigint AS shares, COALESCE(sum(m.views), 0)::bigint AS views \
@@ -133,6 +135,8 @@ const SCOPED: &str = "WITH scoped AS (SELECT p.id, p.platform, p.published_at, \
       AND p.social_set_id IN (SELECT id FROM social_sets WHERE deleted_at IS NULL) \
       AND ($4::uuid IS NULL OR p.social_set_id = $4) \
       AND ($5::uuid IS NULL OR p.social_set_id = $5) \
+      AND ($6::uuid IS NULL OR EXISTS (SELECT 1 FROM post_labels pl \
+           WHERE pl.post_id = p.id AND pl.label_id = $6)) \
     GROUP BY p.id)";
 
 /// The body of `GET /analytics`, shared with the MCP `get-analytics` tool. The sums are
@@ -155,6 +159,7 @@ pub async fn get_analytics(app: &AppState, a: &Actor, q: AnalyticsQuery) -> Resp
                     end.into(),
                     a.set_id().into(),
                     set.into(),
+                    q.label_id.into(),
                 ],
             )
         };

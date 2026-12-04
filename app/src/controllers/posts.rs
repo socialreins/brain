@@ -35,6 +35,7 @@ use super::{
     auth::{internal, Body},
     connections::live_sets,
     idempotency::IDEMPOTENCY,
+    labels::{self, labels_of, Label},
     library,
     lists::{self, lists_of, ListRef},
     queue,
@@ -219,6 +220,8 @@ pub struct Post {
     pub accounts: Vec<PostAccount>,
     /// The lists the post is in, with its position (its "Part N") in each.
     pub lists: Vec<ListRef>,
+    /// The team's labels on the post, by name (`GET /labels`).
+    pub labels: Vec<Label>,
 }
 
 /// One account a post goes (or went) to.
@@ -443,6 +446,11 @@ pub struct PostInput {
     pub list_id: Option<Uuid>,
     /// With `list_id`: the 1-based position; absent appends.
     pub position: Option<i32>,
+    /// The labels of the post (`GET /labels`): up to 10 of the team's, each once. `[]` or
+    /// absent on a create: none. Absent on an update keeps the post's labels; `[]` takes them
+    /// off. Not a rule of any network: a label never changes how the post publishes. Another
+    /// team's label, or one that does not exist, is `422 invalid_labels`.
+    pub label_ids: Option<Vec<Uuid>>,
 }
 
 #[derive(Deserialize, IntoParams, JsonSchema)]
@@ -461,6 +469,8 @@ pub struct PostQuery {
     pub approval: Option<String>,
     /// `true`: only posts with a repeat rule; `false`: only posts without one.
     pub repeat: Option<bool>,
+    /// Only the posts that carry this label (`GET /labels`).
+    pub label_id: Option<Uuid>,
     /// At most this many posts, 1 to 2000 (the default).
     pub limit: Option<u64>,
     /// `asc` (default): by `scheduled_at`, soonest first, unscheduled last. `desc`: the reverse, so
@@ -529,6 +539,8 @@ pub struct PostGroupInput {
     pub pinterest: Option<pinterest::Options>,
     /// As in `POST /posts`, for every post unless its override has one.
     pub utm: Option<crate::utm::Template>,
+    /// As in `POST /posts`, for every post.
+    pub label_ids: Option<Vec<Uuid>>,
     /// As in `POST /posts`, for every post.
     pub scheduled_at: Option<DateTime<FixedOffset>>,
     /// As in `POST /posts`: the group takes one slot, every post its time.
@@ -776,6 +788,7 @@ fn post_json(
     targets: Vec<Target>,
     accounts: Vec<PostAccount>,
     lists: Vec<ListRef>,
+    labels: Vec<Label>,
 ) -> Post {
     Post {
         id: p.id,
@@ -812,6 +825,7 @@ fn post_json(
         targets,
         accounts,
         lists,
+        labels,
     }
 }
 
@@ -919,18 +933,24 @@ pub(crate) async fn posts_json(
     let mut targets = targets_of(db, &ids).await?;
     let mut accounts = accounts_of(db, a.team.id, &rows, &targets).await?;
     let mut in_lists = lists_of(db, a, &ids).await?;
+    let mut labelled = labels_of(db, &ids).await?;
     Ok(rows
         .into_iter()
         .map(|p| {
             let t = targets.remove(&p.id).unwrap_or_default();
             let c = accounts.remove(&p.id).unwrap_or_default();
             let l = in_lists.remove(&p.id).unwrap_or_default();
-            post_json(p, t, c, l)
+            let b = labelled.remove(&p.id).unwrap_or_default();
+            post_json(p, t, c, l, b)
         })
         .collect())
 }
 
-async fn one_json(db: &impl ConnectionTrait, a: &Actor, p: posts::Model) -> Result<Post, DbErr> {
+pub(crate) async fn one_json(
+    db: &impl ConnectionTrait,
+    a: &Actor,
+    p: posts::Model,
+) -> Result<Post, DbErr> {
     let mut one = posts_json(db, a, vec![p]).await?;
     Ok(one.remove(0))
 }
@@ -1666,6 +1686,12 @@ pub async fn list_posts(app: &AppState, a: &Actor, q: PostQuery) -> Response {
         if let Some(approval) = &q.approval {
             sel = sel.filter(posts::Column::Approval.eq(approval));
         }
+        if let Some(label) = q.label_id {
+            sel = sel.filter(sea_orm::sea_query::Expr::cust_with_values(
+                "EXISTS (SELECT 1 FROM post_labels pl WHERE pl.post_id = posts.id AND pl.label_id = $1)",
+                [label],
+            ));
+        }
         if let Some(repeats) = q.repeat {
             let rule = posts::Column::Repeat;
             sel = sel.filter(if repeats {
@@ -2109,6 +2135,7 @@ fn stand_in(input: &PostInput) -> PostInput {
         queue: false,
         list_id: input.list_id,
         position: input.position,
+        label_ids: input.label_ids.clone(),
     }
 }
 
@@ -2156,6 +2183,11 @@ async fn store(
     }
     if let Some(list) = input.list_id {
         if let Err(res) = lists::place(txn, a, list, &p, input.position).await? {
+            return Ok(Err(res));
+        }
+    }
+    if let Some(ids) = &input.label_ids {
+        if let Err(res) = labels::attach(txn, a, p.id, ids).await? {
             return Ok(Err(res));
         }
     }
@@ -2328,6 +2360,7 @@ pub(crate) async fn create_group_guarded(
                     queue: false,
                     list_id: input.list_id,
                     position: input.position,
+                    label_ids: input.label_ids.clone(),
                 }
             })
             .collect();
@@ -2609,6 +2642,11 @@ pub async fn update_post(app: &AppState, a: &Actor, id: Uuid, mut input: PostInp
                 return Ok(Err(not_found()));
             };
             if let Err(res) = lists::place(&txn, a, list, &p, input.position).await? {
+                return Ok(Err(res));
+            }
+        }
+        if let Some(ids) = &input.label_ids {
+            if let Err(res) = labels::attach(&txn, a, id, ids).await? {
                 return Ok(Err(res));
             }
         }

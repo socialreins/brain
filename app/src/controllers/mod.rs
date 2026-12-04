@@ -26,6 +26,7 @@ pub mod idempotency;
 pub mod image;
 pub mod inbox;
 pub mod inbox_actions;
+pub mod labels;
 pub mod library;
 pub mod linkedin;
 pub mod lists;
@@ -152,6 +153,7 @@ fn api() -> OpenApiRouter<AppState> {
         .merge(subscribers::api())
         .merge(idempotency::api())
         .merge(lists::api())
+        .merge(labels::api())
         .merge(library::media_api())
         // A raw file body, streamed and capped by `Media::put_stream`, not by a body limit.
         .merge(uploads::api())
