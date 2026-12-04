@@ -41,6 +41,7 @@ pub mod passkeys;
 pub mod pinterest;
 pub mod posts;
 pub mod queue;
+pub mod review;
 pub mod review_login;
 pub mod social_sets;
 pub mod stripe;
@@ -154,6 +155,7 @@ fn api() -> OpenApiRouter<AppState> {
         .merge(idempotency::api())
         .merge(lists::api())
         .merge(labels::api())
+        .merge(review::api())
         .merge(library::media_api())
         // A raw file body, streamed and capped by `Media::put_stream`, not by a body limit.
         .merge(uploads::api())
@@ -177,7 +179,7 @@ fn api() -> OpenApiRouter<AppState> {
 }
 
 /// The request span. Logs the path only (no query), with the token in `/auth/magic/{token}`,
-/// `/v1/invitations/{token}`, `/review-login/{token}` and `/media/{name}` replaced, so a
+/// `/v1/invitations/{token}`, `/v1/public/review/{token}`, `/review-login/{token}` and `/media/{name}` replaced, so a
 /// sign-in, invitation, review login or media link never reaches the log.
 /// Headers are not logged, so neither is an API token's `Authorization` header.
 fn span(req: &axum::http::Request<axum::body::Body>) -> tracing::Span {
@@ -193,6 +195,8 @@ fn logged_path(path: &str) -> &str {
         "/v1/invitations/{token}"
     } else if path.starts_with("/review-login/") {
         "/review-login/{token}"
+    } else if path.starts_with("/v1/public/review/") {
+        "/v1/public/review/{token}"
     } else if path.starts_with("/media/") {
         "/media/{name}"
     } else {

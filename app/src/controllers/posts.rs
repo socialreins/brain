@@ -222,6 +222,9 @@ pub struct Post {
     pub lists: Vec<ListRef>,
     /// The team's labels on the post, by name (`GET /labels`).
     pub labels: Vec<Label>,
+    /// What the client said on a review link (decision 0032), while it still matches the post:
+    /// `null` when no link was answered or the post was edited since. Advice, not an approval.
+    pub client_review: Option<super::review::ClientReview>,
 }
 
 /// One account a post goes (or went) to.
@@ -789,6 +792,7 @@ fn post_json(
     accounts: Vec<PostAccount>,
     lists: Vec<ListRef>,
     labels: Vec<Label>,
+    client_review: Option<super::review::ClientReview>,
 ) -> Post {
     Post {
         id: p.id,
@@ -826,6 +830,7 @@ fn post_json(
         accounts,
         lists,
         labels,
+        client_review,
     }
 }
 
@@ -934,6 +939,7 @@ pub(crate) async fn posts_json(
     let mut accounts = accounts_of(db, a.team.id, &rows, &targets).await?;
     let mut in_lists = lists_of(db, a, &ids).await?;
     let mut labelled = labels_of(db, &ids).await?;
+    let mut reviewed = super::review::reviews_of(db, &ids).await?;
     Ok(rows
         .into_iter()
         .map(|p| {
@@ -941,7 +947,8 @@ pub(crate) async fn posts_json(
             let c = accounts.remove(&p.id).unwrap_or_default();
             let l = in_lists.remove(&p.id).unwrap_or_default();
             let b = labelled.remove(&p.id).unwrap_or_default();
-            post_json(p, t, c, l, b)
+            let r = reviewed.remove(&p.id);
+            post_json(p, t, c, l, b, r)
         })
         .collect())
 }

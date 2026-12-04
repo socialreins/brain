@@ -13745,6 +13745,477 @@ mod teams {
                 }
             }
 
+            mod review_links {
+                use super::*;
+                use sea_orm::ConnectionTrait;
+
+                struct Team {
+                    owner: String,
+                    member: String,
+                    team_id: String,
+                    set: String,
+                }
+
+                async fn team(s: &TestServer, db: &DatabaseConnection) -> Team {
+                    let (owner, team_id, _) = owner_with_account(s, db).await;
+                    let (member, _) = joined(s, db, &team_id, "member").await;
+                    let set = default_set(db, &team_id).await.to_string();
+                    Team {
+                        owner,
+                        member,
+                        team_id,
+                        set,
+                    }
+                }
+
+                async fn draft(s: &TestServer, t: &Team, body: &str) -> String {
+                    let res = create(s, &t.member, input(&t.set, body, None)).await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    id_of(&res)
+                }
+
+                async fn link(s: &TestServer, cookie: &str, posts: &[&String]) -> (String, String) {
+                    let res = req(s, Method::POST, "/v1/review-links", cookie)
+                        .json(&json!({"name": "June", "post_ids": posts}))
+                        .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let v = res.json::<Value>();
+                    (
+                        v["link"]["id"].as_str().unwrap().to_owned(),
+                        v["token"].as_str().unwrap().to_owned(),
+                    )
+                }
+
+                fn open(s: &TestServer, token: &str) -> TestRequest {
+                    s.get(&format!("/v1/public/review/{token}"))
+                }
+
+                fn answer(s: &TestServer, token: &str, item: &str, body: Value) -> TestRequest {
+                    s.post(&format!("/v1/public/review/{token}/posts/{item}/decision"))
+                        .json(&body)
+                }
+
+                /// The first post of the page: `(item id, version)`.
+                async fn first(s: &TestServer, token: &str) -> (String, String) {
+                    let page = open(s, token).await.json::<Value>();
+                    let p = &page["posts"][0];
+                    (
+                        p["id"].as_str().unwrap().to_owned(),
+                        p["version"].as_str().unwrap().to_owned(),
+                    )
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_member_makes_a_link_and_a_stranger_reads_only_its_posts() {
+                    let (s, db, _) = on_mock().await;
+                    let t = team(&s, &db).await;
+                    let other = team(&s, &db).await;
+                    let a = draft(&s, &t, "first words").await;
+                    let b = draft(&s, &t, "second words").await;
+                    let _left_out = draft(&s, &t, "not shared").await;
+                    let foreign = draft(&s, &other, "theirs").await;
+                    let (id, token) = link(&s, &t.member, &[&a, &b]).await;
+                    assert_eq!(token.len(), 64);
+                    // Only the token's hash is kept.
+                    let kept = db
+                        .query_one_raw(sea_orm::Statement::from_string(
+                            sea_orm::DbBackend::Postgres,
+                            format!("SELECT token_hash FROM review_links WHERE id = '{id}'"),
+                        ))
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .try_get::<String>("", "token_hash")
+                        .unwrap();
+                    assert_ne!(kept, token);
+                    assert_eq!(kept, socialreins_core::token::hash(&token));
+                    let res = open(&s, &token).await;
+                    res.assert_status_ok();
+                    assert_eq!(res.header("cache-control"), "no-store");
+                    assert_eq!(res.header("referrer-policy"), "no-referrer");
+                    assert!(res
+                        .header("x-robots-tag")
+                        .to_str()
+                        .unwrap()
+                        .contains("noindex"));
+                    let page = res.json::<Value>();
+                    assert_eq!(page["name"], "June");
+                    let posts = page["posts"].as_array().unwrap();
+                    assert_eq!(posts.len(), 2);
+                    let text = page.to_string();
+                    for secret in [&a, &b, &t.team_id, &t.set, "not shared", "theirs"] {
+                        assert!(!text.contains(secret), "{secret} leaked: {text}");
+                    }
+                    let bodies: Vec<_> =
+                        posts.iter().map(|p| p["body"].as_str().unwrap()).collect();
+                    assert!(bodies.contains(&"first words") && bodies.contains(&"second words"));
+                    // Someone else's post, or no post, cannot be put on a link.
+                    for ids in [vec![&foreign], vec![&a, &foreign], vec![]] {
+                        let res = req(&s, Method::POST, "/v1/review-links", &t.owner)
+                            .json(&json!({"name": "x", "post_ids": ids}))
+                            .await;
+                        assert_eq!(res.status_code(), 422, "{}", res.text());
+                        assert_eq!(res.json::<Value>()["error"], "invalid_link");
+                    }
+                    // The other team sees nothing of it.
+                    let res = req(&s, Method::GET, "/v1/review-links", &other.owner).await;
+                    assert_eq!(res.json::<Value>(), json!([]));
+                    for method in [Method::GET, Method::DELETE] {
+                        let res =
+                            req(&s, method, &format!("/v1/review-links/{id}"), &other.owner).await;
+                        assert_eq!(res.status_code(), 404);
+                    }
+                    open(&s, &token).await.assert_status_ok();
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn tokens_that_are_not_an_open_link_get_the_same_404() {
+                    let (s, db, _) = on_mock().await;
+                    let t = team(&s, &db).await;
+                    let a = draft(&s, &t, "hi").await;
+                    let (id, token) = link(&s, &t.member, &[&a]).await;
+                    let (_, item_version) = first(&s, &token).await;
+                    let (revoked_id, revoked) = link(&s, &t.member, &[&a]).await;
+                    let (_, expired) = link(&s, &t.member, &[&a]).await;
+                    db.execute_unprepared(&format!(
+                        "UPDATE review_links SET expires_at = now() - interval '1 minute' \
+                         WHERE token_hash = '{}'",
+                        socialreins_core::token::hash(&expired)
+                    ))
+                    .await
+                    .unwrap();
+                    let res = req(
+                        &s,
+                        Method::DELETE,
+                        &format!("/v1/review-links/{revoked_id}"),
+                        &t.member,
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 204);
+                    let res = req(
+                        &s,
+                        Method::DELETE,
+                        &format!("/v1/review-links/{revoked_id}"),
+                        &t.member,
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 204);
+                    let unknown = "0".repeat(64);
+                    let upper = token.to_uppercase();
+                    let mut bodies = Vec::new();
+                    for t in [&revoked, &expired, &unknown, &upper, &"abc".to_owned()] {
+                        let res = open(&s, t).await;
+                        assert_eq!(res.status_code(), 404, "{t}");
+                        bodies.push(res.text());
+                    }
+                    assert!(bodies.windows(2).all(|w| w[0] == w[1]));
+                    let item = uuid::Uuid::now_v7().to_string();
+                    let res = answer(
+                        &s,
+                        &revoked,
+                        &item,
+                        json!({"decision": "approved", "version": item_version}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 404);
+                    // The live link is untouched, and the list says which is which.
+                    open(&s, &token).await.assert_status_ok();
+                    let list = req(&s, Method::GET, "/v1/review-links", &t.owner)
+                        .await
+                        .json::<Value>();
+                    let status = |id: &str| {
+                        list.as_array()
+                            .unwrap()
+                            .iter()
+                            .find(|l| l["id"] == id)
+                            .unwrap()["status"]
+                            .clone()
+                    };
+                    assert_eq!(status(&id), "open");
+                    assert_eq!(status(&revoked_id), "revoked");
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_client_answers_and_the_team_sees_it_until_the_post_is_edited() {
+                    let (s, db, _) = on_mock().await;
+                    let t = team(&s, &db).await;
+                    let a = draft(&s, &t, "first words").await;
+                    let (id, token) = link(&s, &t.member, &[&a]).await;
+                    let (item, version) = first(&s, &token).await;
+                    // Changes need words; no word is longer than 1000 characters or has controls.
+                    for bad in [
+                        json!({"decision": "changes", "version": version}),
+                        json!({"decision": "changes", "version": version, "comment": "  "}),
+                        json!({"decision": "approved", "version": version, "comment": "x".repeat(1001)}),
+                        json!({"decision": "approved", "version": version, "comment": "a\u{0}b"}),
+                        json!({"decision": "published", "version": version}),
+                        json!({"decision": "approved", "version": "nope"}),
+                    ] {
+                        let res = answer(&s, &token, &item, bad.clone()).await;
+                        assert_eq!(res.status_code(), 422, "{bad}: {}", res.text());
+                    }
+                    let res = answer(&s, &token, &item, json!({"decision": "changes", "version": version, "comment": "<b>Date</b> is wrong"})).await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    assert_eq!(res.json::<Value>()["decision"], "changes");
+                    let page = open(&s, &token).await.json::<Value>();
+                    assert_eq!(page["posts"][0]["decision"], "changes");
+                    assert_eq!(page["posts"][0]["comment"], "<b>Date</b> is wrong");
+                    let p = get_post(&s, &t.owner, &a).await;
+                    assert_eq!(p["client_review"]["decision"], "changes");
+                    assert_eq!(p["client_review"]["comment"], "<b>Date</b> is wrong");
+                    let detail = req(
+                        &s,
+                        Method::GET,
+                        &format!("/v1/review-links/{id}"),
+                        &t.member,
+                    )
+                    .await
+                    .json::<Value>();
+                    assert_eq!(
+                        (detail["posts"].clone(), detail["changes"].clone()),
+                        (json!(1), json!(1))
+                    );
+                    assert_eq!(detail["items"][0]["decision"], "changes");
+                    // The client changes their mind: the newest answer counts.
+                    answer(
+                        &s,
+                        &token,
+                        &item,
+                        json!({"decision": "approved", "version": version}),
+                    )
+                    .await
+                    .assert_status_ok();
+                    assert_eq!(
+                        get_post(&s, &t.owner, &a).await["client_review"]["decision"],
+                        "approved"
+                    );
+                    // An edit voids the answer, and an answer to the old version is refused.
+                    let res = req(&s, Method::PUT, &format!("/v1/posts/{a}"), &t.member)
+                        .json(&input(&t.set, "first words, changed", None))
+                        .await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    assert_eq!(
+                        get_post(&s, &t.owner, &a).await["client_review"],
+                        Value::Null
+                    );
+                    let page = open(&s, &token).await.json::<Value>();
+                    assert_eq!(page["posts"][0]["decision"], Value::Null);
+                    assert_eq!(page["posts"][0]["changed"], true);
+                    let res = answer(
+                        &s,
+                        &token,
+                        &item,
+                        json!({"decision": "approved", "version": version}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 409);
+                    assert_eq!(res.json::<Value>()["error"], "changed");
+                    let detail = req(
+                        &s,
+                        Method::GET,
+                        &format!("/v1/review-links/{id}"),
+                        &t.member,
+                    )
+                    .await
+                    .json::<Value>();
+                    assert_eq!(detail["items"][0]["stale"], true);
+                    // Answering the new version counts again.
+                    let (_, now) = first(&s, &token).await;
+                    assert_ne!(now, version);
+                    answer(
+                        &s,
+                        &token,
+                        &item,
+                        json!({"decision": "approved", "version": now}),
+                    )
+                    .await
+                    .assert_status_ok();
+                    assert_eq!(
+                        get_post(&s, &t.owner, &a).await["client_review"]["decision"],
+                        "approved"
+                    );
+                    // A label is not an edit.
+                    let res = req(&s, Method::POST, "/v1/labels", &t.owner)
+                        .json(&json!({"name": "Launch"}))
+                        .await;
+                    let label = res.json::<Value>()["id"].as_str().unwrap().to_owned();
+                    req(&s, Method::PUT, &format!("/v1/posts/{a}/labels"), &t.member)
+                        .json(&json!({"label_ids": [label]}))
+                        .await
+                        .assert_status_ok();
+                    assert_eq!(
+                        get_post(&s, &t.owner, &a).await["client_review"]["decision"],
+                        "approved"
+                    );
+                    // Each answer is logged with its link and time.
+                    let n = db
+                        .query_one_raw(sea_orm::Statement::from_string(
+                            sea_orm::DbBackend::Postgres,
+                            format!("SELECT count(*) AS n FROM review_decisions WHERE link_id = '{id}' AND created_at IS NOT NULL"),
+                        ))
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .try_get::<i64>("", "n")
+                        .unwrap();
+                    assert_eq!(n, 3);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_link_never_touches_the_post_or_its_approval() {
+                    let (s, db, _) = on_mock().await;
+                    let t = team(&s, &db).await;
+                    req(&s, Method::PATCH, "/v1/team", &t.owner)
+                        .json(&json!({"require_approval": true}))
+                        .await
+                        .assert_status_ok();
+                    let at = (Utc::now() + Duration::hours(2)).to_rfc3339();
+                    let res = create(&s, &t.member, input(&t.set, "waiting", Some(&at))).await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let a = id_of(&res);
+                    let before = get_post(&s, &t.owner, &a).await;
+                    assert_eq!(before["approval"], "pending");
+                    let (_, token) = link(&s, &t.member, &[&a]).await;
+                    let (item, version) = first(&s, &token).await;
+                    answer(
+                        &s,
+                        &token,
+                        &item,
+                        json!({"decision": "approved", "version": version}),
+                    )
+                    .await
+                    .assert_status_ok();
+                    let after = get_post(&s, &t.owner, &a).await;
+                    // The client's word is advice: the team's approval and the post are as they were.
+                    for field in [
+                        "approval",
+                        "approval_by",
+                        "approval_at",
+                        "approval_note",
+                        "status",
+                        "updated_at",
+                        "scheduled_at",
+                        "body",
+                    ] {
+                        assert_eq!(before[field], after[field], "{field}");
+                    }
+                    assert_eq!(after["client_review"]["decision"], "approved");
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_post_that_left_review_is_closed_and_answers_are_capped() {
+                    let (s, db, _) = on_mock().await;
+                    let t = team(&s, &db).await;
+                    let a = draft(&s, &t, "one").await;
+                    let b = draft(&s, &t, "two").await;
+                    let (_, token) = link(&s, &t.member, &[&a, &b]).await;
+                    let page = open(&s, &token).await.json::<Value>();
+                    let ids: Vec<_> = page["posts"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|p| {
+                            (
+                                p["id"].as_str().unwrap().to_owned(),
+                                p["version"].as_str().unwrap().to_owned(),
+                                p["body"].as_str().unwrap().to_owned(),
+                            )
+                        })
+                        .collect();
+                    let (item, version, _) = ids.iter().find(|p| p.2 == "one").unwrap().clone();
+                    // 19 answers already in the log; the 20th is taken and the 21st is not.
+                    db.execute_unprepared(&format!(
+                        "INSERT INTO review_decisions (id, link_id, item_id, post_id, decision, seen) \
+                         SELECT gen_random_uuid(), i.link_id, i.id, i.post_id, 'approved', '{version}' \
+                         FROM review_items i, generate_series(1, 19) WHERE i.id = '{item}'"
+                    ))
+                    .await
+                    .unwrap();
+                    answer(
+                        &s,
+                        &token,
+                        &item,
+                        json!({"decision": "approved", "version": version}),
+                    )
+                    .await
+                    .assert_status_ok();
+                    let res = answer(
+                        &s,
+                        &token,
+                        &item,
+                        json!({"decision": "approved", "version": version}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 429);
+                    assert_eq!(res.json::<Value>()["error"], "too_many_answers");
+                    // Published, failed or deleted: nothing of the post is sent and no answer taken.
+                    db.execute_unprepared(&format!("UPDATE posts SET status = 'published', published_at = now() WHERE id = '{b}'")).await.unwrap();
+                    let page = open(&s, &token).await.json::<Value>();
+                    let closed = page["posts"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|p| p["open"] == false)
+                        .unwrap();
+                    assert!(closed["body"].is_null() && closed["version"].is_null());
+                    let (item_b, _, _) = ids.iter().find(|p| p.2 == "two").unwrap().clone();
+                    let res = answer(
+                        &s,
+                        &token,
+                        &item_b,
+                        json!({"decision": "approved", "version": "0".repeat(32)}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 404);
+                    // An id that is another link's item is nothing here.
+                    let (_, other) = link(&s, &t.member, &[&a]).await;
+                    let res = answer(
+                        &s,
+                        &other,
+                        &item,
+                        json!({"decision": "approved", "version": version}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 404);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn only_members_with_write_access_make_links_and_each_address_is_limited() {
+                    let (s, db, _) = on_mock().await;
+                    let t = team(&s, &db).await;
+                    let a = draft(&s, &t, "one").await;
+                    let res = req(&s, Method::POST, "/v1/api-tokens", &t.owner)
+                        .json(&json!({"name": "ro", "read_only": true}))
+                        .await;
+                    let secret = res.json::<Value>()["secret"].as_str().unwrap().to_owned();
+                    let res = s
+                        .post("/v1/review-links")
+                        .add_header("authorization", format!("Bearer {secret}"))
+                        .json(&json!({"name": "x", "post_ids": [a]}))
+                        .await;
+                    assert_eq!(res.status_code(), 403);
+                    res.assert_json(&json!({"error": "read_only_token"}));
+                    let res = s
+                        .post("/v1/review-links")
+                        .add_header("origin", WEB)
+                        .json(&json!({"name": "x", "post_ids": [a]}))
+                        .await;
+                    assert_eq!(res.status_code(), 401);
+                    let (_, token) = link(&s, &t.member, &[&a]).await;
+                    let mut last = 200;
+                    for _ in 0..61 {
+                        last = open(&s, &token).await.status_code().as_u16();
+                    }
+                    assert_eq!(last, 429);
+                }
+            }
+
             mod repeats {
                 use super::*;
                 use chrono::{DateTime, Datelike, Months, SubsecRound};
