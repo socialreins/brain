@@ -8,7 +8,7 @@
 //! Besides an assignment, each team gets one waiting digest a day (`digest`): queued at
 //! `DIGEST_HOUR` UTC, one row a team a day in `inbox_digests`, mailed from the same queue. It
 //! goes to the team's owners and admins, and only when there is at least one unanswered comment
-//! or mention from the last 24 hours: the count, the oldest few with their network, first line
+//! or mention (still open: one marked Done is not waiting, as on the Comments page) from the last 24 hours: the count, the oldest few with their network, first line
 //! and age, how many are assigned to nobody, and a link to Comments with the unanswered filter.
 //! A team with none is not mailed, the count is read again when the mail goes out (an item
 //! answered meanwhile is not counted), and a second round the same day sends nothing.
@@ -229,7 +229,7 @@ pub async fn queue_digests(app: &AppState, now: DateTime<Utc>) -> Result<(), DbE
     let stmt = sql(
         "INSERT INTO inbox_digests (team_id, day) \
          SELECT DISTINCT i.team_id, $2 FROM inbox_items i \
-         WHERE i.kind IN ('comment', 'mention') AND i.replied_at IS NULL \
+         WHERE i.kind IN ('comment', 'mention') AND i.state = 'open' AND i.replied_at IS NULL \
          AND i.received_at >= $1 AND i.received_at <= $3 \
          ON CONFLICT (team_id, day) DO NOTHING",
         vec![since.into(), day.into(), now.into()],
@@ -315,7 +315,7 @@ async fn send_digest(app: &AppState, queued: Digest) -> Result<(), DbErr> {
             "SELECT count(*)::bigint AS total, \
              count(*) FILTER (WHERE assigned_to IS NULL)::bigint AS unassigned \
              FROM inbox_items WHERE team_id = $1 AND kind IN ('comment', 'mention') \
-             AND replied_at IS NULL AND received_at >= $2 AND received_at <= $3",
+             AND state = 'open' AND replied_at IS NULL AND received_at >= $2 AND received_at <= $3",
             vec![team.into(), since.into(), now.into()],
         ))
         .await?;
@@ -344,8 +344,8 @@ async fn send_digest(app: &AppState, queued: Digest) -> Result<(), DbErr> {
         .db
         .query_all_raw(sql(
             "SELECT platform, text, received_at FROM inbox_items \
-             WHERE team_id = $1 AND kind IN ('comment', 'mention') AND replied_at IS NULL \
-             AND received_at >= $2 AND received_at <= $3 \
+             WHERE team_id = $1 AND kind IN ('comment', 'mention') AND state = 'open' \
+             AND replied_at IS NULL AND received_at >= $2 AND received_at <= $3 \
              ORDER BY received_at, id LIMIT $4",
             vec![
                 team.into(),
