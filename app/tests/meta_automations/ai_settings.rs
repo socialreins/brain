@@ -219,8 +219,9 @@ async fn a_dm_gets_suggestions_within_its_message_limit() {
     let dm = e
         .store_dm(&e.account, &person, "And how long does it take?", 5)
         .await;
-    let long = "x".repeat(2001);
-    let fits = "y".repeat(1500);
+    // Finished sentences, so only the length decides.
+    let long = format!("{}.", "x".repeat(2000));
+    let fits = format!("{}.", "y".repeat(1499));
     *e.mock.ai_reply.lock().unwrap() = json!(["Yes, we ship to Spain.", long, fits]).to_string();
     let res = e.post(&path(dm.id), json!({})).await;
     assert_eq!(res.status_code(), 200, "{}", res.text());
@@ -228,7 +229,7 @@ async fn a_dm_gets_suggestions_within_its_message_limit() {
     let shown = got["suggestions"].as_array().unwrap();
     assert_eq!(
         shown,
-        &vec![json!("Yes, we ship to Spain."), json!("y".repeat(1500))],
+        &vec![json!("Yes, we ship to Spain."), json!(fits)],
         "a 2001 character reply is over Facebook's 2000 limit, 1500 is not: {got}"
     );
     let asked = e.mock.ai_asked.lock().unwrap().clone();
@@ -372,7 +373,8 @@ async fn a_dm_suggestion_is_charged_like_a_comment_one() {
         ),
         (429, json!("ai_daily_cap"))
     );
-    assert_eq!(e.mock.ai_calls.load(Ordering::SeqCst), 2);
+    // One usable suggestion is under 3, so each call asked the model once more, paid once.
+    assert_eq!(e.mock.ai_calls.load(Ordering::SeqCst), 4);
 }
 
 #[tokio::test]
@@ -509,4 +511,206 @@ async fn only_a_reply_dm_or_draft_counts_as_handled() {
         ("skipped", Some("handled"))
     );
     assert_eq!(e.mock.to("/comments").len(), 1);
+}
+
+/// Fewer than 3 usable suggestions (here a hashtag and a cut sentence) asks the model once more,
+/// for new ones, and the call is paid once.
+#[tokio::test]
+#[serial]
+async fn a_bad_first_answer_is_asked_again_once_and_paid_once() {
+    let e = env_with(Opts {
+        ai_key: true,
+        ..Opts::default()
+    })
+    .await;
+    e.put("/v1/team/ai", settings("ours", "suggest"))
+        .await
+        .assert_status_ok();
+    e.mock.ai_queue.lock().unwrap().extend([
+        json!(["Thanks so much!", "Love this #shop", "We will send it on"]).to_string(),
+        json!([
+            "Thanks so much!",
+            "Glad you like it.",
+            "It ships on Monday."
+        ])
+        .to_string(),
+    ]);
+    let bucket = format!("ai-own:team:{}", e.team);
+    let comment = e.store_item(&digits(), "love it").await;
+    let res = e
+        .post(
+            &format!("/v1/inbox-items/{}/suggestions", comment.id),
+            json!({}),
+        )
+        .await;
+    assert_eq!(res.status_code(), 200, "{}", res.text());
+    assert_eq!(
+        res.json::<Value>()["suggestions"],
+        json!([
+            "Thanks so much!",
+            "Glad you like it.",
+            "It ships on Monday."
+        ])
+    );
+    assert_eq!(e.mock.ai_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(e.count_hits(&bucket).await, 1, "paid once");
+    // The second ask is told what was already kept, so it writes new ones.
+    let asked = e.mock.ai_asked.lock().unwrap().clone();
+    assert!(asked[1].1.contains("Thanks so much!"), "{}", asked[1].1);
+}
+
+/// A member's note on Regenerate reaches the prompt.
+#[tokio::test]
+#[serial]
+async fn feedback_reaches_the_prompt() {
+    let e = env_with(Opts {
+        ai_key: true,
+        ..Opts::default()
+    })
+    .await;
+    e.put("/v1/team/ai", settings("ours", "suggest"))
+        .await
+        .assert_status_ok();
+    *e.mock.ai_reply.lock().unwrap() =
+        json!(["Thanks!", "Glad you like it.", "See you soon."]).to_string();
+    let comment = e.store_item(&digits(), "love it").await;
+    let res = e
+        .post(
+            &format!("/v1/inbox-items/{}/suggestions", comment.id),
+            json!({"previous": ["Thank you!"], "feedback": "Shorter, mention the free plan"}),
+        )
+        .await;
+    assert_eq!(res.status_code(), 200, "{}", res.text());
+    let asked = e.mock.ai_asked.lock().unwrap().clone();
+    assert!(asked[0].1.contains("Shorter, mention the free plan"));
+    assert!(asked[0].1.contains("Thank you!"));
+}
+
+/// The reply a person sends after asking for suggestions is kept (and marked edited when it is
+/// not one of them); a reply with no suggestions shown, or a team that turned learning off,
+/// keeps nothing. A kept reply shows in the next prompt of the same team, never another's, and
+/// goes with its item.
+#[tokio::test]
+#[serial]
+async fn sent_replies_are_learned_per_team_only_when_the_team_learns() {
+    let e = env_with(Opts {
+        ai_key: true,
+        ..Opts::default()
+    })
+    .await;
+    e.put("/v1/team/ai", settings("ours", "suggest"))
+        .await
+        .assert_status_ok();
+    *e.mock.ai_reply.lock().unwrap() =
+        json!(["Thanks!", "Glad you like it.", "See you soon."]).to_string();
+    let kept = |team: uuid::Uuid| {
+        format!("SELECT count(*) AS n FROM ai_reply_examples WHERE team_id = '{team}' AND reply IS NOT NULL")
+    };
+    let suggest = |id: uuid::Uuid| format!("/v1/inbox-items/{id}/suggestions");
+    let send = |id: uuid::Uuid| format!("/v1/inbox-items/{id}/reply");
+
+    // Asked, then a reply of our own words: kept, edited.
+    let a = e.store_item(&digits(), "where do you ship from").await;
+    e.post(&suggest(a.id), json!({})).await.assert_status_ok();
+    e.post(&send(a.id), json!({"text": "From Dhaka, every weekday."}))
+        .await
+        .assert_status(axum::http::StatusCode::CREATED);
+    assert_eq!(e.count(&kept(e.team)).await, 1);
+    assert_eq!(
+        e.count(&format!(
+            "SELECT count(*) AS n FROM ai_reply_examples WHERE inbox_item_id = '{}' AND edited",
+            a.id
+        ))
+        .await,
+        1
+    );
+    // Not asked: nothing kept.
+    let b = e.store_item(&digits(), "nice").await;
+    e.post(&send(b.id), json!({"text": "Thanks!"}))
+        .await
+        .assert_status(axum::http::StatusCode::CREATED);
+    assert_eq!(e.count(&kept(e.team)).await, 1);
+
+    // Another team's reply, stored as theirs, never reaches this team's prompt.
+    let other = uuid::Uuid::now_v7();
+    let other_account = uuid::Uuid::now_v7();
+    let other_item = uuid::Uuid::now_v7();
+    e.sql(&format!(
+        "INSERT INTO teams (id, name, code) VALUES ('{other}', 'other', 'zz{}'); \
+         INSERT INTO social_accounts (id, team_id, provider, external_id, access_token) \
+           VALUES ('{other_account}', '{other}', 'facebook', 'x{}', decode('00', 'hex')); \
+         INSERT INTO inbox_items (id, team_id, social_account_id, platform, kind, remote_id, \
+           author_id, text, received_at) VALUES ('{other_item}', '{other}', '{other_account}', \
+           'facebook', 'comment', 'o1', 'p', 'their comment', now()); \
+         INSERT INTO ai_reply_examples (id, team_id, social_account_id, inbox_item_id, platform, \
+           via, comment, reply, sent_at) VALUES (gen_random_uuid(), '{other}', '{other_account}', \
+           '{other_item}', 'facebook', 'public', 'their comment', 'OTHER TEAM SECRET REPLY', now())",
+        digits()[..4].replace(['0', '1'], "a"),
+        digits()
+    ))
+    .await;
+    let c = e.store_item(&digits(), "do you ship to Chittagong").await;
+    e.post(&suggest(c.id), json!({})).await.assert_status_ok();
+    let prompt = e.mock.ai_asked.lock().unwrap().last().unwrap().1.clone();
+    assert!(
+        prompt.contains("<sent>From Dhaka, every weekday.</sent>"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("OTHER TEAM SECRET REPLY"), "{prompt}");
+
+    // Learning off: asked and answered, nothing kept, and no examples in the prompt.
+    let mut off = settings("ours", "suggest");
+    off["learn"] = json!(false);
+    e.put("/v1/team/ai", off).await.assert_status_ok();
+    e.post(&send(c.id), json!({"text": "Yes, in 3 days."}))
+        .await
+        .assert_status(axum::http::StatusCode::CREATED);
+    assert_eq!(e.count(&kept(e.team)).await, 1);
+    let d = e.store_item(&digits(), "and Sylhet").await;
+    e.post(&suggest(d.id), json!({})).await.assert_status_ok();
+    let prompt = e.mock.ai_asked.lock().unwrap().last().unwrap().1.clone();
+    assert!(!prompt.contains("<example>"), "{prompt}");
+
+    // The kept reply goes with its item.
+    e.sql(&format!("DELETE FROM inbox_items WHERE id = '{}'", a.id))
+        .await;
+    assert_eq!(e.count(&kept(e.team)).await, 0);
+}
+
+/// The voice is written from the team's own kept replies: under 3 it says so, from 3 it answers
+/// the model's draft.
+#[tokio::test]
+#[serial]
+async fn the_voice_is_written_from_the_teams_own_replies() {
+    let e = env_with(Opts {
+        ai_key: true,
+        ..Opts::default()
+    })
+    .await;
+    e.put("/v1/team/ai", settings("ours", "suggest"))
+        .await
+        .assert_status_ok();
+    let res = e.post("/v1/team/ai/voice", json!({})).await;
+    assert_eq!(
+        res.json::<Value>()["error"],
+        "no_examples",
+        "{}",
+        res.text()
+    );
+    for n in 0..3 {
+        let item = e.store_item(&digits(), &format!("question {n}")).await;
+        e.sql(&format!(
+            "INSERT INTO ai_reply_examples (id, team_id, social_account_id, inbox_item_id, \
+             platform, via, comment, reply, sent_at) VALUES (gen_random_uuid(), '{}', '{}', '{}', \
+             'facebook', 'public', 'question {n}', 'Answer {n}.', now())",
+            e.team, item.social_account_id, item.id
+        ))
+        .await;
+    }
+    *e.mock.ai_reply.lock().unwrap() = "Warm, short, plain words.".into();
+    let res = e.post("/v1/team/ai/voice", json!({})).await;
+    assert_eq!(res.status_code(), 200, "{}", res.text());
+    assert_eq!(res.json::<Value>()["voice"], "Warm, short, plain words.");
+    let asked = e.mock.ai_asked.lock().unwrap().last().unwrap().1.clone();
+    assert!(asked.contains("Answer 2."), "{asked}");
 }
