@@ -2195,6 +2195,76 @@ async fn conversation(
     }
 }
 
+/// The most replies `GET /inbox-items/{id}/replies` returns, and how deep it follows them.
+const MAX_REPLIES: u64 = 200;
+const MAX_REPLY_DEPTH: i32 = 10;
+
+#[derive(Serialize, ToSchema)]
+pub struct ReplyItems {
+    /// The comment's replies stored as items of the team, at any depth, oldest first, each with
+    /// its `parent_remote_id` to nest it. At most 200.
+    pub items: Vec<Item>,
+}
+
+/// The replies under a comment or mention that are items of their own: every item of the same
+/// account whose chain of `parent_remote_id` leads to it, open or done, oldest first. Replies the
+/// team sent are the item's `replies`, not here. A DM or any other kind has none.
+#[utoipa::path(get, path = "/inbox-items/{id}/replies", tag = "inbox",
+    params(("id" = String, Path, description = ID_PARAM)),
+    responses((status = 200, body = ReplyItems), (status = 401, body = Error),
+        (status = 404, body = Error)))]
+async fn item_replies(State(app): State<AppState>, t: InTeam, ItemId(id): ItemId) -> Response {
+    let found = async {
+        let Some(item) = find_item(&app.db, t.team.id, id).await? else {
+            return Ok(None);
+        };
+        if !matches!(item.kind.as_str(), "comment" | "mention") {
+            return Ok(Some(Vec::new()));
+        }
+        // UNION, not UNION ALL, and the depth cap: a loop of parents (never expected) ends.
+        let stmt = Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "WITH RECURSIVE r AS ( \
+               SELECT c.id, c.remote_id, 1 AS depth FROM inbox_items c \
+               WHERE c.team_id = $1 AND c.social_account_id = $2 AND c.parent_remote_id = $3 \
+                 AND c.id <> $4 \
+               UNION \
+               SELECT c.id, c.remote_id, r.depth + 1 FROM inbox_items c JOIN r \
+                 ON c.parent_remote_id = r.remote_id \
+               WHERE c.team_id = $1 AND c.social_account_id = $2 AND c.id <> $4 AND r.depth < $5) \
+             SELECT DISTINCT id FROM r",
+            [
+                t.team.id.into(),
+                item.social_account_id.into(),
+                item.remote_id.clone().into(),
+                item.id.into(),
+                MAX_REPLY_DEPTH.into(),
+            ],
+        );
+        let ids: Vec<Uuid> = app
+            .db
+            .query_all_raw(stmt)
+            .await?
+            .iter()
+            .map(|r| r.try_get("", "id"))
+            .collect::<Result<_, _>>()?;
+        let rows = inbox_items::Entity::find()
+            .filter(inbox_items::Column::TeamId.eq(t.team.id))
+            .filter(inbox_items::Column::Id.is_in(ids))
+            .order_by_asc(inbox_items::Column::ReceivedAt)
+            .order_by_asc(inbox_items::Column::Id)
+            .limit(MAX_REPLIES)
+            .all(&app.db)
+            .await?;
+        Ok::<_, DbErr>(Some(items_json(&app.db, rows, app.meta.human_agent).await?))
+    };
+    match found.await {
+        Ok(Some(items)) => Json(ReplyItems { items }).into_response(),
+        Ok(None) => not_found(),
+        Err(e) => internal(e, "inbox item replies"),
+    }
+}
+
 #[derive(Serialize, ToSchema)]
 pub struct ThreadPost {
     /// The post's `at://` URI.
@@ -3082,6 +3152,7 @@ pub fn api() -> OpenApiRouter<AppState> {
         .routes(routes!(bulk_moderate))
         .routes(routes!(show_item, change_item))
         .routes(routes!(conversation))
+        .routes(routes!(item_replies))
         .routes(routes!(thread))
         .routes(routes!(send_reply))
         .routes(routes!(moderate_item))
