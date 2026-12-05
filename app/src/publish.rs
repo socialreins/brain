@@ -1284,6 +1284,10 @@ impl Drop for Flight {
 /// abandons, or all of it when it is killed: the targets fail as cut off (`recover_stuck`) and
 /// the rest is picked up as left behind.
 pub async fn begin(app: &AppState) -> Result<Vec<tokio::task::JoinHandle<()>>, DbErr> {
+    // A stopping process takes no lock either, so it never makes the new one skip a round.
+    if POST_SLOTS.is_closed() {
+        return Ok(Vec::new());
+    }
     let lock = app.db.begin().await?;
     let row = lock
         .query_one_raw(sql(
@@ -1295,7 +1299,7 @@ pub async fn begin(app: &AppState) -> Result<Vec<tokio::task::JoinHandle<()>>, D
         Some(r) => r.try_get("", "ok")?,
         None => false,
     };
-    if !locked || POST_SLOTS.is_closed() {
+    if !locked {
         return Ok(Vec::new());
     }
     // One failing step is logged and the tick goes on; per-post work never aborts it.
