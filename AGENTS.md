@@ -33,7 +33,7 @@ cargo run -p socialreins-brain
   version for the signed-in user, refuses any other version (`422 stale_terms`) and never moves an
   existing `terms_accepted_at`. The web app keeps a person on `/welcome/terms` until it is done;
   the record is in the person's own export (`controllers/account.rs`).
-- `app/src/mcp/`: `/mcp`, whose tools call the same service fns as their `/v1` routes.
+- `app/src/mcp/`: `/mcp`, whose tools call the same service fns as their `/v1` routes; `mcp/oauth.rs` is MCP sign-in (OAuth 2.1, PKCE, dynamic registration, gap audit row 18): a code from the web consent page becomes an ordinary API token (`api_tokens::mint`), so the bearer path and revocation are unchanged.
 - `app/src/billing.rs` and `controllers/billing.rs`: Cloud billing. `BILLING_ENABLED` (off by default and on
   self-host, where nothing is capped) makes a team's subscription decide what it may use (`effective`; no live
   plan means nothing). `plans` holds the limits (NULL is unlimited), `subscriptions` one row per team, written by

@@ -305,6 +305,8 @@ pub const NOT_EXPORTED: &[&str] = &[
     "inbox_notices",
     "media_uploads",
     "meta_picks",
+    // MCP sign-in codes: one-time secrets that live 10 minutes; the token they make is exported.
+    "oauth_codes",
     "oauth_states",
     "page_reports",
     "playlist_writes",

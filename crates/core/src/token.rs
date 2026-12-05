@@ -18,6 +18,11 @@ pub fn digest(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
+/// SHA-256 of `bytes`, raw (PKCE's `S256` encodes it in base64url).
+pub fn sha256(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
 /// Whether `a` equals `b`, in a time that depends only on their lengths.
 pub fn same(a: &str, b: &str) -> bool {
     a.len() == b.len()
