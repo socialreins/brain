@@ -33885,6 +33885,7 @@ mod teams {
                     ("/inbox-items/{id}/reply", "post"),
                     ("/inbox-items/{id}/moderate", "post"),
                     ("/inbox-items/{id}/conversation", "get"),
+                    ("/inbox-items/{id}/replies", "get"),
                     ("/inbox-items/{id}/thread", "get"),
                     ("/inbox-items/{id}/actions", "get"),
                     ("/inbox-items/{id}/actions", "post"),
@@ -34697,6 +34698,51 @@ mod teams {
                 let list = page["items"].as_array().unwrap().iter();
                 list.map(|i| i["text"].as_str().unwrap().replace(", a refund please", ""))
                     .collect()
+            }
+
+            /// A comment's replies stored as items, at any depth, open or done, oldest first; not
+            /// a sibling, not the comment itself, and none for a DM.
+            #[tokio::test]
+            #[serial]
+            async fn a_comment_lists_its_replies_at_any_depth() {
+                use sea_orm::ConnectionTrait;
+                let (s, db, state) = on_mock().await;
+                let (cookie, team_id, account, me) = owner(&s, &db).await;
+                let (ids, _) = two_conversations(&s, &db, &state, &cookie, &account, &me).await;
+                let comment =
+                    fetch(&s, &cookie, &format!("/v1/inbox-items/{}", ids["comment"])).await;
+                let top = comment["remote_id"].as_str().unwrap().to_owned();
+                let reply = |remote: &str, parent: &str, text: &str, mins: i64, state: &str| {
+                    format!(
+                        "INSERT INTO inbox_items (id, team_id, social_account_id, platform, kind, \
+                         remote_id, parent_remote_id, root_remote_id, author_id, text, received_at, \
+                         state) VALUES ('{}', '{team_id}', '{account}', 'bluesky', 'comment', \
+                         '{remote}', '{parent}', 'root', 'did:plc:x', '{text}', \
+                         now() - interval '{mins} minutes', '{state}')",
+                        uuid::Uuid::now_v7(),
+                    )
+                };
+                for sql in [
+                    reply("r1", &top, "first reply", 3, "open"),
+                    reply("r2", "r1", "reply to the reply", 2, "done"),
+                    reply("r3", &top, "second reply", 1, "open"),
+                    reply("s1", "elsewhere", "a sibling", 1, "open"),
+                ] {
+                    db.execute_unprepared(&sql).await.unwrap();
+                }
+                let path = format!("/v1/inbox-items/{}/replies", ids["comment"]);
+                let got = fetch(&s, &cookie, &path).await;
+                assert_eq!(
+                    texts(&got),
+                    ["first reply", "reply to the reply", "second reply"]
+                );
+                assert_eq!(got["items"][1]["parent_remote_id"], "r1");
+                assert_eq!(got["items"][1]["state"], "done");
+                let dm = format!("/v1/inbox-items/{}/replies", ids["bob one"]);
+                assert_eq!(fetch(&s, &cookie, &dm).await["items"], json!([]));
+                let gone = format!("/v1/inbox-items/{}/replies", uuid::Uuid::now_v7());
+                let res = s.get(&gone).add_header("cookie", &cookie).await;
+                assert_eq!(res.status_code(), 404);
             }
 
             #[tokio::test]
