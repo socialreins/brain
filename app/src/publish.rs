@@ -1064,9 +1064,10 @@ pub const SET_DELETED: &str =
      schedule it again.";
 /// How long a stopping process (`stop`) waits for the posts it is publishing before it exits
 /// (`drain`). Keep it under the grace the platform gives between SIGTERM and the kill (on
-/// Railway `RAILWAY_DEPLOYMENT_DRAINING_SECONDS`, which has to be set above this to matter: 180
-/// on SocialReins). A Threads post, which waits for its media to process, can take a minute or two.
-/// This is the default; `PUBLISH_DRAIN_SECONDS` (`set_drain`) changes it.
+/// Railway `RAILWAY_DEPLOYMENT_DRAINING_SECONDS`, which has to be set above this to matter).
+/// This is the default; `PUBLISH_DRAIN_SECONDS` (`set_drain`) changes it, and on Railway it
+/// should cover `STUCK_MINUTES` so no deploy cuts a post (`config::drain_warning`; SocialReins
+/// runs 1860 with Railway's grace at 1920). The process exits as soon as nothing is publishing.
 pub const DRAIN: Duration = Duration::from_secs(120);
 static DRAIN_LIMIT: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
 
