@@ -369,6 +369,73 @@ async fn list(State(app): State<AppState>, t: InTeam) -> Response {
     }
 }
 
+/// Makes a live token of `team_id` for `user_id` and answers it with its secret. Under the team
+/// lock it checks again that the user still manages the team (else `403 forbidden`), that `set`
+/// is the team's (else `422 invalid_set`) and the cap of live tokens (else `409
+/// too_many_tokens`). `POST /api-tokens` and the MCP OAuth token exchange both make tokens here.
+pub(crate) async fn mint(
+    db: &sea_orm::DatabaseConnection,
+    team_id: Uuid,
+    user_id: Uuid,
+    name: String,
+    set: Option<Uuid>,
+    read_only: bool,
+    expires_at: Option<sea_orm::prelude::DateTimeWithTimeZone>,
+) -> Result<Result<(api_tokens::Model, String), Response>, sea_orm::DbErr> {
+    let kind = if set.is_some() { "set" } else { "team" };
+    let prefix = format!("sr_{kind}_live_");
+    let secret = format!("{prefix}{}", &token::new()[..SECRET_CHARS]);
+    let txn = db.begin().await?;
+    // The team row lock keeps concurrent creates under the cap.
+    teams::Entity::find_by_id(team_id)
+        .lock_exclusive()
+        .one(&txn)
+        .await?;
+    // Read again under the lock: a demotion or removal that committed while this waited
+    // revoked the member's tokens, and must not be followed by a new one.
+    let member = super::teams::membership(&txn, team_id, user_id).await?;
+    if !member.is_some_and(|m| Role::parse(&m.role).is_some_and(|r| r.manages())) {
+        return Ok(Err(forbidden()));
+    }
+    if let Some(set) = set {
+        // Shared lock: a concurrent set delete waits, then revokes this token too.
+        let found = social_sets::Entity::find_by_id(set)
+            .filter(social_sets::Column::TeamId.eq(team_id))
+            .filter(social_sets::Column::DeletedAt.is_null())
+            .lock_shared()
+            .one(&txn)
+            .await?;
+        if found.is_none() {
+            return Ok(Err(reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_set")));
+        }
+    }
+    let count = api_tokens::Entity::find()
+        .filter(api_tokens::Column::TeamId.eq(team_id))
+        .filter(live())
+        .count(&txn)
+        .await?;
+    if count >= MAX_LIVE_TOKENS {
+        return Ok(Err(reply(StatusCode::CONFLICT, "too_many_tokens")));
+    }
+    let row = api_tokens::ActiveModel {
+        id: Set(Uuid::now_v7()),
+        team_id: Set(team_id),
+        social_set_id: Set(set),
+        name: Set(name),
+        token_hash: Set(token::hash(&secret)),
+        prefix_hint: Set(secret[..prefix.len() + HINT_CHARS].to_owned()),
+        created_by: Set(Some(user_id)),
+        expires_at: Set(expires_at),
+        read_only: Set(read_only),
+        ..Default::default()
+    };
+    let row = api_tokens::Entity::insert(row)
+        .exec_with_returning(&txn)
+        .await?;
+    txn.commit().await?;
+    Ok(Ok((row, secret)))
+}
+
 /// Creates a token and answers its secret, once. Owners and admins, with a sign-in from the
 /// last 10 minutes (else `403 reauth_required`). At most 20 live tokens per team.
 #[utoipa::path(post, path = "/api-tokens", tag = "api-tokens", request_body = NewToken,
@@ -399,66 +466,17 @@ async fn create(
         }
         Some(_) => return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_expiry"),
     };
-    let kind = if body.social_set_id.is_some() {
-        "set"
-    } else {
-        "team"
-    };
-    let prefix = format!("sr_{kind}_live_");
-    let secret = format!("{prefix}{}", &token::new()[..SECRET_CHARS]);
-    let made = async {
-        let txn = app.db.begin().await?;
-        // The team row lock keeps concurrent creates under the cap.
-        teams::Entity::find_by_id(t.team.id)
-            .lock_exclusive()
-            .one(&txn)
-            .await?;
-        // Read again under the lock: a demotion or removal that committed while this waited
-        // revoked the member's tokens, and must not be followed by a new one.
-        let member = super::teams::membership(&txn, t.team.id, t.current.0.id).await?;
-        if !member.is_some_and(|m| Role::parse(&m.role).is_some_and(|r| r.manages())) {
-            return Ok(Err(forbidden()));
-        }
-        if let Some(set) = body.social_set_id {
-            // Shared lock: a concurrent set delete waits, then revokes this token too.
-            let found = social_sets::Entity::find_by_id(set)
-                .filter(social_sets::Column::TeamId.eq(t.team.id))
-                .filter(social_sets::Column::DeletedAt.is_null())
-                .lock_shared()
-                .one(&txn)
-                .await?;
-            if found.is_none() {
-                return Ok(Err(reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_set")));
-            }
-        }
-        let count = api_tokens::Entity::find()
-            .filter(api_tokens::Column::TeamId.eq(t.team.id))
-            .filter(live())
-            .count(&txn)
-            .await?;
-        if count >= MAX_LIVE_TOKENS {
-            return Ok(Err(reply(StatusCode::CONFLICT, "too_many_tokens")));
-        }
-        let row = api_tokens::ActiveModel {
-            id: Set(Uuid::now_v7()),
-            team_id: Set(t.team.id),
-            social_set_id: Set(body.social_set_id),
-            name: Set(name),
-            token_hash: Set(token::hash(&secret)),
-            prefix_hint: Set(secret[..prefix.len() + HINT_CHARS].to_owned()),
-            created_by: Set(Some(t.current.0.id)),
-            expires_at: Set(expires_at),
-            read_only: Set(body.read_only),
-            ..Default::default()
-        };
-        let row = api_tokens::Entity::insert(row)
-            .exec_with_returning(&txn)
-            .await?;
-        txn.commit().await?;
-        Ok::<_, sea_orm::DbErr>(Ok(row))
-    };
+    let made = mint(
+        &app.db,
+        t.team.id,
+        t.current.0.id,
+        name,
+        body.social_set_id,
+        body.read_only,
+        expires_at,
+    );
     match made.await {
-        Ok(Ok(row)) => {
+        Ok(Ok((row, secret))) => {
             let body = NewTokenReply {
                 token: token_json(row),
                 secret,

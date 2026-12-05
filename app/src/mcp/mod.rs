@@ -2,6 +2,7 @@
 //! runs the same service fn as its `/v1` route and answers that route's JSON as text; a `4xx` or
 //! `5xx` is a tool result with `isError: true`. `auth` resolves the API token first.
 pub mod auth;
+pub mod oauth;
 
 use std::sync::Arc;
 

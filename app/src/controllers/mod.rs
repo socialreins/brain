@@ -298,6 +298,8 @@ pub fn router(state: AppState, config: &Config) -> Router {
                 )
             }),
         )
+        // MCP sign-in: metadata, client registration, the token endpoint and the consent answer.
+        .merge(mcp::oauth::routes().layer(DefaultBodyLimit::max(MAX_BODY_BYTES)))
         .merge(
             Router::new()
                 .nest_service("/mcp", mcp::service(&state))

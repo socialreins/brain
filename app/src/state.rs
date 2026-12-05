@@ -42,6 +42,8 @@ pub struct AppState {
     pub team_storage_bytes: i64,
     /// Per-token limit on every request made with an API token.
     pub api_token_limiter: Arc<RateLimiter>,
+    /// Per-IP limit on MCP OAuth client registration and the token endpoint.
+    pub mcp_oauth_limiter: Arc<RateLimiter>,
     pub brain_url: String,
     pub web_url: String,
     /// `CORS_ORIGINS`: the web app's origins, the only ones that may call its state-changing
@@ -146,6 +148,7 @@ impl AppState {
             upload_limiter: Arc::new(RateLimiter::per_minute("upload", 60)),
             team_storage_bytes: config.team_storage_bytes,
             api_token_limiter: Arc::new(RateLimiter::per_minute("api-token", 120)),
+            mcp_oauth_limiter: Arc::new(RateLimiter::per_minute("mcp-oauth", 20)),
             brain_url: config.brain_url.clone(),
             web_url: config.web_url.clone(),
             web_origins: config.cors_origins.clone(),
