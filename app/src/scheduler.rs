@@ -113,7 +113,7 @@ pub fn spawn(app: AppState) {
             }
             match crate::meta_avatars::refresh(&app).await {
                 Ok(0) => {}
-                Ok(n) => tracing::info!(accounts = n, "refreshed meta pictures"),
+                Ok(n) => tracing::info!(pictures = n, "refreshed meta pictures"),
                 Err(e) => tracing::warn!(error = %e, "meta picture refresh failed"),
             }
             match expiry::notify(&app).await {
