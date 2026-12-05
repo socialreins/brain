@@ -98,7 +98,7 @@ async fn resource(State(app): State<AppState>) -> Json<Value> {
         "scopes_supported": SCOPES,
         "bearer_methods_supported": ["header"],
         "resource_name": "SocialReins",
-        "resource_documentation": format!("{}/docs/mcp", app.web_url),
+        "resource_documentation": format!("{}/docs/cloud/ai", app.web_url),
     }))
 }
 
