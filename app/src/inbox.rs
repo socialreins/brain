@@ -622,9 +622,11 @@ async fn store_new(
 /// (`elsewhere`) and the item is answered from the reply's time on, so it leaves Unanswered, any
 /// AI draft goes, and no automation answers it (`automations::run`). A parent the inbox does not
 /// hold, a reply sent from here (it comes back this way too) or one this item already has changes
-/// nothing. The item is also marked done, unless someone wrote under it after the reply (that
-/// newer comment is its own open, unanswered item). One written on the network is checked per item: a Facebook reply first kept under its
-/// top comment may later be found to answer a reply there (`meta_inbox::facebook_answered`).
+/// nothing. The item is also marked done, unless an open item was written under it after the
+/// reply (that newer comment is its own open, unanswered item). One written on the network is
+/// checked per item: a Facebook reply first kept under its top comment may later be found to
+/// answer a reply there (`meta_inbox::facebook_answered`). A comment by another connected account
+/// of the team answers its parent the same way (`store_with`).
 /// Whether it was new.
 pub async fn answered_elsewhere(
     db: &impl ConnectionTrait,
@@ -648,7 +650,7 @@ pub async fn answered_elsewhere(
          UPDATE inbox_items i SET replied_at = GREATEST(COALESCE(i.replied_at, $6), $6), \
          ai_draft = NULL, state = CASE WHEN EXISTS (SELECT 1 FROM inbox_items n \
            WHERE n.social_account_id = i.social_account_id AND n.parent_remote_id = i.remote_id \
-           AND n.received_at > $6) THEN i.state ELSE 'done' END \
+           AND n.state = 'open' AND n.received_at > $6) THEN i.state ELSE 'done' END \
          FROM ins WHERE i.id = ins.inbox_item_id",
         vec![
             account.into(),
@@ -1239,6 +1241,11 @@ pub async fn store_with(
     (opt, automated): (bool, bool),
     billing: bool,
 ) -> Result<Option<inbox_items::Model>, DbErr> {
+    // A comment or mention written by another connected account of the team is the team
+    // answering, not work: it is kept done and automated, and it answers what it is under.
+    let teammate = matches!(f.kind, "comment" | "mention") && by_teammate(db, account, &f).await?;
+    let answer = teammate.then(|| f.clone());
+    let automated = automated || teammate;
     let values: Vec<Value> = vec![
         Uuid::now_v7().into(),
         account.team_id.into(),
@@ -1261,8 +1268,8 @@ pub async fn store_with(
         f.story.is_some().into(),
         f.story.clone().and_then(|s| s.0).into(),
         f.story.and_then(|s| s.1).into(),
-        // A follow, like or repost is not work to answer.
-        (if ACTIVITY.contains(&f.kind) {
+        // A follow, like or repost is not work to answer, nor is the team's own comment.
+        (if teammate || ACTIVITY.contains(&f.kind) {
             "done"
         } else {
             "open"
@@ -1278,6 +1285,9 @@ pub async fn store_with(
         .from_raw_sql(sql(INSERT, values))
         .one(db)
         .await?;
+    if let Some(reply) = answer.filter(|_| item.is_some()) {
+        answered_elsewhere(db, account.id, &reply).await?;
+    }
     let said = item.as_ref().filter(|_| opt);
     if let Some((i, out)) = said.and_then(|i| Some((i, opt_out(i)?))) {
         let person: Vec<Value> = vec![
@@ -1289,6 +1299,31 @@ pub async fn store_with(
             .await?;
     }
     Ok(item)
+}
+
+/// Whether `f` was written by another account the team has connected on the same network, by
+/// its id there or, when the network gave one, its handle (any case).
+async fn by_teammate(
+    db: &impl ConnectionTrait,
+    account: &social_accounts::Model,
+    f: &Fresh,
+) -> Result<bool, DbErr> {
+    let stmt = sql(
+        "SELECT EXISTS (SELECT 1 FROM social_accounts a WHERE a.team_id = $1 AND a.provider = $2 \
+         AND a.id <> $3 AND (a.external_id = $4 \
+           OR ($5::text IS NOT NULL AND lower(a.handle) = lower($5)))) AS ok",
+        vec![
+            account.team_id.into(),
+            account.provider.clone().into(),
+            account.id.into(),
+            f.author.did.clone().into(),
+            f.author.handle.clone().into(),
+        ],
+    );
+    match db.query_one_raw(stmt).await? {
+        Some(r) => r.try_get("", "ok"),
+        None => Ok(false),
+    }
 }
 
 /// Opts a person (team, platform, the platform's id of them) out of broadcasts, or back in.
