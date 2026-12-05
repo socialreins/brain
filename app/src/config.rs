@@ -53,6 +53,9 @@ pub struct Config {
     /// the posts it is publishing (`publish::drain`). Set `RAILWAY_DEPLOYMENT_DRAINING_SECONDS`
     /// above it, or Railway kills the process first.
     pub publish_drain: std::time::Duration,
+    /// `RAILWAY_DEPLOYMENT_DRAINING_SECONDS`, Railway's SIGTERM to SIGKILL grace (0 when unset):
+    /// read only to warn when it cannot cover the drain (`drain_warning`).
+    pub railway_draining: u64,
     /// `INBOX_RETENTION_DAYS` (default 365, 0 keeps everything, else 1 to 3650): how long inbox
     /// items are kept. The daily purge (`scheduler::purge_old_inbox_items`) deletes older ones
     /// with their replies and automation runs; contacts, posts and media stay.
@@ -176,6 +179,12 @@ impl Config {
         if on_railway && !self.trust_proxy {
             out.push("TRUST_PROXY is not true behind Railway's proxy: every visitor shares one address, so per-IP limits are global");
         }
+        if on_railway {
+            out.extend(drain_warning(
+                self.publish_drain.as_secs(),
+                self.railway_draining,
+            ));
+        }
         if self.review_login_token.is_some() {
             out.push("REVIEW_LOGIN_TOKEN is set: a link signs in as the demo team's owner; remove it when the app review ends");
         }
@@ -260,6 +269,9 @@ impl Config {
             database_statement_timeout,
             database_idle_in_transaction_timeout,
             publish_drain,
+            railway_draining: var("RAILWAY_DEPLOYMENT_DRAINING_SECONDS")
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(0),
             inbox_retention_days,
             team_storage_bytes,
             port,
@@ -428,6 +440,19 @@ fn publish_drain(value: Option<String>) -> Result<u64, String> {
         None => Ok(crate::publish::DRAIN.as_secs()),
         Some(Ok(n)) if (10..=3000).contains(&n) => Ok(n),
         Some(_) => Err("PUBLISH_DRAIN_SECONDS: a number from 10 to 3000".into()),
+    }
+}
+
+/// A deploy must never cut a post mid-publish, or it fails as "may have posted": the drain has
+/// to outlast the longest a claimed post may run (`publish::STUCK_MINUTES`), and Railway's grace
+/// has to outlast the drain.
+fn drain_warning(drain: u64, railway: u64) -> Option<&'static str> {
+    if railway <= drain {
+        Some("RAILWAY_DEPLOYMENT_DRAINING_SECONDS is not above PUBLISH_DRAIN_SECONDS: a deploy kills brain before the posts it is publishing finish, and they fail as may have posted")
+    } else if drain < crate::publish::STUCK_MINUTES as u64 * 60 {
+        Some("PUBLISH_DRAIN_SECONDS is under publish::STUCK_MINUTES: a deploy can cut a long upload, which then fails as may have posted")
+    } else {
+        None
     }
 }
 
@@ -623,6 +648,21 @@ mod tests {
         for bad in ["9", "3001", "-1", "soon", ""] {
             assert!(drain(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_drain_shorter_than_the_longest_publish_or_railways_grace_is_warned() {
+        let full = crate::publish::STUCK_MINUTES as u64 * 60;
+        assert_eq!(super::drain_warning(full, full + 60), None);
+        assert!(super::drain_warning(full, 0)
+            .unwrap()
+            .starts_with("RAILWAY_"));
+        assert!(super::drain_warning(full, full)
+            .unwrap()
+            .starts_with("RAILWAY_"));
+        assert!(super::drain_warning(540, 600)
+            .unwrap()
+            .starts_with("PUBLISH_"));
     }
 
     #[test]

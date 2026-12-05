@@ -357,17 +357,23 @@ async fn the_demo_user_cannot_make_what_outlives_the_link() {
 }
 
 /// The boot warnings: a standing review link, a missing `TRUST_PROXY` behind Railway, Stripe set
-/// with billing off.
+/// with billing off, a drain Railway's grace does not cover.
 #[test]
 fn boot_warnings_name_the_slips() {
     let mut config = Config::from_env().expect("DATABASE_URL must point at a test Postgres");
     config.review_login_token = None;
     config.trust_proxy = false;
     config.billing_enabled = false;
+    config.publish_drain = std::time::Duration::from_secs(1860);
+    config.railway_draining = 1920;
     assert!(config.warnings(false).is_empty());
     assert_eq!(config.warnings(true).len(), 1, "TRUST_PROXY behind Railway");
     config.trust_proxy = true;
     assert!(config.warnings(true).is_empty());
+    config.railway_draining = 0;
+    assert_eq!(config.warnings(true).len(), 1, "no Railway grace");
+    assert!(config.warnings(false).is_empty(), "off Railway");
+    config.railway_draining = 1920;
     config.review_login_token = Some(TOKEN.into());
     assert_eq!(config.warnings(true).len(), 1, "the review link");
 }
