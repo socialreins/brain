@@ -29141,7 +29141,10 @@ mod teams {
                 assert_eq!(answered["replies"].as_array().unwrap().len(), 1);
                 assert_eq!(answered["replies"][0]["text"], "Thanks, on its way!");
                 assert_eq!(answered["replies"][0]["elsewhere"], true);
+                // Answered on the network is also done; the other stays open.
+                assert_eq!(answered["state"], "done");
                 assert_eq!(of("/a2")["replied_at"], Value::Null);
+                assert_eq!(of("/a2")["state"], "open");
                 let open = items(&s, &cookie, id, "?kind=comments&unanswered=true").await;
                 assert_eq!(open["items"].as_array().unwrap().len(), 1);
                 // Read again: the reply is not kept twice.
