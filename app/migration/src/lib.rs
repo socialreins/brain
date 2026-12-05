@@ -139,6 +139,7 @@ mod m20270152_000001_post_labels;
 mod m20270153_000001_review_links;
 mod m20270154_000001_instagram_trial;
 pub mod m20270155_000001_answered_done;
+mod m20270156_000001_ai_reply_learning;
 mod url_numbers;
 
 pub struct Migrator;
@@ -286,6 +287,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20270153_000001_review_links::Migration),
             Box::new(m20270154_000001_instagram_trial::Migration),
             Box::new(m20270155_000001_answered_done::Migration),
+            Box::new(m20270156_000001_ai_reply_learning::Migration),
             // inject-above (do not remove this comment)
         ]
     }

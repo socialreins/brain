@@ -62,13 +62,15 @@ struct Row {
     mode: String,
     skip_handled: bool,
     auto: Option<Uuid>,
+    learn: bool,
+    voice: Option<String>,
 }
 
 async fn row_of(db: &impl ConnectionTrait, team: Uuid) -> Result<Row, DbErr> {
     let found = db
         .query_one_raw(stmt(
-            "SELECT source, tone, comment_replies, skip_handled, auto_automation_id \
-             FROM team_ai WHERE team_id = $1",
+            "SELECT source, tone, comment_replies, skip_handled, auto_automation_id, learn, \
+             voice FROM team_ai WHERE team_id = $1",
             vec![team.into()],
         ))
         .await?;
@@ -79,6 +81,8 @@ async fn row_of(db: &impl ConnectionTrait, team: Uuid) -> Result<Row, DbErr> {
             mode: r.try_get("", "comment_replies")?,
             skip_handled: r.try_get("", "skip_handled")?,
             auto: r.try_get("", "auto_automation_id")?,
+            learn: r.try_get("", "learn")?,
+            voice: r.try_get("", "voice")?,
         },
         None => Row {
             source: "off".into(),
@@ -86,6 +90,8 @@ async fn row_of(db: &impl ConnectionTrait, team: Uuid) -> Result<Row, DbErr> {
             mode: "off".into(),
             skip_handled: true,
             auto: None,
+            learn: true,
+            voice: None,
         },
     })
 }
@@ -163,6 +169,13 @@ pub struct AiSettings {
     pub key: Option<AiKey>,
     /// The number of the automation `auto` runs as, while it is on.
     pub auto_automation: Option<i64>,
+    /// Suggestions learn from the replies this team sent after asking for them (only ever
+    /// this team's own). Off: nothing new is kept and none are used.
+    pub learn: bool,
+    /// How the team's replies sound, written from them on demand and editable; null for none.
+    pub voice: Option<String>,
+    /// Replies kept to learn from.
+    pub examples: i64,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -172,6 +185,12 @@ pub struct AiSettingsInput {
     /// Up to 1500 characters, no `{name}` or `{page}`; empty or null for the default.
     pub tone: Option<String>,
     pub features: Features,
+    /// Learn from the team's sent replies; absent: on.
+    #[serde(default = "yes")]
+    pub learn: bool,
+    /// Up to 1000 characters; empty or null for none.
+    #[serde(default)]
+    pub voice: Option<String>,
 }
 
 async fn answer(app: &AppState, t: &InTeam) -> Result<AiSettings, DbErr> {
@@ -205,7 +224,16 @@ async fn answer(app: &AppState, t: &InTeam) -> Result<AiSettings, DbErr> {
         }
         None => None,
     };
+    let examples = db_count(
+        &app.db,
+        "SELECT count(*) AS n FROM ai_reply_examples WHERE team_id = $1 AND reply IS NOT NULL",
+        t.team.id,
+    )
+    .await?;
     Ok(AiSettings {
+        learn: r.learn,
+        voice: r.voice,
+        examples,
         source: r.source,
         tone: r.tone,
         features: Features {
@@ -268,6 +296,14 @@ async fn update(
         t.chars().count() > MAX_TONE_CHARS || t.contains("{name}") || t.contains("{page}")
     }) {
         return unprocessable("invalid_tone");
+    }
+    let voice = input
+        .voice
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    if voice.is_some_and(|v| v.chars().count() > ai::MAX_VOICE_CHARS) {
+        return unprocessable("invalid_voice");
     }
     if source == "off" && c.mode != "off" {
         return unprocessable("ai_off");
@@ -361,7 +397,8 @@ async fn update(
         };
         txn.execute_raw(stmt(
             "UPDATE team_ai SET source = $2, tone = $3, comment_replies = $4, \
-             skip_handled = $5, auto_automation_id = $6, updated_at = now() WHERE team_id = $1",
+             skip_handled = $5, auto_automation_id = $6, learn = $7, voice = $8, \
+             updated_at = now() WHERE team_id = $1",
             vec![
                 t.team.id.into(),
                 source.into(),
@@ -369,6 +406,8 @@ async fn update(
                 c.mode.clone().into(),
                 c.skip_handled.into(),
                 managed.into(),
+                input.learn.into(),
+                voice.map(str::to_owned).into(),
             ],
         ))
         .await?;
@@ -386,9 +425,13 @@ async fn update(
 #[derive(Deserialize, ToSchema, Default)]
 #[serde(deny_unknown_fields)]
 pub struct SuggestInput {
-    /// The suggestions already shown (a respin asks for different ones), at most 10.
+    /// The suggestions already shown (a regenerate asks for different ones), at most 10.
     #[serde(default)]
     pub previous: Vec<String>,
+    /// What a member wants changed this time ("shorter, mention the free plan"), at most 300
+    /// characters; empty for none.
+    #[serde(default)]
+    pub feedback: String,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -501,9 +544,13 @@ async fn dm_refusal(
 
 /// 3 to 5 reply suggestions for a comment, mention or DM, written by AI from the comment (its
 /// post's caption and media, the earlier messages of its thread) or the DM (its conversation)
-/// and the team's tone. Nothing is sent: a person picks one, edits it and sends it. Every
-/// member, when the team's Comment replies are on. One AI call, paid like any other
-/// (`automations::ai_pay`); a call that gave nothing usable is given back. `422`
+/// and the team's tone, a member's `feedback` and, when the team learns, its voice and up to 8
+/// of its own sent replies as examples. Nothing is sent: a person picks one, edits it and sends
+/// it; the reply that goes out is kept to learn from (`learn_sent`). Every member, when the
+/// team's Comment replies are on. Paid as one AI call (`automations::ai_pay`); when fewer than 3
+/// suggestions are usable (a finished sentence, no hashtag, no emoji the person did not use, no
+/// address nobody gave, within the network's limit) the model is asked once more, and a request
+/// that gave nothing usable is given back. `422` `invalid_feedback`,
 /// `not_a_comment` (a like, a follow or anything else that is not a reply), a DM's refusal as
 /// its reply gives it (`threads_no_dm`, `no_dm_access`, `outside_window`, ...), `ai_off`,
 /// `feature_off`, `no_ai_key`; `402 no_ai_credits`; `429` `ai_daily_cap` or `rate_limited`;
@@ -523,6 +570,9 @@ async fn suggest(
     let unprocessable = |code: &str| reply(StatusCode::UNPROCESSABLE_ENTITY, code);
     if input.previous.len() > 10 || input.previous.iter().any(|p| p.chars().count() > 2000) {
         return unprocessable("invalid_previous");
+    }
+    if input.feedback.chars().count() > ai::MAX_FEEDBACK_CHARS {
+        return unprocessable("invalid_feedback");
     }
     let found = async {
         let Some(item) = inbox_items::Entity::find_by_id(id)
@@ -587,64 +637,287 @@ async fn suggest(
         }
     };
     let tone = settings.tone.unwrap_or_default();
+    let voice = settings
+        .voice
+        .filter(|_| settings.learn)
+        .unwrap_or_default();
+    let examples = if settings.learn {
+        match examples_of(&app.db, &item, via).await {
+            Ok(e) => e,
+            Err(e) => return internal(e, "suggestion examples"),
+        }
+    } else {
+        Vec::new()
+    };
     let name = rules::safe_name(item.author_name.as_deref());
     let limit = ai::budget(&account.provider, via);
-    let (system, user) = match via {
-        Via::Public => ai::suggest_prompt(
-            &tone,
-            (&item.text, name.as_deref()),
-            (&account.provider, limit),
-            &ctx,
-            &input.previous,
-        ),
-        Via::Dm => ai::suggest_dm_prompt(
-            &tone,
-            (&item.text, name.as_deref()),
-            (&account.provider, limit),
-            &ctx,
-            &input.previous,
-        ),
-    };
-    // An address may come from the tone or the caption, as the person can see them.
-    let allowed = format!("{tone}\n{}", ctx.caption.as_deref().unwrap_or_default());
-    let shown: Vec<String> = input.previous.iter().map(|p| p.to_lowercase()).collect();
-    let (texts, model) = match app.ai.write(&target, &system, &user).await {
-        Ok((answer, model)) => {
-            let mut seen = shown.clone();
-            let mut out = Vec::new();
-            for s in ai::parse_suggestions(&answer) {
-                let low = s.to_lowercase();
-                let usable = !ai::invents_link(&s, &allowed)
-                    && !ai::repeats_prompt(&s, &tone)
-                    && inbox::fits_for(&account, via, &s)
-                    && !seen.contains(&low);
-                if usable && out.len() < ai::SUGGESTIONS {
-                    seen.push(low);
-                    out.push(s);
+    let feedback = input.feedback.trim();
+    let account_name = account
+        .display_name
+        .as_deref()
+        .or(account.handle.as_deref())
+        .unwrap_or_default();
+    // An address may come from the tone, the caption or the member's feedback, as the person
+    // can see them.
+    let allowed = format!(
+        "{tone}\n{feedback}\n{}",
+        ctx.caption.as_deref().unwrap_or_default()
+    );
+    let mut seen: Vec<String> = input.previous.iter().map(|p| p.to_lowercase()).collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut model = None;
+    // One more call when the first gave fewer than `ai::ENOUGH` usable ones (an error, a cut
+    // answer, replies that break a rule); it asks for new ones and the call is paid once.
+    for round in 0..2 {
+        if out.len() >= ai::ENOUGH {
+            break;
+        }
+        let avoid: Vec<String> = input.previous.iter().chain(out.iter()).cloned().collect();
+        let (system, user) = ai::suggest_prompt(&ai::Ask {
+            tone: &tone,
+            voice: &voice,
+            feedback,
+            platform: &account.provider,
+            account: account_name,
+            via,
+            limit,
+            incoming: &item.text,
+            name: name.as_deref(),
+            ctx: &ctx,
+            avoid: &avoid,
+            examples: &examples,
+        });
+        match app.ai.write(&target, &system, &user).await {
+            Ok((answer, m)) => {
+                model = Some(m);
+                for s in ai::parse_suggestions(&answer) {
+                    let low = s.to_lowercase();
+                    let usable = ai::well_formed(&s, &item.text)
+                        && !ai::invents_link(&s, &allowed)
+                        && !ai::repeats_prompt(&s, &tone)
+                        && inbox::fits_for(&account, via, &s)
+                        && !seen.contains(&low);
+                    if usable && out.len() < ai::SUGGESTIONS {
+                        seen.push(low);
+                        out.push(s);
+                    }
                 }
             }
-            (out, Some(model))
+            Err(status) => {
+                tracing::warn!(?status, provider = %target.provider, item = %item.id, round, "suggestions not written");
+            }
         }
-        Err(status) => {
-            tracing::warn!(?status, provider = %target.provider, item = %item.id, "suggestions not written");
-            (Vec::new(), None)
-        }
-    };
-    if texts.is_empty() {
+    }
+    if out.is_empty() {
         rules::ai_refund(&app, t.team.id, paid, &reference, "ai suggestions unusable").await;
         return reply(StatusCode::BAD_GATEWAY, "ai_failed");
     }
+    if settings.learn {
+        if let Err(e) = shown(&app.db, &item, via, &out).await {
+            tracing::warn!(error = %e, item = %item.id, "suggestions not kept to learn from");
+        }
+    }
     Json(Suggestions {
-        suggestions: texts,
+        suggestions: out,
         model,
     })
     .into_response()
+}
+
+fn via_name(via: Via) -> &'static str {
+    match via {
+        Via::Public => "public",
+        Via::Dm => "dm",
+    }
+}
+
+async fn db_count(db: &impl ConnectionTrait, sql: &str, team: Uuid) -> Result<i64, DbErr> {
+    let row = db.query_one_raw(stmt(sql, vec![team.into()])).await?;
+    row.map_or(Ok(0), |r| r.try_get("", "n"))
+}
+
+/// The team's own sent replies a prompt shows as examples, newest first, those of the same
+/// account, then the same kind (public or DM), then the same network ahead. Only `item`'s team.
+async fn examples_of(
+    db: &impl ConnectionTrait,
+    item: &inbox_items::Model,
+    via: Via,
+) -> Result<Vec<ai::Example>, DbErr> {
+    let rows = db
+        .query_all_raw(stmt(
+            "SELECT comment, reply FROM ai_reply_examples \
+             WHERE team_id = $1 AND reply IS NOT NULL AND inbox_item_id IS DISTINCT FROM $5 \
+             ORDER BY (social_account_id = $2) DESC, (via = $3) DESC, (platform = $4) DESC, \
+             sent_at DESC LIMIT $6",
+            vec![
+                item.team_id.into(),
+                item.social_account_id.into(),
+                via_name(via).into(),
+                item.platform.clone().into(),
+                item.id.into(),
+                (ai::MAX_EXAMPLES as i64).into(),
+            ],
+        ))
+        .await?;
+    rows.iter()
+        .map(|r| {
+            Ok(ai::Example {
+                comment: r.try_get("", "comment")?,
+                reply: r.try_get("", "reply")?,
+            })
+        })
+        .collect()
+}
+
+/// Keeps the suggestions shown for `item`, so the reply a person sends next can be learned
+/// from (`learn_sent`). Rows of the team never answered in 7 days go.
+async fn shown(
+    db: &impl ConnectionTrait,
+    item: &inbox_items::Model,
+    via: Via,
+    suggested: &[String],
+) -> Result<(), DbErr> {
+    db.execute_raw(stmt(
+        "DELETE FROM ai_reply_examples WHERE team_id = $1 AND reply IS NULL \
+         AND created_at < now() - interval '7 days'",
+        vec![item.team_id.into()],
+    ))
+    .await?;
+    db.execute_raw(stmt(
+        "INSERT INTO ai_reply_examples \
+           (id, team_id, social_account_id, inbox_item_id, platform, via, comment, suggested) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+         ON CONFLICT (inbox_item_id) DO UPDATE SET suggested = \
+           CASE WHEN ai_reply_examples.reply IS NULL THEN EXCLUDED.suggested \
+           ELSE ai_reply_examples.suggested END, \
+           created_at = CASE WHEN ai_reply_examples.reply IS NULL THEN now() \
+           ELSE ai_reply_examples.created_at END",
+        vec![
+            Uuid::now_v7().into(),
+            item.team_id.into(),
+            item.social_account_id.into(),
+            item.id.into(),
+            item.platform.clone().into(),
+            via_name(via).into(),
+            item.text.chars().take(2000).collect::<String>().into(),
+            serde_json::json!(suggested).into(),
+        ],
+    ))
+    .await?;
+    Ok(())
+}
+
+/// A person's reply to `item` went out: when suggestions were shown for it in the last day and
+/// the team learns, that reply (edited or not) is kept as an example of how the team answers.
+/// Only the first reply counts. Errors are logged, never the sender's problem.
+pub async fn learn_sent(db: &impl ConnectionTrait, item: &inbox_items::Model, text: &str) {
+    let done = db
+        .execute_raw(stmt(
+            "UPDATE ai_reply_examples e SET reply = $3, sent_at = now(), \
+               edited = NOT (e.suggested @> jsonb_build_array($3::text)) \
+             FROM team_ai a \
+             WHERE e.inbox_item_id = $1 AND e.team_id = $2 AND e.reply IS NULL \
+               AND e.created_at > now() - interval '1 day' \
+               AND a.team_id = e.team_id AND a.learn",
+            vec![item.id.into(), item.team_id.into(), text.to_owned().into()],
+        ))
+        .await;
+    if let Err(e) = done {
+        tracing::warn!(error = %e, item = %item.id, "sent reply not kept to learn from");
+    }
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Voice {
+    /// A short description of how the team's replies sound. Not saved: `PUT /team/ai` saves it.
+    pub voice: String,
+}
+
+/// Writes the team's reply voice from up to 30 of its newest sent replies (only its own), as a
+/// draft to read, edit and save with `PUT /team/ai`. Owners and admins; one AI call, paid like
+/// any other. `422` `ai_off`, `no_examples` (fewer than 3 replies kept), `no_ai_key`; `402`,
+/// `429` and `502 ai_failed` as for suggestions.
+#[utoipa::path(post, path = "/team/ai/voice", tag = "billing",
+    responses((status = 200, body = Voice), (status = 401, body = Error),
+        (status = 402, body = Error), (status = 403, body = Error), (status = 422, body = Error),
+        (status = 429, body = Error), (status = 502, body = Error)))]
+async fn write_voice(_: FromWeb, State(app): State<AppState>, t: InTeam) -> Response {
+    if !t.role.manages() {
+        return reply(StatusCode::FORBIDDEN, "forbidden");
+    }
+    match source_of(&app.db, t.team.id).await {
+        Ok(s) if s == "off" => return reply(StatusCode::UNPROCESSABLE_ENTITY, "ai_off"),
+        Ok(_) => {}
+        Err(e) => return internal(e, "ai settings read"),
+    }
+    if !app.live_limiter.hit(&app.db, t.current.0.id).await {
+        return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+    }
+    let rows = app
+        .db
+        .query_all_raw(stmt(
+            "SELECT comment, reply FROM ai_reply_examples \
+             WHERE team_id = $1 AND reply IS NOT NULL ORDER BY sent_at DESC LIMIT 30",
+            vec![t.team.id.into()],
+        ))
+        .await;
+    let examples: Vec<ai::Example> = match rows {
+        Ok(rows) => rows
+            .iter()
+            .filter_map(|r| {
+                Some(ai::Example {
+                    comment: r.try_get("", "comment").ok()?,
+                    reply: r.try_get("", "reply").ok()?,
+                })
+            })
+            .collect(),
+        Err(e) => return internal(e, "voice examples"),
+    };
+    if examples.len() < 3 {
+        return reply(StatusCode::UNPROCESSABLE_ENTITY, "no_examples");
+    }
+    let reference = format!("ai:voice:{}:{}", t.team.id, Uuid::now_v7());
+    let AiAccess { target, paid } = match rules::ai_pay(&app, t.team.id, &reference).await {
+        Ok(a) => a,
+        Err((_, reason)) => {
+            let status = match reason {
+                "ai_daily_cap" => StatusCode::TOO_MANY_REQUESTS,
+                "no_ai_credits" => StatusCode::PAYMENT_REQUIRED,
+                "ai_off" | "no_ai_key" => StatusCode::UNPROCESSABLE_ENTITY,
+                "ai_failed" => StatusCode::BAD_GATEWAY,
+                _ => return internal(reason, "voice pay"),
+            };
+            return reply(status, reason);
+        }
+    };
+    let (system, user) = ai::voice_prompt(&examples);
+    let voice = match app.ai.write(&target, &system, &user).await {
+        Ok((text, _)) => Some(
+            text.trim()
+                .chars()
+                .take(ai::MAX_VOICE_CHARS)
+                .collect::<String>(),
+        )
+        .filter(|v| !v.is_empty() && !ai::invents_link(v, "")),
+        Err(status) => {
+            tracing::warn!(?status, provider = %target.provider, "voice not written");
+            None
+        }
+    };
+    match voice {
+        Some(voice) => Json(Voice { voice }).into_response(),
+        None => {
+            rules::ai_refund(&app, t.team.id, paid, &reference, "ai voice unusable").await;
+            reply(StatusCode::BAD_GATEWAY, "ai_failed")
+        }
+    }
 }
 
 pub fn api() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(show, update))
         .routes(routes!(suggest))
+        .routes(routes!(write_voice))
 }
 
 #[cfg(test)]

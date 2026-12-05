@@ -2776,7 +2776,7 @@ async fn send_reply(
     .await;
     let _ = guard.commit().await;
     match sent {
-        Ok(Ok(_)) => {}
+        Ok(Ok(_)) => super::ai_settings::learn_sent(&app.db, &item, text).await,
         Ok(Err(e)) => return send_error(&e),
         Err(e) => return internal(e, "inbox reply"),
     }

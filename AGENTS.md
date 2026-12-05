@@ -59,6 +59,17 @@ cargo run -p socialreins-brain
   automations and, with `skip_handled` (default on), skips a comment another automation acted on or holds a draft
   for (`skipped: handled`). That automation answers `409 managed` to `PUT`, enable, disable and `DELETE` on
   `/v1/automations/{id}` and carries `managed: true`; switching the mode off switches it off and keeps it.
+  Suggestions take `previous` and a member's `feedback` (up to 300 characters, its addresses allowed) and keep only
+  replies that pass `ai::well_formed` (a finished sentence, no hashtag, no emoji unless the person used one) and the
+  link, leak, length and repeat checks; fewer than 3 usable asks the model once more, paid once. Learning
+  (`team_ai.learn`, on by default; decision 0034 in ArchBoss): the suggestions shown for an item are kept in
+  `ai_reply_examples` (team, account, item, cascade with each), and the first reply a person sends to it within a
+  day (`inbox` `send_reply` calls `learn_sent`) is kept with `edited`; up to 8 of the team's own kept replies are
+  the prompt's `<examples>` (same account, kind and network first), never another team's. Rows never answered go
+  after 7 days. `team_ai.voice` (up to 1000 characters) goes in the prompt when the team learns; `POST
+  /v1/team/ai/voice` (owners and admins, one paid call) drafts it from up to 30 kept replies, `422 no_examples`
+  under 3. `ai.rs` asks our model with `output_config.effort = "low"` and `max_tokens` 4000: thinking counts against
+  `max_tokens`, and at 800 it cut answers; a cut answer (`max_tokens`, `length`) is an error, never used.
 - `app/src/controllers/ai_key.rs`: BYOK. `team_ai_keys` holds one sealed key per team: `provider` is the API it
   speaks (`anthropic` or `openai`), with an optional `base_url` (any compatible endpoint: `https://`, a public
   host, checked when saved and on every call by `Ai::base_url`; called through a client that resolves only public

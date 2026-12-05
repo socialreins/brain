@@ -41,6 +41,8 @@ pub struct Mock {
     pub posts: Mutex<Vec<(String, String)>>,
     /// What the mock AI model answers, and how many times it was asked.
     pub ai_reply: Mutex<String>,
+    /// Answers taken one a call, oldest first, before `ai_reply`.
+    pub ai_queue: Mutex<std::collections::VecDeque<String>>,
     pub ai_calls: AtomicUsize,
     /// Set by a test that needs to answer the item while the model writes: a model call then
     /// waits for `ai_release` after telling the test it started.
@@ -80,7 +82,8 @@ async fn handler(State(m): State<Arc<Mock>>, method: Method, uri: Uri, body: Byt
             m.ai_started.notify_one();
             m.ai_release.notified().await;
         }
-        let text = m.ai_reply.lock().unwrap().clone();
+        let queued = m.ai_queue.lock().unwrap().pop_front();
+        let text = queued.unwrap_or_else(|| m.ai_reply.lock().unwrap().clone());
         if openai {
             return Json(json!({"choices": [{"message": {"content": text}}]})).into_response();
         }

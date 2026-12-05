@@ -189,8 +189,12 @@ pub const TEAM_PARTS: &[Part] = &[
     part("chat_channels", "chat_channels",
         "id, kind, name, host, last4, events, snippets, dead_at, created_at, updated_at",
         "team_id, url, created_by", TEAM),
-    keyed(one(part("ai", "team_ai", "source, tone, comment_replies, skip_handled, updated_at",
+    keyed(one(part("ai", "team_ai",
+        "source, tone, comment_replies, skip_handled, updated_at, learn, voice",
         "team_id, auto_automation_id", TEAM)), "team_id::text"),
+    part("ai_reply_examples", "ai_reply_examples",
+        "id, social_account_id, inbox_item_id, platform, via, comment, suggested, reply, edited, \
+         created_at, sent_at", "team_id", TEAM),
     part("social_sets", "social_sets",
         "id, name, is_default, created_at, updated_at, deleted_at", "team_id", TEAM),
     part("bio_pages", "bio_pages",
