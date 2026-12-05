@@ -39279,7 +39279,13 @@ mod teams {
                         let res = rpc(&s, bad, "tools/list", json!({})).await;
                         assert_eq!(res.status_code(), 401, "{bad:?}");
                         res.assert_json(&json!({"error": "invalid_token"}));
-                        assert_eq!(res.header("www-authenticate"), "Bearer");
+                        let www = res.header("www-authenticate");
+                        assert!(
+                            www.to_str()
+                                .unwrap()
+                                .starts_with("Bearer resource_metadata=\""),
+                            "the 401 names the OAuth metadata: {www:?}"
+                        );
                     }
                     let res = s
                         .post("/mcp")
