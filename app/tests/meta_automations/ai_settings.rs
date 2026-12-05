@@ -117,7 +117,7 @@ async fn a_compatible_endpoint_is_saved_tested_and_used() {
     let body: Value = serde_json::from_str(&asked[0].1).unwrap();
     assert_eq!(body["model"], "llama-x");
     assert_eq!(
-        body["max_tokens"], 800,
+        body["max_tokens"], 4000,
         "compatible servers take max_tokens"
     );
 }
@@ -152,14 +152,14 @@ async fn suggestions_read_the_post_and_the_thread_and_send_nothing() {
     ))
     .await;
     *e.mock.ai_reply.lock().unwrap() = r#"["It is 300 dollars!", "Visit evil.com",
-        "it is 300 dollars!", "Glad you asked", "DM us"]"#
+        "it is 300 dollars!", "Glad you asked.", "DM us!"]"#
         .into();
     let res = e.post(&path(item.id), json!({})).await;
     assert_eq!(res.status_code(), 200, "{}", res.text());
     let got = res.json::<Value>();
     assert_eq!(
         got["suggestions"],
-        json!(["It is 300 dollars!", "Glad you asked", "DM us"]),
+        json!(["It is 300 dollars!", "Glad you asked.", "DM us!"]),
         "a link nobody gave and a repeat are dropped: {got}"
     );
     let asked = e.mock.ai_asked.lock().unwrap().clone();
