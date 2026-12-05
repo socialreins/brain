@@ -622,7 +622,8 @@ async fn store_new(
 /// (`elsewhere`) and the item is answered from the reply's time on, so it leaves Unanswered, any
 /// AI draft goes, and no automation answers it (`automations::run`). A parent the inbox does not
 /// hold, a reply sent from here (it comes back this way too) or one this item already has changes
-/// nothing. One written on the network is checked per item: a Facebook reply first kept under its
+/// nothing. The item is also marked done, unless someone wrote under it after the reply (that
+/// newer comment is its own open, unanswered item). One written on the network is checked per item: a Facebook reply first kept under its
 /// top comment may later be found to answer a reply there (`meta_inbox::facebook_answered`).
 /// Whether it was new.
 pub async fn answered_elsewhere(
@@ -645,7 +646,10 @@ pub async fn answered_elsewhere(
          WHERE i.social_account_id = $1 AND r.remote_id = $5 \
          AND (NOT r.elsewhere OR r.inbox_item_id = p.id)) RETURNING inbox_item_id) \
          UPDATE inbox_items i SET replied_at = GREATEST(COALESCE(i.replied_at, $6), $6), \
-         ai_draft = NULL FROM ins WHERE i.id = ins.inbox_item_id",
+         ai_draft = NULL, state = CASE WHEN EXISTS (SELECT 1 FROM inbox_items n \
+           WHERE n.social_account_id = i.social_account_id AND n.parent_remote_id = i.remote_id \
+           AND n.received_at > $6) THEN i.state ELSE 'done' END \
+         FROM ins WHERE i.id = ins.inbox_item_id",
         vec![
             account.into(),
             parent.into(),
