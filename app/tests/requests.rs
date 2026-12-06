@@ -29552,6 +29552,8 @@ mod teams {
                 assert_eq!(res.status_code(), 201, "{}", res.text());
                 let item = res.json::<Value>();
                 assert!(item["replied_at"].is_string());
+                // Answered is not open work: the comment is done once the reply went out.
+                assert_eq!(item["state"], "done");
                 assert_eq!(item["replies"][0]["kind"], "public");
                 assert!(item["replies"][0]["remote_url"]
                     .as_str()
@@ -32043,7 +32045,8 @@ mod teams {
                         (id, i["open_count"].as_i64().unwrap())
                     })
                     .collect();
-                assert_eq!(counts, [(all_id.to_owned(), 3), (dms.clone(), 2)]);
+                // The mention the automation answered is done, so it is not counted either.
+                assert_eq!(counts, [(all_id.to_owned(), 2), (dms.clone(), 2)]);
 
                 // Search: text, name or handle, any case; `%` and `_` are literal.
                 let texts = |page: &Value| {
@@ -35014,11 +35017,11 @@ mod teams {
                 );
                 assert_eq!(page["items"][0]["replies"], json!([]));
                 assert_eq!(all_inbox(&s, &cookie).await["open_count"], 4);
-                // On a comment the flag does nothing.
+                // On a comment the flag does nothing more: the comment is done, as every answered one is.
                 let body = json!({"text": "Thanks", "conversation": true});
                 let res = reply(&ids["comment"], body).await;
                 assert_eq!(res.status_code(), 201, "{}", res.text());
-                assert_eq!(res.json::<Value>()["state"], "open");
+                assert_eq!(res.json::<Value>()["state"], "done");
             }
 
             /// `tag_contact` beside the sends of an automation and as a step of a flow: it tags

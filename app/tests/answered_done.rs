@@ -117,11 +117,11 @@ fn reply(remote: &str, parent: &str, by: &str, handle: Option<&str>, at: DateTim
     }
 }
 
-/// The account's own reply answers its comment and marks it done; a comment with an open follow-up
-/// written after the reply stays open, though answered; one with a done follow-up is done.
+/// The account's own reply answers its comment and marks it done, also when someone wrote under it
+/// after the reply: that follow-up is its own open, unanswered item.
 #[tokio::test]
 #[serial]
-async fn a_reply_on_the_network_marks_the_comment_done_unless_someone_wrote_after_it() {
+async fn a_reply_on_the_network_marks_the_comment_done_and_leaves_a_follow_up_open() {
     let config = Config::from_env().expect("DATABASE_URL must point at a test Postgres");
     let db = connect(&config).await.expect("database reachable");
     let (team, a, _) = team(&db).await;
@@ -140,7 +140,7 @@ async fn a_reply_on_the_network_marks_the_comment_done_unless_someone_wrote_afte
         );
     }
     assert_eq!(seen(&db, a, "c1").await, ("done".into(), true, 1));
-    assert_eq!(seen(&db, a, "c2").await, ("open".into(), true, 1));
+    assert_eq!(seen(&db, a, "c2").await, ("done".into(), true, 1));
     assert_eq!(seen(&db, a, "c2f").await, ("open".into(), false, 0));
     assert_eq!(seen(&db, a, "c3").await, ("done".into(), true, 1));
     // Reopened by a person, then read again: the same reply changes nothing.
@@ -251,6 +251,47 @@ async fn backfill_marks_answered_comments_done_once() {
     // The migration itself runs the same statement.
     Migrator::up(&db, None).await.unwrap();
     assert_eq!(seen(&db, a, "c3").await, ("done".into(), true, 1));
+    drop(db);
+    exec(&admin, &format!("DROP DATABASE {name} WITH (FORCE)")).await;
+}
+
+/// The second backfill: an open comment or mention with an answer is done, whatever came under it;
+/// one with no answer, a DM and a follow-up with none stay open; a second run changes nothing.
+#[tokio::test]
+async fn backfill_marks_every_answered_comment_done() {
+    let url = std::env::var("DATABASE_URL").expect("DATABASE_URL");
+    let (server, _) = url.rsplit_once('/').unwrap();
+    let name = format!("replied_{}", Uuid::now_v7().simple());
+    let admin = Database::connect(&url).await.unwrap();
+    exec(&admin, &format!("CREATE DATABASE {name}")).await;
+    let db = Database::connect(format!("{server}/{name}")).await.unwrap();
+    let before = Migrator::migrations()
+        .iter()
+        .position(|m| m.name() == "m20270158_000001_replied_is_done")
+        .unwrap();
+    Migrator::up(&db, Some(before as u32)).await.unwrap();
+
+    let (team, a, _) = team(&db).await;
+    // c1 answered from here; c2 answered, then an open follow-up; c3 not answered.
+    for c in ["c1", "c2", "c3"] {
+        item(&db, (team, a), (c, "root", "did:plc:fan"), 30, "open").await;
+    }
+    item(&db, (team, a), ("c2f", "c2", "did:plc:fan"), 5, "open").await;
+    exec(
+        &db,
+        "UPDATE inbox_items SET replied_at = now() - interval '20 minutes' \
+         WHERE remote_id IN ('c1', 'c2')",
+    )
+    .await;
+    for _ in 0..2 {
+        exec(&db, migration::m20270158_000001_replied_is_done::BACKFILL).await;
+        assert_eq!(seen(&db, a, "c1").await.0, "done");
+        assert_eq!(seen(&db, a, "c2").await.0, "done");
+        assert_eq!(seen(&db, a, "c2f").await.0, "open");
+        assert_eq!(seen(&db, a, "c3").await.0, "open");
+    }
+    Migrator::up(&db, None).await.unwrap();
+    assert_eq!(seen(&db, a, "c3").await.0, "open");
     drop(db);
     exec(&admin, &format!("DROP DATABASE {name} WITH (FORCE)")).await;
 }

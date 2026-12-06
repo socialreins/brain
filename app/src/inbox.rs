@@ -622,8 +622,8 @@ async fn store_new(
 /// (`elsewhere`) and the item is answered from the reply's time on, so it leaves Unanswered, any
 /// AI draft goes, and no automation answers it (`automations::run`). A parent the inbox does not
 /// hold, a reply sent from here (it comes back this way too) or one this item already has changes
-/// nothing. The item is also marked done, unless an open item was written under it after the
-/// reply (that newer comment is its own open, unanswered item). One written on the network is
+/// nothing. The item is also marked done: answered is not open work, and a comment written under
+/// it after the reply is its own open, unanswered item. One written on the network is
 /// checked per item: a Facebook reply first kept under its top comment may later be found to
 /// answer a reply there (`meta_inbox::facebook_answered`). A comment by another connected account
 /// of the team answers its parent the same way (`store_with`).
@@ -648,10 +648,7 @@ pub async fn answered_elsewhere(
          WHERE i.social_account_id = $1 AND r.remote_id = $5 \
          AND (NOT r.elsewhere OR r.inbox_item_id = p.id)) RETURNING inbox_item_id) \
          UPDATE inbox_items i SET replied_at = GREATEST(COALESCE(i.replied_at, $6), $6), \
-         ai_draft = NULL, state = CASE WHEN EXISTS (SELECT 1 FROM inbox_items n \
-           WHERE n.social_account_id = i.social_account_id AND n.parent_remote_id = i.remote_id \
-           AND n.state = 'open' AND n.received_at > $6) THEN i.state ELSE 'done' END \
-         FROM ins WHERE i.id = ins.inbox_item_id",
+         ai_draft = NULL, state = 'done' FROM ins WHERE i.id = ins.inbox_item_id",
         vec![
             account.into(),
             parent.into(),
@@ -1618,8 +1615,11 @@ async fn send_inner(
     let reply = inbox_replies::Entity::insert(reply)
         .exec_with_returning(&app.db)
         .await?;
+    // A comment or mention answered from here is done, as one answered on the network is
+    // (`answered_elsewhere`); a DM's conversation is closed by the caller.
     let stmt = sql(
-        "UPDATE inbox_items SET replied_at = now(), ai_draft = NULL WHERE id = $1",
+        "UPDATE inbox_items SET replied_at = now(), ai_draft = NULL, state = CASE WHEN kind IN \
+         ('comment', 'mention') THEN 'done' ELSE state END WHERE id = $1",
         vec![item.id.into()],
     );
     app.db.execute_raw(stmt).await?;

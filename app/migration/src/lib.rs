@@ -141,6 +141,7 @@ mod m20270154_000001_instagram_trial;
 pub mod m20270155_000001_answered_done;
 mod m20270156_000001_ai_reply_learning;
 mod m20270157_000001_mcp_oauth;
+pub mod m20270158_000001_replied_is_done;
 mod url_numbers;
 
 pub struct Migrator;
@@ -290,6 +291,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20270155_000001_answered_done::Migration),
             Box::new(m20270156_000001_ai_reply_learning::Migration),
             Box::new(m20270157_000001_mcp_oauth::Migration),
+            Box::new(m20270158_000001_replied_is_done::Migration),
             // inject-above (do not remove this comment)
         ]
     }
