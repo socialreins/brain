@@ -83,6 +83,7 @@ pub(crate) fn label(provider: &str) -> &str {
         "tiktok" => "TikTok",
         "youtube" => "YouTube",
         "pinterest" => "Pinterest",
+        "mastodon" => "Mastodon",
         other => other,
     }
 }

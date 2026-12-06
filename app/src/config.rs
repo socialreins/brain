@@ -9,8 +9,8 @@ use socialreins_core::crypto::Cipher;
 
 use crate::{
     connectors::{
-        bluesky::Bluesky, google::Google, linkedin::LinkedIn, meta, pinterest::Pinterest,
-        threads::Threads, tiktok::TikTok, x::X, youtube::YouTube,
+        bluesky::Bluesky, google::Google, linkedin::LinkedIn, mastodon::Mastodon, meta,
+        pinterest::Pinterest, threads::Threads, tiktok::TikTok, x::X, youtube::YouTube,
     },
     mail::Mailer,
     media::Media,
@@ -98,8 +98,8 @@ pub struct Config {
     /// `ENCRYPTION_KEY` (required): 32 bytes, base64. Seals platform tokens at rest.
     pub cipher: Arc<Cipher>,
     pub bluesky: Bluesky,
-    /// Every provider and whether it can be connected: Bluesky always, the others once their
-    /// app id and secret are set (`PROVIDER_APPS`).
+    /// Every provider and whether it can be connected: Bluesky and Mastodon always, the others
+    /// once their app id and secret are set (`PROVIDER_APPS`).
     pub providers: Vec<(&'static str, bool)>,
     /// `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` (both or neither): Google sign-in, with
     /// the redirect URI `{BRAIN_URL}/auth/google/callback`.
@@ -149,6 +149,10 @@ pub struct Config {
     /// redirect URI `{BRAIN_URL}/connect/pinterest/callback`. Renewing a token needs them too;
     /// posting with a live one does not.
     pub pinterest: Pinterest,
+    /// Mastodon: no app of its own to configure. SocialReins registers itself on each server an
+    /// account is connected from (`mastodon_apps`), with the redirect URI
+    /// `{BRAIN_URL}/connect/mastodon/callback`.
+    pub mastodon: Mastodon,
     /// `META_APP_ID` and `META_APP_SECRET`: connecting Facebook Pages and Instagram accounts,
     /// with the redirect URI `{BRAIN_URL}/connect/meta/callback`, on Graph API
     /// `META_GRAPH_VERSION` (default `v26.0`). Publishing with a stored Page token needs neither.
@@ -263,6 +267,8 @@ impl Config {
         providers.extend(
             PROVIDER_APPS.map(|(name, vars)| (name, vars.iter().all(|v| var(v).is_some()))),
         );
+        // Registered on each server as it is first connected: nothing to set up.
+        providers.push(("mastodon", true));
         Ok(Self {
             database_url,
             database_max_connections,
@@ -324,6 +330,7 @@ impl Config {
             x: X::new(var("X_CLIENT_ID").zip(var("X_CLIENT_SECRET")))?,
             tiktok: TikTok::new(var("TIKTOK_CLIENT_KEY").zip(var("TIKTOK_CLIENT_SECRET")))?,
             pinterest: Pinterest::new(var("PINTEREST_APP_ID").zip(var("PINTEREST_APP_SECRET")))?,
+            mastodon: Mastodon::new()?,
             meta: {
                 let mut meta = meta::Meta::new(
                     var("META_APP_ID").zip(var("META_APP_SECRET")),
