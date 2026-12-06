@@ -29552,6 +29552,8 @@ mod teams {
                 assert_eq!(res.status_code(), 201, "{}", res.text());
                 let item = res.json::<Value>();
                 assert!(item["replied_at"].is_string());
+                // Answered is not open work: the comment is done once the reply went out.
+                assert_eq!(item["state"], "done");
                 assert_eq!(item["replies"][0]["kind"], "public");
                 assert!(item["replies"][0]["remote_url"]
                     .as_str()

@@ -2684,8 +2684,9 @@ fn send_error(e: &InboxError) -> Response {
 
 /// Replies to an item from its account, once (never retried): a public reply in the thread for
 /// a comment or mention, a DM in the conversation for a DM. `201` with the item and its
-/// replies. The item's state is left alone, unless `conversation: true` on a DM: then every
-/// open item of its conversation is `done` once the reply went out. Every member; at most 10 a minute per user, shared with publishing; `409
+/// replies. A comment or mention is `done` once the reply went out (answered is not open work);
+/// a DM's state is left alone, unless `conversation: true`: then every open item of its
+/// conversation is `done` once the reply went out. Every member; at most 10 a minute per user, shared with publishing; `409
 /// reply_in_progress` while another reply to the item is going out. Failures:
 /// `422` with `error` (`reconnect_required`, `no_dm_access`, `dm_not_allowed`, `too_long`,
 /// `not_repliable`, `bluesky_refused`, `bluesky_unreachable`; on Facebook and Instagram
