@@ -273,6 +273,18 @@ cargo run -p socialreins-brain
   conversation live (`bluesky_actions::convo`); `Bluesky::messages` also reads `listConvoRequests`. Tests only mock these: never report,
   block, follow or message a real account from one.
 - Pinterest per-post settings (`posts.pinterest`, `connectors::pinterest::Options`: `board_id`, `title`, `link`): validated on save by `post::check_pinterest`, and `posts::pinterest_board` refuses a post with no board named and a Pinterest account of the set without `meta.default_board_id` (no call). `Publisher::publish_with_pinterest` hands them to `Pinterest::pin`, which sends images by brain's `/media/` link and a video as a registered form upload that it polls; the pin's alt text is the first image's, cut to 500. The token renews under a row lock like TikTok's (`controllers::pinterest::renew`), and a daily job (`refresh_tokens`) keeps the 60-day refresh token alive. Pinterest has no inbox, automation or analytics here.
+- Mastodon (decision 0035 in ArchBoss): `connectors/mastodon.rs` (server name normalising in `host`,
+  the `/api/v2/instance` check, app registration, OAuth with PKCE, uploads, statuses, delete; every
+  call through `PublicOnly`, redirects off, answers read up to 1 MB; `test_origin` points every
+  server at a mock in tests) and `controllers/mastodon.rs` (`GET /connections/mastodon/redirect?host=`
+  and `/connect/mastodon/callback`; the app per server in `mastodon_apps`, its secret sealed; the
+  server, client id, limits and verifier sealed with the OAuth state; daily caps per user and per
+  team and server; `refresh_limits` in the daily `tokens` job). An account's `meta.host` is its
+  server and `meta.limits` the server's limits, which `publish::Mastodon::status` holds a status
+  to before any upload; core `post.rs` holds a post to Mastodon's defaults when saved
+  (`mastodon_length`: a link counts 23). The status's `Idempotency-Key` is the target id
+  (`connectors::TARGET`, `target_key`). No refresh job: Mastodon tokens do not expire. No inbox,
+  metrics or automations yet.
 - `app/src/meta_inbox.rs` and `controllers/meta_webhook.rs`: `/webhooks/meta`. The signature of
   the raw body is checked before anything is parsed; items are stored before the `200` (unique
   on account and remote id, so redeliveries are harmless), names, links and automations run

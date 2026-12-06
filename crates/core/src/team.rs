@@ -135,6 +135,7 @@ pub const RESERVED_SLUGS: &[&str] = &[
     "logout",
     "mail",
     "manifest",
+    "mastodon",
     "mcp",
     "media",
     "meta",

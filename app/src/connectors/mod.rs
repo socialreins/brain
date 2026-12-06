@@ -2,6 +2,7 @@
 pub mod bluesky;
 pub mod google;
 pub mod linkedin;
+pub mod mastodon;
 pub mod meta;
 pub mod pinterest;
 pub mod threads;
@@ -116,6 +117,20 @@ tokio::task_local! {
     /// Set by a connector when the network kept the post more private than asked:
     /// `publish::send` saves it as the target's `visibility_note`.
     pub static VISIBILITY: std::cell::RefCell<Option<String>>;
+}
+
+tokio::task_local! {
+    /// The publish target being sent in this task (`publish::publish_claimed` sets it for the
+    /// root post): a platform that takes an idempotency key (Mastodon) sends one made from it,
+    /// so a repeat of the same target cannot post twice.
+    pub static TARGET: uuid::Uuid;
+}
+
+/// The idempotency key of the target publishing in this task; a fresh one outside a publish.
+pub fn target_key() -> String {
+    TARGET
+        .try_with(|t| format!("socialreins-{t}"))
+        .unwrap_or_else(|_| format!("socialreins-{}", uuid::Uuid::now_v7()))
 }
 
 /// Records that the network kept the post more private than asked, and how.

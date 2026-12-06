@@ -1,7 +1,7 @@
 //! Background jobs, in process: publishing due posts and reading inboxes (then running
 //! automations), taking up waiting automation flows, sending broadcasts, sending newsletters and sending webhooks every minute, mailing the operator digest daily and one task reminder a person a day at 08:00 UTC, (the old app ran every 5), purging expired sessions and sign-in links and inbox items past `INBOX_RETENTION_DAYS` daily, and purging deleted
 //! sets, old idempotency keys, old webhook deliveries and leftover stored media every hour, and
-//! extending Threads and LinkedIn tokens and mailing about ending ones daily and renewing X tokens, reading RSS feeds and reading post metrics every 15 minutes, each run by one instance at a time through an advisory lock.
+//! extending Threads and LinkedIn tokens, reading Mastodon servers' limits and mailing about ending ones daily and renewing X tokens, reading RSS feeds and reading post metrics every 15 minutes, each run by one instance at a time through an advisory lock.
 //! shortcut: no job queue; move to one if jobs need retries or exact times.
 use std::time::Duration;
 
@@ -9,7 +9,7 @@ use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, 
 
 use crate::{
     automations, broadcasts,
-    controllers::{idempotency, linkedin, pinterest, threads, x},
+    controllers::{idempotency, linkedin, mastodon, pinterest, threads, x},
     expiry, feeds, inbox, media, meta_inbox, metrics, newsletters, publish,
     state::AppState,
     webhooks,
@@ -110,6 +110,11 @@ pub fn spawn(app: AppState) {
                 Ok(0) => {}
                 Ok(n) => tracing::info!(accounts = n, "renewed pinterest tokens"),
                 Err(e) => tracing::warn!(error = %e, "pinterest token refresh failed"),
+            }
+            match mastodon::refresh_limits(&app).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(servers = n, "read mastodon server limits"),
+                Err(e) => tracing::warn!(error = %e, "mastodon limits refresh failed"),
             }
             match crate::meta_avatars::refresh(&app).await {
                 Ok(0) => {}

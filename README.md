@@ -7,7 +7,7 @@ scheduling and publishing posts across platforms. For the project overview, road
 other repos, see the main repo [socialreins/socialreins](https://github.com/socialreins/socialreins).
 
 brain is the whole backend: sign-in (email link, passkey, Google), teams and invitations,
-connections to Facebook, Instagram, Threads, LinkedIn, Bluesky, X, TikTok, YouTube and Pinterest, and the
+connections to Facebook, Instagram, Threads, LinkedIn, Bluesky, X, TikTok, YouTube, Pinterest and Mastodon, and the
 workers that publish and schedule posts and take them down where the platform allows it. It serves the REST API under `/v1`, the
 MCP server at `/mcp` for AI assistants, and the waitlist behind the socialreins.com landing
 page. To install it or connect an assistant, start with the
@@ -26,7 +26,7 @@ crates/core/     framework-free domain rules (email checks, tokens)
 
 ## Endpoints
 
-Playlists: on a network that has them (YouTube today) a list is also a playlist of each account its posts publish on. Nothing has to be asked for: put a post in a list (`list_id` and `position` on `POST /v1/posts`, `POST /v1/post-groups` and `PUT /v1/posts/{id}`, or `POST /v1/lists/{id}/posts`) and, within a minute of its video publishing, the list's playlist is made on that channel (once, with the list's `name`, `description` and `privacy`) and the video is put in it in list order. `playlists` of a list has one entry per account of its set (a team-wide list: of the team): `{"social_account_id","platform","handle","display_name","status","url","error","videos"}`, where `status` is `created`, `pending` (made when the first post of the list publishes there), `failed` (`error` says why; it is tried again by itself after 5 minutes, doubling up to 6 hours, and `POST .../retry` tries now) or `unsupported` (the network has no playlist API: Facebook, Instagram, Threads, TikTok, X, LinkedIn, Bluesky and Pinterest; the list still orders the posts here). Each `lists` entry of a post has `playlists` too: `{"social_account_id","platform","status","url","error"}` with `status` `added`, `pending` or `failed`. A playlist failure never fails or changes the post. Changing a list's name, description or privacy changes its playlists; reordering a list, taking a post out of it, taking a post down or deleting the list changes nothing on the network. A playlist deleted on YouTube is `failed` and is made again only by `retry`. It needs no new permission: `youtube.force-ssl`, which every connected channel holds. Each write to YouTube (a new playlist, an update, a video added) costs 50 of the project's 10,000 daily quota units, and playlists keep to a budget so uploads never run short: 500 units a day for a team (10 writes) and 1,500 a day over all teams, counted from midnight Pacific time, when YouTube's quota resets. A playlist with no budget left stays `pending` or `created` and goes on after the reset; it is not a failure. A changed name, description or privacy is sent at most once in 15 minutes per playlist, with the latest values.
+Playlists: on a network that has them (YouTube today) a list is also a playlist of each account its posts publish on. Nothing has to be asked for: put a post in a list (`list_id` and `position` on `POST /v1/posts`, `POST /v1/post-groups` and `PUT /v1/posts/{id}`, or `POST /v1/lists/{id}/posts`) and, within a minute of its video publishing, the list's playlist is made on that channel (once, with the list's `name`, `description` and `privacy`) and the video is put in it in list order. `playlists` of a list has one entry per account of its set (a team-wide list: of the team): `{"social_account_id","platform","handle","display_name","status","url","error","videos"}`, where `status` is `created`, `pending` (made when the first post of the list publishes there), `failed` (`error` says why; it is tried again by itself after 5 minutes, doubling up to 6 hours, and `POST .../retry` tries now) or `unsupported` (the network has no playlist API: Facebook, Instagram, Threads, TikTok, X, LinkedIn, Bluesky, Pinterest and Mastodon; the list still orders the posts here). Each `lists` entry of a post has `playlists` too: `{"social_account_id","platform","status","url","error"}` with `status` `added`, `pending` or `failed`. A playlist failure never fails or changes the post. Changing a list's name, description or privacy changes its playlists; reordering a list, taking a post out of it, taking a post down or deleting the list changes nothing on the network. A playlist deleted on YouTube is `failed` and is made again only by `retry`. It needs no new permission: `youtube.force-ssl`, which every connected channel holds. Each write to YouTube (a new playlist, an update, a video added) costs 50 of the project's 10,000 daily quota units, and playlists keep to a budget so uploads never run short: 500 units a day for a team (10 writes) and 1,500 a day over all teams, counted from midnight Pacific time, when YouTube's quota resets. A playlist with no budget left stays `pending` or `created` and goes on after the reset; it is not a failure. A changed name, description or privacy is sent at most once in 15 minutes per playlist, with the latest values.
 
 Numbers: next to their `id`, posts, lists, automations, broadcasts, newsletters, inboxes, inbox items and contacts carry a `number` in every answer: an integer, one counter per kind over every team, which the web app puts in its addresses (`/t/<team>/lists/12`, `?item=4821`). Every route with one of those `{id}`s takes the `id` or the `number` (the MCP list tools too); a number that names nothing, or belongs to another team, is `404`. An answer that points at one carries its number too (`contact_number`, `inbox_item_number`, `automation_number`, `lists[].number` on a post). The automation notice mail links to the item's number. The UUID stays the primary key and the only form in request bodies and filters. Numbers go up and are never reused; a deleted row leaves a gap.
 
@@ -114,7 +114,7 @@ Numbers: next to their `id`, posts, lists, automations, broadcasts, newsletters,
 | POST | `/v1/team/chat-channels/{id}/test` | Sends the "SocialReins connected" message again: `{"status"}` from the platform, or `{"error"}` (`blocked_address`, `timeout`, `unreachable`); a `404` or `410` marks the channel `needs_reconnect`, a `2xx` clears it |
 | GET, POST | `/v1/invitations/{token}` | Public preview of an invitation; accept it as the signed-in invited email |
 | GET | `/v1/connections` | The current team's connected accounts with their `set_ids`; never tokens |
-| GET | `/v1/connections/providers` | Each provider with `configured`: Bluesky always, the others once their app id and secret are set |
+| GET | `/v1/connections/providers` | Each provider with `configured`: Bluesky and Mastodon always, the others once their app id and secret are set |
 | POST | `/v1/connections/bluesky` | `{"handle","app_password"}` (owner, admin): checks it on the account's PDS, stores it encrypted, joins the default set; `201`, or `200` when it replaces the password of an account the team already has |
 | GET | `/connections/threads/redirect` | A page navigation from web (session cookie; owner, admin of the current team): sends the browser to Threads to connect a profile. Lands back on `{WEB_URL}/app/connections` |
 | GET | `/connect/threads/callback` | Where Threads sends the browser back (register `{BRAIN_URL}/connect/threads/callback` in the Threads app); lands on `{WEB_URL}/app/connections?connected=threads` or `?connect_error=<code>&provider=threads` |
@@ -131,6 +131,8 @@ Numbers: next to their `id`, posts, lists, automations, broadcasts, newsletters,
 | PUT | `/v1/connections/{id}/pinterest` | Sets the account's default board, the one a pin goes to when its post names none: `{"default_board_id": "..." \| null}` answers `{"default_board_id","default_board_name"}`. The board must be one of the account's (`422 invalid_board`). Owners and admins, web origin only |
 | GET | `/connections/pinterest/redirect` | Like the Threads one: sends the browser to Pinterest (scopes `boards:read,boards:write,pins:read,pins:write,user_accounts:read`) to connect an account |
 | GET | `/connect/pinterest/callback` | Where Pinterest sends the browser back (register `{BRAIN_URL}/connect/pinterest/callback` in the Pinterest app); lands on `{WEB_URL}/app/connections?connected=pinterest` or `?connect_error=<code>&provider=pinterest` |
+| GET | `/connections/mastodon/redirect?host=<server>` | Connects a Mastodon account on any server (owners, admins): checks the server (see Mastodon below), registers SocialReins there once, then sends the browser to the server's consent page (scopes `profile write:statuses write:media read:statuses`, PKCE). A start that cannot go on lands on `{WEB_URL}/app/connections?connect_error=<code>&provider=mastodon`: `invalid_host`, `not_mastodon`, `mastodon_unreachable`, `mastodon_failed` or `rate_limited` |
+| GET | `/connect/mastodon/callback` | Where the Mastodon server sends the browser back (registered by brain on each server as `{BRAIN_URL}/connect/mastodon/callback`); lands on `?connected=mastodon` or `?connect_error=<code>&provider=mastodon` (`mastodon_failed`, `missing_scopes` besides the Threads codes) |
 | GET | `/connections/meta/redirect` | Like the Threads one: sends the browser to Facebook Login for Pages and their linked Instagram accounts |
 | GET, POST | `/webhooks/meta` | Meta's webhook (register `{BRAIN_URL}/webhooks/meta` in the Meta app). `GET` is the subscribe handshake: `hub.mode=subscribe` and a `hub.verify_token` equal to `META_WEBHOOK_VERIFY_TOKEN` get `hub.challenge` back as plain text, else `403`; `404` while the variable is unset. `POST` needs `X-Hub-Signature-256` (HMAC-SHA256 of the raw body under `META_APP_SECRET`, `403` otherwise, `404` without the secret), takes at most 256 KiB, and answers `200` once the items are stored |
 | GET, POST | `/webhooks/threads` | Threads' webhook (register `{BRAIN_URL}/webhooks/threads` in the Threads app, subscribe `replies` and `mentions`). Threads delivers only to an approved app, so brain polls anyway; a delivery just makes the accounts it names due for a read at the next tick (one early read per account in 30 seconds) and stores nothing. `GET` is the subscribe handshake as Meta's, with `THREADS_WEBHOOK_VERIFY_TOKEN`; `404` while the variable is unset. A `POST` needs `X-Hub-Signature-256`, the HMAC-SHA256 of the raw body under `THREADS_APP_SECRET` (`403` otherwise) |
@@ -763,6 +765,51 @@ day and 300 writes (pin creates and deletes) a day in all, for every user of the
 access (an upgrade request with a screen recording of the OAuth flow and a pin made through the
 app) makes pins public and limits writes to 100 a minute per user. Brain's calls are the same in
 both; only Pinterest's rules differ.
+
+Mastodon (decision 0035 in ArchBoss) needs no app credentials: it is always offered
+(`GET /v1/connections/providers` says `configured: true`), and SocialReins registers itself on
+each server the first time an account there is connected (`POST /api/v1/apps`, client name
+`SocialReins`, website `https://socialreins.com`, redirect `{BRAIN_URL}/connect/mastodon/callback`).
+The client id and the sealed secret are kept per server in `mastodon_apps` and reused by every
+later connect on that server (a changed `BRAIN_URL` registers again; a server that no longer
+knows the app, `invalid_client` at the code swap, has its row dropped so the next connect
+registers again). `GET /connections/mastodon/redirect?host=` takes the server as typed
+(`mastodon.social`, `https://mastodon.social/@ann` or `@ann@mastodon.social`) and normalises it:
+lower case, IDNA (punycode), no scheme, path, port or userinfo, never an address literal,
+`localhost` or a name without a dot (`invalid_host`). Each attempt counts against daily caps of
+30 per user and 20 per team and server (`rate_limited`), before any call to the server. Every
+call to a server goes through `PublicOnly` (a name that resolves to a private, loopback or
+reserved address is refused, and brain connects to exactly the checked addresses), with redirects
+off, and reads at most 1 MB of an answer. The server must answer `GET /api/v2/instance` as
+Mastodon does (a `domain` and `configuration.statuses`; else `not_mastodon`). Then the shared
+OAuth flow runs with PKCE: the server, the client id, its limits and the verifier are sealed
+together with the state (`sr_mastodon` cookie scoped to `/connect/mastodon`), and the callback
+swaps the code at `POST /oauth/token`, reads `GET /api/v1/accounts/verify_credentials` and saves
+a `mastodon` account: `external_id` `<account id>@<server>`, `handle` `@user@server`, the name
+and picture, `meta.host` the server and `meta.limits` its limits (answered as `mastodon_limits`,
+`{"max_characters","max_media_attachments","image_size_limit","video_size_limit"}`, on
+`GET /v1/connections`, for the composer). The `profile` scope needs
+Mastodon 4.3 or later. Mastodon tokens do not expire, so there is no renewal; a token the server
+refuses (`401`) fails the target and flags the account for a reconnect. Other fediverse servers
+that copy the API may work but are not promised.
+
+**Mastodon posts.** A status is the body with up to 4 JPEG, PNG, WebP or GIF images, or one MP4 or
+MOV video or GIF (a GIF goes alone: Mastodon makes it a video), public, with no thread, first
+comment or cover. Saving holds a post to Mastodon's defaults: 500 characters, where a link counts
+23 and a mention of `@user@server` counts as `@user` (`post::mastodon_length`), 4 media, images
+16 MB (a larger still image is shrunk when it publishes) and a video 99 MB. Each server's own
+limits (`configuration.statuses.max_characters`, `max_media_attachments`,
+`configuration.media_attachments.image_size_limit` and `video_size_limit`) are read at connect
+and again daily (the `tokens` job, `controllers::mastodon::refresh_limits`), and publishing holds
+a status to them before anything is uploaded; a server that still refuses it (`422`) fails the
+target with its own reason, and a `429` as "nothing was posted". Each file is uploaded with its
+alt text (`POST /api/v2/media`, `description`), every upload first, then each one still
+processing is asked about (`GET /api/v1/media/{id}`, `206` while it works) every two seconds for
+up to three minutes (more for a large video). The status is `POST /api/v1/statuses` with
+`visibility: public` and an `Idempotency-Key` of `socialreins-<target id>`, so a repeat of the
+same target cannot post twice. The saved id is the status id and the link the status's `url`. A
+take down is `DELETE /api/v1/statuses/{id}` (a status already gone counts as down). No inbox,
+metrics or automations read Mastodon yet.
 
 X (when `X_CLIENT_ID` and `X_CLIENT_SECRET` are set) connects an account through the same OAuth
 checks as Threads (state cookie `sr_x`, scoped to `/connect/x`), as a confidential Web App client
