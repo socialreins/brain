@@ -545,7 +545,10 @@ async fn dm_refusal(
 /// 3 to 5 reply suggestions for a comment, mention or DM, written by AI from the comment (its
 /// post's caption and media, the earlier messages of its thread) or the DM (its conversation)
 /// and the team's tone, a member's `feedback` and, when the team learns, its voice and up to 8
-/// of its own sent replies as examples. Nothing is sent: a person picks one, edits it and sends
+/// of its own sent replies as examples. The prompt also gets the account's name, handle and
+/// kind (`ai::account_kind`), so the replies are written as that account: a person talking
+/// about someone else's product is not answered for like a brand's support desk. Nothing is
+/// sent: a person picks one, edits it and sends
 /// it; the reply that goes out is kept to learn from (`learn_sent`). Every member, when the
 /// team's Comment replies are on. Paid as one AI call (`automations::ai_pay`); when fewer than 3
 /// suggestions are usable (a finished sentence, no hashtag, no emoji the person did not use, no
@@ -679,6 +682,8 @@ async fn suggest(
             feedback,
             platform: &account.provider,
             account: account_name,
+            handle: account.handle.as_deref().unwrap_or_default(),
+            kind: ai::account_kind(&account.provider, &account.meta),
             via,
             limit,
             incoming: &item.text,
