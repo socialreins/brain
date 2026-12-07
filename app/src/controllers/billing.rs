@@ -36,6 +36,10 @@ pub struct PlanLimits {
     /// AI replies a calendar month (UTC) on our key, before `ai` credits; `null` when nothing
     /// is metered (billing off). A team's own AI key is never counted.
     pub ai_monthly: Option<i64>,
+    /// The learning run for AI replies may be scheduled `daily`; every live plan may pick
+    /// `weekly` (`/team/ai/learning`). A team on its own AI key picks freely whatever this
+    /// says.
+    pub learn_daily: bool,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -47,6 +51,12 @@ pub struct Usage {
     pub inboxes: i64,
     /// AI replies on our key this calendar month (UTC) paid from the monthly allowance.
     pub ai_replies: i64,
+    /// Learning runs for AI replies this calendar month (UTC) that asked the model, one for
+    /// each level a run updated (`/team/ai/learning` has each of them).
+    pub learning_runs: i64,
+    /// The AI calls those runs were charged (allowance, credits, or the daily allowance with
+    /// billing off); the ones paid from the monthly allowance are also in `ai_replies`.
+    pub learning_run_calls: i64,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -93,6 +103,7 @@ fn limits(l: Limits) -> PlanLimits {
         contacts: l.contacts,
         inboxes: l.inboxes,
         ai_monthly: l.ai_monthly,
+        learn_daily: l.learn_daily,
     }
 }
 
@@ -166,6 +177,11 @@ async fn show(State(app): State<AppState>, t: InTeam) -> Response {
         | (_, _, _, Err(e), _)
         | (_, _, _, _, Err(e)) => return internal(e, "billing usage"),
     };
+    let (learning_runs, learning_run_calls) =
+        match super::reply_learning::month_usage(&app.db, t.team.id, Utc::now()).await {
+            Ok(u) => u,
+            Err(e) => return internal(e, "billing usage"),
+        };
     let trial_available = sub.is_none()
         && matches!(
             super::stripe::trial_offer(&app, &t.current.0.email).await,
@@ -190,6 +206,8 @@ async fn show(State(app): State<AppState>, t: InTeam) -> Response {
             contacts,
             inboxes,
             ai_replies,
+            learning_runs,
+            learning_run_calls,
         },
     })
     .into_response()

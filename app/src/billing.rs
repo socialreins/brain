@@ -45,6 +45,9 @@ pub struct Limits {
     /// AI replies a calendar month (UTC) on our key before `ai` credits are used; `None` when
     /// nothing is metered (billing off).
     pub ai_monthly: Option<i64>,
+    /// The learning run for AI replies may be scheduled `daily` (the top plan); every live
+    /// plan may pick `weekly`.
+    pub learn_daily: bool,
 }
 
 impl Limits {
@@ -56,6 +59,7 @@ impl Limits {
             contacts: None,
             inboxes: None,
             ai_monthly: None,
+            learn_daily: true,
         }
     }
 
@@ -68,6 +72,7 @@ impl Limits {
             contacts: Some(0),
             inboxes: Some(0),
             ai_monthly: Some(0),
+            learn_daily: false,
         }
     }
 }
@@ -104,7 +109,7 @@ pub async fn subscription(
         .query_one_raw(stmt(
             "SELECT s.status, s.trial_ends_at, s.current_period_end, s.cancel_at_period_end, s.provider,
                     p.id, p.name, p.max_accounts, p.max_members, p.automation, p.max_contacts,
-                    p.max_inboxes, p.ai_monthly
+                    p.max_inboxes, p.ai_monthly, p.learn_daily
              FROM subscriptions s JOIN plans p ON p.id = s.plan_id WHERE s.team_id = $1",
             vec![team.into()],
         ))
@@ -128,6 +133,9 @@ pub async fn subscription(
             contacts: count("max_contacts")?,
             inboxes: count("max_inboxes")?,
             ai_monthly: Some(r.try_get::<i32>("", "ai_monthly")?.into()),
+            learn_daily: r
+                .try_get::<Option<bool>>("", "learn_daily")?
+                .unwrap_or(false),
         },
     }))
 }
@@ -159,6 +167,8 @@ pub enum Limit {
     Contacts,
     /// No live plan at all: publishing waits for one.
     Plan,
+    /// A schedule of the learning run for AI replies the plan does not offer.
+    LearnSchedule,
 }
 
 impl Limit {
@@ -170,6 +180,7 @@ impl Limit {
             Self::Inboxes => "inboxes",
             Self::Contacts => "contacts",
             Self::Plan => "plan",
+            Self::LearnSchedule => "learn_schedule",
         }
     }
 }
@@ -389,6 +400,25 @@ pub async fn spend_ai(
     reference: &str,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<AiSpent, DbErr> {
+    spend_ai_as(db, team, monthly, (reference, AI_REPLY), now).await
+}
+
+/// The ledger reason of an AI call that is not named otherwise.
+pub const AI_REPLY: &str = "ai reply";
+/// The ledger reason of one call of the learning run for AI replies (`reply_learning`): the
+/// usage view counts runs by it.
+pub const AI_LEARNING_RUN: &str = "ai learning run";
+
+/// `spend_ai` with the ledger row's reason: `paid` is the reference and that reason. A run is
+/// paid exactly like a reply (the allowance first, then one `ai` credit); only the row's
+/// words differ.
+pub async fn spend_ai_as(
+    db: &DatabaseConnection,
+    team: Uuid,
+    monthly: i64,
+    (reference, reason): (&str, &str),
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<AiSpent, DbErr> {
     let tx = db.begin().await?;
     tx.execute_raw(stmt(
         "SELECT id FROM teams WHERE id = $1 FOR NO KEY UPDATE",
@@ -432,13 +462,14 @@ pub async fn spend_ai(
     };
     tx.execute_raw(stmt(
         "INSERT INTO credit_ledger (id, team_id, kind, amount, reason, ref, created_at)
-         VALUES ($1, $2, $3, -1, 'ai reply', $4, $5)",
+         VALUES ($1, $2, $3, -1, $6, $4, $5)",
         vec![
             Uuid::now_v7().into(),
             team.into(),
             kind.as_str().into(),
             reference.into(),
             now.into(),
+            reason.into(),
         ],
     ))
     .await?;
@@ -466,6 +497,7 @@ mod tests {
                 contacts: None,
                 inboxes: Some(1),
                 ai_monthly: Some(0),
+                learn_daily: false,
             },
         }
     }

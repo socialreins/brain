@@ -49578,7 +49578,8 @@ mod teams {
             assert_eq!(b["limits"]["automation"], true);
             assert_eq!(
                 b["usage"],
-                json!({"accounts": 0, "members": 1, "contacts": 0, "inboxes": 0, "ai_replies": 0})
+                json!({"accounts": 0, "members": 1, "contacts": 0, "inboxes": 0, "ai_replies": 0,
+                    "learning_runs": 0, "learning_run_calls": 0})
             );
             assert_eq!(b["limits"]["inboxes"], Value::Null);
             assert_eq!(b["limits"]["ai_monthly"], Value::Null);
@@ -49625,7 +49626,7 @@ mod teams {
             assert_eq!(
                 b["limits"],
                 json!({"accounts": 10, "members": 3, "automation": false, "contacts": null,
-                    "inboxes": 1, "ai_monthly": 0})
+                    "inboxes": 1, "ai_monthly": 0, "learn_daily": false})
             );
             subscribe(&db, team, "automation", "active").await;
             let b = billing_of(&s, &owner).await;
