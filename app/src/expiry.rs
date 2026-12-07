@@ -80,6 +80,7 @@ pub(crate) fn label(provider: &str) -> &str {
         "threads" => "Threads",
         "linkedin" => "LinkedIn",
         "x" => "X",
+        "telegram" => "Telegram",
         "tiktok" => "TikTok",
         "youtube" => "YouTube",
         "pinterest" => "Pinterest",

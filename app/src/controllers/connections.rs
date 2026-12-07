@@ -105,7 +105,8 @@ pub struct Connection {
 pub struct Provider {
     /// `bluesky`, `meta`, `threads`, `linkedin`, `x`, `tiktok`, `youtube` or `pinterest`.
     pub provider: String,
-    /// Whether this install has the provider's app credentials; Bluesky needs none.
+    /// Whether this install has the provider's app credentials; Bluesky and `telegram` (the
+    /// team's own bot, `POST /connections/telegram`) need none.
     pub configured: bool,
 }
 

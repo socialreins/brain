@@ -5256,7 +5256,8 @@ mod teams {
                     "x",
                     "tiktok",
                     "youtube",
-                    "pinterest"
+                    "pinterest",
+                    "telegram"
                 ]
             );
             assert_eq!(body[0]["configured"], true);
@@ -22494,6 +22495,1163 @@ mod teams {
                     set_token(&db, account.id, "xtok", -5).await;
                     assert_eq!(x::refresh_tokens(&state).await.unwrap(), 0);
                     assert_eq!(mock.refreshes.load(Ordering::SeqCst), 1);
+                }
+            }
+
+            /// Telegram: connecting a channel or a group with the team's own bot token, publishing
+            /// text, photos, videos and albums against a mock of the Bot API, and take down. The
+            /// token is in the path of every call, so the tests also check it is in no answer, no
+            /// error and no row.
+            mod telegram_api {
+                use super::threads_api::set_role;
+                use super::*;
+                use axum::{
+                    body::Bytes,
+                    extract::Path,
+                    http::{HeaderMap, StatusCode},
+                    routing::{get, post},
+                    Json, Router,
+                };
+                use socialreins_brain::connectors::telegram::Telegram;
+                use std::sync::atomic::{AtomicU64, Ordering};
+
+                /// The bot the mock knows, and the token @BotFather gave after a revoke.
+                const TOKEN: &str = "111111:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+                const NEW_TOKEN: &str = "111111:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+                /// A token of the right shape that Telegram does not know.
+                const UNKNOWN_TOKEN: &str = "222222:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
+                const PUBLIC: i64 = -1001000000001;
+                const PRIVATE: i64 = -1001000000002;
+
+                /// One call the mock got: the token and the method from its path, and its
+                /// fields (a JSON body as it is; a form as an object, each file as
+                /// `{file, type, len}`).
+                #[derive(Clone)]
+                struct Call {
+                    token: String,
+                    method: String,
+                    fields: Value,
+                }
+
+                /// Every call, newest last.
+                static CALLS: std::sync::Mutex<Vec<Call>> = std::sync::Mutex::new(Vec::new());
+                static NEXT: AtomicU64 = AtomicU64::new(100);
+                /// The text messages refused for a flood limit in mode 9.
+                static FLOODS: AtomicU64 = AtomicU64::new(0);
+                /// 0: all works. 1: the token is revoked. 2: sends hit a flood limit. 3: the bot
+                /// lost the right to post. 4: the text after a media post is refused. 5: a
+                /// message is too old to delete. 6: a refusal that repeats the token and a file
+                /// link. 7: the message to delete is gone. 8: the bot was removed from the chat.
+                /// 9: the text after a media post hits a one second flood limit once.
+                static MODE: AtomicU64 = AtomicU64::new(0);
+
+                type Answer = (StatusCode, Json<Value>);
+
+                fn ok(result: Value) -> Answer {
+                    (StatusCode::OK, Json(json!({"ok": true, "result": result})))
+                }
+
+                fn no(code: u16, description: &str) -> Answer {
+                    (
+                        StatusCode::from_u16(code).unwrap(),
+                        Json(json!({"ok": false, "error_code": code, "description": description})),
+                    )
+                }
+
+                fn flood(seconds: u64) -> Answer {
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        Json(json!({"ok": false, "error_code": 429,
+                            "description": format!("Too Many Requests: retry after {seconds}"),
+                            "parameters": {"retry_after": seconds}})),
+                    )
+                }
+
+                /// `body` cut at every `delim`.
+                fn pieces<'a>(body: &'a [u8], delim: &[u8]) -> Vec<&'a [u8]> {
+                    let (mut out, mut start, mut i) = (Vec::new(), 0, 0);
+                    while i + delim.len() <= body.len() {
+                        if &body[i..i + delim.len()] == delim {
+                            out.push(&body[start..i]);
+                            i += delim.len();
+                            start = i;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    out.push(&body[start..]);
+                    out
+                }
+
+                /// The fields of a multipart form: a text as it is, a file as
+                /// `{file, type, len}`.
+                fn form_fields(content_type: &str, body: &[u8]) -> Value {
+                    let boundary = content_type
+                        .split("boundary=")
+                        .nth(1)
+                        .unwrap()
+                        .trim_matches('"');
+                    let mut out = serde_json::Map::new();
+                    for part in pieces(body, format!("--{boundary}").as_bytes()) {
+                        let Some(head) = pieces(part, b"\r\n\r\n").first().copied() else {
+                            continue;
+                        };
+                        if head.len() + 4 > part.len() {
+                            continue;
+                        }
+                        let content = &part[head.len() + 4..];
+                        let content = content.strip_suffix(b"\r\n").unwrap_or(content);
+                        let head = String::from_utf8_lossy(head).into_owned();
+                        let quoted = |key: &str| {
+                            head.split(key)
+                                .nth(1)
+                                .and_then(|rest| rest.split('"').next())
+                                .map(str::to_owned)
+                        };
+                        let Some(name) = quoted(" name=\"") else {
+                            continue;
+                        };
+                        let value = match quoted("filename=\"") {
+                            Some(file) => {
+                                let kind = head
+                                    .lines()
+                                    .find_map(|l| {
+                                        let l = l.to_ascii_lowercase();
+                                        l.strip_prefix("content-type:").map(|t| t.trim().to_owned())
+                                    })
+                                    .unwrap_or_default();
+                                json!({"file": file, "type": kind, "len": content.len()})
+                            }
+                            None => json!(String::from_utf8_lossy(content)),
+                        };
+                        out.insert(name, value);
+                    }
+                    Value::Object(out)
+                }
+
+                /// The chat a call names, as text: `@name` or the numeric id.
+                fn chat_key(fields: &Value) -> String {
+                    match &fields["chat_id"] {
+                        Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    }
+                }
+
+                /// `getChat` for the chats the mock has.
+                fn chat_named(key: &str) -> Option<Value> {
+                    let open = json!({"can_send_messages": true, "can_send_photos": true,
+                        "can_send_videos": true});
+                    let muted = json!({"can_send_messages": false, "can_send_photos": true,
+                        "can_send_videos": true});
+                    Some(match key {
+                        // A file id is not a link, and no link is ever asked for.
+                        "@sr_public" | "-1001000000001" => json!({"id": PUBLIC, "type": "channel",
+                            "title": "SR Public", "username": "sr_public",
+                            "photo": {"small_file_id": "f1", "big_file_id": "f2"}}),
+                        "-1001000000002" => {
+                            json!({"id": PRIVATE, "type": "channel", "title": "SR Private"})
+                        }
+                        "@sr_readonly" => json!({"id": -1001000000003i64, "type": "channel",
+                            "title": "Read only", "username": "sr_readonly"}),
+                        "@sr_group" => json!({"id": -1001000000004i64, "type": "supergroup",
+                            "title": "SR Group", "username": "sr_group", "permissions": open}),
+                        "@sr_muted" => json!({"id": -1001000000005i64, "type": "supergroup",
+                            "title": "Muted", "username": "sr_muted", "permissions": muted}),
+                        "@sr_stranger" => json!({"id": -1001000000006i64, "type": "channel",
+                            "title": "Not ours", "username": "sr_stranger"}),
+                        "@sr_person" => json!({"id": 4242, "type": "private",
+                            "first_name": "Pat", "username": "sr_person"}),
+                        _ => return None,
+                    })
+                }
+
+                /// `getChatMember` for the bot in each of the mock's chats.
+                fn member_of(chat: &str) -> Value {
+                    let bot = json!({"id": 111111, "is_bot": true, "first_name": "SR Bot"});
+                    match chat {
+                        "-1001000000001" | "-1001000000002" => json!({"status": "administrator",
+                            "user": bot, "can_post_messages": true}),
+                        "-1001000000003" => json!({"status": "administrator", "user": bot,
+                            "can_post_messages": false}),
+                        "-1001000000004" | "-1001000000005" => {
+                            json!({"status": "member", "user": bot})
+                        }
+                        _ => json!({"status": "left", "user": bot}),
+                    }
+                }
+
+                fn units(v: &Value) -> usize {
+                    v.as_str().unwrap_or_default().encode_utf16().count()
+                }
+
+                /// A send call: the answer of each mode, else the message or messages made.
+                fn send(mode: u64, call: &Call) -> Answer {
+                    let (method, f) = (call.method.as_str(), &call.fields);
+                    match mode {
+                        2 => return flood(17),
+                        3 => {
+                            return no(
+                                400,
+                                "Bad Request: not enough rights to send text messages to the chat",
+                            )
+                        }
+                        6 => {
+                            let t = &call.token;
+                            return no(
+                                400,
+                                &format!(
+                                    "Bad Request: wrong file at \
+                                     https://api.telegram.org/file/bot{t}/photos/a.jpg for {t}"
+                                ),
+                            );
+                        }
+                        8 => return no(403, "Forbidden: bot was kicked from the channel chat"),
+                        _ => {}
+                    }
+                    if method == "sendMessage" && f.get("reply_parameters").is_some() {
+                        if mode == 4 {
+                            return no(400, "Bad Request: message is too long");
+                        }
+                        if mode == 9 && FLOODS.fetch_add(1, Ordering::SeqCst) == 0 {
+                            return flood(1);
+                        }
+                    }
+                    // Telegram's own limits, so a test fails when brain sends past them.
+                    let album: Vec<Value> = f["media"]
+                        .as_str()
+                        .and_then(|m| serde_json::from_str(m).ok())
+                        .unwrap_or_default();
+                    let fine = match method {
+                        "sendMessage" => (1..=4096).contains(&units(&f["text"])),
+                        "sendPhoto" => {
+                            f["photo"]["file"].is_string() && units(&f["caption"]) <= 1024
+                        }
+                        "sendVideo" => {
+                            f["video"]["file"].is_string() && units(&f["caption"]) <= 1024
+                        }
+                        _ => {
+                            (2..=10).contains(&album.len())
+                                && album.iter().all(|m| units(&m["caption"]) <= 1024)
+                        }
+                    };
+                    if !fine {
+                        return no(400, "Bad Request: the mock does not take this");
+                    }
+                    let chat = json!({"id": chat_key(f).parse::<i64>().unwrap_or(0)});
+                    let made = |_: &Value| {
+                        let id = NEXT.fetch_add(1, Ordering::SeqCst);
+                        json!({"message_id": id, "date": 1, "chat": chat})
+                    };
+                    if method == "sendMediaGroup" {
+                        return ok(Value::Array(album.iter().map(made).collect()));
+                    }
+                    ok(made(&Value::Null))
+                }
+
+                async fn bot_api(
+                    Path((bot, method)): Path<(String, String)>,
+                    h: HeaderMap,
+                    body: Bytes,
+                ) -> Answer {
+                    let kind = h
+                        .get("content-type")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default();
+                    let fields = if kind.starts_with("multipart/form-data") {
+                        form_fields(kind, &body)
+                    } else {
+                        serde_json::from_slice(&body).unwrap_or(Value::Null)
+                    };
+                    let call = Call {
+                        token: bot.strip_prefix("bot").unwrap_or_default().to_owned(),
+                        method,
+                        fields,
+                    };
+                    CALLS.lock().unwrap().push(call.clone());
+                    let mode = MODE.load(Ordering::SeqCst);
+                    if !call.token.starts_with("111111:") || mode == 1 {
+                        return no(401, "Unauthorized");
+                    }
+                    let key = chat_key(&call.fields);
+                    match call.method.as_str() {
+                        "getMe" => ok(json!({"id": 111111, "is_bot": true,
+                            "first_name": "SR Bot", "username": "sr_test_bot"})),
+                        "getChat" => match key.as_str() {
+                            "@sr_flood" => flood(30),
+                            "@sr_error" => no(500, "Internal Server Error"),
+                            _ => match chat_named(&key) {
+                                Some(chat) => ok(chat),
+                                None => no(400, "Bad Request: chat not found"),
+                            },
+                        },
+                        "getChatMember" if call.fields["user_id"] == 111111 => ok(member_of(&key)),
+                        "sendMessage" | "sendPhoto" | "sendVideo" | "sendMediaGroup" => {
+                            send(mode, &call)
+                        }
+                        "deleteMessage" => match mode {
+                            5 => no(400, "Bad Request: message can't be deleted"),
+                            7 => no(400, "Bad Request: message to delete not found"),
+                            _ => ok(json!(true)),
+                        },
+                        _ => no(404, "Not Found"),
+                    }
+                }
+
+                fn file(content_type: &'static str, head: &[u8]) -> axum::response::Response {
+                    use axum::response::IntoResponse;
+                    let mut bytes = vec![7u8; 256];
+                    bytes[..head.len()].copy_from_slice(head);
+                    ([("content-type", content_type)], bytes).into_response()
+                }
+
+                fn jpeg() -> axum::response::Response {
+                    file("image/jpeg", b"\xFF\xD8\xFF\xE0")
+                }
+
+                /// A real WebP, which brain turns into a JPEG.
+                fn real_webp() -> axum::response::Response {
+                    use axum::response::IntoResponse;
+                    let img = image::RgbaImage::from_fn(16, 16, |x, _| {
+                        image::Rgba([200, 9, 9, (x * 16) as u8])
+                    });
+                    let mut bytes = Vec::new();
+                    img.write_to(
+                        &mut std::io::Cursor::new(&mut bytes),
+                        image::ImageFormat::WebP,
+                    )
+                    .unwrap();
+                    ([("content-type", "image/webp")], bytes).into_response()
+                }
+
+                /// The Bot API (`/bot<token>/<method>`), plus the files posts carry.
+                async fn mock_telegram() -> String {
+                    MODE.store(0, Ordering::SeqCst);
+                    FLOODS.store(0, Ordering::SeqCst);
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let base = format!("http://{}", listener.local_addr().unwrap());
+                    let app = Router::new()
+                        .route("/{bot}/{method}", post(bot_api))
+                        .route("/a.jpg", get(|| async { jpeg() }))
+                        .route("/b.jpg", get(|| async { jpeg() }))
+                        .route("/photo.png", get(|| async { real_png() }))
+                        .route("/pic.webp", get(|| async { real_webp() }))
+                        .route("/img.gif", get(|| async { image("image/gif", 64) }))
+                        .route(
+                            "/clip.mp4",
+                            get(|| async { file("video/mp4", b"\0\0\0\x18ftypisom") }),
+                        );
+                    tokio::spawn(async move { axum::serve(listener, app).await });
+                    base
+                }
+
+                /// A brain whose Bot API is at `api`, and its state.
+                async fn brain_on(api: &str) -> (TestServer, DatabaseConnection, AppState) {
+                    let mut config = Config::from_env().expect("test config");
+                    config.trust_proxy = true;
+                    config.telegram = Telegram::new(api).unwrap();
+                    let disk = object_store::local::LocalFileSystem::new_with_prefix(media_dir())
+                        .unwrap()
+                        .with_automatic_cleanup(true);
+                    config.media = Media::new(std::sync::Arc::new(disk), true);
+                    let db = socialreins_brain::connect(&config)
+                        .await
+                        .expect("database reachable");
+                    let state = AppState::new(db.clone(), &config);
+                    let app = controllers::router(state.clone(), &config);
+                    (TestServer::new(app), db, state)
+                }
+
+                /// A brain on the mock, its state, and the mock.
+                async fn on_telegram() -> (TestServer, DatabaseConnection, AppState, String) {
+                    let base = mock_telegram().await;
+                    let (s, db, state) = brain_on(&base).await;
+                    (s, db, state, base)
+                }
+
+                async fn connect(
+                    s: &TestServer,
+                    cookie: &str,
+                    token: &str,
+                    chat: &str,
+                ) -> axum_test::TestResponse {
+                    req(s, Method::POST, "/v1/connections/telegram", cookie)
+                        .json(&json!({"bot_token": token, "chat": chat}))
+                        .await
+                }
+
+                async fn telegram_account(
+                    db: &DatabaseConnection,
+                    team_id: &str,
+                ) -> social_accounts::Model {
+                    social_accounts::Entity::find()
+                        .filter(
+                            social_accounts::Column::TeamId
+                                .eq(team_id.parse::<uuid::Uuid>().unwrap()),
+                        )
+                        .filter(social_accounts::Column::Provider.eq("telegram"))
+                        .one(db)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                }
+
+                /// A team with `chat` connected: (server, db, state, mock base, cookie, team id,
+                /// set id).
+                async fn team(
+                    chat: &str,
+                ) -> (
+                    TestServer,
+                    DatabaseConnection,
+                    AppState,
+                    String,
+                    String,
+                    String,
+                    String,
+                ) {
+                    let (s, db, state, base) = on_telegram().await;
+                    let (_, cookie, _) = user(&s, &db).await;
+                    let team_id = current(&s, &cookie).await["id"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                    let res = connect(&s, &cookie, TOKEN, chat).await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let set = default_set(&db, &team_id).await.to_string();
+                    (s, db, state, base, cookie, team_id, set)
+                }
+
+                /// Saves a due Telegram post of the mock's files and publishes it: the post.
+                async fn publish_with(
+                    s: &TestServer,
+                    (db, state, base): (&DatabaseConnection, &AppState, &str),
+                    (cookie, set): (&str, &str),
+                    (body, paths): (&str, &[&str]),
+                ) -> Value {
+                    let mut post = input(set, body, Some(&past()));
+                    post["platform"] = json!("telegram");
+                    post["media"] = json!(paths
+                        .iter()
+                        .map(|m| format!("https://a.example{m}"))
+                        .collect::<Vec<_>>());
+                    let res = create(s, cookie, post).await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let id = id_of(&res);
+                    set_media(db, base, &id, paths).await;
+                    publish::tick(state).await.unwrap();
+                    get_post(s, cookie, &id).await
+                }
+
+                /// The calls of `method` whose fields hold `needle`, oldest first: other posts
+                /// due in the shared database may publish too, so a test finds its own.
+                fn calls(method: &str, needle: &str) -> Vec<Call> {
+                    let all = CALLS.lock().unwrap();
+                    all.iter()
+                        .filter(|c| c.method == method && c.fields.to_string().contains(needle))
+                        .cloned()
+                        .collect()
+                }
+
+                fn one_call(method: &str, needle: &str) -> Call {
+                    let found = calls(method, needle);
+                    assert_eq!(found.len(), 1, "{method} with {needle}");
+                    found[0].clone()
+                }
+
+                /// The message ids `deleteMessage` was asked to remove since call `from`.
+                fn deleted_since(from: usize) -> Vec<i64> {
+                    let all = CALLS.lock().unwrap();
+                    all[from..]
+                        .iter()
+                        .filter(|c| c.method == "deleteMessage")
+                        .map(|c| c.fields["message_id"].as_i64().unwrap())
+                        .collect()
+                }
+
+                fn ids_of(p: &Value) -> Vec<i64> {
+                    p["targets"][0]["remote_id"]
+                        .as_str()
+                        .unwrap_or_else(|| panic!("a remote id: {p}"))
+                        .split(',')
+                        .map(|id| id.parse().unwrap())
+                        .collect()
+                }
+
+                /// Nothing a user or a row can show holds a token.
+                fn no_token(text: &str) {
+                    for secret in ["AAAAAAAAAA", "BBBBBBBBBB", "CCCCCCCCCC", "/bot", "111111:"] {
+                        assert!(!text.contains(secret), "{secret} in {text}");
+                    }
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn connect_saves_the_chat_with_a_sealed_token_and_a_reconnect_replaces_it() {
+                    let (s, db, _, _) = on_telegram().await;
+                    let (_, cookie, _) = user(&s, &db).await;
+                    let team_id = current(&s, &cookie).await["id"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                    let from = CALLS.lock().unwrap().len();
+                    // The link form of the name, and blanks around the token.
+                    let res = connect(
+                        &s,
+                        &cookie,
+                        &format!(" {TOKEN}\n"),
+                        "https://t.me/sr_public",
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    no_token(&res.text());
+                    let a = res.json::<Value>();
+                    assert_eq!(a["provider"], "telegram");
+                    assert_eq!(a["external_id"], PUBLIC.to_string());
+                    assert_eq!(a["handle"], "@sr_public");
+                    assert_eq!(a["display_name"], "SR Public");
+                    // The chat has a photo, but Telegram's file links hold the token: none kept.
+                    assert!(a["avatar_url"].is_null(), "{a}");
+                    assert_eq!(a["status"], "ok");
+                    let set = default_set(&db, &team_id).await.to_string();
+                    assert_eq!(a["set_ids"], json!([set]));
+                    // Three questions, nothing sent to the chat.
+                    let asked: Vec<String> = CALLS.lock().unwrap()[from..]
+                        .iter()
+                        .map(|c| c.method.clone())
+                        .collect();
+                    assert_eq!(asked, ["getMe", "getChat", "getChatMember"]);
+                    let asked = CALLS.lock().unwrap()[from + 1].clone();
+                    assert_eq!(asked.token, TOKEN, "trimmed");
+                    assert_eq!(asked.fields, json!({"chat_id": "@sr_public"}));
+
+                    let listed = list(&s, &cookie).await;
+                    assert_eq!(listed.len(), 1);
+                    no_token(&json!(listed).to_string());
+                    let row = telegram_account(&db, &team_id).await;
+                    assert_eq!(
+                        cipher().decrypt(&row.access_token).unwrap(),
+                        TOKEN.as_bytes()
+                    );
+                    assert!(!String::from_utf8_lossy(&row.access_token).contains("AAAAAAAAAA"));
+                    assert_eq!(row.token_expires_at, None);
+                    assert_eq!(
+                        row.meta,
+                        json!({"chat_type": "channel", "bot_id": 111111,
+                            "bot_username": "sr_test_bot"})
+                    );
+                    no_token(&row.meta.to_string());
+
+                    // The same chat again, by its id and with a new token: one row, the new token,
+                    // and a reconnect flag gone.
+                    let flagged = social_accounts::ActiveModel {
+                        id: Set(row.id),
+                        meta: Set(json!({"reconnect": true})),
+                        ..Default::default()
+                    };
+                    social_accounts::Entity::update(flagged)
+                        .exec(&db)
+                        .await
+                        .unwrap();
+                    assert_eq!(list(&s, &cookie).await[0]["status"], "reconnect");
+                    let res = connect(&s, &cookie, NEW_TOKEN, &PUBLIC.to_string()).await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    no_token(&res.text());
+                    assert_eq!(res.json::<Value>()["id"], a["id"]);
+                    let listed = list(&s, &cookie).await;
+                    assert_eq!(listed.len(), 1);
+                    assert_eq!(listed[0]["status"], "ok");
+                    let row = telegram_account(&db, &team_id).await;
+                    assert_eq!(
+                        cipher().decrypt(&row.access_token).unwrap(),
+                        NEW_TOKEN.as_bytes()
+                    );
+
+                    let providers = s
+                        .get("/v1/connections/providers")
+                        .add_header("cookie", &cookie)
+                        .await
+                        .json::<Vec<Value>>();
+                    let me = providers.iter().find(|p| p["provider"] == "telegram");
+                    assert_eq!(me.unwrap()["configured"], true);
+                    let doc = s.get("/openapi.json").await.json::<Value>();
+                    assert!(doc["paths"]["/connections/telegram"]["post"].is_object());
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_private_channel_and_a_group_connect_too() {
+                    let (s, db, _, _) = on_telegram().await;
+                    // A private channel has no username: it is named by its id.
+                    let (_, cookie, _) = user(&s, &db).await;
+                    let res = connect(&s, &cookie, TOKEN, " -1001000000002 ").await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let a = res.json::<Value>();
+                    assert_eq!(a["external_id"], PRIVATE.to_string());
+                    assert!(a["handle"].is_null(), "{a}");
+                    assert_eq!(a["display_name"], "SR Private");
+                    // In a group a plain member may send, so the bot need not be an administrator.
+                    let (_, cookie, _) = user(&s, &db).await;
+                    let team_id = current(&s, &cookie).await["id"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                    let res = connect(&s, &cookie, TOKEN, "@sr_group").await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    assert_eq!(res.json::<Value>()["handle"], "@sr_group");
+                    let row = telegram_account(&db, &team_id).await;
+                    assert_eq!(row.meta["chat_type"], "supergroup");
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn each_refused_connect_has_its_code_and_saves_nothing() {
+                    let (s, db, _, _) = on_telegram().await;
+                    let (_, cookie, _) = user(&s, &db).await;
+                    let from = CALLS.lock().unwrap().len();
+                    // Not a token's shape, and not a chat's: Telegram is never asked.
+                    for (token, chat, want) in [
+                        ("123456", "@sr_public", "invalid_token"),
+                        (&format!("{TOKEN}/getMe")[..], "@sr_public", "invalid_token"),
+                        (TOKEN, "https://t.me/+AbCdEfGh", "invalid_chat"),
+                        (TOKEN, "@a b", "invalid_chat"),
+                    ] {
+                        let res = connect(&s, &cookie, token, chat).await;
+                        assert_eq!(res.status_code(), 422, "{chat}: {}", res.text());
+                        assert_eq!(res.json::<Value>()["error"], want, "{token} {chat}");
+                        no_token(&res.text());
+                    }
+                    assert_eq!(CALLS.lock().unwrap().len(), from);
+                    assert!(list(&s, &cookie).await.is_empty());
+
+                    // What Telegram says about the token, the chat and the bot's place in it.
+                    let (_, cookie, _) = user(&s, &db).await;
+                    for (token, chat, status, want) in [
+                        (UNKNOWN_TOKEN, "@sr_public", 422, "invalid_token"),
+                        (TOKEN, "@sr_nowhere", 422, "chat_not_found"),
+                        (TOKEN, "-1001999999999", 422, "chat_not_found"),
+                        (TOKEN, "@sr_person", 422, "chat_not_supported"),
+                    ] {
+                        let res = connect(&s, &cookie, token, chat).await;
+                        assert_eq!(res.status_code(), status, "{chat}: {}", res.text());
+                        assert_eq!(res.json::<Value>()["error"], want, "{chat}");
+                        no_token(&res.text());
+                    }
+                    assert!(list(&s, &cookie).await.is_empty());
+
+                    let (s, db, _, _) = on_telegram().await;
+                    let (_, cookie, _) = user(&s, &db).await;
+                    for (chat, status, want) in [
+                        // An administrator without the right to post, a group that mutes its
+                        // members, and a channel the bot is not in.
+                        ("@sr_readonly", 422, "bot_cannot_post"),
+                        ("@sr_muted", 422, "bot_cannot_post"),
+                        ("@sr_stranger", 422, "bot_cannot_post"),
+                        ("@sr_flood", 429, "rate_limited"),
+                        ("@sr_error", 502, "telegram_failed"),
+                    ] {
+                        let res = connect(&s, &cookie, TOKEN, chat).await;
+                        assert_eq!(res.status_code(), status, "{chat}: {}", res.text());
+                        assert_eq!(res.json::<Value>()["error"], want, "{chat}");
+                        no_token(&res.text());
+                    }
+                    assert!(list(&s, &cookie).await.is_empty());
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn connect_is_for_owners_and_admins_from_the_web_app_and_is_capped() {
+                    let (s, db, _, _) = on_telegram().await;
+                    let (_, cookie, user_id) = user(&s, &db).await;
+                    let body = json!({"bot_token": TOKEN, "chat": "@sr_public"});
+                    // No session, and no web origin.
+                    let res = s
+                        .post("/v1/connections/telegram")
+                        .add_header("origin", WEB)
+                        .json(&body)
+                        .await;
+                    assert_eq!(res.status_code(), 401);
+                    let res = s
+                        .post("/v1/connections/telegram")
+                        .add_header("cookie", &cookie)
+                        .json(&body)
+                        .await;
+                    assert_eq!(res.status_code(), 403);
+                    res.assert_json(&json!({"error": "forbidden_origin"}));
+                    // A member may not connect.
+                    set_role(&db, user_id, "member").await;
+                    let res = connect(&s, &cookie, TOKEN, "@sr_public").await;
+                    assert_eq!(res.status_code(), 403, "{}", res.text());
+                    assert_eq!(res.json::<Value>()["error"], "forbidden");
+                    set_role(&db, user_id, "admin").await;
+                    let res = connect(&s, &cookie, TOKEN, "@sr_public").await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+
+                    // 30 attempts a day per user, refused ones included.
+                    use sea_orm::{ConnectionTrait, DbBackend, Statement};
+                    let (_, cookie, user_id) = user(&s, &db).await;
+                    let bucket = format!("telegram:user:{user_id}");
+                    let res = connect(&s, &cookie, TOKEN, "@sr_nowhere").await;
+                    assert_eq!(res.json::<Value>()["error"], "chat_not_found");
+                    assert_eq!(hits(&db, &bucket).await, 1);
+                    for _ in 0..29 {
+                        let sql = "INSERT INTO rate_limit_hits (bucket) VALUES ($1)";
+                        let stmt = Statement::from_sql_and_values(
+                            DbBackend::Postgres,
+                            sql,
+                            [bucket.clone().into()],
+                        );
+                        db.execute_raw(stmt).await.unwrap();
+                    }
+                    let from = CALLS.lock().unwrap().len();
+                    let res = connect(&s, &cookie, TOKEN, "@sr_public").await;
+                    assert_eq!(res.status_code(), 429, "{}", res.text());
+                    assert_eq!(res.json::<Value>()["error"], "rate_limited");
+                    assert_eq!(CALLS.lock().unwrap().len(), from, "Telegram was not asked");
+                    assert!(list(&s, &cookie).await.is_empty());
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn an_unreachable_telegram_is_a_502_that_does_not_count_as_an_attempt() {
+                    // A port nothing listens on.
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let dead = format!("http://{}", listener.local_addr().unwrap());
+                    drop(listener);
+                    let (s, db, _) = brain_on(&dead).await;
+                    let (_, cookie, user_id) = user(&s, &db).await;
+                    let res = connect(&s, &cookie, TOKEN, "@sr_public").await;
+                    assert_eq!(res.status_code(), 502, "{}", res.text());
+                    assert_eq!(res.json::<Value>()["error"], "telegram_unreachable");
+                    no_token(&res.text());
+                    assert_eq!(hits(&db, &format!("telegram:user:{user_id}")).await, 0);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_text_goes_out_plain_and_a_public_chat_gives_it_a_link() {
+                    let (s, db, state, base, cookie, _, set) = team("@sr_public").await;
+                    let ctx = (&db, &state, base.as_str());
+                    let text = "Hello *world* <b>plain</b> _tg1_";
+                    let p = publish_with(&s, ctx, (&cookie, &set), (text, &[])).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    let sent = one_call("sendMessage", "_tg1_");
+                    assert_eq!(sent.token, TOKEN);
+                    // The chat by its id, the text as written, and nothing that reads it as markup.
+                    assert_eq!(sent.fields, json!({"chat_id": PUBLIC, "text": text}));
+                    let ids = ids_of(&p);
+                    assert_eq!(ids.len(), 1);
+                    let t = &p["targets"][0];
+                    assert_eq!(
+                        t["remote_url"],
+                        format!("https://t.me/sr_public/{}", ids[0])
+                    );
+                    assert!(t["error"].is_null(), "{t}");
+                    no_token(&p.to_string());
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_private_chat_gets_the_post_and_no_link() {
+                    let (s, db, state, base, cookie, _, set) = team("-1001000000002").await;
+                    let ctx = (&db, &state, base.as_str());
+                    let p = publish_with(&s, ctx, (&cookie, &set), ("Private _tg2_", &[])).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    let sent = one_call("sendMessage", "_tg2_");
+                    assert_eq!(sent.fields["chat_id"], PRIVATE);
+                    assert_eq!(ids_of(&p).len(), 1);
+                    assert!(p["targets"][0]["remote_url"].is_null(), "{p}");
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn one_photo_is_uploaded_with_the_text_as_its_caption() {
+                    let (s, db, state, base, cookie, _, set) = team("@sr_public").await;
+                    let ctx = (&db, &state, base.as_str());
+                    // 1024 characters still fit a caption.
+                    let text = format!("{} _tg3_", "c".repeat(1018));
+                    let p = publish_with(&s, ctx, (&cookie, &set), (&text, &["/a.jpg"])).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    let sent = one_call("sendPhoto", "_tg3_");
+                    assert_eq!(sent.fields["chat_id"], PUBLIC.to_string());
+                    assert_eq!(sent.fields["caption"], text);
+                    assert_eq!(
+                        sent.fields["photo"],
+                        json!({"file": "photo.jpg", "type": "image/jpeg", "len": 256})
+                    );
+                    assert!(sent.fields.get("parse_mode").is_none());
+                    assert!(calls("sendMessage", "_tg3_").is_empty());
+                    let ids = ids_of(&p);
+                    assert_eq!(ids.len(), 1);
+                    assert_eq!(
+                        p["targets"][0]["remote_url"],
+                        format!("https://t.me/sr_public/{}", ids[0])
+                    );
+
+                    // A PNG goes as it is, and a WebP as a JPEG.
+                    let p =
+                        publish_with(&s, ctx, (&cookie, &set), ("_tg3png_", &["/photo.png"])).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    let sent = one_call("sendPhoto", "_tg3png_");
+                    assert_eq!(sent.fields["photo"]["type"], "image/png");
+                    assert_eq!(sent.fields["photo"]["file"], "photo.png");
+                    let p =
+                        publish_with(&s, ctx, (&cookie, &set), ("_tg3webp_", &["/pic.webp"])).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    let sent = one_call("sendPhoto", "_tg3webp_");
+                    assert_eq!(sent.fields["photo"]["type"], "image/jpeg");
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn one_video_is_uploaded_with_its_caption_and_a_photo_alone_needs_no_text() {
+                    let (s, db, state, base, cookie, _, set) = team("@sr_public").await;
+                    let ctx = (&db, &state, base.as_str());
+                    let p = publish_with(&s, ctx, (&cookie, &set), ("Clip _tg4_", &["/clip.mp4"]))
+                        .await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    let sent = one_call("sendVideo", "_tg4_");
+                    assert_eq!(sent.fields["caption"], "Clip _tg4_");
+                    assert_eq!(
+                        sent.fields["video"],
+                        json!({"file": "video.mp4", "type": "video/mp4", "len": 256})
+                    );
+                    assert_eq!(ids_of(&p).len(), 1);
+
+                    // No text: no caption field at all.
+                    let from = CALLS.lock().unwrap().len();
+                    let p = publish_with(&s, ctx, (&cookie, &set), ("", &["/b.jpg"])).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    let sent = CALLS.lock().unwrap()[from..]
+                        .iter()
+                        .find(|c| c.method == "sendPhoto")
+                        .cloned()
+                        .unwrap();
+                    assert!(sent.fields.get("caption").is_none(), "{}", sent.fields);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn several_files_make_one_album_with_the_caption_on_the_first() {
+                    let (s, db, state, base, cookie, _, set) = team("@sr_public").await;
+                    let ctx = (&db, &state, base.as_str());
+                    let paths = ["/a.jpg", "/photo.png", "/clip.mp4"];
+                    let p = publish_with(&s, ctx, (&cookie, &set), ("Album _tg5_", &paths)).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    let sent = one_call("sendMediaGroup", "_tg5_");
+                    assert_eq!(sent.fields["chat_id"], PUBLIC.to_string());
+                    let media: Value =
+                        serde_json::from_str(sent.fields["media"].as_str().unwrap()).unwrap();
+                    assert_eq!(
+                        media,
+                        json!([
+                            {"type": "photo", "media": "attach://file0", "caption": "Album _tg5_"},
+                            {"type": "photo", "media": "attach://file1"},
+                            {"type": "video", "media": "attach://file2"}
+                        ])
+                    );
+                    assert_eq!(sent.fields["file0"]["type"], "image/jpeg");
+                    assert_eq!(sent.fields["file1"]["type"], "image/png");
+                    assert_eq!(sent.fields["file2"]["type"], "video/mp4");
+                    // One message per file, all on record; the link is the first.
+                    let ids = ids_of(&p);
+                    assert_eq!(ids.len(), 3);
+                    assert_eq!(
+                        p["targets"][0]["remote_url"],
+                        format!("https://t.me/sr_public/{}", ids[0])
+                    );
+                    // Taking it down removes every message, the newest first.
+                    let from = CALLS.lock().unwrap().len();
+                    let id = p["id"].as_str().unwrap();
+                    let res = req(&s, Method::DELETE, &format!("/v1/posts/{id}"), &cookie).await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    let back: Vec<i64> = ids.iter().rev().copied().collect();
+                    assert_eq!(deleted_since(from), back);
+                    assert_eq!(get_post(&s, &cookie, id).await["status"], "deleted");
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_caption_over_1024_follows_the_media_as_a_reply() {
+                    let (s, db, state, base, cookie, _, set) = team("@sr_public").await;
+                    let ctx = (&db, &state, base.as_str());
+                    let text = format!("{} _tg6_", "d".repeat(1019));
+                    assert_eq!(text.len(), 1025);
+                    let p = publish_with(&s, ctx, (&cookie, &set), (&text, &["/a.jpg"])).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    let ids = ids_of(&p);
+                    assert_eq!(ids.len(), 2, "the photo and the text");
+                    // The photo went without a caption, the text after it as a reply to it.
+                    assert!(calls("sendPhoto", "_tg6_").is_empty());
+                    let sent = one_call("sendMessage", "_tg6_");
+                    assert_eq!(
+                        sent.fields,
+                        json!({"chat_id": PUBLIC, "text": text,
+                            "reply_parameters": {"message_id": ids[0]}})
+                    );
+                    assert_eq!(
+                        p["targets"][0]["remote_url"],
+                        format!("https://t.me/sr_public/{}", ids[0])
+                    );
+
+                    // An album the same way: its files, then the text.
+                    let text = format!("{} _tg6b_", "e".repeat(2000));
+                    let paths = ["/a.jpg", "/b.jpg"];
+                    let p = publish_with(&s, ctx, (&cookie, &set), (&text, &paths)).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    let ids = ids_of(&p);
+                    assert_eq!(ids.len(), 3);
+                    assert!(calls("sendMediaGroup", "_tg6b_").is_empty());
+                    let sent = one_call("sendMessage", "_tg6b_");
+                    assert_eq!(sent.fields["reply_parameters"]["message_id"], ids[0]);
+                    // A take down removes the text too.
+                    let from = CALLS.lock().unwrap().len();
+                    let id = p["id"].as_str().unwrap();
+                    let res = req(&s, Method::DELETE, &format!("/v1/posts/{id}"), &cookie).await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    let back: Vec<i64> = ids.iter().rev().copied().collect();
+                    assert_eq!(deleted_since(from), back);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_refused_follow_up_text_takes_the_media_back() {
+                    let (s, db, state, base, cookie, _, set) = team("@sr_public").await;
+                    let ctx = (&db, &state, base.as_str());
+                    MODE.store(4, Ordering::SeqCst);
+                    let from = CALLS.lock().unwrap().len();
+                    let text = format!("{} _tg7_", "f".repeat(1100));
+                    let p = publish_with(&s, ctx, (&cookie, &set), (&text, &["/a.jpg"])).await;
+                    assert_eq!(p["status"], "failed", "{p}");
+                    let t = &p["targets"][0];
+                    assert!(t["remote_id"].is_null(), "{t}");
+                    let msg = t["error"].as_str().unwrap();
+                    assert!(msg.contains("removed again and nothing is up"), "{msg}");
+                    assert!(msg.contains("message is too long"), "{msg}");
+                    // Not sent again by itself: the photo did go out once.
+                    assert!(!msg.contains("Nothing was posted"), "{msg}");
+                    assert!(t["retry_at"].is_null(), "{t}");
+                    assert_eq!(deleted_since(from).len(), 1, "the photo was deleted");
+
+                    // A short flood limit on the text is waited out in place.
+                    MODE.store(9, Ordering::SeqCst);
+                    let text = format!("{} _tg7b_", "g".repeat(1100));
+                    let p = publish_with(&s, ctx, (&cookie, &set), (&text, &["/a.jpg"])).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    assert_eq!(ids_of(&p).len(), 2);
+                    assert_eq!(calls("sendMessage", "_tg7b_").len(), 2);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_revoked_token_or_a_lost_right_asks_for_a_reconnect() {
+                    for mode in [1, 3, 8] {
+                        let (s, db, state, base, cookie, _, set) = team("@sr_public").await;
+                        let ctx = (&db, &state, base.as_str());
+                        MODE.store(mode, Ordering::SeqCst);
+                        let text = format!("_tg8{mode}_");
+                        let p = publish_with(&s, ctx, (&cookie, &set), (&text, &[])).await;
+                        assert_eq!(p["status"], "failed", "{mode}: {p}");
+                        let t = &p["targets"][0];
+                        assert_eq!(t["error"], publish::TELEGRAM_RECONNECT, "{mode}");
+                        assert!(t["remote_id"].is_null(), "{t}");
+                        assert_eq!(calls("sendMessage", &text).len(), 1, "sent once");
+                        let listed = list(&s, &cookie).await;
+                        assert_eq!(listed[0]["status"], "reconnect", "{mode}");
+                        no_token(&p.to_string());
+                    }
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_flood_limit_posts_nothing_and_is_retried_later() {
+                    let (s, db, state, base, cookie, _, set) = team("@sr_public").await;
+                    let ctx = (&db, &state, base.as_str());
+                    MODE.store(2, Ordering::SeqCst);
+                    let p = publish_with(&s, ctx, (&cookie, &set), ("_tg9_", &["/a.jpg"])).await;
+                    assert_eq!(p["status"], "queued", "{p}");
+                    let t = &p["targets"][0];
+                    assert_eq!(t["status"], "pending", "{p}");
+                    assert_eq!(t["retried"], true);
+                    let due: chrono::DateTime<Utc> =
+                        t["retry_at"].as_str().unwrap().parse().unwrap();
+                    assert!(due > Utc::now() + Duration::minutes(4), "{t}");
+                    let why = t["error"].as_str().unwrap();
+                    assert!(why.contains("asked to wait 17 seconds"), "{why}");
+                    assert!(why.ends_with("Nothing was posted."), "{why}");
+                    assert!(t["remote_id"].is_null(), "{t}");
+                    assert_eq!(calls("sendPhoto", "_tg9_").len(), 1);
+                    // The account is fine: a limit is no reason to reconnect.
+                    assert_eq!(list(&s, &cookie).await[0]["status"], "ok");
+                    // Due again once Telegram lets up: sent once more, and it is up.
+                    MODE.store(0, Ordering::SeqCst);
+                    let id = p["id"].as_str().unwrap();
+                    sea_orm::ConnectionTrait::execute_unprepared(
+                        &db,
+                        &format!(
+                            "UPDATE post_targets SET retry_at = now() - interval '1 second' \
+                             WHERE post_id = '{id}' AND retry_at IS NOT NULL"
+                        ),
+                    )
+                    .await
+                    .unwrap();
+                    publish::tick(&state).await.unwrap();
+                    let p = get_post(&s, &cookie, id).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    assert_eq!(ids_of(&p).len(), 1);
+                    assert_eq!(calls("sendPhoto", "_tg9_").len(), 2);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn no_error_and_no_row_ever_holds_the_token() {
+                    let (s, db, state, base, cookie, team_id, set) = team("@sr_public").await;
+                    let ctx = (&db, &state, base.as_str());
+                    // Telegram repeats the token and a file link in its refusal.
+                    MODE.store(6, Ordering::SeqCst);
+                    let p = publish_with(&s, ctx, (&cookie, &set), ("_tg10_", &["/a.jpg"])).await;
+                    assert_eq!(p["status"], "failed", "{p}");
+                    let msg = p["targets"][0]["error"].as_str().unwrap();
+                    assert_eq!(msg, "Post: Telegram said: wrong file at for.");
+                    no_token(&p.to_string());
+                    MODE.store(0, Ordering::SeqCst);
+                    let p = publish_with(&s, ctx, (&cookie, &set), ("_tg10b_", &[])).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    no_token(&p.to_string());
+
+                    // Every row of the team: the account, its posts and their targets.
+                    use sea_orm::{ConnectionTrait, DbBackend, Statement};
+                    for sql in [
+                        "SELECT (to_jsonb(a) - 'access_token')::text AS row FROM social_accounts a \
+                         WHERE a.team_id = $1::uuid",
+                        "SELECT to_jsonb(p)::text AS row FROM posts p WHERE p.team_id = $1::uuid",
+                        "SELECT to_jsonb(t)::text AS row FROM post_targets t JOIN posts p \
+                         ON p.id = t.post_id WHERE p.team_id = $1::uuid",
+                    ] {
+                        let stmt = Statement::from_sql_and_values(
+                            DbBackend::Postgres,
+                            sql,
+                            [team_id.clone().into()],
+                        );
+                        let rows = db.query_all_raw(stmt).await.unwrap();
+                        assert!(!rows.is_empty(), "{sql}");
+                        for row in rows {
+                            no_token(&row.try_get::<String>("", "row").unwrap());
+                        }
+                    }
+                    // The one place it lives is sealed.
+                    let row = telegram_account(&db, &team_id).await;
+                    assert!(!String::from_utf8_lossy(&row.access_token).contains("111111:"));
+                    assert_eq!(
+                        cipher().decrypt(&row.access_token).unwrap(),
+                        TOKEN.as_bytes()
+                    );
+                    no_token(&json!(list(&s, &cookie).await).to_string());
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn take_down_deletes_the_message_and_one_already_gone_counts() {
+                    let (s, db, state, base, cookie, _, set) = team("@sr_public").await;
+                    let ctx = (&db, &state, base.as_str());
+                    let p = publish_with(&s, ctx, (&cookie, &set), ("_tg11_", &[])).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    let id = p["id"].as_str().unwrap();
+                    let from = CALLS.lock().unwrap().len();
+                    let res = req(&s, Method::DELETE, &format!("/v1/posts/{id}"), &cookie).await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    assert_eq!(deleted_since(from), ids_of(&p));
+                    let asked = CALLS.lock().unwrap()[from..]
+                        .iter()
+                        .find(|c| c.method == "deleteMessage")
+                        .cloned()
+                        .unwrap();
+                    assert_eq!(asked.token, TOKEN);
+                    assert_eq!(asked.fields["chat_id"], PUBLIC);
+                    assert_eq!(get_post(&s, &cookie, id).await["status"], "deleted");
+
+                    let p = publish_with(&s, ctx, (&cookie, &set), ("_tg11b_", &[])).await;
+                    let id = p["id"].as_str().unwrap();
+                    MODE.store(7, Ordering::SeqCst);
+                    let res = req(&s, Method::DELETE, &format!("/v1/posts/{id}"), &cookie).await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    assert_eq!(get_post(&s, &cookie, id).await["status"], "deleted");
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_take_down_telegram_refuses_says_why_and_keeps_the_post() {
+                    let (s, db, state, base, cookie, _, set) = team("@sr_public").await;
+                    let ctx = (&db, &state, base.as_str());
+                    let p = publish_with(&s, ctx, (&cookie, &set), ("_tg12_", &[])).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    let id = p["id"].as_str().unwrap();
+                    // Older than 48 hours.
+                    MODE.store(5, Ordering::SeqCst);
+                    let res = req(&s, Method::DELETE, &format!("/v1/posts/{id}"), &cookie).await;
+                    assert_eq!(res.status_code(), 422, "{}", res.text());
+                    no_token(&res.text());
+                    let body = res.json::<Value>();
+                    assert_eq!(body["error"], "takedown_failed");
+                    let msg = body["message"].as_str().unwrap();
+                    assert!(msg.contains("message can't be deleted"), "{msg}");
+                    assert!(msg.contains("48 hours"), "{msg}");
+                    let kept = get_post(&s, &cookie, id).await;
+                    assert_eq!(kept["status"], "published");
+                    assert_eq!(
+                        kept["targets"][0]["remote_id"],
+                        p["targets"][0]["remote_id"]
+                    );
+                    // A revoked token: the account needs a reconnect, and the post stays.
+                    MODE.store(1, Ordering::SeqCst);
+                    let res = req(&s, Method::DELETE, &format!("/v1/posts/{id}"), &cookie).await;
+                    assert_eq!(res.status_code(), 422, "{}", res.text());
+                    assert_eq!(res.json::<Value>()["error"], "takedown_failed");
+                    assert_eq!(get_post(&s, &cookie, id).await["status"], "published");
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn limits_are_checked_when_a_post_is_saved_and_a_gif_fails_unsent() {
+                    let (s, db, state, base, cookie, _, set) = team("@sr_public").await;
+                    let post = |body: &str, media: usize| {
+                        let mut v = input(&set, body, None);
+                        v["platform"] = json!("telegram");
+                        v["media"] = json!(vec!["https://a.example/a.jpg"; media]);
+                        v
+                    };
+                    let res = create(&s, &cookie, post(&"a".repeat(4096), 1)).await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let res = create(&s, &cookie, post(&"a".repeat(4097), 0)).await;
+                    assert_eq!(res.status_code(), 422, "{}", res.text());
+                    let body = res.json::<Value>();
+                    assert_eq!(body["error"], "too_long", "{body}");
+                    assert_eq!(
+                        (body["limit"].as_u64(), body["actual"].as_u64()),
+                        (Some(4096), Some(4097))
+                    );
+                    let res = create(&s, &cookie, post("hi", 10)).await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let res = create(&s, &cookie, post("hi", 11)).await;
+                    assert_eq!(res.status_code(), 422, "{}", res.text());
+                    assert_eq!(res.json::<Value>()["error"], "too_many_images");
+                    let mut thread = post("hi", 0);
+                    thread["thread"] = json!([{"body": "two"}]);
+                    let res = create(&s, &cookie, thread).await;
+                    assert_eq!(res.status_code(), 422, "{}", res.text());
+                    assert_eq!(res.json::<Value>()["error"], "thread_not_supported");
+
+                    // A file Telegram would not show as a photo or a video is never sent.
+                    let ctx = (&db, &state, base.as_str());
+                    let from = CALLS.lock().unwrap().len();
+                    let p = publish_with(&s, ctx, (&cookie, &set), ("_tg13_", &["/img.gif"])).await;
+                    assert_eq!(p["status"], "failed", "{p}");
+                    let msg = p["targets"][0]["error"].as_str().unwrap();
+                    assert!(
+                        msg.contains("JPEG, PNG or WebP image or an MP4 video"),
+                        "{msg}"
+                    );
+                    assert!(CALLS.lock().unwrap()[from..]
+                        .iter()
+                        .all(|c| !c.method.starts_with("send")));
                 }
             }
 

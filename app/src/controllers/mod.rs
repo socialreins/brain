@@ -49,6 +49,7 @@ pub mod subscribers;
 pub mod tasks;
 pub mod team_slugs;
 pub mod teams;
+pub mod telegram;
 pub mod testimonials;
 pub mod threads;
 pub mod threads_webhook;
@@ -144,6 +145,7 @@ fn api() -> OpenApiRouter<AppState> {
         .merge(meta::api())
         .merge(pinterest::api())
         .merge(tiktok::api())
+        .merge(telegram::api())
         .merge(social_sets::api())
         .merge(queue::api())
         .merge(posts::api().layer(DefaultBodyLimit::max(MAX_GROUP_BODY_BYTES)))

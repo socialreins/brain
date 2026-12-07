@@ -28,8 +28,9 @@ pub const MAX_TEXT_CHARS: usize = 5000;
 /// Most characters a rewrite may be asked for; a larger limit from the composer is held to it.
 const MAX_LIMIT: usize = 5000;
 /// The networks the composer posts to.
-const PLATFORMS: [&str; 9] = [
+const PLATFORMS: [&str; 10] = [
     "bluesky",
+    "telegram",
     "threads",
     "linkedin",
     "facebook",
@@ -50,7 +51,7 @@ pub struct ComposeInput {
     pub task: String,
     /// The draft, or a topic for `ideas`; 1 to 5000 characters.
     pub text: String,
-    /// The networks and the most characters each takes. `rewrite` needs 1 to 9; `ideas` keeps
+    /// The networks and the most characters each takes. `rewrite` needs 1 to 10; `ideas` keeps
     /// to the smallest limit given.
     #[serde(default)]
     pub platforms: Vec<ComposeTarget>,
