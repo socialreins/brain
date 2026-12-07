@@ -4,6 +4,8 @@ The Rust backend for SocialReins. Project overview and install docs live in
 [socialreins/socialreins](https://github.com/socialreins/socialreins). The Laravel app it
 replaces (`~/Code/social-media-manager`) is a read-only reference: read it, never change it.
 
+Project mail is at `socialreins@agentmail.to`, read through the `agentmail-socialreins` MCP (key in the gitignored `.secret/agentmail.env` of the archboss repo, see its `docs/agentmail.md`).
+
 ## Run
 
 ```sh
