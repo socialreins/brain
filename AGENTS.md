@@ -75,7 +75,21 @@ cargo run -p socialreins-brain
   the prompt's `<examples>` (same account, kind and network first), never another team's. Rows never answered go
   after 7 days. `team_ai.voice` (up to 1000 characters) goes in the prompt when the team learns; `POST
   /v1/team/ai/voice` (owners and admins, one paid call) drafts it from up to 30 kept replies, `422 no_examples`
-  under 3. `ai.rs` asks our model with `output_config.effort = "low"` and `max_tokens` 4000: thinking counts against
+  under 3. Reply origin and kept suggestions (decision 0037 in ArchBoss, step 1; migration
+  `m20270161`): every set of suggestions shown is also one `ai_reply_suggestion_sets` row (team, account, item,
+  cascade with each; `suggested`, and `feedback`, the Regenerate note that produced it), and the suggestions
+  answer carries its id as `set_id` (`null` when the team does not learn: nothing is kept). A set no person
+  answered after it was shown goes after 7 days, on the team's next suggestion call (`shown`). Every reply
+  `inbox::send_inner` stores says where it came from in `inbox_replies.origin`: `automation` for any automation
+  send (set there, so no caller can forget it), and for a person's reply (`send_reply`) what
+  `ai_settings::origin_of` decides from the kept sets: `ai` when the sent text equals a kept suggestion of the
+  item, `ai_edited` when the request's optional `suggestion: {set_id, index}` names a kept suggestion the text
+  differs from (`edit_ratio`: `core::edit::ratio`, Levenshtein distance in characters over the longer text's
+  length, first 2000 characters of each), else `manual`. The hint is never believed by itself: one that names
+  nothing kept for that item changes nothing. `suggestion_set_id` and `suggestion_index` say which suggestion.
+  Untagged (NULL) stay replies sent before the migration, on-network replies, broadcasts, and a person's reply
+  while `team_ai.learn` is off (no sets are kept then, so `manual` would be a guess). Nothing reads these yet:
+  the learning run is a later step. Both are in the account export. `ai.rs` asks our model with `output_config.effort = "low"` and `max_tokens` 4000: thinking counts against
   `max_tokens`, and at 800 it cut answers; a cut answer (`max_tokens`, `length`) is an error, never used.
 - `app/src/controllers/ai_key.rs`: BYOK. `team_ai_keys` holds one sealed key per team: `provider` is the API it
   speaks (`anthropic` or `openai`), with an optional `base_url` (any compatible endpoint: `https://`, a public

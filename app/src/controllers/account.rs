@@ -195,6 +195,8 @@ pub const TEAM_PARTS: &[Part] = &[
     part("ai_reply_examples", "ai_reply_examples",
         "id, social_account_id, inbox_item_id, platform, via, comment, suggested, reply, edited, \
          created_at, sent_at", "team_id", TEAM),
+    part("ai_reply_suggestion_sets", "ai_reply_suggestion_sets",
+        "id, social_account_id, inbox_item_id, suggested, feedback, created_at", "team_id", TEAM),
     part("social_sets", "social_sets",
         "id, name, is_default, created_at, updated_at, deleted_at", "team_id", TEAM),
     part("bio_pages", "bio_pages",
@@ -263,7 +265,8 @@ pub const TEAM_PARTS: &[Part] = &[
          convo_id, post_id, author_id, author_avatar, story_reply, story_id, story_url, \
          button_payload, automated_at, attachments, moderation, read_by_them_at", TEAM),
     part("inbox_replies", "inbox_replies",
-        "id, inbox_item_id, kind, text, sent_by, automation_id, created_at, elsewhere", "remote_id",
+        "id, inbox_item_id, kind, text, sent_by, automation_id, created_at, elsewhere, origin, \
+         suggestion_set_id, suggestion_index, edit_ratio", "remote_id",
         "inbox_item_id IN (SELECT id FROM inbox_items WHERE team_id = $1)"),
     part("inbox_reactions", "inbox_reactions",
         "id, inbox_item_id, platform, author_name, author_handle, reaction, emoji, reacted_at",
@@ -335,7 +338,9 @@ holds the team's data: settings, billing summary (plan and status, no card or St
 credit ledger, API tokens (names only), webhook address, Slack and Discord channels (host and last 4 characters only), sets, connected accounts (no tokens or \
 passwords), posts with their targets, status and timeline, lists, public pages, automations, \
 contacts and \
-their notes, inbox items and our replies (the text people sent to the team's accounts), \
+their notes, inbox items and our replies (the text people sent to the team's accounts, and for a \
+reply where its text came from: typed by a person, an AI suggestion, an edited one or an \
+automation), the AI reply suggestions shown for an item with the note given on Regenerate, \
 reactions on their messages, \
 broadcasts, newsletters, media library, saved replies, testimonials, tasks, feeds and \
 posting queues. Contacts and \

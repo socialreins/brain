@@ -1,6 +1,7 @@
 //! Framework-free domain rules for SocialReins.
 pub mod bio;
 pub mod crypto;
+pub mod edit;
 pub mod email;
 pub mod oauth;
 pub mod post;
