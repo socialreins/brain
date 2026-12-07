@@ -144,6 +144,7 @@ mod m20270157_000001_mcp_oauth;
 pub mod m20270158_000001_replied_is_done;
 mod m20270160_000001_telegram;
 mod m20270161_000001_reply_origin;
+mod m20270162_000001_short_links;
 mod url_numbers;
 
 pub struct Migrator;
@@ -296,6 +297,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20270158_000001_replied_is_done::Migration),
             Box::new(m20270160_000001_telegram::Migration),
             Box::new(m20270161_000001_reply_origin::Migration),
+            Box::new(m20270162_000001_short_links::Migration),
             // inject-above (do not remove this comment)
         ]
     }

@@ -76,6 +76,10 @@ pub struct Config {
     /// `WEB_URL`: the web app's public base URL, where sign-in lands. An `http://` URL turns
     /// off the cookie's `Secure` flag for local dev. No trailing slash.
     pub web_url: String,
+    /// `SHORT_LINK_BASE`: where a post's short links live, `<base>/l/<code>` (`short_links.rs`).
+    /// The web app answers that address by asking brain where the code goes. Default: `WEB_URL`.
+    /// No trailing slash.
+    pub short_link_base: String,
     /// `REGISTRATION_DISABLED=true`: magic links create only `OWNER_EMAIL`'s account (or, with
     /// no `OWNER_EMAIL`, the first account) and invited ones; existing users still sign in.
     pub registration_disabled: bool,
@@ -238,6 +242,7 @@ impl Config {
         };
         let web_url = base_url("WEB_URL", var("WEB_URL"), "http://localhost:3000")?;
         // Default: the web app only.
+        let short_link_base = base_url("SHORT_LINK_BASE", var("SHORT_LINK_BASE"), &web_url)?;
         let origins = var("CORS_ORIGINS").unwrap_or_else(|| origin(&web_url).into());
         let rp_origin = var("PASSKEY_RP_ORIGIN").unwrap_or_else(|| origin(&web_url).into());
         let webauthn = webauthn(var("PASSKEY_RP_ID"), &rp_origin)?;
@@ -288,6 +293,7 @@ impl Config {
             trust_proxy: flag("TRUST_PROXY")?,
             brain_url: base_url("BRAIN_URL", var("BRAIN_URL"), "http://localhost:8080")?,
             web_url,
+            short_link_base,
             registration_disabled: flag("REGISTRATION_DISABLED")?,
             billing_enabled: flag("BILLING_ENABLED")?,
             owner_email: owner_email(var("OWNER_EMAIL"))?,

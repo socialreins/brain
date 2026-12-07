@@ -5,6 +5,7 @@ pub mod edit;
 pub mod email;
 pub mod oauth;
 pub mod post;
+pub mod short;
 pub mod team;
 pub mod token;
 pub mod utm;

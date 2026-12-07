@@ -786,6 +786,83 @@ async fn take_down(
 }
 
 #[derive(Deserialize, ToSchema)]
+pub struct DisableShortLink {
+    /// `true` switches the link off for everyone, `false` gives it back.
+    pub disabled: bool,
+}
+
+/// A short link as the console sees it after a change.
+#[derive(Serialize, ToSchema)]
+pub struct AdminShortLink {
+    pub code: String,
+    /// Where the link goes.
+    pub url: String,
+    pub disabled: bool,
+    /// The team's slug, else its code.
+    pub team: String,
+    pub platform: String,
+    /// Clicks counted so far, all days together.
+    pub clicks: i64,
+}
+
+/// Switches the short link `code` off, or back on, for a phishing report: while off,
+/// `GET /public/short-links/{code}` answers `410 gone` and counts nothing, and the team cannot
+/// undo it. The code stays the post's, so publishing the post again sends the same dead link.
+/// `404` for an unknown code.
+#[utoipa::path(put, path = "/admin/short-links/{code}", tag = "admin",
+    security(("session" = [])), params(("code" = String, Path,)),
+    request_body = DisableShortLink,
+    responses((status = 200, body = AdminShortLink), (status = 401, body = Error),
+        (status = 403, body = Error), (status = 404, body = Error),
+        (status = 500, body = Error)))]
+async fn disable_short_link(
+    _: FromWeb,
+    State(app): State<AppState>,
+    current: Admin,
+    Path(code): Path<String>,
+    Body(body): Body<DisableShortLink>,
+) -> Response {
+    let sql = "UPDATE short_links l \
+               SET disabled_at = CASE WHEN $2 THEN COALESCE(l.disabled_at, now()) END \
+               FROM teams t WHERE l.code = $1 AND t.id = l.team_id \
+               RETURNING l.url, l.platform, COALESCE(t.slug, t.code) AS team, \
+                 COALESCE((SELECT sum(c.clicks) FROM short_link_clicks c WHERE c.link_id = l.id), 0)::bigint \
+                   AS clicks";
+    let done = app
+        .db
+        .query_one_raw(stmt(sql, [code.clone().into(), body.disabled.into()]))
+        .await;
+    let row = match done {
+        Ok(Some(row)) => row,
+        Ok(None) => return reply(StatusCode::NOT_FOUND, "not_found"),
+        Err(e) => return internal(e, "short link disable"),
+    };
+    let read = (|| {
+        Ok::<_, DbErr>(AdminShortLink {
+            url: row.try_get("", "url")?,
+            platform: row.try_get("", "platform")?,
+            team: row.try_get("", "team")?,
+            clicks: row.try_get("", "clicks")?,
+            disabled: body.disabled,
+            code: code.clone(),
+        })
+    })();
+    match read {
+        Ok(link) => {
+            tracing::info!(
+                admin = %current.0.0.email,
+                code = %link.code,
+                team = %link.team,
+                disabled = body.disabled,
+                "short link switch"
+            );
+            Json(link).into_response()
+        }
+        Err(e) => internal(e, "short link disable"),
+    }
+}
+
+#[derive(Deserialize, ToSchema)]
 pub struct HideWall {
     /// `true` takes the wall down for everyone, `false` gives it back.
     pub hidden: bool,
@@ -1159,5 +1236,6 @@ pub fn api() -> OpenApiRouter<AppState> {
         .routes(routes!(remove))
         .routes(routes!(page_reports, take_down))
         .routes(routes!(hide_wall))
+        .routes(routes!(disable_short_link))
         .routes(routes!(signup_settings, save_signup_settings))
 }

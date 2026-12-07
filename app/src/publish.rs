@@ -3054,11 +3054,32 @@ async fn publish_claimed(
         .unwrap_or_default();
     let thread: Vec<ThreadPart> = serde_json::from_value(post.thread.clone()).unwrap_or_default();
     let tags = utm_tags(app, post).await?;
-    let tag = |text: &str| match &tags {
-        Some(t) => crate::utm::tagged(&post.platform, text, t),
-        None => text.to_owned(),
+    // Short links only for a post saved with them on (`posts.short_links`). For every other
+    // post `base` is none, no code is read or made, and each text below is exactly what went
+    // out before short links existed: its UTM tags when they fit, else as written.
+    let base = (post.short_links == Some(true)).then_some(app.short_link_base.as_str());
+    let plan = |text: &str| crate::short_links::body(&post.platform, text, tags.as_ref(), base);
+    let planned_body = plan(&post.body);
+    let planned_parts: Vec<_> = thread.iter().map(|p| plan(&p.body)).collect();
+    let planned_comment = post
+        .first_comment
+        .as_deref()
+        .map(|t| crate::short_links::comment(&post.platform, t, tags.as_ref(), base));
+    // One code per link of the post, made before anything is sent and kept, so a retry, a
+    // second account and the first comment all send the same ones. A database error here is
+    // before the first call to the platform: the target gets its one retry.
+    let codes = match base {
+        Some(base) => {
+            let texts: Vec<_> = std::iter::once(&planned_body)
+                .chain(&planned_parts)
+                .chain(&planned_comment)
+                .collect();
+            crate::short_links::codes(db, post, base, &texts).await?
+        }
+        None => HashMap::new(),
     };
-    let body = tag(&post.body);
+    let base = base.unwrap_or_default();
+    let body = planned_body.sent(base, &codes);
     let limits = (post.platform.as_str(), app.media.max_bytes);
     if let Some(msg) = media_problem(stored, &media, &thread, limits) {
         return fail_target(db, id, &msg).await;
@@ -3255,7 +3276,10 @@ async fn publish_claimed(
                 return fail_target(db, id, &msg).await;
             }
         };
-        let part_body = tag(&part.body);
+        let part_body = match planned_parts.get(i) {
+            Some(planned) => planned.sent(base, &codes),
+            None => part.body.clone(),
+        };
         let content = (
             part_body.as_str(),
             (part.media.as_slice(), part.media_alt.as_slice()),
@@ -3326,12 +3350,9 @@ async fn publish_claimed(
     if let Some(cover) = cover.filter(|_| !publisher.cover_in_publish()) {
         set_cover(app, publisher, &account, (id, &root.id), &cover).await;
     }
-    match post.first_comment.as_deref() {
-        Some(text) => {
-            let text = match &tags {
-                Some(t) => crate::utm::tagged_comment(&post.platform, text, t),
-                None => text.to_owned(),
-            };
+    match planned_comment {
+        Some(planned) => {
+            let text = planned.sent(base, &codes);
             first_comment(app, publisher, &account, (id, &root.id), &text).await
         }
         None => Ok(()),

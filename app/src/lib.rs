@@ -32,6 +32,7 @@ pub mod publish;
 pub mod rate_limit;
 pub mod repeat;
 pub mod scheduler;
+pub mod short_links;
 pub mod state;
 pub mod stripe;
 pub mod stripe_check;

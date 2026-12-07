@@ -132,7 +132,7 @@ pub const MEMBER: &[Part] = &[
         "id, name, code, slug, created_at",
         "updated_at, public_pages, newsletter, require_approval, newsletter_sender_name, \
          newsletter_sender_address, newsletter_sender_logo, automations_paused, likes_answer, \
-         storage_budget_bytes, wall_hidden, wall_hidden_at, utm",
+         storage_budget_bytes, wall_hidden, wall_hidden_at, utm, short_links",
         "id = $1",
     )),
     part(
@@ -165,7 +165,7 @@ const TASK_COLS: &str = "id, title, notes, status, assignee_id, due_at, inbox_it
 const POST_COLS: &str = "id, number, social_set_id, platform, body, media, status, scheduled_at, \
     published_at, error, created_by, created_at, updated_at, group_id, thread, first_comment, \
     cover, tiktok, youtube, approval, approval_note, approval_by, approval_at, repeat, \
-    account_ids, media_alt, pinterest, utm, instagram";
+    account_ids, media_alt, pinterest, utm, instagram, short_links";
 const POST_SKIP: &str = "team_id, quota_reserved, fanned_out, lease_until";
 
 /// What an owner or admin gets of a team (`$1` is the team). Subscribers, recipients and runs
@@ -174,7 +174,8 @@ pub const TEAM_PARTS: &[Part] = &[
     one(part("team", "teams",
         "id, name, code, slug, created_at, updated_at, public_pages, newsletter, require_approval, \
          newsletter_sender_name, newsletter_sender_address, newsletter_sender_logo, \
-         automations_paused, likes_answer, storage_budget_bytes, wall_hidden, wall_hidden_at, utm", "", "id = $1")),
+         automations_paused, likes_answer, storage_budget_bytes, wall_hidden, wall_hidden_at, utm, \
+         short_links", "", "id = $1")),
     keyed(one(part("billing", "subscriptions",
         "plan_id, status, trial_ends_at, current_period_end, cancel_at_period_end, created_at",
         "team_id, provider, provider_customer_id, provider_subscription_id, updated_at, \
@@ -224,6 +225,12 @@ pub const TEAM_PARTS: &[Part] = &[
     part("post_events", "post_events",
         "id, post_id, target_id, kind, detail, created_at", "team_id",
         "post_id IN (SELECT id FROM posts WHERE team_id = $1)"),
+    // A post's short links and their clicks per day (a count, nobody's visit).
+    part("short_links", "short_links",
+        "id, code, post_id, platform, url, disabled_at, created_at", "team_id", TEAM),
+    keyed(part("short_link_clicks", "short_link_clicks", "link_id, day, clicks", "",
+        "link_id IN (SELECT id FROM short_links WHERE team_id = $1)"),
+        "link_id::text || day::text"),
     part("lists", "post_lists",
         "id, number, social_set_id, name, description, privacy, remote_ids, created_at, \
          updated_at, deleted_at",
@@ -336,7 +343,8 @@ holds when you accepted the Terms of Service and Privacy Policy, and which versi
 `teams` has one entry for each team you belong to. For a team where you are an owner or admin it \
 holds the team's data: settings, billing summary (plan and status, no card or Stripe data), \
 credit ledger, API tokens (names only), webhook address, Slack and Discord channels (host and last 4 characters only), sets, connected accounts (no tokens or \
-passwords), posts with their targets, status and timeline, lists, public pages, automations, \
+passwords), posts with their targets, status and timeline, their short links with the clicks \
+counted per day, lists, public pages, automations, \
 contacts and \
 their notes, inbox items and our replies (the text people sent to the team's accounts, and for a \
 reply where its text came from: typed by a person, an AI suggestion, an edited one or an \
