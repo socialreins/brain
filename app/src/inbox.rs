@@ -916,10 +916,10 @@ pub(crate) async fn older_due(
 /// The most posts read a round for `remember_posts`: two `getPosts` calls.
 const POSTS_A_ROUND: usize = 50;
 
-/// Reads once the Bluesky posts that new comments and mentions sit under, when they are not ours
-/// (ours come from `posts`), and keeps them in `inbox_posts` for the Comments page, so showing
-/// them never calls Bluesky. A read that fails leaves them unread; the next new comment under the
-/// same post tries again.
+/// Reads once the Bluesky posts that new comments and mentions sit under and keeps them in
+/// `inbox_posts` for the Comments page, so showing them never calls Bluesky. Ours are read too:
+/// their text comes from `posts`, their picture from here (`controllers::inbox::post_context`).
+/// A read that fails leaves them unread; the next new comment under the same post tries again.
 async fn remember_posts(
     app: &AppState,
     c: &Creds<'_>,
@@ -928,7 +928,7 @@ async fn remember_posts(
 ) -> Result<(), DbErr> {
     let mut roots: Vec<String> = fresh
         .iter()
-        .filter(|i| (i.kind == "comment" || i.kind == "mention") && i.post_id.is_none())
+        .filter(|i| i.kind == "comment" || i.kind == "mention")
         .map(|i| {
             i.root_remote_id
                 .clone()
@@ -1009,11 +1009,17 @@ const CAPTION_DAYS: i32 = 30;
 
 /// The posts `account`'s comments and mentions of the last `CAPTION_DAYS` days sit under that
 /// still need a caption: never read, or a read that failed and is due again. Ours (`post_id`
-/// set) are not here: `posts` already holds their text. At most `CAPTIONS_A_ROUND`, so one pass
-/// stays cheap, and a post is read once ever: its row in `inbox_posts` is the record of it.
+/// set) are here only with `ours_too`, and only when they carry media: `posts` already holds
+/// their text, but the one picture of a post that keeps working is the network's own (a post's
+/// `media` are the addresses its files were read from at publish time, a video file or a link
+/// that expires among them), so `controllers::inbox::post_context` shows this one. A network
+/// that gives no picture passes `false` and reads nothing for ours. At most `CAPTIONS_A_ROUND`,
+/// so one pass stays cheap, and a post is read once ever: its row in `inbox_posts` is the record
+/// of it.
 pub(crate) async fn captions_due(
     db: &impl ConnectionTrait,
     account: Uuid,
+    ours_too: bool,
 ) -> Result<Vec<String>, DbErr> {
     let rows = db
         .query_all_raw(sql(
@@ -1022,11 +1028,18 @@ pub(crate) async fn captions_due(
              LEFT JOIN inbox_posts p ON p.social_account_id = i.social_account_id \
                AND p.remote_id = COALESCE(i.root_remote_id, i.remote_id) \
              WHERE i.social_account_id = $1 AND i.kind IN ('comment', 'mention') \
-               AND i.post_id IS NULL AND i.root_remote_id IS NOT NULL \
+               AND i.root_remote_id IS NOT NULL \
+               AND (i.post_id IS NULL OR ($4 AND EXISTS (SELECT 1 FROM posts o \
+                 WHERE o.id = i.post_id AND o.media <> '[]'::jsonb))) \
                AND i.received_at > now() - make_interval(days => $2) \
                AND (p.remote_id IS NULL OR (p.next_try_at IS NOT NULL AND p.next_try_at <= now())) \
              ORDER BY 1 LIMIT $3",
-            vec![account.into(), CAPTION_DAYS.into(), CAPTIONS_A_ROUND.into()],
+            vec![
+                account.into(),
+                CAPTION_DAYS.into(),
+                CAPTIONS_A_ROUND.into(),
+                ours_too.into(),
+            ],
         ))
         .await?;
     rows.iter().map(|r| r.try_get("", "id")).collect()
