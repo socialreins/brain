@@ -198,6 +198,9 @@ pub const TEAM_PARTS: &[Part] = &[
          created_at, sent_at", "team_id", TEAM),
     part("ai_reply_suggestion_sets", "ai_reply_suggestion_sets",
         "id, social_account_id, inbox_item_id, suggested, feedback, created_at", "team_id", TEAM),
+    part("ai_reply_layers", "ai_reply_layers",
+        "id, social_set_id, mode, instructions, rules, rules_off, setup_at, created_at, updated_at",
+        "team_id, setup_by", TEAM),
     part("social_sets", "social_sets",
         "id, name, is_default, created_at, updated_at, deleted_at", "team_id", TEAM),
     part("bio_pages", "bio_pages",
@@ -349,6 +352,7 @@ contacts and \
 their notes, inbox items and our replies (the text people sent to the team's accounts, and for a \
 reply where its text came from: typed by a person, an AI suggestion, an edited one or an \
 automation), the AI reply suggestions shown for an item with the note given on Regenerate, \
+the team's and each set's own instructions and rules for AI replies, \
 reactions on their messages, \
 broadcasts, newsletters, media library, saved replies, testimonials, tasks, feeds and \
 posting queues. Contacts and \

@@ -41,6 +41,7 @@ pub mod passkeys;
 pub mod pinterest;
 pub mod posts;
 pub mod queue;
+pub mod reply_setup;
 pub mod review;
 pub mod review_login;
 pub mod short_links;
@@ -137,7 +138,8 @@ fn api() -> OpenApiRouter<AppState> {
         .merge(billing::api())
         .merge(bio::api())
         .merge(ai_key::api())
-        .merge(ai_settings::api())
+        // A reply setup holds 2000 characters of instructions and 30 rules of 200.
+        .merge(ai_settings::api().layer(DefaultBodyLimit::max(MAX_GROUP_BODY_BYTES)))
         .merge(ai_compose::api().layer(DefaultBodyLimit::max(MAX_CONTACT_BODY_BYTES)))
         .merge(stripe::api())
         .merge(webhooks::api())

@@ -27,6 +27,7 @@ use super::{
     ai_key::{self, AiKey},
     auth::{internal, Body, FromWeb},
     numbered::{ItemId, ID_PARAM},
+    reply_setup::{self, Gate, SetupNeeded},
     teams::InTeam,
     waitlist::{error, Error},
 };
@@ -56,17 +57,17 @@ fn stmt(sql: &str, values: Vec<sea_orm::Value>) -> Statement {
 }
 
 /// A team's row, or the defaults of a team that never saved one.
-struct Row {
-    source: String,
-    tone: Option<String>,
-    mode: String,
+pub(super) struct Row {
+    pub(super) source: String,
+    pub(super) tone: Option<String>,
+    pub(super) mode: String,
     skip_handled: bool,
     auto: Option<Uuid>,
-    learn: bool,
-    voice: Option<String>,
+    pub(super) learn: bool,
+    pub(super) voice: Option<String>,
 }
 
-async fn row_of(db: &impl ConnectionTrait, team: Uuid) -> Result<Row, DbErr> {
+pub(super) async fn row_of(db: &impl ConnectionTrait, team: Uuid) -> Result<Row, DbErr> {
     let found = db
         .query_one_raw(stmt(
             "SELECT source, tone, comment_replies, skip_handled, auto_automation_id, learn, \
@@ -173,9 +174,14 @@ pub struct AiSettings {
     /// this team's own). Off: nothing new is kept and none are used.
     pub learn: bool,
     /// How the team's replies sound, written from them on demand and editable; null for none.
+    /// It is in the prompt only until the team saves instructions of its own
+    /// (`/team/ai/reply-setup`), which then take its place.
     pub voice: Option<String>,
     /// Replies kept to learn from.
     pub examples: i64,
+    /// The team saved its setup for AI replies (`/team/ai/reply-setup`): until it has,
+    /// suggestions answer `409 setup_needed`.
+    pub reply_setup: bool,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -230,7 +236,9 @@ async fn answer(app: &AppState, t: &InTeam) -> Result<AiSettings, DbErr> {
         t.team.id,
     )
     .await?;
+    let reply_setup = reply_setup::team_done(&app.db, t.team.id).await?;
     Ok(AiSettings {
+        reply_setup,
         learn: r.learn,
         voice: r.voice,
         examples,
@@ -557,7 +565,18 @@ async fn dm_refusal(
 /// team's Comment replies are on. Paid as one AI call (`automations::ai_pay`); when fewer than 3
 /// suggestions are usable (a finished sentence, no hashtag, no emoji the person did not use, no
 /// address nobody gave, within the network's limit) the model is asked once more, and a request
-/// that gave nothing usable is given back. `422` `invalid_feedback`,
+/// that gave nothing usable is given back.
+///
+/// The team's own instructions and rules (`/team/ai/reply-setup`, and the set's the comment
+/// belongs to) are part of the prompt. A suggestion that breaks a checked rule is not used:
+/// the model is asked once more, told which rules were broken, and what still breaks one is
+/// dropped. That second ask is the same one as above: a request makes at most two model calls
+/// and is paid once, and one where every suggestion was dropped is given back like any other
+/// with nothing usable (`502 ai_failed`).
+///
+/// Setup comes first: `409 setup_needed` (with `level` and `set_id`) until the level in effect,
+/// the team or a set that switched replies on for itself, has saved its setup. `422`
+/// `invalid_feedback`,
 /// `not_a_comment` (a like, a follow or anything else that is not a reply), a DM's refusal as
 /// its reply gives it (`threads_no_dm`, `no_dm_access`, `outside_window`, ...), `ai_off`,
 /// `feature_off`, `no_ai_key`; `402 no_ai_credits`; `429` `ai_daily_cap` or `rate_limited`;
@@ -565,7 +584,8 @@ async fn dm_refusal(
 #[utoipa::path(post, path = "/inbox-items/{id}/suggestions", tag = "inbox",
     request_body = SuggestInput, params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 200, body = Suggestions), (status = 401, body = Error),
-        (status = 402, body = Error), (status = 404, body = Error), (status = 422, body = Error),
+        (status = 402, body = Error), (status = 404, body = Error),
+        (status = 409, body = SetupNeeded), (status = 422, body = Error),
         (status = 429, body = Error), (status = 502, body = Error)))]
 async fn suggest(
     _: FromWeb,
@@ -611,9 +631,13 @@ async fn suggest(
     if settings.source == "off" {
         return unprocessable("ai_off");
     }
-    if settings.mode == "off" {
-        return unprocessable("feature_off");
-    }
+    // The team's switch or the set's own, then setup: nothing is asked or paid before it.
+    let team_part = match reply_setup::for_item(&app.db, &settings, &item).await {
+        Ok(Gate::Ready(part)) => part,
+        Ok(Gate::FeatureOff) => return unprocessable("feature_off"),
+        Ok(Gate::SetupNeeded { level, set }) => return reply_setup::setup_needed(level, set),
+        Err(e) => return internal(e, "reply setup read"),
+    };
     if !app.live_limiter.hit(&app.db, t.current.0.id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
@@ -643,11 +667,7 @@ async fn suggest(
             return reply(status, reason);
         }
     };
-    let tone = settings.tone.unwrap_or_default();
-    let voice = settings
-        .voice
-        .filter(|_| settings.learn)
-        .unwrap_or_default();
+    let reply_setup::Part { tone, voice, layer } = team_part;
     let examples = if settings.learn {
         match examples_of(&app.db, &item, via).await {
             Ok(e) => e,
@@ -664,21 +684,27 @@ async fn suggest(
         .as_deref()
         .or(account.handle.as_deref())
         .unwrap_or_default();
-    // An address may come from the tone, the caption or the member's feedback, as the person
-    // can see them.
+    // An address may come from the tone, the team's instructions and rules, the caption or
+    // the member's feedback, as the person can see them.
     let allowed = format!(
-        "{tone}\n{feedback}\n{}",
+        "{tone}\n{}\n{feedback}\n{}",
+        layer.text(),
         ctx.caption.as_deref().unwrap_or_default()
     );
     let mut seen: Vec<String> = input.previous.iter().map(|p| p.to_lowercase()).collect();
     let mut out: Vec<String> = Vec::new();
     let mut model = None;
+    // The first answer's replies that broke a checked rule of the team, with the rules.
+    let mut broke: Vec<(String, Vec<String>)> = Vec::new();
     // One more call when the first gave fewer than `ai::ENOUGH` usable ones (an error, a cut
-    // answer, replies that break a rule); it asks for new ones and the call is paid once.
+    // answer, replies that break a rule of ours) or when a reply broke a checked rule of the
+    // team; it asks for new ones, names the team's rules that were broken, and the request is
+    // paid once. What breaks a team rule again is dropped.
     for round in 0..2 {
-        if out.len() >= ai::ENOUGH {
+        if round == 1 && out.len() >= ai::ENOUGH && broke.is_empty() {
             break;
         }
+        let again = std::mem::take(&mut broke);
         let avoid: Vec<String> = input.previous.iter().chain(out.iter()).cloned().collect();
         let (system, user) = ai::suggest_prompt(&ai::Ask {
             tone: &tone,
@@ -695,6 +721,8 @@ async fn suggest(
             ctx: &ctx,
             avoid: &avoid,
             examples: &examples,
+            layer: &layer,
+            broke: &again,
         });
         match app.ai.write(&target, &system, &user).await {
             Ok((answer, m)) => {
@@ -706,15 +734,24 @@ async fn suggest(
                         && !ai::repeats_prompt(&s, &tone)
                         && inbox::fits_for(&account, via, &s)
                         && !seen.contains(&low);
-                    if usable && out.len() < ai::SUGGESTIONS {
+                    if !usable || out.len() >= ai::SUGGESTIONS {
+                        continue;
+                    }
+                    let rules = layer.broken_by(&s);
+                    if rules.is_empty() {
                         seen.push(low);
                         out.push(s);
+                    } else if round == 0 && broke.len() < ai::SUGGESTIONS {
+                        broke.push((s, rules));
                     }
                 }
             }
             Err(status) => {
                 tracing::warn!(?status, provider = %target.provider, item = %item.id, round, "suggestions not written");
             }
+        }
+        if !broke.is_empty() {
+            tracing::info!(item = %item.id, count = broke.len(), "suggestions broke a team rule");
         }
     }
     if out.is_empty() {
@@ -1063,6 +1100,7 @@ async fn write_voice(_: FromWeb, State(app): State<AppState>, t: InTeam) -> Resp
 
 pub fn api() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
+        .merge(reply_setup::api())
         .routes(routes!(show, update))
         .routes(routes!(suggest))
         .routes(routes!(write_voice))

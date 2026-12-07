@@ -93,7 +93,36 @@ cargo run -p socialreins-brain
   nothing kept for that item changes nothing. `suggestion_set_id` and `suggestion_index` say which suggestion.
   Untagged (NULL) stay replies sent before the migration, on-network replies, broadcasts, and a person's reply
   while `team_ai.learn` is off (no sets are kept then, so `manual` would be a guess). Nothing reads these yet:
-  the learning run is a later step. Both are in the account export. `ai.rs` asks our model with `output_config.effort = "low"` and `max_tokens` 4000: thinking counts against
+  the learning run is a later step. Both are in the account export. Setup, instructions and rules (decision
+  0037, step 2; migration `m20270164`, table `ai_reply_layers`: one row a level, the team's with
+  `social_set_id` NULL and one for each set that saved its own): `controllers/reply_setup.rs` stores and
+  serves a level (`GET`, `PUT /v1/team/ai/reply-setup`; `GET`, `PUT`, `DELETE
+  /v1/social-sets/{id}/reply-setup`; members read, owners and admins write) and `reply_rules.rs` holds the
+  rules with no database. A level is free-text `instructions` (2000 characters) and up to 30 `rules` (200
+  characters each, `{id, text, checked, check, recognised}`). Inheritance (`reply_rules::combine`): the
+  team's instructions, then the set's, and the prompt says the set's wins; the rules of both, and a set
+  switches single team rules off by id (`rules_off`). Rules are hard limits, stated in the prompt
+  (`<team_instructions>`, each part with `from="team"` or `from="set"`, the team's text escaped;
+  `ai::layer_guidance` says they win over everything else the team gave and never over the lines on
+  links, untrusted data and the answer's format). A rule with a `Check` (`banned_text`, `no_emoji`,
+  `no_hashtags`, `max_sentences`, `max_characters`, `max_words`) is also checked on every suggestion;
+  `reply_rules::recognise` reads the check from the obvious wordings when a rule is saved, with a regex
+  and never a model. A suggestion that breaks a checked rule is not shown: the second ask the endpoint
+  already had (fewer than 3 usable) also runs when one broke a rule and names what broke
+  (`<broke_rules>`), and what breaks one again is dropped; still at most 2 model calls and one payment a
+  request, given back when nothing is left. Setup comes first: until the level in effect has `setup_at`
+  (instructions or rules saved, or `none: true`), suggestions answer `409 setup_needed` with `level` and
+  `set_id`; the level in effect is the set when the comment's set switched replies on for itself (`mode:
+  "suggest"`; `"off"` switches them off for the set), else the team. The migration marks every team
+  whose source and Comment replies were both on as set up, with `instructions` NULL: until a team saves
+  instructions, its `team_ai.voice` stands in and is sent as `<voice>` as before; after, the voice is not
+  sent. A comment's set (`reply_setup::set_of_item`): of the live sets that hold its account and saved a
+  level, the set its post was published from, then a set of the team's own before the default set, then
+  the oldest. `GET /v1/team/ai/reply-setup/preview` (`?set=`) answers the team's part of the prompt as
+  `ai::team_part` writes it for the real call too, with no model call. The automatic reply
+  (`ai_reply_publicly`) is not gated by setup and does not read the rules yet. The later learned lines
+  are one more `reply_rules::Kind` and their own table keyed by the level's row. The ignored printer
+  (`print_the_bank_case`) also prints one prompt with rules and its second ask. `ai.rs` asks our model with `output_config.effort = "low"` and `max_tokens` 4000: thinking counts against
   `max_tokens`, and at 800 it cut answers; a cut answer (`max_tokens`, `length`) is an error, never used.
 - `app/src/controllers/ai_key.rs`: BYOK. `team_ai_keys` holds one sealed key per team: `provider` is the API it
   speaks (`anthropic` or `openai`), with an optional `base_url` (any compatible endpoint: `https://`, a public
