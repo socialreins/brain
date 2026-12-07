@@ -131,6 +131,7 @@ Numbers: next to their `id`, posts, lists, automations, broadcasts, newsletters,
 | PUT | `/v1/connections/{id}/pinterest` | Sets the account's default board, the one a pin goes to when its post names none: `{"default_board_id": "..." \| null}` answers `{"default_board_id","default_board_name"}`. The board must be one of the account's (`422 invalid_board`). Owners and admins, web origin only |
 | GET | `/connections/pinterest/redirect` | Like the Threads one: sends the browser to Pinterest (scopes `boards:read,boards:write,pins:read,pins:write,user_accounts:read`) to connect an account |
 | GET | `/connect/pinterest/callback` | Where Pinterest sends the browser back (register `{BRAIN_URL}/connect/pinterest/callback` in the Pinterest app); lands on `{WEB_URL}/app/connections?connected=pinterest` or `?connect_error=<code>&provider=pinterest` |
+| POST | `/v1/connections/telegram` | `{"bot_token","chat"}` (owner, admin): connects a Telegram channel or group through the team's own bot. `chat` is the `@username` (or a `t.me/username` link) or the numeric chat id. Telegram is asked whether the token is a bot's, whether the bot sees the chat and whether it may post there; nothing is sent to the chat. The token is stored encrypted and never returned; `201`, or `200` when it replaces the token of a chat the team already has. `422` `invalid_token`, `invalid_chat`, `chat_not_found`, `chat_not_supported`, `bot_cannot_post`; `429 rate_limited`; `502` `telegram_unreachable`, `telegram_failed`. Needs no setup: `telegram` is always `configured` in the providers list |
 | GET | `/connections/meta/redirect` | Like the Threads one: sends the browser to Facebook Login for Pages and their linked Instagram accounts |
 | GET, POST | `/webhooks/meta` | Meta's webhook (register `{BRAIN_URL}/webhooks/meta` in the Meta app). `GET` is the subscribe handshake: `hub.mode=subscribe` and a `hub.verify_token` equal to `META_WEBHOOK_VERIFY_TOKEN` get `hub.challenge` back as plain text, else `403`; `404` while the variable is unset. `POST` needs `X-Hub-Signature-256` (HMAC-SHA256 of the raw body under `META_APP_SECRET`, `403` otherwise, `404` without the secret), takes at most 256 KiB, and answers `200` once the items are stored |
 | GET, POST | `/webhooks/threads` | Threads' webhook (register `{BRAIN_URL}/webhooks/threads` in the Threads app, subscribe `replies` and `mentions`). Threads delivers only to an approved app, so brain polls anyway; a delivery just makes the accounts it names due for a read at the next tick (one early read per account in 30 seconds) and stores nothing. `GET` is the subscribe handshake as Meta's, with `THREADS_WEBHOOK_VERIFY_TOKEN`; `404` while the variable is unset. A `POST` needs `X-Hub-Signature-256`, the HMAC-SHA256 of the raw body under `THREADS_APP_SECRET` (`403` otherwise) |
@@ -764,6 +765,48 @@ access (an upgrade request with a screen recording of the OAuth flow and a pin m
 app) makes pins public and limits writes to 100 a minute per user. Brain's calls are the same in
 both; only Pinterest's rules differ.
 
+Telegram needs no app of ours and has no OAuth: a team makes a bot with @BotFather, adds it to
+its channel or group, and connects the chat with `POST /v1/connections/telegram`
+(`{"bot_token","chat"}`, owner or admin). Both are checked for shape before anything leaves brain
+(`invalid_token`: not `<digits>:<secret>`; `invalid_chat`: neither `@username`, a `t.me/username`
+link nor a numeric chat id), then the Bot API is asked three things: `getMe` (`invalid_token` when
+Telegram does not know the token), `getChat` (`chat_not_found`; `chat_not_supported` for a private
+chat with a person) and `getChatMember` for the bot itself (`bot_cannot_post`). In a channel the
+bot must be an administrator with the right to post messages. In a group an administrator always
+may send, and so may a plain member unless the group's default permissions, or the bot's own
+restrictions, hold back text, photos or videos. A private channel or group has no username and is
+named by its numeric id (`-100...`). The account is a `telegram` one in the team's default set:
+`external_id` is the chat id, `handle` the chat's `@username` when it has one, `display_name` its
+title. `avatar_url` is always null: a chat photo can only be read through a file link that holds
+the bot token, so none is fetched. The token is sealed like every credential, is in no answer, no
+error and no log line (the Bot API puts it in the path of every call, so request addresses are
+never logged or returned, and Telegram's own words are stripped of it before they are stored), and
+does not expire. One bot can serve several chats; each chat is its own account, and connecting a
+chat again replaces its token and clears a reconnect flag. Attempts count like the Bluesky
+connect: per IP, 5 a minute per user, and 30 a day per user (an outage is not counted).
+
+A Telegram post is plain text (no `parse_mode`, so nothing in it is read as markup) of at most
+4096 characters, counted in UTF-16 code units (an emoji is two), with up to 10 JPEG, PNG or WebP
+images or MP4 videos (a WebP becomes a JPEG; a GIF or MOV is `media_type_not_supported`; a video
+over 50 MB is `media_too_large`; a still image over 10 MB is shrunk when it publishes). There are
+no threads, first comments, covers or alt texts. Text alone is `sendMessage`; one file is
+`sendPhoto` or `sendVideo` with the text as its caption; 2 to 10 files are one album
+(`sendMediaGroup`) with the caption on the first. Files are uploaded from brain's store, never
+given to Telegram as links. A caption takes 1024 characters: a longer text goes out as its own
+message, a reply to the (first) media message. If Telegram refuses that text, the media is deleted
+again and the target fails with nothing left up; a short flood limit on it is waited out in place.
+The target's `remote_id` holds every message id the post made, comma separated, and its
+`remote_url` is `https://t.me/<username>/<first message id>` for a chat with a username; a private
+chat has no public link, so it is null. A `401`, a bot that was removed from the chat and a lost
+right to post fail the target with a message that asks to connect the chat again, and flag the
+account `reconnect`. A flood limit (`429`, with Telegram's `retry_after` in the message) fails the
+target as "nothing was posted" and so gets the one automatic retry. A call Telegram never answered
+"may have posted" and is not retried. A take down deletes every message of the post
+(`deleteMessage`, the newest first; one already gone counts as down). Telegram lets a bot delete a
+message only for 48 hours after it was sent: after that the take down answers
+`422 takedown_failed` with Telegram's reason and the post stays as it is. Telegram has no comment
+or message polling here, so there is no inbox, automation or analytics for it.
+
 X (when `X_CLIENT_ID` and `X_CLIENT_SECRET` are set) connects an account through the same OAuth
 checks as Threads (state cookie `sr_x`, scoped to `/connect/x`), as a confidential Web App client
 with PKCE. The app needs User authentication settings with read and write permission and the
@@ -1217,6 +1260,7 @@ Port 5432 taken? Run `PG_PORT=55433 docker compose up -d postgres` and use that 
 | `YOUTUBE_INBOX_UNITS` | no | YouTube quota units a day (0 to 10000, default 4000) that every channel together may spend reading comments in the inbox, out of Google's 10,000 a day for the whole project, so reading never uses up what uploads need. Resets at midnight Pacific time |
 | `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET` | no | Connect TikTok accounts (redirect URI `{BRAIN_URL}/connect/tiktok/callback`) |
 | `PINTEREST_APP_ID`, `PINTEREST_APP_SECRET` | no | Both to connect Pinterest accounts (redirect URI `{BRAIN_URL}/connect/pinterest/callback`). Publishing with a live token needs neither, renewing one does |
+| `TELEGRAM_API_URL` | no | The Bot API brain calls for Telegram, default `https://api.telegram.org`. Set it for a local Bot API server; tests point it at a mock. No app id or secret: each team brings its own bot token |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | no | Both or neither. Turn on Google sign-in (OAuth client of type Web application, redirect URI `{BRAIN_URL}/auth/google/callback`). They also turn on connecting YouTube channels (add the redirect URI `{BRAIN_URL}/connect/youtube/callback` to the same client) |
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | no | Both or neither. Turn on a Cloudflare Turnstile captcha: `POST /auth/link` and `/v1/contact` then need a `turnstile_token`. Off when unset |
 | `ADMIN_EMAILS` | no | Comma-separated emails, any case, whose signed-in users may use the admin console, `/v1/admin/*` (and get `is_admin: true` from `/auth/me`). None when unset. They also get the operator digest: one mail a day at 08:00 Asia/Dhaka, about the last 24 hours across all teams (failed, part failed and late posts by network, top error reasons, teams affected, posts stuck publishing, accounts to reconnect, age of the newest `db-backup` dump, and with billing on, subscriptions that differ between Stripe and brain), nothing when all is zero except an all-clear line on Mondays; nobody is mailed when unset |

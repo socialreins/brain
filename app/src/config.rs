@@ -145,6 +145,10 @@ pub struct Config {
     /// redirect URI `{BRAIN_URL}/connect/tiktok/callback`. Renewing a token needs them too;
     /// posting with a live one does not.
     pub tiktok: TikTok,
+    /// Telegram: no app of ours. A team connects a chat with its own bot's token, which is
+    /// stored sealed on the account. `TELEGRAM_API_URL` (default `https://api.telegram.org`)
+    /// names another Bot API, such as a local Bot API server.
+    pub telegram: crate::connectors::telegram::Telegram,
     /// `PINTEREST_APP_ID` and `PINTEREST_APP_SECRET`: connecting Pinterest accounts, with the
     /// redirect URI `{BRAIN_URL}/connect/pinterest/callback`. Renewing a token needs them too;
     /// posting with a live one does not.
@@ -263,6 +267,8 @@ impl Config {
         providers.extend(
             PROVIDER_APPS.map(|(name, vars)| (name, vars.iter().all(|v| var(v).is_some()))),
         );
+        // Connected with the team's own bot token: nothing to set up.
+        providers.push(("telegram", true));
         Ok(Self {
             database_url,
             database_max_connections,
@@ -322,6 +328,11 @@ impl Config {
                 youtube
             },
             x: X::new(var("X_CLIENT_ID").zip(var("X_CLIENT_SECRET")))?,
+            telegram: crate::connectors::telegram::Telegram::new(&base_url(
+                "TELEGRAM_API_URL",
+                var("TELEGRAM_API_URL"),
+                crate::connectors::telegram::API_URL,
+            )?)?,
             tiktok: TikTok::new(var("TIKTOK_CLIENT_KEY").zip(var("TIKTOK_CLIENT_SECRET")))?,
             pinterest: Pinterest::new(var("PINTEREST_APP_ID").zip(var("PINTEREST_APP_SECRET")))?,
             meta: {

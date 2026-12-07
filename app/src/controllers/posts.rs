@@ -328,7 +328,7 @@ pub struct PostInput {
     /// A live set of the current team. Required, except with a set token, where absent means
     /// the token's set and any other set is `invalid_set`.
     pub social_set_id: Option<Uuid>,
-    /// `bluesky`, `threads`, `linkedin`, `facebook`, `instagram`, `youtube`, `x` or `tiktok` (the platforms that publish today).
+    /// `bluesky`, `threads`, `linkedin`, `facebook`, `instagram`, `youtube`, `x`, `tiktok`, `pinterest` or `telegram` (the platforms that publish today).
     /// A post goes to every account of its platform in its set (one target each), unless
     /// `account_ids` picks some.
     pub platform: String,
@@ -347,6 +347,9 @@ pub struct PostInput {
     /// Instagram, 280 on X as X counts them (a link is 23, a CJK character or emoji 2; 25,000 when every X account of the set has a paid X plan, its connection's `long_posts`). On YouTube the first line is the video's title (required, at most 100 characters)
     /// and the rest its description (at most 5000 bytes); neither may hold `<` or `>`
     /// (`invalid_text`). On TikTok at most 2200 characters, the video's caption.
+    /// On Telegram (`telegram`, a channel or group through the team's bot) at most 4096
+    /// characters as UTF-16 code units, sent as plain text; with media it is the caption, and
+    /// one over 1024 goes out as a message of its own, a reply to the media.
     #[serde(default)]
     pub body: String,
     /// A PDF is a LinkedIn document: it must be the post's only media item, and the file's bytes
@@ -362,7 +365,9 @@ pub struct PostInput {
     /// images or MP4 or MOV videos (`media_required` without one), on YouTube exactly one MP4 or
     /// MOV video (`media_required` without one), on X at most 4 JPEG, PNG or WebP images, or one
     /// GIF, or one MP4 or MOV video, on TikTok one MP4 or MOV video or 1 to 35 JPEG or WebP
-    /// photos (`media_required` without one).
+    /// photos (`media_required` without one), on Telegram at most 10 JPEG, PNG or WebP photos
+    /// and MP4 videos together (one alone, or an album of 2 to 10), a photo at most 10 MB (a
+    /// larger still one is re-encoded to fit) and a video at most 50 MB.
     ///
     /// Each file is probed when the post is saved (its first bytes and size): a type the
     /// platform does not take is `media_type_not_supported`, a video (or PDF, or GIF on X) next
@@ -375,7 +380,7 @@ pub struct PostInput {
     /// Alt text for each image, in the order of `media`: at most 1000 characters each (trimmed,
     /// no control characters; `invalid_alt_text`, `alt_text_too_long` on `media_alt`) and no more
     /// items than `media` (a shorter list leaves the last images without). Sent to Bluesky, X,
-    /// Threads, Instagram and LinkedIn with the images; Facebook, TikTok and YouTube have none,
+    /// Threads, Instagram and LinkedIn with the images; Facebook, TikTok, YouTube and Telegram have none,
     /// and a video's is ignored. A network that refuses it still gets the post, and the target's
     /// `alt_error` says so. Absent on `PUT /posts/{id}`: the alt texts stored for the same links
     /// stay; `[]` clears them.
@@ -605,7 +610,7 @@ pub struct Problem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub part: Option<usize>,
     /// The most the platform takes, in the platform's own unit, which `detail` names:
-    /// `too_long` (Bluesky graphemes or bytes, X weighted characters, TikTok UTF-16 code units,
+    /// `too_long` (Bluesky graphemes or bytes, X weighted characters, TikTok and Telegram UTF-16 code units,
     /// YouTube title characters or description bytes, else characters), `too_many_images`
     /// (media items), `too_many_parts` (thread parts), `first_comment_too_long` (characters),
     /// `media_too_large` and `cover_too_large` (bytes).
