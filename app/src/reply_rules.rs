@@ -1,0 +1,602 @@
+//! A team's own instructions and rules for AI replies (decision 0037 in ArchBoss, step 2), with
+//! no database: what a level saved (`Saved`), how the team's and a set's are combined
+//! (`combine`), the block the prompt carries (`Layer::block`), the checks a program can run on
+//! an answer (`Check`) and the rule wordings recognised as one (`recognise`).
+//!
+//! Two levels: the team and one social set. A set inherits the team's and adds to it:
+//!
+//! - instructions: the team's, then the set's. Both are in the prompt, and the prompt says the
+//!   set's wins where they disagree.
+//! - rules: the team's, then the set's (a set's rule with the same words as a team rule is not
+//!   said twice). A set can switch single team rules off for itself (`Saved::rules_off`); it
+//!   cannot switch off its own (it deletes them).
+//!
+//! Rules are hard limits. Every rule is stated in the prompt; a rule with a `Check` is also
+//! checked on each answer (`Layer::broken_by`), and `ai_settings::suggest` asks once more for
+//! the ones that broke one, then drops what still does.
+//!
+//! The later learned lines (step 3) are one more `Kind` of `Line` per level: `combine` adds
+//! them after the instructions, `Layer::block` writes them, and nothing else changes.
+use std::sync::LazyLock;
+
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use unicode_normalization::UnicodeNormalization;
+use unicode_segmentation::UnicodeSegmentation;
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+use crate::ai;
+
+/// Longest instructions one level may save, most rules it may hold, and the longest rule.
+pub const MAX_INSTRUCTIONS_CHARS: usize = 2000;
+pub const MAX_RULES: usize = 30;
+pub const MAX_RULE_CHARS: usize = 200;
+/// Longest text a `banned_text` check looks for, and the largest limit a `max_*` check takes.
+pub const MAX_BANNED_CHARS: usize = 100;
+pub const MAX_LIMIT: u32 = 10_000;
+
+/// What a program checks on every suggestion, for a rule it can check.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Check {
+    /// The reply never holds `text` (a character, a word or a phrase), in any case. A text
+    /// that starts or ends with a letter or digit matches whole words only, so `hi` is not
+    /// found in `this`.
+    BannedText { text: String },
+    /// No emoji, also when the person used one.
+    NoEmoji,
+    /// No hashtags.
+    NoHashtags,
+    /// At most `max` sentences.
+    MaxSentences { max: u32 },
+    /// At most `max` characters, as a person counts them (grapheme clusters).
+    MaxCharacters { max: u32 },
+    /// At most `max` words.
+    MaxWords { max: u32 },
+}
+
+/// `text` for comparing: NFKC, lowercase, a typographic apostrophe as a plain one.
+fn fold(text: &str) -> String {
+    text.nfkc()
+        .map(|c| if c == '\u{2019}' { '\'' } else { c })
+        .collect::<String>()
+        .to_lowercase()
+}
+
+fn sentence_end(c: char) -> bool {
+    ".!?\u{2026}\u{3002}\u{FF01}\u{FF1F}\u{0964}\u{061F}".contains(c)
+}
+
+/// Sentences in `text`: runs of words closed by a sentence mark that ends a word (`3.5` and
+/// `example.com` are not ends), plus an unclosed last one.
+/// shortcut: an abbreviation with a full stop ("e.g. this") counts as an end, so the check
+/// can only be stricter than a reader, never looser.
+pub fn sentences(text: &str) -> usize {
+    let mut count = 0;
+    let mut words = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if sentence_end(c) {
+            // The CJK and Bangla marks need no space after them.
+            let wide = "\u{3002}\u{FF01}\u{FF1F}\u{0964}".contains(c);
+            let closes = wide || chars.peek().is_none_or(|n| !n.is_alphanumeric());
+            if words && closes {
+                count += 1;
+                words = false;
+            }
+        } else if c.is_alphanumeric() {
+            words = true;
+        }
+    }
+    count + usize::from(words)
+}
+
+impl Check {
+    /// Whether a check a client wrote by hand can be kept.
+    pub fn valid(&self) -> bool {
+        match self {
+            Self::BannedText { text } => {
+                let t = text.trim();
+                !t.is_empty() && t.chars().count() <= MAX_BANNED_CHARS
+            }
+            Self::NoEmoji | Self::NoHashtags => true,
+            Self::MaxSentences { max } | Self::MaxCharacters { max } | Self::MaxWords { max } => {
+                (1..=MAX_LIMIT).contains(max)
+            }
+        }
+    }
+
+    /// Whether `reply` breaks this check.
+    pub fn broken_by(&self, reply: &str) -> bool {
+        let over = |n: usize, max: u32| n > usize::try_from(max).unwrap_or(usize::MAX);
+        match self {
+            Self::BannedText { text } => holds(reply, text),
+            Self::NoEmoji => reply.chars().any(ai::emoji),
+            Self::NoHashtags => ai::has_hashtag(reply),
+            Self::MaxSentences { max } => over(sentences(reply), *max),
+            Self::MaxCharacters { max } => over(reply.trim().graphemes(true).count(), *max),
+            Self::MaxWords { max } => {
+                let words = reply
+                    .split_whitespace()
+                    .filter(|w| w.chars().any(char::is_alphanumeric));
+                over(words.count(), *max)
+            }
+        }
+    }
+}
+
+/// Whether `reply` holds `banned` in any case; whole words only where `banned` starts or ends
+/// with a letter or digit.
+fn holds(reply: &str, banned: &str) -> bool {
+    let (hay, needle) = (fold(reply), fold(banned.trim()));
+    if needle.is_empty() {
+        return false;
+    }
+    let first = needle.chars().next().is_some_and(char::is_alphanumeric);
+    let last = needle.chars().last().is_some_and(char::is_alphanumeric);
+    hay.match_indices(&needle).any(|(at, found)| {
+        let before = hay[..at].chars().next_back();
+        let after = hay[at + found.len()..].chars().next();
+        !(first && before.is_some_and(char::is_alphanumeric))
+            && !(last && after.is_some_and(char::is_alphanumeric))
+    })
+}
+
+/// "No", "Never use", "Avoid" and the like, before the thing a rule bans.
+const NO: &str = r"(?:no|never use|never include|don't use|do not use|don't include|do not include|avoid|without)(?: any)?";
+const NUMBER: &str = r"\d{1,5}|one|two|three|four|five|six|seven|eight|nine|ten";
+const UNIT: &str = r"sentences?|characters?|chars?|words?";
+
+fn rx(pattern: &str) -> Regex {
+    Regex::new(&format!("(?i)^(?:{pattern})$")).expect("regex")
+}
+
+static EM_DASH: LazyLock<Regex> =
+    LazyLock::new(|| rx(&format!("{NO} (?:em[ -]?dash(?:es)?|\u{2014})")));
+static EMOJI: LazyLock<Regex> = LazyLock::new(|| rx(&format!("{NO} emojis?")));
+static HASHTAGS: LazyLock<Regex> = LazyLock::new(|| rx(&format!("{NO} (?:hashtags?|#)")));
+/// "Max 2 sentences", "At most 200 characters per reply", "No more than twenty words".
+static MAX_FIRST: LazyLock<Regex> = LazyLock::new(|| {
+    rx(&format!(
+        r"(?:max(?:imum)?(?: of)?|at most|no more than|not more than|up to|limit(?:ed)? to|keep (?:it|replies|each reply) to) ({NUMBER}) ({UNIT})(?: (?:per|a|each|in a|in each) (?:reply|answer|message))?"
+    ))
+});
+/// "2 sentences max", "200 characters or less".
+static MAX_LAST: LazyLock<Regex> = LazyLock::new(|| {
+    rx(&format!(
+        r"({NUMBER}) ({UNIT}) (?:max(?:imum)?|at most|or less|or fewer)"
+    ))
+});
+/// "Never say X", "Don't say X", "Don't use the word X", "Never write the phrase X".
+static NEVER_SAY: LazyLock<Regex> = LazyLock::new(|| {
+    rx(
+        r"(?:never|don't|do not) (?:say(?: the (?:words?|phrase|term))?|(?:use|write|include) the (?:words?|phrase|term)) (.+)",
+    )
+});
+
+/// Unquoted words a "Never say X" may name and still be read as the words themselves: a
+/// longer X is more likely an idea ("never say we will refund them") than a phrase.
+const MAX_PLAIN_WORDS: usize = 3;
+
+/// The check a rule's wording names, for the obvious forms only: no em dashes, no emoji, no
+/// hashtags, a most of sentences, characters or words, and never saying a word or phrase.
+/// Deterministic and read from the words alone (no model): anything else is `None` and the
+/// rule is only stated in the prompt.
+pub fn recognise(rule: &str) -> Option<Check> {
+    let text: String = rule
+        .replace('\u{2019}', "'")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let text = text.trim_end_matches(['.', '!']).trim();
+    if EM_DASH.is_match(text) {
+        return Some(Check::BannedText {
+            text: "\u{2014}".into(),
+        });
+    }
+    if EMOJI.is_match(text) {
+        return Some(Check::NoEmoji);
+    }
+    if HASHTAGS.is_match(text) {
+        return Some(Check::NoHashtags);
+    }
+    if let Some(c) = MAX_FIRST.captures(text).or_else(|| MAX_LAST.captures(text)) {
+        let max = number(&c[1])?;
+        let unit = c[2].to_lowercase();
+        return Some(match unit.chars().next()? {
+            's' => Check::MaxSentences { max },
+            'c' => Check::MaxCharacters { max },
+            _ => Check::MaxWords { max },
+        })
+        .filter(Check::valid);
+    }
+    let said = NEVER_SAY.captures(text)?;
+    let said = said[1].trim();
+    let quotes = ['"', '\'', '\u{201C}', '\u{201D}', '\u{2018}', '`'];
+    let inner = said.trim_matches(quotes).trim();
+    let quoted = said.len() > inner.len() && said.starts_with(quotes) && said.ends_with(quotes);
+    // More than one quoted phrase, or a list, is not one text to look for.
+    if inner.contains(['"', '\u{201C}', '\u{201D}', ',']) {
+        return None;
+    }
+    if !quoted && inner.split(' ').count() > MAX_PLAIN_WORDS {
+        return None;
+    }
+    Some(Check::BannedText { text: inner.into() }).filter(Check::valid)
+}
+
+fn number(word: &str) -> Option<u32> {
+    const WORDS: [&str; 10] = [
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    ];
+    let word = word.to_lowercase();
+    match WORDS.iter().position(|w| *w == word) {
+        Some(at) => u32::try_from(at + 1).ok(),
+        None => word.parse().ok(),
+    }
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// One rule as it is kept and answered.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct Rule {
+    /// Stable while the rule is saved again with it: a set names the team rules it switches
+    /// off by this.
+    pub id: Uuid,
+    /// The rule in the team's words, 1 to 200 characters.
+    pub text: String,
+    /// `false`: the team asked for this rule to be stated only, never checked.
+    #[serde(default = "yes")]
+    pub checked: bool,
+    /// What is checked on every suggestion; null for a rule that is only stated.
+    pub check: Option<Check>,
+    /// `check` was read from the rule's own words when it was saved ("checked automatically").
+    #[serde(default)]
+    pub recognised: bool,
+}
+
+/// What one level (the team, or one set) saved.
+#[derive(Clone, Debug, Default)]
+pub struct Saved {
+    pub instructions: String,
+    pub rules: Vec<Rule>,
+    /// A set only: the ids of the team rules it switched off for itself.
+    pub rules_off: Vec<Uuid>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    Team,
+    Set,
+}
+
+impl Level {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Team => "team",
+            Self::Set => "set",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Instructions,
+    Rule,
+}
+
+/// One part of the combined layer and the level it comes from.
+#[derive(Clone, Debug)]
+pub struct Line {
+    pub kind: Kind,
+    pub from: Level,
+    pub text: String,
+    /// A rule's id and check.
+    pub rule: Option<Uuid>,
+    pub check: Option<Check>,
+}
+
+/// The team's and a set's instructions and rules as one prompt layer, in the order they are
+/// written: instructions (team, set), then rules (team, set).
+#[derive(Clone, Debug, Default)]
+pub struct Layer {
+    pub lines: Vec<Line>,
+    /// The team rules the set switched off: not in `lines`, kept to show.
+    pub off: Vec<Rule>,
+}
+
+/// A layer with nothing in it: the prompt of a team that wrote no instructions or rules.
+pub static NOTHING: Layer = Layer {
+    lines: Vec::new(),
+    off: Vec::new(),
+};
+
+/// The team's layer with a set's on top (module docs have the inheritance).
+pub fn combine(team: &Saved, set: Option<&Saved>) -> Layer {
+    let mut layer = Layer::default();
+    let levels = [(Level::Team, Some(team)), (Level::Set, set)];
+    for (from, saved) in levels {
+        let text = saved.map_or("", |s| s.instructions.trim());
+        if !text.is_empty() {
+            layer.lines.push(Line {
+                kind: Kind::Instructions,
+                from,
+                text: text.to_owned(),
+                rule: None,
+                check: None,
+            });
+        }
+    }
+    let off = set.map_or(&[][..], |s| s.rules_off.as_slice());
+    let mut said: Vec<String> = Vec::new();
+    for (from, saved) in levels {
+        for r in saved.map_or(&[][..], |s| s.rules.as_slice()) {
+            if from == Level::Team && off.contains(&r.id) {
+                layer.off.push(r.clone());
+                continue;
+            }
+            let folded = fold(r.text.trim());
+            if said.contains(&folded) {
+                continue;
+            }
+            said.push(folded);
+            layer.lines.push(Line {
+                kind: Kind::Rule,
+                from,
+                text: r.text.trim().to_owned(),
+                rule: Some(r.id),
+                check: r.check.clone().filter(|_| r.checked),
+            });
+        }
+    }
+    layer
+}
+
+impl Layer {
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+
+    /// The block the prompt carries, exactly as it is sent; empty for an empty layer. The
+    /// team's text is escaped so it can never close the block, and each part says its level.
+    pub fn block(&self) -> String {
+        if self.is_empty() {
+            return String::new();
+        }
+        let mut out = String::from("<team_instructions>\n");
+        for l in self.lines.iter().filter(|l| l.kind == Kind::Instructions) {
+            let from = l.from.name();
+            out.push_str(&format!(
+                "<instructions from=\"{from}\">\n{}\n</instructions>\n",
+                ai::fenced(&l.text)
+            ));
+        }
+        let rules: String = self
+            .lines
+            .iter()
+            .filter(|l| l.kind == Kind::Rule)
+            .map(|l| {
+                let from = l.from.name();
+                format!("<rule from=\"{from}\">{}</rule>\n", ai::fenced(&l.text))
+            })
+            .collect();
+        if !rules.is_empty() {
+            out.push_str(&format!("<rules>\n{rules}</rules>\n"));
+        }
+        out.push_str("</team_instructions>\n\n");
+        out
+    }
+
+    /// Every word the team wrote in this layer, for the addresses a reply may name.
+    pub fn text(&self) -> String {
+        let lines: Vec<&str> = self.lines.iter().map(|l| l.text.as_str()).collect();
+        lines.join("\n")
+    }
+
+    /// The checked rules `reply` breaks, in the team's words; empty when it keeps them all.
+    pub fn broken_by(&self, reply: &str) -> Vec<String> {
+        self.lines
+            .iter()
+            .filter(|l| l.check.as_ref().is_some_and(|c| c.broken_by(reply)))
+            .map(|l| l.text.clone())
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn banned(text: &str) -> Option<Check> {
+        Some(Check::BannedText { text: text.into() })
+    }
+
+    #[test]
+    fn the_obvious_rule_forms_are_recognised() {
+        for rule in [
+            "No em dashes",
+            "no em-dashes.",
+            "Never use em dashes",
+            "Don\u{2019}t use any emdash",
+            "Avoid \u{2014}",
+        ] {
+            assert_eq!(recognise(rule), banned("\u{2014}"), "{rule}");
+        }
+        for rule in [
+            "No emoji",
+            "No emojis!",
+            "Never use emoji",
+            "Do not use emojis",
+        ] {
+            assert_eq!(recognise(rule), Some(Check::NoEmoji), "{rule}");
+        }
+        for rule in ["No hashtags", "Don't use hashtags", "Avoid any hashtag"] {
+            assert_eq!(recognise(rule), Some(Check::NoHashtags), "{rule}");
+        }
+        for rule in [
+            "Max 2 sentences",
+            "Maximum two sentences.",
+            "At most 2 sentences per reply",
+            "No more than 2 sentences",
+            "2 sentences max",
+            "Keep it to 2 sentences",
+        ] {
+            assert_eq!(
+                recognise(rule),
+                Some(Check::MaxSentences { max: 2 }),
+                "{rule}"
+            );
+        }
+        assert_eq!(
+            recognise("Max 200 characters"),
+            Some(Check::MaxCharacters { max: 200 })
+        );
+        assert_eq!(
+            recognise("200 chars or less"),
+            Some(Check::MaxCharacters { max: 200 })
+        );
+        assert_eq!(
+            recognise("Up to 25 words"),
+            Some(Check::MaxWords { max: 25 })
+        );
+        assert_eq!(recognise("Never say sorry"), banned("sorry"));
+        assert_eq!(recognise("Don't say \"no problem\"."), banned("no problem"));
+        assert_eq!(recognise("Don't use the word cheap"), banned("cheap"));
+        assert_eq!(
+            recognise("Never write the phrase \u{201C}at the end of the day\u{201D}"),
+            banned("at the end of the day")
+        );
+    }
+
+    #[test]
+    fn anything_else_is_only_stated() {
+        for rule in [
+            "Never apologise for the bank",
+            "Reply in the commenter's language",
+            "Keep it short",
+            "No politics",
+            "Never use slang",
+            "Max 0 sentences",
+            "Never say we will refund them in full",
+            "Never say \"cheap\" or \"discount\"",
+            "Never say cheap, discount",
+            "No emoji unless they use one",
+            "Use at most 2 sentences when the question is simple",
+        ] {
+            assert_eq!(recognise(rule), None, "{rule}");
+        }
+    }
+
+    #[test]
+    fn checks_read_a_reply_the_way_a_person_counts() {
+        let dash = Check::BannedText {
+            text: "\u{2014}".into(),
+        };
+        assert!(dash.broken_by("Thanks \u{2014} see you."));
+        assert!(!dash.broken_by("Thanks - see you."));
+        let word = Check::BannedText { text: "Hi".into() };
+        assert!(word.broken_by("hi there!"));
+        assert!(word.broken_by("Oh, HI."));
+        assert!(!word.broken_by("This is fine."));
+        let phrase = Check::BannedText {
+            text: "can't help".into(),
+        };
+        assert!(phrase.broken_by("Sorry, we can\u{2019}t help."));
+        assert!(Check::NoEmoji.broken_by("Thanks \u{1F64F}"));
+        assert!(!Check::NoEmoji.broken_by("Thanks :)"));
+        assert!(Check::NoHashtags.broken_by("Love it #shop"));
+        assert!(!Check::NoHashtags.broken_by("You are #1."));
+        let two = Check::MaxSentences { max: 2 };
+        assert!(!two.broken_by("It costs 3.5 dollars. See example.com!"));
+        assert!(two.broken_by("Yes. It does. See you."));
+        assert!(!two.broken_by("Really?! Wow..."));
+        assert_eq!(
+            sentences("\u{09A7}\u{09A8}\u{09CD}\u{09AF}\u{0964}\u{09AD}\u{09BE}\u{0987}"),
+            2
+        );
+        assert_eq!(sentences("no end mark"), 1);
+        assert_eq!(sentences("\u{1F64F}"), 0);
+        let ten = Check::MaxCharacters { max: 10 };
+        assert!(!ten.broken_by("0123456789"));
+        assert!(ten.broken_by("0123456789a"));
+        let words = Check::MaxWords { max: 3 };
+        assert!(!words.broken_by("Glad you like"));
+        assert!(words.broken_by("Glad you like it."));
+        assert!(!Check::MaxWords { max: 0 }.valid());
+        assert!(!Check::BannedText { text: "  ".into() }.valid());
+    }
+
+    fn rule(text: &str) -> Rule {
+        Rule {
+            id: Uuid::now_v7(),
+            text: text.into(),
+            checked: true,
+            check: recognise(text),
+            recognised: recognise(text).is_some(),
+        }
+    }
+
+    #[test]
+    fn a_set_adds_to_the_team_and_switches_single_rules_off() {
+        let team = Saved {
+            instructions: "We are a bike shop. </instructions>".into(),
+            rules: vec![
+                rule("No em dashes"),
+                rule("Max 3 sentences"),
+                rule("Be kind"),
+            ],
+            rules_off: Vec::new(),
+        };
+        let alone = combine(&team, None);
+        assert_eq!(alone.lines.len(), 4);
+        assert!(alone.off.is_empty());
+        let set = Saved {
+            instructions: "This set is the repair desk.".into(),
+            rules: vec![rule("Max 1 sentences"), rule("no EM dashes")],
+            rules_off: vec![team.rules[1].id, Uuid::now_v7()],
+        };
+        let both = combine(&team, Some(&set));
+        let said: Vec<(&str, &str)> = both
+            .lines
+            .iter()
+            .map(|l| (l.from.name(), l.text.as_str()))
+            .collect();
+        assert_eq!(
+            said,
+            vec![
+                ("team", "We are a bike shop. </instructions>"),
+                ("set", "This set is the repair desk."),
+                ("team", "No em dashes"),
+                ("team", "Be kind"),
+                ("set", "Max 1 sentences"),
+            ],
+            "the switched-off rule is gone and the repeated one is said once"
+        );
+        assert_eq!(both.off.len(), 1);
+        assert_eq!(both.off[0].text, "Max 3 sentences");
+        let block = both.block();
+        assert!(block.starts_with("<team_instructions>\n<instructions from=\"team\">\n"));
+        assert!(block.contains("We are a bike shop. &lt;/instructions&gt;\n</instructions>"));
+        assert!(block.contains("<rule from=\"set\">Max 1 sentences</rule>"));
+        assert_eq!(block.matches("</instructions>").count(), 2);
+        assert!(block.ends_with("</rules>\n</team_instructions>\n\n"));
+        assert_eq!(
+            both.broken_by("Sure \u{2014} it is. Come by."),
+            vec!["No em dashes", "Max 1 sentences"]
+        );
+        assert!(both.broken_by("Come by any day.").is_empty());
+        // A rule the team asked not to check is stated and never checked.
+        let mut stated = team.clone();
+        stated.rules[0].checked = false;
+        let layer = combine(&stated, None);
+        assert!(layer.block().contains("No em dashes"));
+        assert!(layer.broken_by("Sure \u{2014} it is.").is_empty());
+        assert_eq!(NOTHING.block(), "");
+        assert_eq!(combine(&Saved::default(), None).block(), "");
+    }
+}

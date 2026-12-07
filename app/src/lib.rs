@@ -32,6 +32,7 @@ pub mod post_mail;
 pub mod publish;
 pub mod rate_limit;
 pub mod repeat;
+pub mod reply_rules;
 pub mod scheduler;
 pub mod short_links;
 pub mod state;

@@ -146,6 +146,7 @@ mod m20270160_000001_telegram;
 mod m20270161_000001_reply_origin;
 mod m20270162_000001_short_links;
 mod m20270163_000001_kept_pictures;
+pub mod m20270164_000001_reply_setup;
 mod url_numbers;
 
 pub struct Migrator;
@@ -300,6 +301,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20270161_000001_reply_origin::Migration),
             Box::new(m20270162_000001_short_links::Migration),
             Box::new(m20270163_000001_kept_pictures::Migration),
+            Box::new(m20270164_000001_reply_setup::Migration),
             // inject-above (do not remove this comment)
         ]
     }

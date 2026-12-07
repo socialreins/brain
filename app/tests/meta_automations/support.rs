@@ -215,9 +215,13 @@ pub async fn env_with(opts: Opts) -> Env {
         .parse()
         .unwrap();
     let account = new_account(&state, &db, team, "facebook", &digits()).await;
-    // AI is off until a team turns it on; these teams use ours.
+    // AI is off until a team turns it on; these teams use ours. They count as set up for AI
+    // replies, like a team that used suggestions before setup existed (`reply_setup.rs` has
+    // the team that turns them on from now).
     db.execute_unprepared(&format!(
-        "INSERT INTO team_ai (team_id, source) VALUES ('{team}', 'ours')"
+        "INSERT INTO team_ai (team_id, source) VALUES ('{team}', 'ours'); \
+         INSERT INTO ai_reply_layers (id, team_id, setup_at) \
+         VALUES (gen_random_uuid(), '{team}', now())"
     ))
     .await
     .unwrap();
