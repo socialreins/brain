@@ -39,7 +39,7 @@ use crate::{
     },
     inbox::{self, Attachment, Button, Fresh, Via},
     models::{inbox_items, social_accounts},
-    rate_limit,
+    pictures, rate_limit,
     state::AppState,
 };
 
@@ -696,9 +696,10 @@ pub(crate) async fn enrich_and_run(
     mut item: inbox_items::Model,
 ) -> Result<(), DbErr> {
     let instagram = account.provider == "instagram";
-    if let Some(token) = inbox::secret(app, account) {
+    let token = inbox::secret(app, account);
+    if let Some(token) = &token {
         if item.kind == "dm" {
-            if let Some(p) = app.meta.profile(instagram, &token, &item.author_id).await {
+            if let Some(p) = app.meta.profile(instagram, token, &item.author_id).await {
                 // The contact learns the name with the item.
                 let stmt = sql(
                     "WITH c AS (UPDATE contacts SET display_name = COALESCE($2, display_name), \
@@ -722,7 +723,7 @@ pub(crate) async fn enrich_and_run(
             }
         } else if let (true, None, Some(media)) = (instagram, &item.permalink, &item.root_remote_id)
         {
-            if let Some(link) = app.meta.permalink(&token, media).await {
+            if let Some(link) = app.meta.permalink(token, media).await {
                 let stmt = sql(
                     "UPDATE inbox_items SET permalink = $2 WHERE id = $1",
                     vec![item.id.into(), link.into()],
@@ -738,7 +739,7 @@ pub(crate) async fn enrich_and_run(
             // A Reel's target keeps the video id, not the post id the comment names; only an
             // account with such a target (no `_`) pays for the lookup.
             if has_video_target(app, account.id).await? {
-                let ids = app.meta.attached(&token, post).await;
+                let ids = app.meta.attached(token, post).await;
                 if !ids.is_empty() {
                     let stmt = sql(
                         "UPDATE inbox_items i SET post_id = t.post_id FROM (SELECT post_id \
@@ -755,6 +756,12 @@ pub(crate) async fn enrich_and_run(
         }
     }
     automations::run(app, account, &item).await?;
+    // The commenter's photo, after everything that answers them: kept already, or asked for now.
+    if let (false, "comment", Some(token)) = (instagram, item.kind.as_str(), &token) {
+        if let Err(e) = pictures::avatar(app, account, token, &item.author_id).await {
+            tracing::warn!(error = %e, account = %account.id, "facebook commenter photo not kept");
+        }
+    }
     Ok(())
 }
 
@@ -1438,6 +1445,10 @@ pub async fn backfill(
 /// `message`, Instagram its `caption`, by the id the comment carries. At most
 /// `inbox::CAPTIONS_A_ROUND` posts a pass; a read that fails is recorded and tried again later.
 /// Our own posts with media are read as well, for the picture the network shows for them.
+///
+/// The picture's link is a signed one that dies in days, so brain then keeps its own copy of each
+/// (`pictures::posts`; a post whose link is already dead is read again here for a fresh one), and
+/// of the profile photos of the people who commented on a Page (`pictures::avatars`).
 pub async fn captions(app: &AppState, account: &social_accounts::Model) -> Result<usize, DbErr> {
     let Some(token) = inbox::secret(app, account) else {
         return Ok(0);
@@ -1446,32 +1457,55 @@ pub async fn captions(app: &AppState, account: &social_accounts::Model) -> Resul
     let posts = inbox::captions_due(&app.db, account.id, true).await?;
     let mut read = 0;
     for post in posts {
-        let fields = if instagram {
-            "caption,media_url,thumbnail_url,permalink,timestamp"
-        } else {
-            "message,full_picture,permalink_url,created_time"
-        };
-        let query = [("fields", fields)];
-        match app.meta.history(&token, &post, &query).await {
-            Ok(v) => {
-                let caption = if instagram {
-                    instagram_caption(&v)
-                } else {
-                    facebook_caption(&v)
-                };
+        match caption(app, &token, instagram, &post).await {
+            Ok(caption) => {
                 inbox::keep_caption(&app.db, account.id, &post, &caption).await?;
                 read += 1;
             }
             // A dead token would fail every post: the account is flagged by the read that came
             // before this, and the captions wait for a reconnect.
-            Err(InboxError::MetaReconnect) => break,
+            Err(InboxError::MetaReconnect) => return Ok(read),
             Err(e) => {
                 tracing::warn!(code = e.code(), account = %account.id, post = %post, "post caption read failed");
                 inbox::caption_failed(&app.db, account.id, &post, e.code()).await?;
             }
         }
     }
+    let token = token.as_str();
+    let again = |post: String| async move {
+        match caption(app, token, instagram, &post).await {
+            Ok(caption) => pictures::Read::Post(caption),
+            Err(InboxError::MetaReconnect | InboxError::RateLimited) => pictures::Read::Stop,
+            Err(_) => pictures::Read::Failed,
+        }
+    };
+    if let Err(e) = pictures::posts(app, account.id, again).await {
+        tracing::warn!(error = %e, account = %account.id, "meta post pictures not kept");
+    }
+    if let Err(e) = pictures::avatars(app, account, token).await {
+        tracing::warn!(error = %e, account = %account.id, "facebook commenter photos not kept");
+    }
     Ok(read)
+}
+
+/// One post as its network gives it now: text, picture link, link and time.
+async fn caption(
+    app: &AppState,
+    token: &str,
+    instagram: bool,
+    post: &str,
+) -> Result<inbox::Caption, InboxError> {
+    let fields = if instagram {
+        "caption,media_type,media_url,thumbnail_url,permalink,timestamp"
+    } else {
+        "message,full_picture,permalink_url,created_time"
+    };
+    let v = app.meta.history(token, post, &[("fields", fields)]).await?;
+    Ok(if instagram {
+        instagram_caption(&v)
+    } else {
+        facebook_caption(&v)
+    })
 }
 
 /// A Facebook post's text, picture, link and time, as Graph gives them.
@@ -1490,15 +1524,12 @@ fn facebook_caption(v: &Value) -> inbox::Caption {
     }
 }
 
-/// An Instagram post's caption, picture, link and time. A video's still comes first.
+/// An Instagram post's caption, picture, link and time. A video's still comes first, and a
+/// video's own file is never taken for a picture (`inbox::still`).
 fn instagram_caption(v: &Value) -> inbox::Caption {
     inbox::Caption {
         text: v["caption"].as_str().unwrap_or_default().to_owned(),
-        media_url: ["thumbnail_url", "media_url"]
-            .iter()
-            .find_map(|k| v[*k].as_str())
-            .filter(|u| u.starts_with("https://"))
-            .map(str::to_owned),
+        media_url: inbox::still(v),
         url: v["permalink"]
             .as_str()
             .filter(|u| u.starts_with("https://"))

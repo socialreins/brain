@@ -998,6 +998,26 @@ pub(crate) struct Caption {
     pub posted_at: Option<DateTime<FixedOffset>>,
 }
 
+/// The still picture of an Instagram or Threads post as its network answers it: a video's
+/// `thumbnail_url` first, else its `media_url`, unless that is the video or audio file itself
+/// (`media_type` says so, or the file's name does for an album that opens with a video). A file
+/// like that is never a picture to show. https only.
+pub(crate) fn still(v: &serde_json::Value) -> Option<String> {
+    let https = |key: &str| v[key].as_str().filter(|u| u.starts_with("https://"));
+    if let Some(thumbnail) = https("thumbnail_url") {
+        return Some(thumbnail.to_owned());
+    }
+    let kind = v["media_type"].as_str().unwrap_or_default();
+    if kind.contains("VIDEO") || kind.contains("AUDIO") {
+        return None;
+    }
+    let url = https("media_url")?;
+    let path = url.split(['?', '#']).next().unwrap_or_default();
+    let file = path.to_ascii_lowercase();
+    let played = [".mp4", ".mov", ".m4v", ".webm", ".mp3", ".m4a"];
+    (!played.iter().any(|ext| file.ends_with(ext))).then(|| url.to_owned())
+}
+
 /// Captions read in one pass: one call each, so a small number, never one per comment.
 pub(crate) const CAPTIONS_A_ROUND: i64 = 10;
 /// A caption that could not be read is tried again after this many minutes, longer each time.
@@ -1801,6 +1821,39 @@ async fn send_bluesky(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_videos_own_file_is_never_its_still() {
+        use serde_json::json;
+        let still = |v: serde_json::Value| super::still(&v);
+        // A video's still comes first.
+        let reel = json!({"media_type": "VIDEO", "media_url": "https://v.example/clip.mp4?x=1",
+            "thumbnail_url": "https://i.example/still.jpg"});
+        assert_eq!(still(reel).as_deref(), Some("https://i.example/still.jpg"));
+        // No still: the file is a video, so there is no picture.
+        let bare = json!({"media_type": "VIDEO", "media_url": "https://v.example/clip"});
+        assert_eq!(still(bare), None);
+        assert_eq!(
+            still(json!({"media_type": "AUDIO", "media_url": "https://v.example/a"})),
+            None
+        );
+        // An album that opens with a video names the file.
+        let album = json!({"media_type": "CAROUSEL_ALBUM",
+            "media_url": "https://v.example/first.MP4?oe=1"});
+        assert_eq!(still(album), None);
+        let photo = json!({"media_type": "IMAGE", "media_url": "https://i.example/p.jpg?oe=1"});
+        assert_eq!(
+            still(photo).as_deref(),
+            Some("https://i.example/p.jpg?oe=1")
+        );
+        // An answer with no type (an older shape) keeps its picture; plain http never passes.
+        assert_eq!(
+            still(json!({"media_url": "https://i.example/p.jpg"})).as_deref(),
+            Some("https://i.example/p.jpg")
+        );
+        assert_eq!(still(json!({"media_url": "http://i.example/p.jpg"})), None);
+        assert_eq!(still(json!({"media_type": "TEXT_POST"})), None);
+    }
+
     #[test]
     fn first_media_reads_images_videos_cards_and_quotes_with_media() {
         use serde_json::json;

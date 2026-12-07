@@ -156,12 +156,16 @@ pub struct Media {
     pub stall: Duration,
     /// `PROBE_DEADLINE`; tests shorten it.
     pub probe_deadline: Duration,
-    /// Tests only: a probe of a URL starting with `.0` asks `.1` instead (a mock on loopback,
-    /// which saved media URLs, always https, cannot name).
+    /// Tests only: a probe of a URL starting with `.0`, or a picture copied from one
+    /// (`network_image`), asks `.1` instead (a mock on loopback, which saved media URLs, always
+    /// https, cannot name).
     pub probe_rewrite: Option<(String, String)>,
     /// Brain's `/media/` URL and the cipher of its links, so a media URL that is brain's link
     /// to an upload is read from the store, never fetched (`linked`).
     links: Option<(String, Arc<socialreins_core::crypto::Cipher>)>,
+    /// Brain's `/pictures/` URL (`pictures::link`), so the image proxy reads a kept picture from
+    /// the store, never over the network from itself.
+    pictures: Option<String>,
 }
 
 /// Longest the probes of one post's media may take together when it is saved. A probe not
@@ -370,6 +374,7 @@ impl Media {
             probe_deadline: PROBE_DEADLINE,
             probe_rewrite: None,
             links: None,
+            pictures: None,
         }
     }
 
@@ -380,7 +385,25 @@ impl Media {
         cipher: Arc<socialreins_core::crypto::Cipher>,
     ) -> Self {
         self.links = Some((format!("{brain_url}/media/"), cipher));
+        self.pictures = Some(format!("{brain_url}/pictures/"));
         self
+    }
+
+    /// Brain's link to the kept picture `name` (`pictures.rs`); none before `linked`.
+    pub fn picture_link(&self, name: &str) -> Option<String> {
+        Some(format!("{}{name}", self.pictures.as_ref()?))
+    }
+
+    /// The kept picture `url` names, when it is brain's own link to one: its bytes and type from
+    /// the store. `None` for any other URL, a name that is not a picture's, or a file that is gone.
+    async fn kept_picture(&self, url: &str) -> Option<Image> {
+        let name = url.strip_prefix(self.pictures.as_deref()?)?;
+        let (key, content_type) = crate::pictures::stored(name)?;
+        let bytes = self.read(&key).await.ok()?;
+        Some(Image {
+            content_type: content_type.to_owned(),
+            bytes: bytes.into(),
+        })
     }
 
     /// Brain's link to the upload `file` (`link`); none before `linked`.
@@ -927,8 +950,32 @@ impl Media {
     /// resolved by `PublicOnly`, at most `MAX_REDIRECTS` redirects each checked again, and no
     /// cookie or auth header, since the request carries only what this method sets. The answer must
     /// be an `image/*` by its header and its first bytes, at most `PROXY_BYTES`, within
-    /// `PROXY_TIMEOUT`. Nothing is stored: the bytes go straight back to the caller.
+    /// `PROXY_TIMEOUT`. Nothing is stored: the bytes go straight back to the caller. A picture
+    /// brain keeps itself (`pictures.rs`) is read from the store instead.
     pub async fn public_image(&self, url: &str) -> Result<Image, ImageFail> {
+        let image = match self.kept_picture(url).await {
+            Some(kept) => kept,
+            None => self.image(url).await?,
+        };
+        let served = image.bytes.len() as u64;
+        let total =
+            PROXY_BYTES_SERVED.fetch_add(served, std::sync::atomic::Ordering::Relaxed) + served;
+        let images = PROXY_IMAGES_SERVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        // One line per `PROXY_LOG_EVERY` bytes, never one per request.
+        if total / PROXY_LOG_EVERY != (total - served) / PROXY_LOG_EVERY {
+            tracing::info!(bytes = total, images, "public images served");
+        }
+        Ok(image)
+    }
+
+    /// `image` of a network's picture, for the copy brain keeps (`pictures::copy`). In tests the
+    /// host may be a mock (`probe_rewrite`).
+    pub async fn network_image(&self, url: &str) -> Result<Image, ImageFail> {
+        self.image(&self.rewritten(url)).await
+    }
+
+    /// The image at `url`, fetched with the guards `public_image` describes.
+    async fn image(&self, url: &str) -> Result<Image, ImageFail> {
         let target = Url::parse(url)
             .ok()
             .filter(|u| public_url(u, self.allow_private))
@@ -983,18 +1030,9 @@ impl Media {
                 bytes: body.into(),
             })
         };
-        let image = tokio::time::timeout(PROXY_TIMEOUT, work)
+        tokio::time::timeout(PROXY_TIMEOUT, work)
             .await
-            .map_err(|_| ImageFail::TimedOut)??;
-        let served = image.bytes.len() as u64;
-        let total =
-            PROXY_BYTES_SERVED.fetch_add(served, std::sync::atomic::Ordering::Relaxed) + served;
-        let images = PROXY_IMAGES_SERVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        // One line per `PROXY_LOG_EVERY` bytes, never one per request.
-        if total / PROXY_LOG_EVERY != (total - served) / PROXY_LOG_EVERY {
-            tracing::info!(bytes = total, images, "public images served");
-        }
-        Ok(image)
+            .map_err(|_| ImageFail::TimedOut)?
     }
 
     /// Streams `url` (a Drive share link as its direct download) into a new object, part by part
@@ -1269,6 +1307,18 @@ impl Media {
         }
     }
 
+    /// `bytes`, a still image, as a JPEG of at most `max` bytes and `side` pixels (`fit`), off
+    /// the async runtime and in the same two turns as every conversion (`CONVERTING`). `None`
+    /// when it cannot be made to fit, is animated or does not decode.
+    pub async fn shrunk(&self, bytes: Vec<u8>, max: usize, side: u32) -> Option<Vec<u8>> {
+        let turn = CONVERTING.acquire().await.ok()?;
+        let work = move || {
+            let _turn = turn;
+            fit(&bytes, max, side)
+        };
+        tokio::task::spawn_blocking(work).await.ok().flatten()
+    }
+
     /// The bytes of a stored file.
     pub async fn read(&self, key: &str) -> Result<Vec<u8>, object_store::Error> {
         let got = self.store.get(&Path::from(key)).await?;
@@ -1276,7 +1326,7 @@ impl Media {
     }
 
     /// Deletes a stored file; true when it is gone. Errors are logged, never returned.
-    async fn delete(&self, key: &str) -> bool {
+    pub(crate) async fn delete(&self, key: &str) -> bool {
         match self.store.delete(&Path::from(key)).await {
             Ok(()) | Err(object_store::Error::NotFound { .. }) => true,
             Err(e) => {
@@ -1381,6 +1431,7 @@ pub async fn sweep(app: &AppState) -> Result<u64, DbErr> {
         .release_uploads(&app.db, UPLOAD_HOURS, app.billing_enabled)
         .await?;
     gone += app.media.release_orphans(&app.db, TEMP_AGE).await?;
+    gone += crate::pictures::sweep(app, TEMP_AGE).await?;
     if let Some(dir) = app.media.dir.clone() {
         let swept = tokio::task::spawn_blocking(move || sweep_temp(&dir, TEMP_AGE));
         gone += swept.await.unwrap_or(0);

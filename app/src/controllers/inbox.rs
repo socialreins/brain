@@ -803,7 +803,8 @@ async fn youtube_context(
 /// post. Two reads for the whole page; no network call.
 ///
 /// A post's picture is the one its network gave (`inbox_posts.media_url`, read once by the inbox
-/// sync), for ours as well. `posts.media` and `posts.cover` hold the addresses the files were
+/// sync), for ours as well, as brain's own kept copy of it once the sync made one
+/// (`kept_pictures.url`, a `/pictures/` link that does not expire). `posts.media` and `posts.cover` hold the addresses the files were
 /// read from at publish time (a share link to a video file, a signed link that expires, an upload
 /// brain deletes once the post settles), and brain keeps no copy of its own, so none of them is a
 /// picture to show later. One of ours the network gave no picture for has none.
@@ -832,10 +833,16 @@ async fn post_context(
     if !talk.is_empty() {
         let accounts: Vec<Uuid> = talk.iter().map(|i| i.social_account_id).collect();
         let roots: Vec<String> = talk.iter().map(|i| root(i)).collect();
+        // Brain's own copy of the picture (`pictures.rs`) when it has one: the network's link
+        // is signed and dies in days, the copy does not.
         let found = db
             .query_all_raw(sql(
-                "SELECT social_account_id, remote_id, text, media_url, url, posted_at \
-                 FROM inbox_posts WHERE social_account_id = ANY($1) AND remote_id = ANY($2)",
+                "SELECT p.social_account_id, p.remote_id, p.text, \
+                 COALESCE(k.url, p.media_url) AS media_url, p.url, p.posted_at \
+                 FROM inbox_posts p LEFT JOIN kept_pictures k \
+                   ON k.social_account_id = p.social_account_id AND k.kind = 'post' \
+                   AND k.remote_id = p.remote_id \
+                 WHERE p.social_account_id = ANY($1) AND p.remote_id = ANY($2)",
                 vec![accounts.into(), roots.into()],
             ))
             .await?;
