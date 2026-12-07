@@ -439,6 +439,10 @@ pub struct Suggestions {
     /// 1 to 5 replies, each fit to send on the item's network. Nothing was sent.
     pub suggestions: Vec<String>,
     pub model: Option<String>,
+    /// The kept set these suggestions are: send it back as `suggestion.set_id`, with the
+    /// picked one's position as `suggestion.index`, on the reply that uses one. `null` when
+    /// the team's learning is off (nothing was kept).
+    pub set_id: Option<Uuid>,
 }
 
 /// The post a comment is under and the earlier messages of its thread, ours included; for a DM,
@@ -717,14 +721,19 @@ async fn suggest(
         rules::ai_refund(&app, t.team.id, paid, &reference, "ai suggestions unusable").await;
         return reply(StatusCode::BAD_GATEWAY, "ai_failed");
     }
+    let mut set_id = None;
     if settings.learn {
-        if let Err(e) = shown(&app.db, &item, via, &out).await {
-            tracing::warn!(error = %e, item = %item.id, "suggestions not kept to learn from");
+        match shown(&app.db, &item, via, &out, feedback).await {
+            Ok(id) => set_id = Some(id),
+            Err(e) => {
+                tracing::warn!(error = %e, item = %item.id, "suggestions not kept to learn from");
+            }
         }
     }
     Json(Suggestions {
         suggestions: out,
         model,
+        set_id,
     })
     .into_response()
 }
@@ -775,20 +784,35 @@ async fn examples_of(
 }
 
 /// Keeps the suggestions shown for `item`, so the reply a person sends next can be learned
-/// from (`learn_sent`). Rows of the team never answered in 7 days go.
+/// from (`learn_sent`). Rows of the team never answered in 7 days go. Every set shown is also
+/// kept as its own `ai_reply_suggestion_sets` row with the Regenerate note (`feedback`) that
+/// produced it (decision 0037), so a later run can tell the picked suggestion from the ones
+/// passed over; the answer is that row's id. Both writes are one transaction.
 async fn shown(
-    db: &impl ConnectionTrait,
+    db: &sea_orm::DatabaseConnection,
     item: &inbox_items::Model,
     via: Via,
     suggested: &[String],
-) -> Result<(), DbErr> {
-    db.execute_raw(stmt(
+    feedback: &str,
+) -> Result<Uuid, DbErr> {
+    let txn = db.begin().await?;
+    txn.execute_raw(stmt(
         "DELETE FROM ai_reply_examples WHERE team_id = $1 AND reply IS NULL \
          AND created_at < now() - interval '7 days'",
         vec![item.team_id.into()],
     ))
     .await?;
-    db.execute_raw(stmt(
+    // The same 7 days for a set no person answered after it was shown (a tagged reply of a
+    // person to its item, sent after the set was made).
+    txn.execute_raw(stmt(
+        "DELETE FROM ai_reply_suggestion_sets s WHERE s.team_id = $1 \
+         AND s.created_at < now() - interval '7 days' AND NOT EXISTS \
+         (SELECT 1 FROM inbox_replies r WHERE r.inbox_item_id = s.inbox_item_id \
+          AND r.origin IN ('manual', 'ai', 'ai_edited') AND r.created_at >= s.created_at)",
+        vec![item.team_id.into()],
+    ))
+    .await?;
+    txn.execute_raw(stmt(
         "INSERT INTO ai_reply_examples \
            (id, team_id, social_account_id, inbox_item_id, platform, via, comment, suggested) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
@@ -809,7 +833,126 @@ async fn shown(
         ],
     ))
     .await?;
-    Ok(())
+    let set = Uuid::now_v7();
+    txn.execute_raw(stmt(
+        "INSERT INTO ai_reply_suggestion_sets \
+           (id, team_id, social_account_id, inbox_item_id, suggested, feedback) \
+         VALUES ($1, $2, $3, $4, $5, $6)",
+        vec![
+            set.into(),
+            item.team_id.into(),
+            item.social_account_id.into(),
+            item.id.into(),
+            serde_json::json!(suggested).into(),
+            Some(feedback.to_owned()).filter(|f| !f.is_empty()).into(),
+        ],
+    ))
+    .await?;
+    txn.commit().await?;
+    Ok(set)
+}
+
+/// The most sets of one item `origin_of` reads, newest first.
+const ORIGIN_SETS: i64 = 50;
+
+/// Where the reply `text` a person is about to send to `item` came from (decision 0037 in
+/// ArchBoss), decided by brain from the suggestion sets kept for the item. `claim` is the
+/// client's hint, `(set_id, index)`: the suggestion the person started from, in the named set
+/// or, without one, the item's newest. It only says where to look and is never believed:
+///
+/// - `text` equal to a kept suggestion of the item (the claimed one first, then any other,
+///   newest set first) is `ai`, claimed or not;
+/// - else a claim that names a kept suggestion is `ai_edited`, with how much of it changed
+///   (`socialreins_core::edit::ratio`);
+/// - else (no claim, or one that names nothing kept: another item's or team's set, a position
+///   past the end) it is `manual`.
+///
+/// While the team's learning is off nothing is read and the reply stays untagged: no sets are
+/// kept then, so `manual` would be a guess. A read that fails is logged and leaves the reply
+/// untagged too, never the sender's problem.
+pub async fn origin_of(
+    db: &impl ConnectionTrait,
+    item: &inbox_items::Model,
+    text: &str,
+    claim: Option<(Option<Uuid>, u32)>,
+) -> inbox::Origin {
+    match origin_read(db, item, text, claim).await {
+        Ok(o) => o,
+        Err(e) => {
+            tracing::warn!(error = %e, item = %item.id, "reply origin not worked out");
+            inbox::Origin::default()
+        }
+    }
+}
+
+async fn origin_read(
+    db: &impl ConnectionTrait,
+    item: &inbox_items::Model,
+    text: &str,
+    claim: Option<(Option<Uuid>, u32)>,
+) -> Result<inbox::Origin, DbErr> {
+    if !row_of(db, item.team_id).await?.learn {
+        return Ok(inbox::Origin::default());
+    }
+    let rows = db
+        .query_all_raw(stmt(
+            "SELECT id, suggested FROM ai_reply_suggestion_sets \
+             WHERE inbox_item_id = $1 AND team_id = $2 ORDER BY created_at DESC, id DESC LIMIT $3",
+            vec![item.id.into(), item.team_id.into(), ORIGIN_SETS.into()],
+        ))
+        .await?;
+    let mut sets: Vec<(Uuid, Vec<String>)> = Vec::with_capacity(rows.len());
+    for r in &rows {
+        let suggested: serde_json::Value = r.try_get("", "suggested")?;
+        let texts = suggested
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|s| s.as_str().unwrap_or_default().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        sets.push((r.try_get("", "id")?, texts));
+    }
+    Ok(origin_from(&sets, text, claim))
+}
+
+/// `origin_of`'s rule over the item's kept `sets` (newest first), with no database.
+fn origin_from(
+    sets: &[(Uuid, Vec<String>)],
+    text: &str,
+    claim: Option<(Option<Uuid>, u32)>,
+) -> inbox::Origin {
+    let text = text.trim();
+    // The suggestion the client names, when the item has it.
+    let claimed = claim.and_then(|(set, index)| {
+        let (id, texts) = match set {
+            Some(id) => sets.iter().find(|s| s.0 == id)?,
+            None => sets.first()?,
+        };
+        let index = i16::try_from(index).ok()?;
+        let suggestion = texts.get(usize::try_from(index).ok()?)?;
+        Some((*id, index, suggestion.as_str()))
+    });
+    if let Some((set, index, _)) = claimed.filter(|c| c.2.trim() == text) {
+        return inbox::Origin::suggested(set, index, 0.0);
+    }
+    for (set, texts) in sets {
+        if let Some(at) = texts.iter().position(|s| s.trim() == text) {
+            if let Ok(index) = i16::try_from(at) {
+                return inbox::Origin::suggested(*set, index, 0.0);
+            }
+        }
+    }
+    match claimed {
+        Some((set, index, suggestion)) => {
+            let ratio = socialreins_core::edit::ratio(suggestion.trim(), text);
+            // The texts differ, so a ratio of 0 can only be a difference past the compared
+            // start of two very long texts: still an edit.
+            inbox::Origin::suggested(set, index, ratio.max(f32::EPSILON))
+        }
+        None => inbox::Origin::manual(),
+    }
 }
 
 /// A person's reply to `item` went out: when suggestions were shown for it in the last day and
@@ -934,5 +1077,60 @@ mod tests {
         let long = "t".repeat(MAX_TONE_CHARS);
         assert!(auto_prompt(Some(&long)).chars().count() <= ai::MAX_PROMPT_CHARS);
         assert!(auto_prompt(None).contains("Friendly"));
+    }
+
+    #[test]
+    fn a_reply_origin_is_decided_from_the_kept_sets_not_the_claim() {
+        let (new, old) = (Uuid::now_v7(), Uuid::now_v7());
+        let texts = |t: &[&str]| t.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        // Newest first, as `origin_read` hands them over.
+        let sets = vec![
+            (new, texts(&["Thanks a lot!", "Glad you like it."])),
+            (old, texts(&["Thank you.", "See you soon."])),
+        ];
+        let kind = |o: &inbox::Origin| o.kind.unwrap();
+        // No claim: own words are manual, a kept suggestion sent as it was is `ai`.
+        assert_eq!(
+            origin_from(&sets, "From us, with love.", None),
+            inbox::Origin::manual()
+        );
+        let o = origin_from(&sets, " See you soon. ", None);
+        assert_eq!(
+            (kind(&o), o.suggestion, o.edit_ratio),
+            ("ai", Some((old, 1)), Some(0.0))
+        );
+        // A claim without a set means the newest; unchanged is `ai`, changed is `ai_edited`.
+        let o = origin_from(&sets, "Glad you like it.", Some((None, 1)));
+        assert_eq!((kind(&o), o.suggestion), ("ai", Some((new, 1))));
+        let o = origin_from(&sets, "Glad you like it!", Some((None, 1)));
+        assert_eq!((kind(&o), o.suggestion), ("ai_edited", Some((new, 1))));
+        assert_eq!(o.edit_ratio, Some(1.0 / 17.0));
+        // A claim for one suggestion with the text of another: the one that was sent.
+        let o = origin_from(&sets, "Thank you.", Some((Some(new), 0)));
+        assert_eq!(
+            (kind(&o), o.suggestion, o.edit_ratio),
+            ("ai", Some((old, 0)), Some(0.0))
+        );
+        // A claim that names nothing kept (an unknown set, a position past the end) is
+        // manual, unless the text is a kept suggestion anyway.
+        let unknown = Some((Some(Uuid::now_v7()), 0));
+        assert_eq!(
+            origin_from(&sets, "My own words.", unknown),
+            inbox::Origin::manual()
+        );
+        assert_eq!(
+            origin_from(&sets, "My own words.", Some((Some(new), 2))),
+            inbox::Origin::manual()
+        );
+        assert_eq!(
+            origin_from(&sets, "My own words.", Some((None, u32::MAX))),
+            inbox::Origin::manual()
+        );
+        assert_eq!(kind(&origin_from(&sets, "Thank you.", unknown)), "ai");
+        // Nothing kept for the item: always manual.
+        assert_eq!(
+            origin_from(&[], "Thanks a lot!", Some((None, 0))),
+            inbox::Origin::manual()
+        );
     }
 }

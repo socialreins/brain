@@ -1494,14 +1494,56 @@ pub async fn send_with(
         text,
         skip,
         from,
-        (buttons, false, &[]),
+        (buttons, false, &[], Origin::default()),
     )
     .await
 }
 
+/// Where a sent reply came from (decision 0037 in ArchBoss), written on its `inbox_replies` row
+/// when it is sent and never worked out afterwards. The default is untagged (every column
+/// NULL): a broadcast, and a person's reply while the team's learning is off.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Origin {
+    /// `manual`, `ai` (a suggestion sent unchanged), `ai_edited` or `automation`.
+    pub kind: Option<&'static str>,
+    /// For `ai` and `ai_edited`: the kept set and the position in it of the suggestion.
+    pub suggestion: Option<(Uuid, i16)>,
+    /// For `ai` (0.0) and `ai_edited`: how much of the suggestion changed, 0.0 to 1.0.
+    pub edit_ratio: Option<f32>,
+}
+
+impl Origin {
+    /// A person's own words.
+    pub fn manual() -> Self {
+        Self {
+            kind: Some("manual"),
+            ..Self::default()
+        }
+    }
+
+    /// An automation's send, an AI step's included: no person chose the text.
+    pub fn automation() -> Self {
+        Self {
+            kind: Some("automation"),
+            ..Self::default()
+        }
+    }
+
+    /// The suggestion at `index` of the kept set `set`, sent after `edit_ratio` of it changed:
+    /// `ai` when nothing did, else `ai_edited`.
+    pub fn suggested(set: Uuid, index: i16, edit_ratio: f32) -> Self {
+        Self {
+            kind: Some(if edit_ratio > 0.0 { "ai_edited" } else { "ai" }),
+            suggestion: Some((set, index)),
+            edit_ratio: Some(edit_ratio),
+        }
+    }
+}
+
 /// A reply a person typed in the inbox: the only send that may use Meta's Human Agent tag, after
 /// the 24 hours (`META_HUMAN_AGENT`), and the only one that carries `images` (a public reply on
-/// Bluesky; the caller checked). Automations and broadcasts never do.
+/// Bluesky; the caller checked). Automations and broadcasts never do. `origin` is where the
+/// text came from (`ai_settings::origin_of`), kept on the reply's row.
 pub async fn send_as_person(
     app: &AppState,
     account: &social_accounts::Model,
@@ -1509,6 +1551,7 @@ pub async fn send_as_person(
     via: Via,
     text: &str,
     (user, images): (Uuid, &[Picture]),
+    origin: Origin,
 ) -> Result<Result<inbox_replies::Model, InboxError>, DbErr> {
     let from = (Some(user), None);
     send_inner(
@@ -1519,7 +1562,7 @@ pub async fn send_as_person(
         text,
         &[],
         from,
-        (&[], true, images),
+        (&[], true, images, origin),
     )
     .await
 }
@@ -1533,7 +1576,7 @@ async fn send_inner(
     text: &str,
     skip: &[std::ops::Range<usize>],
     (sent_by, automation_id): (Option<Uuid>, Option<Uuid>),
-    (buttons, human, images): (&[Button], bool, &[Picture]),
+    (buttons, human, images, origin): (&[Button], bool, &[Picture], Origin),
 ) -> Result<Result<inbox_replies::Model, InboxError>, DbErr> {
     let meta = matches!(account.provider.as_str(), "facebook" | "instagram");
     let lined = numbered(text, buttons);
@@ -1601,6 +1644,12 @@ async fn send_inner(
             return Ok(Err(e));
         }
     };
+    // An automation's reply is tagged here, so no caller can forget it.
+    let origin = if automation_id.is_some() {
+        Origin::automation()
+    } else {
+        origin
+    };
     let reply = inbox_replies::ActiveModel {
         id: sea_orm::ActiveValue::Set(Uuid::now_v7()),
         inbox_item_id: sea_orm::ActiveValue::Set(item.id),
@@ -1611,6 +1660,10 @@ async fn send_inner(
         automation_id: sea_orm::ActiveValue::Set(automation_id),
         created_at: sea_orm::ActiveValue::Set(Utc::now().fixed_offset()),
         elsewhere: sea_orm::ActiveValue::Set(false),
+        origin: sea_orm::ActiveValue::Set(origin.kind.map(str::to_owned)),
+        suggestion_set_id: sea_orm::ActiveValue::Set(origin.suggestion.map(|s| s.0)),
+        suggestion_index: sea_orm::ActiveValue::Set(origin.suggestion.map(|s| s.1)),
+        edit_ratio: sea_orm::ActiveValue::Set(origin.edit_ratio),
     };
     let reply = inbox_replies::Entity::insert(reply)
         .exec_with_returning(&app.db)
