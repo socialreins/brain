@@ -26617,9 +26617,9 @@ mod teams {
                     let res = reply(item("m_1"), "Late hello").await;
                     assert_eq!(res.status_code(), 422);
                     res.assert_json_contains(&json!({"error": "outside_window"}));
-                    assert!(calls_since(before).iter().all(|(_, form)| !form
-                        .values()
-                        .any(|v| v.contains("Late hello"))));
+                    assert!(calls_since(before)
+                        .iter()
+                        .all(|(_, form)| !form.values().any(|v| v.contains("Late hello"))));
 
                     // A token Meta refuses asks for a new connect, in Meta's words.
                     let fb = account(&db, &team_id, "facebook", "101").await;
