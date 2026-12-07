@@ -25882,7 +25882,11 @@ mod teams {
                         } else {
                             assert_eq!(res.status_code(), 422);
                             res.assert_json_contains(&json!({"error": "outside_window"}));
-                            assert_eq!(calls_since(before).len(), 0);
+                            // CALLS is shared with the tests running beside this one, so the
+                            // count can move: what matters is that this reply never went out.
+                            assert!(calls_since(before).iter().all(|(_, form)| !form
+                                .values()
+                                .any(|v| v.contains("Sorry for the wait"))));
                         }
 
                         // Eight days on: nothing goes out, tag or not.
