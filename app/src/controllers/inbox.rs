@@ -115,6 +115,14 @@ pub struct Reply {
     pub created_at: DateTime<FixedOffset>,
     /// Written on the network itself, outside SocialReins (found by the inbox sync).
     pub elsewhere: bool,
+    /// Where the text came from, decided when it was sent: `manual` (a person's own words),
+    /// `ai` (an AI suggestion sent unchanged), `ai_edited` (a suggestion changed before
+    /// sending) or `automation`. `null` when it was not recorded: a reply sent before this was
+    /// kept, one written on the network, a broadcast, or a person's reply while the team's AI
+    /// learning is off.
+    pub origin: Option<String>,
+    /// For `ai` (0) and `ai_edited`: how much of the suggestion changed, 0 to 1.
+    pub edit_ratio: Option<f32>,
 }
 
 /// The member an item is assigned to.
@@ -475,6 +483,24 @@ pub struct ReplyInput {
     /// at most). Any other reply: `422 images_not_supported`.
     #[serde(default)]
     pub images: Vec<ReplyImage>,
+    /// The AI suggestion `text` started from, when the person picked one (and maybe changed
+    /// it). Leave it out for a reply typed by hand. It is a hint, never trusted: the reply's
+    /// `origin` is decided from the suggestions kept for the item, and a hint that names none
+    /// of them changes nothing about the send.
+    #[serde(default)]
+    pub suggestion: Option<ReplySuggestion>,
+}
+
+/// The suggestion a reply started from.
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReplySuggestion {
+    /// The `set_id` the suggestions call answered with the picked suggestion. Without it, the
+    /// newest set kept for the item is meant.
+    #[serde(default)]
+    pub set_id: Option<Uuid>,
+    /// The suggestion's position in that call's `suggestions`, from 0.
+    pub index: u32,
 }
 
 /// A picture on a reply.
@@ -918,6 +944,8 @@ pub(super) async fn items_json(
             automation_id: r.automation_id,
             created_at: r.created_at,
             elsewhere: r.elsewhere,
+            origin: r.origin,
+            edit_ratio: r.edit_ratio,
         });
     }
     let now = chrono::Utc::now();
@@ -2766,6 +2794,10 @@ async fn send_reply(
         Ok(None) => return reply(StatusCode::CONFLICT, "reply_in_progress"),
         Err(e) => return internal(e, "inbox reply lock"),
     };
+    // Where the text came from, decided now from what was kept for the item: the client's hint
+    // only says where to look.
+    let claim = input.suggestion.as_ref().map(|s| (s.set_id, s.index));
+    let origin = super::ai_settings::origin_of(&app.db, &item, text, claim).await;
     let sent = inbox::send_as_person(
         &app,
         &account,
@@ -2773,6 +2805,7 @@ async fn send_reply(
         via,
         text,
         (t.current.0.id, &pictures),
+        origin,
     )
     .await;
     let _ = guard.commit().await;

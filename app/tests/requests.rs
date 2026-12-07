@@ -26913,13 +26913,25 @@ mod teams {
                         let res = reply("Sorry for the wait").await;
                         if agent {
                             assert_eq!(res.status_code(), 201, "{}", res.text());
-                            let form = &calls_since(before)[0].1;
+                            // A read receipt the brain sends on its own may land first: the
+                            // reply is the call that carries a messaging type.
+                            let calls = calls_since(before);
+                            let form = &calls
+                                .iter()
+                                .find(|(_, form)| form.contains_key("messaging_type"))
+                                .expect("the reply went out")
+                                .1;
                             assert_eq!(form["messaging_type"], "MESSAGE_TAG");
                             assert_eq!(form["tag"], "HUMAN_AGENT");
                         } else {
                             assert_eq!(res.status_code(), 422);
                             res.assert_json_contains(&json!({"error": "outside_window"}));
-                            assert_eq!(calls_since(before).len(), 0);
+                            // A call the brain makes on its own (a read receipt) may land
+                            // after `before` was taken: what matters is that this reply never
+                            // went out.
+                            assert!(calls_since(before).iter().all(|(_, form)| !form
+                                .values()
+                                .any(|v| v.contains("Sorry for the wait"))));
                         }
 
                         // Eight days on: nothing goes out, tag or not.
@@ -27642,7 +27654,9 @@ mod teams {
                     let res = reply(item("m_1"), "Late hello").await;
                     assert_eq!(res.status_code(), 422);
                     res.assert_json_contains(&json!({"error": "outside_window"}));
-                    assert_eq!(calls_since(before).len(), 0);
+                    assert!(calls_since(before)
+                        .iter()
+                        .all(|(_, form)| !form.values().any(|v| v.contains("Late hello"))));
 
                     // A token Meta refuses asks for a new connect, in Meta's words.
                     let fb = account(&db, &team_id, "facebook", "101").await;
