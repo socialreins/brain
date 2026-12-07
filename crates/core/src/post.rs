@@ -398,7 +398,7 @@ pub fn threads_length(text: &str) -> usize {
 }
 
 /// Checks a post for `platform` (`bluesky`, `threads`, `linkedin`, `facebook`, `instagram`,
-/// `youtube`, `x` or `tiktok`, the ones that publish today).
+/// `youtube`, `x`, `tiktok`, `pinterest` or `telegram`, the ones that publish today).
 pub fn validate(platform: &str, body: &str, media: &[String]) -> Result<(), Invalid> {
     first(check(platform, body, media), |p| p.invalid)
 }

@@ -849,6 +849,46 @@ mod tests {
         assert_eq!(clean(&"x".repeat(500), TOKEN).len(), 200);
     }
 
+    /// What the log would print, kept for a test to read.
+    #[derive(Clone, Default)]
+    struct Kept(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Kept {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_call_that_never_connects_logs_no_address_and_no_token() {
+        // A port nothing listens on: the request error is the one that names the address.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let kept = Kept::default();
+        let out = kept.clone();
+        let log = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .without_time()
+            .with_writer(move || out.clone())
+            .finish();
+        let guard = tracing::subscriber::set_default(log);
+        let telegram = Telegram::new(&format!("http://127.0.0.1:{port}")).unwrap();
+        let e = telegram.ask(TOKEN, "getMe", json!({})).await.unwrap_err();
+        drop(guard);
+        assert!(matches!(e, CallError::NoAnswer { sure: true }), "{e:?}");
+        let said = String::from_utf8(kept.0.lock().unwrap().clone()).unwrap();
+        assert!(said.contains("telegram call failed"), "{said}");
+        for secret in [TOKEN, "ABC-DEF", "/bot", &port.to_string()] {
+            assert!(!said.contains(secret), "{secret} in {said}");
+        }
+    }
+
     fn refused(status: u16, said: &str, retry_after: Option<u64>) -> Refusal {
         Refusal {
             status,

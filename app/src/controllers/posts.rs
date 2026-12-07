@@ -328,7 +328,7 @@ pub struct PostInput {
     /// A live set of the current team. Required, except with a set token, where absent means
     /// the token's set and any other set is `invalid_set`.
     pub social_set_id: Option<Uuid>,
-    /// `bluesky`, `threads`, `linkedin`, `facebook`, `instagram`, `youtube`, `x` or `tiktok` (the platforms that publish today).
+    /// `bluesky`, `threads`, `linkedin`, `facebook`, `instagram`, `youtube`, `x`, `tiktok`, `pinterest` or `telegram` (the platforms that publish today).
     /// A post goes to every account of its platform in its set (one target each), unless
     /// `account_ids` picks some.
     pub platform: String,

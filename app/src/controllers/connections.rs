@@ -1,7 +1,7 @@
 //! Connected social accounts of the current team. Members list them; owners and admins connect,
 //! regroup and disconnect them. Tokens never leave brain: they are sealed at rest and absent from
 //! every response. Every account stays in the team's default set. OAuth providers connect in
-//! their own controllers (`threads.rs`, `meta.rs`, `linkedin.rs`, `youtube.rs`, `x.rs`, `tiktok.rs`, `pinterest.rs`) and save through `save_account`. The list takes an API
+//! their own controllers (`threads.rs`, `meta.rs`, `linkedin.rs`, `youtube.rs`, `x.rs`, `tiktok.rs`, `pinterest.rs`) and save through `save_account`, and so does `telegram.rs` (a bot token, no OAuth). The list takes an API
 //! token too; a set token sees only its set's accounts, each showing that set alone.
 use std::collections::{HashMap, HashSet};
 
@@ -103,7 +103,7 @@ pub struct Connection {
 
 #[derive(Serialize, ToSchema)]
 pub struct Provider {
-    /// `bluesky`, `meta`, `threads`, `linkedin`, `x`, `tiktok`, `youtube` or `pinterest`.
+    /// `bluesky`, `meta`, `threads`, `linkedin`, `x`, `tiktok`, `youtube`, `pinterest` or `telegram`.
     pub provider: String,
     /// Whether this install has the provider's app credentials; Bluesky and `telegram` (the
     /// team's own bot, `POST /connections/telegram`) need none.
