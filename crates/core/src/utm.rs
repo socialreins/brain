@@ -58,14 +58,21 @@ pub fn slug(value: &str) -> Option<String> {
 
 /// `text` with the parameters on each of its links that can take them.
 pub fn tag(text: &str, params: &Params) -> String {
+    rewrite(text, |url| tag_url(url, params))
+}
+
+/// `text` with each of its `http(s)` links (`post::links`) swapped for what `change` answers;
+/// `None` keeps the link as written. A link cut at a `)` that belongs to it
+/// (`.../Foo_(bar)`) is never offered: it is left as written. The one walk over a post's links
+/// that rewrites them, for tags and for short links (`short`).
+pub fn rewrite(text: &str, mut change: impl FnMut(&str) -> Option<String>) -> String {
     let mut out = String::with_capacity(text.len() + 64);
     let mut at = 0;
     for link in links(text) {
         out.push_str(&text[at..link.start]);
-        // A link cut at a `)` that belongs to it (`.../Foo_(bar)`) is left as written.
         let cut = text[link.end..].starts_with(')') && unbalanced(&link.url);
-        match (cut, tag_url(&link.url, params)) {
-            (false, Some(tagged)) => out.push_str(&tagged),
+        match (cut, (!cut).then(|| change(&link.url)).flatten()) {
+            (false, Some(changed)) => out.push_str(&changed),
             _ => out.push_str(&link.url),
         }
         at = link.end;
@@ -78,8 +85,9 @@ fn unbalanced(url: &str) -> bool {
     url.matches('(').count() > url.matches(')').count()
 }
 
-/// One link with the parameters, or `None` when it stays as it is.
-pub fn tag_url(url: &str, params: &Params) -> Option<String> {
+/// The parts of an `http(s)` link: scheme, everything up to the query, the query and the
+/// fragment. `None` for anything else.
+fn parts(url: &str) -> Option<(&'static str, &str, Option<&str>, Option<&str>)> {
     let (scheme, rest) = match url.strip_prefix("https://") {
         Some(r) => ("https://", r),
         None => ("http://", url.strip_prefix("http://")?),
@@ -92,6 +100,13 @@ pub fn tag_url(url: &str, params: &Params) -> Option<String> {
         Some((p, q)) => (p, Some(q)),
         None => (rest, None),
     };
+    Some((scheme, path, query, fragment))
+}
+
+/// The host of an `http(s)` link, lower case, without user info or port; `None` when it is
+/// no such link or has no host.
+pub fn host(url: &str) -> Option<String> {
+    let (_, path, _, _) = parts(url)?;
     let authority = path.split('/').next().unwrap_or_default();
     let host = authority.rsplit('@').next().unwrap_or_default();
     let host = host
@@ -99,11 +114,20 @@ pub fn tag_url(url: &str, params: &Params) -> Option<String> {
         .next()
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if host.is_empty()
-        || SHORTENERS
-            .iter()
-            .any(|s| host == *s || host.ends_with(&format!(".{s}")))
-    {
+    (!host.is_empty()).then_some(host)
+}
+
+/// Whether `host` (lower case) is a known shortener's, or a subdomain of one.
+pub fn shortener(host: &str) -> bool {
+    SHORTENERS
+        .iter()
+        .any(|s| host == *s || host.ends_with(&format!(".{s}")))
+}
+
+/// One link with the parameters, or `None` when it stays as it is.
+pub fn tag_url(url: &str, params: &Params) -> Option<String> {
+    let (scheme, path, query, fragment) = parts(url)?;
+    if shortener(&host(url)?) {
         return None;
     }
     let query = query.unwrap_or_default();

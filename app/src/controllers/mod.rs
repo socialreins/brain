@@ -43,6 +43,7 @@ pub mod posts;
 pub mod queue;
 pub mod review;
 pub mod review_login;
+pub mod short_links;
 pub mod social_sets;
 pub mod stripe;
 pub mod subscribers;
@@ -158,6 +159,7 @@ fn api() -> OpenApiRouter<AppState> {
         .merge(lists::api())
         .merge(labels::api())
         .merge(review::api())
+        .merge(short_links::api())
         .merge(library::media_api())
         // A raw file body, streamed and capped by `Media::put_stream`, not by a body limit.
         .merge(uploads::api())

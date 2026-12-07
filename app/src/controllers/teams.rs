@@ -78,6 +78,9 @@ pub struct Team {
     /// UTM tags for the links of the team's posts; `null` until set, which is off. A post can
     /// carry its own (`utm` of a post) over it.
     pub utm: Option<crate::utm::Template>,
+    /// New posts of the team publish their links as short links with click counts
+    /// (`short_links` of a post). Off by default; a post already made keeps its own setting.
+    pub short_links: bool,
     /// The caller's role: `owner`, `admin` or `member`.
     pub role: String,
 }
@@ -199,6 +202,10 @@ pub struct TeamChange {
     #[serde(default, deserialize_with = "present")]
     #[schema(value_type = Option<crate::utm::Template>)]
     pub utm: Option<Option<crate::utm::Template>>,
+    /// Whether new posts publish their links as short links with click counts (`short_links` of
+    /// `POST /posts`). Posts already made keep the setting they were made with. Absent:
+    /// unchanged.
+    pub short_links: Option<bool>,
     /// Who the team's newsletters are from, with the postal address. `null` clears it. Absent:
     /// unchanged.
     #[serde(default, deserialize_with = "present")]
@@ -272,6 +279,7 @@ pub(crate) fn team_json(team: &teams::Model, role: Role) -> Team {
         automations_paused: team.automations_paused,
         likes_answer: team.likes_answer,
         utm: crate::utm::Template::stored(team.utm.as_ref()),
+        short_links: team.short_links,
         role: role.as_str().into(),
     }
 }
@@ -744,7 +752,7 @@ async fn utm_preview(
 
 /// Renames the current team (`name`) or switches its public pages (`public_pages`) or their
 /// newsletter sign-up (`newsletter`) or post approvals (`require_approval`) or likes answering
-/// comments (`likes_answer`), or sets its UTM template (`utm`), or pauses every automation (`automations_paused`), or sets or clears
+/// comments (`likes_answer`), or sets its UTM template (`utm`) or its short links (`short_links`), or pauses every automation (`automations_paused`), or sets or clears
 /// who its newsletters are from
 /// (`newsletter_sender`, `422 invalid_sender` with the bad `field`, `name`, `address` or `logo`;
 /// a change clears `tested_at` of the team's draft newsletters). Owners and admins only. The
@@ -796,6 +804,9 @@ async fn rename(
             }
         };
         row.utm = Set(utm.and_then(|u| serde_json::to_value(u).ok()));
+    }
+    if let Some(on) = body.short_links {
+        row.short_links = Set(on);
     }
     let mut sender_changed = false;
     if let Some(from) = body.newsletter_sender {

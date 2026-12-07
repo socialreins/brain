@@ -2499,7 +2499,7 @@ mod teams {
                 "slug": null, "public_pages": false, "newsletter": false,
                 "newsletter_sender": null, "require_approval": false,
                 "automations_paused": false, "likes_answer": false, "utm": null,
-                "role": "admin"})
+                "short_links": false, "role": "admin"})
         );
         assert_eq!(current(&s, &invited).await["id"], team["id"]);
         assert_eq!(memberships(&db, invited_id).await, 2);
@@ -10177,6 +10177,679 @@ mod teams {
                 assert_eq!(count().await, before);
             }
 
+            /// What a network was sent for the post `id`, text by text (`written` as saved,
+            /// `sent` as the mock got it). Without short links every text is byte for byte what
+            /// was written and the post has no short link; with them, each link of the post is
+            /// swapped for `<base>/l/<code>` of the one code the post holds for it, and nothing
+            /// else changes. Answers the post's codes by link.
+            async fn links_sent(
+                db: &DatabaseConnection,
+                id: &str,
+                short: bool,
+                texts: &[(impl AsRef<str>, impl AsRef<str>)],
+            ) -> HashMap<String, String> {
+                use sea_orm::ConnectionTrait;
+                let rows = db
+                    .query_all_raw(sea_orm::Statement::from_string(
+                        sea_orm::DbBackend::Postgres,
+                        format!("SELECT url, code FROM short_links WHERE post_id = '{id}'"),
+                    ))
+                    .await
+                    .unwrap();
+                let codes: HashMap<String, String> = rows
+                    .iter()
+                    .map(|r| {
+                        (
+                            r.try_get::<String>("", "url").unwrap(),
+                            r.try_get::<String>("", "code").unwrap(),
+                        )
+                    })
+                    .collect();
+                if !short {
+                    assert!(
+                        codes.is_empty(),
+                        "a post without short links made {codes:?}"
+                    );
+                    for (written, sent) in texts {
+                        let (written, sent) = (written.as_ref(), sent.as_ref());
+                        assert_eq!(sent, written, "the text must go out as written");
+                    }
+                    return codes;
+                }
+                assert!(!codes.is_empty(), "no short link was made");
+                for (written, sent) in texts {
+                    let (written, sent) = (written.as_ref(), sent.as_ref());
+                    let mut want = written.to_owned();
+                    for (url, code) in &codes {
+                        assert!(socialreins_core::short::is_code(code), "{code}");
+                        want = want.replace(url, &format!("{SHORT_BASE}/l/{code}"));
+                    }
+                    assert_ne!(want, written, "the text has a link to shorten");
+                    assert_eq!(sent, want);
+                }
+                codes
+            }
+
+            /// Where the tests' short links live: `SHORT_LINK_BASE` unset is `WEB_URL`.
+            const SHORT_BASE: &str = "http://localhost:3000";
+
+            mod short_links_api {
+                use super::*;
+                use sea_orm::ConnectionTrait;
+
+                const BROWSER: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) \
+                    AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
+                const LINKS_ADMIN: &str = "links-admin@example.com";
+                const WEB_KEY: &str = "0123456789abcdef0123456789abcdef-web";
+
+                /// `on_mock`, with an admin and the web server's key.
+                async fn on_mock_admin() -> (TestServer, DatabaseConnection, AppState) {
+                    let base = mock_bluesky().await;
+                    let mut config = Config::from_env().expect("test config");
+                    config.trust_proxy = true;
+                    config.bluesky.appview = base.clone();
+                    config.bluesky.plc = base.clone();
+                    config.bluesky.video = base;
+                    config.bluesky.allow_insecure_pds = true;
+                    config.admin_emails = vec![LINKS_ADMIN.into()];
+                    config.web_server_key = Some(WEB_KEY.into());
+                    let disk = object_store::local::LocalFileSystem::new_with_prefix(media_dir())
+                        .unwrap()
+                        .with_automatic_cleanup(true);
+                    config.media = Media::new(std::sync::Arc::new(disk), true);
+                    let db = socialreins_brain::connect(&config)
+                        .await
+                        .expect("database reachable");
+                    db.execute_unprepared("DELETE FROM scheduler_ticks")
+                        .await
+                        .unwrap();
+                    let state = AppState::new(db.clone(), &config);
+                    let app = controllers::router(state.clone(), &config);
+                    (TestServer::new(app), db, state)
+                }
+
+                async fn count(db: &DatabaseConnection, sql: String) -> i64 {
+                    let row = db
+                        .query_one_raw(sea_orm::Statement::from_string(
+                            sea_orm::DbBackend::Postgres,
+                            sql,
+                        ))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    row.try_get::<i64>("", "n").unwrap()
+                }
+
+                /// A word no other test's post holds, to find this test's record by.
+                fn mark() -> String {
+                    format!("m{}", &uuid::Uuid::now_v7().simple().to_string()[20..])
+                }
+
+                /// The records the mock got whose text holds `mark`, oldest first.
+                fn records(mark: &str) -> Vec<Value> {
+                    RECORDS
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|r| {
+                            r["record"]["text"]
+                                .as_str()
+                                .is_some_and(|t| t.contains(mark))
+                        })
+                        .cloned()
+                        .collect()
+                }
+
+                fn text_of(record: &Value) -> String {
+                    record["record"]["text"].as_str().unwrap().to_owned()
+                }
+
+                /// Saves a due post, publishes it and answers its id.
+                async fn published(
+                    (s, state): (&TestServer, &AppState),
+                    cookie: &str,
+                    body: Value,
+                ) -> String {
+                    let res = create(s, cookie, body).await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let id = id_of(&res);
+                    // A past time means now, a moment ahead of the request that saved it.
+                    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                    publish::tick(state).await.unwrap();
+                    let p = get_post(s, cookie, &id).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    id
+                }
+
+                fn resolve(s: &TestServer, code: &str) -> axum_test::TestRequest {
+                    s.get(&format!("/v1/public/short-links/{code}"))
+                }
+
+                async fn links_of(s: &TestServer, cookie: &str, id: &str) -> Vec<Value> {
+                    let res = req(
+                        s,
+                        Method::GET,
+                        &format!("/v1/posts/{id}/short-links"),
+                        cookie,
+                    )
+                    .await;
+                    res.assert_status_ok();
+                    res.json::<Value>()["links"].as_array().unwrap().clone()
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_post_without_the_setting_goes_out_as_written() {
+                    let (s, db, state) = on_mock().await;
+                    let (cookie, team_id, _) = owner_with_account(&s, &db).await;
+                    let set = default_set(&db, &team_id).await.to_string();
+                    let m = mark();
+                    let text = format!(
+                        "Read https://example.com/a?id=1#top, (https://example.org/b) and \
+                         https://bit.ly/x. দেখুন https://example.com/c। {m}"
+                    );
+                    // Off by default, for the team and so for its posts.
+                    assert_eq!(current(&s, &cookie).await["short_links"], false);
+                    let mut body = input(&set, &text, Some(&past()));
+                    body["thread"] =
+                        json!([{"body": format!("more https://example.com/a?id=1#top {m}")}]);
+                    let id = published((&s, &state), &cookie, body).await;
+                    let p = get_post(&s, &cookie, &id).await;
+                    assert_eq!(p["short_links"], false);
+                    assert_eq!(p["clicks"], Value::Null);
+                    let sent = records(&m);
+                    assert_eq!(sent.len(), 2);
+                    let part = format!("more https://example.com/a?id=1#top {m}");
+                    let texts = [
+                        (text.as_str(), text_of(&sent[0])),
+                        (part.as_str(), text_of(&sent[1])),
+                    ];
+                    let texts: Vec<(&str, &str)> =
+                        texts.iter().map(|(w, s)| (*w, s.as_str())).collect();
+                    links_sent(&db, &id, false, &texts).await;
+                    // The facets still point at the links as written.
+                    let uris: Vec<&str> = sent[0]["record"]["facets"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter_map(|f| f["features"][0]["uri"].as_str())
+                        .collect();
+                    assert_eq!(
+                        uris,
+                        [
+                            "https://example.com/a?id=1#top",
+                            "https://example.org/b",
+                            "https://bit.ly/x",
+                            "https://example.com/c"
+                        ]
+                    );
+                    assert!(links_of(&s, &cookie, &id).await.is_empty());
+                    // The team turning the switch on later changes nothing for a post made before.
+                    let res = req(&s, Method::PATCH, "/v1/team", &cookie)
+                        .json(&json!({"short_links": true}))
+                        .await;
+                    res.assert_status_ok();
+                    assert_eq!(res.json::<Value>()["short_links"], true);
+                    assert_eq!(get_post(&s, &cookie, &id).await["short_links"], false);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn links_are_tagged_then_shortened_one_code_a_link() {
+                    let (s, db, state) = on_mock().await;
+                    let (cookie, team_id, _) = owner_with_account(&s, &db).await;
+                    let set = default_set(&db, &team_id).await.to_string();
+                    let res = req(&s, Method::PATCH, "/v1/team", &cookie)
+                        .json(&json!({"short_links": true, "utm": {"on": true, "campaign": "spring"}}))
+                        .await;
+                    res.assert_status_ok();
+                    let m = mark();
+                    let text = format!(
+                        "Read https://example.com/a?id=1#top, (https://example.org/b) and \
+                         https://bit.ly/x. দেখুন https://example.com/a?id=1#top। {m}"
+                    );
+                    let mut body = input(&set, &text, Some(&past()));
+                    body["thread"] = json!([{"body": format!("more https://example.org/b {m}")}]);
+                    let id = published((&s, &state), &cookie, body).await;
+                    let p = get_post(&s, &cookie, &id).await;
+                    // The team's switch at the time the post was made; the stored text is untouched.
+                    assert_eq!(p["short_links"], true);
+                    assert_eq!(p["body"], text.as_str());
+                    assert_eq!(p["clicks"], 0);
+                    let links = links_of(&s, &cookie, &id).await;
+                    assert_eq!(links.len(), 2, "{links:?}");
+                    let tags = "utm_source=bluesky&utm_medium=social&utm_campaign=spring";
+                    assert_eq!(
+                        links[0]["url"],
+                        format!("https://example.com/a?id=1&{tags}#top")
+                    );
+                    assert_eq!(links[1]["url"], format!("https://example.org/b?{tags}"));
+                    let code = |i: usize| links[i]["code"].as_str().unwrap().to_owned();
+                    for l in &links {
+                        let c = l["code"].as_str().unwrap();
+                        assert!(socialreins_core::short::is_code(c), "{c}");
+                        assert_eq!(l["short_url"], format!("{SHORT_BASE}/l/{c}"));
+                        assert_eq!((&l["clicks"], &l["disabled"]), (&json!(0), &json!(false)));
+                    }
+                    assert_ne!(code(0), code(1));
+                    let sent = records(&m);
+                    assert_eq!(sent.len(), 2);
+                    let (a, b) = (
+                        format!("{SHORT_BASE}/l/{}", code(0)),
+                        format!("{SHORT_BASE}/l/{}", code(1)),
+                    );
+                    // The same link twice is the same code, the shortener's link stays, and the
+                    // Bengali full stop is still outside the link.
+                    assert_eq!(
+                        text_of(&sent[0]),
+                        format!("Read {a}, ({b}) and https://bit.ly/x. দেখুন {a}। {m}")
+                    );
+                    assert_eq!(text_of(&sent[1]), format!("more {b} {m}"));
+                    // Each facet spans the bytes of the link as sent and points at it.
+                    let out = text_of(&sent[0]);
+                    let facets: Vec<&Value> = sent[0]["record"]["facets"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|f| f["features"][0]["uri"].is_string())
+                        .collect();
+                    let uris: Vec<&str> = facets
+                        .iter()
+                        .map(|f| f["features"][0]["uri"].as_str().unwrap())
+                        .collect();
+                    assert_eq!(
+                        uris,
+                        [a.as_str(), b.as_str(), "https://bit.ly/x", a.as_str()]
+                    );
+                    for f in facets {
+                        let from = f["index"]["byteStart"].as_u64().unwrap() as usize;
+                        let to = f["index"]["byteEnd"].as_u64().unwrap() as usize;
+                        assert_eq!(
+                            &out.as_bytes()[from..to],
+                            f["features"][0]["uri"].as_str().unwrap().as_bytes()
+                        );
+                    }
+                    // The web app's redirect asks where a code goes.
+                    let res = resolve(&s, &code(0)).await;
+                    res.assert_status_ok();
+                    res.assert_json(
+                        &json!({"url": format!("https://example.com/a?id=1&{tags}#top")}),
+                    );
+                    assert_eq!(res.header("cache-control"), "no-store");
+                    // A post can say no while the team's switch is on.
+                    let m = mark();
+                    let text = format!("plain https://example.com/z {m}");
+                    let mut body = input(&set, &text, Some(&past()));
+                    body["short_links"] = json!(false);
+                    body["utm"] = json!({"on": false});
+                    let id = published((&s, &state), &cookie, body).await;
+                    let sent = records(&m);
+                    links_sent(&db, &id, false, &[(&text, &text_of(&sent[0]))]).await;
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_retry_sends_the_codes_the_post_already_has() {
+                    let (s, db, state) = on_mock().await;
+                    let (cookie, team_id, _) = owner_with_account(&s, &db).await;
+                    let set = default_set(&db, &team_id).await.to_string();
+                    let m = mark();
+                    let text = format!(
+                        "BUSYONCE https://example.com/retry and https://example.com/two {m}"
+                    );
+                    let mut body = input(&set, &text, Some(&past()));
+                    body["short_links"] = json!(true);
+                    let id = id_of(&create(&s, &cookie, body).await);
+                    BUSY_ONCE.store(true, std::sync::atomic::Ordering::SeqCst);
+                    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                    publish::tick(&state).await.unwrap();
+                    // Refused once by the network: nothing went out, the codes are made.
+                    let p = get_post(&s, &cookie, &id).await;
+                    assert_eq!(p["status"], "queued", "{p}");
+                    assert!(records(&m).is_empty());
+                    let first = links_of(&s, &cookie, &id).await;
+                    assert_eq!(first.len(), 2);
+                    db.execute_unprepared(&format!(
+                        "UPDATE post_targets SET retry_at = now() - interval '1 second' \
+                         WHERE post_id = '{id}' AND retry_at IS NOT NULL"
+                    ))
+                    .await
+                    .unwrap();
+                    publish::tick(&state).await.unwrap();
+                    let p = get_post(&s, &cookie, &id).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    let again = links_of(&s, &cookie, &id).await;
+                    assert_eq!(again, first, "the retry made no new code");
+                    let sent = records(&m);
+                    assert_eq!(sent.len(), 1);
+                    let codes = links_sent(&db, &id, true, &[(&text, &text_of(&sent[0]))]).await;
+                    assert_eq!(codes.len(), 2);
+                    // Published again by hand (a target put back to failed): still the same codes.
+                    db.execute_unprepared(&format!(
+                        "UPDATE post_targets SET status = 'failed', remote_id = NULL, \
+                           remote_cid = NULL, remote_url = NULL, published_at = NULL, \
+                           error = 'It did not go out.' WHERE post_id = '{id}'; \
+                         UPDATE posts SET status = 'failed', published_at = NULL WHERE id = '{id}'"
+                    ))
+                    .await
+                    .unwrap();
+                    let res = req(&s, Method::POST, &format!("/v1/posts/{id}/retry"), &cookie)
+                        .json(&json!({}))
+                        .await;
+                    assert!(res.status_code().is_success(), "{}", res.text());
+                    let p = settled(&s, &cookie, &id).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    let sent = records(&m);
+                    assert_eq!(sent.len(), 2);
+                    assert_eq!(text_of(&sent[1]), text_of(&sent[0]));
+                    assert_eq!(links_of(&s, &cookie, &id).await, first);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn the_length_is_the_shortened_texts() {
+                    let (s, db, state) = on_mock().await;
+                    let (cookie, team_id, _) = owner_with_account(&s, &db).await;
+                    let set = default_set(&db, &team_id).await.to_string();
+                    let m = mark();
+                    // 230 characters and a 220 character link: over Bluesky's 300 as written.
+                    let long = format!("https://example.com/{}", "p".repeat(200));
+                    let text = format!("{} {long} {m}", "a".repeat(230));
+                    let res = create(&s, &cookie, input(&set, &text, Some(&past()))).await;
+                    assert_eq!(res.status_code(), 422, "{}", res.text());
+                    assert_eq!(res.json::<Value>()["error"], "too_long");
+                    let mut body = input(&set, &text, Some(&past()));
+                    body["short_links"] = json!(true);
+                    // The report agrees with the save.
+                    let res = req(&s, Method::POST, "/v1/posts?validate_only=true", &cookie)
+                        .json(&body)
+                        .await;
+                    assert_eq!(res.json::<Value>()["ok"], true, "{}", res.text());
+                    let id = published((&s, &state), &cookie, body.clone()).await;
+                    let sent = records(&m);
+                    let out = text_of(&sent[0]);
+                    links_sent(&db, &id, true, &[(&text, &out)]).await;
+                    assert!(out.chars().count() <= 300, "{out}");
+                    // Too long either way is refused as it always was, with the numbers of the
+                    // text as written.
+                    let over = format!("{} {long}", "a".repeat(400));
+                    let mut body = input(&set, &over, Some(&past()));
+                    body["short_links"] = json!(true);
+                    let res = create(&s, &cookie, body).await;
+                    assert_eq!(res.status_code(), 422, "{}", res.text());
+                    let refused = res.json::<Value>();
+                    assert_eq!(refused["error"], "too_long");
+                    assert_eq!(refused["actual"], over.chars().count());
+                    // A short link can be longer than the link: text that only fits as written
+                    // goes out as written, and no code is made for it.
+                    let m = mark();
+                    let tight = format!("{} https://e.co {m}", "a".repeat(300 - 14 - m.len()));
+                    assert_eq!(tight.chars().count(), 300);
+                    let mut body = input(&set, &tight, Some(&past()));
+                    body["short_links"] = json!(true);
+                    let id = published((&s, &state), &cookie, body).await;
+                    let sent = records(&m);
+                    assert_eq!(text_of(&sent[0]), tight);
+                    assert!(links_of(&s, &cookie, &id).await.is_empty());
+                    assert_eq!(get_post(&s, &cookie, &id).await["clicks"], Value::Null);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_click_is_counted_per_day_and_never_a_bots() {
+                    let (s, db, state) = on_mock_admin().await;
+                    let (cookie, team_id, _) = owner_with_account(&s, &db).await;
+                    let set = default_set(&db, &team_id).await.to_string();
+                    let m = mark();
+                    let text = format!("see https://example.com/clicks?x=1 {m}");
+                    let mut body = input(&set, &text, Some(&past()));
+                    body["short_links"] = json!(true);
+                    let id = published((&s, &state), &cookie, body).await;
+                    let code = links_of(&s, &cookie, &id).await[0]["code"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                    let clicks = |day: &str| {
+                        count(
+                            &db,
+                            format!(
+                                "SELECT COALESCE(sum(c.clicks), 0)::bigint AS n \
+                                 FROM short_link_clicks c JOIN short_links l ON l.id = c.link_id \
+                                 WHERE l.code = '{code}' AND c.day {day}"
+                            ),
+                        )
+                    };
+                    let today = "= (now() AT TIME ZONE 'UTC')::date";
+                    let visit = |agent: Option<&'static str>| {
+                        let r = resolve(&s, &code);
+                        match agent {
+                            Some(a) => r.add_header("x-visitor-user-agent", a),
+                            None => r,
+                        }
+                    };
+                    // Where it goes is answered to anyone; only a person's visit is counted.
+                    let want = json!({"url": "https://example.com/clicks?x=1"});
+                    for agent in [
+                        None,
+                        Some(""),
+                        Some("facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)"),
+                        Some("Twitterbot/1.0"),
+                        Some("LinkedInBot/1.0 (compatible; Mozilla/5.0; Apache-HttpClient +http://www.linkedin.com)"),
+                        Some("TelegramBot (like TwitterBot)"),
+                        Some("Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)"),
+                        Some("Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"),
+                        Some("WhatsApp/2.23.20.0"),
+                        Some("curl/8.4.0"),
+                    ] {
+                        let res = visit(agent).await;
+                        res.assert_status_ok();
+                        res.assert_json(&want);
+                    }
+                    assert_eq!(clicks(today).await, 0);
+                    // The request's own agent is the web server's, never the visitor's.
+                    let res = resolve(&s, &code).add_header("user-agent", BROWSER).await;
+                    res.assert_status_ok();
+                    assert_eq!(clicks(today).await, 0);
+                    for n in 1..=2 {
+                        let res = visit(Some(BROWSER)).await;
+                        res.assert_status_ok();
+                        res.assert_json(&want);
+                        assert_eq!(clicks(today).await, n);
+                    }
+                    // One row a link a day: yesterday's count stays, today starts its own.
+                    db.execute_unprepared(&format!(
+                        "UPDATE short_link_clicks SET day = day - 1 WHERE link_id = \
+                         (SELECT id FROM short_links WHERE code = '{code}')"
+                    ))
+                    .await
+                    .unwrap();
+                    visit(Some(BROWSER)).await.assert_status_ok();
+                    assert_eq!(clicks(today).await, 1);
+                    assert_eq!(clicks("< (now() AT TIME ZONE 'UTC')::date").await, 2);
+                    let rows = count(
+                        &db,
+                        format!(
+                            "SELECT count(*) AS n FROM short_link_clicks c JOIN short_links l \
+                             ON l.id = c.link_id WHERE l.code = '{code}'"
+                        ),
+                    )
+                    .await;
+                    assert_eq!(rows, 2);
+                    // Nothing about a visitor is kept: the tables hold a link, a day and a count.
+                    let columns = count(
+                        &db,
+                        "SELECT count(*) AS n FROM information_schema.columns \
+                         WHERE table_name IN ('short_link_clicks', 'short_link_tombstones') \
+                           AND column_name NOT IN ('link_id', 'day', 'clicks', 'code', 'deleted_at')"
+                            .into(),
+                    )
+                    .await;
+                    assert_eq!(columns, 0);
+
+                    // The post, its links and Analytics all show the clicks.
+                    assert_eq!(get_post(&s, &cookie, &id).await["clicks"], 3);
+                    assert_eq!(links_of(&s, &cookie, &id).await[0]["clicks"], 3);
+                    // A second post of the team with no link adds no number of its own.
+                    let plain = input(&set, &format!("no link {m}"), Some(&past()));
+                    let other = published((&s, &state), &cookie, plain).await;
+                    assert_eq!(get_post(&s, &cookie, &other).await["clicks"], Value::Null);
+                    let res = req(&s, Method::GET, "/v1/analytics", &cookie).await;
+                    res.assert_status_ok();
+                    let a = res.json::<Value>();
+                    assert_eq!(a["totals"]["posts"], 2);
+                    assert_eq!(a["totals"]["clicks"], 3);
+                    assert_eq!(a["by_platform"][0]["platform"], "bluesky");
+                    assert_eq!(a["by_platform"][0]["clicks"], 3);
+                    let days = a["by_day"].as_array().unwrap();
+                    assert_eq!(days.last().unwrap()["clicks"], 3);
+                    assert_eq!(days[0]["clicks"], Value::Null);
+
+                    // What is no code is no link, without a lookup; a code nobody has is unknown.
+                    for bad in ["abc", "abcdefg", "ABCDEF0", "ABCDEFGHJ", "acme-team"] {
+                        let res = resolve(&s, bad).await;
+                        assert_eq!(res.status_code(), 404, "{bad}");
+                        res.assert_json(&json!({"error": "not_found"}));
+                    }
+                    let nobody = (0..)
+                        .map(|_| socialreins_core::short::code())
+                        .find(|c| *c != code)
+                        .unwrap();
+                    assert_eq!(resolve(&s, &nobody).await.status_code(), 404);
+
+                    // 120 a minute for an address; the web server's own calls are not limited.
+                    let b = uuid::Uuid::now_v7().into_bytes();
+                    let ip = format!("10.{}.{}.{}", b[13], b[14], b[15]);
+                    for _ in 0..120 {
+                        let res = resolve(&s, &code)
+                            .add_header("x-forwarded-for", ip.clone())
+                            .await;
+                        assert_eq!(res.status_code(), 200);
+                    }
+                    let res = resolve(&s, &code)
+                        .add_header("x-forwarded-for", ip.clone())
+                        .await;
+                    assert_eq!(res.status_code(), 429);
+                    res.assert_json(&json!({"error": "rate_limited"}));
+                    let res = resolve(&s, &code)
+                        .add_header("x-forwarded-for", ip.clone())
+                        .add_header("x-web-key", WEB_KEY)
+                        .add_header("x-visitor-user-agent", BROWSER)
+                        .await;
+                    assert_eq!(res.status_code(), 200);
+                    assert_eq!(clicks(today).await, 2);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn an_admin_switches_a_link_off_and_a_deleted_one_is_gone() {
+                    let (s, db, state) = on_mock_admin().await;
+                    let (owner, team_id, _) = owner_with_account(&s, &db).await;
+                    let set = default_set(&db, &team_id).await.to_string();
+                    let m = mark();
+                    let text =
+                        format!("see https://example.com/one and https://example.com/two {m}");
+                    let mut body = input(&set, &text, Some(&past()));
+                    body["short_links"] = json!(true);
+                    let id = published((&s, &state), &owner, body).await;
+                    let links = links_of(&s, &owner, &id).await;
+                    let (one, two) = (
+                        links[0]["code"].as_str().unwrap().to_owned(),
+                        links[1]["code"].as_str().unwrap().to_owned(),
+                    );
+                    let visit =
+                        |code: &str| resolve(&s, code).add_header("x-visitor-user-agent", BROWSER);
+                    visit(&one).await.assert_status_ok();
+                    let switch = |cookie: &str, code: &str, disabled: bool| {
+                        req(
+                            &s,
+                            Method::PUT,
+                            &format!("/v1/admin/short-links/{code}"),
+                            cookie,
+                        )
+                        .json(&json!({"disabled": disabled}))
+                    };
+                    // Only an admin, and never the team.
+                    assert_eq!(switch(&owner, &one, true).await.status_code(), 403);
+                    visit(&one).await.assert_status_ok();
+                    let admin = sign_in(&s, &db, LINKS_ADMIN).await.unwrap();
+                    let res = switch(&admin, &one, true).await;
+                    res.assert_status_ok();
+                    let team = current(&s, &owner).await["code"].clone();
+                    res.assert_json(&json!({"code": one, "url": "https://example.com/one",
+                        "disabled": true, "team": team, "platform": "bluesky", "clicks": 2}));
+                    // Gone for everyone, and not counted; the post's other link still works.
+                    let res = visit(&one).await;
+                    assert_eq!(res.status_code(), 410);
+                    res.assert_json(&json!({"error": "gone"}));
+                    assert_eq!(res.header("cache-control"), "no-store");
+                    visit(&two).await.assert_status_ok();
+                    let links = links_of(&s, &owner, &id).await;
+                    assert_eq!(
+                        (&links[0]["disabled"], &links[0]["clicks"]),
+                        (&json!(true), &json!(2))
+                    );
+                    assert_eq!(
+                        (&links[1]["disabled"], &links[1]["clicks"]),
+                        (&json!(false), &json!(1))
+                    );
+                    // Back on.
+                    let res = switch(&admin, &one, false).await;
+                    res.assert_status_ok();
+                    assert_eq!(res.json::<Value>()["disabled"], false);
+                    visit(&one).await.assert_status_ok();
+                    assert_eq!(links_of(&s, &owner, &id).await[0]["clicks"], 3);
+                    let res = switch(&admin, "ZZZZZZZ", true).await;
+                    assert_eq!(res.status_code(), 404);
+                    // Another team reads nothing of it.
+                    let (stranger, _, _) = owner_with_account(&s, &db).await;
+                    let res = req(
+                        &s,
+                        Method::GET,
+                        &format!("/v1/posts/{id}/short-links"),
+                        &stranger,
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 404);
+                    // The team is deleted: its links answer "gone", not "never existed", and the
+                    // click counts went with them.
+                    db.execute_unprepared(&format!("DELETE FROM teams WHERE id = '{team_id}'"))
+                        .await
+                        .unwrap();
+                    for code in [&one, &two] {
+                        let res = visit(code).await;
+                        assert_eq!(res.status_code(), 410, "{code}");
+                        res.assert_json(&json!({"error": "gone"}));
+                    }
+                    let left = count(
+                        &db,
+                        format!("SELECT count(*) AS n FROM short_links WHERE code IN ('{one}', '{two}')"),
+                    )
+                    .await;
+                    assert_eq!(left, 0);
+                    assert_eq!(switch(&admin, &one, false).await.status_code(), 404);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn the_routes_are_in_the_openapi_document() {
+                    let (s, _, _) = on_mock().await;
+                    let doc = s.get("/openapi.json").await.json::<Value>();
+                    let paths = &doc["paths"];
+                    assert!(paths["/public/short-links/{code}"]["get"].is_object());
+                    assert!(paths["/public/short-links/{code}"]["get"]
+                        .get("security")
+                        .is_none());
+                    assert!(paths["/posts/{id}/short-links"]["get"].is_object());
+                    assert!(paths["/admin/short-links/{code}"]["put"].is_object());
+                    let schemas = &doc["components"]["schemas"];
+                    assert!(schemas["Post"]["properties"]["short_links"].is_object());
+                    assert!(schemas["Post"]["properties"]["clicks"].is_object());
+                    assert!(schemas["PostInput"]["properties"]["short_links"].is_object());
+                    assert!(schemas["Team"]["properties"]["short_links"].is_object());
+                    assert!(schemas["Totals"]["properties"]["clicks"].is_object());
+                }
+            }
+
             mod schedule_rules {
                 use super::*;
                 use sea_orm::{ConnectionTrait, TransactionTrait};
@@ -13149,6 +13822,96 @@ mod teams {
 
                 #[tokio::test]
                 #[serial]
+                async fn short_links_are_the_teams_switch_and_a_post_keeps_its_own() {
+                    let (s, db, _) = on_mock().await;
+                    let t = team(&s, &db, false).await;
+                    let patch = |cookie: &str, on: bool| {
+                        req(&s, Method::PATCH, "/v1/team", cookie).json(&json!({"short_links": on}))
+                    };
+                    // Off by default, and only an owner or admin changes it.
+                    assert_eq!(current(&s, &t.member).await["short_links"], false);
+                    let res = patch(&t.member, true).await;
+                    assert_eq!(res.status_code(), 403);
+                    res.assert_json(&json!({"error": "forbidden"}));
+                    let later = (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339();
+                    let text = "see https://example.com/a";
+                    let old = id_of(&create(&s, &t.owner, input(&t.set, text, Some(&later))).await);
+                    assert_eq!(get_post(&s, &t.owner, &old).await["short_links"], false);
+                    let res = patch(&t.admin, true).await;
+                    res.assert_status_ok();
+                    assert_eq!(res.json::<Value>()["short_links"], true);
+                    // Every member reads it, for the composer's toggle.
+                    assert_eq!(current(&s, &t.member).await["short_links"], true);
+                    // Another change of the team leaves it alone.
+                    let res = req(&s, Method::PATCH, "/v1/team", &t.admin)
+                        .json(&json!({"likes_answer": true}))
+                        .await;
+                    assert_eq!(res.json::<Value>()["short_links"], true);
+                    // A post made before keeps its setting, also through an edit that does not say.
+                    let put = |id: &str, body: Value| {
+                        req(&s, Method::PUT, &format!("/v1/posts/{id}"), &t.owner).json(&body)
+                    };
+                    let res = put(
+                        &old,
+                        input(&t.set, "see https://example.com/a again", Some(&later)),
+                    )
+                    .await;
+                    res.assert_status_ok();
+                    assert_eq!(res.json::<Value>()["short_links"], false);
+                    // A new post takes the team's, unless it says otherwise.
+                    let new =
+                        id_of(&create(&s, &t.member, input(&t.set, text, Some(&later))).await);
+                    assert_eq!(get_post(&s, &t.owner, &new).await["short_links"], true);
+                    let mut plain = input(&t.set, text, Some(&later));
+                    plain["short_links"] = json!(false);
+                    let res = create(&s, &t.owner, plain).await;
+                    assert_eq!(res.json::<Value>()["short_links"], false);
+                    // An edit can turn it on for one post; the team turning it off later reaches neither.
+                    let mut on = input(&t.set, text, Some(&later));
+                    on["short_links"] = json!(true);
+                    let res = put(&old, on).await;
+                    assert_eq!(res.json::<Value>()["short_links"], true);
+                    patch(&t.owner, false).await.assert_status_ok();
+                    let res = put(&old, input(&t.set, text, Some(&later))).await;
+                    assert_eq!(res.json::<Value>()["short_links"], true);
+                    assert_eq!(get_post(&s, &t.owner, &new).await["short_links"], true);
+                    let res = create(&s, &t.owner, input(&t.set, text, Some(&later))).await;
+                    assert_eq!(res.json::<Value>()["short_links"], false);
+                    // A group says it once for every post, and a platform can say its own.
+                    let group = |body: Value| {
+                        req(&s, Method::POST, "/v1/post-groups", &t.owner).json(&body)
+                    };
+                    let res = group(
+                        json!({"social_set_id": t.set, "body": text, "scheduled_at": later,
+                        "short_links": true}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    assert_eq!(res.json::<Value>()["posts"][0]["short_links"], true);
+                    let res = group(
+                        json!({"social_set_id": t.set, "body": text, "scheduled_at": later,
+                        "short_links": true, "overrides": {"bluesky": {"short_links": false}}}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    assert_eq!(res.json::<Value>()["posts"][0]["short_links"], false);
+                    // Nothing is made before a post publishes.
+                    let made = db
+                        .query_one_raw(sea_orm::Statement::from_string(
+                            sea_orm::DbBackend::Postgres,
+                            format!(
+                                "SELECT count(*) AS n FROM short_links WHERE team_id = '{}'",
+                                t.team_id
+                            ),
+                        ))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(made.try_get::<i64>("", "n").unwrap(), 0);
+                }
+
+                #[tokio::test]
+                #[serial]
                 async fn the_switch_is_on_the_team_and_only_managers_set_it() {
                     let (s, db, _) = on_mock().await;
                     let t = team(&s, &db, false).await;
@@ -15312,6 +16075,42 @@ mod teams {
                     v
                 }
 
+                /// Threads takes text only: with the setting off the container's `text` is the post's,
+                /// with it on each link is the post's short link.
+                #[tokio::test]
+                #[serial]
+                async fn links_go_out_as_written_unless_the_post_has_short_links() {
+                    let (s, db, state, _) = on_threads(true).await;
+                    let (_, cookie, _) = user(&s, &db).await;
+                    let team_id = current(&s, &cookie).await["id"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                    connect_threads(&s, &cookie).await;
+                    let set = default_set(&db, &team_id).await.to_string();
+                    let text =
+                        "Read https://example.com/th?x=1#top, then (https://example.org/th). tsl";
+                    let part = "And https://example.com/th?x=1#top again";
+                    for short in [false, true] {
+                        let mut body = threads_post(&set, text, vec![], &[part]);
+                        body["short_links"] = json!(short);
+                        let id = id_of(&create(&s, &cookie, body).await);
+                        let before = CONTAINERS.lock().unwrap().len();
+                        publish::tick(&state).await.unwrap();
+                        let p = get_post(&s, &cookie, &id).await;
+                        assert_eq!(p["status"], "published", "{p}");
+                        let made: Vec<String> = CONTAINERS.lock().unwrap()[before..]
+                            .iter()
+                            .map(|(_, f)| f["text"].clone())
+                            .collect();
+                        assert_eq!(made.len(), 2);
+                        let codes =
+                            links_sent(&db, &id, short, &[(text, &made[0]), (part, &made[1])])
+                                .await;
+                        assert_eq!(codes.len(), if short { 2 } else { 0 });
+                    }
+                }
+
                 #[tokio::test]
                 #[serial]
                 async fn posts_publish_as_containers_and_come_down() {
@@ -16209,6 +17008,38 @@ mod teams {
                         .add_header("cookie", &cookie)
                         .await;
                     assert_eq!(back(res)["connect_error"], "not_configured");
+                }
+
+                /// LinkedIn gets the commentary and the first comment as text, with no link card of its
+                /// own: with the setting off both are the post's words, with it on their links are short.
+                #[tokio::test]
+                #[serial]
+                async fn links_go_out_as_written_unless_the_post_has_short_links() {
+                    let (s, db, state, _, cookie, _, set) = team().await;
+                    let text = "Read https://example.com/li?x=1 now";
+                    let comment =
+                        "Sources: https://example.org/li?y=2 and https://example.com/li?x=1";
+                    for short in [false, true] {
+                        let mut body = linkedin_post(&set, text);
+                        body["first_comment"] = json!(comment);
+                        body["short_links"] = json!(short);
+                        let id = id_of(&create(&s, &cookie, body).await);
+                        let (posts, comments) =
+                            (POSTS.lock().unwrap().len(), COMMENTS.lock().unwrap().len());
+                        publish::tick(&state).await.unwrap();
+                        let p = get_post(&s, &cookie, &id).await;
+                        assert_eq!(p["status"], "published", "{p}");
+                        assert_eq!(p["targets"][0]["comment_status"], "posted", "{p}");
+                        let sent = POSTS.lock().unwrap()[posts].clone();
+                        assert!(sent.get("content").is_none(), "no article card: {sent}");
+                        let said = COMMENTS.lock().unwrap()[comments].1.clone();
+                        let texts = [
+                            (text, sent["commentary"].as_str().unwrap()),
+                            (comment, said["message"]["text"].as_str().unwrap()),
+                        ];
+                        let codes = links_sent(&db, &id, short, &texts).await;
+                        assert_eq!(codes.len(), if short { 2 } else { 0 });
+                    }
                 }
 
                 #[tokio::test]
@@ -17780,6 +18611,47 @@ mod teams {
                     assert_eq!(list(&s, &cookie).await.len(), 1);
                 }
 
+                /// YouTube gets a title, a description and the first comment: as written with the setting
+                /// off, with short links in each with it on.
+                #[tokio::test]
+                #[serial]
+                async fn links_go_out_as_written_unless_the_post_has_short_links() {
+                    let (s, db, state, base, cookie, _, set) = team().await;
+                    let (title, description) = (
+                        "A clip",
+                        "Watch https://example.com/yt?x=1, more at https://example.org/yt",
+                    );
+                    let comment = "Sources: https://example.com/yt?x=1";
+                    for short in [false, true] {
+                        let mut post = youtube_post(&set, &format!("{title}\n{description}"));
+                        post["first_comment"] = json!(comment);
+                        post["short_links"] = json!(short);
+                        let id = id_of(&create(&s, &cookie, post).await);
+                        set_media(&db, &base, &id, &["/clip.mp4"]).await;
+                        let (starts, comments) =
+                            (STARTS.lock().unwrap().len(), COMMENTS.lock().unwrap().len());
+                        publish::tick(&state).await.unwrap();
+                        let p = get_post(&s, &cookie, &id).await;
+                        assert_eq!(p["status"], "published", "{p}");
+                        let meta = STARTS.lock().unwrap()[starts].0.clone();
+                        assert_eq!(meta["snippet"]["title"], title);
+                        let said = COMMENTS.lock().unwrap()[comments].2.clone();
+                        let said = said["snippet"]["topLevelComment"]["snippet"]["textOriginal"]
+                            .as_str()
+                            .unwrap()
+                            .to_owned();
+                        let texts = [
+                            (
+                                description,
+                                meta["snippet"]["description"].as_str().unwrap(),
+                            ),
+                            (comment, said.as_str()),
+                        ];
+                        let codes = links_sent(&db, &id, short, &texts).await;
+                        assert_eq!(codes.len(), if short { 2 } else { 0 });
+                    }
+                }
+
                 #[tokio::test]
                 #[serial]
                 async fn a_video_uploads_in_a_resumable_session_and_comes_down() {
@@ -18919,6 +19791,32 @@ mod teams {
                         assert_eq!(got, (None, Some(want.into())), "{q}");
                     }
                     assert!(list(&s, &cookie).await.is_empty());
+                }
+
+                /// TikTok gets the caption as the post's `title`: as written with the setting off, with
+                /// short links with it on.
+                #[tokio::test]
+                #[serial]
+                async fn links_go_out_as_written_unless_the_post_has_short_links() {
+                    let (s, db, state, base, cookie, _, set) = team().await;
+                    let text = "Clip notes https://example.com/tt?x=1 #fyp";
+                    for short in [false, true] {
+                        let mut post = tiktok_post(&set, text, &["/clip.mp4"]);
+                        post["tiktok"] = json!({"privacy_level": "SELF_ONLY"});
+                        post["short_links"] = json!(short);
+                        let res = create(&s, &cookie, post).await;
+                        assert_eq!(res.status_code(), 201, "{}", res.text());
+                        let id = id_of(&res);
+                        set_media(&db, &base, &id, &["/clip.mp4"]).await;
+                        let inits = INITS.lock().unwrap().len();
+                        publish::tick(&state).await.unwrap();
+                        let p = get_post(&s, &cookie, &id).await;
+                        assert_eq!(p["status"], "published", "{p}");
+                        let (_, sent) = INITS.lock().unwrap()[inits].clone();
+                        let title = sent["post_info"]["title"].as_str().unwrap();
+                        let codes = links_sent(&db, &id, short, &[(text, title)]).await;
+                        assert_eq!(codes.len(), usize::from(short));
+                    }
                 }
 
                 #[tokio::test]
@@ -20340,6 +21238,42 @@ mod teams {
                     assert_eq!(res.status_code(), 404);
                 }
 
+                /// A pin's description is text and its `link` is the pin's own target, sent apart from
+                /// the text: the description's links are shortened only with the setting on, and the pin's
+                /// target is the real address either way.
+                #[tokio::test]
+                #[serial]
+                async fn links_go_out_as_written_unless_the_post_has_short_links() {
+                    let (s, db, state, base, cookie, _, set) = team().await;
+                    let ctx = (&db, &state, base.as_str());
+                    for short in [false, true] {
+                        let text = format!(
+                            "Trip https://example.com/pn?x=1 notes psl{}",
+                            u8::from(short)
+                        );
+                        let extra = json!({"short_links": short,
+                            "pinterest": {"link": "https://example.com/pin-target?x=1"}});
+                        let before = PINS.lock().unwrap().len();
+                        let p = publish_with(&s, ctx, (&cookie, &set), (&text, &["/a.jpg"]), extra)
+                            .await;
+                        assert_eq!(p["status"], "published", "{p}");
+                        let sent = PINS.lock().unwrap()[before..]
+                            .iter()
+                            .find(|p| {
+                                p["description"]
+                                    .as_str()
+                                    .is_some_and(|d| d.ends_with(&text[text.len() - 4..]))
+                            })
+                            .cloned()
+                            .expect("the pin");
+                        assert_eq!(sent["link"], "https://example.com/pin-target?x=1");
+                        let id = p["id"].as_str().unwrap();
+                        let described = sent["description"].as_str().unwrap();
+                        let codes = links_sent(&db, id, short, &[(&text, described)]).await;
+                        assert_eq!(codes.len(), usize::from(short));
+                    }
+                }
+
                 #[tokio::test]
                 #[serial]
                 async fn an_image_pin_goes_to_the_named_board_with_title_link_and_alt_text() {
@@ -21468,6 +22402,34 @@ mod teams {
                     assert_eq!(back(res)["connect_error"], "not_configured");
                     let res = s.get("/connect/x/callback?code=good&state=s").await;
                     assert_eq!(location(&res).1["connect_error"], "not_configured");
+                }
+
+                /// X gets the text and wraps every link itself: as written with the setting off, the
+                /// post's short links with it on, in the post and in each part of a thread.
+                #[tokio::test]
+                #[serial]
+                async fn links_go_out_as_written_unless_the_post_has_short_links() {
+                    let (s, db, state, _, mock, cookie, _, set) = team().await;
+                    let text = "Read https://example.com/x?id=1#top, (https://example.org/x).";
+                    let part = "more: https://example.org/x";
+                    for short in [false, true] {
+                        let mut body = thread(&set, text, &[part]);
+                        body["short_links"] = json!(short);
+                        let id = id_of(&create(&s, &cookie, body).await);
+                        let before = mock.tweets.lock().unwrap().len();
+                        publish::tick(&state).await.unwrap();
+                        let p = get_post(&s, &cookie, &id).await;
+                        assert_eq!(p["status"], "published", "{p}");
+                        let sent: Vec<String> = mock.tweets.lock().unwrap()[before..]
+                            .iter()
+                            .map(|(_, b)| b["text"].as_str().unwrap().to_owned())
+                            .collect();
+                        assert_eq!(sent.len(), 2);
+                        let codes =
+                            links_sent(&db, &id, short, &[(text, &sent[0]), (part, &sent[1])])
+                                .await;
+                        assert_eq!(codes.len(), if short { 2 } else { 0 });
+                    }
                 }
 
                 #[tokio::test]
@@ -23225,6 +24187,35 @@ mod teams {
                     assert_eq!(hits(&db, &format!("telegram:user:{user_id}")).await, 0);
                 }
 
+                /// Telegram gets plain text and makes its own preview from the link in it: as written
+                /// with the setting off, the post's short links with it on.
+                #[tokio::test]
+                #[serial]
+                async fn links_go_out_as_written_unless_the_post_has_short_links() {
+                    let (s, db, state, _, cookie, _, set) = team("@sr_public").await;
+                    for short in [false, true] {
+                        let mark = format!("_tgsl{}_", u8::from(short));
+                        let text = format!(
+                            "Read https://example.com/tg?x=1#top, (https://example.org/tg). {mark}"
+                        );
+                        let mut post = input(&set, &text, Some(&past()));
+                        post["platform"] = json!("telegram");
+                        post["short_links"] = json!(short);
+                        let res = create(&s, &cookie, post).await;
+                        assert_eq!(res.status_code(), 201, "{}", res.text());
+                        let id = id_of(&res);
+                        publish::tick(&state).await.unwrap();
+                        let p = get_post(&s, &cookie, &id).await;
+                        assert_eq!(p["status"], "published", "{p}");
+                        let sent = one_call("sendMessage", &mark);
+                        let out = sent.fields["text"].as_str().unwrap();
+                        let codes = links_sent(&db, &id, short, &[(&text, out)]).await;
+                        assert_eq!(codes.len(), if short { 2 } else { 0 });
+                        // Only the chat and the text, as before: nothing new is sent with it.
+                        assert_eq!(sent.fields, json!({"chat_id": PUBLIC, "text": out}));
+                    }
+                }
+
                 #[tokio::test]
                 #[serial]
                 async fn a_text_goes_out_plain_and_a_public_chat_gives_it_a_link() {
@@ -24361,6 +25352,52 @@ mod teams {
                     publish::tick(state).await.unwrap();
                     let calls = CALLS.lock().unwrap()[before..].to_vec();
                     (get_post(s, cookie, &id).await, calls)
+                }
+
+                /// Facebook and Instagram get the words as `message` or `caption` and a first comment
+                /// as text; brain sends no `link` field, so there is no card whose target could differ.
+                /// With the setting off every text is the post's, with it on its links are short.
+                #[tokio::test]
+                #[serial]
+                async fn links_go_out_as_written_unless_the_post_has_short_links() {
+                    let (s, db, state, base) = on_meta(true).await;
+                    let (cookie, team_id) = owner_connected(&s, &db).await;
+                    let set = default_set(&db, &team_id).await.to_string();
+                    let ctx = (&s, &db, &state, base.as_str());
+                    let text = "Read https://example.com/fb?x=1#top, (https://example.org/fb).";
+                    let comment = "Sources: https://example.org/fb and https://example.com/more";
+                    for short in [false, true] {
+                        let mut post = meta_post(&set, "facebook", text);
+                        post["first_comment"] = json!(comment);
+                        post["short_links"] = json!(short);
+                        let (p, calls) = publish_one(ctx, &cookie, post, &[]).await;
+                        assert_eq!(p["status"], "published", "{p}");
+                        assert_eq!(calls.len(), 2);
+                        assert_eq!(calls[0].0, "101/feed");
+                        assert!(!calls[0].1.contains_key("link"), "{:?}", calls[0].1);
+                        let id = p["id"].as_str().unwrap();
+                        let texts = [
+                            (text, calls[0].1["message"].as_str()),
+                            (comment, calls[1].1["message"].as_str()),
+                        ];
+                        let codes = links_sent(&db, id, short, &texts).await;
+                        assert_eq!(codes.len(), if short { 3 } else { 0 });
+
+                        let mut post = meta_post(&set, "instagram", text);
+                        post["first_comment"] = json!(comment);
+                        post["short_links"] = json!(short);
+                        let (p, calls) = publish_one(ctx, &cookie, post, &["/img.jpg"]).await;
+                        assert_eq!(p["status"], "published", "{p}");
+                        assert_eq!(calls.len(), 3);
+                        assert_eq!(calls[0].0, "1784/media");
+                        let id = p["id"].as_str().unwrap();
+                        let texts = [
+                            (text, calls[0].1["caption"].as_str()),
+                            (comment, calls[2].1["message"].as_str()),
+                        ];
+                        let codes = links_sent(&db, id, short, &texts).await;
+                        assert_eq!(codes.len(), if short { 3 } else { 0 });
+                    }
                 }
 
                 #[tokio::test]
@@ -44858,7 +45895,7 @@ mod teams {
                     res.assert_status_ok();
                     let body = res.json::<Value>();
                     let all = json!({"posts": 2100, "likes": 4200, "comments": 0, "shares": 0,
-                        "views": 10500});
+                        "views": 10500, "clicks": null});
                     assert_eq!(body["totals"], all);
                     let mut bluesky = all.clone();
                     bluesky["platform"] = json!("bluesky");
@@ -44928,7 +45965,7 @@ mod teams {
                     };
                     let sums = |posts: i64, likes: i64, comments: i64, shares: i64, views: i64| {
                         json!({"posts": posts, "likes": likes, "comments": comments,
-                            "shares": shares, "views": views})
+                            "shares": shares, "views": views, "clicks": null})
                     };
                     let with = |mut sums: Value, key: &str, value: Value| {
                         sums[key] = value;
