@@ -407,8 +407,15 @@ mod tests {
     #[test]
     fn links_that_are_already_short_need_no_code() {
         let text = "https://bit.ly/x and https://sr.example/l/AbcdEfg and mailto:a@b.co";
-        let p = body("linkedin", text, Some(&tags()), Some(BASE));
+        let p = body("linkedin", text, None, Some(BASE));
         assert!(p.targets(BASE).is_empty());
         assert_eq!(p.sent(BASE, &HashMap::new()), text);
+        // With UTM tags a link under `/l/` is tagged as it always was (it may be a link in
+        // bio), and still gets no code.
+        let p = body("linkedin", text, Some(&tags()), Some(BASE));
+        assert!(p.targets(BASE).is_empty());
+        assert!(p
+            .sent(BASE, &HashMap::new())
+            .starts_with("https://bit.ly/x and https://sr.example/l/AbcdEfg?utm_source="));
     }
 }
