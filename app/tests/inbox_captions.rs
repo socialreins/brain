@@ -223,6 +223,33 @@ impl Env {
             .id
     }
 
+    /// A post of ours published to `provider`'s account as `remote`, with these media links.
+    async fn published(&self, provider: &str, remote: &str, body: &str, media: Value) -> Uuid {
+        let account = self.account(provider).await;
+        let post = Uuid::now_v7();
+        self.db
+            .execute_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "WITH p AS (INSERT INTO posts (id, team_id, social_set_id, platform, body, status, \
+                 media, published_at) SELECT $1, $2, s.id, $3, $4, 'published', $5, now() \
+                 FROM social_sets s WHERE s.team_id = $2 LIMIT 1 RETURNING id) \
+                 INSERT INTO post_targets (id, post_id, social_account_id, status, remote_id, \
+                 published_at) SELECT gen_random_uuid(), p.id, $6, 'published', $7, now() FROM p",
+                vec![
+                    post.into(),
+                    self.team.into(),
+                    provider.into(),
+                    body.into(),
+                    media.into(),
+                    account.id.into(),
+                    remote.into(),
+                ],
+            ))
+            .await
+            .unwrap();
+        post
+    }
+
     /// The post's cached caption, if any: (text, url, attempts, due).
     async fn caption(
         &self,
@@ -316,6 +343,64 @@ async fn facebook_reads_the_post_once_for_two_comments_and_the_reader_shows_it()
         assert_eq!(shown["post"]["url"], "https://facebook.test/101_9");
         assert_eq!(shown["post"]["remote_id"], "101_9");
     }
+}
+
+/// A post published here keeps the addresses its media was read from (a share link to a video
+/// file, a signed link that expires): none of them is shown. Its picture is the one the network
+/// gives, read once like any caption, and only for a post that has media at all.
+#[tokio::test]
+#[serial]
+async fn our_own_post_shows_the_networks_picture_never_its_source_link() {
+    let e = env().await;
+    let source = "https://files.test/download?id=clip&export=download";
+    let video = e
+        .published("facebook", "201_1", "Our launch film", json!([source]))
+        .await;
+    let words = e
+        .published("facebook", "201_2", "Words only", json!([]))
+        .await;
+    e.mock.posts.lock().unwrap().insert(
+        "201_1".into(),
+        post("201_1", "As Facebook has it", "https://facebook.test/201_1"),
+    );
+    let on_video = e.comment("facebook", "o1", "201_1").await;
+    let on_words = e.comment("facebook", "o2", "201_2").await;
+    // Before the read: ours, with its text, and no picture rather than the source link.
+    let shown = e.shown(on_video).await;
+    assert_eq!(shown["post"]["id"], video.to_string(), "{shown}");
+    assert_eq!(shown["post"]["media_url"], Value::Null);
+    let account = e.account("facebook").await;
+    assert_eq!(meta_inbox::captions(&e.state, &account).await.unwrap(), 1);
+    // One read: the post with media. The one without has no picture to ask for.
+    assert_eq!(e.mock.count(), 1);
+    assert!(e.caption("facebook", "201_2").await.is_none());
+    let shown = e.shown(on_video).await;
+    assert_eq!(shown["post"]["id"], video.to_string());
+    assert_eq!(shown["post"]["text"], "Our launch film");
+    assert_eq!(shown["post"]["media_url"], "https://img.test/p.jpg");
+    let shown = e.shown(on_words).await;
+    assert_eq!(shown["post"]["id"], words.to_string());
+    assert_eq!(shown["post"]["media_url"], Value::Null);
+    // Read once ever.
+    assert_eq!(meta_inbox::captions(&e.state, &account).await.unwrap(), 0);
+    assert_eq!(e.mock.count(), 1);
+}
+
+/// LinkedIn gives no picture with a post, so nothing is read for one of ours.
+#[tokio::test]
+#[serial]
+async fn linkedin_reads_nothing_for_our_own_post() {
+    let e = env().await;
+    let urn = "urn:li:share:88";
+    e.published("linkedin", urn, "Ours", json!(["https://files.test/a.jpg"]))
+        .await;
+    e.comment("linkedin", "lo1", urn).await;
+    let account = e.account("linkedin").await;
+    assert_eq!(
+        linkedin_inbox::captions(&e.state, &account).await.unwrap(),
+        0
+    );
+    assert_eq!(e.mock.count(), 0);
 }
 
 #[tokio::test]

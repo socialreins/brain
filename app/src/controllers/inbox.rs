@@ -254,7 +254,10 @@ pub struct PostSummary {
     pub remote_id: Option<String>,
     /// Its text as published.
     pub text: String,
-    /// Its first image or video, as a link (show images through `/v1/public/image`).
+    /// A picture of the post, as a link (show it through `/v1/public/image`); null when there
+    /// is none to show. It is the picture the network gives for the post (a video's still, a
+    /// carousel's first picture), for a post published here as well: never a video file, and
+    /// never an address the post's media was read from.
     pub media_url: Option<String>,
     pub posted_at: Option<DateTime<FixedOffset>>,
     /// The post on the network.
@@ -798,6 +801,12 @@ async fn youtube_context(
 /// The posts the comments and mentions in `rows` sit under: ours by `post_id` (with this
 /// account's published link and time), else the cached `inbox_posts` row of the thread's first
 /// post. Two reads for the whole page; no network call.
+///
+/// A post's picture is the one its network gave (`inbox_posts.media_url`, read once by the inbox
+/// sync), for ours as well. `posts.media` and `posts.cover` hold the addresses the files were
+/// read from at publish time (a share link to a video file, a signed link that expires, an upload
+/// brain deletes once the post settles), and brain keeps no copy of its own, so none of them is a
+/// picture to show later. One of ours the network gave no picture for has none.
 async fn post_context(
     db: &impl ConnectionTrait,
     rows: &[inbox_items::Model],
@@ -808,57 +817,25 @@ async fn post_context(
     ),
     DbErr,
 > {
-    let talk = |i: &&inbox_items::Model| i.kind == "comment" || i.kind == "mention";
-    let ours: Vec<&inbox_items::Model> = rows
+    let root = |i: &inbox_items::Model| {
+        i.root_remote_id
+            .clone()
+            .unwrap_or_else(|| i.remote_id.clone())
+    };
+    let talk: Vec<&inbox_items::Model> = rows
         .iter()
-        .filter(talk)
-        .filter(|i| i.post_id.is_some())
-        .collect();
-    let mut by_post = HashMap::new();
-    if !ours.is_empty() {
-        let posts: Vec<Uuid> = ours.iter().filter_map(|i| i.post_id).collect();
-        let accounts: Vec<Uuid> = ours.iter().map(|i| i.social_account_id).collect();
-        let found = db
-            .query_all_raw(sql(
-                "SELECT p.id, p.number, p.body, p.media->>0 AS media, p.published_at,                  t.social_account_id, t.remote_id, t.remote_url, t.published_at AS target_at                  FROM posts p JOIN post_targets t ON t.post_id = p.id                  WHERE p.id = ANY($1) AND t.social_account_id = ANY($2)",
-                vec![posts.into(), accounts.into()],
-            ))
-            .await?;
-        for r in found {
-            let id: Uuid = r.try_get("", "id")?;
-            let account: Uuid = r.try_get("", "social_account_id")?;
-            let at: Option<DateTime<FixedOffset>> = r.try_get("", "target_at")?;
-            let summary = PostSummary {
-                id: Some(id),
-                number: r.try_get("", "number")?,
-                remote_id: r.try_get("", "remote_id")?,
-                text: r.try_get("", "body")?,
-                media_url: r.try_get("", "media")?,
-                posted_at: at.or(r.try_get("", "published_at")?),
-                url: r.try_get("", "remote_url")?,
-            };
-            by_post.insert((account, id), summary);
-        }
-    }
-    let theirs: Vec<&inbox_items::Model> = rows
-        .iter()
-        .filter(talk)
-        .filter(|i| i.post_id.is_none())
+        .filter(|i| i.kind == "comment" || i.kind == "mention")
         .collect();
     let mut by_root = HashMap::new();
-    if !theirs.is_empty() {
-        let accounts: Vec<Uuid> = theirs.iter().map(|i| i.social_account_id).collect();
-        let roots: Vec<String> = theirs
-            .iter()
-            .map(|i| {
-                i.root_remote_id
-                    .clone()
-                    .unwrap_or_else(|| i.remote_id.clone())
-            })
-            .collect();
+    // What the network showed for each post, ours included: (account, post) to its picture.
+    let mut pictures: HashMap<(Uuid, String), String> = HashMap::new();
+    if !talk.is_empty() {
+        let accounts: Vec<Uuid> = talk.iter().map(|i| i.social_account_id).collect();
+        let roots: Vec<String> = talk.iter().map(|i| root(i)).collect();
         let found = db
             .query_all_raw(sql(
-                "SELECT social_account_id, remote_id, text, media_url, url, posted_at                  FROM inbox_posts WHERE social_account_id = ANY($1) AND remote_id = ANY($2)",
+                "SELECT social_account_id, remote_id, text, media_url, url, posted_at \
+                 FROM inbox_posts WHERE social_account_id = ANY($1) AND remote_id = ANY($2)",
                 vec![accounts.into(), roots.into()],
             ))
             .await?;
@@ -874,12 +851,56 @@ async fn post_context(
                 posted_at: r.try_get("", "posted_at")?,
                 url: r.try_get("", "url")?,
             };
+            if let Some(picture) = &summary.media_url {
+                pictures.insert((account, remote.clone()), picture.clone());
+            }
             // A read that failed, or a post with nothing to show: the item keeps what it had
             // before the caption existed rather than an empty post over it.
             if summary.text.is_empty() && summary.media_url.is_none() && summary.url.is_none() {
                 continue;
             }
             by_root.insert((account, remote), summary);
+        }
+    }
+    let ours: Vec<&inbox_items::Model> = talk
+        .iter()
+        .copied()
+        .filter(|i| i.post_id.is_some())
+        .collect();
+    let mut by_post = HashMap::new();
+    if !ours.is_empty() {
+        let posts: Vec<Uuid> = ours.iter().filter_map(|i| i.post_id).collect();
+        let accounts: Vec<Uuid> = ours.iter().map(|i| i.social_account_id).collect();
+        let found = db
+            .query_all_raw(sql(
+                "SELECT p.id, p.number, p.body, p.published_at, \
+                 t.social_account_id, t.remote_id, t.remote_url, t.published_at AS target_at \
+                 FROM posts p JOIN post_targets t ON t.post_id = p.id \
+                 WHERE p.id = ANY($1) AND t.social_account_id = ANY($2)",
+                vec![posts.into(), accounts.into()],
+            ))
+            .await?;
+        for r in found {
+            let id: Uuid = r.try_get("", "id")?;
+            let account: Uuid = r.try_get("", "social_account_id")?;
+            let at: Option<DateTime<FixedOffset>> = r.try_get("", "target_at")?;
+            let remote_id: Option<String> = r.try_get("", "remote_id")?;
+            // By the id its comments name, the one the sync read it by (a Reel's comments name
+            // its post while its target keeps the video's id).
+            let picture = ours
+                .iter()
+                .filter(|i| i.post_id == Some(id) && i.social_account_id == account)
+                .find_map(|i| pictures.get(&(account, root(i))).cloned());
+            let summary = PostSummary {
+                id: Some(id),
+                number: r.try_get("", "number")?,
+                remote_id,
+                text: r.try_get("", "body")?,
+                media_url: picture,
+                posted_at: at.or(r.try_get("", "published_at")?),
+                url: r.try_get("", "remote_url")?,
+            };
+            by_post.insert((account, id), summary);
         }
     }
     Ok((by_post, by_root))

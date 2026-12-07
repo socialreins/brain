@@ -28951,7 +28951,10 @@ mod teams {
                     "bluesky",
                     "comment",
                     "1 hour",
-                    &[("post_id", &format!("'{post}'"))],
+                    &[
+                        ("post_id", &format!("'{post}'")),
+                        ("root_remote_id", "'at://did:x/app.bsky.feed.post/1'"),
+                    ],
                 )
                 .await;
                 let cached = item(
@@ -28993,7 +28996,9 @@ mod teams {
                 let p = &of(&ours)["post"];
                 assert_eq!(p["id"], post.to_string());
                 assert_eq!(p["text"], "Summer range");
-                assert_eq!(p["media_url"], "https://img.test/a.jpg");
+                // Never an address the post's media was read from: no picture until the
+                // network's own is known.
+                assert_eq!(p["media_url"], Value::Null);
                 assert_eq!(p["url"], "https://bsky.app/profile/x/post/1");
                 assert_eq!(p["remote_id"], "at://did:x/app.bsky.feed.post/1");
                 // The account's own published time, not the post's.
@@ -29015,6 +29020,27 @@ mod teams {
                 );
                 // Unknown post: no `post` at all; the page groups it by its thread.
                 assert!(of(&unknown).get("post").is_none());
+                // The picture the network gave for our post, once the sync has kept it: the
+                // post stays ours (its text and number), only the picture comes from the cache.
+                exec(
+                    &db,
+                    &format!(
+                    "INSERT INTO inbox_posts (social_account_id, remote_id, text, media_url, url) \
+                     VALUES ('{bsky}', 'at://did:x/app.bsky.feed.post/1', 'As the network has it', \
+                     'https://cdn.test/still.jpg', 'https://bsky.app/profile/x/post/1')"
+                ),
+                )
+                .await;
+                let page = list_of(&s, &cookie, &tcode, inbox, "items", "kind=comments").await;
+                let shown = page["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|i| i["id"] == ours.as_str())
+                    .unwrap();
+                assert_eq!(shown["post"]["id"], post.to_string());
+                assert_eq!(shown["post"]["text"], "Summer range");
+                assert_eq!(shown["post"]["media_url"], "https://cdn.test/still.jpg");
                 // Another account's cached post is not this account's.
                 let page = list_of(&s, &cookie, &tcode, inbox, "items", "kind=dm").await;
                 assert_eq!(page["items"][0]["id"], dm.as_str());

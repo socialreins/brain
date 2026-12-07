@@ -1437,12 +1437,13 @@ pub async fn backfill(
 /// Comments page shows what a comment answers without calling the network. Facebook gives a post's
 /// `message`, Instagram its `caption`, by the id the comment carries. At most
 /// `inbox::CAPTIONS_A_ROUND` posts a pass; a read that fails is recorded and tried again later.
+/// Our own posts with media are read as well, for the picture the network shows for them.
 pub async fn captions(app: &AppState, account: &social_accounts::Model) -> Result<usize, DbErr> {
     let Some(token) = inbox::secret(app, account) else {
         return Ok(0);
     };
     let instagram = account.provider == "instagram";
-    let posts = inbox::captions_due(&app.db, account.id).await?;
+    let posts = inbox::captions_due(&app.db, account.id, true).await?;
     let mut read = 0;
     for post in posts {
         let fields = if instagram {

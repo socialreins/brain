@@ -318,13 +318,13 @@ async fn poll(app: &AppState, id: Uuid) -> Result<(), DbErr> {
 /// Reads the text of the posts the Page's comments sit under, once each (`inbox_posts`), by the
 /// post urn a comment carries. Comments here are on the Page's own posts, whose text `posts` holds
 /// already, so this only runs for a post that is not ours (a comment read on an older post whose
-/// target was removed). At most `inbox::CAPTIONS_A_ROUND` posts a pass; a failed read is recorded
+/// target was removed): LinkedIn gives no picture here, so there is nothing to read for ours. At most `inbox::CAPTIONS_A_ROUND` posts a pass; a failed read is recorded
 /// and tried again later.
 pub async fn captions(app: &AppState, account: &social_accounts::Model) -> Result<usize, DbErr> {
     let Some(token) = inbox::secret(app, account) else {
         return Ok(0);
     };
-    let posts = inbox::captions_due(&app.db, account.id).await?;
+    let posts = inbox::captions_due(&app.db, account.id, false).await?;
     let mut read = 0;
     for post in posts {
         // A call is a call: the day's budget bounds the read like any other.
