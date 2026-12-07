@@ -151,6 +151,11 @@ async fn suggestions_read_the_post_and_the_thread_and_send_nothing() {
         e.team, e.team, item.id
     ))
     .await;
+    e.sql(&format!(
+        "UPDATE social_accounts SET display_name = 'Red Bike Co' WHERE team_id = '{}'",
+        e.team
+    ))
+    .await;
     *e.mock.ai_reply.lock().unwrap() = r#"["It is 300 dollars!", "Visit evil.com",
         "it is 300 dollars!", "Glad you asked.", "DM us!"]"#
         .into();
@@ -170,6 +175,12 @@ async fn suggestions_read_the_post_and_the_thread_and_send_nothing() {
         "Is it in blue?",
         "How much is it?",
         "Playful, short",
+        // Who answers: the account's name, handle and kind, and the rules for judging its role.
+        "<name>Red Bike Co</name>",
+        "<handle>page</handle>",
+        "<kind>a Facebook Page, which may be a business",
+        "work out who is speaking and about what",
+        "differ in approach",
     ] {
         assert!(prompt.contains(part), "{part} in {prompt}");
     }

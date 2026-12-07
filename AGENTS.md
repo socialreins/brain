@@ -54,6 +54,11 @@ cargo run -p socialreins-brain
   billing off), `PUT` (owners and admins). The feature Comment replies: `suggest` lets any member ask `POST
   /v1/inbox-items/{id}/suggestions` (a comment, mention or DM, 1 to 5 replies from the comment, its post's caption
   and image descriptions, up to 6 earlier messages of its thread, or from a DM's conversation, and the team's `tone`;
+  the prompt also carries the account's name, handle and kind (`ai::account_kind`, from the provider and `meta`
+  only: nothing stored tells one person's Page from a brand's) and has the model work out who is speaking (a
+  person or a brand) and whether the post is about the account's own product or someone else's, so a person is
+  answered for as a peer and a brand as that brand; `ai.rs` has the case as a fixture and an ignored test that
+  prints its prompts (`cargo test -p socialreins-brain --lib print_the_bank_case -- --ignored --nocapture`);
   a DM's prompt says the reply is a private message and the item's DM reply refusals apply, such as
   `threads_no_dm`, `no_dm_access` and Meta's `outside_window`; nothing is sent; a call with nothing usable is given
   back), `auto` also runs one automation the settings own (`team_ai.auto_automation_id`:
