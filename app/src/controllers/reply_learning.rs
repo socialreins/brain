@@ -1106,6 +1106,8 @@ pub(super) async fn summary(
     team: Uuid,
     settings: &Row,
 ) -> Result<LearningSummary, DbErr> {
+    // Read first, as in `learning_of`: not running means `last_run` is the run that ended.
+    let running = running(&app.db, team).await?;
     let newest = runs(&app.db, (team, None), "AND r.status <> 'running'", 1).await?;
     let last_run = newest.into_iter().next();
     let notice = last_run
@@ -1114,7 +1116,7 @@ pub(super) async fn summary(
         .filter(|s| s == "skipped_no_credits" || s == "failed");
     Ok(LearningSummary {
         schedule: schedule_of(app, team, settings).await?,
-        running: running(&app.db, team).await?,
+        running,
         last_run,
         notice,
     })
@@ -1200,6 +1202,9 @@ pub struct Learning {
 /// The answer for the team's level, or for the live set `set`.
 async fn learning_of(app: &AppState, team: Uuid, set: Option<Uuid>) -> Result<Learning, DbErr> {
     let db = &app.db;
+    // Read before the lines: an answer that says no run is going on then holds what the last
+    // run wrote, so a client that asks until `running` is false ends on the new lines.
+    let running = running(db, team).await?;
     let settings = row_of(db, team).await?;
     let mut own = reply_setup::team_level(db, team).await?;
     let mut above = match set {
@@ -1304,7 +1309,7 @@ async fn learning_of(app: &AppState, team: Uuid, set: Option<Uuid>) -> Result<Le
             lines: MAX_LEARNED,
             line_chars: MAX_LEARNED_CHARS,
         },
-        running: running(db, team).await?,
+        running,
         last_run: runs(db, (team, layer_id), "", 1)
             .await?
             .into_iter()

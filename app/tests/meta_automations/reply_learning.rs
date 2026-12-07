@@ -60,7 +60,7 @@ fn team_code() -> String {
         .as_bytes()
         .iter()
         .take(6)
-        .map(|b| char::from(b'a' + b % 8))
+        .map(|b| char::from(b"23456789abcdefghjkmnpqrstuvwxyz"[usize::from(*b) % 31]))
         .collect()
 }
 
