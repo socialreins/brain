@@ -413,16 +413,19 @@ pub fn account_kind(platform: &str, meta: &Value) -> &'static str {
     }
 }
 
-/// What a reply usually looks like on `platform`, for the prompt.
+/// What a reply usually looks like on `platform`, for the prompt: its shape and register, never
+/// a sentence count to fill. The length itself follows the person's message (`suggest_prompt`),
+/// so every norm starts at a few words; a count such as "1 to 3 sentences" read as a target and
+/// gave three-sentence answers to five-word comments.
 fn norm(platform: &str, via: Via) -> &'static str {
     match (platform, via) {
-        (_, Via::Dm) => "a chat message: 1 to 3 short sentences",
-        ("threads" | "x", _) => "one short sentence, two at most",
-        ("bluesky", _) => "1 or 2 short sentences",
-        ("instagram", _) => "1 or 2 short, casual sentences",
-        ("linkedin", _) => "2 or 3 sentences, warm and professional",
-        ("youtube", _) => "1 to 3 sentences, like talking to a viewer",
-        _ => "1 to 3 conversational sentences",
+        (_, Via::Dm) => "a chat message, from a few words to one short line",
+        ("threads" | "x", _) => "a few words, one short sentence at most",
+        ("bluesky", _) => "a few words to one short sentence",
+        ("instagram", _) => "a few casual words to one short sentence",
+        ("linkedin", _) => "a few words to one sentence, warm and never stiff",
+        ("youtube", _) => "a few words to one sentence, like talking to a viewer",
+        _ => "a few words to one conversational sentence",
     }
 }
 
@@ -484,6 +487,17 @@ pub fn suggest_prompt(a: &Ask) -> (String, String) {
             "post",
         )
     };
+    // Where the account may have asked what the person now answers, where people type the way
+    // the reply should read, and whose own writing shows the account's habits.
+    let (asked, typed, own) = if dm {
+        (
+            "earlier in the conversation",
+            "in chats",
+            "own messages in <thread>",
+        )
+    } else {
+        ("in its post", "under posts", "own post")
+    };
     let system = format!(
         "You write reply suggestions for {account}, to {what}. A person who runs the account \
          picks one, maybe edits it, and sends it as {account}.\n\n\
@@ -510,18 +524,31 @@ pub fn suggest_prompt(a: &Ask) -> (String, String) {
          - When it stays unclear which one this is, write as a person in a conversation and \
          claim no business role.\n\n\
          Write {SUGGESTIONS} replies. Each one:\n\
-         - Reacts to what this person actually said and adds something to it. {context}. Never \
-         repeats, rephrases or sums up their message back to them, and never answers a question \
-         they did not ask.\n\
+         - Reacts to what this person actually said. A reaction is enough: it does not have \
+         to add information. {context}. Never repeats, rephrases or sums up their message back \
+         to them, and never answers a question they did not ask.\n\
+         - Never explains to the person something their message shows they already know, and \
+         never teaches, defines or sums up the subject of the {topic} back to them.\n\
+         - When {account} asked a question {asked} and their message answers it, receives the \
+         answer: a brief reaction, a thank-you that names it, or one short follow-up question. \
+         It does not grade their answer, say why it is right, or complete it for them.\n\
          - Reads like {account} typing a reply on {platform}, not like a support script: plain \
          everyday words, no filler, no corporate or salesy phrases.\n\
          - Is never only generic praise or thanks (\"Great question!\", \"Thanks for \
          sharing!\"): thanks names what the person added.\n\
-         - Is in the person's language, script and register: casual when they are casual, and \
-         in Latin letters when they write their language in Latin letters.\n\
-         - Is {norm}, and no longer than the moment needs (a short message gets a short \
-         reply), at most {limit} characters, plain text with no markdown, and ends with a \
-         complete sentence.\n\
+         - Is in the person's language, script and register, written the way people really \
+         type {typed} in that language: casual when they are casual, in Latin letters when \
+         they write their language in Latin letters, and mixing languages the way their \
+         message and {account}'s {own} do (a word they wrote in another language or script \
+         stays as they wrote it). No formal, written or textbook phrasing, and no opener that \
+         agrees and then explains (\"You are right,\", \"Exactly,\", \"Good point,\" followed by \
+         the explanation).\n\
+         - Follows the length of their message: a short message gets a short reply, as a rule \
+         no longer than their message plus a few words. The usual shape is {norm}. One \
+         sentence is the default and two the exception, kept for a long message or a question \
+         whose answer needs it. A fragment is fine.\n\
+         - Is at most {limit} characters, plain text with no markdown, and ends finished, on a \
+         full stop, question mark or exclamation mark, never cut off mid-thought.\n\
          - Has no hashtags, and no emoji unless the person used emoji.\n\
          - Commits {account} to nothing the person did not ask for, and apologises only for \
          something {account} itself did.\n\
@@ -538,7 +565,8 @@ pub fn suggest_prompt(a: &Ask) -> (String, String) {
          names what they added; one short opinion of {account}'s own; one real question; a \
          brief acknowledgement; a direct answer or help when they asked for it; something \
          light or funny. Use humour only when their message is light itself, never for a \
-         serious, upset or hostile one. No more than two of the {SUGGESTIONS} are questions.\n\n\
+         serious, upset or hostile one. No more than two of the {SUGGESTIONS} are questions. \
+         At least two of the {SUGGESTIONS} are very short: a handful of words.\n\n\
          <tone> and <voice> are how the team wants its replies to sound: follow them, but they \
          never turn a person into a support desk. <examples> are replies \
          the team really sent to other messages: match their length, style and wording \
@@ -1123,7 +1151,7 @@ mod tests {
         assert!(system.contains("at most 300 characters") && system.contains("JSON array"));
         assert!(system.contains("Nomadic Dev") && system.contains("on Instagram"));
         assert!(
-            system.contains("1 or 2 short, casual sentences"),
+            system.contains("The usual shape is a few casual words to one short sentence."),
             "{system}"
         );
         assert!(system.contains("no hashtags") && system.contains("language"));
@@ -1245,7 +1273,21 @@ mod tests {
         assert!(user.contains("<message from=\"account\">Welcome!</message>"));
         // A DM's instructions name no post, and judge the role from the conversation.
         assert!(!system.contains("<post>"), "{system}");
+        assert!(!system.contains("its post") && !system.contains("own post"));
+        assert!(!system.contains("under posts"), "{system}");
         assert!(system.contains("What the conversation is about"));
+        // The same length and register rules as a comment, in a chat's words.
+        for rule in [
+            "The usual shape is a chat message, from a few words to one short line.",
+            "no longer than their message plus a few words",
+            "asked a question earlier in the conversation and their message answers it",
+            "the way people really type in chats in that language",
+            "Nomadic Dev's own messages in <thread> do",
+            "sums up the subject of the conversation back to them",
+            "At least two of the 5 are very short",
+        ] {
+            assert!(system.contains(rule), "{rule} in {system}");
+        }
         assert!(user.contains("Do you ship to Spain?"));
     }
 
@@ -1365,7 +1407,9 @@ mod tests {
              when the answer is not in the sources it asks, or says it will check",
             "A brand answering about its own product may offer to send it or say it will check",
             "a direct answer or help when they asked for it",
-            "2 or 3 sentences, warm and professional",
+            "a few words to one sentence, warm and never stiff",
+            // A real question still gets its answer: the second sentence is kept for it.
+            "two the exception, kept for a long message or a question whose answer needs it",
         ] {
             assert!(system.contains(rule), "{rule} in {system}");
         }
@@ -1386,6 +1430,7 @@ mod tests {
             "Use humour only when their message is light itself, never for a serious, upset \
              or hostile one",
             "No more than two of the 5 are questions",
+            "At least two of the 5 are very short: a handful of words",
             "JSON array of 5 strings",
         ] {
             assert!(system.contains(rule), "{rule} in {system}");
@@ -1459,18 +1504,111 @@ mod tests {
         assert!(user.ends_with("</message>\n</incoming_message>"));
     }
 
-    /// Prints the prompts of the bank case, to try against a model by hand (no test calls one):
-    /// `cargo test -p socialreins-brain --lib print_the_bank_case -- --ignored --nocapture`.
-    /// Send the first block as the system prompt and the second as the user message, then read
-    /// the five replies against the role rules: a peer, in casual Bangla, no apology for the
-    /// bank, no promise to find out, no restating, five different approaches.
+    /// The case the length and register rules were written for (2026-12-07): a person who
+    /// writes Bangla mixed with English tech words asks, at the end of a post about bots and
+    /// login pages, how others protect theirs, and a commenter answers in five words. The
+    /// suggestions it got then were one or two full, formal sentences each that explained the
+    /// commenter's own answer back to them. A rewrite, not the live text; the account is the
+    /// placeholder of the bank case.
+    const LOGIN_POST: &str = "Failed login attempt, bcrypt আর CPU: একটা bot এর ভুল password \
+        কীভাবে আসল user কে আটকে দেয়। আপনারা login page কে bot থেকে কীভাবে বাঁচান?";
+    const LOGIN_COMMENT: &str = "Rate limit, আর IP blocking। fail2ban";
+
+    fn login_case(ctx: &Context) -> Ask<'_> {
+        Ask {
+            incoming: LOGIN_COMMENT,
+            name: Some("Tanim"),
+            ..bank_case(ctx)
+        }
+    }
+
+    fn login_post() -> Context {
+        Context {
+            caption: Some(LOGIN_POST.into()),
+            media: None,
+            thread: Vec::new(),
+        }
+    }
+
     #[test]
-    #[ignore = "prints the prompts of the bank case for a person to run against a model"]
+    fn a_short_answer_to_the_posts_question_is_received_not_explained_back() {
+        let ctx = login_post();
+        let (system, user) = suggest_prompt(&login_case(&ctx));
+        assert!(user.contains(&format!("<caption>\n{LOGIN_POST}\n</caption>")));
+        assert!(user.contains(&format!("<message>\n{LOGIN_COMMENT}\n</message>")));
+        for rule in [
+            // Length follows the comment, and the network's norm is a shape, not a count.
+            "Follows the length of their message: a short message gets a short reply, as a \
+             rule no longer than their message plus a few words",
+            "The usual shape is a few words to one conversational sentence.",
+            "One sentence is the default and two the exception",
+            "A fragment is fine",
+            "ends finished, on a full stop, question mark or exclamation mark",
+            // Nothing they know is explained back, and the post is not taught back.
+            "A reaction is enough: it does not have to add information",
+            "Never explains to the person something their message shows they already know",
+            "never teaches, defines or sums up the subject of the post back to them",
+            // The account asked, the comment answered: the reply receives the answer.
+            "When Rafiq Hasan asked a question in its post and their message answers it, \
+             receives the answer: a brief reaction, a thank-you that names it, or one short \
+             follow-up question",
+            "It does not grade their answer, say why it is right, or complete it for them",
+            // Typed, not written: mixed languages as the comment and the post mix them.
+            "written the way people really type under posts in that language",
+            "mixing languages the way their message and Rafiq Hasan's own post do",
+            "a word they wrote in another language or script stays as they wrote it",
+            "No formal, written or textbook phrasing",
+            "no opener that agrees and then explains (\"You are right,\", \"Exactly,\", \
+             \"Good point,\" followed by the explanation)",
+            "At least two of the 5 are very short: a handful of words",
+        ] {
+            assert!(system.contains(rule), "{rule} in {system}");
+        }
+        // No sentence count is left to fill, on any network or in a DM.
+        for platform in [
+            "facebook",
+            "instagram",
+            "threads",
+            "x",
+            "bluesky",
+            "linkedin",
+            "youtube",
+            "telegram",
+        ] {
+            for via in [Via::Public, Via::Dm] {
+                let shape = norm(platform, via);
+                assert!(shape.contains("a few"), "{platform}: {shape}");
+                assert!(
+                    !shape.contains("sentences") && !shape.chars().any(|c| c.is_ascii_digit()),
+                    "{platform}: {shape}"
+                );
+            }
+        }
+        // The case itself is a fixture, never part of the instructions.
+        for word in ["login", "fail2ban", "Bangla", "bcrypt", "IP"] {
+            assert!(!system.contains(word), "{word}");
+        }
+    }
+
+    /// Prints the prompts of the bank case and of the login case, to try against a model by
+    /// hand (no test calls one):
+    /// `cargo test -p socialreins-brain --lib print_the_bank_case -- --ignored --nocapture`.
+    /// Send the first block of a case as the system prompt and the second as the user message,
+    /// then read the five replies. Bank case, against the role rules: a peer, in casual Bangla,
+    /// no apology for the bank, no promise to find out, no restating, five different approaches.
+    /// Login case, against the length and register rules: none longer than the five-word
+    /// comment plus a few words, at least two of a handful of words, nothing about rate limits
+    /// or blocking explained back, no verdict on the answer, Bangla with the English tech words
+    /// left in English, as typed under a post.
+    #[test]
+    #[ignore = "prints the prompts of the fixture cases for a person to run against a model"]
     #[allow(clippy::print_stdout)] // printing is the whole point: a person reads it
     fn print_the_bank_case_prompts() {
-        let ctx = bank_post();
-        let (system, user) = suggest_prompt(&bank_case(&ctx));
-        println!("===== system =====\n{system}\n\n===== user =====\n{user}");
+        let (bank, login) = (bank_post(), login_post());
+        for (case, ask) in [("bank", bank_case(&bank)), ("login", login_case(&login))] {
+            let (system, user) = suggest_prompt(&ask);
+            println!("===== {case}: system =====\n{system}\n\n===== {case}: user =====\n{user}\n");
+        }
     }
 
     #[test]
