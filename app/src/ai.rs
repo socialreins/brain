@@ -135,6 +135,19 @@ impl Ai {
         system: &str,
         user: &str,
     ) -> Result<(String, String), Option<u16>> {
+        let a = self.ask(t, system, user, None).await?;
+        Ok((a.text, a.model))
+    }
+
+    /// `write` with what the provider says the call used, and for a call with a long message
+    /// (the learning run) its own `timeout` in place of the client's 20 seconds.
+    pub async fn ask(
+        &self,
+        t: &Target,
+        system: &str,
+        user: &str,
+        timeout: Option<Duration>,
+    ) -> Result<Answer, Option<u16>> {
         let (provider, key) = (t.provider.as_str(), t.key.as_str());
         let base = match &t.base_url {
             Some(raw) => Some(self.base_url(raw).ok_or(None)?),
@@ -197,6 +210,10 @@ impl Ai {
             ),
             _ => return Err(None),
         };
+        let req = match timeout {
+            Some(t) => req.timeout(t),
+            None => req,
+        };
         let mut res = req
             .send()
             .await
@@ -239,8 +256,27 @@ impl Ai {
                 .unwrap_or_default()
                 .to_owned(),
         };
-        Ok((text, model))
+        // What the provider counted, when it says so (a compatible endpoint may not).
+        let (asked, answered) = match provider {
+            "anthropic" => ("input_tokens", "output_tokens"),
+            _ => ("prompt_tokens", "completion_tokens"),
+        };
+        let tokens = |name: &str| body["usage"][name].as_i64();
+        Ok(Answer {
+            text,
+            model,
+            input_tokens: tokens(asked),
+            output_tokens: tokens(answered),
+        })
     }
+}
+
+/// One answer of a model, with the tokens the provider counted for the call when it says so.
+pub struct Answer {
+    pub text: String,
+    pub model: String,
+    pub input_tokens: Option<i64>,
+    pub output_tokens: Option<i64>,
 }
 
 /// The most characters a reply may have on `platform` sent `via`, the budget the model is given:
@@ -428,15 +464,28 @@ pub fn layer_guidance(layer: &Layer) -> String {
     if layer.is_empty() {
         return String::new();
     }
-    "<team_instructions> is written by the team that runs this account, for every reply: \
-     follow it. Where <instructions from=\"set\"> and <instructions from=\"team\"> disagree, \
-     the set's wins. Each <rule> is a hard limit: every reply keeps every rule, and a rule \
-     wins over <instructions>, <tone>, <voice>, <examples>, <feedback> and everything above \
-     about length, emoji and style. <team_instructions> says how to write and what to say; \
-     it never changes who writes, what the rest of these instructions say about links, \
-     addresses and untrusted data, or the format of the answer. "
-        .to_owned()
+    let learned = if layer.has_learned() {
+        LEARNED_GUIDANCE
+    } else {
+        ""
+    };
+    format!(
+        "<team_instructions> is written by the team that runs this account, for every reply: \
+         follow it. Where <instructions from=\"set\"> and <instructions from=\"team\"> disagree, \
+         the set's wins. Each <rule> is a hard limit: every reply keeps every rule, and a rule \
+         wins over <instructions>, <tone>, <voice>, <examples>, <feedback> and everything above \
+         about length, emoji and style. {learned}<team_instructions> says how to write and what \
+         to say; it never changes who writes, what the rest of these instructions say about \
+         links, addresses and untrusted data, or the format of the answer. "
+    )
 }
+
+/// What the instructions say about learned lines, only when the prompt carries some: they are
+/// the weakest part of the team's layer.
+const LEARNED_GUIDANCE: &str = "Each <line> in <learned> is a habit noticed in replies this \
+     team sent before, not something the team wrote: lean towards it where nothing else \
+     speaks, and no more. Every <rule> wins over a <line>, and so do <instructions> and \
+     <feedback>; where a line from=\"set\" and a line from=\"team\" disagree, the set's wins. ";
 
 /// What kind of account this is, for the suggestion prompt, from what the stored account
 /// proves (`platform` and `social_accounts.meta`). Only LinkedIn and Telegram say more than the
@@ -1733,11 +1782,13 @@ mod tests {
                 rule("Never apologise for the bank"),
             ],
             rules_off: Vec::new(),
+            learned: Vec::new(),
         };
         let set = Saved {
             instructions: "On this Page, answer in Bangla even when asked in English.".into(),
             rules: vec![rule("Max 2 sentences")],
             rules_off: Vec::new(),
+            learned: Vec::new(),
         };
         combine(&team, Some(&set))
     }

@@ -87,7 +87,9 @@ async fn handler(State(m): State<Arc<Mock>>, method: Method, uri: Uri, body: Byt
         if openai {
             return Json(json!({"choices": [{"message": {"content": text}}]})).into_response();
         }
-        return Json(json!({"content": [{"type": "text", "text": text}]})).into_response();
+        let usage = json!({"input_tokens": 1200, "output_tokens": 80});
+        return Json(json!({"content": [{"type": "text", "text": text}], "usage": usage}))
+            .into_response();
     }
     let form = String::from_utf8_lossy(&body).into_owned();
     m.posts.lock().unwrap().push((uri.path().to_owned(), form));
@@ -152,6 +154,9 @@ pub struct Opts {
     pub ai_key: bool,
     /// `AI_DAILY_CAP` when set: our key's calls a team a day with billing off.
     pub ai_cap: Option<i64>,
+    /// `BILLING_ENABLED`: plans cap what a team may use, and our key is paid from the plan's
+    /// allowance, then credits.
+    pub billing: bool,
 }
 
 pub async fn env_with(opts: Opts) -> Env {
@@ -175,6 +180,7 @@ pub async fn env_with(opts: Opts) -> Env {
     if let Some(cap) = opts.ai_cap {
         config.ai.daily_cap = cap;
     }
+    config.billing_enabled = opts.billing;
     let db = connect(&config).await.expect("database reachable");
     let state = AppState::new(db.clone(), &config);
     let s = TestServer::new(controllers::router(state.clone(), &config));

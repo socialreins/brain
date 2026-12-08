@@ -27,6 +27,7 @@ use super::{
     ai_key::{self, AiKey},
     auth::{internal, Body, FromWeb},
     numbered::{ItemId, ID_PARAM},
+    reply_learning::{self, LearningSummary},
     reply_setup::{self, Gate, SetupNeeded},
     teams::InTeam,
     waitlist::{error, Error},
@@ -65,13 +66,16 @@ pub(super) struct Row {
     auto: Option<Uuid>,
     pub(super) learn: bool,
     pub(super) voice: Option<String>,
+    /// The learning run's schedule, `weekly` or `daily`; `None` is off (`reply_learning`).
+    pub(super) learn_schedule: Option<String>,
+    pub(super) learn_next_at: Option<chrono::DateTime<chrono::FixedOffset>>,
 }
 
 pub(super) async fn row_of(db: &impl ConnectionTrait, team: Uuid) -> Result<Row, DbErr> {
     let found = db
         .query_one_raw(stmt(
             "SELECT source, tone, comment_replies, skip_handled, auto_automation_id, learn, \
-             voice FROM team_ai WHERE team_id = $1",
+             voice, learn_schedule, learn_next_at FROM team_ai WHERE team_id = $1",
             vec![team.into()],
         ))
         .await?;
@@ -84,6 +88,8 @@ pub(super) async fn row_of(db: &impl ConnectionTrait, team: Uuid) -> Result<Row,
             auto: r.try_get("", "auto_automation_id")?,
             learn: r.try_get("", "learn")?,
             voice: r.try_get("", "voice")?,
+            learn_schedule: r.try_get("", "learn_schedule")?,
+            learn_next_at: r.try_get("", "learn_next_at")?,
         },
         None => Row {
             source: "off".into(),
@@ -93,6 +99,8 @@ pub(super) async fn row_of(db: &impl ConnectionTrait, team: Uuid) -> Result<Row,
             auto: None,
             learn: true,
             voice: None,
+            learn_schedule: None,
+            learn_next_at: None,
         },
     })
 }
@@ -171,7 +179,8 @@ pub struct AiSettings {
     /// The number of the automation `auto` runs as, while it is on.
     pub auto_automation: Option<i64>,
     /// Suggestions learn from the replies this team sent after asking for them (only ever
-    /// this team's own). Off: nothing new is kept and none are used.
+    /// this team's own). Off: nothing new is kept and none are used, no learning run starts
+    /// and learned lines are not sent (they are kept, and sent again when it is back on).
     pub learn: bool,
     /// How the team's replies sound, written from them on demand and editable; null for none.
     /// It is in the prompt only until the team saves instructions of its own
@@ -182,6 +191,10 @@ pub struct AiSettings {
     /// The team saved its setup for AI replies (`/team/ai/reply-setup`): until it has,
     /// suggestions answer `409 setup_needed`.
     pub reply_setup: bool,
+    /// The learning run for AI replies (`/team/ai/learning`): its schedule, the schedules
+    /// this team may pick, what a run costs, and how the newest run ended. `notice` is set
+    /// when that run was skipped for lack of credits or failed, so it is never silent.
+    pub learning: LearningSummary,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -237,8 +250,10 @@ async fn answer(app: &AppState, t: &InTeam) -> Result<AiSettings, DbErr> {
     )
     .await?;
     let reply_setup = reply_setup::team_done(&app.db, t.team.id).await?;
+    let learning = reply_learning::summary(app, t.team.id, &r).await?;
     Ok(AiSettings {
         reply_setup,
+        learning,
         learn: r.learn,
         voice: r.voice,
         examples,
@@ -1101,6 +1116,7 @@ async fn write_voice(_: FromWeb, State(app): State<AppState>, t: InTeam) -> Resp
 pub fn api() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .merge(reply_setup::api())
+        .merge(reply_learning::api())
         .routes(routes!(show, update))
         .routes(routes!(suggest))
         .routes(routes!(write_voice))

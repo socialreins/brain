@@ -191,7 +191,8 @@ pub const TEAM_PARTS: &[Part] = &[
         "id, kind, name, host, last4, events, snippets, dead_at, created_at, updated_at",
         "team_id, url, created_by", TEAM),
     keyed(one(part("ai", "team_ai",
-        "source, tone, comment_replies, skip_handled, updated_at, learn, voice",
+        "source, tone, comment_replies, skip_handled, updated_at, learn, voice, learn_schedule, \
+         learn_next_at",
         "team_id, auto_automation_id", TEAM)), "team_id::text"),
     part("ai_reply_examples", "ai_reply_examples",
         "id, social_account_id, inbox_item_id, platform, via, comment, suggested, reply, edited, \
@@ -201,6 +202,13 @@ pub const TEAM_PARTS: &[Part] = &[
     part("ai_reply_layers", "ai_reply_layers",
         "id, social_set_id, mode, instructions, rules, rules_off, setup_at, created_at, updated_at",
         "team_id, setup_by", TEAM),
+    part("ai_reply_learned_lines", "ai_reply_learned_lines",
+        "id, layer_id, text, state, pinned, edited, verdict, position, run_id, created_at, \
+         updated_at", "team_id", TEAM),
+    part("ai_reply_learning_runs", "ai_reply_learning_runs",
+        "id, layer_id, batch_id, trigger, status, reason, evidence, changes, input_tokens, \
+         output_tokens, cost, charged, model, started_at, finished_at", "team_id, created_by",
+        TEAM),
     part("social_sets", "social_sets",
         "id, name, is_default, created_at, updated_at, deleted_at", "team_id", TEAM),
     part("bio_pages", "bio_pages",
@@ -352,7 +360,8 @@ contacts and \
 their notes, inbox items and our replies (the text people sent to the team's accounts, and for a \
 reply where its text came from: typed by a person, an AI suggestion, an edited one or an \
 automation), the AI reply suggestions shown for an item with the note given on Regenerate, \
-the team's and each set's own instructions and rules for AI replies, \
+the team's and each set's own instructions and rules for AI replies, the lines learned from \
+the team's sent replies with the runs that wrote them, \
 reactions on their messages, \
 broadcasts, newsletters, media library, saved replies, testimonials, tasks, feeds and \
 posting queues. Contacts and \

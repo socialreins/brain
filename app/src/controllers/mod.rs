@@ -41,6 +41,7 @@ pub mod passkeys;
 pub mod pinterest;
 pub mod posts;
 pub mod queue;
+pub mod reply_learning;
 pub mod reply_setup;
 pub mod review;
 pub mod review_login;

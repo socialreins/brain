@@ -21,6 +21,11 @@
 //! and `GET` answers it as the instructions with `instructions_from: "voice"`. Once
 //! instructions are saved (also empty ones) the voice is no longer sent, so the prompt never
 //! carries both. The tone stays what it was.
+//!
+//! **Learned lines** (step 3, `reply_learning`) are the third part of a level, read here for
+//! the prompt (`with_learned`): the active lines of the team's level and of the set's, not
+//! the ones a person marked wrong, and only while the team learns (`team_ai.learn`). The
+//! preview shows them as `kind: "learned"` and names the ones a checked rule keeps out.
 use axum::{
     extract::{rejection::QueryRejection, Path, Query, State},
     http::StatusCode,
@@ -45,8 +50,8 @@ use crate::{
     ai,
     models::inbox_items,
     reply_rules::{
-        combine, recognise, Check, Kind, Layer, Level, Rule, Saved, MAX_INSTRUCTIONS_CHARS,
-        MAX_RULES, MAX_RULE_CHARS,
+        combine, recognise, Check, Kind, Layer, Learned, Level, Rule, Saved,
+        MAX_INSTRUCTIONS_CHARS, MAX_RULES, MAX_RULE_CHARS,
     },
     state::AppState,
 };
@@ -63,22 +68,29 @@ fn stmt(sql: &str, values: Vec<sea_orm::Value>) -> Statement {
 }
 
 /// One level as it is stored.
-struct Stored {
-    set: Option<Uuid>,
-    mode: Option<String>,
+pub(super) struct Stored {
+    /// The row's id; nil for a level that saved nothing (`shown`).
+    pub(super) id: Uuid,
+    pub(super) set: Option<Uuid>,
+    pub(super) mode: Option<String>,
     /// NULL on the team's row: never written, the voice stands in.
-    instructions: Option<String>,
-    rules: Vec<Rule>,
-    rules_off: Vec<Uuid>,
-    setup_at: Option<DateTime<FixedOffset>>,
+    pub(super) instructions: Option<String>,
+    pub(super) rules: Vec<Rule>,
+    pub(super) rules_off: Vec<Uuid>,
+    pub(super) setup_at: Option<DateTime<FixedOffset>>,
+    /// The level's learned lines for the prompt; empty until `with_learned` reads them.
+    pub(super) learned: Vec<Learned>,
 }
 
-const COLS: &str = "l.social_set_id, l.mode, l.instructions, l.rules, l.rules_off, l.setup_at";
+pub(super) const COLS: &str =
+    "l.id, l.social_set_id, l.mode, l.instructions, l.rules, l.rules_off, l.setup_at";
 
-fn read(r: &QueryResult) -> Result<Stored, DbErr> {
+pub(super) fn read(r: &QueryResult) -> Result<Stored, DbErr> {
     let rules: serde_json::Value = r.try_get("", "rules")?;
     let off: serde_json::Value = r.try_get("", "rules_off")?;
     Ok(Stored {
+        id: r.try_get("", "id")?,
+        learned: Vec::new(),
         set: r.try_get("", "social_set_id")?,
         mode: r.try_get("", "mode")?,
         instructions: r.try_get("", "instructions")?,
@@ -88,7 +100,10 @@ fn read(r: &QueryResult) -> Result<Stored, DbErr> {
     })
 }
 
-async fn team_level(db: &impl ConnectionTrait, team: Uuid) -> Result<Option<Stored>, DbErr> {
+pub(super) async fn team_level(
+    db: &impl ConnectionTrait,
+    team: Uuid,
+) -> Result<Option<Stored>, DbErr> {
     let sql = format!(
         "SELECT {COLS} FROM ai_reply_layers l WHERE l.team_id = $1 AND l.social_set_id IS NULL"
     );
@@ -97,7 +112,7 @@ async fn team_level(db: &impl ConnectionTrait, team: Uuid) -> Result<Option<Stor
 }
 
 /// The saved level of the team's live set `set`.
-async fn set_level(
+pub(super) async fn set_level(
     db: &impl ConnectionTrait,
     team: Uuid,
     set: Uuid,
@@ -151,7 +166,34 @@ impl Part {
     }
 }
 
-fn part(settings: &Row, team: Option<&Stored>, set: Option<&Stored>) -> Part {
+/// The saved level as `combine` takes it. Learned lines go along only while the team learns
+/// (`learn`): off means they are not sent, as the voice and the examples are not (0034).
+pub(super) fn saved(level: &Stored, learn: bool) -> Saved {
+    Saved {
+        instructions: level.instructions.clone().unwrap_or_default(),
+        rules: level.rules.clone(),
+        rules_off: level.rules_off.clone(),
+        learned: if learn {
+            level.learned.clone()
+        } else {
+            Vec::new()
+        },
+    }
+}
+
+/// Reads the learned lines of the team's level and the set's into them, for the prompt.
+pub(super) async fn with_learned(
+    db: &impl ConnectionTrait,
+    team: &mut Option<Stored>,
+    set: &mut Option<Stored>,
+) -> Result<(), DbErr> {
+    for level in [team, set].into_iter().flatten() {
+        level.learned = super::reply_learning::for_prompt(db, level.id).await?;
+    }
+    Ok(())
+}
+
+pub(super) fn part(settings: &Row, team: Option<&Stored>, set: Option<&Stored>) -> Part {
     let written = team.and_then(|t| t.instructions.as_deref());
     // The voice stands in until the team writes instructions, and only while it learns (0034).
     let voice = match written {
@@ -159,15 +201,10 @@ fn part(settings: &Row, team: Option<&Stored>, set: Option<&Stored>) -> Part {
         _ => String::new(),
     };
     let own = Saved {
-        instructions: written.unwrap_or_default().to_owned(),
-        rules: team.map(|t| t.rules.clone()).unwrap_or_default(),
         rules_off: Vec::new(),
+        ..team.map(|t| saved(t, settings.learn)).unwrap_or_default()
     };
-    let above = set.map(|s| Saved {
-        instructions: s.instructions.clone().unwrap_or_default(),
-        rules: s.rules.clone(),
-        rules_off: s.rules_off.clone(),
-    });
+    let above = set.map(|s| saved(s, settings.learn));
     Part {
         tone: settings.tone.clone().unwrap_or_default(),
         voice,
@@ -193,8 +230,11 @@ pub(super) async fn for_item(
     settings: &Row,
     item: &inbox_items::Model,
 ) -> Result<Gate, DbErr> {
-    let team = team_level(db, item.team_id).await?;
-    let set = set_of_item(db, item).await?;
+    let mut team = team_level(db, item.team_id).await?;
+    let mut set = set_of_item(db, item).await?;
+    if settings.learn {
+        with_learned(db, &mut team, &mut set).await?;
+    }
     let level = match set.as_ref().and_then(|s| s.mode.as_deref()) {
         Some("off") => return Ok(Gate::FeatureOff),
         Some(_) => Level::Set,
@@ -293,7 +333,7 @@ fn limits() -> Limits {
     }
 }
 
-fn shown(
+pub(super) fn shown(
     level: Level,
     set: Option<Uuid>,
     stored: Option<Stored>,
@@ -308,6 +348,8 @@ fn shown(
     };
     let from = from.filter(|_| instructions.is_some()).map(str::to_owned);
     let stored = stored.unwrap_or(Stored {
+        id: Uuid::nil(),
+        learned: Vec::new(),
         set,
         mode: None,
         instructions: None,
@@ -330,7 +372,7 @@ fn shown(
     }
 }
 
-async fn team_answer(app: &AppState, team: Uuid) -> Result<ReplySetup, DbErr> {
+pub(super) async fn team_answer(app: &AppState, team: Uuid) -> Result<ReplySetup, DbErr> {
     let settings = row_of(&app.db, team).await?;
     let stored = team_level(&app.db, team).await?;
     let mut out = shown(Level::Team, None, stored, settings.voice.as_deref());
@@ -357,7 +399,7 @@ async fn team_answer(app: &AppState, team: Uuid) -> Result<ReplySetup, DbErr> {
 }
 
 /// Whether `set` is a live set of `team`.
-async fn live(db: &impl ConnectionTrait, team: Uuid, set: Uuid) -> Result<bool, DbErr> {
+pub(super) async fn live(db: &impl ConnectionTrait, team: Uuid, set: Uuid) -> Result<bool, DbErr> {
     let row = db
         .query_one_raw(stmt(
             "SELECT 1 AS one FROM social_sets WHERE id = $1 AND team_id = $2 \
@@ -450,7 +492,7 @@ pub struct ReplySetupInput {
 
 /// The rules as they are kept: trimmed to one line, the check read from the words, a repeated
 /// rule kept once. The error is the `422` code.
-fn rules_from(input: Vec<RuleInput>) -> Result<Vec<Rule>, &'static str> {
+pub(super) fn rules_from(input: Vec<RuleInput>) -> Result<Vec<Rule>, &'static str> {
     if input.len() > MAX_RULES {
         return Err("too_many_rules");
     }
@@ -705,7 +747,8 @@ pub struct PreviewQuery {
 /// One part of the previewed prompt and where it comes from.
 #[derive(Serialize, ToSchema)]
 pub struct PreviewLine {
-    /// `tone`, `voice`, `instructions` or `rule`.
+    /// `tone`, `voice`, `instructions`, `rule` or `learned` (a learned line, the weakest
+    /// part: a set's own come before the team's).
     pub kind: String,
     /// `team`, `set`, or `default` for the tone of a team that wrote none.
     pub from: String,
@@ -714,6 +757,19 @@ pub struct PreviewLine {
     pub rule_id: Option<Uuid>,
     /// A rule's check, when it is checked on every suggestion.
     pub check: Option<Check>,
+    /// A learned line's id.
+    pub line_id: Option<Uuid>,
+}
+
+/// A learned line that is not in the previewed prompt because it goes against a checked rule.
+#[derive(Serialize, ToSchema)]
+pub struct LearnedOff {
+    pub line_id: Uuid,
+    /// `team` or `set`: the level the line belongs to.
+    pub from: String,
+    pub text: String,
+    /// The rule it goes against, in the team's words.
+    pub rule: String,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -731,6 +787,10 @@ pub struct Preview {
     pub lines: Vec<PreviewLine>,
     /// The team rules this set switched off: not in the prompt.
     pub rules_off: Vec<Rule>,
+    /// The learned lines a checked rule keeps out of the prompt. A line a person marked
+    /// wrong, and every learned line while the team's learning is off, is not sent either
+    /// and not listed here.
+    pub learned_off: Vec<LearnedOff>,
 }
 
 fn preview_of(level: Level, set: Option<Uuid>, part: &Part) -> Preview {
@@ -740,6 +800,7 @@ fn preview_of(level: Level, set: Option<Uuid>, part: &Part) -> Preview {
         text: text.into(),
         rule_id: None,
         check: None,
+        line_id: None,
     };
     let mut lines = vec![if part.tone.trim().is_empty() {
         line("tone", "default", ai::DEFAULT_TONE)
@@ -753,9 +814,11 @@ fn preview_of(level: Level, set: Option<Uuid>, part: &Part) -> Preview {
         let kind = match l.kind {
             Kind::Instructions => "instructions",
             Kind::Rule => "rule",
+            Kind::Learned => "learned",
         };
         lines.push(PreviewLine {
             rule_id: l.rule,
+            line_id: l.learned,
             check: l.check.clone(),
             ..line(kind, l.from.name(), &l.text)
         });
@@ -767,11 +830,23 @@ fn preview_of(level: Level, set: Option<Uuid>, part: &Part) -> Preview {
         guidance: ai::layer_guidance(&part.layer),
         lines,
         rules_off: part.layer.off.clone(),
+        learned_off: part
+            .layer
+            .learned_off
+            .iter()
+            .map(|l| LearnedOff {
+                line_id: l.id,
+                from: l.from.name().into(),
+                text: l.text.clone(),
+                rule: l.rule.clone(),
+            })
+            .collect(),
     }
 }
 
 /// The team's part of the suggestion prompt exactly as it is sent, for the team alone or with
-/// one set on top (`?set=`), and which line comes from where. Built by the function the
+/// one set on top (`?set=`), and which line comes from where: the tone, the instructions, the
+/// rules and, last and weakest, the learned lines (`kind: "learned"`). Built by the function the
 /// suggestion call uses; no model is asked and nothing is charged. Every member. The rest of a
 /// prompt (the fixed instructions, the account, the post, the thread, the comment and the
 /// team's kept replies as examples) depends on the comment and is not part of this. `404` for a
@@ -789,13 +864,16 @@ async fn preview(
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
     };
     let built = async {
-        let set = match q.set {
+        let mut set = match q.set {
             Some(id) if !live(&app.db, t.team.id, id).await? => return Ok(None),
             Some(id) => set_level(&app.db, t.team.id, id).await?,
             None => None,
         };
         let settings = row_of(&app.db, t.team.id).await?;
-        let team = team_level(&app.db, t.team.id).await?;
+        let mut team = team_level(&app.db, t.team.id).await?;
+        if settings.learn {
+            with_learned(&app.db, &mut team, &mut set).await?;
+        }
         let level = if q.set.is_some() {
             Level::Set
         } else {

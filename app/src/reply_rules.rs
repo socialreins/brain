@@ -15,8 +15,11 @@
 //! checked on each answer (`Layer::broken_by`), and `ai_settings::suggest` asks once more for
 //! the ones that broke one, then drops what still does.
 //!
-//! The later learned lines (step 3) are one more `Kind` of `Line` per level: `combine` adds
-//! them after the instructions, `Layer::block` writes them, and nothing else changes.
+//! Learned lines (step 3) are the third part of the layer and the weakest: short lines a
+//! learning run wrote from the replies the team sent (`reply_learning`). `combine` adds them
+//! after the rules, a set's own before the team's, and `Layer::block` writes them as
+//! `<learned>`. Rules always win, so a learned line that goes against a checked rule never
+//! reaches the prompt (`against`): it is kept in `Layer::learned_off` to show.
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -35,6 +38,9 @@ pub const MAX_RULE_CHARS: usize = 200;
 /// Longest text a `banned_text` check looks for, and the largest limit a `max_*` check takes.
 pub const MAX_BANNED_CHARS: usize = 100;
 pub const MAX_LIMIT: u32 = 10_000;
+/// Most learned lines one level holds, and the longest one.
+pub const MAX_LEARNED: usize = 12;
+pub const MAX_LEARNED_CHARS: usize = 200;
 
 /// What a program checks on every suggestion, for a rule it can check.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -259,6 +265,13 @@ pub struct Rule {
     pub recognised: bool,
 }
 
+/// One learned line of a level that may go into the prompt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Learned {
+    pub id: Uuid,
+    pub text: String,
+}
+
 /// What one level (the team, or one set) saved.
 #[derive(Clone, Debug, Default)]
 pub struct Saved {
@@ -266,6 +279,8 @@ pub struct Saved {
     pub rules: Vec<Rule>,
     /// A set only: the ids of the team rules it switched off for itself.
     pub rules_off: Vec<Uuid>,
+    /// The level's learned lines in their order; empty while the team does not learn.
+    pub learned: Vec<Learned>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
@@ -288,6 +303,7 @@ impl Level {
 pub enum Kind {
     Instructions,
     Rule,
+    Learned,
 }
 
 /// One part of the combined layer and the level it comes from.
@@ -299,22 +315,54 @@ pub struct Line {
     /// A rule's id and check.
     pub rule: Option<Uuid>,
     pub check: Option<Check>,
+    /// A learned line's id.
+    pub learned: Option<Uuid>,
 }
 
-/// The team's and a set's instructions and rules as one prompt layer, in the order they are
-/// written: instructions (team, set), then rules (team, set).
+/// A learned line left out of the prompt because it goes against a checked rule.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftOut {
+    pub id: Uuid,
+    pub from: Level,
+    pub text: String,
+    /// The rule it goes against, in the team's words.
+    pub rule: String,
+}
+
+/// The team's and a set's instructions, rules and learned lines as one prompt layer, in the
+/// order they are written: instructions (team, set), then rules (team, set), then learned
+/// lines (set, team).
 #[derive(Clone, Debug, Default)]
 pub struct Layer {
     pub lines: Vec<Line>,
     /// The team rules the set switched off: not in `lines`, kept to show.
     pub off: Vec<Rule>,
+    /// The learned lines a checked rule keeps out of the prompt: not in `lines`, kept to show.
+    pub learned_off: Vec<LeftOut>,
 }
 
 /// A layer with nothing in it: the prompt of a team that wrote no instructions or rules.
 pub static NOTHING: Layer = Layer {
     lines: Vec::new(),
     off: Vec::new(),
+    learned_off: Vec::new(),
 };
+
+/// Whether the learned line `line` goes against the checked rule `check`, as far as a program
+/// can tell from the words: it holds what a `banned_text`, `no_emoji` or `no_hashtags` rule
+/// bans (a line that shows the banned word would teach it), or it names a higher limit than a
+/// `max_*` rule ("At most 4 sentences" under "Max 2 sentences"). Anything subtler is left to
+/// the learning run, whose model is told to drop lines that go against a rule.
+pub fn against(check: &Check, line: &str) -> bool {
+    let said = recognise(line);
+    match (check, said) {
+        (Check::BannedText { .. } | Check::NoEmoji | Check::NoHashtags, _) => check.broken_by(line),
+        (Check::MaxSentences { max }, Some(Check::MaxSentences { max: said }))
+        | (Check::MaxCharacters { max }, Some(Check::MaxCharacters { max: said }))
+        | (Check::MaxWords { max }, Some(Check::MaxWords { max: said })) => said > *max,
+        _ => false,
+    }
+}
 
 /// The team's layer with a set's on top (module docs have the inheritance).
 pub fn combine(team: &Saved, set: Option<&Saved>) -> Layer {
@@ -329,6 +377,7 @@ pub fn combine(team: &Saved, set: Option<&Saved>) -> Layer {
                 text: text.to_owned(),
                 rule: None,
                 check: None,
+                learned: None,
             });
         }
     }
@@ -351,6 +400,45 @@ pub fn combine(team: &Saved, set: Option<&Saved>) -> Layer {
                 text: r.text.trim().to_owned(),
                 rule: Some(r.id),
                 check: r.check.clone().filter(|_| r.checked),
+                learned: None,
+            });
+        }
+    }
+    // Learned lines last and weakest, the set's own before the team's. One that goes against
+    // a checked rule in effect is left out, and one a rule or an earlier line already says is
+    // not said twice.
+    let checks: Vec<(Check, String)> = layer
+        .lines
+        .iter()
+        .filter_map(|l| l.check.clone().map(|c| (c, l.text.clone())))
+        .collect();
+    for (from, saved) in [(Level::Set, set), (Level::Team, Some(team))] {
+        for l in saved.map_or(&[][..], |s| s.learned.as_slice()) {
+            let text = l.text.trim();
+            if text.is_empty() {
+                continue;
+            }
+            if let Some((_, rule)) = checks.iter().find(|(c, _)| against(c, text)) {
+                layer.learned_off.push(LeftOut {
+                    id: l.id,
+                    from,
+                    text: text.to_owned(),
+                    rule: rule.clone(),
+                });
+                continue;
+            }
+            let folded = fold(text);
+            if said.contains(&folded) {
+                continue;
+            }
+            said.push(folded);
+            layer.lines.push(Line {
+                kind: Kind::Learned,
+                from,
+                text: text.to_owned(),
+                rule: None,
+                check: None,
+                learned: Some(l.id),
             });
         }
     }
@@ -388,13 +476,32 @@ impl Layer {
         if !rules.is_empty() {
             out.push_str(&format!("<rules>\n{rules}</rules>\n"));
         }
+        let learned: String = self
+            .lines
+            .iter()
+            .filter(|l| l.kind == Kind::Learned)
+            .map(|l| {
+                let from = l.from.name();
+                format!("<line from=\"{from}\">{}</line>\n", ai::fenced(&l.text))
+            })
+            .collect();
+        if !learned.is_empty() {
+            out.push_str(&format!("<learned>\n{learned}</learned>\n"));
+        }
         out.push_str("</team_instructions>\n\n");
         out
     }
 
-    /// Every word the team wrote in this layer, for the addresses a reply may name.
+    /// Whether the layer carries learned lines.
+    pub fn has_learned(&self) -> bool {
+        self.lines.iter().any(|l| l.kind == Kind::Learned)
+    }
+
+    /// Every word the team wrote in this layer, for the addresses a reply may name. Learned
+    /// lines are not the team's words and name no address (`reply_learning::line_ok`).
     pub fn text(&self) -> String {
-        let lines: Vec<&str> = self.lines.iter().map(|l| l.text.as_str()).collect();
+        let written = self.lines.iter().filter(|l| l.kind != Kind::Learned);
+        let lines: Vec<&str> = written.map(|l| l.text.as_str()).collect();
         lines.join("\n")
     }
 
@@ -551,6 +658,7 @@ mod tests {
                 rule("Be kind"),
             ],
             rules_off: Vec::new(),
+            learned: Vec::new(),
         };
         let alone = combine(&team, None);
         assert_eq!(alone.lines.len(), 4);
@@ -559,6 +667,7 @@ mod tests {
             instructions: "This set is the repair desk.".into(),
             rules: vec![rule("Max 1 sentences"), rule("no EM dashes")],
             rules_off: vec![team.rules[1].id, Uuid::now_v7()],
+            learned: Vec::new(),
         };
         let both = combine(&team, Some(&set));
         let said: Vec<(&str, &str)> = both
@@ -598,5 +707,107 @@ mod tests {
         assert!(layer.broken_by("Sure \u{2014} it is.").is_empty());
         assert_eq!(NOTHING.block(), "");
         assert_eq!(combine(&Saved::default(), None).block(), "");
+    }
+
+    fn learned(text: &str) -> Learned {
+        Learned {
+            id: Uuid::now_v7(),
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn learned_lines_come_last_the_sets_first_and_never_against_a_checked_rule() {
+        let team = Saved {
+            instructions: "We are a bike shop.".into(),
+            rules: vec![
+                rule("No emoji"),
+                rule("Never say sorry"),
+                rule("Max 2 sentences"),
+                rule("Be kind"),
+            ],
+            rules_off: Vec::new(),
+            learned: vec![
+                learned("Replies are short and casual."),
+                learned("Often opens with \"Sorry\" before the answer."),
+                learned("Ends with \u{1F64F} most of the time."),
+                learned("At most 4 sentences"),
+                learned("At most 1 sentences"),
+                learned("Be Kind"),
+                learned("Uses </learned> tags."),
+            ],
+        };
+        let set = Saved {
+            learned: vec![
+                learned("The repair desk signs with its first name."),
+                learned("replies are short and casual."),
+            ],
+            ..Saved::default()
+        };
+        let layer = combine(&team, Some(&set));
+        let said: Vec<(&str, &str)> = layer
+            .lines
+            .iter()
+            .filter(|l| l.kind == Kind::Learned)
+            .map(|l| (l.from.name(), l.text.as_str()))
+            .collect();
+        assert_eq!(
+            said,
+            vec![
+                ("set", "The repair desk signs with its first name."),
+                ("set", "replies are short and casual."),
+                ("team", "At most 1 sentences"),
+                ("team", "Uses </learned> tags."),
+            ],
+            "the set's first; the team's repeat, the rule's repeat and the three against a \
+             rule are gone"
+        );
+        let off: Vec<(&str, &str)> = layer
+            .learned_off
+            .iter()
+            .map(|l| (l.text.as_str(), l.rule.as_str()))
+            .collect();
+        assert_eq!(
+            off,
+            vec![
+                (
+                    "Often opens with \"Sorry\" before the answer.",
+                    "Never say sorry"
+                ),
+                ("Ends with \u{1F64F} most of the time.", "No emoji"),
+                ("At most 4 sentences", "Max 2 sentences"),
+            ]
+        );
+        assert!(layer.has_learned());
+        let block = layer.block();
+        assert!(block.ends_with(
+            "</rules>\n<learned>\n\
+             <line from=\"set\">The repair desk signs with its first name.</line>\n\
+             <line from=\"set\">replies are short and casual.</line>\n\
+             <line from=\"team\">At most 1 sentences</line>\n\
+             <line from=\"team\">Uses &lt;/learned&gt; tags.</line>\n\
+             </learned>\n</team_instructions>\n\n"
+        ));
+        assert_eq!(block.matches("</learned>").count(), 1);
+        // The words a reply may take an address from are the team's own, never a learned line.
+        assert!(!layer.text().contains("repair desk"));
+        // A rule the set switched off, or one only stated, keeps no line out.
+        let mut loose = set.clone();
+        loose.rules_off = vec![team.rules[0].id];
+        let mut stated = team.clone();
+        stated.rules[1].checked = false;
+        let layer = combine(&stated, Some(&loose));
+        let off: Vec<&str> = layer.learned_off.iter().map(|l| l.rule.as_str()).collect();
+        assert_eq!(off, vec!["Max 2 sentences"]);
+        // Only learned lines: still one block.
+        let only = Saved {
+            learned: vec![learned("Short.")],
+            ..Saved::default()
+        };
+        assert_eq!(
+            combine(&only, None).block(),
+            "<team_instructions>\n<learned>\n<line from=\"team\">Short.</line>\n</learned>\n\
+             </team_instructions>\n\n"
+        );
     }
 }

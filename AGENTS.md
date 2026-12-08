@@ -92,8 +92,8 @@ cargo run -p socialreins-brain
   length, first 2000 characters of each), else `manual`. The hint is never believed by itself: one that names
   nothing kept for that item changes nothing. `suggestion_set_id` and `suggestion_index` say which suggestion.
   Untagged (NULL) stay replies sent before the migration, on-network replies, broadcasts, and a person's reply
-  while `team_ai.learn` is off (no sets are kept then, so `manual` would be a guess). Nothing reads these yet:
-  the learning run is a later step. Both are in the account export. Setup, instructions and rules (decision
+  while `team_ai.learn` is off (no sets are kept then, so `manual` would be a guess). The learning run reads
+  them (below). Both are in the account export. Setup, instructions and rules (decision
   0037, step 2; migration `m20270164`, table `ai_reply_layers`: one row a level, the team's with
   `social_set_id` NULL and one for each set that saved its own): `controllers/reply_setup.rs` stores and
   serves a level (`GET`, `PUT /v1/team/ai/reply-setup`; `GET`, `PUT`, `DELETE
@@ -120,9 +120,38 @@ cargo run -p socialreins-brain
   level, the set its post was published from, then a set of the team's own before the default set, then
   the oldest. `GET /v1/team/ai/reply-setup/preview` (`?set=`) answers the team's part of the prompt as
   `ai::team_part` writes it for the real call too, with no model call. The automatic reply
-  (`ai_reply_publicly`) is not gated by setup and does not read the rules yet. The later learned lines
-  are one more `reply_rules::Kind` and their own table keyed by the level's row. The ignored printer
-  (`print_the_bank_case`) also prints one prompt with rules and its second ask. `ai.rs` asks our model with `output_config.effort = "low"` and `max_tokens` 4000: thinking counts against
+  (`ai_reply_publicly`) is not gated by setup and does not read the rules yet. The ignored printer
+  (`print_the_bank_case`) also prints one prompt with rules and its second ask. The learning run and
+  learned lines (decision 0037, step 3; migration `m20270165`, tables `ai_reply_learned_lines` and
+  `ai_reply_learning_runs`, both keyed to the level's `ai_reply_layers` row and gone with it):
+  `reply_learning.rs` holds the run with no database (the bounds, `prompt`, `parse`, `decide`, `cost`)
+  and `controllers/reply_learning.rs` the rows, the endpoints and the tick. Learned lines are the third
+  and weakest part of the prompt (`reply_rules::Kind::Learned`, `<learned>` inside
+  `<team_instructions>`, after the rules, a set's own before the team's; `ai::LEARNED_GUIDANCE` is
+  added only when there are any). `reply_rules::against` leaves a line out when it goes against a
+  checked rule in effect (no model: the rule's own check run on the line, or a higher limit of the
+  same kind); what was left out is in the preview as `learned_off`. Up to 12 lines a level, 200
+  characters each. A run (`prepare`, then `finish`) looks at the team's level and then each set's own
+  (at most 10 levels a run, the sets least recently run first), one model call a level: the team's own
+  replies only (`gather`: up to 60 typed or edited replies, 30 kept sets where a suggestion was sent as
+  it was, 30 Regenerate notes, newest first, each text cut and fenced as data), the level's instructions
+  and rules, its current lines and the ones a person rejected. A level needs 5 replies and, after its
+  first run, 3 new ones (`skipped_no_evidence`, no call). The answer is JSON (`{"lines":[{"id","text"}]}`)
+  and `decide` applies it: pinned and edited lines and lines marked right are never changed, a line
+  marked wrong is removed, a rejected or inherited line is not added, a line that fails `line_ok`
+  (too long, markup, an address the team did not write) or goes against a checked rule is dropped. Each
+  call is paid through `automations::ai_pay_as` like a suggestion (own key free; plan allowance, then
+  one `ai` credit, ledger reason `ai learning run`; our key's daily cap with billing off), given back
+  when the answer is unusable; with nothing to pay with the level and the rest of the run are
+  `skipped_no_credits`, on record. `team_ai.learn_schedule` (NULL off, `weekly`, `daily`) and
+  `learn_next_at`; `tick` (every 5 minutes, advisory lock, each due team claimed by one statement)
+  runs due teams; only a `done` level moves the next run a full period, anything else retries a day
+  later. `billing::Limits::learn_daily` (`plans.learn_daily`, the top plan): with billing on Weekly needs
+  a live plan and Daily that flag (`402 plan_limit`, `learn_schedule`); billing off or the team's own
+  key picks freely. `POST /v1/team/ai/learning/run` ("Update now") answers `202` and runs in a task,
+  once in 10 minutes a team. With `team_ai.learn` off, the source off or no team setup, no run starts
+  and no learned line is sent; nothing is deleted. The ignored printer `print_the_learning_run_prompt`
+  prints a run's whole prompt. `ai.rs` asks our model with `output_config.effort = "low"` and `max_tokens` 4000: thinking counts against
   `max_tokens`, and at 800 it cut answers; a cut answer (`max_tokens`, `length`) is an error, never used.
 - `app/src/controllers/ai_key.rs`: BYOK. `team_ai_keys` holds one sealed key per team: `provider` is the API it
   speaks (`anthropic` or `openai`), with an optional `base_url` (any compatible endpoint: `https://`, a public
