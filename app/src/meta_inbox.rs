@@ -851,6 +851,68 @@ pub fn moderations(item: &inbox_items::Model) -> Vec<&'static str> {
     can
 }
 
+/// Whether a reaction can be put on this item: a person's DM on Facebook or Instagram.
+pub fn reactable(item: &inbox_items::Model) -> bool {
+    item.kind == "dm" && matches!(item.platform.as_str(), "facebook" | "instagram")
+}
+
+/// The emoji the account reacted to this message with, as kept on the item.
+pub fn my_reaction(item: &inbox_items::Model) -> Option<String> {
+    item.moderation["reacted"].as_str().map(str::to_owned)
+}
+
+/// Whether `emoji` can be sent as a reaction: one to twelve characters, none of them a letter,
+/// digit, space or control character (Meta takes any emoji; this keeps text out).
+pub fn valid_emoji(emoji: &str) -> bool {
+    let n = emoji.chars().count();
+    (1..=12).contains(&n)
+        && emoji
+            .chars()
+            .all(|c| !c.is_alphanumeric() && !c.is_whitespace() && !c.is_control())
+}
+
+/// Reacts to a person's DM as the account (`emoji`), or takes the reaction back (`None`), and
+/// keeps it on the item. The inner `Err` says why nothing was done.
+pub async fn react(
+    app: &AppState,
+    account: &social_accounts::Model,
+    item: &inbox_items::Model,
+    emoji: Option<&str>,
+) -> Result<Result<(), InboxError>, DbErr> {
+    if !reactable(item) {
+        return Ok(Err(InboxError::Invalid("not_supported")));
+    }
+    let Some(token) = inbox::secret(app, account) else {
+        return Ok(Err(InboxError::MetaReconnect));
+    };
+    // Instagram messages go out through the linked Page, and so does its reaction.
+    let page = if account.provider == "instagram" {
+        account.meta["page_id"].as_str().unwrap_or_default()
+    } else {
+        account.external_id.as_str()
+    };
+    let done = app
+        .meta
+        .react(page, &token, (&item.author_id, &item.remote_id), emoji)
+        .await;
+    if let Err(e) = &done {
+        flag_reconnect_if_dead(app, account, e).await;
+        return Ok(done);
+    }
+    let stmt = match emoji {
+        Some(e) => sql(
+            "UPDATE inbox_items SET moderation = moderation || $2::jsonb WHERE id = $1",
+            vec![item.id.into(), serde_json::json!({ "reacted": e }).into()],
+        ),
+        None => sql(
+            "UPDATE inbox_items SET moderation = moderation - 'reacted' WHERE id = $1",
+            vec![item.id.into()],
+        ),
+    };
+    app.db.execute_raw(stmt).await?;
+    Ok(Ok(()))
+}
+
 /// Moderates a comment on Meta and keeps what was done on the item (a deleted comment is also
 /// `done`). The inner `Err` says why nothing was done.
 pub async fn moderate(

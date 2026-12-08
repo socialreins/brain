@@ -5,6 +5,7 @@ mod account_history;
 mod ai_settings;
 mod answered;
 mod conditions;
+mod dm_reactions;
 mod draft;
 mod log;
 mod meta;
