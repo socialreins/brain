@@ -50,8 +50,8 @@ use crate::{
     ai,
     models::inbox_items,
     reply_rules::{
-        combine, recognise, Check, Kind, Layer, Learned, Level, Rule, Saved,
-        MAX_INSTRUCTIONS_CHARS, MAX_RULES, MAX_RULE_CHARS,
+        combine, recognise, Check, Kind, Languages, Layer, Learned, Level, Rule, Saved,
+        LANGUAGE_NAMES, MAX_INSTRUCTIONS_CHARS, MAX_RULES, MAX_RULE_CHARS,
     },
     state::AppState,
 };
@@ -78,16 +78,21 @@ pub(super) struct Stored {
     pub(super) rules: Vec<Rule>,
     pub(super) rules_off: Vec<Uuid>,
     pub(super) setup_at: Option<DateTime<FixedOffset>>,
+    /// The primary language of replies; NULL is English (team) or the team's (set).
+    pub(super) language: Option<String>,
+    pub(super) extra_languages: Vec<String>,
     /// The level's learned lines for the prompt; empty until `with_learned` reads them.
     pub(super) learned: Vec<Learned>,
 }
 
 pub(super) const COLS: &str =
-    "l.id, l.social_set_id, l.mode, l.instructions, l.rules, l.rules_off, l.setup_at";
+    "l.id, l.social_set_id, l.mode, l.instructions, l.rules, l.rules_off, l.setup_at, \
+     l.language, l.extra_languages";
 
 pub(super) fn read(r: &QueryResult) -> Result<Stored, DbErr> {
     let rules: serde_json::Value = r.try_get("", "rules")?;
     let off: serde_json::Value = r.try_get("", "rules_off")?;
+    let extra: serde_json::Value = r.try_get("", "extra_languages")?;
     Ok(Stored {
         id: r.try_get("", "id")?,
         learned: Vec::new(),
@@ -97,6 +102,8 @@ pub(super) fn read(r: &QueryResult) -> Result<Stored, DbErr> {
         rules: serde_json::from_value(rules).unwrap_or_default(),
         rules_off: serde_json::from_value(off).unwrap_or_default(),
         setup_at: r.try_get("", "setup_at")?,
+        language: r.try_get("", "language")?,
+        extra_languages: serde_json::from_value(extra).unwrap_or_default(),
     })
 }
 
@@ -205,10 +212,19 @@ pub(super) fn part(settings: &Row, team: Option<&Stored>, set: Option<&Stored>) 
         ..team.map(|t| saved(t, settings.learn)).unwrap_or_default()
     };
     let above = set.map(|s| saved(s, settings.learn));
+    let none: (Option<String>, Vec<String>) = (None, Vec::new());
+    let of = |l: Option<&Stored>| {
+        l.map_or(none.clone(), |l| {
+            (l.language.clone(), l.extra_languages.clone())
+        })
+    };
+    let (team_l, set_l) = (of(team), of(set));
+    let mut layer = combine(&own, above.as_ref());
+    layer.languages = Languages::of((&team_l.0, &team_l.1), (&set_l.0, &set_l.1));
     Part {
         tone: settings.tone.clone().unwrap_or_default(),
         voice,
-        layer: combine(&own, above.as_ref()),
+        layer,
     }
 }
 
@@ -288,7 +304,21 @@ pub struct Limits {
     pub rules: usize,
     /// Longest rule, in characters.
     pub rule_chars: usize,
+    /// The languages a level may pick, with their names.
+    pub languages: Vec<LanguageOption>,
+    /// Most other languages beside the primary one.
+    pub extra_languages: usize,
 }
+
+#[derive(Serialize, ToSchema)]
+pub struct LanguageOption {
+    /// ISO 639-1 code.
+    pub code: &'static str,
+    pub name: &'static str,
+}
+
+/// The languages a level may pick and the most it may add beside its primary one.
+const MAX_EXTRA_LANGUAGES: usize = 5;
 
 /// A set with a saved level, in the team's answer.
 #[derive(Serialize, ToSchema)]
@@ -320,6 +350,12 @@ pub struct ReplySetup {
     pub rules: Vec<Rule>,
     /// A set only: the ids of the team rules it switched off for itself.
     pub rules_off: Vec<Uuid>,
+    /// The primary language of replies, an ISO 639-1 code: the one a reply is written in when
+    /// the commenter's language is not one of `extra_languages`. The team: `en` until picked.
+    /// A set: null follows the team's languages.
+    pub language: Option<String>,
+    /// The other languages replies may be in, beside `language`.
+    pub extra_languages: Vec<String>,
     /// The team only: the sets that saved a level of their own, the default set first.
     pub sets: Vec<SetSummary>,
     pub limits: Limits,
@@ -330,6 +366,11 @@ fn limits() -> Limits {
         instructions_chars: MAX_INSTRUCTIONS_CHARS,
         rules: MAX_RULES,
         rule_chars: MAX_RULE_CHARS,
+        languages: LANGUAGE_NAMES
+            .iter()
+            .map(|(code, name)| LanguageOption { code, name })
+            .collect(),
+        extra_languages: MAX_EXTRA_LANGUAGES,
     }
 }
 
@@ -356,6 +397,8 @@ pub(super) fn shown(
         rules: Vec::new(),
         rules_off: Vec::new(),
         setup_at: None,
+        language: None,
+        extra_languages: Vec::new(),
     });
     ReplySetup {
         level,
@@ -367,6 +410,10 @@ pub(super) fn shown(
         instructions_from: from,
         rules: stored.rules,
         rules_off: stored.rules_off,
+        language: stored
+            .language
+            .or_else(|| (level == Level::Team).then(|| "en".to_owned())),
+        extra_languages: stored.extra_languages,
         sets: Vec::new(),
         limits: limits(),
     }
@@ -488,6 +535,49 @@ pub struct ReplySetupInput {
     /// rule of the team is dropped.
     #[serde(default)]
     pub rules_off: Vec<Uuid>,
+    /// The languages replies may be in. Absent: left as they are. A set sends `primary: null`
+    /// to follow the team's languages again.
+    #[serde(default)]
+    pub languages: Option<LanguagesInput>,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LanguagesInput {
+    /// ISO 639-1 code of one of the listed languages. The team: null is English.
+    pub primary: Option<String>,
+    /// Up to 5 more, not the primary one.
+    #[serde(default)]
+    pub extra: Vec<String>,
+}
+
+/// The languages as they are kept: known codes only, each once, the primary one not among the
+/// others. The error is the `422` code.
+pub(super) fn languages_from(
+    input: LanguagesInput,
+) -> Result<(Option<String>, Vec<String>), &'static str> {
+    let known = |c: &str| LANGUAGE_NAMES.iter().any(|(code, _)| *code == c);
+    let primary = input.primary.filter(|p| !p.is_empty());
+    if primary.as_deref().is_some_and(|p| !known(p)) {
+        return Err("invalid_language");
+    }
+    let mut extra: Vec<String> = Vec::new();
+    for c in input.extra {
+        if !known(&c) {
+            return Err("invalid_language");
+        }
+        if primary.as_deref() != Some(c.as_str()) && !extra.contains(&c) {
+            extra.push(c);
+        }
+    }
+    if extra.len() > MAX_EXTRA_LANGUAGES {
+        return Err("too_many_languages");
+    }
+    // Other languages with no primary one are beside English.
+    if primary.is_none() {
+        extra.retain(|c| c != "en");
+    }
+    Ok((primary, extra))
 }
 
 /// The rules as they are kept: trimmed to one line, the check read from the words, a repeated
@@ -562,6 +652,23 @@ fn checked(input: ReplySetupInput, mode_only: bool) -> Result<Save, &'static str
     })
 }
 
+/// Keeps the level's languages, after `write` made its row.
+async fn write_languages(
+    db: &impl ConnectionTrait,
+    (team, set): (Uuid, Option<Uuid>),
+    (primary, extra): (Option<String>, Vec<String>),
+) -> Result<(), DbErr> {
+    let sql = "UPDATE ai_reply_layers SET language = $3, extra_languages = $4 \
+               WHERE team_id = $1 AND social_set_id IS NOT DISTINCT FROM $2";
+    let values = vec![
+        team.into(),
+        set.into(),
+        primary.into(),
+        serde_json::json!(extra).into(),
+    ];
+    db.execute_raw(stmt(sql, values)).await.map(|_| ())
+}
+
 async fn write(
     db: &impl ConnectionTrait,
     (team, set, by): (Uuid, Option<Uuid>, Uuid),
@@ -616,7 +723,7 @@ async fn update_team(
     _: FromWeb,
     State(app): State<AppState>,
     t: InTeam,
-    Body(input): Body<ReplySetupInput>,
+    Body(mut input): Body<ReplySetupInput>,
 ) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
@@ -628,12 +735,23 @@ async fn update_team(
     if !input.rules_off.is_empty() {
         return unprocessable("invalid_rules_off");
     }
+    let languages = match input.languages.take().map(languages_from).transpose() {
+        Ok(l) => l,
+        Err(code) => return unprocessable(code),
+    };
     let save = match checked(input, false) {
         Ok(s) => s,
         Err(code) => return unprocessable(code),
     };
     let who = (t.team.id, None, t.current.0.id);
-    if let Err(e) = write(&app.db, who, None, save, Vec::new()).await {
+    let saved = async {
+        write(&app.db, who, None, save, Vec::new()).await?;
+        match languages {
+            Some(l) => write_languages(&app.db, (t.team.id, None), l).await,
+            None => Ok(()),
+        }
+    };
+    if let Err(e) = saved.await {
         return internal(e, "reply setup save");
     }
     match team_answer(&app, t.team.id).await {
@@ -687,13 +805,27 @@ async fn update_set(
     input.rules_off.sort();
     input.rules_off.dedup();
     let rules_off = input.rules_off.clone();
-    let save = match checked(input, mode.is_some()) {
+    // A set with no primary language follows the team's, so its other languages go too.
+    let languages = match input.languages.take().map(languages_from).transpose() {
+        Ok(l) => l.map(|(p, e)| {
+            if p.is_some() {
+                (p, e)
+            } else {
+                (None, Vec::new())
+            }
+        }),
+        Err(code) => return unprocessable(code),
+    };
+    let save = match checked(input, mode.is_some() || languages.is_some()) {
         Ok(s) => s,
         Err(code) => return unprocessable(code),
     };
     let who = (t.team.id, Some(id), t.current.0.id);
     let saved = async {
         write(&app.db, who, mode, save, rules_off).await?;
+        if let Some(l) = languages {
+            write_languages(&app.db, (t.team.id, Some(id)), l).await?;
+        }
         set_level(&app.db, t.team.id, id).await
     };
     match saved.await {
@@ -783,6 +915,9 @@ pub struct Preview {
     /// What the fixed instructions say about the team's instructions and rules, as sent;
     /// empty when there are none.
     pub guidance: String,
+    /// The languages replies may be in under this level, the primary one first (ISO 639-1
+    /// codes); a reply in any other is written in the first.
+    pub languages: Vec<String>,
     /// The parts of `prompt` in order, each with the level it comes from.
     pub lines: Vec<PreviewLine>,
     /// The team rules this set switched off: not in the prompt.
@@ -828,6 +963,13 @@ fn preview_of(level: Level, set: Option<Uuid>, part: &Part) -> Preview {
         set_id: set,
         prompt: part.prompt(),
         guidance: ai::layer_guidance(&part.layer),
+        languages: part
+            .layer
+            .languages
+            .all()
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
         lines,
         rules_off: part.layer.off.clone(),
         learned_off: part
@@ -975,5 +1117,28 @@ mod tests {
             .map(|n| input(&format!("Rule {n}")))
             .collect();
         assert_eq!(rules_from(many).err(), Some("too_many_rules"));
+    }
+    #[test]
+    fn languages_are_kept_as_known_codes_each_once() {
+        let kept = |primary: Option<&str>, extra: &[&str]| {
+            languages_from(LanguagesInput {
+                primary: primary.map(str::to_owned),
+                extra: extra.iter().map(|c| (*c).to_owned()).collect(),
+            })
+        };
+        assert_eq!(kept(None, &[]), Ok((None, vec![])));
+        // The primary language is not repeated among the others, and nothing is kept twice.
+        assert_eq!(
+            kept(Some("bn"), &["en", "bn", "en"]),
+            Ok((Some("bn".into()), vec!["en".into()]))
+        );
+        // Without a primary language English is the primary one, so it is not an extra.
+        assert_eq!(kept(None, &["en", "hi"]), Ok((None, vec!["hi".into()])));
+        assert_eq!(kept(Some("xx"), &[]), Err("invalid_language"));
+        assert_eq!(kept(Some("en"), &["xx"]), Err("invalid_language"));
+        assert_eq!(
+            kept(Some("en"), &["bn", "hi", "ar", "fr", "de", "es"]),
+            Err("too_many_languages")
+        );
     }
 }

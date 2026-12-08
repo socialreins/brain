@@ -329,6 +329,83 @@ pub struct LeftOut {
     pub rule: String,
 }
 
+/// The languages a team's replies may be in (decision 0040): a primary one, which a reply
+/// falls back to, and any number of others. Codes are those of `automations::LANGUAGES`; an
+/// empty `primary` is English, the default.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Languages {
+    pub primary: String,
+    pub extra: Vec<String>,
+}
+
+/// The languages a team may pick, by ISO 639-1 code: the same ones a condition can name
+/// (`automations::LANGUAGES`), with their names for people.
+pub const LANGUAGE_NAMES: [(&str, &str); 23] = [
+    ("ar", "Arabic"),
+    ("bn", "Bengali"),
+    ("de", "German"),
+    ("en", "English"),
+    ("es", "Spanish"),
+    ("fa", "Persian"),
+    ("fr", "French"),
+    ("he", "Hebrew"),
+    ("hi", "Hindi"),
+    ("id", "Indonesian"),
+    ("it", "Italian"),
+    ("ja", "Japanese"),
+    ("ko", "Korean"),
+    ("nl", "Dutch"),
+    ("pl", "Polish"),
+    ("pt", "Portuguese"),
+    ("ru", "Russian"),
+    ("th", "Thai"),
+    ("tr", "Turkish"),
+    ("uk", "Ukrainian"),
+    ("ur", "Urdu"),
+    ("vi", "Vietnamese"),
+    ("zh", "Chinese"),
+];
+
+/// The name of a language code; the code itself for one that is not listed.
+pub fn language_name(code: &str) -> &str {
+    LANGUAGE_NAMES
+        .iter()
+        .find(|(c, _)| *c == code)
+        .map_or(code, |(_, n)| n)
+}
+
+impl Languages {
+    /// The primary language's code: English when none was picked.
+    pub fn primary_code(&self) -> &str {
+        if self.primary.is_empty() {
+            "en"
+        } else {
+            &self.primary
+        }
+    }
+
+    /// Every language a reply may be in, the primary one first, each once.
+    pub fn all(&self) -> Vec<&str> {
+        let mut all = vec![self.primary_code()];
+        for c in &self.extra {
+            if !all.contains(&c.as_str()) {
+                all.push(c);
+            }
+        }
+        all
+    }
+
+    /// The team's languages with a set's on top: a set that picked a primary language brings
+    /// its own list, else it follows the team's.
+    pub fn of(team: (&Option<String>, &[String]), set: (&Option<String>, &[String])) -> Self {
+        let (primary, extra) = if set.0.is_some() { set } else { team };
+        Self {
+            primary: primary.clone().unwrap_or_default(),
+            extra: extra.to_vec(),
+        }
+    }
+}
+
 /// The team's and a set's instructions, rules and learned lines as one prompt layer, in the
 /// order they are written: instructions (team, set), then rules (team, set), then learned
 /// lines (set, team).
@@ -339,6 +416,8 @@ pub struct Layer {
     pub off: Vec<Rule>,
     /// The learned lines a checked rule keeps out of the prompt: not in `lines`, kept to show.
     pub learned_off: Vec<LeftOut>,
+    /// The languages a reply may be in; English only until the team picks.
+    pub languages: Languages,
 }
 
 /// A layer with nothing in it: the prompt of a team that wrote no instructions or rules.
@@ -346,6 +425,10 @@ pub static NOTHING: Layer = Layer {
     lines: Vec::new(),
     off: Vec::new(),
     learned_off: Vec::new(),
+    languages: Languages {
+        primary: String::new(),
+        extra: Vec::new(),
+    },
 };
 
 /// Whether the learned line `line` goes against the checked rule `check`, as far as a program

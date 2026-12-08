@@ -200,7 +200,8 @@ pub const TEAM_PARTS: &[Part] = &[
     part("ai_reply_suggestion_sets", "ai_reply_suggestion_sets",
         "id, social_account_id, inbox_item_id, suggested, feedback, created_at", "team_id", TEAM),
     part("ai_reply_layers", "ai_reply_layers",
-        "id, social_set_id, mode, instructions, rules, rules_off, setup_at, created_at, updated_at",
+        "id, social_set_id, mode, instructions, rules, rules_off, setup_at, language, extra_languages, \
+         created_at, updated_at",
         "team_id, setup_by", TEAM),
     part("ai_reply_learned_lines", "ai_reply_learned_lines",
         "id, layer_id, text, state, pinned, edited, verdict, position, run_id, created_at, \

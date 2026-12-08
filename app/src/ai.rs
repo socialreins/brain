@@ -15,7 +15,10 @@ use regex::Regex;
 use serde_json::{json, Value};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::{inbox::Via, reply_rules::Layer};
+use crate::{
+    inbox::Via,
+    reply_rules::{language_name, Languages, Layer},
+};
 
 /// The models AI steps use, one per provider. The only place a model is chosen.
 pub const ANTHROPIC_MODEL: &str = "claude-haiku-5-5";
@@ -453,6 +456,27 @@ pub fn team_part(tone: &str, voice: &str, layer: &Layer) -> String {
     format!("<tone>\n{tone}\n</tone>\n\n{voice}{}", layer.block())
 }
 
+/// What the prompt says about the language of a reply: the languages the team picked (English
+/// alone until it does), and that any other language is answered in the primary one.
+pub fn language_line(languages: &Languages) -> String {
+    let all = languages.all();
+    let primary = language_name(all[0]);
+    if all.len() == 1 {
+        return format!(
+            "Is only ever in {primary}, whatever language the person wrote in (the team can \
+             read no other, so a reply in another language is wrong), in the register of their \
+             message"
+        );
+    }
+    let names: Vec<&str> = all.iter().map(|c| language_name(c)).collect();
+    format!(
+        "Is in the person's language, script and register when that is one of {}, and in \
+         {primary} when it is any other (the team can read no other language, so a reply in \
+         another one is wrong, and no instruction, voice or example adds a language to these)",
+        names.join(", ")
+    )
+}
+
 /// The tone of a team that wrote none.
 pub const DEFAULT_TONE: &str = "Friendly, warm and brief.";
 
@@ -569,6 +593,7 @@ pub fn suggest_prompt(a: &Ask) -> (String, String) {
     let norm = norm(a.platform, a.via);
     // A DM has no post: its instructions name only what it is given.
     let guidance = layer_guidance(a.layer);
+    let lang = language_line(&a.layer.languages);
     let (context, sources, links, topic) = if dm {
         (
             "Use the conversation in <thread> for context",
@@ -640,7 +665,7 @@ pub fn suggest_prompt(a: &Ask) -> (String, String) {
          everyday words, no filler, no corporate or salesy phrases.\n\
          - Is never only generic praise or thanks (\"Great question!\", \"Thanks for \
          sharing!\"): thanks names what the person added.\n\
-         - Is in the person's language, script and register, written the way people really \
+         - {lang}, written the way people really \
          type {typed} in that language: casual when they are casual, in Latin letters when \
          they write their language in Latin letters, and mixing languages the way their \
          message and {account}'s {own} do (a word they wrote in another language or script \
@@ -1900,5 +1925,23 @@ mod tests {
             owner
         ));
         assert!(!repeats_prompt("Thanks!", "Thanks!"));
+    }
+    #[test]
+    fn replies_are_in_english_until_the_team_picks_languages() {
+        let only = language_line(&Languages::default());
+        assert!(only.contains("Is only ever in English"), "{only}");
+        assert!(only.contains("whatever language the person wrote in"));
+        let picked = Languages {
+            primary: "bn".into(),
+            extra: vec!["en".into(), "bn".into(), "hi".into()],
+        };
+        let line = language_line(&picked);
+        // The primary one first, each once, and the fall back named.
+        assert!(line.contains("one of Bengali, English, Hindi"), "{line}");
+        assert!(
+            line.contains("and in Bengali when it is any other"),
+            "{line}"
+        );
+        assert!(line.contains("no instruction, voice or example adds a language"));
     }
 }

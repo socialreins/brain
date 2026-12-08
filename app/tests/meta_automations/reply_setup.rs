@@ -126,10 +126,23 @@ async fn a_new_team_sets_up_before_suggestions_run() {
     let shown = e.get(SETUP).await.json::<Value>();
     assert_eq!(shown["setup"], false, "{shown}");
     assert_eq!(shown["level"], "team");
+    let limits = &shown["limits"];
     assert_eq!(
-        shown["limits"],
-        json!({"instructions_chars": 2000, "rules": 30, "rule_chars": 200})
+        (
+            &limits["instructions_chars"],
+            &limits["rules"],
+            &limits["rule_chars"],
+            &limits["extra_languages"]
+        ),
+        (&json!(2000), &json!(30), &json!(200), &json!(5))
     );
+    // English until the team picks, and Bengali is one of the languages it may pick.
+    assert_eq!(shown["language"], "en");
+    assert_eq!(shown["extra_languages"], json!([]));
+    assert!(limits["languages"]
+        .as_array()
+        .unwrap()
+        .contains(&json!({"code": "bn", "name": "Bengali"})));
 
     let item = e.store_item(&digits(), "love it").await;
     let res = suggest(&e, item.id).await;
@@ -901,4 +914,96 @@ async fn the_export_has_the_levels_and_they_go_with_the_team() {
     e.sql(&format!("DELETE FROM teams WHERE id = '{}'", e.team))
         .await;
     assert_eq!(e.count(&rows).await, 0);
+}
+
+/// Replies are in English until the team picks languages (decision 0040): a primary one the
+/// reply falls back to and others it may also be in. A set follows the team's languages until
+/// it picks a primary one of its own, and the preview and the prompt say which.
+#[tokio::test]
+#[serial]
+async fn replies_are_in_the_languages_the_team_picked() {
+    let e = team("suggest").await;
+    let item = e.store_item(&digits(), "love it").await;
+    let res = e.put(SETUP, json!({"none": true})).await;
+    assert_eq!(res.status_code(), 200, "{}", res.text());
+    let saved = res.json::<Value>();
+    assert_eq!(saved["language"], "en", "{saved}");
+    assert_eq!(saved["extra_languages"], json!([]));
+    let res = suggest(&e, item.id).await;
+    assert_eq!(res.status_code(), 200, "{}", res.text());
+    let (system, _) = asked(&e);
+    assert!(system.contains("Is only ever in English"), "{system}");
+
+    // Bengali first, English beside it; a language that is not listed is refused.
+    let res = e
+        .put(
+            SETUP,
+            json!({"none": true, "languages": {"primary": "bn", "extra": ["en", "bn", "en"]}}),
+        )
+        .await;
+    assert_eq!(res.status_code(), 200, "{}", res.text());
+    let saved = res.json::<Value>();
+    assert_eq!(saved["language"], "bn", "{saved}");
+    assert_eq!(saved["extra_languages"], json!(["en"]));
+    let res = e
+        .put(SETUP, json!({"none": true, "languages": {"primary": "xx"}}))
+        .await;
+    assert_eq!(code_of(&res), (422, json!("invalid_language")));
+    // A save without languages leaves them as they are.
+    let res = e
+        .put(SETUP, json!({"instructions": "Be kind."}))
+        .await
+        .json::<Value>();
+    assert_eq!(
+        (&res["language"], &res["extra_languages"]),
+        (&json!("bn"), &json!(["en"]))
+    );
+    let res = suggest(&e, item.id).await;
+    assert_eq!(res.status_code(), 200, "{}", res.text());
+    let (system, _) = asked(&e);
+    assert!(system.contains("one of Bengali, English"), "{system}");
+    assert!(
+        system.contains("and in Bengali when it is any other"),
+        "{system}"
+    );
+    let preview = e
+        .get("/v1/team/ai/reply-setup/preview")
+        .await
+        .json::<Value>();
+    assert_eq!(preview["languages"], json!(["bn", "en"]));
+
+    // A set follows the team until it picks a primary language, then it brings its own list.
+    let set = new_set(&e, "Hindi desk", e.account.id).await;
+    let res = e
+        .put(
+            &set_path(set),
+            json!({"instructions": "Hindi desk.", "languages": {"primary": "hi", "extra": ["en"]}}),
+        )
+        .await
+        .json::<Value>();
+    assert_eq!(
+        (&res["language"], &res["extra_languages"]),
+        (&json!("hi"), &json!(["en"]))
+    );
+    let preview = e
+        .get(&format!("/v1/team/ai/reply-setup/preview?set={set}"))
+        .await
+        .json::<Value>();
+    assert_eq!(preview["languages"], json!(["hi", "en"]));
+    let res = e
+        .put(
+            &set_path(set),
+            json!({"instructions": "Hindi desk.", "languages": {"primary": null, "extra": ["en"]}}),
+        )
+        .await
+        .json::<Value>();
+    assert_eq!(
+        (&res["language"], &res["extra_languages"]),
+        (&Value::Null, &json!([]))
+    );
+    let preview = e
+        .get(&format!("/v1/team/ai/reply-setup/preview?set={set}"))
+        .await
+        .json::<Value>();
+    assert_eq!(preview["languages"], json!(["bn", "en"]));
 }
