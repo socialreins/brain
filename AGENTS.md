@@ -126,7 +126,8 @@ cargo run -p socialreins-brain
   {primary, extra}`; absent leaves them as they are). A set with no primary language follows the team's;
   one with its own brings its own list. `ai::language_line` writes the prompt line: a reply is in the
   commenter's language only when it is an allowed one, else in the primary one. Prompt only, not checked
-  on the answer. The ignored printer
+  on the answer. The automatic AI steps (`automations::ai_write`) get the same languages through
+  `ai::language_rule`, unless the owner's own prompt names a language. The ignored printer
   (`print_the_bank_case`) also prints one prompt with rules and its second ask. The learning run and
   learned lines (decision 0037, step 3; migration `m20270165`, tables `ai_reply_learned_lines` and
   `ai_reply_learning_runs`, both keyed to the level's `ai_reply_layers` row and gone with it):
