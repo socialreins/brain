@@ -481,6 +481,10 @@ pub(crate) async fn save_account(
         .exec_without_returning(&txn)
         .await?;
     let created = account.id == new_id;
+    if created {
+        // The same account disconnected within 30 days gets its history back (decision 0041).
+        crate::account_archive::restore(&txn, &account).await;
+    }
     if created && app.billing_enabled {
         let max = crate::billing::limits_of(true, &txn, team_id)
             .await?
@@ -651,6 +655,10 @@ async fn disconnect(
     // Its inbox items go with it, and so do the contacts that then have none left.
     let deleted = async {
         let txn = app.db.begin().await?;
+        // Its history is kept for 30 days, for the same account connected again (decision 0041).
+        if let Some(account) = &gone {
+            crate::account_archive::archive(&txn, account).await;
+        }
         let done = social_accounts::Entity::delete_many()
             .filter(social_accounts::Column::Id.eq(id))
             .filter(social_accounts::Column::TeamId.eq(t.team.id))

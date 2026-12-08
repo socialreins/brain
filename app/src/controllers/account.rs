@@ -317,6 +317,9 @@ pub const TEAM_PARTS: &[Part] = &[
 /// Tables with a `team_id` that the export leaves out, so a test notices a new one that nobody
 /// decided about.
 pub const NOT_EXPORTED: &[&str] = &[
+    // A disconnected account's history, kept 30 days for a reconnect and then deleted (0041).
+    "account_archives",
+    "account_archive_rows",
     "automation_misses",
     "automation_runs",
     "contact_opt_outs",
