@@ -1,3 +1,4 @@
+pub mod account_archive;
 pub mod ai;
 pub mod automation_effects;
 pub mod automation_misses;

@@ -205,6 +205,17 @@ pub fn spawn(app: AppState) {
             }
         },
     );
+    // A disconnected account's kept history is deleted after 30 days (`account_archive`).
+    start(
+        "account archives",
+        Duration::from_secs(3600),
+        &app,
+        |app| async move {
+            if let Err(e) = crate::account_archive::purge(&app).await {
+                tracing::warn!(error = %e, "account archive purge failed");
+            }
+        },
+    );
     // The learning run for AI replies, for the teams whose schedule is due (`reply_learning`).
     start(
         "reply learning",
