@@ -3005,6 +3005,91 @@ async fn show_reply_job(
     Json(job).into_response()
 }
 
+/// Whether a Facebook or Instagram comment is still on the network.
+#[derive(Serialize, ToSchema)]
+pub struct StillThere {
+    /// `false` only when Meta says the comment does not exist; `null` when it cannot be told
+    /// (not a Facebook or Instagram comment, a token Meta refused, Meta out of reach).
+    pub exists: Option<bool>,
+}
+
+/// Asks Meta whether a Facebook or Instagram comment is still there (a read, nothing changes).
+/// The web app asks when a comment is opened, so a comment gone on the network is told before a
+/// reply is written. Every member; at most 60 a minute per user, shared with moderating.
+#[utoipa::path(post, path = "/inbox-items/{id}/check", tag = "inbox",
+    params(("id" = String, Path, description = ID_PARAM)),
+    responses((status = 200, body = StillThere), (status = 401, body = Error),
+        (status = 404, body = Error), (status = 429, body = Error)))]
+async fn check_item(
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    ItemId(id): ItemId,
+) -> Response {
+    let (item, account) = match item_and_account(&app, t.team.id, id).await {
+        Ok(Some(found)) => found,
+        Ok(None) => return not_found(),
+        Err(e) => return internal(e, "inbox item read"),
+    };
+    if !app.moderate_limiter.hit(&app.db, t.current.0.id).await {
+        return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+    }
+    let exists = meta_inbox::still_there(&app, &account, &item).await;
+    Json(StillThere { exists }).into_response()
+}
+
+/// Marks a comment Meta no longer has as deleted and `done`, after asking Meta again: `200` with
+/// the item, or `409 still_there` (or `unknown`) when Meta does not say it is gone. Every member.
+#[utoipa::path(post, path = "/inbox-items/{id}/gone", tag = "inbox",
+    params(("id" = String, Path, description = ID_PARAM)),
+    responses((status = 200, body = Item), (status = 401, body = Error),
+        (status = 404, body = Error), (status = 409, body = Error), (status = 429, body = Error)))]
+async fn settle_item_gone(
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    ItemId(id): ItemId,
+) -> Response {
+    let (item, account) = match item_and_account(&app, t.team.id, id).await {
+        Ok(Some(found)) => found,
+        Ok(None) => return not_found(),
+        Err(e) => return internal(e, "inbox item read"),
+    };
+    if !app.moderate_limiter.hit(&app.db, t.current.0.id).await {
+        return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+    }
+    match meta_inbox::still_there(&app, &account, &item).await {
+        Some(false) => {}
+        Some(true) => return reply(StatusCode::CONFLICT, "still_there"),
+        None => return reply(StatusCode::CONFLICT, "unknown"),
+    }
+    if let Err(e) = meta_inbox::settle_gone(&app, &item).await {
+        return internal(e, "inbox item gone");
+    }
+    match find_item(&app.db, t.team.id, id).await {
+        Ok(Some(i)) => match item_json(&app.db, i, app.meta.human_agent).await {
+            Ok(i) => Json(i).into_response(),
+            Err(e) => internal(e, "inbox item read"),
+        },
+        Ok(None) => not_found(),
+        Err(e) => internal(e, "inbox item read"),
+    }
+}
+
+async fn item_and_account(
+    app: &AppState,
+    team: Uuid,
+    id: Uuid,
+) -> Result<Option<(inbox_items::Model, social_accounts::Model)>, DbErr> {
+    let Some(item) = find_item(&app.db, team, id).await? else {
+        return Ok(None);
+    };
+    let account = social_accounts::Entity::find_by_id(item.social_account_id)
+        .one(&app.db)
+        .await?;
+    Ok(account.map(|a| (item, a)))
+}
+
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ModerateInput {
@@ -3355,6 +3440,8 @@ pub fn api() -> OpenApiRouter<AppState> {
         .routes(routes!(bulk_change))
         .routes(routes!(bulk_moderate))
         .routes(routes!(queue_reply))
+        .routes(routes!(check_item))
+        .routes(routes!(settle_item_gone))
         .routes(routes!(show_reply_job))
         .routes(routes!(show_item, change_item))
         .routes(routes!(conversation))
