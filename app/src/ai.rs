@@ -477,6 +477,18 @@ pub fn language_line(languages: &Languages) -> String {
     )
 }
 
+/// The language rule an automatic reply is given beside the owner's instructions: the team's
+/// languages (English until it picks), unless the owner's own instructions name the language to
+/// write in.
+pub fn language_rule(languages: &Languages) -> String {
+    let line = language_line(languages);
+    let line = line.strip_prefix("Is ").unwrap_or(&line);
+    format!(
+        "Language: the reply is {line}. The one exception is a language the owner's \
+         instructions name to write in."
+    )
+}
+
 /// The tone of a team that wrote none.
 pub const DEFAULT_TONE: &str = "Friendly, warm and brief.";
 
@@ -1943,5 +1955,19 @@ mod tests {
             "{line}"
         );
         assert!(line.contains("no instruction, voice or example adds a language"));
+    }
+    #[test]
+    fn an_automatic_reply_is_told_the_languages_and_the_owner_may_name_one() {
+        let rule = language_rule(&Languages::default());
+        assert!(
+            rule.starts_with("Language: the reply is only ever in English"),
+            "{rule}"
+        );
+        assert!(rule.contains("owner's instructions name"));
+        let two = language_rule(&Languages {
+            primary: "bn".into(),
+            extra: vec!["en".into()],
+        });
+        assert!(two.contains("one of Bengali, English"), "{two}");
     }
 }

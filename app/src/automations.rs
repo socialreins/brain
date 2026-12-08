@@ -66,6 +66,7 @@ use crate::{
         social_accounts,
     },
     rate_limit::reserve_in,
+    reply_rules::Languages,
     state::AppState,
 };
 
@@ -3302,6 +3303,15 @@ pub(crate) async fn ai_write(
         public,
         limit,
     );
+    // The team's languages (decision 0040) apply to automatic replies too.
+    let languages = match crate::controllers::reply_setup::languages_for_item(&app.db, item).await {
+        Ok(l) => l,
+        Err(e) => {
+            tracing::warn!(error = %e, item = %item.id, "reply languages not read");
+            Languages::default()
+        }
+    };
+    let system = format!("{system} {}", ai::language_rule(&languages));
     let mut model = None;
     let mut unavailable = false;
     let text = match app.ai.write(&target, &system, &user).await {

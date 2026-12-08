@@ -200,6 +200,29 @@ pub(super) async fn with_learned(
     Ok(())
 }
 
+/// The languages in effect: the team's, with a set's on top.
+pub(super) fn languages_of(team: Option<&Stored>, set: Option<&Stored>) -> Languages {
+    let none: (Option<String>, Vec<String>) = (None, Vec::new());
+    let of = |l: Option<&Stored>| {
+        l.map_or(none.clone(), |l| {
+            (l.language.clone(), l.extra_languages.clone())
+        })
+    };
+    let (team_l, set_l) = (of(team), of(set));
+    Languages::of((&team_l.0, &team_l.1), (&set_l.0, &set_l.1))
+}
+
+/// The languages a reply to `item` may be in (decision 0040): its team's, with the set that
+/// holds the comment on top. For the automatic replies, which do not run the suggestion setup.
+pub async fn languages_for_item(
+    db: &impl ConnectionTrait,
+    item: &inbox_items::Model,
+) -> Result<Languages, DbErr> {
+    let team = team_level(db, item.team_id).await?;
+    let set = set_of_item(db, item).await?;
+    Ok(languages_of(team.as_ref(), set.as_ref()))
+}
+
 pub(super) fn part(settings: &Row, team: Option<&Stored>, set: Option<&Stored>) -> Part {
     let written = team.and_then(|t| t.instructions.as_deref());
     // The voice stands in until the team writes instructions, and only while it learns (0034).
@@ -212,15 +235,8 @@ pub(super) fn part(settings: &Row, team: Option<&Stored>, set: Option<&Stored>) 
         ..team.map(|t| saved(t, settings.learn)).unwrap_or_default()
     };
     let above = set.map(|s| saved(s, settings.learn));
-    let none: (Option<String>, Vec<String>) = (None, Vec::new());
-    let of = |l: Option<&Stored>| {
-        l.map_or(none.clone(), |l| {
-            (l.language.clone(), l.extra_languages.clone())
-        })
-    };
-    let (team_l, set_l) = (of(team), of(set));
     let mut layer = combine(&own, above.as_ref());
-    layer.languages = Languages::of((&team_l.0, &team_l.1), (&set_l.0, &set_l.1));
+    layer.languages = languages_of(team, set);
     Part {
         tone: settings.tone.clone().unwrap_or_default(),
         voice,
