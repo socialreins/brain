@@ -50414,6 +50414,57 @@ mod teams {
 
         #[tokio::test]
         #[serial]
+        async fn agency_is_sold_once_its_prices_are_set_and_not_before() {
+            let (s, db) = on(true).await;
+            let (_, owner, _) = user(&s, &db).await;
+            let offers = |res: axum_test::TestResponse| res.json::<Value>()["offers"].clone();
+            assert_eq!(
+                offers(req(&s, Method::GET, "/v1/team/billing", &owner).await),
+                json!(["scheduler", "automation"])
+            );
+            drop((s, db));
+
+            *CARD.lock().unwrap() = None;
+            let base = mock().await;
+            let (s, db) = server_where(|c| {
+                c.billing_enabled = true;
+                let mut st = Stripe::new(
+                    Some("sk_test_mock".into()),
+                    Some(WHSEC.into()),
+                    [
+                        ("scheduler", "month", Some("price_s".into())),
+                        ("automation", "month", Some("price_a".into())),
+                        ("scheduler", "year", Some("price_sy".into())),
+                        ("automation", "year", Some("price_ay".into())),
+                    ],
+                    [
+                        ("x100", Some("price_p1".into())),
+                        ("x500", Some("price_p5".into())),
+                    ],
+                )
+                .unwrap()
+                .with_agency(Some("price_g".into()), Some("price_gy".into()))
+                .unwrap();
+                st.api_url = base;
+                c.stripe = st;
+            })
+            .await;
+            let (_, owner, _) = user(&s, &db).await;
+            assert_eq!(
+                offers(req(&s, Method::GET, "/v1/team/billing", &owner).await),
+                json!(["scheduler", "automation", "agency"])
+            );
+            let before = count("/checkout");
+            checkout(&s, &owner, "agency").await.assert_status_ok();
+            // Yearly unless the owner picks monthly, like the other plans.
+            assert_eq!(
+                form_of("/checkout", before)["line_items[0][price]"],
+                "price_gy"
+            );
+        }
+
+        #[tokio::test]
+        #[serial]
         async fn checkout_goes_to_stripe_with_the_team_and_a_first_trial() {
             let (s, db) = on(true).await;
             let (_, owner, _) = user(&s, &db).await;
@@ -50434,7 +50485,8 @@ mod teams {
             assert!(f["success_url"].ends_with("/billing?checkout=success"));
             assert_eq!(CALLS.lock().unwrap().last().unwrap().1, "sk_test_mock:");
 
-            for bad in ["pro", ""] {
+            // Agency has no prices here, so it cannot be bought and is not offered.
+            for bad in ["pro", "", "agency"] {
                 let res = checkout(&s, &owner, bad).await;
                 assert_eq!(res.status_code(), 422);
                 res.assert_json(&json!({"error": "invalid_plan"}));
@@ -54354,6 +54406,17 @@ mod admin_console {
             ),
             (json!("automation"), json!("active"), json!("comp"))
         );
+        // Agency can be comped before it can be bought: its limits come from its row.
+        assert_eq!(put(json!({"plan": "agency"})).await.status_code(), 204);
+        let b = c.get("/v1/team/billing", &admin).await;
+        assert_eq!(b["plan"]["id"], "agency");
+        assert_eq!(b["plan"]["name"], "Agency");
+        assert_eq!(b["limits"]["accounts"], 100);
+        assert_eq!(b["limits"]["members"], Value::Null);
+        assert_eq!(b["limits"]["inboxes"], 50);
+        assert_eq!(b["limits"]["contacts"], 25000);
+        assert_eq!(b["limits"]["ai_monthly"], 1000);
+        assert_eq!(b["limits"]["automation"], true);
         // Changing the comped plan is allowed.
         assert_eq!(put(json!({"plan": "scheduler"})).await.status_code(), 204);
         assert_eq!(

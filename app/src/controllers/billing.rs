@@ -85,6 +85,8 @@ pub struct Billing {
     /// Whether checkout would start with the 7-day trial: the team never had a plan and this
     /// person has not had a trial in any team.
     pub trial_available: bool,
+    /// The plans checkout can sell now (`scheduler`, `automation`, and `agency` once its prices are set).
+    pub offers: Vec<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -190,6 +192,7 @@ async fn show(State(app): State<AppState>, t: InTeam) -> Response {
     Json(Billing {
         enabled: app.billing_enabled,
         trial_available,
+        offers: app.stripe.offers().into_iter().map(String::from).collect(),
         limits: limits(billing::effective(app.billing_enabled, sub.as_ref())),
         plan: sub.map(|s| Plan {
             id: s.plan_id,

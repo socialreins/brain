@@ -151,6 +151,7 @@ mod m20270165_000001_reply_learning;
 mod m20270166_000001_reply_jobs;
 mod m20270167_000001_reply_languages;
 mod m20270168_000001_account_archives;
+mod m20270169_000001_agency_plan;
 mod url_numbers;
 
 pub struct Migrator;
@@ -310,6 +311,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20270166_000001_reply_jobs::Migration),
             Box::new(m20270167_000001_reply_languages::Migration),
             Box::new(m20270168_000001_account_archives::Migration),
+            Box::new(m20270169_000001_agency_plan::Migration),
             // inject-above (do not remove this comment)
         ]
     }

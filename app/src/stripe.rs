@@ -93,9 +93,49 @@ impl Stripe {
         })
     }
 
-    /// Whether sessions can be made: the key and both prices of every plan.
+    /// The Agency plan's prices (decision 0043), which are optional: both or neither. Until they are
+    /// set the plan is not offered, so checkout of the other two plans is never held up by it.
+    pub fn with_agency(
+        mut self,
+        monthly: Option<String>,
+        yearly: Option<String>,
+    ) -> Result<Self, &'static str> {
+        let (monthly, yearly) = match (monthly, yearly) {
+            (None, None) => return Ok(self),
+            (Some(m), Some(y)) => (m, y),
+            _ => return Err("STRIPE_PRICE_AGENCY and STRIPE_PRICE_AGENCY_YEARLY go together"),
+        };
+        if !monthly.starts_with("price_") || !yearly.starts_with("price_") {
+            return Err("STRIPE_PRICE_AGENCY*: not a Stripe price id (price_...)");
+        }
+        let taken = |p: &str| {
+            self.prices.iter().any(|(_, _, q)| q == p) || self.packs.iter().any(|(_, q)| q == p)
+        };
+        if monthly == yearly || taken(&monthly) || taken(&yearly) {
+            return Err("STRIPE_PRICE_*: two plans, intervals or packs have the same price");
+        }
+        self.prices.push(("agency".into(), "month".into(), monthly));
+        self.prices.push(("agency".into(), "year".into(), yearly));
+        Ok(self)
+    }
+
+    /// Whether sessions can be made: the key and both prices of the Scheduler and Automation plans.
     pub fn configured(&self) -> bool {
-        self.secret.is_some() && self.prices.len() == 4
+        self.secret.is_some()
+            && ["scheduler", "automation"]
+                .iter()
+                .all(|p| self.price_of(p, "month").is_some() && self.price_of(p, "year").is_some())
+    }
+
+    /// The plans a team can buy now: those with a monthly and a yearly price, cheapest first.
+    pub fn offers(&self) -> Vec<&'static str> {
+        if !self.configured() {
+            return Vec::new();
+        }
+        ["scheduler", "automation", "agency"]
+            .into_iter()
+            .filter(|p| self.price_of(p, "month").is_some() && self.price_of(p, "year").is_some())
+            .collect()
     }
 
     /// Whether subscriptions can be read: the key alone.
@@ -352,6 +392,39 @@ mod tests {
             ],
         )
         .unwrap()
+    }
+
+    #[test]
+    fn agency_is_offered_only_with_both_prices_and_never_holds_up_the_others() {
+        let s = stripe();
+        assert_eq!(s.offers(), vec!["scheduler", "automation"]);
+        let both = |m: Option<&str>, y: Option<&str>| {
+            stripe().with_agency(m.map(Into::into), y.map(Into::into))
+        };
+        let on = both(Some("price_g"), Some("price_gy")).unwrap();
+        assert!(on.configured());
+        assert_eq!(on.offers(), vec!["scheduler", "automation", "agency"]);
+        assert_eq!(on.price_of("agency", "year"), Some("price_gy"));
+        assert_eq!(on.plan_of("price_g"), Some("agency"));
+        assert_eq!(both(None, None).unwrap().offers().len(), 2);
+        assert!(both(Some("price_g"), None).is_err());
+        assert!(both(Some("prod_g"), Some("price_gy")).is_err());
+        assert!(both(Some("price_g"), Some("price_g")).is_err());
+        assert!(both(Some("price_a"), Some("price_gy")).is_err());
+        assert!(both(Some("price_p1"), Some("price_gy")).is_err());
+        let none = Stripe::new(
+            Some("sk_test_1".into()),
+            None,
+            [
+                ("scheduler", "month", None),
+                ("automation", "month", None),
+                ("scheduler", "year", None),
+                ("automation", "year", None),
+            ],
+            [("x100", None), ("x500", None)],
+        )
+        .unwrap();
+        assert!(none.offers().is_empty());
     }
 
     #[test]
