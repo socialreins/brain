@@ -50324,7 +50324,28 @@ mod teams {
                 )
                 .route("/v1/customers/{id}", axum::routing::get(read_customer))
                 .route("/v1/checkout/sessions", route(take("/checkout")))
-                .route("/v1/billing_portal/sessions", route(take("/portal")));
+                .route("/v1/billing_portal/sessions", route(take("/portal")))
+                // Our portal configuration: none exists yet, so one is made, and each price has a product.
+                .route(
+                    "/v1/billing_portal/configurations",
+                    axum::routing::get(|| async { AxJson(json!({"data": [], "has_more": false})) })
+                        .post(|Form(form): Form<Vec<(String, String)>>| async move {
+                            CALLS.lock().unwrap().push((
+                                "/portal-config".into(),
+                                String::new(),
+                                form,
+                            ));
+                            AxJson(json!({"id": "bpc_test"}))
+                        }),
+                )
+                .route(
+                    "/v1/prices/{id}",
+                    axum::routing::get(
+                        |axum::extract::Path(id): axum::extract::Path<String>| async move {
+                            AxJson(json!({"id": id, "product": "prod_test"}))
+                        },
+                    ),
+                );
             tokio::spawn(async move { axum::serve(listener, app).await });
             base
         }
@@ -50571,6 +50592,24 @@ mod teams {
             let f = form_of("/portal", n);
             assert_eq!(f["customer"], "cus_9");
             assert!(f["return_url"].ends_with("/billing"));
+            // The portal is ours: an upgrade is invoiced now for the time left, a downgrade or a
+            // shorter interval waits for the period end, and cancelling ends with it.
+            assert_eq!(f["configuration"], "bpc_test");
+            let c = form_of("/portal-config", count("/portal-config") - 1);
+            assert_eq!(
+                c["features[subscription_update][proration_behavior]"],
+                "always_invoice"
+            );
+            assert_eq!(
+                c["features[subscription_update][schedule_at_period_end][conditions][0][type]"],
+                "decreasing_item_amount"
+            );
+            assert_eq!(c["features[subscription_cancel][mode]"], "at_period_end");
+            assert_eq!(
+                c["features[subscription_update][products][0][product]"],
+                "prod_test"
+            );
+            assert!(c["metadata[socialreins]"].starts_with("price_"));
             put_sub(&db, &team, "active", Some("cus_fail")).await;
             let res = portal().await;
             assert_eq!(res.status_code(), 502);
