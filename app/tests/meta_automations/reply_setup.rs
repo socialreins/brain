@@ -739,7 +739,7 @@ async fn a_reply_in_another_script_is_asked_again_and_dropped() {
     let item = e.store_item(&digits(), "love it").await;
     e.put(SETUP, json!({"none": true})).await.assert_status_ok();
     *e.mock.ai_reply.lock().unwrap() = json!([
-        "\u{09A7}\u{09A8}\u{09CD}\u{09AF}\u{09AC}\u{09BE}\u{09A6} \u{09AC}\u{09A8}\u{09CD}\u{09A7}\u{09C1}",
+        "\u{09A7}\u{09A8}\u{09CD}\u{09AF}\u{09AC}\u{09BE}\u{09A6} \u{09AC}\u{09A8}\u{09CD}\u{09A7}\u{09C1}\u{0964}",
         "Thanks!",
         "Glad you like it.",
         "See you soon.",
@@ -782,7 +782,7 @@ async fn a_reply_in_another_script_is_asked_again_and_dropped() {
     assert_eq!(res.status_code(), 200, "{}", res.text());
     let got = res.json::<Value>()["suggestions"].clone();
     assert_eq!(
-        got[0], "\u{09A7}\u{09A8}\u{09CD}\u{09AF}\u{09AC}\u{09BE}\u{09A6} \u{09AC}\u{09A8}\u{09CD}\u{09A7}\u{09C1}",
+        got[0], "\u{09A7}\u{09A8}\u{09CD}\u{09AF}\u{09AC}\u{09BE}\u{09A6} \u{09AC}\u{09A8}\u{09CD}\u{09A7}\u{09C1}\u{0964}",
         "{got}"
     );
     assert_eq!(e.mock.ai_calls.load(Ordering::SeqCst), calls + 1);
