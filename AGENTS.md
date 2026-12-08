@@ -120,7 +120,13 @@ cargo run -p socialreins-brain
   level, the set its post was published from, then a set of the team's own before the default set, then
   the oldest. `GET /v1/team/ai/reply-setup/preview` (`?set=`) answers the team's part of the prompt as
   `ai::team_part` writes it for the real call too, with no model call. The automatic reply
-  (`ai_reply_publicly`) is not gated by setup and does not read the rules yet. The ignored printer
+  (`ai_reply_publicly`) is not gated by setup and does not read the rules yet. Reply languages (decision
+  0040; migration `m20270167`, columns `language` and `extra_languages` on `ai_reply_layers`): English
+  until a team picks a primary language (and up to 5 more) in its `PUT .../reply-setup` (`languages:
+  {primary, extra}`; absent leaves them as they are). A set with no primary language follows the team's;
+  one with its own brings its own list. `ai::language_line` writes the prompt line: a reply is in the
+  commenter's language only when it is an allowed one, else in the primary one. Prompt only, not checked
+  on the answer. The ignored printer
   (`print_the_bank_case`) also prints one prompt with rules and its second ask. The learning run and
   learned lines (decision 0037, step 3; migration `m20270165`, tables `ai_reply_learned_lines` and
   `ai_reply_learning_runs`, both keyed to the level's `ai_reply_layers` row and gone with it):
