@@ -1,7 +1,8 @@
 use std::{process::ExitCode, time::Duration};
 
 use socialreins_brain::{
-    config::Config, connect_when_ready, controllers, mail, publish, scheduler, state::AppState,
+    config::Config, connect_when_ready, controllers, mail, publish, reply_jobs, scheduler,
+    state::AppState,
 };
 use tracing_subscriber::EnvFilter;
 
@@ -51,8 +52,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     .with_graceful_shutdown(shutdown())
     .await?;
     publish::drain().await;
-    // Sign-in links are sent after their 202.
-    mail::drain(Duration::from_secs(20)).await;
+    // Sign-in links are sent after their 202, and replies from the queue after theirs.
+    tokio::join!(
+        mail::drain(Duration::from_secs(20)),
+        reply_jobs::drain(Duration::from_secs(20))
+    );
     Ok(())
 }
 
@@ -73,4 +77,5 @@ async fn shutdown() {
     let term = std::future::pending::<()>();
     tokio::select! { () = ctrl_c => {}, () = term => {} }
     publish::stop();
+    reply_jobs::stop();
 }

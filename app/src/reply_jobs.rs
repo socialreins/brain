@@ -4,6 +4,11 @@
 //! claimed from `queued` to `sending` in one statement, and one that is cut off while sending
 //! (a restart, a crash) becomes `unsure`, never `queued` again. A job nobody picked up (the
 //! instance went away before its task started) is picked up by the sweep.
+use std::{
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    time::Duration,
+};
+
 use axum::body::to_bytes;
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
 use uuid::Uuid;
@@ -21,6 +26,40 @@ const QUEUED_SECONDS: i32 = 45;
 const KEEP_DAYS: i32 = 7;
 /// Jobs one sweep picks up.
 const BATCH: i64 = 20;
+
+/// Sends in progress in this process, and whether shutdown has started: a stopped process
+/// claims no new job (it stays `queued` for the next instance's sweep), and `drain` waits for
+/// the ones sending, so a deploy does not cut a reply off and leave it `unsure`.
+static SENDING: AtomicUsize = AtomicUsize::new(0);
+static STOPPED: AtomicBool = AtomicBool::new(false);
+
+struct Sending;
+
+impl Sending {
+    fn begin() -> Self {
+        SENDING.fetch_add(1, Ordering::SeqCst);
+        Sending
+    }
+}
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        SENDING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Stops claiming jobs. Called when shutdown starts.
+pub fn stop() {
+    STOPPED.store(true, Ordering::SeqCst);
+}
+
+/// Waits until no send is in progress here, at most `limit`.
+pub async fn drain(limit: Duration) {
+    let end = tokio::time::Instant::now() + limit;
+    while SENDING.load(Ordering::SeqCst) > 0 && tokio::time::Instant::now() < end {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
 
 fn stmt(sql: &str, values: impl IntoIterator<Item = sea_orm::Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
@@ -45,6 +84,11 @@ struct Outcome {
 }
 
 async fn run(app: &AppState, id: Uuid) -> Result<(), DbErr> {
+    if STOPPED.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    // Counted before the claim, so a drain that starts now waits for this one.
+    let _sending = Sending::begin();
     let claim = stmt(
         "UPDATE reply_jobs SET state = 'sending', started_at = now() \
          WHERE id = $1 AND state = 'queued' \
@@ -133,4 +177,23 @@ pub async fn sweep(app: &AppState) -> Result<(), DbErr> {
         [KEEP_DAYS.into()],
     );
     app.db.execute_raw(old).await.map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn drain_waits_for_a_send_in_progress_and_gives_up_after_its_limit() {
+        let guard = Sending::begin();
+        let start = tokio::time::Instant::now();
+        drain(Duration::from_millis(300)).await;
+        assert!(start.elapsed() >= Duration::from_millis(300));
+        let waiting = tokio::spawn(drain(Duration::from_secs(5)));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        drop(guard);
+        let start = tokio::time::Instant::now();
+        waiting.await.unwrap();
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
 }
