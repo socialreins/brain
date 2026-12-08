@@ -374,6 +374,55 @@ pub fn language_name(code: &str) -> &str {
         .map_or(code, |(_, n)| n)
 }
 
+/// The writing systems `Languages::allows` tells apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Script {
+    Latin,
+    Arabic,
+    Bengali,
+    Cyrillic,
+    Devanagari,
+    Han,
+    Hangul,
+    Hebrew,
+    Kana,
+    Thai,
+}
+
+/// The script a letter is written in; `None` for one of a script not listed (Greek, say),
+/// which no language of the list uses.
+fn script_of(c: char) -> Option<Script> {
+    Some(match u32::from(c) {
+        0x0041..=0x024F | 0x1E00..=0x1EFF => Script::Latin,
+        0x0400..=0x052F => Script::Cyrillic,
+        0x0590..=0x05FF => Script::Hebrew,
+        0x0600..=0x06FF | 0x0750..=0x077F | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF => Script::Arabic,
+        0x0900..=0x097F => Script::Devanagari,
+        0x0980..=0x09FF => Script::Bengali,
+        0x0E00..=0x0E7F => Script::Thai,
+        0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF => Script::Hangul,
+        0x3040..=0x30FF => Script::Kana,
+        0x3400..=0x4DBF | 0x4E00..=0x9FFF => Script::Han,
+        _ => return None,
+    })
+}
+
+/// The scripts a language is written in.
+fn scripts_of(code: &str) -> &'static [Script] {
+    match code {
+        "ar" | "fa" | "ur" => &[Script::Arabic],
+        "bn" => &[Script::Bengali],
+        "he" => &[Script::Hebrew],
+        "hi" => &[Script::Devanagari],
+        "ja" => &[Script::Han, Script::Kana],
+        "ko" => &[Script::Hangul, Script::Han],
+        "ru" | "uk" => &[Script::Cyrillic],
+        "th" => &[Script::Thai],
+        "zh" => &[Script::Han],
+        _ => &[Script::Latin],
+    }
+}
+
 impl Languages {
     /// The primary language's code: English when none was picked.
     pub fn primary_code(&self) -> &str {
@@ -393,6 +442,26 @@ impl Languages {
             }
         }
         all
+    }
+
+    /// Whether `reply` is written in a script the languages allow: false when more than 30% of
+    /// its letters are in a script none of them uses (a Bengali reply when only English is
+    /// picked, an English one when only Bengali is). A program cannot tell English from French,
+    /// so languages that share a script are not told apart.
+    pub fn allows(&self, reply: &str) -> bool {
+        let allowed: Vec<Script> = self
+            .all()
+            .into_iter()
+            .flat_map(|code| scripts_of(code).iter().copied())
+            .collect();
+        let (mut letters, mut outside) = (0usize, 0usize);
+        for c in reply.chars().filter(|c| c.is_alphabetic()) {
+            letters += 1;
+            if !script_of(c).is_some_and(|s| allowed.contains(&s)) {
+                outside += 1;
+            }
+        }
+        letters == 0 || outside * 10 <= letters * 3
     }
 
     /// The team's languages with a set's on top: a set that picked a primary language brings
@@ -590,17 +659,67 @@ impl Layer {
 
     /// The checked rules `reply` breaks, in the team's words; empty when it keeps them all.
     pub fn broken_by(&self, reply: &str) -> Vec<String> {
-        self.lines
+        let mut broken: Vec<String> = self
+            .lines
             .iter()
             .filter(|l| l.check.as_ref().is_some_and(|c| c.broken_by(reply)))
             .map(|l| l.text.clone())
-            .collect()
+            .collect();
+        if !self.languages.allows(reply) {
+            let names: Vec<&str> = self
+                .languages
+                .all()
+                .into_iter()
+                .map(language_name)
+                .collect();
+            broken.push(format!("Write the reply only in {}", names.join(" or ")));
+        }
+        broken
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn picked(primary: &str, extra: &[&str]) -> Languages {
+        Languages {
+            primary: primary.into(),
+            extra: extra.iter().map(|c| (*c).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn a_reply_in_a_script_nobody_picked_is_not_allowed() {
+        let english = Languages::default();
+        assert!(english.allows("Thanks so much, see you soon!"));
+        assert!(english.allows("Thanks \u{1F64F} @rahim, see https://example.com"));
+        // A Bengali reply when only English is picked, and a name quoted in one is fine.
+        assert!(!english.allows("\u{09A7}\u{09A8}\u{09CD}\u{09AF}\u{09AC}\u{09BE}\u{09A6} \u{09AC}\u{09A8}\u{09CD}\u{09A7}\u{09C1}"));
+        assert!(
+            english.allows("Thanks \u{09B0}\u{09B9}\u{09BF}\u{09AE}, it is great to hear that!")
+        );
+        let bengali = picked("bn", &["en"]);
+        assert!(bengali.allows("\u{09A7}\u{09A8}\u{09CD}\u{09AF}\u{09AC}\u{09BE}\u{09A6}"));
+        assert!(bengali.allows("Thanks a lot"));
+        // Only Bengali picked: an English reply is outside it.
+        assert!(!picked("bn", &[]).allows("Thanks a lot, see you soon"));
+        assert!(
+            picked("ru", &[]).allows("\u{0421}\u{043F}\u{0430}\u{0441}\u{0438}\u{0431}\u{043E}")
+        );
+        assert!(
+            picked("ja", &[]).allows("\u{3042}\u{308A}\u{304C}\u{3068}\u{3046}\u{611F}\u{8B1D}")
+        );
+        // Nothing to judge: no letters.
+        assert!(english.allows("\u{1F44D}\u{1F44D} 100%"));
+    }
+
+    #[test]
+    fn a_layer_names_the_languages_when_a_reply_is_outside_them() {
+        let broken = NOTHING.broken_by("\u{09A7}\u{09A8}\u{09CD}\u{09AF}\u{09AC}\u{09BE}\u{09A6}");
+        assert_eq!(broken, ["Write the reply only in English"]);
+        assert!(NOTHING.broken_by("Thanks!").is_empty());
+    }
 
     fn banned(text: &str) -> Option<Check> {
         Some(Check::BannedText { text: text.into() })
