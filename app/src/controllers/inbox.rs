@@ -473,7 +473,7 @@ pub struct ConversationPage {
     pub has_more: bool,
 }
 
-#[derive(Deserialize, ToSchema)]
+#[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReplyInput {
     /// A public reply for comments and mentions (at most 300 graphemes), a DM in the
@@ -495,7 +495,7 @@ pub struct ReplyInput {
 }
 
 /// The suggestion a reply started from.
-#[derive(Deserialize, ToSchema)]
+#[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReplySuggestion {
     /// The `set_id` the suggestions call answered with the picked suggestion. Without it, the
@@ -507,7 +507,7 @@ pub struct ReplySuggestion {
 }
 
 /// A picture on a reply.
-#[derive(Deserialize, ToSchema)]
+#[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReplyImage {
     /// The `url` of a finished upload of the team (`POST /v1/uploads`): a JPEG, PNG, WebP or
@@ -2760,7 +2760,19 @@ async fn send_reply(
     ItemId(id): ItemId,
     Body(input): Body<ReplyInput>,
 ) -> Response {
-    let item = match find_item(&app.db, t.team.id, id).await {
+    reply_now(&app, t.team.id, t.current.0.id, id, input).await
+}
+
+/// The whole reply, from checks to the item answered: what `POST /inbox-items/{id}/reply` does
+/// at once and what a queued reply does in the background (`reply_jobs`).
+pub(crate) async fn reply_now(
+    app: &AppState,
+    team_id: Uuid,
+    user_id: Uuid,
+    id: Uuid,
+    input: ReplyInput,
+) -> Response {
+    let item = match find_item(&app.db, team_id, id).await {
         Ok(Some(i)) => i,
         Ok(None) => return not_found(),
         Err(e) => return internal(e, "inbox item read"),
@@ -2775,7 +2787,7 @@ async fn send_reply(
     if item.platform != "x" && !inbox::fits_on(&item.platform, via, text) {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_text");
     }
-    if !app.post_limiter.hit(&app.db, t.current.0.id).await {
+    if !app.post_limiter.hit(&app.db, user_id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let account = match social_accounts::Entity::find_by_id(item.social_account_id)
@@ -2797,7 +2809,7 @@ async fn send_reply(
     } else if item.platform != "bluesky" || via != Via::Public {
         return send_error(&InboxError::Invalid("images_not_supported"));
     } else {
-        match inbox::reply_pictures(&app, t.team.id, &images).await {
+        match inbox::reply_pictures(app, team_id, &images).await {
             Ok(p) => p,
             Err(e) => return send_error(&e),
         }
@@ -2827,12 +2839,12 @@ async fn send_reply(
     let claim = input.suggestion.as_ref().map(|s| (s.set_id, s.index));
     let origin = super::ai_settings::origin_of(&app.db, &item, text, claim).await;
     let sent = inbox::send_as_person(
-        &app,
+        app,
         &account,
         &item,
         via,
         text,
-        (t.current.0.id, &pictures),
+        (user_id, &pictures),
         origin,
     )
     .await;
@@ -2853,7 +2865,7 @@ async fn send_reply(
             return internal(e, "inbox conversation done");
         }
     }
-    match find_item(&app.db, t.team.id, id).await {
+    match find_item(&app.db, team_id, id).await {
         Ok(Some(i)) => match item_json(&app.db, i, app.meta.human_agent).await {
             Ok(i) => (StatusCode::CREATED, Json(i)).into_response(),
             Err(e) => internal(e, "inbox item read"),
@@ -2861,6 +2873,136 @@ async fn send_reply(
         Ok(None) => not_found(),
         Err(e) => internal(e, "inbox item read"),
     }
+}
+
+/// A queued reply, as the web app polls it.
+#[derive(Serialize, ToSchema)]
+pub struct ReplyJob {
+    pub id: Uuid,
+    /// The item the reply answers.
+    pub inbox_item_id: Uuid,
+    /// `queued`, `sending`, then `sent`, `failed` (nothing went out) or `unsure` (the send was
+    /// cut off: the reply may be up, so check the conversation before sending again).
+    pub state: String,
+    /// For `failed`: the HTTP status the reply route would have answered (`422`, `429`, ...).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<i32>,
+    /// For `failed` or `unsure`: the code (`too_long`, `meta_failed`, `rate_limited`, ...).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// For `failed` or `unsure`: what to do, in words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// For `sent`: the item as it stands with the reply on it, as the reply route answers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item: Option<Item>,
+}
+
+/// Queues a reply to an item: the same body as `POST /inbox-items/{id}/reply`, answered at once
+/// with `202` and the job (`queued`); a worker sends it, and `GET /reply-jobs/{id}` says how it
+/// went (`sent`, `failed` with the reason, or `unsure`). Every check of the reply route runs in
+/// the worker, so a refusal comes back as a `failed` job, not here. A reply is never sent twice:
+/// `409 reply_in_progress` while another reply to the item is queued or going out.
+#[utoipa::path(post, path = "/inbox-items/{id}/reply-jobs", tag = "inbox", request_body = ReplyInput,
+    params(("id" = String, Path, description = ID_PARAM)),
+    responses((status = 202, body = ReplyJob), (status = 401, body = Error),
+        (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error)))]
+async fn queue_reply(
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    ItemId(id): ItemId,
+    Body(input): Body<ReplyInput>,
+) -> Response {
+    match find_item(&app.db, t.team.id, id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return not_found(),
+        Err(e) => return internal(e, "inbox item read"),
+    }
+    let job = Uuid::now_v7();
+    let Ok(body) = serde_json::to_string(&input) else {
+        return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_text");
+    };
+    let stmt = Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "INSERT INTO reply_jobs (id, team_id, inbox_item_id, user_id, input) \
+         VALUES ($1, $2, $3, $4, CAST($5 AS text)::jsonb)",
+        [
+            job.into(),
+            t.team.id.into(),
+            id.into(),
+            t.current.0.id.into(),
+            body.into(),
+        ],
+    );
+    if let Err(e) = app.db.execute_raw(stmt).await {
+        if e.to_string().contains("reply_jobs_active") {
+            return reply(StatusCode::CONFLICT, "reply_in_progress");
+        }
+        return internal(e, "reply job insert");
+    }
+    crate::reply_jobs::start(&app, job);
+    let queued = ReplyJob {
+        id: job,
+        inbox_item_id: id,
+        state: "queued".into(),
+        status: None,
+        error: None,
+        message: None,
+        item: None,
+    };
+    (StatusCode::ACCEPTED, Json(queued)).into_response()
+}
+
+/// One queued reply of the team: where it stands, and for a refused one why.
+#[utoipa::path(get, path = "/reply-jobs/{id}", tag = "inbox",
+    params(("id" = Uuid, Path, description = "The reply job's id")),
+    responses((status = 200, body = ReplyJob), (status = 401, body = Error),
+        (status = 404, body = Error)))]
+async fn show_reply_job(
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    axum::extract::Path(id): axum::extract::Path<Uuid>,
+) -> Response {
+    let stmt = Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "SELECT inbox_item_id, state, status, error, message FROM reply_jobs \
+         WHERE id = $1 AND team_id = $2",
+        [id.into(), t.team.id.into()],
+    );
+    let row = match app.db.query_one_raw(stmt).await {
+        Ok(Some(r)) => r,
+        Ok(None) => return not_found(),
+        Err(e) => return internal(e, "reply job read"),
+    };
+    let read = || -> Result<ReplyJob, DbErr> {
+        Ok(ReplyJob {
+            id,
+            inbox_item_id: row.try_get("", "inbox_item_id")?,
+            state: row.try_get("", "state")?,
+            status: row.try_get("", "status")?,
+            error: row.try_get("", "error")?,
+            message: row.try_get("", "message")?,
+            item: None,
+        })
+    };
+    let mut job = match read() {
+        Ok(job) => job,
+        Err(e) => return internal(e, "reply job read"),
+    };
+    if job.state == "sent" {
+        // The item with its reply on it, as the reply route answers, so the web app needs no second read.
+        match find_item(&app.db, t.team.id, job.inbox_item_id).await {
+            Ok(Some(i)) => match item_json(&app.db, i, app.meta.human_agent).await {
+                Ok(i) => job.item = Some(i),
+                Err(e) => return internal(e, "inbox item read"),
+            },
+            Ok(None) => {}
+            Err(e) => return internal(e, "inbox item read"),
+        }
+    }
+    Json(job).into_response()
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -3212,6 +3354,8 @@ pub fn api() -> OpenApiRouter<AppState> {
         .routes(routes!(comment_counts))
         .routes(routes!(bulk_change))
         .routes(routes!(bulk_moderate))
+        .routes(routes!(queue_reply))
+        .routes(routes!(show_reply_job))
         .routes(routes!(show_item, change_item))
         .routes(routes!(conversation))
         .routes(routes!(item_replies))

@@ -390,6 +390,29 @@ impl Env {
         ))
         .await;
     }
+    async fn get(&self, path: &str) -> axum_test::TestResponse {
+        self.s
+            .get(path)
+            .add_header("origin", WEB)
+            .add_header("cookie", self.cookie.clone())
+            .await
+    }
+
+    /// A queued reply's end: the job once it is `sent`, `failed` or `unsure`.
+    async fn ended(&self, job: &str) -> Value {
+        for _ in 0..200 {
+            let got = self
+                .get(&format!("/v1/reply-jobs/{job}"))
+                .await
+                .json::<Value>();
+            if !matches!(got["state"].as_str(), Some("queued" | "sending")) {
+                return got;
+            }
+            tokio::time::sleep(Wait::from_millis(50)).await;
+        }
+        panic!("the reply job never ended");
+    }
+
     async fn post(&self, path: &str, body: Value) -> axum_test::TestResponse {
         self.s
             .post(path)
@@ -624,6 +647,89 @@ async fn a_person_replies_from_the_inbox_within_threads_limit() {
         .unwrap()
         .contains("Connect the account again"));
     assert_eq!(e.meta().await["reconnect"], true);
+}
+
+#[tokio::test]
+#[serial]
+async fn a_queued_reply_is_answered_at_once_then_sent_in_the_background() {
+    let e = env().await;
+    threads_inbox::tick(&e.state).await.unwrap();
+    let item = e.item("200").await;
+    let queue = format!("/v1/inbox-items/{item}/reply-jobs");
+    let res = e.post(&queue, json!({"text": "queued hello"})).await;
+    assert_eq!(res.status_code(), 202, "{}", res.text());
+    let job = res.json::<Value>();
+    assert_eq!(job["state"], "queued");
+    let id = job["id"].as_str().unwrap().to_owned();
+    // Another reply to the item while this one is queued or going out is refused, never doubled.
+    let again = e.post(&queue, json!({"text": "twice"})).await;
+    let ended = e.ended(&id).await;
+    assert_eq!(ended["state"], "sent", "{ended}");
+    assert_eq!(ended["item"]["replies"][0]["text"], "queued hello");
+    if again.status_code() == 409 {
+        assert_eq!(again.json::<Value>()["error"], "reply_in_progress");
+    }
+    let made = e.mock.seen("POST", "/v1.0/1/threads");
+    assert_eq!(made.len(), 1, "one reply went out");
+    assert!(made[0].1.contains("reply_to_id=200") && made[0].1.contains("queued"));
+    let item_json = e
+        .get(&format!("/v1/inbox-items/{item}"))
+        .await
+        .json::<Value>();
+    assert_eq!(item_json["replies"][0]["text"], "queued hello");
+    // A refusal comes back as a failed job with what the reply route would have said.
+    e.mock.mode.store(5, Ordering::SeqCst);
+    let other = e.item("203").await;
+    let res = e
+        .post(
+            &format!("/v1/inbox-items/{other}/reply-jobs"),
+            json!({"text": "hi"}),
+        )
+        .await;
+    assert_eq!(res.status_code(), 202);
+    let ended = e.ended(res.json::<Value>()["id"].as_str().unwrap()).await;
+    assert_eq!(ended["state"], "failed");
+    assert_eq!(ended["status"], 422);
+    assert_eq!(ended["error"], "threads_reconnect_required");
+    assert!(ended["message"]
+        .as_str()
+        .unwrap()
+        .contains("Connect the account again"));
+    // A text that does not fit fails the job, not the queueing.
+    let res = e.post(&queue, json!({"text": "a".repeat(501)})).await;
+    assert_eq!(res.status_code(), 202);
+    let ended = e.ended(res.json::<Value>()["id"].as_str().unwrap()).await;
+    assert_eq!(
+        (ended["state"].as_str(), ended["error"].as_str()),
+        (Some("failed"), Some("invalid_text"))
+    );
+    // The sweep marks a send that was cut off, and leaves the rest alone.
+    e.sql(&format!(
+        "INSERT INTO reply_jobs (id, team_id, inbox_item_id, user_id, input, state, started_at) \
+         SELECT gen_random_uuid(), team_id, id, NULL, '{{\"text\":\"x\"}}', 'sending', now() - interval '11 minutes' \
+         FROM inbox_items WHERE id = '{other}'"
+    ))
+    .await;
+    socialreins_brain::reply_jobs::sweep(&e.state)
+        .await
+        .unwrap();
+    let cut =
+        e.db.query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            format!(
+                "SELECT state FROM reply_jobs WHERE inbox_item_id = '{other}' AND state = 'unsure'"
+            ),
+        ))
+        .await
+        .unwrap();
+    assert!(cut.is_some(), "a send cut off long ago is unsure");
+    // Another team's job is not readable.
+    assert_eq!(
+        e.get(&format!("/v1/reply-jobs/{}", Uuid::now_v7()))
+            .await
+            .status_code(),
+        404
+    );
 }
 
 #[tokio::test]

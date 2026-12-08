@@ -193,6 +193,18 @@ pub fn spawn(app: AppState) {
             tracing::warn!(error = %e, "webhook tick failed");
         }
     });
+    // Replies queued from the web app: jobs nobody picked up are run, cut-off sends are marked
+    // unsure (`reply_jobs`).
+    start(
+        "reply jobs",
+        Duration::from_secs(30),
+        &app,
+        |app| async move {
+            if let Err(e) = crate::reply_jobs::sweep(&app).await {
+                tracing::error!(error = %e, "reply job sweep failed");
+            }
+        },
+    );
     // The learning run for AI replies, for the teams whose schedule is due (`reply_learning`).
     start(
         "reply learning",
