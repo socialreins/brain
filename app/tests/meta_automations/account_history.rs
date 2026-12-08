@@ -12,7 +12,7 @@ use super::support::*;
 /// Items on the account, as the team's inbox holds them.
 async fn items(e: &Env, account: uuid::Uuid) -> i64 {
     e.count(&format!(
-        "SELECT count(*) FROM inbox_items WHERE social_account_id = '{account}'"
+        "SELECT count(*) AS n FROM inbox_items WHERE social_account_id = '{account}'"
     ))
     .await
 }
@@ -47,7 +47,7 @@ async fn the_same_account_connected_again_gets_its_history_back() {
     assert_eq!(items(&e, e.account.id).await, 0);
     assert_eq!(
         e.count(&format!(
-            "SELECT count(*) FROM account_archives WHERE team_id = '{}'",
+            "SELECT count(*) AS n FROM account_archives WHERE team_id = '{}'",
             e.team
         ))
         .await,
@@ -60,7 +60,7 @@ async fn the_same_account_connected_again_gets_its_history_back() {
     assert_eq!(items(&e, again.id).await, 1);
     let back = e
         .count(&format!(
-            "SELECT count(*) FROM inbox_items WHERE id = '{}' AND social_account_id = '{}' \
+            "SELECT count(*) AS n FROM inbox_items WHERE id = '{}' AND social_account_id = '{}' \
              AND replied_at IS NOT NULL",
             item.id, again.id
         ))
@@ -68,7 +68,7 @@ async fn the_same_account_connected_again_gets_its_history_back() {
     assert_eq!(back, 1);
     let replies = e
         .count(&format!(
-            "SELECT count(*) FROM inbox_replies WHERE inbox_item_id = '{}'",
+            "SELECT count(*) AS n FROM inbox_replies WHERE inbox_item_id = '{}'",
             item.id
         ))
         .await;
@@ -76,7 +76,7 @@ async fn the_same_account_connected_again_gets_its_history_back() {
     if let Some(contact) = contact {
         let n = e
             .count(&format!(
-                "SELECT count(*) FROM contacts WHERE id = '{contact}'"
+                "SELECT count(*) AS n FROM contacts WHERE id = '{contact}'"
             ))
             .await;
         assert_eq!(n, 1);
@@ -84,7 +84,7 @@ async fn the_same_account_connected_again_gets_its_history_back() {
     // The snapshot is used up.
     assert_eq!(
         e.count(&format!(
-            "SELECT count(*) FROM account_archives WHERE team_id = '{}'",
+            "SELECT count(*) AS n FROM account_archives WHERE team_id = '{}'",
             e.team
         ))
         .await,
@@ -114,7 +114,7 @@ async fn another_account_or_an_old_snapshot_gets_nothing() {
     account_archive::purge(&e.state).await.unwrap();
     assert_eq!(
         e.count(&format!(
-            "SELECT count(*) FROM account_archives WHERE team_id = '{}'",
+            "SELECT count(*) AS n FROM account_archives WHERE team_id = '{}'",
             e.team
         ))
         .await,
@@ -129,7 +129,7 @@ async fn an_account_with_no_history_keeps_nothing() {
     disconnect(&e).await;
     assert_eq!(
         e.count(&format!(
-            "SELECT count(*) FROM account_archives WHERE team_id = '{}'",
+            "SELECT count(*) AS n FROM account_archives WHERE team_id = '{}'",
             e.team
         ))
         .await,
