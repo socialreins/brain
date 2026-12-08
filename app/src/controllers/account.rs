@@ -334,6 +334,8 @@ pub const NOT_EXPORTED: &[&str] = &[
     "post_metrics",
     "bio_handle_history",
     "post_notices",
+    // The reply queue: jobs live 7 days, and the reply itself is exported with its item.
+    "reply_jobs",
     "saved_views",
     "subscribers",
     "task_digests",

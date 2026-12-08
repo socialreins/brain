@@ -275,6 +275,16 @@ fn facebook_comment(v: &Value, entry_time: Option<i64>) -> Option<Fresh> {
     let from = &v["from"];
     let parent = sid(&v["parent_id"]).unwrap_or_else(|| post.clone());
     let attachments = comment_attachments(v);
+    let text = comment_body(v, &attachments);
+    if text.is_empty() {
+        // Facebook sent neither words nor a file (a sticker or an emoji may come this way): the
+        // field names are logged, never their values, to learn what such a comment carries.
+        let keys: Vec<&String> = v
+            .as_object()
+            .map(|o| o.keys().collect())
+            .unwrap_or_default();
+        tracing::info!(?keys, "facebook comment with no text and no file");
+    }
     Some(Fresh {
         kind: "comment",
         remote_id: id,
@@ -289,7 +299,7 @@ fn facebook_comment(v: &Value, entry_time: Option<i64>) -> Option<Fresh> {
             display_name: sid(&from["name"]),
             ..Author::default()
         },
-        text: comment_body(v, &attachments),
+        text,
         at: at(v["created_time"].as_i64().or(entry_time), None),
         permalink: Some(format!("https://www.facebook.com/{post}")),
         attachments,

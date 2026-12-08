@@ -148,6 +148,7 @@ mod m20270162_000001_short_links;
 mod m20270163_000001_kept_pictures;
 pub mod m20270164_000001_reply_setup;
 mod m20270165_000001_reply_learning;
+mod m20270166_000001_reply_jobs;
 mod url_numbers;
 
 pub struct Migrator;
@@ -304,6 +305,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20270163_000001_kept_pictures::Migration),
             Box::new(m20270164_000001_reply_setup::Migration),
             Box::new(m20270165_000001_reply_learning::Migration),
+            Box::new(m20270166_000001_reply_jobs::Migration),
             // inject-above (do not remove this comment)
         ]
     }
