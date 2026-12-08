@@ -899,6 +899,47 @@ pub async fn moderate(
     Ok(Ok(()))
 }
 
+/// Whether a Facebook or Instagram comment is still on the network, asked of Meta with the
+/// account's token: `Some(false)` only when Meta says the comment does not exist, `None` when it
+/// cannot be told (not a comment of Meta's, a dead token, Meta out of reach).
+pub async fn still_there(
+    app: &AppState,
+    account: &social_accounts::Model,
+    item: &inbox_items::Model,
+) -> Option<bool> {
+    let meta = matches!(item.platform.as_str(), "facebook" | "instagram");
+    if !meta || item.kind != "comment" {
+        return None;
+    }
+    if item.moderation["deleted"].as_bool() == Some(true) {
+        return Some(false);
+    }
+    let token = inbox::secret(app, account)?;
+    match app
+        .meta
+        .history(&token, &item.remote_id, &[("fields", "id")])
+        .await
+    {
+        Ok(_) => Some(true),
+        Err(InboxError::Invalid("not_found")) => Some(false),
+        Err(e) => {
+            flag_reconnect_if_dead(app, account, &e).await;
+            None
+        }
+    }
+}
+
+/// A comment Meta no longer has: kept as deleted and `done`, as when a person deletes it here,
+/// so it leaves the open list and takes no reply.
+pub async fn settle_gone(app: &AppState, item: &inbox_items::Model) -> Result<(), DbErr> {
+    let stmt = sql(
+        "UPDATE inbox_items SET moderation = moderation || '{\"deleted\": true}'::jsonb, \
+         state = 'done', ai_draft = NULL WHERE id = $1",
+        vec![item.id.into()],
+    );
+    app.db.execute_raw(stmt).await.map(|_| ())
+}
+
 /// A token Meta refused: the account needs connecting again, which Home and Accounts then say.
 pub async fn flag_reconnect_if_dead(
     app: &AppState,
