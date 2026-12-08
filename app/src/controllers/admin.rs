@@ -942,7 +942,7 @@ async fn comp_plan(
     if !current.recent() {
         return reply(StatusCode::FORBIDDEN, "reauth_required");
     }
-    if !matches!(body.plan.as_str(), "scheduler" | "automation") {
+    if !matches!(body.plan.as_str(), "scheduler" | "automation" | "agency") {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_plan");
     }
     let done = async {

@@ -363,6 +363,10 @@ impl Config {
                     ("x100", var("STRIPE_PRICE_X100")),
                     ("x500", var("STRIPE_PRICE_X500")),
                 ],
+            )?
+            .with_agency(
+                var("STRIPE_PRICE_AGENCY"),
+                var("STRIPE_PRICE_AGENCY_YEARLY"),
             )?,
             ai: {
                 let mut ai = crate::ai::Ai::new(var("ANTHROPIC_API_KEY"))?;
