@@ -214,6 +214,11 @@ pub struct Item {
     /// Messenger and Instagram: the reactions people put on the message, one each, oldest first;
     /// empty elsewhere, since Meta sends none on a comment.
     pub reactions: Vec<Reaction>,
+    /// Facebook and Instagram DMs: the emoji the account reacted to the message with, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub my_reaction: Option<String>,
+    /// Whether `POST /inbox-items/{id}/reaction` applies: a person's DM on Facebook or Instagram.
+    pub can_react: bool,
     /// The author's contact (`GET /contacts/{id}`).
     pub contact_id: Option<Uuid>,
     /// The contact's `number`.
@@ -1037,6 +1042,8 @@ pub(super) async fn items_json(
             inbox_ids: held.remove(&i.id).unwrap_or_default(),
             replies: by_item.remove(&i.id).unwrap_or_default(),
             reactions: by_reaction.remove(&i.id).unwrap_or_default(),
+            my_reaction: meta_inbox::my_reaction(&i),
+            can_react: meta_inbox::reactable(&i),
             id: i.id,
             number: i.number,
             social_account_id: i.social_account_id,
@@ -3176,6 +3183,69 @@ async fn moderate_item(
 
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+pub struct ReactionInput {
+    /// The emoji to react with (one to twelve characters, no letters or digits); a new one
+    /// replaces the old. `null` takes the reaction back.
+    pub emoji: Option<String>,
+}
+
+/// Reacts to a person's DM on Facebook or Instagram as the account with an emoji, or takes the
+/// reaction back (Meta's Send API `react` and `unreact`, `pages_messaging` and
+/// `instagram_manage_messages`). Every member; at most 60 a minute per user, shared with
+/// moderation. `200` with the item (`my_reaction`). `422` with `invalid_emoji`, `not_supported`
+/// for an item that is not such a DM, or a Meta refusal worded as for a reply
+/// (`meta_reconnect_required`, `meta_denied`, `meta_failed`), or `429`.
+#[utoipa::path(post, path = "/inbox-items/{id}/reaction", tag = "inbox",
+    request_body = ReactionInput, params(("id" = String, Path, description = ID_PARAM)),
+    responses((status = 200, body = Item), (status = 401, body = Error),
+        (status = 404, body = Error), (status = 422, body = Error), (status = 429, body = Error)))]
+async fn react_item(
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    ItemId(id): ItemId,
+    Body(input): Body<ReactionInput>,
+) -> Response {
+    let emoji = input.emoji.as_deref().map(str::trim);
+    if emoji.is_some_and(|e| !meta_inbox::valid_emoji(e)) {
+        return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_emoji");
+    }
+    let item = match find_item(&app.db, t.team.id, id).await {
+        Ok(Some(i)) => i,
+        Ok(None) => return not_found(),
+        Err(e) => return internal(e, "inbox item read"),
+    };
+    if !meta_inbox::reactable(&item) {
+        return reply(StatusCode::UNPROCESSABLE_ENTITY, "not_supported");
+    }
+    let account = match social_accounts::Entity::find_by_id(item.social_account_id)
+        .one(&app.db)
+        .await
+    {
+        Ok(Some(a)) => a,
+        Ok(None) => return not_found(),
+        Err(e) => return internal(e, "account read"),
+    };
+    if !app.moderate_limiter.hit(&app.db, t.current.0.id).await {
+        return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+    }
+    match meta_inbox::react(&app, &account, &item, emoji).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return send_error(&e),
+        Err(e) => return internal(e, "inbox reaction"),
+    }
+    match find_item(&app.db, t.team.id, id).await {
+        Ok(Some(i)) => match item_json(&app.db, i, app.meta.human_agent).await {
+            Ok(i) => Json(i).into_response(),
+            Err(e) => internal(e, "inbox item read"),
+        },
+        Ok(None) => not_found(),
+        Err(e) => internal(e, "inbox item read"),
+    }
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct BulkModerateInput {
     /// The items to moderate: 1 to 200 ids, once each, all of the team's.
     pub ids: Vec<Uuid>,
@@ -3449,6 +3519,7 @@ pub fn api() -> OpenApiRouter<AppState> {
         .routes(routes!(thread))
         .routes(routes!(send_reply))
         .routes(routes!(moderate_item))
+        .routes(routes!(react_item))
 }
 
 #[cfg(test)]

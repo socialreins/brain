@@ -285,6 +285,16 @@ fn graph_id(id: &str) -> bool {
     !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit() || b == b'_')
 }
 
+/// A message id as Meta writes it (`m_` and URL-safe base64): letters, digits, `_`, `-`, `=`,
+/// `.` and `:`, up to 400 of them.
+fn message_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 400
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'=' | b'.' | b':'))
+}
+
 fn text(v: &Value) -> Option<String> {
     v.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
 }
@@ -1083,6 +1093,40 @@ impl Meta {
         let form = [
             ("recipient", recipient.as_str()),
             ("sender_action", "mark_seen"),
+        ];
+        let path = format!("{page}/messages");
+        self.inbox_call(Method::POST, &path, token, Some(&form))
+            .await
+            .map(|_| ())
+    }
+
+    /// Reacts to a message of `person` with `emoji`, or takes the reaction back with `None`:
+    /// the Send API's `sender_action` `react` (a new emoji replaces the old one) or `unreact`
+    /// on `{page}/messages`, for Messenger and, through the linked Page, Instagram
+    /// (`pages_messaging`, `instagram_manage_messages`). Once, never retried.
+    pub async fn react(
+        &self,
+        page: &str,
+        token: &str,
+        (person, message): (&str, &str),
+        emoji: Option<&str>,
+    ) -> Result<(), InboxError> {
+        if !graph_id(page) || !graph_id(person) || !message_id(message) {
+            return Err(InboxError::Invalid("not_repliable"));
+        }
+        let recipient = serde_json::json!({ "id": person }).to_string();
+        let mut payload = serde_json::json!({ "message_id": message });
+        if let Some(emoji) = emoji {
+            payload["reaction"] = emoji.into();
+        }
+        let payload = payload.to_string();
+        let form = [
+            ("recipient", recipient.as_str()),
+            (
+                "sender_action",
+                if emoji.is_some() { "react" } else { "unreact" },
+            ),
+            ("payload", payload.as_str()),
         ];
         let path = format!("{page}/messages");
         self.inbox_call(Method::POST, &path, token, Some(&form))
