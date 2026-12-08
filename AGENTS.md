@@ -125,8 +125,11 @@ cargo run -p socialreins-brain
   until a team picks a primary language (and up to 5 more) in its `PUT .../reply-setup` (`languages:
   {primary, extra}`; absent leaves them as they are). A set with no primary language follows the team's;
   one with its own brings its own list. `ai::language_line` writes the prompt line: a reply is in the
-  commenter's language only when it is an allowed one, else in the primary one. Prompt only, not checked
-  on the answer. The automatic AI steps (`automations::ai_write`) get the same languages through
+  commenter's language only when it is an allowed one, else in the primary one. The answer is checked by script
+  (`Languages::allows`, inside `Layer::broken_by`): more than 30% of its letters in a script none
+  of the languages uses (Bengali when only English is picked, English when only Bengali is) counts
+  as a broken rule, so the suggestions are asked again once and then dropped. Languages that share a
+  script (English and French) are not told apart; the automatic AI steps are not checked. The automatic AI steps (`automations::ai_write`) get the same languages through
   `ai::language_rule`, unless the owner's own prompt names a language. The ignored printer
   (`print_the_bank_case`) also prints one prompt with rules and its second ask. The learning run and
   learned lines (decision 0037, step 3; migration `m20270165`, tables `ai_reply_learned_lines` and

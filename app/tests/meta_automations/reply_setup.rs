@@ -730,6 +730,64 @@ async fn a_reply_that_breaks_a_checked_rule_is_asked_again_once_then_dropped() {
     assert_eq!(e.count_hits(&bucket).await, 2, "given back");
 }
 
+/// A reply in a script none of the picked languages uses breaks a rule like a checked one: it is
+/// asked for again once (naming the languages) and what breaks it again is dropped.
+#[tokio::test]
+#[serial]
+async fn a_reply_in_another_script_is_asked_again_and_dropped() {
+    let e = team("suggest").await;
+    let item = e.store_item(&digits(), "love it").await;
+    e.put(SETUP, json!({"none": true})).await.assert_status_ok();
+    *e.mock.ai_reply.lock().unwrap() = json!([
+        "\u{09A7}\u{09A8}\u{09CD}\u{09AF}\u{09AC}\u{09BE}\u{09A6} \u{09AC}\u{09A8}\u{09CD}\u{09A7}\u{09C1}\u{0964}",
+        "Thanks!",
+        "Glad you like it.",
+        "See you soon.",
+        "Come by any day."
+    ])
+    .to_string();
+    let res = suggest(&e, item.id).await;
+    assert_eq!(res.status_code(), 200, "{}", res.text());
+    let got = res.json::<Value>()["suggestions"].clone();
+    assert_eq!(
+        got,
+        json!([
+            "Thanks!",
+            "Glad you like it.",
+            "See you soon.",
+            "Come by any day."
+        ]),
+        "English only: the Bengali one is gone"
+    );
+    assert_eq!(
+        e.mock.ai_calls.load(Ordering::SeqCst),
+        2,
+        "asked again once"
+    );
+    let (_, user) = asked(&e);
+    assert!(
+        user.contains("broke=\"Write the reply only in English\""),
+        "{user}"
+    );
+
+    // Bengali picked beside English: the same answer is fine in one call.
+    e.put(
+        SETUP,
+        json!({"none": true, "languages": {"primary": "bn", "extra": ["en"]}}),
+    )
+    .await
+    .assert_status_ok();
+    let calls = e.mock.ai_calls.load(Ordering::SeqCst);
+    let res = suggest(&e, item.id).await;
+    assert_eq!(res.status_code(), 200, "{}", res.text());
+    let got = res.json::<Value>()["suggestions"].clone();
+    assert_eq!(
+        got[0], "\u{09A7}\u{09A8}\u{09CD}\u{09AF}\u{09AC}\u{09BE}\u{09A6} \u{09AC}\u{09A8}\u{09CD}\u{09A7}\u{09C1}\u{0964}",
+        "{got}"
+    );
+    assert_eq!(e.mock.ai_calls.load(Ordering::SeqCst), calls + 1);
+}
+
 /// A set can switch Comment replies on or off for itself. Switched on, it needs its own setup
 /// first, and the error names the set.
 #[tokio::test]
