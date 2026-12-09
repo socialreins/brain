@@ -46,6 +46,8 @@ pub struct AppState {
     pub mcp_oauth_limiter: Arc<RateLimiter>,
     pub brain_url: String,
     pub web_url: String,
+    /// `SHORT_LINK_BASE`: a short link is `<this>/l/<code>` (`short_links.rs`).
+    pub short_link_base: String,
     /// `CORS_ORIGINS`: the web app's origins, the only ones that may call its state-changing
     /// `/auth` endpoints.
     pub web_origins: Vec<HeaderValue>,
@@ -76,6 +78,9 @@ pub struct AppState {
     pub page_limiter: Arc<RateLimiter>,
     /// A link in bio's redirect (`/public/bio/{handle}/go/{link}`), per IP.
     pub bio_go_limiter: Arc<RateLimiter>,
+    /// Where a short link goes (`/public/short-links/{code}`), per IP; the web server's own
+    /// calls (`is_web_server`) are left out.
+    pub short_link_limiter: Arc<RateLimiter>,
     /// Client review links (`controllers/review.rs`): a visitor's reads and answers per IP, a
     /// link's own reads and answers per hour, and a person's new links per hour.
     pub review_read_limiter: Arc<RateLimiter>,
@@ -110,6 +115,7 @@ pub struct AppState {
     pub youtube: crate::connectors::youtube::YouTube,
     pub x: crate::connectors::x::X,
     pub tiktok: crate::connectors::tiktok::TikTok,
+    pub telegram: crate::connectors::telegram::Telegram,
     pub pinterest: crate::connectors::pinterest::Pinterest,
     pub mastodon: crate::connectors::mastodon::Mastodon,
     /// The Meta app for connecting, and its two publishers.
@@ -152,6 +158,7 @@ impl AppState {
             mcp_oauth_limiter: Arc::new(RateLimiter::per_minute("mcp-oauth", 20)),
             brain_url: config.brain_url.clone(),
             web_url: config.web_url.clone(),
+            short_link_base: config.short_link_base.clone(),
             web_origins: config.cors_origins.clone(),
             webauthn: config.webauthn.clone(),
             registration_disabled: config.registration_disabled,
@@ -177,6 +184,7 @@ impl AppState {
             )),
             page_limiter: Arc::new(RateLimiter::per_minute("page", 120)),
             bio_go_limiter: Arc::new(RateLimiter::per_minute("bio-go", 60)),
+            short_link_limiter: Arc::new(RateLimiter::per_minute("short-link", 120)),
             review_read_limiter: Arc::new(RateLimiter::per_minute("review-read", 60)),
             review_decide_limiter: Arc::new(RateLimiter::per_minute("review-decide", 20)),
             review_link_read_limiter: Arc::new(RateLimiter::new(
@@ -212,6 +220,7 @@ impl AppState {
             youtube: config.youtube.clone(),
             x: config.x.clone(),
             tiktok: config.tiktok.clone(),
+            telegram: config.telegram.clone(),
             pinterest: config.pinterest.clone(),
             mastodon: config.mastodon.clone(),
             meta: config.meta.clone(),

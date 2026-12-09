@@ -28,8 +28,9 @@ pub const MAX_TEXT_CHARS: usize = 5000;
 /// Most characters a rewrite may be asked for; a larger limit from the composer is held to it.
 const MAX_LIMIT: usize = 5000;
 /// The networks the composer posts to.
-const PLATFORMS: [&str; 10] = [
+const PLATFORMS: [&str; 11] = [
     "bluesky",
+    "telegram",
     "threads",
     "linkedin",
     "facebook",

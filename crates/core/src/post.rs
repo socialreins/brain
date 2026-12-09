@@ -50,6 +50,15 @@ pub const X_MAX_WEIGHT: usize = 280;
 /// account it goes to has no long posts.
 pub const X_MAX_LONG_WEIGHT: usize = 25_000;
 pub const X_MAX_MEDIA: usize = 4;
+/// Telegram (the Bot API): a message of 4096 characters (`telegram_length`), alone or with one
+/// photo or video, or an album of 2 to 10 of them. With media the text is its caption, which
+/// takes 1024; a longer one goes out as a message of its own, a reply to the media, so the
+/// text limit is the same either way. A photo uploads up to 10 MB and a video up to 50 MB.
+pub const TELEGRAM_MAX_CHARS: usize = 4096;
+pub const TELEGRAM_MAX_CAPTION: usize = 1024;
+pub const TELEGRAM_MAX_MEDIA: usize = 10;
+pub const TELEGRAM_MAX_PHOTO_BYTES: u64 = 10_000_000;
+pub const TELEGRAM_MAX_VIDEO_BYTES: u64 = 50_000_000;
 /// First comment limits, in characters. Meta, LinkedIn and Google document none for comments
 /// through their APIs (Google only answers `commentTextTooLong`), so these are the figures the
 /// platforms are widely reported to enforce; a comment over a real limit is refused at
@@ -295,6 +304,13 @@ pub fn web_url(url: &str) -> bool {
             .is_some_and(|rest| https_url(&format!("https://{rest}")))
 }
 
+/// What Telegram counts against its message and caption limits. Its API says "characters"
+/// and measures text in UTF-16 code units everywhere it gives an offset or a length, so that is
+/// what is counted here: never fewer than Telegram counts, and an emoji is two.
+pub fn telegram_length(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
 /// A YouTube post's `(title, description)`: the body's first line, and the rest, both trimmed.
 pub fn youtube_text(body: &str) -> (&str, &str) {
     let body = body.trim();
@@ -434,7 +450,7 @@ pub fn threads_length(text: &str) -> usize {
 }
 
 /// Checks a post for `platform` (`bluesky`, `threads`, `linkedin`, `facebook`, `instagram`,
-/// `youtube`, `x`, `tiktok`, `pinterest` or `mastodon`, the ones that publish today).
+/// `youtube`, `x`, `tiktok`, `pinterest`, `telegram` or `mastodon`, the ones that publish today).
 pub fn validate(platform: &str, body: &str, media: &[String]) -> Result<(), Invalid> {
     first(check(platform, body, media), |p| p.invalid)
 }
@@ -466,6 +482,14 @@ pub fn check(platform: &str, body: &str, media: &[String]) -> Vec<Problem> {
         "linkedin" => (chars(LINKEDIN_MAX_CHARS), LINKEDIN_MAX_MEDIA),
         "facebook" => (chars(FACEBOOK_MAX_CHARS), FACEBOOK_MAX_MEDIA),
         "instagram" => (chars(INSTAGRAM_MAX_CHARS), INSTAGRAM_MAX_MEDIA),
+        "telegram" => (
+            vec![(
+                telegram_length(body),
+                TELEGRAM_MAX_CHARS,
+                "UTF-16 code units",
+            )],
+            TELEGRAM_MAX_MEDIA,
+        ),
         "x" => (
             vec![(
                 x_weight(body),
@@ -633,6 +657,7 @@ pub const MAX_VIDEO_BYTES: u64 = 1 << 30;
 /// LinkedIn, TikTok, Threads) or none this code could check (Facebook, Instagram), so brain's
 /// cap is theirs.
 pub const VIDEO_LIMITS: &[(&str, &str, u64)] = &[
+    ("telegram", "Telegram", TELEGRAM_MAX_VIDEO_BYTES),
     ("bluesky", "Bluesky", 100_000_000),
     ("x", "X", 512_000_000),
     ("mastodon", "Mastodon", MASTODON_MAX_VIDEO_BYTES),
@@ -661,6 +686,8 @@ pub const X_MAX_GIF_BYTES: u64 = 15_000_000;
 /// never re-encoded (it would lose its animation), so its limit still refuses it, and so is an
 /// animated WebP or PNG.
 pub const IMAGE_LIMITS: &[(&str, &str, u64, u32)] = &[
+    // Telegram also wants a photo's width and height to add up to 10000 at most.
+    ("telegram", "Telegram", TELEGRAM_MAX_PHOTO_BYTES, 5000),
     ("bluesky", "Bluesky", BLUESKY_MAX_IMAGE_BYTES, 2000),
     ("x", "X", X_MAX_IMAGE_BYTES, u32::MAX),
     ("mastodon", "Mastodon", MASTODON_MAX_IMAGE_BYTES, u32::MAX),
@@ -707,6 +734,13 @@ fn media_types(platform: &str) -> (&'static [&'static str], &'static str) {
             "a JPEG, PNG or WebP image or an MP4 or MOV video",
         ),
         "youtube" => (&[MP4, MOV], "an MP4 or MOV video"),
+        // Publishing turns WebP images into JPEGs for Telegram. Its clients play MPEG4 videos
+        // and may show another format as a file, so only MP4 is a video here; a GIF would go
+        // out as a still photo, so it is not taken.
+        "telegram" => (
+            &[JPEG, PNG, WEBP, MP4],
+            "a JPEG, PNG or WebP image or an MP4 video",
+        ),
         // Publishing turns WebP images into JPEGs for Pinterest.
         "pinterest" => (
             &[JPEG, PNG, WEBP, MP4, MOV],
@@ -762,6 +796,10 @@ fn alone(platform: &str, t: &str) -> Option<&'static str> {
 /// platform's limit (`IMAGE_LIMITS`). An animated one is never shrunk, so that limit holds.
 fn size_limit(platform: &str, t: &str, animated: bool) -> (u64, &'static str) {
     match platform {
+        "telegram" if animated => (TELEGRAM_MAX_PHOTO_BYTES, "Telegram's limit for a photo"),
+        "telegram" if t.starts_with("video/") => {
+            (video_bytes(platform), "Telegram's limit for a video")
+        }
         "bluesky" if t == GIF => (BLUESKY_MAX_IMAGE_BYTES, "Bluesky's limit for a GIF"),
         "x" if t == GIF => (X_MAX_GIF_BYTES, "X's limit for a GIF"),
         "bluesky" if animated => (
@@ -1274,6 +1312,83 @@ mod tests {
             normal_alt(1, &strs(&["\ta\tb\u{b}c\rd\n"])),
             strs(&["a b c d"])
         );
+    }
+
+    #[test]
+    fn telegram_takes_4096_characters_and_an_album_of_ten_photos_and_videos() {
+        let media = |n: usize| vec!["https://a.example/1.jpg".to_owned(); n];
+        assert_eq!(telegram_length("héllo"), 5);
+        // An emoji outside the basic plane is two UTF-16 code units.
+        assert_eq!(telegram_length("a\u{1F600}"), 3);
+        assert_eq!(validate("telegram", &"a".repeat(4096), &[]), Ok(()));
+        assert_eq!(
+            validate("telegram", &"a".repeat(4097), &[]),
+            Err(Invalid::TooLong)
+        );
+        assert_eq!(
+            validate("telegram", &"\u{1F600}".repeat(2049), &[]),
+            Err(Invalid::TooLong)
+        );
+        // With media the limit is the same: a caption over 1024 follows as its own message.
+        assert_eq!(validate("telegram", &"a".repeat(4096), &media(1)), Ok(()));
+        assert_eq!(
+            validate("telegram", &"a".repeat(4097), &media(3)),
+            Err(Invalid::TooLong)
+        );
+        let over = &check("telegram", &"a".repeat(5000), &[])[0];
+        assert_eq!((over.limit, over.actual), (Some(4096), Some(5000)));
+        assert_eq!(validate("telegram", "", &media(1)), Ok(()));
+        assert_eq!(validate("telegram", " ", &[]), Err(Invalid::Empty));
+        assert_eq!(validate("telegram", "hi", &media(10)), Ok(()));
+        assert_eq!(
+            validate("telegram", "hi", &media(11)),
+            Err(Invalid::TooManyImages)
+        );
+        assert_eq!(
+            validate_thread("telegram", &[("two", &media(0)[..])]),
+            Err((Invalid::ThreadUnsupported, None))
+        );
+        assert_eq!(
+            validate_first_comment("telegram", Some("hi")),
+            Err(Invalid::FirstCommentUnsupported)
+        );
+        assert_eq!(
+            validate_cover("telegram", Some("https://a.example/c.jpg"), &media(1)),
+            Err(Invalid::CoverUnsupported)
+        );
+        let f = |t: &'static str, size: u64| {
+            Some(MediaFact {
+                content_type: t,
+                size: Some(size),
+                animated: false,
+            })
+        };
+        let code = |facts: &[Option<MediaFact>]| {
+            validate_media_facts("telegram", facts).map_err(|(i, _)| i.code())
+        };
+        let jpg = f(JPEG, 1_000);
+        // An album mixes photos and videos.
+        assert_eq!(code(&[jpg, f(PNG, 1), f(WEBP, 1), f(MP4, 1)]), Ok(()));
+        assert_eq!(code(&[f(MP4, 50_000_000), f(MP4, 1)]), Ok(()));
+        assert_eq!(code(&[f(MP4, 50_000_001)]), Err("media_too_large"));
+        // A still photo over the limit is shrunk when it publishes.
+        assert_eq!(code(&[f(PNG, 30_000_000)]), Ok(()));
+        let moving = Some(MediaFact {
+            content_type: WEBP,
+            size: Some(10_000_001),
+            animated: true,
+        });
+        assert_eq!(code(&[moving]), Err("media_too_large"));
+        for other in [GIF, MOV, PDF] {
+            assert_eq!(code(&[f(other, 1)]), Err("media_type_not_supported"));
+        }
+        let (_, msg) = validate_media_facts("telegram", &[f(MP4, 50_000_001)]).unwrap_err();
+        assert_eq!(msg, "Media 1 is over 50 MB, Telegram's limit for a video.");
+        assert_eq!(
+            image_limit("telegram"),
+            Some(("Telegram", 10_000_000, 5000))
+        );
+        assert_eq!(video_limit("telegram"), Some(("Telegram", 50_000_000)));
     }
 
     #[test]

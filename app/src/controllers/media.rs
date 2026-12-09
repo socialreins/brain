@@ -3,6 +3,8 @@
 //! post settles the file and its row go, and the link answers `404`. The file is streamed from
 //! storage, never held whole, and a `Range` request (video pullers send them) gets just its
 //! bytes: `206` with `Content-Range`, or `416` for a range past the end.
+//!
+//! `GET /pictures/{name}` serves a kept picture (`picture` below), which is not temporary.
 use std::ops::Range;
 
 use object_store::ObjectStoreExt;
@@ -139,8 +141,49 @@ async fn serve(
     res
 }
 
+/// `GET /pictures/{name}`: brain's own copy of a picture a network only lends out
+/// (`pictures.rs`: the picture of a post under comments, a Facebook commenter's photo), at its
+/// unguessable name. Small (`pictures::copy` shrinks it), so it is read whole; a name is written
+/// once and never changes, so it may be cached for good. A name whose file the store no longer
+/// has loses its record, and the next sync copies the picture again.
+async fn picture(State(app): State<AppState>, Path(name): Path<String>) -> Response {
+    let Some((key, content_type)) = crate::pictures::stored(&name) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match app.media.read(&key).await {
+        Ok(bytes) => (
+            [
+                (header::CONTENT_TYPE, content_type),
+                (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(object_store::Error::NotFound { .. }) => {
+            // A file the store lost (a disk that was not kept, a bucket rule that expires
+            // files): its record goes, so the sync makes the copy again.
+            let forget = Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "DELETE FROM kept_pictures WHERE name = $1",
+                [name.into()],
+            );
+            if let Err(e) = app.db.execute_raw(forget).await {
+                tracing::warn!(error = %e, "lost picture not forgotten");
+            }
+            StatusCode::NOT_FOUND.into_response()
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "kept picture read failed");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/media/{name}", get(serve))
+    Router::new()
+        .route("/media/{name}", get(serve))
+        .route("/pictures/{name}", get(picture))
 }
 
 #[cfg(test)]

@@ -66,6 +66,7 @@ use crate::{
         social_accounts,
     },
     rate_limit::reserve_in,
+    reply_rules::Languages,
     state::AppState,
 };
 
@@ -3121,6 +3122,20 @@ pub(crate) struct Paid {
     slot: Vec<i64>,
 }
 
+impl Paid {
+    /// What paid, in a word: `plan` (the monthly allowance), `credit`, `daily_cap` (a slot of
+    /// `AI_DAILY_CAP` with billing off) or `None` for nothing (the team's own key, or our key
+    /// on an install with no cap).
+    pub(crate) fn how(&self) -> Option<&'static str> {
+        match self.kind {
+            Some(billing::Kind::AiPlan) => Some("plan"),
+            Some(_) => Some("credit"),
+            None if !self.slot.is_empty() => Some("daily_cap"),
+            None => None,
+        }
+    }
+}
+
 /// The `rate_limit_hits` bucket of a team's calls on our key with billing off (`AI_DAILY_CAP`).
 pub fn ai_cap_bucket(team: Uuid) -> String {
     format!("ai-own:team:{team}")
@@ -3136,6 +3151,17 @@ pub(crate) async fn ai_pay(
     app: &AppState,
     team: Uuid,
     reference: &str,
+) -> Result<AiAccess, (&'static str, &'static str)> {
+    ai_pay_as(app, team, reference, billing::AI_REPLY).await
+}
+
+/// `ai_pay` with the reason its ledger row carries (`billing::spend_ai_as`): the learning run
+/// for AI replies pays under its own, so the usage view can tell runs from replies.
+pub(crate) async fn ai_pay_as(
+    app: &AppState,
+    team: Uuid,
+    reference: &str,
+    reason: &str,
 ) -> Result<AiAccess, (&'static str, &'static str)> {
     let source = match crate::controllers::ai_settings::source_of(&app.db, team).await {
         Ok(s) => s,
@@ -3178,7 +3204,8 @@ pub(crate) async fn ai_pay(
             .map(|l| l.ai_monthly.unwrap_or(0));
         let spent = match monthly {
             Ok(monthly) => {
-                billing::spend_ai(&app.db, team, monthly, reference, chrono::Utc::now()).await
+                let paid = (reference, reason);
+                billing::spend_ai_as(&app.db, team, monthly, paid, chrono::Utc::now()).await
             }
             Err(e) => Err(e),
         };
@@ -3276,6 +3303,15 @@ pub(crate) async fn ai_write(
         public,
         limit,
     );
+    // The team's languages (decision 0040) apply to automatic replies too.
+    let languages = match crate::controllers::reply_setup::languages_for_item(&app.db, item).await {
+        Ok(l) => l,
+        Err(e) => {
+            tracing::warn!(error = %e, item = %item.id, "reply languages not read");
+            Languages::default()
+        }
+    };
+    let system = format!("{system} {}", ai::language_rule(&languages));
     let mut model = None;
     let mut unavailable = false;
     let text = match app.ai.write(&target, &system, &user).await {

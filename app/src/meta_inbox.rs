@@ -39,7 +39,7 @@ use crate::{
     },
     inbox::{self, Attachment, Button, Fresh, Via},
     models::{inbox_items, social_accounts},
-    rate_limit,
+    pictures, rate_limit,
     state::AppState,
 };
 
@@ -275,6 +275,16 @@ fn facebook_comment(v: &Value, entry_time: Option<i64>) -> Option<Fresh> {
     let from = &v["from"];
     let parent = sid(&v["parent_id"]).unwrap_or_else(|| post.clone());
     let attachments = comment_attachments(v);
+    let text = comment_body(v, &attachments);
+    if text.is_empty() {
+        // Facebook sent neither words nor a file (a sticker or an emoji may come this way): the
+        // field names are logged, never their values, to learn what such a comment carries.
+        let keys: Vec<&String> = v
+            .as_object()
+            .map(|o| o.keys().collect())
+            .unwrap_or_default();
+        tracing::info!(?keys, "facebook comment with no text and no file");
+    }
     Some(Fresh {
         kind: "comment",
         remote_id: id,
@@ -289,7 +299,7 @@ fn facebook_comment(v: &Value, entry_time: Option<i64>) -> Option<Fresh> {
             display_name: sid(&from["name"]),
             ..Author::default()
         },
-        text: comment_body(v, &attachments),
+        text,
         at: at(v["created_time"].as_i64().or(entry_time), None),
         permalink: Some(format!("https://www.facebook.com/{post}")),
         attachments,
@@ -696,9 +706,10 @@ pub(crate) async fn enrich_and_run(
     mut item: inbox_items::Model,
 ) -> Result<(), DbErr> {
     let instagram = account.provider == "instagram";
-    if let Some(token) = inbox::secret(app, account) {
+    let token = inbox::secret(app, account);
+    if let Some(token) = &token {
         if item.kind == "dm" {
-            if let Some(p) = app.meta.profile(instagram, &token, &item.author_id).await {
+            if let Some(p) = app.meta.profile(instagram, token, &item.author_id).await {
                 // The contact learns the name with the item.
                 let stmt = sql(
                     "WITH c AS (UPDATE contacts SET display_name = COALESCE($2, display_name), \
@@ -722,7 +733,7 @@ pub(crate) async fn enrich_and_run(
             }
         } else if let (true, None, Some(media)) = (instagram, &item.permalink, &item.root_remote_id)
         {
-            if let Some(link) = app.meta.permalink(&token, media).await {
+            if let Some(link) = app.meta.permalink(token, media).await {
                 let stmt = sql(
                     "UPDATE inbox_items SET permalink = $2 WHERE id = $1",
                     vec![item.id.into(), link.into()],
@@ -738,7 +749,7 @@ pub(crate) async fn enrich_and_run(
             // A Reel's target keeps the video id, not the post id the comment names; only an
             // account with such a target (no `_`) pays for the lookup.
             if has_video_target(app, account.id).await? {
-                let ids = app.meta.attached(&token, post).await;
+                let ids = app.meta.attached(token, post).await;
                 if !ids.is_empty() {
                     let stmt = sql(
                         "UPDATE inbox_items i SET post_id = t.post_id FROM (SELECT post_id \
@@ -755,6 +766,12 @@ pub(crate) async fn enrich_and_run(
         }
     }
     automations::run(app, account, &item).await?;
+    // The commenter's photo, after everything that answers them: kept already, or asked for now.
+    if let (false, "comment", Some(token)) = (instagram, item.kind.as_str(), &token) {
+        if let Err(e) = pictures::avatar(app, account, token, &item.author_id).await {
+            tracing::warn!(error = %e, account = %account.id, "facebook commenter photo not kept");
+        }
+    }
     Ok(())
 }
 
@@ -834,6 +851,68 @@ pub fn moderations(item: &inbox_items::Model) -> Vec<&'static str> {
     can
 }
 
+/// Whether a reaction can be put on this item: a person's DM on Facebook or Instagram.
+pub fn reactable(item: &inbox_items::Model) -> bool {
+    item.kind == "dm" && matches!(item.platform.as_str(), "facebook" | "instagram")
+}
+
+/// The emoji the account reacted to this message with, as kept on the item.
+pub fn my_reaction(item: &inbox_items::Model) -> Option<String> {
+    item.moderation["reacted"].as_str().map(str::to_owned)
+}
+
+/// Whether `emoji` can be sent as a reaction: one to twelve characters, none of them a letter,
+/// digit, space or control character (Meta takes any emoji; this keeps text out).
+pub fn valid_emoji(emoji: &str) -> bool {
+    let n = emoji.chars().count();
+    (1..=12).contains(&n)
+        && emoji
+            .chars()
+            .all(|c| !c.is_alphanumeric() && !c.is_whitespace() && !c.is_control())
+}
+
+/// Reacts to a person's DM as the account (`emoji`), or takes the reaction back (`None`), and
+/// keeps it on the item. The inner `Err` says why nothing was done.
+pub async fn react(
+    app: &AppState,
+    account: &social_accounts::Model,
+    item: &inbox_items::Model,
+    emoji: Option<&str>,
+) -> Result<Result<(), InboxError>, DbErr> {
+    if !reactable(item) {
+        return Ok(Err(InboxError::Invalid("not_supported")));
+    }
+    let Some(token) = inbox::secret(app, account) else {
+        return Ok(Err(InboxError::MetaReconnect));
+    };
+    // Instagram messages go out through the linked Page, and so does its reaction.
+    let page = if account.provider == "instagram" {
+        account.meta["page_id"].as_str().unwrap_or_default()
+    } else {
+        account.external_id.as_str()
+    };
+    let done = app
+        .meta
+        .react(page, &token, (&item.author_id, &item.remote_id), emoji)
+        .await;
+    if let Err(e) = &done {
+        flag_reconnect_if_dead(app, account, e).await;
+        return Ok(done);
+    }
+    let stmt = match emoji {
+        Some(e) => sql(
+            "UPDATE inbox_items SET moderation = moderation || $2::jsonb WHERE id = $1",
+            vec![item.id.into(), serde_json::json!({ "reacted": e }).into()],
+        ),
+        None => sql(
+            "UPDATE inbox_items SET moderation = moderation - 'reacted' WHERE id = $1",
+            vec![item.id.into()],
+        ),
+    };
+    app.db.execute_raw(stmt).await?;
+    Ok(Ok(()))
+}
+
 /// Moderates a comment on Meta and keeps what was done on the item (a deleted comment is also
 /// `done`). The inner `Err` says why nothing was done.
 pub async fn moderate(
@@ -880,6 +959,47 @@ pub async fn moderate(
     );
     app.db.execute_raw(stmt).await?;
     Ok(Ok(()))
+}
+
+/// Whether a Facebook or Instagram comment is still on the network, asked of Meta with the
+/// account's token: `Some(false)` only when Meta says the comment does not exist, `None` when it
+/// cannot be told (not a comment of Meta's, a dead token, Meta out of reach).
+pub async fn still_there(
+    app: &AppState,
+    account: &social_accounts::Model,
+    item: &inbox_items::Model,
+) -> Option<bool> {
+    let meta = matches!(item.platform.as_str(), "facebook" | "instagram");
+    if !meta || item.kind != "comment" {
+        return None;
+    }
+    if item.moderation["deleted"].as_bool() == Some(true) {
+        return Some(false);
+    }
+    let token = inbox::secret(app, account)?;
+    match app
+        .meta
+        .history(&token, &item.remote_id, &[("fields", "id")])
+        .await
+    {
+        Ok(_) => Some(true),
+        Err(InboxError::Invalid("not_found")) => Some(false),
+        Err(e) => {
+            flag_reconnect_if_dead(app, account, &e).await;
+            None
+        }
+    }
+}
+
+/// A comment Meta no longer has: kept as deleted and `done`, as when a person deletes it here,
+/// so it leaves the open list and takes no reply.
+pub async fn settle_gone(app: &AppState, item: &inbox_items::Model) -> Result<(), DbErr> {
+    let stmt = sql(
+        "UPDATE inbox_items SET moderation = moderation || '{\"deleted\": true}'::jsonb, \
+         state = 'done', ai_draft = NULL WHERE id = $1",
+        vec![item.id.into()],
+    );
+    app.db.execute_raw(stmt).await.map(|_| ())
 }
 
 /// A token Meta refused: the account needs connecting again, which Home and Accounts then say.
@@ -1437,40 +1557,68 @@ pub async fn backfill(
 /// Comments page shows what a comment answers without calling the network. Facebook gives a post's
 /// `message`, Instagram its `caption`, by the id the comment carries. At most
 /// `inbox::CAPTIONS_A_ROUND` posts a pass; a read that fails is recorded and tried again later.
+/// Our own posts with media are read as well, for the picture the network shows for them.
+///
+/// The picture's link is a signed one that dies in days, so brain then keeps its own copy of each
+/// (`pictures::posts`; a post whose link is already dead is read again here for a fresh one), and
+/// of the profile photos of the people who commented on a Page (`pictures::avatars`).
 pub async fn captions(app: &AppState, account: &social_accounts::Model) -> Result<usize, DbErr> {
     let Some(token) = inbox::secret(app, account) else {
         return Ok(0);
     };
     let instagram = account.provider == "instagram";
-    let posts = inbox::captions_due(&app.db, account.id).await?;
+    let posts = inbox::captions_due(&app.db, account.id, true).await?;
     let mut read = 0;
     for post in posts {
-        let fields = if instagram {
-            "caption,media_url,thumbnail_url,permalink,timestamp"
-        } else {
-            "message,full_picture,permalink_url,created_time"
-        };
-        let query = [("fields", fields)];
-        match app.meta.history(&token, &post, &query).await {
-            Ok(v) => {
-                let caption = if instagram {
-                    instagram_caption(&v)
-                } else {
-                    facebook_caption(&v)
-                };
+        match caption(app, &token, instagram, &post).await {
+            Ok(caption) => {
                 inbox::keep_caption(&app.db, account.id, &post, &caption).await?;
                 read += 1;
             }
             // A dead token would fail every post: the account is flagged by the read that came
             // before this, and the captions wait for a reconnect.
-            Err(InboxError::MetaReconnect) => break,
+            Err(InboxError::MetaReconnect) => return Ok(read),
             Err(e) => {
                 tracing::warn!(code = e.code(), account = %account.id, post = %post, "post caption read failed");
                 inbox::caption_failed(&app.db, account.id, &post, e.code()).await?;
             }
         }
     }
+    let token = token.as_str();
+    let again = |post: String| async move {
+        match caption(app, token, instagram, &post).await {
+            Ok(caption) => pictures::Read::Post(caption),
+            Err(InboxError::MetaReconnect | InboxError::RateLimited) => pictures::Read::Stop,
+            Err(_) => pictures::Read::Failed,
+        }
+    };
+    if let Err(e) = pictures::posts(app, account.id, again).await {
+        tracing::warn!(error = %e, account = %account.id, "meta post pictures not kept");
+    }
+    if let Err(e) = pictures::avatars(app, account, token).await {
+        tracing::warn!(error = %e, account = %account.id, "facebook commenter photos not kept");
+    }
     Ok(read)
+}
+
+/// One post as its network gives it now: text, picture link, link and time.
+async fn caption(
+    app: &AppState,
+    token: &str,
+    instagram: bool,
+    post: &str,
+) -> Result<inbox::Caption, InboxError> {
+    let fields = if instagram {
+        "caption,media_type,media_url,thumbnail_url,permalink,timestamp"
+    } else {
+        "message,full_picture,permalink_url,created_time"
+    };
+    let v = app.meta.history(token, post, &[("fields", fields)]).await?;
+    Ok(if instagram {
+        instagram_caption(&v)
+    } else {
+        facebook_caption(&v)
+    })
 }
 
 /// A Facebook post's text, picture, link and time, as Graph gives them.
@@ -1489,15 +1637,12 @@ fn facebook_caption(v: &Value) -> inbox::Caption {
     }
 }
 
-/// An Instagram post's caption, picture, link and time. A video's still comes first.
+/// An Instagram post's caption, picture, link and time. A video's still comes first, and a
+/// video's own file is never taken for a picture (`inbox::still`).
 fn instagram_caption(v: &Value) -> inbox::Caption {
     inbox::Caption {
         text: v["caption"].as_str().unwrap_or_default().to_owned(),
-        media_url: ["thumbnail_url", "media_url"]
-            .iter()
-            .find_map(|k| v[*k].as_str())
-            .filter(|u| u.starts_with("https://"))
-            .map(str::to_owned),
+        media_url: inbox::still(v),
         url: v["permalink"]
             .as_str()
             .filter(|u| u.starts_with("https://"))

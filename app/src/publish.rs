@@ -264,6 +264,94 @@ impl Publisher for Bluesky {
 }
 
 #[async_trait]
+impl Publisher for crate::connectors::telegram::Telegram {
+    /// A post in the account's chat (its `external_id`), sent by the team's bot, whose token is
+    /// `secret`: text, one photo or video, or an album of 2 to 10. The saved id names every
+    /// message the post made (`telegram::message_ids`), so a take down removes them all.
+    /// Telegram has no alt text, thread, first comment or cover.
+    async fn publish(
+        &self,
+        account: &social_accounts::Model,
+        secret: &str,
+        body: &str,
+        media: &[Attachment],
+        _: Option<(&Remote, &Remote)>,
+    ) -> Result<Remote, PublishError> {
+        use crate::connectors::telegram as tg;
+        use socialreins_core::post::{TELEGRAM_MAX_PHOTO_BYTES, TELEGRAM_MAX_VIDEO_BYTES};
+        let Ok(chat) = account.external_id.parse::<i64>() else {
+            return Err(PublishError::Failed(
+                "The account has no Telegram chat on record. Connect it again.".into(),
+            ));
+        };
+        let mut files = Vec::new();
+        for (i, a) in media.iter().enumerate() {
+            let (n, t) = (i + 1, a.content_type.as_str());
+            let photo = tg::PHOTO_TYPES.contains(&t);
+            if !photo && !tg::VIDEO_TYPES.contains(&t) {
+                return Err(PublishError::Failed(format!(
+                    "Media {n} is not a JPEG, PNG or WebP image or an MP4 video."
+                )));
+            }
+            let (max, what) = if photo {
+                (TELEGRAM_MAX_PHOTO_BYTES, "a photo")
+            } else {
+                (TELEGRAM_MAX_VIDEO_BYTES, "a video")
+            };
+            if a.bytes.len() > max {
+                return Err(PublishError::Failed(format!(
+                    "Media {n} is over {} MB, Telegram's limit for {what}.",
+                    max / 1_000_000
+                )));
+            }
+            files.push(tg::File {
+                bytes: &a.bytes,
+                content_type: t,
+            });
+        }
+        let ids = self.post(secret, chat, body, &files).await?;
+        let ids: Vec<String> = ids.iter().map(i64::to_string).collect();
+        Ok(Remote {
+            id: ids.join(","),
+            cid: String::new(),
+            url: None,
+        })
+    }
+
+    async fn delete(
+        &self,
+        account: &social_accounts::Model,
+        secret: &str,
+        remote_id: &str,
+    ) -> Result<(), PublishError> {
+        let Ok(chat) = account.external_id.parse::<i64>() else {
+            return Err(PublishError::Failed(
+                "The account has no Telegram chat on record.".into(),
+            ));
+        };
+        self.delete_post(secret, chat, remote_id).await
+    }
+
+    /// `https://t.me/<username>/<first message>` for a chat with a username; a private chat
+    /// has no public link.
+    fn url(&self, account: &social_accounts::Model, remote_id: &str) -> Option<String> {
+        crate::connectors::telegram::post_url(account.handle.as_deref(), remote_id)
+    }
+
+    fn name(&self) -> &'static str {
+        "Telegram"
+    }
+
+    fn reconnect(&self) -> &'static str {
+        TELEGRAM_RECONNECT
+    }
+
+    fn timeout(&self) -> Duration {
+        crate::connectors::telegram::PUBLISH_TIMEOUT
+    }
+}
+
+#[async_trait]
 impl Publisher for Threads {
     async fn publish(
         &self,
@@ -1137,6 +1225,7 @@ impl Publisher for Instagram {
 pub fn publisher<'a>(app: &'a AppState, platform: &str) -> Option<&'a dyn Publisher> {
     match platform {
         "bluesky" => Some(&app.bluesky),
+        "telegram" => Some(&app.telegram),
         "threads" => Some(&app.threads),
         "linkedin" => Some(&app.linkedin),
         "youtube" => Some(&app.youtube),
@@ -1275,6 +1364,10 @@ const PUBLISH_LOCK: i64 = 0x0050_5542_4c49_5348;
 
 pub const RECONNECT: &str =
     "Bluesky refused the app password. Reconnect the account under Connections.";
+pub const TELEGRAM_RECONNECT: &str =
+    "Telegram refused the bot's token, or the bot was removed from the chat or may no longer \
+     post there. Make the bot an administrator that may post, then connect the chat again \
+     under Connections.";
 pub const THREADS_RECONNECT: &str =
     "Threads refused the account's token. Reconnect the account under Connections.";
 pub const LINKEDIN_RECONNECT: &str =
@@ -2383,6 +2476,7 @@ async fn ingest(app: &AppState, post: &posts::Model) -> Media {
     let to_jpeg: &[&str] = match post.platform.as_str() {
         "instagram" => &["image/png", "image/webp"],
         "tiktok" => &["image/png"],
+        "telegram" => &["image/webp"],
         "pinterest" => &["image/webp"],
         _ => &[],
     };
@@ -3085,11 +3179,32 @@ async fn publish_claimed(
         .unwrap_or_default();
     let thread: Vec<ThreadPart> = serde_json::from_value(post.thread.clone()).unwrap_or_default();
     let tags = utm_tags(app, post).await?;
-    let tag = |text: &str| match &tags {
-        Some(t) => crate::utm::tagged(&post.platform, text, t),
-        None => text.to_owned(),
+    // Short links only for a post saved with them on (`posts.short_links`). For every other
+    // post `base` is none, no code is read or made, and each text below is exactly what went
+    // out before short links existed: its UTM tags when they fit, else as written.
+    let base = (post.short_links == Some(true)).then_some(app.short_link_base.as_str());
+    let plan = |text: &str| crate::short_links::body(&post.platform, text, tags.as_ref(), base);
+    let planned_body = plan(&post.body);
+    let planned_parts: Vec<_> = thread.iter().map(|p| plan(&p.body)).collect();
+    let planned_comment = post
+        .first_comment
+        .as_deref()
+        .map(|t| crate::short_links::comment(&post.platform, t, tags.as_ref(), base));
+    // One code per link of the post, made before anything is sent and kept, so a retry, a
+    // second account and the first comment all send the same ones. A database error here is
+    // before the first call to the platform: the target gets its one retry.
+    let codes = match base {
+        Some(base) => {
+            let texts: Vec<_> = std::iter::once(&planned_body)
+                .chain(&planned_parts)
+                .chain(&planned_comment)
+                .collect();
+            crate::short_links::codes(db, post, base, &texts).await?
+        }
+        None => HashMap::new(),
     };
-    let body = tag(&post.body);
+    let base = base.unwrap_or_default();
+    let body = planned_body.sent(base, &codes);
     let limits = (post.platform.as_str(), app.media.max_bytes);
     if let Some(msg) = media_problem(stored, &media, &thread, limits) {
         return fail_target(db, id, &msg).await;
@@ -3289,7 +3404,10 @@ async fn publish_claimed(
                 return fail_target(db, id, &msg).await;
             }
         };
-        let part_body = tag(&part.body);
+        let part_body = match planned_parts.get(i) {
+            Some(planned) => planned.sent(base, &codes),
+            None => part.body.clone(),
+        };
         let content = (
             part_body.as_str(),
             (part.media.as_slice(), part.media_alt.as_slice()),
@@ -3360,12 +3478,9 @@ async fn publish_claimed(
     if let Some(cover) = cover.filter(|_| !publisher.cover_in_publish()) {
         set_cover(app, publisher, &account, (id, &root.id), &cover).await;
     }
-    match post.first_comment.as_deref() {
-        Some(text) => {
-            let text = match &tags {
-                Some(t) => crate::utm::tagged_comment(&post.platform, text, t),
-                None => text.to_owned(),
-            };
+    match planned_comment {
+        Some(planned) => {
+            let text = planned.sent(base, &codes);
             first_comment(app, publisher, &account, (id, &root.id), &text).await
         }
         None => Ok(()),

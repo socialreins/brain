@@ -2499,7 +2499,7 @@ mod teams {
                 "slug": null, "public_pages": false, "newsletter": false,
                 "newsletter_sender": null, "require_approval": false,
                 "automations_paused": false, "likes_answer": false, "utm": null,
-                "role": "admin"})
+                "short_links": false, "role": "admin"})
         );
         assert_eq!(current(&s, &invited).await["id"], team["id"]);
         assert_eq!(memberships(&db, invited_id).await, 2);
@@ -5257,7 +5257,8 @@ mod teams {
                     "tiktok",
                     "youtube",
                     "pinterest",
-                    "mastodon"
+                    "mastodon",
+                    "telegram"
                 ]
             );
             assert_eq!(body[0]["configured"], true);
@@ -10179,6 +10180,679 @@ mod teams {
                 assert_eq!(count().await, before);
             }
 
+            /// What a network was sent for the post `id`, text by text (`written` as saved,
+            /// `sent` as the mock got it). Without short links every text is byte for byte what
+            /// was written and the post has no short link; with them, each link of the post is
+            /// swapped for `<base>/l/<code>` of the one code the post holds for it, and nothing
+            /// else changes. Answers the post's codes by link.
+            async fn links_sent(
+                db: &DatabaseConnection,
+                id: &str,
+                short: bool,
+                texts: &[(impl AsRef<str>, impl AsRef<str>)],
+            ) -> HashMap<String, String> {
+                use sea_orm::ConnectionTrait;
+                let rows = db
+                    .query_all_raw(sea_orm::Statement::from_string(
+                        sea_orm::DbBackend::Postgres,
+                        format!("SELECT url, code FROM short_links WHERE post_id = '{id}'"),
+                    ))
+                    .await
+                    .unwrap();
+                let codes: HashMap<String, String> = rows
+                    .iter()
+                    .map(|r| {
+                        (
+                            r.try_get::<String>("", "url").unwrap(),
+                            r.try_get::<String>("", "code").unwrap(),
+                        )
+                    })
+                    .collect();
+                if !short {
+                    assert!(
+                        codes.is_empty(),
+                        "a post without short links made {codes:?}"
+                    );
+                    for (written, sent) in texts {
+                        let (written, sent) = (written.as_ref(), sent.as_ref());
+                        assert_eq!(sent, written, "the text must go out as written");
+                    }
+                    return codes;
+                }
+                assert!(!codes.is_empty(), "no short link was made");
+                for (written, sent) in texts {
+                    let (written, sent) = (written.as_ref(), sent.as_ref());
+                    let mut want = written.to_owned();
+                    for (url, code) in &codes {
+                        assert!(socialreins_core::short::is_code(code), "{code}");
+                        want = want.replace(url, &format!("{SHORT_BASE}/l/{code}"));
+                    }
+                    assert_ne!(want, written, "the text has a link to shorten");
+                    assert_eq!(sent, want);
+                }
+                codes
+            }
+
+            /// Where the tests' short links live: `SHORT_LINK_BASE` unset is `WEB_URL`.
+            const SHORT_BASE: &str = "http://localhost:3000";
+
+            mod short_links_api {
+                use super::*;
+                use sea_orm::ConnectionTrait;
+
+                const BROWSER: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) \
+                    AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
+                const LINKS_ADMIN: &str = "links-admin@example.com";
+                const WEB_KEY: &str = "0123456789abcdef0123456789abcdef-web";
+
+                /// `on_mock`, with an admin and the web server's key.
+                async fn on_mock_admin() -> (TestServer, DatabaseConnection, AppState) {
+                    let base = mock_bluesky().await;
+                    let mut config = Config::from_env().expect("test config");
+                    config.trust_proxy = true;
+                    config.bluesky.appview = base.clone();
+                    config.bluesky.plc = base.clone();
+                    config.bluesky.video = base;
+                    config.bluesky.allow_insecure_pds = true;
+                    config.admin_emails = vec![LINKS_ADMIN.into()];
+                    config.web_server_key = Some(WEB_KEY.into());
+                    let disk = object_store::local::LocalFileSystem::new_with_prefix(media_dir())
+                        .unwrap()
+                        .with_automatic_cleanup(true);
+                    config.media = Media::new(std::sync::Arc::new(disk), true);
+                    let db = socialreins_brain::connect(&config)
+                        .await
+                        .expect("database reachable");
+                    db.execute_unprepared("DELETE FROM scheduler_ticks")
+                        .await
+                        .unwrap();
+                    let state = AppState::new(db.clone(), &config);
+                    let app = controllers::router(state.clone(), &config);
+                    (TestServer::new(app), db, state)
+                }
+
+                async fn count(db: &DatabaseConnection, sql: String) -> i64 {
+                    let row = db
+                        .query_one_raw(sea_orm::Statement::from_string(
+                            sea_orm::DbBackend::Postgres,
+                            sql,
+                        ))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    row.try_get::<i64>("", "n").unwrap()
+                }
+
+                /// A word no other test's post holds, to find this test's record by.
+                fn mark() -> String {
+                    format!("m{}", &uuid::Uuid::now_v7().simple().to_string()[20..])
+                }
+
+                /// The records the mock got whose text holds `mark`, oldest first.
+                fn records(mark: &str) -> Vec<Value> {
+                    RECORDS
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|r| {
+                            r["record"]["text"]
+                                .as_str()
+                                .is_some_and(|t| t.contains(mark))
+                        })
+                        .cloned()
+                        .collect()
+                }
+
+                fn text_of(record: &Value) -> String {
+                    record["record"]["text"].as_str().unwrap().to_owned()
+                }
+
+                /// Saves a due post, publishes it and answers its id.
+                async fn published(
+                    (s, state): (&TestServer, &AppState),
+                    cookie: &str,
+                    body: Value,
+                ) -> String {
+                    let res = create(s, cookie, body).await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let id = id_of(&res);
+                    // A past time means now, a moment ahead of the request that saved it.
+                    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                    publish::tick(state).await.unwrap();
+                    let p = get_post(s, cookie, &id).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    id
+                }
+
+                fn resolve(s: &TestServer, code: &str) -> axum_test::TestRequest {
+                    s.get(&format!("/v1/public/short-links/{code}"))
+                }
+
+                async fn links_of(s: &TestServer, cookie: &str, id: &str) -> Vec<Value> {
+                    let res = req(
+                        s,
+                        Method::GET,
+                        &format!("/v1/posts/{id}/short-links"),
+                        cookie,
+                    )
+                    .await;
+                    res.assert_status_ok();
+                    res.json::<Value>()["links"].as_array().unwrap().clone()
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_post_without_the_setting_goes_out_as_written() {
+                    let (s, db, state) = on_mock().await;
+                    let (cookie, team_id, _) = owner_with_account(&s, &db).await;
+                    let set = default_set(&db, &team_id).await.to_string();
+                    let m = mark();
+                    let text = format!(
+                        "Read https://example.com/a?id=1#top, (https://example.org/b) and \
+                         https://bit.ly/x. দেখুন https://example.com/c। {m}"
+                    );
+                    // Off by default, for the team and so for its posts.
+                    assert_eq!(current(&s, &cookie).await["short_links"], false);
+                    let mut body = input(&set, &text, Some(&past()));
+                    body["thread"] =
+                        json!([{"body": format!("more https://example.com/a?id=1#top {m}")}]);
+                    let id = published((&s, &state), &cookie, body).await;
+                    let p = get_post(&s, &cookie, &id).await;
+                    assert_eq!(p["short_links"], false);
+                    assert_eq!(p["clicks"], Value::Null);
+                    let sent = records(&m);
+                    assert_eq!(sent.len(), 2);
+                    let part = format!("more https://example.com/a?id=1#top {m}");
+                    let texts = [
+                        (text.as_str(), text_of(&sent[0])),
+                        (part.as_str(), text_of(&sent[1])),
+                    ];
+                    let texts: Vec<(&str, &str)> =
+                        texts.iter().map(|(w, s)| (*w, s.as_str())).collect();
+                    links_sent(&db, &id, false, &texts).await;
+                    // The facets still point at the links as written.
+                    let uris: Vec<&str> = sent[0]["record"]["facets"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter_map(|f| f["features"][0]["uri"].as_str())
+                        .collect();
+                    assert_eq!(
+                        uris,
+                        [
+                            "https://example.com/a?id=1#top",
+                            "https://example.org/b",
+                            "https://bit.ly/x",
+                            "https://example.com/c"
+                        ]
+                    );
+                    assert!(links_of(&s, &cookie, &id).await.is_empty());
+                    // The team turning the switch on later changes nothing for a post made before.
+                    let res = req(&s, Method::PATCH, "/v1/team", &cookie)
+                        .json(&json!({"short_links": true}))
+                        .await;
+                    res.assert_status_ok();
+                    assert_eq!(res.json::<Value>()["short_links"], true);
+                    assert_eq!(get_post(&s, &cookie, &id).await["short_links"], false);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn links_are_tagged_then_shortened_one_code_a_link() {
+                    let (s, db, state) = on_mock().await;
+                    let (cookie, team_id, _) = owner_with_account(&s, &db).await;
+                    let set = default_set(&db, &team_id).await.to_string();
+                    let res = req(&s, Method::PATCH, "/v1/team", &cookie)
+                        .json(&json!({"short_links": true, "utm": {"on": true, "campaign": "spring"}}))
+                        .await;
+                    res.assert_status_ok();
+                    let m = mark();
+                    let text = format!(
+                        "Read https://example.com/a?id=1#top, (https://example.org/b) and \
+                         https://bit.ly/x. দেখুন https://example.com/a?id=1#top। {m}"
+                    );
+                    let mut body = input(&set, &text, Some(&past()));
+                    body["thread"] = json!([{"body": format!("more https://example.org/b {m}")}]);
+                    let id = published((&s, &state), &cookie, body).await;
+                    let p = get_post(&s, &cookie, &id).await;
+                    // The team's switch at the time the post was made; the stored text is untouched.
+                    assert_eq!(p["short_links"], true);
+                    assert_eq!(p["body"], text.as_str());
+                    assert_eq!(p["clicks"], 0);
+                    let links = links_of(&s, &cookie, &id).await;
+                    assert_eq!(links.len(), 2, "{links:?}");
+                    let tags = "utm_source=bluesky&utm_medium=social&utm_campaign=spring";
+                    assert_eq!(
+                        links[0]["url"],
+                        format!("https://example.com/a?id=1&{tags}#top")
+                    );
+                    assert_eq!(links[1]["url"], format!("https://example.org/b?{tags}"));
+                    let code = |i: usize| links[i]["code"].as_str().unwrap().to_owned();
+                    for l in &links {
+                        let c = l["code"].as_str().unwrap();
+                        assert!(socialreins_core::short::is_code(c), "{c}");
+                        assert_eq!(l["short_url"], format!("{SHORT_BASE}/l/{c}"));
+                        assert_eq!((&l["clicks"], &l["disabled"]), (&json!(0), &json!(false)));
+                    }
+                    assert_ne!(code(0), code(1));
+                    let sent = records(&m);
+                    assert_eq!(sent.len(), 2);
+                    let (a, b) = (
+                        format!("{SHORT_BASE}/l/{}", code(0)),
+                        format!("{SHORT_BASE}/l/{}", code(1)),
+                    );
+                    // The same link twice is the same code, the shortener's link stays, and the
+                    // Bengali full stop is still outside the link.
+                    assert_eq!(
+                        text_of(&sent[0]),
+                        format!("Read {a}, ({b}) and https://bit.ly/x. দেখুন {a}। {m}")
+                    );
+                    assert_eq!(text_of(&sent[1]), format!("more {b} {m}"));
+                    // Each facet spans the bytes of the link as sent and points at it.
+                    let out = text_of(&sent[0]);
+                    let facets: Vec<&Value> = sent[0]["record"]["facets"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|f| f["features"][0]["uri"].is_string())
+                        .collect();
+                    let uris: Vec<&str> = facets
+                        .iter()
+                        .map(|f| f["features"][0]["uri"].as_str().unwrap())
+                        .collect();
+                    assert_eq!(
+                        uris,
+                        [a.as_str(), b.as_str(), "https://bit.ly/x", a.as_str()]
+                    );
+                    for f in facets {
+                        let from = f["index"]["byteStart"].as_u64().unwrap() as usize;
+                        let to = f["index"]["byteEnd"].as_u64().unwrap() as usize;
+                        assert_eq!(
+                            &out.as_bytes()[from..to],
+                            f["features"][0]["uri"].as_str().unwrap().as_bytes()
+                        );
+                    }
+                    // The web app's redirect asks where a code goes.
+                    let res = resolve(&s, &code(0)).await;
+                    res.assert_status_ok();
+                    res.assert_json(
+                        &json!({"url": format!("https://example.com/a?id=1&{tags}#top")}),
+                    );
+                    assert_eq!(res.header("cache-control"), "no-store");
+                    // A post can say no while the team's switch is on.
+                    let m = mark();
+                    let text = format!("plain https://example.com/z {m}");
+                    let mut body = input(&set, &text, Some(&past()));
+                    body["short_links"] = json!(false);
+                    body["utm"] = json!({"on": false});
+                    let id = published((&s, &state), &cookie, body).await;
+                    let sent = records(&m);
+                    links_sent(&db, &id, false, &[(&text, &text_of(&sent[0]))]).await;
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_retry_sends_the_codes_the_post_already_has() {
+                    let (s, db, state) = on_mock().await;
+                    let (cookie, team_id, _) = owner_with_account(&s, &db).await;
+                    let set = default_set(&db, &team_id).await.to_string();
+                    let m = mark();
+                    let text = format!(
+                        "BUSYONCE https://example.com/retry and https://example.com/two {m}"
+                    );
+                    let mut body = input(&set, &text, Some(&past()));
+                    body["short_links"] = json!(true);
+                    let id = id_of(&create(&s, &cookie, body).await);
+                    BUSY_ONCE.store(true, std::sync::atomic::Ordering::SeqCst);
+                    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                    publish::tick(&state).await.unwrap();
+                    // Refused once by the network: nothing went out, the codes are made.
+                    let p = get_post(&s, &cookie, &id).await;
+                    assert_eq!(p["status"], "queued", "{p}");
+                    assert!(records(&m).is_empty());
+                    let first = links_of(&s, &cookie, &id).await;
+                    assert_eq!(first.len(), 2);
+                    db.execute_unprepared(&format!(
+                        "UPDATE post_targets SET retry_at = now() - interval '1 second' \
+                         WHERE post_id = '{id}' AND retry_at IS NOT NULL"
+                    ))
+                    .await
+                    .unwrap();
+                    publish::tick(&state).await.unwrap();
+                    let p = get_post(&s, &cookie, &id).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    let again = links_of(&s, &cookie, &id).await;
+                    assert_eq!(again, first, "the retry made no new code");
+                    let sent = records(&m);
+                    assert_eq!(sent.len(), 1);
+                    let codes = links_sent(&db, &id, true, &[(&text, &text_of(&sent[0]))]).await;
+                    assert_eq!(codes.len(), 2);
+                    // Published again by hand (a target put back to failed): still the same codes.
+                    db.execute_unprepared(&format!(
+                        "UPDATE post_targets SET status = 'failed', remote_id = NULL, \
+                           remote_cid = NULL, remote_url = NULL, published_at = NULL, \
+                           error = 'It did not go out.' WHERE post_id = '{id}'; \
+                         UPDATE posts SET status = 'failed', published_at = NULL WHERE id = '{id}'"
+                    ))
+                    .await
+                    .unwrap();
+                    let res = req(&s, Method::POST, &format!("/v1/posts/{id}/retry"), &cookie)
+                        .json(&json!({}))
+                        .await;
+                    assert!(res.status_code().is_success(), "{}", res.text());
+                    let p = settled(&s, &cookie, &id).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    let sent = records(&m);
+                    assert_eq!(sent.len(), 2);
+                    assert_eq!(text_of(&sent[1]), text_of(&sent[0]));
+                    assert_eq!(links_of(&s, &cookie, &id).await, first);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn the_length_is_the_shortened_texts() {
+                    let (s, db, state) = on_mock().await;
+                    let (cookie, team_id, _) = owner_with_account(&s, &db).await;
+                    let set = default_set(&db, &team_id).await.to_string();
+                    let m = mark();
+                    // 230 characters and a 220 character link: over Bluesky's 300 as written.
+                    let long = format!("https://example.com/{}", "p".repeat(200));
+                    let text = format!("{} {long} {m}", "a".repeat(230));
+                    let res = create(&s, &cookie, input(&set, &text, Some(&past()))).await;
+                    assert_eq!(res.status_code(), 422, "{}", res.text());
+                    assert_eq!(res.json::<Value>()["error"], "too_long");
+                    let mut body = input(&set, &text, Some(&past()));
+                    body["short_links"] = json!(true);
+                    // The report agrees with the save.
+                    let res = req(&s, Method::POST, "/v1/posts?validate_only=true", &cookie)
+                        .json(&body)
+                        .await;
+                    assert_eq!(res.json::<Value>()["ok"], true, "{}", res.text());
+                    let id = published((&s, &state), &cookie, body.clone()).await;
+                    let sent = records(&m);
+                    let out = text_of(&sent[0]);
+                    links_sent(&db, &id, true, &[(&text, &out)]).await;
+                    assert!(out.chars().count() <= 300, "{out}");
+                    // Too long either way is refused as it always was, with the numbers of the
+                    // text as written.
+                    let over = format!("{} {long}", "a".repeat(400));
+                    let mut body = input(&set, &over, Some(&past()));
+                    body["short_links"] = json!(true);
+                    let res = create(&s, &cookie, body).await;
+                    assert_eq!(res.status_code(), 422, "{}", res.text());
+                    let refused = res.json::<Value>();
+                    assert_eq!(refused["error"], "too_long");
+                    assert_eq!(refused["actual"], over.chars().count());
+                    // A short link can be longer than the link: text that only fits as written
+                    // goes out as written, and no code is made for it.
+                    let m = mark();
+                    let tight = format!("{} https://e.co {m}", "a".repeat(300 - 14 - m.len()));
+                    assert_eq!(tight.chars().count(), 300);
+                    let mut body = input(&set, &tight, Some(&past()));
+                    body["short_links"] = json!(true);
+                    let id = published((&s, &state), &cookie, body).await;
+                    let sent = records(&m);
+                    assert_eq!(text_of(&sent[0]), tight);
+                    assert!(links_of(&s, &cookie, &id).await.is_empty());
+                    assert_eq!(get_post(&s, &cookie, &id).await["clicks"], Value::Null);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_click_is_counted_per_day_and_never_a_bots() {
+                    let (s, db, state) = on_mock_admin().await;
+                    let (cookie, team_id, _) = owner_with_account(&s, &db).await;
+                    let set = default_set(&db, &team_id).await.to_string();
+                    let m = mark();
+                    let text = format!("see https://example.com/clicks?x=1 {m}");
+                    let mut body = input(&set, &text, Some(&past()));
+                    body["short_links"] = json!(true);
+                    let id = published((&s, &state), &cookie, body).await;
+                    let code = links_of(&s, &cookie, &id).await[0]["code"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                    let clicks = |day: &str| {
+                        count(
+                            &db,
+                            format!(
+                                "SELECT COALESCE(sum(c.clicks), 0)::bigint AS n \
+                                 FROM short_link_clicks c JOIN short_links l ON l.id = c.link_id \
+                                 WHERE l.code = '{code}' AND c.day {day}"
+                            ),
+                        )
+                    };
+                    let today = "= (now() AT TIME ZONE 'UTC')::date";
+                    let visit = |agent: Option<&'static str>| {
+                        let r = resolve(&s, &code);
+                        match agent {
+                            Some(a) => r.add_header("x-visitor-user-agent", a),
+                            None => r,
+                        }
+                    };
+                    // Where it goes is answered to anyone; only a person's visit is counted.
+                    let want = json!({"url": "https://example.com/clicks?x=1"});
+                    for agent in [
+                        None,
+                        Some(""),
+                        Some("facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)"),
+                        Some("Twitterbot/1.0"),
+                        Some("LinkedInBot/1.0 (compatible; Mozilla/5.0; Apache-HttpClient +http://www.linkedin.com)"),
+                        Some("TelegramBot (like TwitterBot)"),
+                        Some("Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)"),
+                        Some("Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"),
+                        Some("WhatsApp/2.23.20.0"),
+                        Some("curl/8.4.0"),
+                    ] {
+                        let res = visit(agent).await;
+                        res.assert_status_ok();
+                        res.assert_json(&want);
+                    }
+                    assert_eq!(clicks(today).await, 0);
+                    // The request's own agent is the web server's, never the visitor's.
+                    let res = resolve(&s, &code).add_header("user-agent", BROWSER).await;
+                    res.assert_status_ok();
+                    assert_eq!(clicks(today).await, 0);
+                    for n in 1..=2 {
+                        let res = visit(Some(BROWSER)).await;
+                        res.assert_status_ok();
+                        res.assert_json(&want);
+                        assert_eq!(clicks(today).await, n);
+                    }
+                    // One row a link a day: yesterday's count stays, today starts its own.
+                    db.execute_unprepared(&format!(
+                        "UPDATE short_link_clicks SET day = day - 1 WHERE link_id = \
+                         (SELECT id FROM short_links WHERE code = '{code}')"
+                    ))
+                    .await
+                    .unwrap();
+                    visit(Some(BROWSER)).await.assert_status_ok();
+                    assert_eq!(clicks(today).await, 1);
+                    assert_eq!(clicks("< (now() AT TIME ZONE 'UTC')::date").await, 2);
+                    let rows = count(
+                        &db,
+                        format!(
+                            "SELECT count(*) AS n FROM short_link_clicks c JOIN short_links l \
+                             ON l.id = c.link_id WHERE l.code = '{code}'"
+                        ),
+                    )
+                    .await;
+                    assert_eq!(rows, 2);
+                    // Nothing about a visitor is kept: the tables hold a link, a day and a count.
+                    let columns = count(
+                        &db,
+                        "SELECT count(*) AS n FROM information_schema.columns \
+                         WHERE table_name IN ('short_link_clicks', 'short_link_tombstones') \
+                           AND column_name NOT IN ('link_id', 'day', 'clicks', 'code', 'deleted_at')"
+                            .into(),
+                    )
+                    .await;
+                    assert_eq!(columns, 0);
+
+                    // The post, its links and Analytics all show the clicks.
+                    assert_eq!(get_post(&s, &cookie, &id).await["clicks"], 3);
+                    assert_eq!(links_of(&s, &cookie, &id).await[0]["clicks"], 3);
+                    // A second post of the team with no link adds no number of its own.
+                    let plain = input(&set, &format!("no link {m}"), Some(&past()));
+                    let other = published((&s, &state), &cookie, plain).await;
+                    assert_eq!(get_post(&s, &cookie, &other).await["clicks"], Value::Null);
+                    let res = req(&s, Method::GET, "/v1/analytics", &cookie).await;
+                    res.assert_status_ok();
+                    let a = res.json::<Value>();
+                    assert_eq!(a["totals"]["posts"], 2);
+                    assert_eq!(a["totals"]["clicks"], 3);
+                    assert_eq!(a["by_platform"][0]["platform"], "bluesky");
+                    assert_eq!(a["by_platform"][0]["clicks"], 3);
+                    let days = a["by_day"].as_array().unwrap();
+                    assert_eq!(days.last().unwrap()["clicks"], 3);
+                    assert_eq!(days[0]["clicks"], Value::Null);
+
+                    // What is no code is no link, without a lookup; a code nobody has is unknown.
+                    for bad in ["abc", "abcdefg", "ABCDEF0", "ABCDEFGHJ", "acme-team"] {
+                        let res = resolve(&s, bad).await;
+                        assert_eq!(res.status_code(), 404, "{bad}");
+                        res.assert_json(&json!({"error": "not_found"}));
+                    }
+                    let nobody = (0..)
+                        .map(|_| socialreins_core::short::code())
+                        .find(|c| *c != code)
+                        .unwrap();
+                    assert_eq!(resolve(&s, &nobody).await.status_code(), 404);
+
+                    // 120 a minute for an address; the web server's own calls are not limited.
+                    let b = uuid::Uuid::now_v7().into_bytes();
+                    let ip = format!("10.{}.{}.{}", b[13], b[14], b[15]);
+                    for _ in 0..120 {
+                        let res = resolve(&s, &code)
+                            .add_header("x-forwarded-for", ip.clone())
+                            .await;
+                        assert_eq!(res.status_code(), 200);
+                    }
+                    let res = resolve(&s, &code)
+                        .add_header("x-forwarded-for", ip.clone())
+                        .await;
+                    assert_eq!(res.status_code(), 429);
+                    res.assert_json(&json!({"error": "rate_limited"}));
+                    let res = resolve(&s, &code)
+                        .add_header("x-forwarded-for", ip.clone())
+                        .add_header("x-web-key", WEB_KEY)
+                        .add_header("x-visitor-user-agent", BROWSER)
+                        .await;
+                    assert_eq!(res.status_code(), 200);
+                    assert_eq!(clicks(today).await, 2);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn an_admin_switches_a_link_off_and_a_deleted_one_is_gone() {
+                    let (s, db, state) = on_mock_admin().await;
+                    let (owner, team_id, _) = owner_with_account(&s, &db).await;
+                    let set = default_set(&db, &team_id).await.to_string();
+                    let m = mark();
+                    let text =
+                        format!("see https://example.com/one and https://example.com/two {m}");
+                    let mut body = input(&set, &text, Some(&past()));
+                    body["short_links"] = json!(true);
+                    let id = published((&s, &state), &owner, body).await;
+                    let links = links_of(&s, &owner, &id).await;
+                    let (one, two) = (
+                        links[0]["code"].as_str().unwrap().to_owned(),
+                        links[1]["code"].as_str().unwrap().to_owned(),
+                    );
+                    let visit =
+                        |code: &str| resolve(&s, code).add_header("x-visitor-user-agent", BROWSER);
+                    visit(&one).await.assert_status_ok();
+                    let switch = |cookie: &str, code: &str, disabled: bool| {
+                        req(
+                            &s,
+                            Method::PUT,
+                            &format!("/v1/admin/short-links/{code}"),
+                            cookie,
+                        )
+                        .json(&json!({"disabled": disabled}))
+                    };
+                    // Only an admin, and never the team.
+                    assert_eq!(switch(&owner, &one, true).await.status_code(), 403);
+                    visit(&one).await.assert_status_ok();
+                    let admin = sign_in(&s, &db, LINKS_ADMIN).await.unwrap();
+                    let res = switch(&admin, &one, true).await;
+                    res.assert_status_ok();
+                    let team = current(&s, &owner).await["code"].clone();
+                    res.assert_json(&json!({"code": one, "url": "https://example.com/one",
+                        "disabled": true, "team": team, "platform": "bluesky", "clicks": 2}));
+                    // Gone for everyone, and not counted; the post's other link still works.
+                    let res = visit(&one).await;
+                    assert_eq!(res.status_code(), 410);
+                    res.assert_json(&json!({"error": "gone"}));
+                    assert_eq!(res.header("cache-control"), "no-store");
+                    visit(&two).await.assert_status_ok();
+                    let links = links_of(&s, &owner, &id).await;
+                    assert_eq!(
+                        (&links[0]["disabled"], &links[0]["clicks"]),
+                        (&json!(true), &json!(2))
+                    );
+                    assert_eq!(
+                        (&links[1]["disabled"], &links[1]["clicks"]),
+                        (&json!(false), &json!(1))
+                    );
+                    // Back on.
+                    let res = switch(&admin, &one, false).await;
+                    res.assert_status_ok();
+                    assert_eq!(res.json::<Value>()["disabled"], false);
+                    visit(&one).await.assert_status_ok();
+                    assert_eq!(links_of(&s, &owner, &id).await[0]["clicks"], 3);
+                    let res = switch(&admin, "ZZZZZZZ", true).await;
+                    assert_eq!(res.status_code(), 404);
+                    // Another team reads nothing of it.
+                    let (stranger, _, _) = owner_with_account(&s, &db).await;
+                    let res = req(
+                        &s,
+                        Method::GET,
+                        &format!("/v1/posts/{id}/short-links"),
+                        &stranger,
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 404);
+                    // The team is deleted: its links answer "gone", not "never existed", and the
+                    // click counts went with them.
+                    db.execute_unprepared(&format!("DELETE FROM teams WHERE id = '{team_id}'"))
+                        .await
+                        .unwrap();
+                    for code in [&one, &two] {
+                        let res = visit(code).await;
+                        assert_eq!(res.status_code(), 410, "{code}");
+                        res.assert_json(&json!({"error": "gone"}));
+                    }
+                    let left = count(
+                        &db,
+                        format!("SELECT count(*) AS n FROM short_links WHERE code IN ('{one}', '{two}')"),
+                    )
+                    .await;
+                    assert_eq!(left, 0);
+                    assert_eq!(switch(&admin, &one, false).await.status_code(), 404);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn the_routes_are_in_the_openapi_document() {
+                    let (s, _, _) = on_mock().await;
+                    let doc = s.get("/openapi.json").await.json::<Value>();
+                    let paths = &doc["paths"];
+                    assert!(paths["/public/short-links/{code}"]["get"].is_object());
+                    assert!(paths["/public/short-links/{code}"]["get"]
+                        .get("security")
+                        .is_none());
+                    assert!(paths["/posts/{id}/short-links"]["get"].is_object());
+                    assert!(paths["/admin/short-links/{code}"]["put"].is_object());
+                    let schemas = &doc["components"]["schemas"];
+                    assert!(schemas["Post"]["properties"]["short_links"].is_object());
+                    assert!(schemas["Post"]["properties"]["clicks"].is_object());
+                    assert!(schemas["PostInput"]["properties"]["short_links"].is_object());
+                    assert!(schemas["Team"]["properties"]["short_links"].is_object());
+                    assert!(schemas["Totals"]["properties"]["clicks"].is_object());
+                }
+            }
+
             mod schedule_rules {
                 use super::*;
                 use sea_orm::{ConnectionTrait, TransactionTrait};
@@ -13151,6 +13825,96 @@ mod teams {
 
                 #[tokio::test]
                 #[serial]
+                async fn short_links_are_the_teams_switch_and_a_post_keeps_its_own() {
+                    let (s, db, _) = on_mock().await;
+                    let t = team(&s, &db, false).await;
+                    let patch = |cookie: &str, on: bool| {
+                        req(&s, Method::PATCH, "/v1/team", cookie).json(&json!({"short_links": on}))
+                    };
+                    // Off by default, and only an owner or admin changes it.
+                    assert_eq!(current(&s, &t.member).await["short_links"], false);
+                    let res = patch(&t.member, true).await;
+                    assert_eq!(res.status_code(), 403);
+                    res.assert_json(&json!({"error": "forbidden"}));
+                    let later = (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339();
+                    let text = "see https://example.com/a";
+                    let old = id_of(&create(&s, &t.owner, input(&t.set, text, Some(&later))).await);
+                    assert_eq!(get_post(&s, &t.owner, &old).await["short_links"], false);
+                    let res = patch(&t.admin, true).await;
+                    res.assert_status_ok();
+                    assert_eq!(res.json::<Value>()["short_links"], true);
+                    // Every member reads it, for the composer's toggle.
+                    assert_eq!(current(&s, &t.member).await["short_links"], true);
+                    // Another change of the team leaves it alone.
+                    let res = req(&s, Method::PATCH, "/v1/team", &t.admin)
+                        .json(&json!({"likes_answer": true}))
+                        .await;
+                    assert_eq!(res.json::<Value>()["short_links"], true);
+                    // A post made before keeps its setting, also through an edit that does not say.
+                    let put = |id: &str, body: Value| {
+                        req(&s, Method::PUT, &format!("/v1/posts/{id}"), &t.owner).json(&body)
+                    };
+                    let res = put(
+                        &old,
+                        input(&t.set, "see https://example.com/a again", Some(&later)),
+                    )
+                    .await;
+                    res.assert_status_ok();
+                    assert_eq!(res.json::<Value>()["short_links"], false);
+                    // A new post takes the team's, unless it says otherwise.
+                    let new =
+                        id_of(&create(&s, &t.member, input(&t.set, text, Some(&later))).await);
+                    assert_eq!(get_post(&s, &t.owner, &new).await["short_links"], true);
+                    let mut plain = input(&t.set, text, Some(&later));
+                    plain["short_links"] = json!(false);
+                    let res = create(&s, &t.owner, plain).await;
+                    assert_eq!(res.json::<Value>()["short_links"], false);
+                    // An edit can turn it on for one post; the team turning it off later reaches neither.
+                    let mut on = input(&t.set, text, Some(&later));
+                    on["short_links"] = json!(true);
+                    let res = put(&old, on).await;
+                    assert_eq!(res.json::<Value>()["short_links"], true);
+                    patch(&t.owner, false).await.assert_status_ok();
+                    let res = put(&old, input(&t.set, text, Some(&later))).await;
+                    assert_eq!(res.json::<Value>()["short_links"], true);
+                    assert_eq!(get_post(&s, &t.owner, &new).await["short_links"], true);
+                    let res = create(&s, &t.owner, input(&t.set, text, Some(&later))).await;
+                    assert_eq!(res.json::<Value>()["short_links"], false);
+                    // A group says it once for every post, and a platform can say its own.
+                    let group = |body: Value| {
+                        req(&s, Method::POST, "/v1/post-groups", &t.owner).json(&body)
+                    };
+                    let res = group(
+                        json!({"social_set_id": t.set, "body": text, "scheduled_at": later,
+                        "short_links": true}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    assert_eq!(res.json::<Value>()["posts"][0]["short_links"], true);
+                    let res = group(
+                        json!({"social_set_id": t.set, "body": text, "scheduled_at": later,
+                        "short_links": true, "overrides": {"bluesky": {"short_links": false}}}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    assert_eq!(res.json::<Value>()["posts"][0]["short_links"], false);
+                    // Nothing is made before a post publishes.
+                    let made = db
+                        .query_one_raw(sea_orm::Statement::from_string(
+                            sea_orm::DbBackend::Postgres,
+                            format!(
+                                "SELECT count(*) AS n FROM short_links WHERE team_id = '{}'",
+                                t.team_id
+                            ),
+                        ))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(made.try_get::<i64>("", "n").unwrap(), 0);
+                }
+
+                #[tokio::test]
+                #[serial]
                 async fn the_switch_is_on_the_team_and_only_managers_set_it() {
                     let (s, db, _) = on_mock().await;
                     let t = team(&s, &db, false).await;
@@ -15314,6 +16078,42 @@ mod teams {
                     v
                 }
 
+                /// Threads takes text only: with the setting off the container's `text` is the post's,
+                /// with it on each link is the post's short link.
+                #[tokio::test]
+                #[serial]
+                async fn links_go_out_as_written_unless_the_post_has_short_links() {
+                    let (s, db, state, _) = on_threads(true).await;
+                    let (_, cookie, _) = user(&s, &db).await;
+                    let team_id = current(&s, &cookie).await["id"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                    connect_threads(&s, &cookie).await;
+                    let set = default_set(&db, &team_id).await.to_string();
+                    let text =
+                        "Read https://example.com/th?x=1#top, then (https://example.org/th). tsl";
+                    let part = "And https://example.com/th?x=1#top again";
+                    for short in [false, true] {
+                        let mut body = threads_post(&set, text, vec![], &[part]);
+                        body["short_links"] = json!(short);
+                        let id = id_of(&create(&s, &cookie, body).await);
+                        let before = CONTAINERS.lock().unwrap().len();
+                        publish::tick(&state).await.unwrap();
+                        let p = get_post(&s, &cookie, &id).await;
+                        assert_eq!(p["status"], "published", "{p}");
+                        let made: Vec<String> = CONTAINERS.lock().unwrap()[before..]
+                            .iter()
+                            .map(|(_, f)| f["text"].clone())
+                            .collect();
+                        assert_eq!(made.len(), 2);
+                        let codes =
+                            links_sent(&db, &id, short, &[(text, &made[0]), (part, &made[1])])
+                                .await;
+                        assert_eq!(codes.len(), if short { 2 } else { 0 });
+                    }
+                }
+
                 #[tokio::test]
                 #[serial]
                 async fn posts_publish_as_containers_and_come_down() {
@@ -16211,6 +17011,38 @@ mod teams {
                         .add_header("cookie", &cookie)
                         .await;
                     assert_eq!(back(res)["connect_error"], "not_configured");
+                }
+
+                /// LinkedIn gets the commentary and the first comment as text, with no link card of its
+                /// own: with the setting off both are the post's words, with it on their links are short.
+                #[tokio::test]
+                #[serial]
+                async fn links_go_out_as_written_unless_the_post_has_short_links() {
+                    let (s, db, state, _, cookie, _, set) = team().await;
+                    let text = "Read https://example.com/li?x=1 now";
+                    let comment =
+                        "Sources: https://example.org/li?y=2 and https://example.com/li?x=1";
+                    for short in [false, true] {
+                        let mut body = linkedin_post(&set, text);
+                        body["first_comment"] = json!(comment);
+                        body["short_links"] = json!(short);
+                        let id = id_of(&create(&s, &cookie, body).await);
+                        let (posts, comments) =
+                            (POSTS.lock().unwrap().len(), COMMENTS.lock().unwrap().len());
+                        publish::tick(&state).await.unwrap();
+                        let p = get_post(&s, &cookie, &id).await;
+                        assert_eq!(p["status"], "published", "{p}");
+                        assert_eq!(p["targets"][0]["comment_status"], "posted", "{p}");
+                        let sent = POSTS.lock().unwrap()[posts].clone();
+                        assert!(sent.get("content").is_none(), "no article card: {sent}");
+                        let said = COMMENTS.lock().unwrap()[comments].1.clone();
+                        let texts = [
+                            (text, sent["commentary"].as_str().unwrap()),
+                            (comment, said["message"]["text"].as_str().unwrap()),
+                        ];
+                        let codes = links_sent(&db, &id, short, &texts).await;
+                        assert_eq!(codes.len(), if short { 2 } else { 0 });
+                    }
                 }
 
                 #[tokio::test]
@@ -17782,6 +18614,47 @@ mod teams {
                     assert_eq!(list(&s, &cookie).await.len(), 1);
                 }
 
+                /// YouTube gets a title, a description and the first comment: as written with the setting
+                /// off, with short links in each with it on.
+                #[tokio::test]
+                #[serial]
+                async fn links_go_out_as_written_unless_the_post_has_short_links() {
+                    let (s, db, state, base, cookie, _, set) = team().await;
+                    let (title, description) = (
+                        "A clip",
+                        "Watch https://example.com/yt?x=1, more at https://example.org/yt",
+                    );
+                    let comment = "Sources: https://example.com/yt?x=1";
+                    for short in [false, true] {
+                        let mut post = youtube_post(&set, &format!("{title}\n{description}"));
+                        post["first_comment"] = json!(comment);
+                        post["short_links"] = json!(short);
+                        let id = id_of(&create(&s, &cookie, post).await);
+                        set_media(&db, &base, &id, &["/clip.mp4"]).await;
+                        let (starts, comments) =
+                            (STARTS.lock().unwrap().len(), COMMENTS.lock().unwrap().len());
+                        publish::tick(&state).await.unwrap();
+                        let p = get_post(&s, &cookie, &id).await;
+                        assert_eq!(p["status"], "published", "{p}");
+                        let meta = STARTS.lock().unwrap()[starts].0.clone();
+                        assert_eq!(meta["snippet"]["title"], title);
+                        let said = COMMENTS.lock().unwrap()[comments].2.clone();
+                        let said = said["snippet"]["topLevelComment"]["snippet"]["textOriginal"]
+                            .as_str()
+                            .unwrap()
+                            .to_owned();
+                        let texts = [
+                            (
+                                description,
+                                meta["snippet"]["description"].as_str().unwrap(),
+                            ),
+                            (comment, said.as_str()),
+                        ];
+                        let codes = links_sent(&db, &id, short, &texts).await;
+                        assert_eq!(codes.len(), if short { 2 } else { 0 });
+                    }
+                }
+
                 #[tokio::test]
                 #[serial]
                 async fn a_video_uploads_in_a_resumable_session_and_comes_down() {
@@ -18921,6 +19794,32 @@ mod teams {
                         assert_eq!(got, (None, Some(want.into())), "{q}");
                     }
                     assert!(list(&s, &cookie).await.is_empty());
+                }
+
+                /// TikTok gets the caption as the post's `title`: as written with the setting off, with
+                /// short links with it on.
+                #[tokio::test]
+                #[serial]
+                async fn links_go_out_as_written_unless_the_post_has_short_links() {
+                    let (s, db, state, base, cookie, _, set) = team().await;
+                    let text = "Clip notes https://example.com/tt?x=1 #fyp";
+                    for short in [false, true] {
+                        let mut post = tiktok_post(&set, text, &["/clip.mp4"]);
+                        post["tiktok"] = json!({"privacy_level": "SELF_ONLY"});
+                        post["short_links"] = json!(short);
+                        let res = create(&s, &cookie, post).await;
+                        assert_eq!(res.status_code(), 201, "{}", res.text());
+                        let id = id_of(&res);
+                        set_media(&db, &base, &id, &["/clip.mp4"]).await;
+                        let inits = INITS.lock().unwrap().len();
+                        publish::tick(&state).await.unwrap();
+                        let p = get_post(&s, &cookie, &id).await;
+                        assert_eq!(p["status"], "published", "{p}");
+                        let (_, sent) = INITS.lock().unwrap()[inits].clone();
+                        let title = sent["post_info"]["title"].as_str().unwrap();
+                        let codes = links_sent(&db, &id, short, &[(text, title)]).await;
+                        assert_eq!(codes.len(), usize::from(short));
+                    }
                 }
 
                 #[tokio::test]
@@ -20340,6 +21239,42 @@ mod teams {
                         .add_header("cookie", &cookie)
                         .await;
                     assert_eq!(res.status_code(), 404);
+                }
+
+                /// A pin's description is text and its `link` is the pin's own target, sent apart from
+                /// the text: the description's links are shortened only with the setting on, and the pin's
+                /// target is the real address either way.
+                #[tokio::test]
+                #[serial]
+                async fn links_go_out_as_written_unless_the_post_has_short_links() {
+                    let (s, db, state, base, cookie, _, set) = team().await;
+                    let ctx = (&db, &state, base.as_str());
+                    for short in [false, true] {
+                        let text = format!(
+                            "Trip https://example.com/pn?x=1 notes psl{}",
+                            u8::from(short)
+                        );
+                        let extra = json!({"short_links": short,
+                            "pinterest": {"link": "https://example.com/pin-target?x=1"}});
+                        let before = PINS.lock().unwrap().len();
+                        let p = publish_with(&s, ctx, (&cookie, &set), (&text, &["/a.jpg"]), extra)
+                            .await;
+                        assert_eq!(p["status"], "published", "{p}");
+                        let sent = PINS.lock().unwrap()[before..]
+                            .iter()
+                            .find(|p| {
+                                p["description"]
+                                    .as_str()
+                                    .is_some_and(|d| d.ends_with(&text[text.len() - 4..]))
+                            })
+                            .cloned()
+                            .expect("the pin");
+                        assert_eq!(sent["link"], "https://example.com/pin-target?x=1");
+                        let id = p["id"].as_str().unwrap();
+                        let described = sent["description"].as_str().unwrap();
+                        let codes = links_sent(&db, id, short, &[(&text, described)]).await;
+                        assert_eq!(codes.len(), usize::from(short));
+                    }
                 }
 
                 #[tokio::test]
@@ -22306,6 +23241,34 @@ mod teams {
                     assert_eq!(location(&res).1["connect_error"], "not_configured");
                 }
 
+                /// X gets the text and wraps every link itself: as written with the setting off, the
+                /// post's short links with it on, in the post and in each part of a thread.
+                #[tokio::test]
+                #[serial]
+                async fn links_go_out_as_written_unless_the_post_has_short_links() {
+                    let (s, db, state, _, mock, cookie, _, set) = team().await;
+                    let text = "Read https://example.com/x?id=1#top, (https://example.org/x).";
+                    let part = "more: https://example.org/x";
+                    for short in [false, true] {
+                        let mut body = thread(&set, text, &[part]);
+                        body["short_links"] = json!(short);
+                        let id = id_of(&create(&s, &cookie, body).await);
+                        let before = mock.tweets.lock().unwrap().len();
+                        publish::tick(&state).await.unwrap();
+                        let p = get_post(&s, &cookie, &id).await;
+                        assert_eq!(p["status"], "published", "{p}");
+                        let sent: Vec<String> = mock.tweets.lock().unwrap()[before..]
+                            .iter()
+                            .map(|(_, b)| b["text"].as_str().unwrap().to_owned())
+                            .collect();
+                        assert_eq!(sent.len(), 2);
+                        let codes =
+                            links_sent(&db, &id, short, &[(text, &sent[0]), (part, &sent[1])])
+                                .await;
+                        assert_eq!(codes.len(), if short { 2 } else { 0 });
+                    }
+                }
+
                 #[tokio::test]
                 #[serial]
                 async fn a_text_post_publishes_with_its_permalink_and_comes_down() {
@@ -23334,6 +24297,1192 @@ mod teams {
                 }
             }
 
+            /// Telegram: connecting a channel or a group with the team's own bot token, publishing
+            /// text, photos, videos and albums against a mock of the Bot API, and take down. The
+            /// token is in the path of every call, so the tests also check it is in no answer, no
+            /// error and no row.
+            mod telegram_api {
+                use super::threads_api::set_role;
+                use super::*;
+                use axum::{
+                    body::Bytes,
+                    extract::Path,
+                    http::{HeaderMap, StatusCode},
+                    routing::{get, post},
+                    Json, Router,
+                };
+                use socialreins_brain::connectors::telegram::Telegram;
+                use std::sync::atomic::{AtomicU64, Ordering};
+
+                /// The bot the mock knows, and the token @BotFather gave after a revoke.
+                const TOKEN: &str = "111111:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+                const NEW_TOKEN: &str = "111111:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+                /// A token of the right shape that Telegram does not know.
+                const UNKNOWN_TOKEN: &str = "222222:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
+                const PUBLIC: i64 = -1001000000001;
+                const PRIVATE: i64 = -1001000000002;
+
+                /// One call the mock got: the token and the method from its path, and its
+                /// fields (a JSON body as it is; a form as an object, each file as
+                /// `{file, type, len}`).
+                #[derive(Clone)]
+                struct Call {
+                    token: String,
+                    method: String,
+                    fields: Value,
+                }
+
+                /// Every call, newest last.
+                static CALLS: std::sync::Mutex<Vec<Call>> = std::sync::Mutex::new(Vec::new());
+                static NEXT: AtomicU64 = AtomicU64::new(100);
+                /// The text messages refused for a flood limit in mode 9.
+                static FLOODS: AtomicU64 = AtomicU64::new(0);
+                /// 0: all works. 1: the token is revoked. 2: sends hit a flood limit. 3: the bot
+                /// lost the right to post. 4: the text after a media post is refused. 5: a
+                /// message is too old to delete. 6: a refusal that repeats the token and a file
+                /// link. 7: the message to delete is gone. 8: the bot was removed from the chat.
+                /// 9: the text after a media post hits a one second flood limit once.
+                static MODE: AtomicU64 = AtomicU64::new(0);
+
+                type Answer = (StatusCode, Json<Value>);
+
+                fn ok(result: Value) -> Answer {
+                    (StatusCode::OK, Json(json!({"ok": true, "result": result})))
+                }
+
+                fn no(code: u16, description: &str) -> Answer {
+                    (
+                        StatusCode::from_u16(code).unwrap(),
+                        Json(json!({"ok": false, "error_code": code, "description": description})),
+                    )
+                }
+
+                fn flood(seconds: u64) -> Answer {
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        Json(json!({"ok": false, "error_code": 429,
+                            "description": format!("Too Many Requests: retry after {seconds}"),
+                            "parameters": {"retry_after": seconds}})),
+                    )
+                }
+
+                /// `body` cut at every `delim`.
+                fn pieces<'a>(body: &'a [u8], delim: &[u8]) -> Vec<&'a [u8]> {
+                    let (mut out, mut start, mut i) = (Vec::new(), 0, 0);
+                    while i + delim.len() <= body.len() {
+                        if &body[i..i + delim.len()] == delim {
+                            out.push(&body[start..i]);
+                            i += delim.len();
+                            start = i;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    out.push(&body[start..]);
+                    out
+                }
+
+                /// The fields of a multipart form: a text as it is, a file as
+                /// `{file, type, len}`.
+                fn form_fields(content_type: &str, body: &[u8]) -> Value {
+                    let boundary = content_type
+                        .split("boundary=")
+                        .nth(1)
+                        .unwrap()
+                        .trim_matches('"');
+                    let mut out = serde_json::Map::new();
+                    for part in pieces(body, format!("--{boundary}").as_bytes()) {
+                        let Some(head) = pieces(part, b"\r\n\r\n").first().copied() else {
+                            continue;
+                        };
+                        if head.len() + 4 > part.len() {
+                            continue;
+                        }
+                        let content = &part[head.len() + 4..];
+                        let content = content.strip_suffix(b"\r\n").unwrap_or(content);
+                        let head = String::from_utf8_lossy(head).into_owned();
+                        let quoted = |key: &str| {
+                            head.split(key)
+                                .nth(1)
+                                .and_then(|rest| rest.split('"').next())
+                                .map(str::to_owned)
+                        };
+                        let Some(name) = quoted(" name=\"") else {
+                            continue;
+                        };
+                        let value = match quoted("filename=\"") {
+                            Some(file) => {
+                                let kind = head
+                                    .lines()
+                                    .find_map(|l| {
+                                        let l = l.to_ascii_lowercase();
+                                        l.strip_prefix("content-type:").map(|t| t.trim().to_owned())
+                                    })
+                                    .unwrap_or_default();
+                                json!({"file": file, "type": kind, "len": content.len()})
+                            }
+                            None => json!(String::from_utf8_lossy(content)),
+                        };
+                        out.insert(name, value);
+                    }
+                    Value::Object(out)
+                }
+
+                /// The chat a call names, as text: `@name` or the numeric id.
+                fn chat_key(fields: &Value) -> String {
+                    match &fields["chat_id"] {
+                        Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    }
+                }
+
+                /// `getChat` for the chats the mock has.
+                fn chat_named(key: &str) -> Option<Value> {
+                    let open = json!({"can_send_messages": true, "can_send_photos": true,
+                        "can_send_videos": true});
+                    let muted = json!({"can_send_messages": false, "can_send_photos": true,
+                        "can_send_videos": true});
+                    Some(match key {
+                        // A file id is not a link, and no link is ever asked for.
+                        "@sr_public" | "-1001000000001" => json!({"id": PUBLIC, "type": "channel",
+                            "title": "SR Public", "username": "sr_public",
+                            "photo": {"small_file_id": "f1", "big_file_id": "f2"}}),
+                        "-1001000000002" => {
+                            json!({"id": PRIVATE, "type": "channel", "title": "SR Private"})
+                        }
+                        "@sr_readonly" => json!({"id": -1001000000003i64, "type": "channel",
+                            "title": "Read only", "username": "sr_readonly"}),
+                        "@sr_group" => json!({"id": -1001000000004i64, "type": "supergroup",
+                            "title": "SR Group", "username": "sr_group", "permissions": open}),
+                        "@sr_muted" => json!({"id": -1001000000005i64, "type": "supergroup",
+                            "title": "Muted", "username": "sr_muted", "permissions": muted}),
+                        "@sr_stranger" => json!({"id": -1001000000006i64, "type": "channel",
+                            "title": "Not ours", "username": "sr_stranger"}),
+                        "@sr_person" => json!({"id": 4242, "type": "private",
+                            "first_name": "Pat", "username": "sr_person"}),
+                        _ => return None,
+                    })
+                }
+
+                /// `getChatMember` for the bot in each of the mock's chats.
+                fn member_of(chat: &str) -> Value {
+                    let bot = json!({"id": 111111, "is_bot": true, "first_name": "SR Bot"});
+                    match chat {
+                        "-1001000000001" | "-1001000000002" => json!({"status": "administrator",
+                            "user": bot, "can_post_messages": true}),
+                        "-1001000000003" => json!({"status": "administrator", "user": bot,
+                            "can_post_messages": false}),
+                        "-1001000000004" | "-1001000000005" => {
+                            json!({"status": "member", "user": bot})
+                        }
+                        _ => json!({"status": "left", "user": bot}),
+                    }
+                }
+
+                fn units(v: &Value) -> usize {
+                    v.as_str().unwrap_or_default().encode_utf16().count()
+                }
+
+                /// A send call: the answer of each mode, else the message or messages made.
+                fn send(mode: u64, call: &Call) -> Answer {
+                    let (method, f) = (call.method.as_str(), &call.fields);
+                    match mode {
+                        2 => return flood(17),
+                        3 => {
+                            return no(
+                                400,
+                                "Bad Request: not enough rights to send text messages to the chat",
+                            )
+                        }
+                        6 => {
+                            let t = &call.token;
+                            return no(
+                                400,
+                                &format!(
+                                    "Bad Request: wrong file at \
+                                     https://api.telegram.org/file/bot{t}/photos/a.jpg for {t}"
+                                ),
+                            );
+                        }
+                        8 => return no(403, "Forbidden: bot was kicked from the channel chat"),
+                        _ => {}
+                    }
+                    if method == "sendMessage" && f.get("reply_parameters").is_some() {
+                        if mode == 4 {
+                            return no(400, "Bad Request: message is too long");
+                        }
+                        if mode == 9 && FLOODS.fetch_add(1, Ordering::SeqCst) == 0 {
+                            return flood(1);
+                        }
+                    }
+                    // Telegram's own limits, so a test fails when brain sends past them.
+                    let album: Vec<Value> = f["media"]
+                        .as_str()
+                        .and_then(|m| serde_json::from_str(m).ok())
+                        .unwrap_or_default();
+                    let fine = match method {
+                        "sendMessage" => (1..=4096).contains(&units(&f["text"])),
+                        "sendPhoto" => {
+                            f["photo"]["file"].is_string() && units(&f["caption"]) <= 1024
+                        }
+                        "sendVideo" => {
+                            f["video"]["file"].is_string() && units(&f["caption"]) <= 1024
+                        }
+                        _ => {
+                            (2..=10).contains(&album.len())
+                                && album.iter().all(|m| units(&m["caption"]) <= 1024)
+                        }
+                    };
+                    if !fine {
+                        return no(400, "Bad Request: the mock does not take this");
+                    }
+                    let chat = json!({"id": chat_key(f).parse::<i64>().unwrap_or(0)});
+                    let made = |_: &Value| {
+                        let id = NEXT.fetch_add(1, Ordering::SeqCst);
+                        json!({"message_id": id, "date": 1, "chat": chat})
+                    };
+                    if method == "sendMediaGroup" {
+                        return ok(Value::Array(album.iter().map(made).collect()));
+                    }
+                    ok(made(&Value::Null))
+                }
+
+                async fn bot_api(
+                    Path((bot, method)): Path<(String, String)>,
+                    h: HeaderMap,
+                    body: Bytes,
+                ) -> Answer {
+                    let kind = h
+                        .get("content-type")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default();
+                    let fields = if kind.starts_with("multipart/form-data") {
+                        form_fields(kind, &body)
+                    } else {
+                        serde_json::from_slice(&body).unwrap_or(Value::Null)
+                    };
+                    let call = Call {
+                        token: bot.strip_prefix("bot").unwrap_or_default().to_owned(),
+                        method,
+                        fields,
+                    };
+                    CALLS.lock().unwrap().push(call.clone());
+                    let mode = MODE.load(Ordering::SeqCst);
+                    if !call.token.starts_with("111111:") || mode == 1 {
+                        return no(401, "Unauthorized");
+                    }
+                    let key = chat_key(&call.fields);
+                    match call.method.as_str() {
+                        "getMe" => ok(json!({"id": 111111, "is_bot": true,
+                            "first_name": "SR Bot", "username": "sr_test_bot"})),
+                        "getChat" => match key.as_str() {
+                            "@sr_flood" => flood(30),
+                            "@sr_error" => no(500, "Internal Server Error"),
+                            _ => match chat_named(&key) {
+                                Some(chat) => ok(chat),
+                                None => no(400, "Bad Request: chat not found"),
+                            },
+                        },
+                        "getChatMember" if call.fields["user_id"] == 111111 => ok(member_of(&key)),
+                        "sendMessage" | "sendPhoto" | "sendVideo" | "sendMediaGroup" => {
+                            send(mode, &call)
+                        }
+                        "deleteMessage" => match mode {
+                            5 => no(400, "Bad Request: message can't be deleted"),
+                            7 => no(400, "Bad Request: message to delete not found"),
+                            _ => ok(json!(true)),
+                        },
+                        _ => no(404, "Not Found"),
+                    }
+                }
+
+                fn file(content_type: &'static str, head: &[u8]) -> axum::response::Response {
+                    use axum::response::IntoResponse;
+                    let mut bytes = vec![7u8; 256];
+                    bytes[..head.len()].copy_from_slice(head);
+                    ([("content-type", content_type)], bytes).into_response()
+                }
+
+                fn jpeg() -> axum::response::Response {
+                    file("image/jpeg", b"\xFF\xD8\xFF\xE0")
+                }
+
+                /// A real WebP, which brain turns into a JPEG.
+                fn real_webp() -> axum::response::Response {
+                    use axum::response::IntoResponse;
+                    let img = image::RgbaImage::from_fn(16, 16, |x, _| {
+                        image::Rgba([200, 9, 9, (x * 16) as u8])
+                    });
+                    let mut bytes = Vec::new();
+                    img.write_to(
+                        &mut std::io::Cursor::new(&mut bytes),
+                        image::ImageFormat::WebP,
+                    )
+                    .unwrap();
+                    ([("content-type", "image/webp")], bytes).into_response()
+                }
+
+                /// The Bot API (`/bot<token>/<method>`), plus the files posts carry.
+                async fn mock_telegram() -> String {
+                    MODE.store(0, Ordering::SeqCst);
+                    FLOODS.store(0, Ordering::SeqCst);
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let base = format!("http://{}", listener.local_addr().unwrap());
+                    let app = Router::new()
+                        .route("/{bot}/{method}", post(bot_api))
+                        .route("/a.jpg", get(|| async { jpeg() }))
+                        .route("/b.jpg", get(|| async { jpeg() }))
+                        .route("/photo.png", get(|| async { real_png() }))
+                        .route("/pic.webp", get(|| async { real_webp() }))
+                        .route("/img.gif", get(|| async { image("image/gif", 64) }))
+                        .route(
+                            "/clip.mp4",
+                            get(|| async { file("video/mp4", b"\0\0\0\x18ftypisom") }),
+                        );
+                    tokio::spawn(async move { axum::serve(listener, app).await });
+                    base
+                }
+
+                /// A brain whose Bot API is at `api`, and its state.
+                async fn brain_on(api: &str) -> (TestServer, DatabaseConnection, AppState) {
+                    let mut config = Config::from_env().expect("test config");
+                    config.trust_proxy = true;
+                    config.telegram = Telegram::new(api).unwrap();
+                    let disk = object_store::local::LocalFileSystem::new_with_prefix(media_dir())
+                        .unwrap()
+                        .with_automatic_cleanup(true);
+                    config.media = Media::new(std::sync::Arc::new(disk), true);
+                    let db = socialreins_brain::connect(&config)
+                        .await
+                        .expect("database reachable");
+                    let state = AppState::new(db.clone(), &config);
+                    let app = controllers::router(state.clone(), &config);
+                    (TestServer::new(app), db, state)
+                }
+
+                /// A brain on the mock, its state, and the mock.
+                async fn on_telegram() -> (TestServer, DatabaseConnection, AppState, String) {
+                    let base = mock_telegram().await;
+                    let (s, db, state) = brain_on(&base).await;
+                    (s, db, state, base)
+                }
+
+                async fn connect(
+                    s: &TestServer,
+                    cookie: &str,
+                    token: &str,
+                    chat: &str,
+                ) -> axum_test::TestResponse {
+                    req(s, Method::POST, "/v1/connections/telegram", cookie)
+                        .json(&json!({"bot_token": token, "chat": chat}))
+                        .await
+                }
+
+                async fn telegram_account(
+                    db: &DatabaseConnection,
+                    team_id: &str,
+                ) -> social_accounts::Model {
+                    social_accounts::Entity::find()
+                        .filter(
+                            social_accounts::Column::TeamId
+                                .eq(team_id.parse::<uuid::Uuid>().unwrap()),
+                        )
+                        .filter(social_accounts::Column::Provider.eq("telegram"))
+                        .one(db)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                }
+
+                /// A team with `chat` connected: (server, db, state, mock base, cookie, team id,
+                /// set id).
+                async fn team(
+                    chat: &str,
+                ) -> (
+                    TestServer,
+                    DatabaseConnection,
+                    AppState,
+                    String,
+                    String,
+                    String,
+                    String,
+                ) {
+                    let (s, db, state, base) = on_telegram().await;
+                    let (_, cookie, _) = user(&s, &db).await;
+                    let team_id = current(&s, &cookie).await["id"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                    let res = connect(&s, &cookie, TOKEN, chat).await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let set = default_set(&db, &team_id).await.to_string();
+                    (s, db, state, base, cookie, team_id, set)
+                }
+
+                /// Saves a due Telegram post of the mock's files and publishes it: the post.
+                async fn publish_with(
+                    s: &TestServer,
+                    (db, state, base): (&DatabaseConnection, &AppState, &str),
+                    (cookie, set): (&str, &str),
+                    (body, paths): (&str, &[&str]),
+                ) -> Value {
+                    let mut post = input(set, body, Some(&past()));
+                    post["platform"] = json!("telegram");
+                    post["media"] = json!(paths
+                        .iter()
+                        .map(|m| format!("https://a.example{m}"))
+                        .collect::<Vec<_>>());
+                    let res = create(s, cookie, post).await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let id = id_of(&res);
+                    set_media(db, base, &id, paths).await;
+                    publish::tick(state).await.unwrap();
+                    get_post(s, cookie, &id).await
+                }
+
+                /// The calls of `method` whose fields hold `needle`, oldest first: other posts
+                /// due in the shared database may publish too, so a test finds its own.
+                fn calls(method: &str, needle: &str) -> Vec<Call> {
+                    let all = CALLS.lock().unwrap();
+                    all.iter()
+                        .filter(|c| c.method == method && c.fields.to_string().contains(needle))
+                        .cloned()
+                        .collect()
+                }
+
+                fn one_call(method: &str, needle: &str) -> Call {
+                    let found = calls(method, needle);
+                    assert_eq!(found.len(), 1, "{method} with {needle}");
+                    found[0].clone()
+                }
+
+                /// The message ids `deleteMessage` was asked to remove since call `from`.
+                fn deleted_since(from: usize) -> Vec<i64> {
+                    let all = CALLS.lock().unwrap();
+                    all[from..]
+                        .iter()
+                        .filter(|c| c.method == "deleteMessage")
+                        .map(|c| c.fields["message_id"].as_i64().unwrap())
+                        .collect()
+                }
+
+                fn ids_of(p: &Value) -> Vec<i64> {
+                    p["targets"][0]["remote_id"]
+                        .as_str()
+                        .unwrap_or_else(|| panic!("a remote id: {p}"))
+                        .split(',')
+                        .map(|id| id.parse().unwrap())
+                        .collect()
+                }
+
+                /// Nothing a user or a row can show holds a token.
+                fn no_token(text: &str) {
+                    for secret in ["AAAAAAAAAA", "BBBBBBBBBB", "CCCCCCCCCC", "/bot", "111111:"] {
+                        assert!(!text.contains(secret), "{secret} in {text}");
+                    }
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn connect_saves_the_chat_with_a_sealed_token_and_a_reconnect_replaces_it() {
+                    let (s, db, _, _) = on_telegram().await;
+                    let (_, cookie, _) = user(&s, &db).await;
+                    let team_id = current(&s, &cookie).await["id"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                    let from = CALLS.lock().unwrap().len();
+                    // The link form of the name, and blanks around the token.
+                    let res = connect(
+                        &s,
+                        &cookie,
+                        &format!(" {TOKEN}\n"),
+                        "https://t.me/sr_public",
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    no_token(&res.text());
+                    let a = res.json::<Value>();
+                    assert_eq!(a["provider"], "telegram");
+                    assert_eq!(a["external_id"], PUBLIC.to_string());
+                    assert_eq!(a["handle"], "@sr_public");
+                    assert_eq!(a["display_name"], "SR Public");
+                    // The chat has a photo, but Telegram's file links hold the token: none kept.
+                    assert!(a["avatar_url"].is_null(), "{a}");
+                    assert_eq!(a["status"], "ok");
+                    let set = default_set(&db, &team_id).await.to_string();
+                    assert_eq!(a["set_ids"], json!([set]));
+                    // Three questions, nothing sent to the chat.
+                    let asked: Vec<String> = CALLS.lock().unwrap()[from..]
+                        .iter()
+                        .map(|c| c.method.clone())
+                        .collect();
+                    assert_eq!(asked, ["getMe", "getChat", "getChatMember"]);
+                    let asked = CALLS.lock().unwrap()[from + 1].clone();
+                    assert_eq!(asked.token, TOKEN, "trimmed");
+                    assert_eq!(asked.fields, json!({"chat_id": "@sr_public"}));
+
+                    let listed = list(&s, &cookie).await;
+                    assert_eq!(listed.len(), 1);
+                    no_token(&json!(listed).to_string());
+                    let row = telegram_account(&db, &team_id).await;
+                    assert_eq!(
+                        cipher().decrypt(&row.access_token).unwrap(),
+                        TOKEN.as_bytes()
+                    );
+                    assert!(!String::from_utf8_lossy(&row.access_token).contains("AAAAAAAAAA"));
+                    assert_eq!(row.token_expires_at, None);
+                    assert_eq!(
+                        row.meta,
+                        json!({"chat_type": "channel", "bot_id": 111111,
+                            "bot_username": "sr_test_bot"})
+                    );
+                    no_token(&row.meta.to_string());
+
+                    // The same chat again, by its id and with a new token: one row, the new token,
+                    // and a reconnect flag gone.
+                    let flagged = social_accounts::ActiveModel {
+                        id: Set(row.id),
+                        meta: Set(json!({"reconnect": true})),
+                        ..Default::default()
+                    };
+                    social_accounts::Entity::update(flagged)
+                        .exec(&db)
+                        .await
+                        .unwrap();
+                    assert_eq!(list(&s, &cookie).await[0]["status"], "reconnect");
+                    let res = connect(&s, &cookie, NEW_TOKEN, &PUBLIC.to_string()).await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    no_token(&res.text());
+                    assert_eq!(res.json::<Value>()["id"], a["id"]);
+                    let listed = list(&s, &cookie).await;
+                    assert_eq!(listed.len(), 1);
+                    assert_eq!(listed[0]["status"], "ok");
+                    let row = telegram_account(&db, &team_id).await;
+                    assert_eq!(
+                        cipher().decrypt(&row.access_token).unwrap(),
+                        NEW_TOKEN.as_bytes()
+                    );
+
+                    let providers = s
+                        .get("/v1/connections/providers")
+                        .add_header("cookie", &cookie)
+                        .await
+                        .json::<Vec<Value>>();
+                    let me = providers.iter().find(|p| p["provider"] == "telegram");
+                    assert_eq!(me.unwrap()["configured"], true);
+                    let doc = s.get("/openapi.json").await.json::<Value>();
+                    assert!(doc["paths"]["/connections/telegram"]["post"].is_object());
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_private_channel_and_a_group_connect_too() {
+                    let (s, db, _, _) = on_telegram().await;
+                    // A private channel has no username: it is named by its id.
+                    let (_, cookie, _) = user(&s, &db).await;
+                    let res = connect(&s, &cookie, TOKEN, " -1001000000002 ").await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let a = res.json::<Value>();
+                    assert_eq!(a["external_id"], PRIVATE.to_string());
+                    assert!(a["handle"].is_null(), "{a}");
+                    assert_eq!(a["display_name"], "SR Private");
+                    // In a group a plain member may send, so the bot need not be an administrator.
+                    let (_, cookie, _) = user(&s, &db).await;
+                    let team_id = current(&s, &cookie).await["id"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                    let res = connect(&s, &cookie, TOKEN, "@sr_group").await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    assert_eq!(res.json::<Value>()["handle"], "@sr_group");
+                    let row = telegram_account(&db, &team_id).await;
+                    assert_eq!(row.meta["chat_type"], "supergroup");
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn each_refused_connect_has_its_code_and_saves_nothing() {
+                    let (s, db, _, _) = on_telegram().await;
+                    let (_, cookie, _) = user(&s, &db).await;
+                    let from = CALLS.lock().unwrap().len();
+                    // Not a token's shape, and not a chat's: Telegram is never asked.
+                    for (token, chat, want) in [
+                        ("123456", "@sr_public", "invalid_token"),
+                        (&format!("{TOKEN}/getMe")[..], "@sr_public", "invalid_token"),
+                        (TOKEN, "https://t.me/+AbCdEfGh", "invalid_chat"),
+                        (TOKEN, "@a b", "invalid_chat"),
+                    ] {
+                        let res = connect(&s, &cookie, token, chat).await;
+                        assert_eq!(res.status_code(), 422, "{chat}: {}", res.text());
+                        assert_eq!(res.json::<Value>()["error"], want, "{token} {chat}");
+                        no_token(&res.text());
+                    }
+                    assert_eq!(CALLS.lock().unwrap().len(), from);
+                    assert!(list(&s, &cookie).await.is_empty());
+
+                    // What Telegram says about the token, the chat and the bot's place in it.
+                    let (_, cookie, _) = user(&s, &db).await;
+                    for (token, chat, status, want) in [
+                        (UNKNOWN_TOKEN, "@sr_public", 422, "invalid_token"),
+                        (TOKEN, "@sr_nowhere", 422, "chat_not_found"),
+                        (TOKEN, "-1001999999999", 422, "chat_not_found"),
+                        (TOKEN, "@sr_person", 422, "chat_not_supported"),
+                    ] {
+                        let res = connect(&s, &cookie, token, chat).await;
+                        assert_eq!(res.status_code(), status, "{chat}: {}", res.text());
+                        assert_eq!(res.json::<Value>()["error"], want, "{chat}");
+                        no_token(&res.text());
+                    }
+                    assert!(list(&s, &cookie).await.is_empty());
+
+                    let (s, db, _, _) = on_telegram().await;
+                    let (_, cookie, _) = user(&s, &db).await;
+                    for (chat, status, want) in [
+                        // An administrator without the right to post, a group that mutes its
+                        // members, and a channel the bot is not in.
+                        ("@sr_readonly", 422, "bot_cannot_post"),
+                        ("@sr_muted", 422, "bot_cannot_post"),
+                        ("@sr_stranger", 422, "bot_cannot_post"),
+                        ("@sr_flood", 429, "rate_limited"),
+                        ("@sr_error", 502, "telegram_failed"),
+                    ] {
+                        let res = connect(&s, &cookie, TOKEN, chat).await;
+                        assert_eq!(res.status_code(), status, "{chat}: {}", res.text());
+                        assert_eq!(res.json::<Value>()["error"], want, "{chat}");
+                        no_token(&res.text());
+                    }
+                    assert!(list(&s, &cookie).await.is_empty());
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn connect_is_for_owners_and_admins_from_the_web_app_and_is_capped() {
+                    let (s, db, _, _) = on_telegram().await;
+                    let (_, cookie, user_id) = user(&s, &db).await;
+                    let body = json!({"bot_token": TOKEN, "chat": "@sr_public"});
+                    // No session, and no web origin.
+                    let res = s
+                        .post("/v1/connections/telegram")
+                        .add_header("origin", WEB)
+                        .json(&body)
+                        .await;
+                    assert_eq!(res.status_code(), 401);
+                    let res = s
+                        .post("/v1/connections/telegram")
+                        .add_header("cookie", &cookie)
+                        .json(&body)
+                        .await;
+                    assert_eq!(res.status_code(), 403);
+                    res.assert_json(&json!({"error": "forbidden_origin"}));
+                    // A member may not connect.
+                    set_role(&db, user_id, "member").await;
+                    let res = connect(&s, &cookie, TOKEN, "@sr_public").await;
+                    assert_eq!(res.status_code(), 403, "{}", res.text());
+                    assert_eq!(res.json::<Value>()["error"], "forbidden");
+                    set_role(&db, user_id, "admin").await;
+                    let res = connect(&s, &cookie, TOKEN, "@sr_public").await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+
+                    // 30 attempts a day per user, refused ones included.
+                    use sea_orm::{ConnectionTrait, DbBackend, Statement};
+                    let (_, cookie, user_id) = user(&s, &db).await;
+                    let bucket = format!("telegram:user:{user_id}");
+                    let res = connect(&s, &cookie, TOKEN, "@sr_nowhere").await;
+                    assert_eq!(res.json::<Value>()["error"], "chat_not_found");
+                    assert_eq!(hits(&db, &bucket).await, 1);
+                    for _ in 0..29 {
+                        let sql = "INSERT INTO rate_limit_hits (bucket) VALUES ($1)";
+                        let stmt = Statement::from_sql_and_values(
+                            DbBackend::Postgres,
+                            sql,
+                            [bucket.clone().into()],
+                        );
+                        db.execute_raw(stmt).await.unwrap();
+                    }
+                    let from = CALLS.lock().unwrap().len();
+                    let res = connect(&s, &cookie, TOKEN, "@sr_public").await;
+                    assert_eq!(res.status_code(), 429, "{}", res.text());
+                    assert_eq!(res.json::<Value>()["error"], "rate_limited");
+                    assert_eq!(CALLS.lock().unwrap().len(), from, "Telegram was not asked");
+                    assert!(list(&s, &cookie).await.is_empty());
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn an_unreachable_telegram_is_a_502_that_does_not_count_as_an_attempt() {
+                    // A port nothing listens on.
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let dead = format!("http://{}", listener.local_addr().unwrap());
+                    drop(listener);
+                    let (s, db, _) = brain_on(&dead).await;
+                    let (_, cookie, user_id) = user(&s, &db).await;
+                    let res = connect(&s, &cookie, TOKEN, "@sr_public").await;
+                    assert_eq!(res.status_code(), 502, "{}", res.text());
+                    assert_eq!(res.json::<Value>()["error"], "telegram_unreachable");
+                    no_token(&res.text());
+                    assert_eq!(hits(&db, &format!("telegram:user:{user_id}")).await, 0);
+                }
+
+                /// Telegram gets plain text and makes its own preview from the link in it: as written
+                /// with the setting off, the post's short links with it on.
+                #[tokio::test]
+                #[serial]
+                async fn links_go_out_as_written_unless_the_post_has_short_links() {
+                    let (s, db, state, _, cookie, _, set) = team("@sr_public").await;
+                    for short in [false, true] {
+                        let mark = format!("_tgsl{}_", u8::from(short));
+                        let text = format!(
+                            "Read https://example.com/tg?x=1#top, (https://example.org/tg). {mark}"
+                        );
+                        let mut post = input(&set, &text, Some(&past()));
+                        post["platform"] = json!("telegram");
+                        post["short_links"] = json!(short);
+                        let res = create(&s, &cookie, post).await;
+                        assert_eq!(res.status_code(), 201, "{}", res.text());
+                        let id = id_of(&res);
+                        publish::tick(&state).await.unwrap();
+                        let p = get_post(&s, &cookie, &id).await;
+                        assert_eq!(p["status"], "published", "{p}");
+                        let sent = one_call("sendMessage", &mark);
+                        let out = sent.fields["text"].as_str().unwrap();
+                        let codes = links_sent(&db, &id, short, &[(&text, out)]).await;
+                        assert_eq!(codes.len(), if short { 2 } else { 0 });
+                        // Only the chat and the text, as before: nothing new is sent with it.
+                        assert_eq!(sent.fields, json!({"chat_id": PUBLIC, "text": out}));
+                    }
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_text_goes_out_plain_and_a_public_chat_gives_it_a_link() {
+                    let (s, db, state, base, cookie, _, set) = team("@sr_public").await;
+                    let ctx = (&db, &state, base.as_str());
+                    let text = "Hello *world* <b>plain</b> _tg1_";
+                    let p = publish_with(&s, ctx, (&cookie, &set), (text, &[])).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    let sent = one_call("sendMessage", "_tg1_");
+                    assert_eq!(sent.token, TOKEN);
+                    // The chat by its id, the text as written, and nothing that reads it as markup.
+                    assert_eq!(sent.fields, json!({"chat_id": PUBLIC, "text": text}));
+                    let ids = ids_of(&p);
+                    assert_eq!(ids.len(), 1);
+                    let t = &p["targets"][0];
+                    assert_eq!(
+                        t["remote_url"],
+                        format!("https://t.me/sr_public/{}", ids[0])
+                    );
+                    assert!(t["error"].is_null(), "{t}");
+                    no_token(&p.to_string());
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_private_chat_gets_the_post_and_no_link() {
+                    let (s, db, state, base, cookie, _, set) = team("-1001000000002").await;
+                    let ctx = (&db, &state, base.as_str());
+                    let p = publish_with(&s, ctx, (&cookie, &set), ("Private _tg2_", &[])).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    let sent = one_call("sendMessage", "_tg2_");
+                    assert_eq!(sent.fields["chat_id"], PRIVATE);
+                    assert_eq!(ids_of(&p).len(), 1);
+                    assert!(p["targets"][0]["remote_url"].is_null(), "{p}");
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn one_photo_is_uploaded_with_the_text_as_its_caption() {
+                    let (s, db, state, base, cookie, _, set) = team("@sr_public").await;
+                    let ctx = (&db, &state, base.as_str());
+                    // 1024 characters still fit a caption.
+                    let text = format!("{} _tg3_", "c".repeat(1018));
+                    let p = publish_with(&s, ctx, (&cookie, &set), (&text, &["/a.jpg"])).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    let sent = one_call("sendPhoto", "_tg3_");
+                    assert_eq!(sent.fields["chat_id"], PUBLIC.to_string());
+                    assert_eq!(sent.fields["caption"], text);
+                    assert_eq!(
+                        sent.fields["photo"],
+                        json!({"file": "photo.jpg", "type": "image/jpeg", "len": 256})
+                    );
+                    assert!(sent.fields.get("parse_mode").is_none());
+                    assert!(calls("sendMessage", "_tg3_").is_empty());
+                    let ids = ids_of(&p);
+                    assert_eq!(ids.len(), 1);
+                    assert_eq!(
+                        p["targets"][0]["remote_url"],
+                        format!("https://t.me/sr_public/{}", ids[0])
+                    );
+
+                    // A PNG goes as it is, and a WebP as a JPEG.
+                    let p =
+                        publish_with(&s, ctx, (&cookie, &set), ("_tg3png_", &["/photo.png"])).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    let sent = one_call("sendPhoto", "_tg3png_");
+                    assert_eq!(sent.fields["photo"]["type"], "image/png");
+                    assert_eq!(sent.fields["photo"]["file"], "photo.png");
+                    let p =
+                        publish_with(&s, ctx, (&cookie, &set), ("_tg3webp_", &["/pic.webp"])).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    let sent = one_call("sendPhoto", "_tg3webp_");
+                    assert_eq!(sent.fields["photo"]["type"], "image/jpeg");
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn one_video_is_uploaded_with_its_caption_and_a_photo_alone_needs_no_text() {
+                    let (s, db, state, base, cookie, _, set) = team("@sr_public").await;
+                    let ctx = (&db, &state, base.as_str());
+                    let p = publish_with(&s, ctx, (&cookie, &set), ("Clip _tg4_", &["/clip.mp4"]))
+                        .await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    let sent = one_call("sendVideo", "_tg4_");
+                    assert_eq!(sent.fields["caption"], "Clip _tg4_");
+                    assert_eq!(
+                        sent.fields["video"],
+                        json!({"file": "video.mp4", "type": "video/mp4", "len": 256})
+                    );
+                    assert_eq!(ids_of(&p).len(), 1);
+
+                    // No text: no caption field at all.
+                    let from = CALLS.lock().unwrap().len();
+                    let p = publish_with(&s, ctx, (&cookie, &set), ("", &["/b.jpg"])).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    let sent = CALLS.lock().unwrap()[from..]
+                        .iter()
+                        .find(|c| c.method == "sendPhoto")
+                        .cloned()
+                        .unwrap();
+                    assert!(sent.fields.get("caption").is_none(), "{}", sent.fields);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn several_files_make_one_album_with_the_caption_on_the_first() {
+                    let (s, db, state, base, cookie, _, set) = team("@sr_public").await;
+                    let ctx = (&db, &state, base.as_str());
+                    let paths = ["/a.jpg", "/photo.png", "/clip.mp4"];
+                    let p = publish_with(&s, ctx, (&cookie, &set), ("Album _tg5_", &paths)).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    let sent = one_call("sendMediaGroup", "_tg5_");
+                    assert_eq!(sent.fields["chat_id"], PUBLIC.to_string());
+                    let media: Value =
+                        serde_json::from_str(sent.fields["media"].as_str().unwrap()).unwrap();
+                    assert_eq!(
+                        media,
+                        json!([
+                            {"type": "photo", "media": "attach://file0", "caption": "Album _tg5_"},
+                            {"type": "photo", "media": "attach://file1"},
+                            {"type": "video", "media": "attach://file2"}
+                        ])
+                    );
+                    assert_eq!(sent.fields["file0"]["type"], "image/jpeg");
+                    assert_eq!(sent.fields["file1"]["type"], "image/png");
+                    assert_eq!(sent.fields["file2"]["type"], "video/mp4");
+                    // One message per file, all on record; the link is the first.
+                    let ids = ids_of(&p);
+                    assert_eq!(ids.len(), 3);
+                    assert_eq!(
+                        p["targets"][0]["remote_url"],
+                        format!("https://t.me/sr_public/{}", ids[0])
+                    );
+                    // Taking it down removes every message, the newest first.
+                    let from = CALLS.lock().unwrap().len();
+                    let id = p["id"].as_str().unwrap();
+                    let res = req(&s, Method::DELETE, &format!("/v1/posts/{id}"), &cookie).await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    let back: Vec<i64> = ids.iter().rev().copied().collect();
+                    assert_eq!(deleted_since(from), back);
+                    assert_eq!(get_post(&s, &cookie, id).await["status"], "deleted");
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_caption_over_1024_follows_the_media_as_a_reply() {
+                    let (s, db, state, base, cookie, _, set) = team("@sr_public").await;
+                    let ctx = (&db, &state, base.as_str());
+                    let text = format!("{} _tg6_", "d".repeat(1019));
+                    assert_eq!(text.len(), 1025);
+                    let p = publish_with(&s, ctx, (&cookie, &set), (&text, &["/a.jpg"])).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    let ids = ids_of(&p);
+                    assert_eq!(ids.len(), 2, "the photo and the text");
+                    // The photo went without a caption, the text after it as a reply to it.
+                    assert!(calls("sendPhoto", "_tg6_").is_empty());
+                    let sent = one_call("sendMessage", "_tg6_");
+                    assert_eq!(
+                        sent.fields,
+                        json!({"chat_id": PUBLIC, "text": text,
+                            "reply_parameters": {"message_id": ids[0]}})
+                    );
+                    assert_eq!(
+                        p["targets"][0]["remote_url"],
+                        format!("https://t.me/sr_public/{}", ids[0])
+                    );
+
+                    // An album the same way: its files, then the text.
+                    let text = format!("{} _tg6b_", "e".repeat(2000));
+                    let paths = ["/a.jpg", "/b.jpg"];
+                    let p = publish_with(&s, ctx, (&cookie, &set), (&text, &paths)).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    let ids = ids_of(&p);
+                    assert_eq!(ids.len(), 3);
+                    assert!(calls("sendMediaGroup", "_tg6b_").is_empty());
+                    let sent = one_call("sendMessage", "_tg6b_");
+                    assert_eq!(sent.fields["reply_parameters"]["message_id"], ids[0]);
+                    // A take down removes the text too.
+                    let from = CALLS.lock().unwrap().len();
+                    let id = p["id"].as_str().unwrap();
+                    let res = req(&s, Method::DELETE, &format!("/v1/posts/{id}"), &cookie).await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    let back: Vec<i64> = ids.iter().rev().copied().collect();
+                    assert_eq!(deleted_since(from), back);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_refused_follow_up_text_takes_the_media_back() {
+                    let (s, db, state, base, cookie, _, set) = team("@sr_public").await;
+                    let ctx = (&db, &state, base.as_str());
+                    MODE.store(4, Ordering::SeqCst);
+                    let from = CALLS.lock().unwrap().len();
+                    let text = format!("{} _tg7_", "f".repeat(1100));
+                    let p = publish_with(&s, ctx, (&cookie, &set), (&text, &["/a.jpg"])).await;
+                    assert_eq!(p["status"], "failed", "{p}");
+                    let t = &p["targets"][0];
+                    assert!(t["remote_id"].is_null(), "{t}");
+                    let msg = t["error"].as_str().unwrap();
+                    assert!(msg.contains("removed again and nothing is up"), "{msg}");
+                    assert!(msg.contains("message is too long"), "{msg}");
+                    // Not sent again by itself: the photo did go out once.
+                    assert!(!msg.contains("Nothing was posted"), "{msg}");
+                    assert!(t["retry_at"].is_null(), "{t}");
+                    assert_eq!(deleted_since(from).len(), 1, "the photo was deleted");
+
+                    // A short flood limit on the text is waited out in place.
+                    MODE.store(9, Ordering::SeqCst);
+                    let text = format!("{} _tg7b_", "g".repeat(1100));
+                    let p = publish_with(&s, ctx, (&cookie, &set), (&text, &["/a.jpg"])).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    assert_eq!(ids_of(&p).len(), 2);
+                    assert_eq!(calls("sendMessage", "_tg7b_").len(), 2);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_revoked_token_or_a_lost_right_asks_for_a_reconnect() {
+                    for mode in [1, 3, 8] {
+                        let (s, db, state, base, cookie, _, set) = team("@sr_public").await;
+                        let ctx = (&db, &state, base.as_str());
+                        MODE.store(mode, Ordering::SeqCst);
+                        let text = format!("_tg8{mode}_");
+                        let p = publish_with(&s, ctx, (&cookie, &set), (&text, &[])).await;
+                        assert_eq!(p["status"], "failed", "{mode}: {p}");
+                        let t = &p["targets"][0];
+                        assert_eq!(t["error"], publish::TELEGRAM_RECONNECT, "{mode}");
+                        assert!(t["remote_id"].is_null(), "{t}");
+                        assert_eq!(calls("sendMessage", &text).len(), 1, "sent once");
+                        let listed = list(&s, &cookie).await;
+                        assert_eq!(listed[0]["status"], "reconnect", "{mode}");
+                        no_token(&p.to_string());
+                    }
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_flood_limit_posts_nothing_and_is_retried_later() {
+                    let (s, db, state, base, cookie, _, set) = team("@sr_public").await;
+                    let ctx = (&db, &state, base.as_str());
+                    MODE.store(2, Ordering::SeqCst);
+                    let p = publish_with(&s, ctx, (&cookie, &set), ("_tg9_", &["/a.jpg"])).await;
+                    assert_eq!(p["status"], "queued", "{p}");
+                    let t = &p["targets"][0];
+                    assert_eq!(t["status"], "pending", "{p}");
+                    assert_eq!(t["retried"], true);
+                    let due: chrono::DateTime<Utc> =
+                        t["retry_at"].as_str().unwrap().parse().unwrap();
+                    assert!(due > Utc::now() + Duration::minutes(4), "{t}");
+                    let why = t["error"].as_str().unwrap();
+                    assert!(why.contains("asked to wait 17 seconds"), "{why}");
+                    assert!(why.ends_with("Nothing was posted."), "{why}");
+                    assert!(t["remote_id"].is_null(), "{t}");
+                    assert_eq!(calls("sendPhoto", "_tg9_").len(), 1);
+                    // The account is fine: a limit is no reason to reconnect.
+                    assert_eq!(list(&s, &cookie).await[0]["status"], "ok");
+                    // Due again once Telegram lets up: sent once more, and it is up.
+                    MODE.store(0, Ordering::SeqCst);
+                    let id = p["id"].as_str().unwrap();
+                    sea_orm::ConnectionTrait::execute_unprepared(
+                        &db,
+                        &format!(
+                            "UPDATE post_targets SET retry_at = now() - interval '1 second' \
+                             WHERE post_id = '{id}' AND retry_at IS NOT NULL"
+                        ),
+                    )
+                    .await
+                    .unwrap();
+                    publish::tick(&state).await.unwrap();
+                    let p = get_post(&s, &cookie, id).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    assert_eq!(ids_of(&p).len(), 1);
+                    assert_eq!(calls("sendPhoto", "_tg9_").len(), 2);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn no_error_and_no_row_ever_holds_the_token() {
+                    let (s, db, state, base, cookie, team_id, set) = team("@sr_public").await;
+                    let ctx = (&db, &state, base.as_str());
+                    // Telegram repeats the token and a file link in its refusal.
+                    MODE.store(6, Ordering::SeqCst);
+                    let p = publish_with(&s, ctx, (&cookie, &set), ("_tg10_", &["/a.jpg"])).await;
+                    assert_eq!(p["status"], "failed", "{p}");
+                    let msg = p["targets"][0]["error"].as_str().unwrap();
+                    assert_eq!(msg, "Post: Telegram said: wrong file at for.");
+                    no_token(&p.to_string());
+                    MODE.store(0, Ordering::SeqCst);
+                    let p = publish_with(&s, ctx, (&cookie, &set), ("_tg10b_", &[])).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    no_token(&p.to_string());
+
+                    // Every row of the team: the account, its posts and their targets.
+                    use sea_orm::{ConnectionTrait, DbBackend, Statement};
+                    for sql in [
+                        "SELECT (to_jsonb(a) - 'access_token')::text AS row FROM social_accounts a \
+                         WHERE a.team_id = $1::uuid",
+                        "SELECT to_jsonb(p)::text AS row FROM posts p WHERE p.team_id = $1::uuid",
+                        "SELECT to_jsonb(t)::text AS row FROM post_targets t JOIN posts p \
+                         ON p.id = t.post_id WHERE p.team_id = $1::uuid",
+                    ] {
+                        let stmt = Statement::from_sql_and_values(
+                            DbBackend::Postgres,
+                            sql,
+                            [team_id.clone().into()],
+                        );
+                        let rows = db.query_all_raw(stmt).await.unwrap();
+                        assert!(!rows.is_empty(), "{sql}");
+                        for row in rows {
+                            no_token(&row.try_get::<String>("", "row").unwrap());
+                        }
+                    }
+                    // The one place it lives is sealed.
+                    let row = telegram_account(&db, &team_id).await;
+                    assert!(!String::from_utf8_lossy(&row.access_token).contains("111111:"));
+                    assert_eq!(
+                        cipher().decrypt(&row.access_token).unwrap(),
+                        TOKEN.as_bytes()
+                    );
+                    no_token(&json!(list(&s, &cookie).await).to_string());
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn take_down_deletes_the_message_and_one_already_gone_counts() {
+                    let (s, db, state, base, cookie, _, set) = team("@sr_public").await;
+                    let ctx = (&db, &state, base.as_str());
+                    let p = publish_with(&s, ctx, (&cookie, &set), ("_tg11_", &[])).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    let id = p["id"].as_str().unwrap();
+                    let from = CALLS.lock().unwrap().len();
+                    let res = req(&s, Method::DELETE, &format!("/v1/posts/{id}"), &cookie).await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    assert_eq!(deleted_since(from), ids_of(&p));
+                    let asked = CALLS.lock().unwrap()[from..]
+                        .iter()
+                        .find(|c| c.method == "deleteMessage")
+                        .cloned()
+                        .unwrap();
+                    assert_eq!(asked.token, TOKEN);
+                    assert_eq!(asked.fields["chat_id"], PUBLIC);
+                    assert_eq!(get_post(&s, &cookie, id).await["status"], "deleted");
+
+                    let p = publish_with(&s, ctx, (&cookie, &set), ("_tg11b_", &[])).await;
+                    let id = p["id"].as_str().unwrap();
+                    MODE.store(7, Ordering::SeqCst);
+                    let res = req(&s, Method::DELETE, &format!("/v1/posts/{id}"), &cookie).await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    assert_eq!(get_post(&s, &cookie, id).await["status"], "deleted");
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_take_down_telegram_refuses_says_why_and_keeps_the_post() {
+                    let (s, db, state, base, cookie, _, set) = team("@sr_public").await;
+                    let ctx = (&db, &state, base.as_str());
+                    let p = publish_with(&s, ctx, (&cookie, &set), ("_tg12_", &[])).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    let id = p["id"].as_str().unwrap();
+                    // Older than 48 hours.
+                    MODE.store(5, Ordering::SeqCst);
+                    let res = req(&s, Method::DELETE, &format!("/v1/posts/{id}"), &cookie).await;
+                    assert_eq!(res.status_code(), 422, "{}", res.text());
+                    no_token(&res.text());
+                    let body = res.json::<Value>();
+                    assert_eq!(body["error"], "takedown_failed");
+                    let msg = body["message"].as_str().unwrap();
+                    assert!(msg.contains("message can't be deleted"), "{msg}");
+                    assert!(msg.contains("48 hours"), "{msg}");
+                    let kept = get_post(&s, &cookie, id).await;
+                    assert_eq!(kept["status"], "published");
+                    assert_eq!(
+                        kept["targets"][0]["remote_id"],
+                        p["targets"][0]["remote_id"]
+                    );
+                    // A revoked token: the account needs a reconnect, and the post stays.
+                    MODE.store(1, Ordering::SeqCst);
+                    let res = req(&s, Method::DELETE, &format!("/v1/posts/{id}"), &cookie).await;
+                    assert_eq!(res.status_code(), 422, "{}", res.text());
+                    assert_eq!(res.json::<Value>()["error"], "takedown_failed");
+                    assert_eq!(get_post(&s, &cookie, id).await["status"], "published");
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn limits_are_checked_when_a_post_is_saved_and_a_gif_fails_unsent() {
+                    let (s, db, state, base, cookie, _, set) = team("@sr_public").await;
+                    let post = |body: &str, media: usize| {
+                        let mut v = input(&set, body, None);
+                        v["platform"] = json!("telegram");
+                        v["media"] = json!(vec!["https://a.example/a.jpg"; media]);
+                        v
+                    };
+                    let res = create(&s, &cookie, post(&"a".repeat(4096), 1)).await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let res = create(&s, &cookie, post(&"a".repeat(4097), 0)).await;
+                    assert_eq!(res.status_code(), 422, "{}", res.text());
+                    let body = res.json::<Value>();
+                    assert_eq!(body["error"], "too_long", "{body}");
+                    assert_eq!(
+                        (body["limit"].as_u64(), body["actual"].as_u64()),
+                        (Some(4096), Some(4097))
+                    );
+                    let res = create(&s, &cookie, post("hi", 10)).await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let res = create(&s, &cookie, post("hi", 11)).await;
+                    assert_eq!(res.status_code(), 422, "{}", res.text());
+                    assert_eq!(res.json::<Value>()["error"], "too_many_images");
+                    let mut thread = post("hi", 0);
+                    thread["thread"] = json!([{"body": "two"}]);
+                    let res = create(&s, &cookie, thread).await;
+                    assert_eq!(res.status_code(), 422, "{}", res.text());
+                    assert_eq!(res.json::<Value>()["error"], "thread_not_supported");
+
+                    // A file Telegram would not show as a photo or a video is never sent.
+                    let ctx = (&db, &state, base.as_str());
+                    let from = CALLS.lock().unwrap().len();
+                    let p = publish_with(&s, ctx, (&cookie, &set), ("_tg13_", &["/img.gif"])).await;
+                    assert_eq!(p["status"], "failed", "{p}");
+                    let msg = p["targets"][0]["error"].as_str().unwrap();
+                    assert!(
+                        msg.contains("JPEG, PNG or WebP image or an MP4 video"),
+                        "{msg}"
+                    );
+                    assert!(CALLS.lock().unwrap()[from..]
+                        .iter()
+                        .all(|c| !c.method.starts_with("send")));
+                }
+            }
+
             /// Meta: the connect flow with its Page picker, publishing to Facebook and
             /// Instagram through the Graph API mock, and take down.
             mod meta_api {
@@ -24040,6 +26189,52 @@ mod teams {
                     publish::tick(state).await.unwrap();
                     let calls = CALLS.lock().unwrap()[before..].to_vec();
                     (get_post(s, cookie, &id).await, calls)
+                }
+
+                /// Facebook and Instagram get the words as `message` or `caption` and a first comment
+                /// as text; brain sends no `link` field, so there is no card whose target could differ.
+                /// With the setting off every text is the post's, with it on its links are short.
+                #[tokio::test]
+                #[serial]
+                async fn links_go_out_as_written_unless_the_post_has_short_links() {
+                    let (s, db, state, base) = on_meta(true).await;
+                    let (cookie, team_id) = owner_connected(&s, &db).await;
+                    let set = default_set(&db, &team_id).await.to_string();
+                    let ctx = (&s, &db, &state, base.as_str());
+                    let text = "Read https://example.com/fb?x=1#top, (https://example.org/fb).";
+                    let comment = "Sources: https://example.org/fb and https://example.com/more";
+                    for short in [false, true] {
+                        let mut post = meta_post(&set, "facebook", text);
+                        post["first_comment"] = json!(comment);
+                        post["short_links"] = json!(short);
+                        let (p, calls) = publish_one(ctx, &cookie, post, &[]).await;
+                        assert_eq!(p["status"], "published", "{p}");
+                        assert_eq!(calls.len(), 2);
+                        assert_eq!(calls[0].0, "101/feed");
+                        assert!(!calls[0].1.contains_key("link"), "{:?}", calls[0].1);
+                        let id = p["id"].as_str().unwrap();
+                        let texts = [
+                            (text, calls[0].1["message"].as_str()),
+                            (comment, calls[1].1["message"].as_str()),
+                        ];
+                        let codes = links_sent(&db, id, short, &texts).await;
+                        assert_eq!(codes.len(), if short { 3 } else { 0 });
+
+                        let mut post = meta_post(&set, "instagram", text);
+                        post["first_comment"] = json!(comment);
+                        post["short_links"] = json!(short);
+                        let (p, calls) = publish_one(ctx, &cookie, post, &["/img.jpg"]).await;
+                        assert_eq!(p["status"], "published", "{p}");
+                        assert_eq!(calls.len(), 3);
+                        assert_eq!(calls[0].0, "1784/media");
+                        let id = p["id"].as_str().unwrap();
+                        let texts = [
+                            (text, calls[0].1["caption"].as_str()),
+                            (comment, calls[2].1["message"].as_str()),
+                        ];
+                        let codes = links_sent(&db, id, short, &texts).await;
+                        assert_eq!(codes.len(), if short { 3 } else { 0 });
+                    }
                 }
 
                 #[tokio::test]
@@ -25555,13 +27750,25 @@ mod teams {
                         let res = reply("Sorry for the wait").await;
                         if agent {
                             assert_eq!(res.status_code(), 201, "{}", res.text());
-                            let form = &calls_since(before)[0].1;
+                            // A read receipt the brain sends on its own may land first: the
+                            // reply is the call that carries a messaging type.
+                            let calls = calls_since(before);
+                            let form = &calls
+                                .iter()
+                                .find(|(_, form)| form.contains_key("messaging_type"))
+                                .expect("the reply went out")
+                                .1;
                             assert_eq!(form["messaging_type"], "MESSAGE_TAG");
                             assert_eq!(form["tag"], "HUMAN_AGENT");
                         } else {
                             assert_eq!(res.status_code(), 422);
                             res.assert_json_contains(&json!({"error": "outside_window"}));
-                            assert_eq!(calls_since(before).len(), 0);
+                            // A call the brain makes on its own (a read receipt) may land
+                            // after `before` was taken: what matters is that this reply never
+                            // went out.
+                            assert!(calls_since(before).iter().all(|(_, form)| !form
+                                .values()
+                                .any(|v| v.contains("Sorry for the wait"))));
                         }
 
                         // Eight days on: nothing goes out, tag or not.
@@ -26284,7 +28491,9 @@ mod teams {
                     let res = reply(item("m_1"), "Late hello").await;
                     assert_eq!(res.status_code(), 422);
                     res.assert_json_contains(&json!({"error": "outside_window"}));
-                    assert_eq!(calls_since(before).len(), 0);
+                    assert!(calls_since(before)
+                        .iter()
+                        .all(|(_, form)| !form.values().any(|v| v.contains("Late hello"))));
 
                     // A token Meta refuses asks for a new connect, in Meta's words.
                     let fb = account(&db, &team_id, "facebook", "101").await;
@@ -28616,7 +30825,10 @@ mod teams {
                     "bluesky",
                     "comment",
                     "1 hour",
-                    &[("post_id", &format!("'{post}'"))],
+                    &[
+                        ("post_id", &format!("'{post}'")),
+                        ("root_remote_id", "'at://did:x/app.bsky.feed.post/1'"),
+                    ],
                 )
                 .await;
                 let cached = item(
@@ -28658,7 +30870,9 @@ mod teams {
                 let p = &of(&ours)["post"];
                 assert_eq!(p["id"], post.to_string());
                 assert_eq!(p["text"], "Summer range");
-                assert_eq!(p["media_url"], "https://img.test/a.jpg");
+                // Never an address the post's media was read from: no picture until the
+                // network's own is known.
+                assert_eq!(p["media_url"], Value::Null);
                 assert_eq!(p["url"], "https://bsky.app/profile/x/post/1");
                 assert_eq!(p["remote_id"], "at://did:x/app.bsky.feed.post/1");
                 // The account's own published time, not the post's.
@@ -28680,6 +30894,27 @@ mod teams {
                 );
                 // Unknown post: no `post` at all; the page groups it by its thread.
                 assert!(of(&unknown).get("post").is_none());
+                // The picture the network gave for our post, once the sync has kept it: the
+                // post stays ours (its text and number), only the picture comes from the cache.
+                exec(
+                    &db,
+                    &format!(
+                    "INSERT INTO inbox_posts (social_account_id, remote_id, text, media_url, url) \
+                     VALUES ('{bsky}', 'at://did:x/app.bsky.feed.post/1', 'As the network has it', \
+                     'https://cdn.test/still.jpg', 'https://bsky.app/profile/x/post/1')"
+                ),
+                )
+                .await;
+                let page = list_of(&s, &cookie, &tcode, inbox, "items", "kind=comments").await;
+                let shown = page["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|i| i["id"] == ours.as_str())
+                    .unwrap();
+                assert_eq!(shown["post"]["id"], post.to_string());
+                assert_eq!(shown["post"]["text"], "Summer range");
+                assert_eq!(shown["post"]["media_url"], "https://cdn.test/still.jpg");
                 // Another account's cached post is not this account's.
                 let page = list_of(&s, &cookie, &tcode, inbox, "items", "kind=dm").await;
                 assert_eq!(page["items"][0]["id"], dm.as_str());
@@ -44537,7 +46772,7 @@ mod teams {
                     res.assert_status_ok();
                     let body = res.json::<Value>();
                     let all = json!({"posts": 2100, "likes": 4200, "comments": 0, "shares": 0,
-                        "views": 10500});
+                        "views": 10500, "clicks": null});
                     assert_eq!(body["totals"], all);
                     let mut bluesky = all.clone();
                     bluesky["platform"] = json!("bluesky");
@@ -44607,7 +46842,7 @@ mod teams {
                     };
                     let sums = |posts: i64, likes: i64, comments: i64, shares: i64, views: i64| {
                         json!({"posts": posts, "likes": likes, "comments": comments,
-                            "shares": shares, "views": views})
+                            "shares": shares, "views": views, "clicks": null})
                     };
                     let with = |mut sums: Value, key: &str, value: Value| {
                         sums[key] = value;
@@ -48180,7 +50415,8 @@ mod teams {
             assert_eq!(b["limits"]["automation"], true);
             assert_eq!(
                 b["usage"],
-                json!({"accounts": 0, "members": 1, "contacts": 0, "inboxes": 0, "ai_replies": 0})
+                json!({"accounts": 0, "members": 1, "contacts": 0, "inboxes": 0, "ai_replies": 0,
+                    "learning_runs": 0, "learning_run_calls": 0})
             );
             assert_eq!(b["limits"]["inboxes"], Value::Null);
             assert_eq!(b["limits"]["ai_monthly"], Value::Null);
@@ -48227,7 +50463,7 @@ mod teams {
             assert_eq!(
                 b["limits"],
                 json!({"accounts": 10, "members": 3, "automation": false, "contacts": null,
-                    "inboxes": 1, "ai_monthly": 0})
+                    "inboxes": 1, "ai_monthly": 0, "learn_daily": false})
             );
             subscribe(&db, team, "automation", "active").await;
             let b = billing_of(&s, &owner).await;
@@ -48846,6 +51082,8 @@ mod teams {
         /// The card fingerprint the mock answers for a subscription's payment method; `None`
         /// is a trial that collected no card. Reset by `on`, and `#[serial]` keeps tests apart.
         static CARD: Mutex<Option<String>> = Mutex::new(None);
+        /// The schedule the mock's subscription read answers with (`null` when none).
+        static SCHEDULE: Mutex<Option<Value>> = Mutex::new(None);
 
         async fn mock() -> String {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -48893,15 +51131,17 @@ mod teams {
                     String::new(),
                     query.unwrap_or_default(),
                 ));
+                let schedule = SCHEDULE.lock().unwrap().clone().unwrap_or(Value::Null);
                 match CARD.lock().unwrap().clone() {
                     Some(fingerprint) => AxJson(json!({
-                        "id": id, "customer": "cus_card",
+                        "id": id, "customer": "cus_card", "schedule": schedule,
                         "default_payment_method": {
                             "id": "pm_card", "card": {"fingerprint": fingerprint}
                         }
                     })),
                     None => AxJson(json!({
-                        "id": id, "customer": "cus_card", "default_payment_method": null
+                        "id": id, "customer": "cus_card", "schedule": schedule,
+                        "default_payment_method": null
                     })),
                 }
             };
@@ -48925,7 +51165,28 @@ mod teams {
                 )
                 .route("/v1/customers/{id}", axum::routing::get(read_customer))
                 .route("/v1/checkout/sessions", route(take("/checkout")))
-                .route("/v1/billing_portal/sessions", route(take("/portal")));
+                .route("/v1/billing_portal/sessions", route(take("/portal")))
+                // Our portal configuration: none exists yet, so one is made, and each price has a product.
+                .route(
+                    "/v1/billing_portal/configurations",
+                    axum::routing::get(|| async { AxJson(json!({"data": [], "has_more": false})) })
+                        .post(|Form(form): Form<Vec<(String, String)>>| async move {
+                            CALLS.lock().unwrap().push((
+                                "/portal-config".into(),
+                                String::new(),
+                                form,
+                            ));
+                            AxJson(json!({"id": "bpc_test"}))
+                        }),
+                )
+                .route(
+                    "/v1/prices/{id}",
+                    axum::routing::get(
+                        |axum::extract::Path(id): axum::extract::Path<String>| async move {
+                            AxJson(json!({"id": id, "product": "prod_test"}))
+                        },
+                    ),
+                );
             tokio::spawn(async move { axum::serve(listener, app).await });
             base
         }
@@ -49015,6 +51276,121 @@ mod teams {
 
         #[tokio::test]
         #[serial]
+        async fn a_change_held_to_the_period_end_is_shown_with_what_that_plan_allows() {
+            let (s, db) = on(true).await;
+            let (_, owner, _) = user(&s, &db).await;
+            let team = current(&s, &owner).await["id"].as_str().unwrap().to_owned();
+            put_sub(&db, &team, "active", Some("cus_9")).await;
+            let set = |plan: &str, cancelling: bool| {
+                let (db, team, plan) = (db.clone(), team.clone(), plan.to_owned());
+                async move {
+                    db.execute_raw(Statement::from_sql_and_values(
+                        DbBackend::Postgres,
+                        "UPDATE subscriptions SET plan_id = $2, provider_subscription_id = 'sub_held', \
+                         cancel_at_period_end = $3 WHERE team_id = $1",
+                        [team.parse::<uuid::Uuid>().unwrap().into(), plan.into(), cancelling.into()],
+                    ))
+                    .await
+                    .unwrap();
+                }
+            };
+            let plan = || async {
+                req(&s, Method::GET, "/v1/team/billing", &owner)
+                    .await
+                    .json::<Value>()["plan"]
+                    .clone()
+            };
+            set("automation", false).await;
+            // No schedule: nothing is held.
+            *SCHEDULE.lock().unwrap() = None;
+            assert_eq!(plan().await["next"], Value::Null);
+            // The portal held a move down to monthly Scheduler for the period end.
+            let at = chrono::Utc::now().timestamp() + 20 * 86_400;
+            *SCHEDULE.lock().unwrap() = Some(json!({"phases": [
+                {"start_date": chrono::Utc::now().timestamp() - 10 * 86_400, "items": [{"price": "price_a"}]},
+                {"start_date": at, "items": [{"price": "price_s"}]},
+            ]}));
+            let next = plan().await["next"].clone();
+            assert_eq!(next["plan_id"], "scheduler");
+            assert_eq!(next["plan_name"], "Scheduler");
+            assert_eq!(next["interval"], "month");
+            assert_eq!(
+                chrono::DateTime::parse_from_rfc3339(next["at"].as_str().unwrap())
+                    .unwrap()
+                    .timestamp(),
+                at
+            );
+            assert_eq!(next["limits"]["automation"], false);
+            assert!(next["limits"]["accounts"].is_number());
+            // A yearly price is told apart from a monthly one.
+            *SCHEDULE.lock().unwrap() = Some(json!({"phases": [
+                {"start_date": at, "items": [{"price": {"id": "price_sy"}}]},
+            ]}));
+            assert_eq!(plan().await["next"]["interval"], "year");
+            // A plan that ends anyway, or a price brain does not sell, shows no change.
+            set("automation", true).await;
+            assert_eq!(plan().await["next"], Value::Null);
+            set("automation", false).await;
+            *SCHEDULE.lock().unwrap() = Some(json!({"phases": [
+                {"start_date": at, "items": [{"price": "price_unknown"}]},
+            ]}));
+            assert_eq!(plan().await["next"], Value::Null);
+            *SCHEDULE.lock().unwrap() = None;
+        }
+
+        #[tokio::test]
+        #[serial]
+        async fn agency_is_sold_once_its_prices_are_set_and_not_before() {
+            let (s, db) = on(true).await;
+            let (_, owner, _) = user(&s, &db).await;
+            let offers = |res: axum_test::TestResponse| res.json::<Value>()["offers"].clone();
+            assert_eq!(
+                offers(req(&s, Method::GET, "/v1/team/billing", &owner).await),
+                json!(["scheduler", "automation"])
+            );
+            drop((s, db));
+
+            *CARD.lock().unwrap() = None;
+            let base = mock().await;
+            let (s, db) = server_where(|c| {
+                c.billing_enabled = true;
+                let mut st = Stripe::new(
+                    Some("sk_test_mock".into()),
+                    Some(WHSEC.into()),
+                    [
+                        ("scheduler", "month", Some("price_s".into())),
+                        ("automation", "month", Some("price_a".into())),
+                        ("scheduler", "year", Some("price_sy".into())),
+                        ("automation", "year", Some("price_ay".into())),
+                    ],
+                    [
+                        ("x100", Some("price_p1".into())),
+                        ("x500", Some("price_p5".into())),
+                    ],
+                )
+                .unwrap()
+                .with_agency(Some("price_g".into()), Some("price_gy".into()))
+                .unwrap();
+                st.api_url = base;
+                c.stripe = st;
+            })
+            .await;
+            let (_, owner, _) = user(&s, &db).await;
+            assert_eq!(
+                offers(req(&s, Method::GET, "/v1/team/billing", &owner).await),
+                json!(["scheduler", "automation", "agency"])
+            );
+            let before = count("/checkout");
+            checkout(&s, &owner, "agency").await.assert_status_ok();
+            // Yearly unless the owner picks monthly, like the other plans.
+            assert_eq!(
+                form_of("/checkout", before)["line_items[0][price]"],
+                "price_gy"
+            );
+        }
+
+        #[tokio::test]
+        #[serial]
         async fn checkout_goes_to_stripe_with_the_team_and_a_first_trial() {
             let (s, db) = on(true).await;
             let (_, owner, _) = user(&s, &db).await;
@@ -49035,7 +51411,8 @@ mod teams {
             assert!(f["success_url"].ends_with("/billing?checkout=success"));
             assert_eq!(CALLS.lock().unwrap().last().unwrap().1, "sk_test_mock:");
 
-            for bad in ["pro", ""] {
+            // Agency has no prices here, so it cannot be bought and is not offered.
+            for bad in ["pro", "", "agency"] {
                 let res = checkout(&s, &owner, bad).await;
                 assert_eq!(res.status_code(), 422);
                 res.assert_json(&json!({"error": "invalid_plan"}));
@@ -49120,6 +51497,24 @@ mod teams {
             let f = form_of("/portal", n);
             assert_eq!(f["customer"], "cus_9");
             assert!(f["return_url"].ends_with("/billing"));
+            // The portal is ours: an upgrade is invoiced now for the time left, a downgrade or a
+            // shorter interval waits for the period end, and cancelling ends with it.
+            assert_eq!(f["configuration"], "bpc_test");
+            let c = form_of("/portal-config", count("/portal-config") - 1);
+            assert_eq!(
+                c["features[subscription_update][proration_behavior]"],
+                "always_invoice"
+            );
+            assert_eq!(
+                c["features[subscription_update][schedule_at_period_end][conditions][0][type]"],
+                "decreasing_item_amount"
+            );
+            assert_eq!(c["features[subscription_cancel][mode]"], "at_period_end");
+            assert_eq!(
+                c["features[subscription_update][products][0][product]"],
+                "prod_test"
+            );
+            assert!(c["metadata[socialreins]"].starts_with("price_"));
             put_sub(&db, &team, "active", Some("cus_fail")).await;
             let res = portal().await;
             assert_eq!(res.status_code(), 502);
@@ -51256,6 +53651,57 @@ mod teams {
 
         #[tokio::test]
         #[serial]
+        async fn deleting_a_team_cancels_its_plan_and_stops_when_stripe_refuses() {
+            let (s, db, _) = app().await;
+            let (_, a, _) = user(&s, &db).await;
+            let first = current(&s, &a).await["id"].as_str().unwrap().to_owned();
+            req(&s, Method::POST, "/v1/teams", &a)
+                .json(&json!({"name": "Paid"}))
+                .await;
+            let team = current(&s, &a).await["id"].as_str().unwrap().to_owned();
+            assert_ne!(team, first);
+            let plan = |sub: &str| {
+                let (db, team, sub) = (db.clone(), team.clone(), sub.to_owned());
+                async move {
+                    exec(
+                        &db,
+                        "INSERT INTO subscriptions (team_id, plan_id, status, provider, \
+                         provider_subscription_id) VALUES ($1, 'scheduler', 'active', 'stripe', $2) \
+                         ON CONFLICT (team_id) DO UPDATE SET provider_subscription_id = $2",
+                        vec![id(&team).into(), sub.into()],
+                    )
+                    .await
+                }
+            };
+            let delete = || async {
+                let code = current(&s, &a).await["code"].clone();
+                req(&s, Method::DELETE, "/v1/team", &a)
+                    .json(&json!({ "team": code }))
+                    .await
+            };
+            let teams = || {
+                count(
+                    &db,
+                    "SELECT count(*) AS n FROM teams WHERE id = $1",
+                    vec![id(&team).into()],
+                )
+            };
+            // Stripe refuses: the team stays, and so does the plan.
+            plan("sub_fail").await;
+            let res = delete().await;
+            assert_eq!(res.status_code(), 502);
+            res.assert_json(&json!({"error": "stripe_failed"}));
+            assert_eq!(teams().await, 1);
+            // Stripe cancels it: the team goes, and the call was made for that plan.
+            let sub = format!("sub_team_{}", uuid::Uuid::now_v7().simple());
+            plan(&sub).await;
+            assert_eq!(delete().await.status_code(), 204);
+            assert_eq!(teams().await, 0);
+            assert!(CANCELLED.lock().unwrap().contains(&sub));
+        }
+
+        #[tokio::test]
+        #[serial]
         async fn a_plan_stripe_will_not_cancel_stops_the_delete_with_nothing_removed() {
             let (s, db, _) = app().await;
             let (email, a, a_id) = user(&s, &db).await;
@@ -52955,6 +55401,17 @@ mod admin_console {
             ),
             (json!("automation"), json!("active"), json!("comp"))
         );
+        // Agency can be comped before it can be bought: its limits come from its row.
+        assert_eq!(put(json!({"plan": "agency"})).await.status_code(), 204);
+        let b = c.get("/v1/team/billing", &admin).await;
+        assert_eq!(b["plan"]["id"], "agency");
+        assert_eq!(b["plan"]["name"], "Agency");
+        assert_eq!(b["limits"]["accounts"], 100);
+        assert_eq!(b["limits"]["members"], Value::Null);
+        assert_eq!(b["limits"]["inboxes"], 50);
+        assert_eq!(b["limits"]["contacts"], 25000);
+        assert_eq!(b["limits"]["ai_monthly"], 1000);
+        assert_eq!(b["limits"]["automation"], true);
         // Changing the comped plan is allowed.
         assert_eq!(put(json!({"plan": "scheduler"})).await.status_code(), 204);
         assert_eq!(

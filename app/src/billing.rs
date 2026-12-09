@@ -45,6 +45,9 @@ pub struct Limits {
     /// AI replies a calendar month (UTC) on our key before `ai` credits are used; `None` when
     /// nothing is metered (billing off).
     pub ai_monthly: Option<i64>,
+    /// The learning run for AI replies may be scheduled `daily` (the top plan); every live
+    /// plan may pick `weekly`.
+    pub learn_daily: bool,
 }
 
 impl Limits {
@@ -56,6 +59,7 @@ impl Limits {
             contacts: None,
             inboxes: None,
             ai_monthly: None,
+            learn_daily: true,
         }
     }
 
@@ -68,6 +72,7 @@ impl Limits {
             contacts: Some(0),
             inboxes: Some(0),
             ai_monthly: Some(0),
+            learn_daily: false,
         }
     }
 }
@@ -92,6 +97,8 @@ pub struct Subscription {
     pub cancel_at_period_end: bool,
     /// `stripe`, or `comp` for a free plan an admin gave.
     pub provider: Option<String>,
+    /// The Stripe subscription, for a plan that is paid through Stripe.
+    pub provider_subscription_id: Option<String>,
     pub limits: Limits,
 }
 
@@ -103,33 +110,56 @@ pub async fn subscription(
     let row = db
         .query_one_raw(stmt(
             "SELECT s.status, s.trial_ends_at, s.current_period_end, s.cancel_at_period_end, s.provider,
+                    s.provider_subscription_id,
                     p.id, p.name, p.max_accounts, p.max_members, p.automation, p.max_contacts,
-                    p.max_inboxes, p.ai_monthly
+                    p.max_inboxes, p.ai_monthly, p.learn_daily
              FROM subscriptions s JOIN plans p ON p.id = s.plan_id WHERE s.team_id = $1",
             vec![team.into()],
         ))
         .await?;
     let Some(r) = row else { return Ok(None) };
-    let count = |c: &str| -> Result<Option<i64>, DbErr> {
-        Ok(r.try_get::<Option<i32>>("", c)?.map(i64::from))
-    };
     Ok(Some(Subscription {
         status: r.try_get("", "status")?,
         trial_ends_at: r.try_get("", "trial_ends_at")?,
         current_period_end: r.try_get("", "current_period_end")?,
         cancel_at_period_end: r.try_get("", "cancel_at_period_end")?,
         provider: r.try_get("", "provider")?,
+        provider_subscription_id: r.try_get("", "provider_subscription_id")?,
         plan_id: r.try_get("", "id")?,
         plan_name: r.try_get("", "name")?,
-        limits: Limits {
-            accounts: count("max_accounts")?,
-            members: count("max_members")?,
-            automation: r.try_get("", "automation")?,
-            contacts: count("max_contacts")?,
-            inboxes: count("max_inboxes")?,
-            ai_monthly: Some(r.try_get::<i32>("", "ai_monthly")?.into()),
-        },
+        limits: limits_of_row(&r)?,
     }))
+}
+
+/// The limits in a `plans` row (`max_accounts` and the other columns).
+fn limits_of_row(r: &sea_orm::QueryResult) -> Result<Limits, DbErr> {
+    let count = |c: &str| -> Result<Option<i64>, DbErr> {
+        Ok(r.try_get::<Option<i32>>("", c)?.map(i64::from))
+    };
+    Ok(Limits {
+        accounts: count("max_accounts")?,
+        members: count("max_members")?,
+        automation: r.try_get("", "automation")?,
+        contacts: count("max_contacts")?,
+        inboxes: count("max_inboxes")?,
+        ai_monthly: Some(r.try_get::<i32>("", "ai_monthly")?.into()),
+        learn_daily: r
+            .try_get::<Option<bool>>("", "learn_daily")?
+            .unwrap_or(false),
+    })
+}
+
+/// A plan's name and limits, `None` when the id is no plan.
+pub async fn plan(db: &impl ConnectionTrait, id: &str) -> Result<Option<(String, Limits)>, DbErr> {
+    let row = db
+        .query_one_raw(stmt(
+            "SELECT name, max_accounts, max_members, automation, max_contacts, max_inboxes, \
+                    ai_monthly, learn_daily FROM plans WHERE id = $1",
+            vec![id.into()],
+        ))
+        .await?;
+    row.map(|r| Ok((r.try_get("", "name")?, limits_of_row(&r)?)))
+        .transpose()
 }
 
 /// Whether the team has a plan that keeps it working (trial, paid or retrying a payment).
@@ -159,6 +189,8 @@ pub enum Limit {
     Contacts,
     /// No live plan at all: publishing waits for one.
     Plan,
+    /// A schedule of the learning run for AI replies the plan does not offer.
+    LearnSchedule,
 }
 
 impl Limit {
@@ -170,6 +202,7 @@ impl Limit {
             Self::Inboxes => "inboxes",
             Self::Contacts => "contacts",
             Self::Plan => "plan",
+            Self::LearnSchedule => "learn_schedule",
         }
     }
 }
@@ -389,6 +422,25 @@ pub async fn spend_ai(
     reference: &str,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<AiSpent, DbErr> {
+    spend_ai_as(db, team, monthly, (reference, AI_REPLY), now).await
+}
+
+/// The ledger reason of an AI call that is not named otherwise.
+pub const AI_REPLY: &str = "ai reply";
+/// The ledger reason of one call of the learning run for AI replies (`reply_learning`): the
+/// usage view counts runs by it.
+pub const AI_LEARNING_RUN: &str = "ai learning run";
+
+/// `spend_ai` with the ledger row's reason: `paid` is the reference and that reason. A run is
+/// paid exactly like a reply (the allowance first, then one `ai` credit); only the row's
+/// words differ.
+pub async fn spend_ai_as(
+    db: &DatabaseConnection,
+    team: Uuid,
+    monthly: i64,
+    (reference, reason): (&str, &str),
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<AiSpent, DbErr> {
     let tx = db.begin().await?;
     tx.execute_raw(stmt(
         "SELECT id FROM teams WHERE id = $1 FOR NO KEY UPDATE",
@@ -432,13 +484,14 @@ pub async fn spend_ai(
     };
     tx.execute_raw(stmt(
         "INSERT INTO credit_ledger (id, team_id, kind, amount, reason, ref, created_at)
-         VALUES ($1, $2, $3, -1, 'ai reply', $4, $5)",
+         VALUES ($1, $2, $3, -1, $6, $4, $5)",
         vec![
             Uuid::now_v7().into(),
             team.into(),
             kind.as_str().into(),
             reference.into(),
             now.into(),
+            reason.into(),
         ],
     ))
     .await?;
@@ -459,6 +512,7 @@ mod tests {
             current_period_end: None,
             cancel_at_period_end: false,
             provider: None,
+            provider_subscription_id: None,
             limits: Limits {
                 accounts: Some(10),
                 members: Some(3),
@@ -466,6 +520,7 @@ mod tests {
                 contacts: None,
                 inboxes: Some(1),
                 ai_monthly: Some(0),
+                learn_daily: false,
             },
         }
     }

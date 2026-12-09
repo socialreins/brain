@@ -1,7 +1,7 @@
 //! Connected social accounts of the current team. Members list them; owners and admins connect,
 //! regroup and disconnect them. Tokens never leave brain: they are sealed at rest and absent from
 //! every response. Every account stays in the team's default set. OAuth providers connect in
-//! their own controllers (`threads.rs`, `meta.rs`, `linkedin.rs`, `youtube.rs`, `x.rs`, `tiktok.rs`, `pinterest.rs`, `mastodon.rs`) and save through `save_account`. The list takes an API
+//! their own controllers (`threads.rs`, `meta.rs`, `linkedin.rs`, `youtube.rs`, `x.rs`, `tiktok.rs`, `pinterest.rs`, `mastodon.rs`) and save through `save_account`, and so does `telegram.rs` (a bot token, no OAuth). The list takes an API
 //! token too; a set token sees only its set's accounts, each showing that set alone.
 use std::collections::{HashMap, HashSet};
 
@@ -107,9 +107,10 @@ pub struct Connection {
 
 #[derive(Serialize, ToSchema)]
 pub struct Provider {
-    /// `bluesky`, `meta`, `threads`, `linkedin`, `x`, `tiktok`, `youtube`, `pinterest` or `mastodon`.
+    /// `bluesky`, `meta`, `threads`, `linkedin`, `x`, `tiktok`, `youtube`, `pinterest`, `telegram` or `mastodon`.
     pub provider: String,
-    /// Whether this install has the provider's app credentials; Bluesky needs none.
+    /// Whether this install has the provider's app credentials; Bluesky and `telegram` (the
+    /// team's own bot, `POST /connections/telegram`) need none.
     pub configured: bool,
 }
 
@@ -487,6 +488,10 @@ pub(crate) async fn save_account(
         .exec_without_returning(&txn)
         .await?;
     let created = account.id == new_id;
+    if created {
+        // The same account disconnected within 30 days gets its history back (decision 0041).
+        crate::account_archive::restore(&txn, &account).await;
+    }
     if created && app.billing_enabled {
         let max = crate::billing::limits_of(true, &txn, team_id)
             .await?
@@ -657,6 +662,10 @@ async fn disconnect(
     // Its inbox items go with it, and so do the contacts that then have none left.
     let deleted = async {
         let txn = app.db.begin().await?;
+        // Its history is kept for 30 days, for the same account connected again (decision 0041).
+        if let Some(account) = &gone {
+            crate::account_archive::archive(&txn, account).await;
+        }
         let done = social_accounts::Entity::delete_many()
             .filter(social_accounts::Column::Id.eq(id))
             .filter(social_accounts::Column::TeamId.eq(t.team.id))

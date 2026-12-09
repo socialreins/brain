@@ -103,6 +103,7 @@ pub const RESERVED_SLUGS: &[&str] = &[
     "bytech",
     "calendar",
     "careers",
+    "changelog",
     "claude",
     "comments",
     "compare",

@@ -514,37 +514,56 @@ async fn store(
 /// Reads the text of the posts the account's replies sit under, once each (`inbox_posts`), so the
 /// Comments page shows what a reply answers without calling Threads. A thread gives its `text`,
 /// picture, link and time by its id. At most `inbox::CAPTIONS_A_ROUND` posts a pass; a read that
-/// fails is recorded and tried again later.
+/// fails is recorded and tried again later. Our own posts with media are read as well, for the
+/// picture Threads shows for them.
 pub async fn captions(app: &AppState, account: &social_accounts::Model) -> Result<usize, DbErr> {
     let Some(token) = inbox::secret(app, account) else {
         return Ok(0);
     };
-    let posts = inbox::captions_due(&app.db, account.id).await?;
+    let posts = inbox::captions_due(&app.db, account.id, true).await?;
     let mut read = 0;
     for post in posts {
         match app.threads.post(&token, &post).await {
             Ok(v) => {
-                let caption = inbox::Caption {
-                    text: text(&v, "text").unwrap_or_default(),
-                    media_url: ["thumbnail_url", "media_url"]
-                        .iter()
-                        .find_map(|k| https(&v, k)),
-                    url: https(&v, "permalink"),
-                    posted_at: time(&v["timestamp"]),
-                };
-                inbox::keep_caption(&app.db, account.id, &post, &caption).await?;
+                inbox::keep_caption(&app.db, account.id, &post, &caption(&v)).await?;
                 read += 1;
             }
             // A dead token fails every post: the account is flagged, and the captions wait for a
             // reconnect.
-            Err(InboxError::ThreadsReconnect) => break,
+            Err(InboxError::ThreadsReconnect) => return Ok(read),
             Err(e) => {
                 tracing::warn!(code = e.code(), account = %account.id, post = %post, "post caption read failed");
                 inbox::caption_failed(&app.db, account.id, &post, e.code()).await?;
             }
         }
     }
+    // Threads' picture links are signed and die in days: brain keeps its own copy of each, and a
+    // post whose link is already dead is read again for a fresh one (`pictures::posts`).
+    let token = token.as_str();
+    let again = |post: String| async move {
+        match app.threads.post(token, &post).await {
+            Ok(v) => crate::pictures::Read::Post(caption(&v)),
+            Err(InboxError::ThreadsReconnect | InboxError::RateLimited) => {
+                crate::pictures::Read::Stop
+            }
+            Err(_) => crate::pictures::Read::Failed,
+        }
+    };
+    if let Err(e) = crate::pictures::posts(app, account.id, again).await {
+        tracing::warn!(error = %e, account = %account.id, "threads post pictures not kept");
+    }
     Ok(read)
+}
+
+/// A thread as Threads gives it: text, still picture (never a video's own file, `inbox::still`),
+/// link and time.
+fn caption(v: &Value) -> inbox::Caption {
+    inbox::Caption {
+        text: text(v, "text").unwrap_or_default(),
+        media_url: inbox::still(v),
+        url: https(v, "permalink"),
+        posted_at: time(&v["timestamp"]),
+    }
 }
 
 /// Runs the automations of the items a pass found, in the background, so a reply goes out after

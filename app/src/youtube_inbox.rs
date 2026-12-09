@@ -572,8 +572,9 @@ fn caption_of(title: &str, description: &str) -> String {
 /// Keeps the caption of the videos the account's comments sit under, once each (`inbox_posts`):
 /// the title and description already read for `videos` below, so this makes no call. A video whose
 /// title was not read yet keeps no caption here; the next `videos` pass fills it and this follows.
+/// Our own videos are kept as well, for their thumbnail.
 pub async fn captions(app: &AppState, account: &social_accounts::Model) -> Result<usize, DbErr> {
-    let posts = inbox::captions_due(&app.db, account.id).await?;
+    let posts = inbox::captions_due(&app.db, account.id, true).await?;
     if posts.is_empty() {
         return Ok(0);
     }

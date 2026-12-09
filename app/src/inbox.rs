@@ -916,10 +916,10 @@ pub(crate) async fn older_due(
 /// The most posts read a round for `remember_posts`: two `getPosts` calls.
 const POSTS_A_ROUND: usize = 50;
 
-/// Reads once the Bluesky posts that new comments and mentions sit under, when they are not ours
-/// (ours come from `posts`), and keeps them in `inbox_posts` for the Comments page, so showing
-/// them never calls Bluesky. A read that fails leaves them unread; the next new comment under the
-/// same post tries again.
+/// Reads once the Bluesky posts that new comments and mentions sit under and keeps them in
+/// `inbox_posts` for the Comments page, so showing them never calls Bluesky. Ours are read too:
+/// their text comes from `posts`, their picture from here (`controllers::inbox::post_context`).
+/// A read that fails leaves them unread; the next new comment under the same post tries again.
 async fn remember_posts(
     app: &AppState,
     c: &Creds<'_>,
@@ -928,7 +928,7 @@ async fn remember_posts(
 ) -> Result<(), DbErr> {
     let mut roots: Vec<String> = fresh
         .iter()
-        .filter(|i| (i.kind == "comment" || i.kind == "mention") && i.post_id.is_none())
+        .filter(|i| i.kind == "comment" || i.kind == "mention")
         .map(|i| {
             i.root_remote_id
                 .clone()
@@ -998,6 +998,26 @@ pub(crate) struct Caption {
     pub posted_at: Option<DateTime<FixedOffset>>,
 }
 
+/// The still picture of an Instagram or Threads post as its network answers it: a video's
+/// `thumbnail_url` first, else its `media_url`, unless that is the video or audio file itself
+/// (`media_type` says so, or the file's name does for an album that opens with a video). A file
+/// like that is never a picture to show. https only.
+pub(crate) fn still(v: &serde_json::Value) -> Option<String> {
+    let https = |key: &str| v[key].as_str().filter(|u| u.starts_with("https://"));
+    if let Some(thumbnail) = https("thumbnail_url") {
+        return Some(thumbnail.to_owned());
+    }
+    let kind = v["media_type"].as_str().unwrap_or_default();
+    if kind.contains("VIDEO") || kind.contains("AUDIO") {
+        return None;
+    }
+    let url = https("media_url")?;
+    let path = url.split(['?', '#']).next().unwrap_or_default();
+    let file = path.to_ascii_lowercase();
+    let played = [".mp4", ".mov", ".m4v", ".webm", ".mp3", ".m4a"];
+    (!played.iter().any(|ext| file.ends_with(ext))).then(|| url.to_owned())
+}
+
 /// Captions read in one pass: one call each, so a small number, never one per comment.
 pub(crate) const CAPTIONS_A_ROUND: i64 = 10;
 /// A caption that could not be read is tried again after this many minutes, longer each time.
@@ -1009,11 +1029,17 @@ const CAPTION_DAYS: i32 = 30;
 
 /// The posts `account`'s comments and mentions of the last `CAPTION_DAYS` days sit under that
 /// still need a caption: never read, or a read that failed and is due again. Ours (`post_id`
-/// set) are not here: `posts` already holds their text. At most `CAPTIONS_A_ROUND`, so one pass
-/// stays cheap, and a post is read once ever: its row in `inbox_posts` is the record of it.
+/// set) are here only with `ours_too`, and only when they carry media: `posts` already holds
+/// their text, but the one picture of a post that keeps working is the network's own (a post's
+/// `media` are the addresses its files were read from at publish time, a video file or a link
+/// that expires among them), so `controllers::inbox::post_context` shows this one. A network
+/// that gives no picture passes `false` and reads nothing for ours. At most `CAPTIONS_A_ROUND`,
+/// so one pass stays cheap, and a post is read once ever: its row in `inbox_posts` is the record
+/// of it.
 pub(crate) async fn captions_due(
     db: &impl ConnectionTrait,
     account: Uuid,
+    ours_too: bool,
 ) -> Result<Vec<String>, DbErr> {
     let rows = db
         .query_all_raw(sql(
@@ -1022,11 +1048,18 @@ pub(crate) async fn captions_due(
              LEFT JOIN inbox_posts p ON p.social_account_id = i.social_account_id \
                AND p.remote_id = COALESCE(i.root_remote_id, i.remote_id) \
              WHERE i.social_account_id = $1 AND i.kind IN ('comment', 'mention') \
-               AND i.post_id IS NULL AND i.root_remote_id IS NOT NULL \
+               AND i.root_remote_id IS NOT NULL \
+               AND (i.post_id IS NULL OR ($4 AND EXISTS (SELECT 1 FROM posts o \
+                 WHERE o.id = i.post_id AND o.media <> '[]'::jsonb))) \
                AND i.received_at > now() - make_interval(days => $2) \
                AND (p.remote_id IS NULL OR (p.next_try_at IS NOT NULL AND p.next_try_at <= now())) \
              ORDER BY 1 LIMIT $3",
-            vec![account.into(), CAPTION_DAYS.into(), CAPTIONS_A_ROUND.into()],
+            vec![
+                account.into(),
+                CAPTION_DAYS.into(),
+                CAPTIONS_A_ROUND.into(),
+                ours_too.into(),
+            ],
         ))
         .await?;
     rows.iter().map(|r| r.try_get("", "id")).collect()
@@ -1494,14 +1527,56 @@ pub async fn send_with(
         text,
         skip,
         from,
-        (buttons, false, &[]),
+        (buttons, false, &[], Origin::default()),
     )
     .await
 }
 
+/// Where a sent reply came from (decision 0037 in ArchBoss), written on its `inbox_replies` row
+/// when it is sent and never worked out afterwards. The default is untagged (every column
+/// NULL): a broadcast, and a person's reply while the team's learning is off.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Origin {
+    /// `manual`, `ai` (a suggestion sent unchanged), `ai_edited` or `automation`.
+    pub kind: Option<&'static str>,
+    /// For `ai` and `ai_edited`: the kept set and the position in it of the suggestion.
+    pub suggestion: Option<(Uuid, i16)>,
+    /// For `ai` (0.0) and `ai_edited`: how much of the suggestion changed, 0.0 to 1.0.
+    pub edit_ratio: Option<f32>,
+}
+
+impl Origin {
+    /// A person's own words.
+    pub fn manual() -> Self {
+        Self {
+            kind: Some("manual"),
+            ..Self::default()
+        }
+    }
+
+    /// An automation's send, an AI step's included: no person chose the text.
+    pub fn automation() -> Self {
+        Self {
+            kind: Some("automation"),
+            ..Self::default()
+        }
+    }
+
+    /// The suggestion at `index` of the kept set `set`, sent after `edit_ratio` of it changed:
+    /// `ai` when nothing did, else `ai_edited`.
+    pub fn suggested(set: Uuid, index: i16, edit_ratio: f32) -> Self {
+        Self {
+            kind: Some(if edit_ratio > 0.0 { "ai_edited" } else { "ai" }),
+            suggestion: Some((set, index)),
+            edit_ratio: Some(edit_ratio),
+        }
+    }
+}
+
 /// A reply a person typed in the inbox: the only send that may use Meta's Human Agent tag, after
 /// the 24 hours (`META_HUMAN_AGENT`), and the only one that carries `images` (a public reply on
-/// Bluesky; the caller checked). Automations and broadcasts never do.
+/// Bluesky; the caller checked). Automations and broadcasts never do. `origin` is where the
+/// text came from (`ai_settings::origin_of`), kept on the reply's row.
 pub async fn send_as_person(
     app: &AppState,
     account: &social_accounts::Model,
@@ -1509,6 +1584,7 @@ pub async fn send_as_person(
     via: Via,
     text: &str,
     (user, images): (Uuid, &[Picture]),
+    origin: Origin,
 ) -> Result<Result<inbox_replies::Model, InboxError>, DbErr> {
     let from = (Some(user), None);
     send_inner(
@@ -1519,7 +1595,7 @@ pub async fn send_as_person(
         text,
         &[],
         from,
-        (&[], true, images),
+        (&[], true, images, origin),
     )
     .await
 }
@@ -1533,7 +1609,7 @@ async fn send_inner(
     text: &str,
     skip: &[std::ops::Range<usize>],
     (sent_by, automation_id): (Option<Uuid>, Option<Uuid>),
-    (buttons, human, images): (&[Button], bool, &[Picture]),
+    (buttons, human, images, origin): (&[Button], bool, &[Picture], Origin),
 ) -> Result<Result<inbox_replies::Model, InboxError>, DbErr> {
     let meta = matches!(account.provider.as_str(), "facebook" | "instagram");
     let lined = numbered(text, buttons);
@@ -1601,6 +1677,12 @@ async fn send_inner(
             return Ok(Err(e));
         }
     };
+    // An automation's reply is tagged here, so no caller can forget it.
+    let origin = if automation_id.is_some() {
+        Origin::automation()
+    } else {
+        origin
+    };
     let reply = inbox_replies::ActiveModel {
         id: sea_orm::ActiveValue::Set(Uuid::now_v7()),
         inbox_item_id: sea_orm::ActiveValue::Set(item.id),
@@ -1611,6 +1693,10 @@ async fn send_inner(
         automation_id: sea_orm::ActiveValue::Set(automation_id),
         created_at: sea_orm::ActiveValue::Set(Utc::now().fixed_offset()),
         elsewhere: sea_orm::ActiveValue::Set(false),
+        origin: sea_orm::ActiveValue::Set(origin.kind.map(str::to_owned)),
+        suggestion_set_id: sea_orm::ActiveValue::Set(origin.suggestion.map(|s| s.0)),
+        suggestion_index: sea_orm::ActiveValue::Set(origin.suggestion.map(|s| s.1)),
+        edit_ratio: sea_orm::ActiveValue::Set(origin.edit_ratio),
     };
     let reply = inbox_replies::Entity::insert(reply)
         .exec_with_returning(&app.db)
@@ -1735,6 +1821,39 @@ async fn send_bluesky(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_videos_own_file_is_never_its_still() {
+        use serde_json::json;
+        let still = |v: serde_json::Value| super::still(&v);
+        // A video's still comes first.
+        let reel = json!({"media_type": "VIDEO", "media_url": "https://v.example/clip.mp4?x=1",
+            "thumbnail_url": "https://i.example/still.jpg"});
+        assert_eq!(still(reel).as_deref(), Some("https://i.example/still.jpg"));
+        // No still: the file is a video, so there is no picture.
+        let bare = json!({"media_type": "VIDEO", "media_url": "https://v.example/clip"});
+        assert_eq!(still(bare), None);
+        assert_eq!(
+            still(json!({"media_type": "AUDIO", "media_url": "https://v.example/a"})),
+            None
+        );
+        // An album that opens with a video names the file.
+        let album = json!({"media_type": "CAROUSEL_ALBUM",
+            "media_url": "https://v.example/first.MP4?oe=1"});
+        assert_eq!(still(album), None);
+        let photo = json!({"media_type": "IMAGE", "media_url": "https://i.example/p.jpg?oe=1"});
+        assert_eq!(
+            still(photo).as_deref(),
+            Some("https://i.example/p.jpg?oe=1")
+        );
+        // An answer with no type (an older shape) keeps its picture; plain http never passes.
+        assert_eq!(
+            still(json!({"media_url": "https://i.example/p.jpg"})).as_deref(),
+            Some("https://i.example/p.jpg")
+        );
+        assert_eq!(still(json!({"media_url": "http://i.example/p.jpg"})), None);
+        assert_eq!(still(json!({"media_type": "TEXT_POST"})), None);
+    }
+
     #[test]
     fn first_media_reads_images_videos_cards_and_quotes_with_media() {
         use serde_json::json;

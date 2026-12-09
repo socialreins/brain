@@ -115,6 +115,14 @@ pub struct Reply {
     pub created_at: DateTime<FixedOffset>,
     /// Written on the network itself, outside SocialReins (found by the inbox sync).
     pub elsewhere: bool,
+    /// Where the text came from, decided when it was sent: `manual` (a person's own words),
+    /// `ai` (an AI suggestion sent unchanged), `ai_edited` (a suggestion changed before
+    /// sending) or `automation`. `null` when it was not recorded: a reply sent before this was
+    /// kept, one written on the network, a broadcast, or a person's reply while the team's AI
+    /// learning is off.
+    pub origin: Option<String>,
+    /// For `ai` (0) and `ai_edited`: how much of the suggestion changed, 0 to 1.
+    pub edit_ratio: Option<f32>,
 }
 
 /// The member an item is assigned to.
@@ -206,6 +214,11 @@ pub struct Item {
     /// Messenger and Instagram: the reactions people put on the message, one each, oldest first;
     /// empty elsewhere, since Meta sends none on a comment.
     pub reactions: Vec<Reaction>,
+    /// Facebook and Instagram DMs: the emoji the account reacted to the message with, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub my_reaction: Option<String>,
+    /// Whether `POST /inbox-items/{id}/reaction` applies: a person's DM on Facebook or Instagram.
+    pub can_react: bool,
     /// The author's contact (`GET /contacts/{id}`).
     pub contact_id: Option<Uuid>,
     /// The contact's `number`.
@@ -246,7 +259,10 @@ pub struct PostSummary {
     pub remote_id: Option<String>,
     /// Its text as published.
     pub text: String,
-    /// Its first image or video, as a link (show images through `/v1/public/image`).
+    /// A picture of the post, as a link (show it through `/v1/public/image`); null when there
+    /// is none to show. It is the picture the network gives for the post (a video's still, a
+    /// carousel's first picture), for a post published here as well: never a video file, and
+    /// never an address the post's media was read from.
     pub media_url: Option<String>,
     pub posted_at: Option<DateTime<FixedOffset>>,
     /// The post on the network.
@@ -462,7 +478,7 @@ pub struct ConversationPage {
     pub has_more: bool,
 }
 
-#[derive(Deserialize, ToSchema)]
+#[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReplyInput {
     /// A public reply for comments and mentions (at most 300 graphemes), a DM in the
@@ -475,10 +491,28 @@ pub struct ReplyInput {
     /// at most). Any other reply: `422 images_not_supported`.
     #[serde(default)]
     pub images: Vec<ReplyImage>,
+    /// The AI suggestion `text` started from, when the person picked one (and maybe changed
+    /// it). Leave it out for a reply typed by hand. It is a hint, never trusted: the reply's
+    /// `origin` is decided from the suggestions kept for the item, and a hint that names none
+    /// of them changes nothing about the send.
+    #[serde(default)]
+    pub suggestion: Option<ReplySuggestion>,
+}
+
+/// The suggestion a reply started from.
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReplySuggestion {
+    /// The `set_id` the suggestions call answered with the picked suggestion. Without it, the
+    /// newest set kept for the item is meant.
+    #[serde(default)]
+    pub set_id: Option<Uuid>,
+    /// The suggestion's position in that call's `suggestions`, from 0.
+    pub index: u32,
 }
 
 /// A picture on a reply.
-#[derive(Deserialize, ToSchema)]
+#[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReplyImage {
     /// The `url` of a finished upload of the team (`POST /v1/uploads`): a JPEG, PNG, WebP or
@@ -772,6 +806,13 @@ async fn youtube_context(
 /// The posts the comments and mentions in `rows` sit under: ours by `post_id` (with this
 /// account's published link and time), else the cached `inbox_posts` row of the thread's first
 /// post. Two reads for the whole page; no network call.
+///
+/// A post's picture is the one its network gave (`inbox_posts.media_url`, read once by the inbox
+/// sync), for ours as well, as brain's own kept copy of it once the sync made one
+/// (`kept_pictures.url`, a `/pictures/` link that does not expire). `posts.media` and `posts.cover` hold the addresses the files were
+/// read from at publish time (a share link to a video file, a signed link that expires, an upload
+/// brain deletes once the post settles), and brain keeps no copy of its own, so none of them is a
+/// picture to show later. One of ours the network gave no picture for has none.
 async fn post_context(
     db: &impl ConnectionTrait,
     rows: &[inbox_items::Model],
@@ -782,57 +823,31 @@ async fn post_context(
     ),
     DbErr,
 > {
-    let talk = |i: &&inbox_items::Model| i.kind == "comment" || i.kind == "mention";
-    let ours: Vec<&inbox_items::Model> = rows
+    let root = |i: &inbox_items::Model| {
+        i.root_remote_id
+            .clone()
+            .unwrap_or_else(|| i.remote_id.clone())
+    };
+    let talk: Vec<&inbox_items::Model> = rows
         .iter()
-        .filter(talk)
-        .filter(|i| i.post_id.is_some())
-        .collect();
-    let mut by_post = HashMap::new();
-    if !ours.is_empty() {
-        let posts: Vec<Uuid> = ours.iter().filter_map(|i| i.post_id).collect();
-        let accounts: Vec<Uuid> = ours.iter().map(|i| i.social_account_id).collect();
-        let found = db
-            .query_all_raw(sql(
-                "SELECT p.id, p.number, p.body, p.media->>0 AS media, p.published_at,                  t.social_account_id, t.remote_id, t.remote_url, t.published_at AS target_at                  FROM posts p JOIN post_targets t ON t.post_id = p.id                  WHERE p.id = ANY($1) AND t.social_account_id = ANY($2)",
-                vec![posts.into(), accounts.into()],
-            ))
-            .await?;
-        for r in found {
-            let id: Uuid = r.try_get("", "id")?;
-            let account: Uuid = r.try_get("", "social_account_id")?;
-            let at: Option<DateTime<FixedOffset>> = r.try_get("", "target_at")?;
-            let summary = PostSummary {
-                id: Some(id),
-                number: r.try_get("", "number")?,
-                remote_id: r.try_get("", "remote_id")?,
-                text: r.try_get("", "body")?,
-                media_url: r.try_get("", "media")?,
-                posted_at: at.or(r.try_get("", "published_at")?),
-                url: r.try_get("", "remote_url")?,
-            };
-            by_post.insert((account, id), summary);
-        }
-    }
-    let theirs: Vec<&inbox_items::Model> = rows
-        .iter()
-        .filter(talk)
-        .filter(|i| i.post_id.is_none())
+        .filter(|i| i.kind == "comment" || i.kind == "mention")
         .collect();
     let mut by_root = HashMap::new();
-    if !theirs.is_empty() {
-        let accounts: Vec<Uuid> = theirs.iter().map(|i| i.social_account_id).collect();
-        let roots: Vec<String> = theirs
-            .iter()
-            .map(|i| {
-                i.root_remote_id
-                    .clone()
-                    .unwrap_or_else(|| i.remote_id.clone())
-            })
-            .collect();
+    // What the network showed for each post, ours included: (account, post) to its picture.
+    let mut pictures: HashMap<(Uuid, String), String> = HashMap::new();
+    if !talk.is_empty() {
+        let accounts: Vec<Uuid> = talk.iter().map(|i| i.social_account_id).collect();
+        let roots: Vec<String> = talk.iter().map(|i| root(i)).collect();
+        // Brain's own copy of the picture (`pictures.rs`) when it has one: the network's link
+        // is signed and dies in days, the copy does not.
         let found = db
             .query_all_raw(sql(
-                "SELECT social_account_id, remote_id, text, media_url, url, posted_at                  FROM inbox_posts WHERE social_account_id = ANY($1) AND remote_id = ANY($2)",
+                "SELECT p.social_account_id, p.remote_id, p.text, \
+                 COALESCE(k.url, p.media_url) AS media_url, p.url, p.posted_at \
+                 FROM inbox_posts p LEFT JOIN kept_pictures k \
+                   ON k.social_account_id = p.social_account_id AND k.kind = 'post' \
+                   AND k.remote_id = p.remote_id \
+                 WHERE p.social_account_id = ANY($1) AND p.remote_id = ANY($2)",
                 vec![accounts.into(), roots.into()],
             ))
             .await?;
@@ -848,12 +863,56 @@ async fn post_context(
                 posted_at: r.try_get("", "posted_at")?,
                 url: r.try_get("", "url")?,
             };
+            if let Some(picture) = &summary.media_url {
+                pictures.insert((account, remote.clone()), picture.clone());
+            }
             // A read that failed, or a post with nothing to show: the item keeps what it had
             // before the caption existed rather than an empty post over it.
             if summary.text.is_empty() && summary.media_url.is_none() && summary.url.is_none() {
                 continue;
             }
             by_root.insert((account, remote), summary);
+        }
+    }
+    let ours: Vec<&inbox_items::Model> = talk
+        .iter()
+        .copied()
+        .filter(|i| i.post_id.is_some())
+        .collect();
+    let mut by_post = HashMap::new();
+    if !ours.is_empty() {
+        let posts: Vec<Uuid> = ours.iter().filter_map(|i| i.post_id).collect();
+        let accounts: Vec<Uuid> = ours.iter().map(|i| i.social_account_id).collect();
+        let found = db
+            .query_all_raw(sql(
+                "SELECT p.id, p.number, p.body, p.published_at, \
+                 t.social_account_id, t.remote_id, t.remote_url, t.published_at AS target_at \
+                 FROM posts p JOIN post_targets t ON t.post_id = p.id \
+                 WHERE p.id = ANY($1) AND t.social_account_id = ANY($2)",
+                vec![posts.into(), accounts.into()],
+            ))
+            .await?;
+        for r in found {
+            let id: Uuid = r.try_get("", "id")?;
+            let account: Uuid = r.try_get("", "social_account_id")?;
+            let at: Option<DateTime<FixedOffset>> = r.try_get("", "target_at")?;
+            let remote_id: Option<String> = r.try_get("", "remote_id")?;
+            // By the id its comments name, the one the sync read it by (a Reel's comments name
+            // its post while its target keeps the video's id).
+            let picture = ours
+                .iter()
+                .filter(|i| i.post_id == Some(id) && i.social_account_id == account)
+                .find_map(|i| pictures.get(&(account, root(i))).cloned());
+            let summary = PostSummary {
+                id: Some(id),
+                number: r.try_get("", "number")?,
+                remote_id,
+                text: r.try_get("", "body")?,
+                media_url: picture,
+                posted_at: at.or(r.try_get("", "published_at")?),
+                url: r.try_get("", "remote_url")?,
+            };
+            by_post.insert((account, id), summary);
         }
     }
     Ok((by_post, by_root))
@@ -918,6 +977,8 @@ pub(super) async fn items_json(
             automation_id: r.automation_id,
             created_at: r.created_at,
             elsewhere: r.elsewhere,
+            origin: r.origin,
+            edit_ratio: r.edit_ratio,
         });
     }
     let now = chrono::Utc::now();
@@ -981,6 +1042,8 @@ pub(super) async fn items_json(
             inbox_ids: held.remove(&i.id).unwrap_or_default(),
             replies: by_item.remove(&i.id).unwrap_or_default(),
             reactions: by_reaction.remove(&i.id).unwrap_or_default(),
+            my_reaction: meta_inbox::my_reaction(&i),
+            can_react: meta_inbox::reactable(&i),
             id: i.id,
             number: i.number,
             social_account_id: i.social_account_id,
@@ -2704,7 +2767,19 @@ async fn send_reply(
     ItemId(id): ItemId,
     Body(input): Body<ReplyInput>,
 ) -> Response {
-    let item = match find_item(&app.db, t.team.id, id).await {
+    reply_now(&app, t.team.id, t.current.0.id, id, input).await
+}
+
+/// The whole reply, from checks to the item answered: what `POST /inbox-items/{id}/reply` does
+/// at once and what a queued reply does in the background (`reply_jobs`).
+pub(crate) async fn reply_now(
+    app: &AppState,
+    team_id: Uuid,
+    user_id: Uuid,
+    id: Uuid,
+    input: ReplyInput,
+) -> Response {
+    let item = match find_item(&app.db, team_id, id).await {
         Ok(Some(i)) => i,
         Ok(None) => return not_found(),
         Err(e) => return internal(e, "inbox item read"),
@@ -2719,7 +2794,7 @@ async fn send_reply(
     if item.platform != "x" && !inbox::fits_on(&item.platform, via, text) {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_text");
     }
-    if !app.post_limiter.hit(&app.db, t.current.0.id).await {
+    if !app.post_limiter.hit(&app.db, user_id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let account = match social_accounts::Entity::find_by_id(item.social_account_id)
@@ -2741,7 +2816,7 @@ async fn send_reply(
     } else if item.platform != "bluesky" || via != Via::Public {
         return send_error(&InboxError::Invalid("images_not_supported"));
     } else {
-        match inbox::reply_pictures(&app, t.team.id, &images).await {
+        match inbox::reply_pictures(app, team_id, &images).await {
             Ok(p) => p,
             Err(e) => return send_error(&e),
         }
@@ -2766,13 +2841,18 @@ async fn send_reply(
         Ok(None) => return reply(StatusCode::CONFLICT, "reply_in_progress"),
         Err(e) => return internal(e, "inbox reply lock"),
     };
+    // Where the text came from, decided now from what was kept for the item: the client's hint
+    // only says where to look.
+    let claim = input.suggestion.as_ref().map(|s| (s.set_id, s.index));
+    let origin = super::ai_settings::origin_of(&app.db, &item, text, claim).await;
     let sent = inbox::send_as_person(
-        &app,
+        app,
         &account,
         &item,
         via,
         text,
-        (t.current.0.id, &pictures),
+        (user_id, &pictures),
+        origin,
     )
     .await;
     let _ = guard.commit().await;
@@ -2792,7 +2872,7 @@ async fn send_reply(
             return internal(e, "inbox conversation done");
         }
     }
-    match find_item(&app.db, t.team.id, id).await {
+    match find_item(&app.db, team_id, id).await {
         Ok(Some(i)) => match item_json(&app.db, i, app.meta.human_agent).await {
             Ok(i) => (StatusCode::CREATED, Json(i)).into_response(),
             Err(e) => internal(e, "inbox item read"),
@@ -2800,6 +2880,221 @@ async fn send_reply(
         Ok(None) => not_found(),
         Err(e) => internal(e, "inbox item read"),
     }
+}
+
+/// A queued reply, as the web app polls it.
+#[derive(Serialize, ToSchema)]
+pub struct ReplyJob {
+    pub id: Uuid,
+    /// The item the reply answers.
+    pub inbox_item_id: Uuid,
+    /// `queued`, `sending`, then `sent`, `failed` (nothing went out) or `unsure` (the send was
+    /// cut off: the reply may be up, so check the conversation before sending again).
+    pub state: String,
+    /// For `failed`: the HTTP status the reply route would have answered (`422`, `429`, ...).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<i32>,
+    /// For `failed` or `unsure`: the code (`too_long`, `meta_failed`, `rate_limited`, ...).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// For `failed` or `unsure`: what to do, in words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// For `sent`: the item as it stands with the reply on it, as the reply route answers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item: Option<Item>,
+}
+
+/// Queues a reply to an item: the same body as `POST /inbox-items/{id}/reply`, answered at once
+/// with `202` and the job (`queued`); a worker sends it, and `GET /reply-jobs/{id}` says how it
+/// went (`sent`, `failed` with the reason, or `unsure`). Every check of the reply route runs in
+/// the worker, so a refusal comes back as a `failed` job, not here. A reply is never sent twice:
+/// `409 reply_in_progress` while another reply to the item is queued or going out.
+#[utoipa::path(post, path = "/inbox-items/{id}/reply-jobs", tag = "inbox", request_body = ReplyInput,
+    params(("id" = String, Path, description = ID_PARAM)),
+    responses((status = 202, body = ReplyJob), (status = 401, body = Error),
+        (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error)))]
+async fn queue_reply(
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    ItemId(id): ItemId,
+    Body(input): Body<ReplyInput>,
+) -> Response {
+    match find_item(&app.db, t.team.id, id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return not_found(),
+        Err(e) => return internal(e, "inbox item read"),
+    }
+    let job = Uuid::now_v7();
+    let Ok(body) = serde_json::to_string(&input) else {
+        return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_text");
+    };
+    let stmt = Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "INSERT INTO reply_jobs (id, team_id, inbox_item_id, user_id, input) \
+         VALUES ($1, $2, $3, $4, CAST($5 AS text)::jsonb)",
+        [
+            job.into(),
+            t.team.id.into(),
+            id.into(),
+            t.current.0.id.into(),
+            body.into(),
+        ],
+    );
+    if let Err(e) = app.db.execute_raw(stmt).await {
+        if e.to_string().contains("reply_jobs_active") {
+            return reply(StatusCode::CONFLICT, "reply_in_progress");
+        }
+        return internal(e, "reply job insert");
+    }
+    crate::reply_jobs::start(&app, job);
+    let queued = ReplyJob {
+        id: job,
+        inbox_item_id: id,
+        state: "queued".into(),
+        status: None,
+        error: None,
+        message: None,
+        item: None,
+    };
+    (StatusCode::ACCEPTED, Json(queued)).into_response()
+}
+
+/// One queued reply of the team: where it stands, and for a refused one why.
+#[utoipa::path(get, path = "/reply-jobs/{id}", tag = "inbox",
+    params(("id" = Uuid, Path, description = "The reply job's id")),
+    responses((status = 200, body = ReplyJob), (status = 401, body = Error),
+        (status = 404, body = Error)))]
+async fn show_reply_job(
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    axum::extract::Path(id): axum::extract::Path<Uuid>,
+) -> Response {
+    let stmt = Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "SELECT inbox_item_id, state, status, error, message FROM reply_jobs \
+         WHERE id = $1 AND team_id = $2",
+        [id.into(), t.team.id.into()],
+    );
+    let row = match app.db.query_one_raw(stmt).await {
+        Ok(Some(r)) => r,
+        Ok(None) => return not_found(),
+        Err(e) => return internal(e, "reply job read"),
+    };
+    let read = || -> Result<ReplyJob, DbErr> {
+        Ok(ReplyJob {
+            id,
+            inbox_item_id: row.try_get("", "inbox_item_id")?,
+            state: row.try_get("", "state")?,
+            status: row.try_get("", "status")?,
+            error: row.try_get("", "error")?,
+            message: row.try_get("", "message")?,
+            item: None,
+        })
+    };
+    let mut job = match read() {
+        Ok(job) => job,
+        Err(e) => return internal(e, "reply job read"),
+    };
+    if job.state == "sent" {
+        // The item with its reply on it, as the reply route answers, so the web app needs no second read.
+        match find_item(&app.db, t.team.id, job.inbox_item_id).await {
+            Ok(Some(i)) => match item_json(&app.db, i, app.meta.human_agent).await {
+                Ok(i) => job.item = Some(i),
+                Err(e) => return internal(e, "inbox item read"),
+            },
+            Ok(None) => {}
+            Err(e) => return internal(e, "inbox item read"),
+        }
+    }
+    Json(job).into_response()
+}
+
+/// Whether a Facebook or Instagram comment is still on the network.
+#[derive(Serialize, ToSchema)]
+pub struct StillThere {
+    /// `false` only when Meta says the comment does not exist; `null` when it cannot be told
+    /// (not a Facebook or Instagram comment, a token Meta refused, Meta out of reach).
+    pub exists: Option<bool>,
+}
+
+/// Asks Meta whether a Facebook or Instagram comment is still there (a read, nothing changes).
+/// The web app asks when a comment is opened, so a comment gone on the network is told before a
+/// reply is written. Every member; at most 60 a minute per user, shared with moderating.
+#[utoipa::path(post, path = "/inbox-items/{id}/check", tag = "inbox",
+    params(("id" = String, Path, description = ID_PARAM)),
+    responses((status = 200, body = StillThere), (status = 401, body = Error),
+        (status = 404, body = Error), (status = 429, body = Error)))]
+async fn check_item(
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    ItemId(id): ItemId,
+) -> Response {
+    let (item, account) = match item_and_account(&app, t.team.id, id).await {
+        Ok(Some(found)) => found,
+        Ok(None) => return not_found(),
+        Err(e) => return internal(e, "inbox item read"),
+    };
+    if !app.moderate_limiter.hit(&app.db, t.current.0.id).await {
+        return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+    }
+    let exists = meta_inbox::still_there(&app, &account, &item).await;
+    Json(StillThere { exists }).into_response()
+}
+
+/// Marks a comment Meta no longer has as deleted and `done`, after asking Meta again: `200` with
+/// the item, or `409 still_there` (or `unknown`) when Meta does not say it is gone. Every member.
+#[utoipa::path(post, path = "/inbox-items/{id}/gone", tag = "inbox",
+    params(("id" = String, Path, description = ID_PARAM)),
+    responses((status = 200, body = Item), (status = 401, body = Error),
+        (status = 404, body = Error), (status = 409, body = Error), (status = 429, body = Error)))]
+async fn settle_item_gone(
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    ItemId(id): ItemId,
+) -> Response {
+    let (item, account) = match item_and_account(&app, t.team.id, id).await {
+        Ok(Some(found)) => found,
+        Ok(None) => return not_found(),
+        Err(e) => return internal(e, "inbox item read"),
+    };
+    if !app.moderate_limiter.hit(&app.db, t.current.0.id).await {
+        return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+    }
+    match meta_inbox::still_there(&app, &account, &item).await {
+        Some(false) => {}
+        Some(true) => return reply(StatusCode::CONFLICT, "still_there"),
+        None => return reply(StatusCode::CONFLICT, "unknown"),
+    }
+    if let Err(e) = meta_inbox::settle_gone(&app, &item).await {
+        return internal(e, "inbox item gone");
+    }
+    match find_item(&app.db, t.team.id, id).await {
+        Ok(Some(i)) => match item_json(&app.db, i, app.meta.human_agent).await {
+            Ok(i) => Json(i).into_response(),
+            Err(e) => internal(e, "inbox item read"),
+        },
+        Ok(None) => not_found(),
+        Err(e) => internal(e, "inbox item read"),
+    }
+}
+
+async fn item_and_account(
+    app: &AppState,
+    team: Uuid,
+    id: Uuid,
+) -> Result<Option<(inbox_items::Model, social_accounts::Model)>, DbErr> {
+    let Some(item) = find_item(&app.db, team, id).await? else {
+        return Ok(None);
+    };
+    let account = social_accounts::Entity::find_by_id(item.social_account_id)
+        .one(&app.db)
+        .await?;
+    Ok(account.map(|a| (item, a)))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -2875,6 +3170,69 @@ async fn moderate_item(
         Ok(Ok(())) => {}
         Ok(Err(e)) => return send_error(&e),
         Err(e) => return internal(e, "inbox moderation"),
+    }
+    match find_item(&app.db, t.team.id, id).await {
+        Ok(Some(i)) => match item_json(&app.db, i, app.meta.human_agent).await {
+            Ok(i) => Json(i).into_response(),
+            Err(e) => internal(e, "inbox item read"),
+        },
+        Ok(None) => not_found(),
+        Err(e) => internal(e, "inbox item read"),
+    }
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReactionInput {
+    /// The emoji to react with (one to twelve characters, no letters or digits); a new one
+    /// replaces the old. `null` takes the reaction back.
+    pub emoji: Option<String>,
+}
+
+/// Reacts to a person's DM on Facebook or Instagram as the account with an emoji, or takes the
+/// reaction back (Meta's Send API `react` and `unreact`, `pages_messaging` and
+/// `instagram_manage_messages`). Every member; at most 60 a minute per user, shared with
+/// moderation. `200` with the item (`my_reaction`). `422` with `invalid_emoji`, `not_supported`
+/// for an item that is not such a DM, or a Meta refusal worded as for a reply
+/// (`meta_reconnect_required`, `meta_denied`, `meta_failed`), or `429`.
+#[utoipa::path(post, path = "/inbox-items/{id}/reaction", tag = "inbox",
+    request_body = ReactionInput, params(("id" = String, Path, description = ID_PARAM)),
+    responses((status = 200, body = Item), (status = 401, body = Error),
+        (status = 404, body = Error), (status = 422, body = Error), (status = 429, body = Error)))]
+async fn react_item(
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    ItemId(id): ItemId,
+    Body(input): Body<ReactionInput>,
+) -> Response {
+    let emoji = input.emoji.as_deref().map(str::trim);
+    if emoji.is_some_and(|e| !meta_inbox::valid_emoji(e)) {
+        return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_emoji");
+    }
+    let item = match find_item(&app.db, t.team.id, id).await {
+        Ok(Some(i)) => i,
+        Ok(None) => return not_found(),
+        Err(e) => return internal(e, "inbox item read"),
+    };
+    if !meta_inbox::reactable(&item) {
+        return reply(StatusCode::UNPROCESSABLE_ENTITY, "not_supported");
+    }
+    let account = match social_accounts::Entity::find_by_id(item.social_account_id)
+        .one(&app.db)
+        .await
+    {
+        Ok(Some(a)) => a,
+        Ok(None) => return not_found(),
+        Err(e) => return internal(e, "account read"),
+    };
+    if !app.moderate_limiter.hit(&app.db, t.current.0.id).await {
+        return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+    }
+    match meta_inbox::react(&app, &account, &item, emoji).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return send_error(&e),
+        Err(e) => return internal(e, "inbox reaction"),
     }
     match find_item(&app.db, t.team.id, id).await {
         Ok(Some(i)) => match item_json(&app.db, i, app.meta.human_agent).await {
@@ -3151,12 +3509,17 @@ pub fn api() -> OpenApiRouter<AppState> {
         .routes(routes!(comment_counts))
         .routes(routes!(bulk_change))
         .routes(routes!(bulk_moderate))
+        .routes(routes!(queue_reply))
+        .routes(routes!(check_item))
+        .routes(routes!(settle_item_gone))
+        .routes(routes!(show_reply_job))
         .routes(routes!(show_item, change_item))
         .routes(routes!(conversation))
         .routes(routes!(item_replies))
         .routes(routes!(thread))
         .routes(routes!(send_reply))
         .routes(routes!(moderate_item))
+        .routes(routes!(react_item))
 }
 
 #[cfg(test)]

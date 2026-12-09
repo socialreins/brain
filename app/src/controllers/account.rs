@@ -132,7 +132,7 @@ pub const MEMBER: &[Part] = &[
         "id, name, code, slug, created_at",
         "updated_at, public_pages, newsletter, require_approval, newsletter_sender_name, \
          newsletter_sender_address, newsletter_sender_logo, automations_paused, likes_answer, \
-         storage_budget_bytes, wall_hidden, wall_hidden_at, utm",
+         storage_budget_bytes, wall_hidden, wall_hidden_at, utm, short_links",
         "id = $1",
     )),
     part(
@@ -165,7 +165,7 @@ const TASK_COLS: &str = "id, title, notes, status, assignee_id, due_at, inbox_it
 const POST_COLS: &str = "id, number, social_set_id, platform, body, media, status, scheduled_at, \
     published_at, error, created_by, created_at, updated_at, group_id, thread, first_comment, \
     cover, tiktok, youtube, approval, approval_note, approval_by, approval_at, repeat, \
-    account_ids, media_alt, pinterest, utm, instagram";
+    account_ids, media_alt, pinterest, utm, instagram, short_links";
 const POST_SKIP: &str = "team_id, quota_reserved, fanned_out, lease_until";
 
 /// What an owner or admin gets of a team (`$1` is the team). Subscribers, recipients and runs
@@ -174,7 +174,8 @@ pub const TEAM_PARTS: &[Part] = &[
     one(part("team", "teams",
         "id, name, code, slug, created_at, updated_at, public_pages, newsletter, require_approval, \
          newsletter_sender_name, newsletter_sender_address, newsletter_sender_logo, \
-         automations_paused, likes_answer, storage_budget_bytes, wall_hidden, wall_hidden_at, utm", "", "id = $1")),
+         automations_paused, likes_answer, storage_budget_bytes, wall_hidden, wall_hidden_at, utm, \
+         short_links", "", "id = $1")),
     keyed(one(part("billing", "subscriptions",
         "plan_id, status, trial_ends_at, current_period_end, cancel_at_period_end, created_at",
         "team_id, provider, provider_customer_id, provider_subscription_id, updated_at, \
@@ -190,11 +191,25 @@ pub const TEAM_PARTS: &[Part] = &[
         "id, kind, name, host, last4, events, snippets, dead_at, created_at, updated_at",
         "team_id, url, created_by", TEAM),
     keyed(one(part("ai", "team_ai",
-        "source, tone, comment_replies, skip_handled, updated_at, learn, voice",
+        "source, tone, comment_replies, skip_handled, updated_at, learn, voice, learn_schedule, \
+         learn_next_at",
         "team_id, auto_automation_id", TEAM)), "team_id::text"),
     part("ai_reply_examples", "ai_reply_examples",
         "id, social_account_id, inbox_item_id, platform, via, comment, suggested, reply, edited, \
          created_at, sent_at", "team_id", TEAM),
+    part("ai_reply_suggestion_sets", "ai_reply_suggestion_sets",
+        "id, social_account_id, inbox_item_id, suggested, feedback, created_at", "team_id", TEAM),
+    part("ai_reply_layers", "ai_reply_layers",
+        "id, social_set_id, mode, instructions, rules, rules_off, setup_at, language, extra_languages, \
+         created_at, updated_at",
+        "team_id, setup_by", TEAM),
+    part("ai_reply_learned_lines", "ai_reply_learned_lines",
+        "id, layer_id, text, state, pinned, edited, verdict, position, run_id, created_at, \
+         updated_at", "team_id", TEAM),
+    part("ai_reply_learning_runs", "ai_reply_learning_runs",
+        "id, layer_id, batch_id, trigger, status, reason, evidence, changes, input_tokens, \
+         output_tokens, cost, charged, model, started_at, finished_at", "team_id, created_by",
+        TEAM),
     part("social_sets", "social_sets",
         "id, name, is_default, created_at, updated_at, deleted_at", "team_id", TEAM),
     part("bio_pages", "bio_pages",
@@ -222,6 +237,12 @@ pub const TEAM_PARTS: &[Part] = &[
     part("post_events", "post_events",
         "id, post_id, target_id, kind, detail, created_at", "team_id",
         "post_id IN (SELECT id FROM posts WHERE team_id = $1)"),
+    // A post's short links and their clicks per day (a count, nobody's visit).
+    part("short_links", "short_links",
+        "id, code, post_id, platform, url, disabled_at, created_at", "team_id", TEAM),
+    keyed(part("short_link_clicks", "short_link_clicks", "link_id, day, clicks", "",
+        "link_id IN (SELECT id FROM short_links WHERE team_id = $1)"),
+        "link_id::text || day::text"),
     part("lists", "post_lists",
         "id, number, social_set_id, name, description, privacy, remote_ids, created_at, \
          updated_at, deleted_at",
@@ -263,7 +284,8 @@ pub const TEAM_PARTS: &[Part] = &[
          convo_id, post_id, author_id, author_avatar, story_reply, story_id, story_url, \
          button_payload, automated_at, attachments, moderation, read_by_them_at", TEAM),
     part("inbox_replies", "inbox_replies",
-        "id, inbox_item_id, kind, text, sent_by, automation_id, created_at, elsewhere", "remote_id",
+        "id, inbox_item_id, kind, text, sent_by, automation_id, created_at, elsewhere, origin, \
+         suggestion_set_id, suggestion_index, edit_ratio", "remote_id",
         "inbox_item_id IN (SELECT id FROM inbox_items WHERE team_id = $1)"),
     part("inbox_reactions", "inbox_reactions",
         "id, inbox_item_id, platform, author_name, author_handle, reaction, emoji, reacted_at",
@@ -295,6 +317,9 @@ pub const TEAM_PARTS: &[Part] = &[
 /// Tables with a `team_id` that the export leaves out, so a test notices a new one that nobody
 /// decided about.
 pub const NOT_EXPORTED: &[&str] = &[
+    // A disconnected account's history, kept 30 days for a reconnect and then deleted (0041).
+    "account_archives",
+    "account_archive_rows",
     "automation_misses",
     "automation_runs",
     "contact_opt_outs",
@@ -313,6 +338,8 @@ pub const NOT_EXPORTED: &[&str] = &[
     "post_metrics",
     "bio_handle_history",
     "post_notices",
+    // The reply queue: jobs live 7 days, and the reply itself is exported with its item.
+    "reply_jobs",
     "saved_views",
     "subscribers",
     "task_digests",
@@ -333,9 +360,14 @@ holds when you accepted the Terms of Service and Privacy Policy, and which versi
 `teams` has one entry for each team you belong to. For a team where you are an owner or admin it \
 holds the team's data: settings, billing summary (plan and status, no card or Stripe data), \
 credit ledger, API tokens (names only), webhook address, Slack and Discord channels (host and last 4 characters only), sets, connected accounts (no tokens or \
-passwords), posts with their targets, status and timeline, lists, public pages, automations, \
+passwords), posts with their targets, status and timeline, their short links with the clicks \
+counted per day, lists, public pages, automations, \
 contacts and \
-their notes, inbox items and our replies (the text people sent to the team's accounts), \
+their notes, inbox items and our replies (the text people sent to the team's accounts, and for a \
+reply where its text came from: typed by a person, an AI suggestion, an edited one or an \
+automation), the AI reply suggestions shown for an item with the note given on Regenerate, \
+the team's and each set's own instructions and rules for AI replies, the lines learned from \
+the team's sent replies with the runs that wrote them, \
 reactions on their messages, \
 broadcasts, newsletters, media library, saved replies, testimonials, tasks, feeds and \
 posting queues. Contacts and \

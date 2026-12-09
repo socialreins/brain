@@ -2513,6 +2513,47 @@ mod tests {
     }
 
     #[test]
+    fn a_short_links_facet_covers_the_bytes_of_the_short_link() {
+        // What publishing sends for a post with short links on (`short_links::body`): the
+        // facets are read from the text as it goes out, so each one spans the short link and
+        // points at it, whatever stood there before and whatever script is around it.
+        use socialreins_core::short;
+        let base = "https://sr.example";
+        let text = "দেখুন https://example.com/a/long/path?x=1। and (https://example.org/b) #news";
+        let codes = ["AbcdEfg", "HjkmNpq"];
+        let all = short::targets(text, base);
+        let sent = short::replace(text, base, |url| {
+            let i = all.iter().position(|u| u == url)?;
+            Some(codes[i].to_owned())
+        });
+        let r = post_record_with(&sent, &[], None, tag_facets(&sent, &[]));
+        assert_eq!(r["text"], sent.as_str());
+        let facets = r["facets"].as_array().unwrap();
+        let links: Vec<&Value> = facets
+            .iter()
+            .filter(|f| f["features"][0]["$type"] == "app.bsky.richtext.facet#link")
+            .collect();
+        assert_eq!(links.len(), 2, "{facets:?}");
+        for (f, code) in links.iter().zip(codes) {
+            let uri = format!("{base}/l/{code}");
+            let (from, to) = (
+                f["index"]["byteStart"].as_u64().unwrap() as usize,
+                f["index"]["byteEnd"].as_u64().unwrap() as usize,
+            );
+            assert_eq!(&sent.as_bytes()[from..to], uri.as_bytes());
+            assert_eq!(f["features"][0]["uri"], uri.as_str());
+        }
+        // The hashtag after them still has its own range.
+        let tag = facets
+            .iter()
+            .find(|f| f["features"][0]["$type"] == "app.bsky.richtext.facet#tag")
+            .unwrap();
+        let at = sent.find("#news").unwrap();
+        assert_eq!(tag["index"]["byteStart"], at);
+        assert_eq!(tag["index"]["byteEnd"], sent.len());
+    }
+
+    #[test]
     fn only_the_full_access_scope_counts_as_an_account_password() {
         let jwt = |scope: &str| {
             let claims = serde_json::json!({ "scope": scope }).to_string();

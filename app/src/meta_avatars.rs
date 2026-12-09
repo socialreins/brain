@@ -5,7 +5,8 @@
 //! `AUTHOR_DAYS` are asked for again too (Messenger and Instagram `profile_pic`, which "will
 //! expire in a few days"), newest first, at most `AUTHORS` a run, onto their items and contact.
 //! An account or person Meta refuses is left as it is; the web shows the initial when a picture
-//! does not load.
+//! does not load. People who commented on a Page are not refreshed here: brain keeps its own
+//! copy of their photo, which does not expire (`pictures::avatars`).
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter, Statement,
 };

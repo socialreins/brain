@@ -67,8 +67,14 @@ pub async fn flag_reconnect(db: &impl ConnectionTrait, id: Uuid) {
          WHERE id = $1 AND COALESCE(meta->>'reconnect', 'false') <> 'true'",
         [id.into()],
     );
-    if let Err(e) = db.execute_raw(stmt).await {
-        tracing::warn!(error = %e, account = %id, "reconnect flag not saved");
+    match db.execute_raw(stmt).await {
+        // Only the change is told, so the log says when and for which account a network
+        // refused credentials (an account is flagged once, until it is connected again).
+        Ok(done) if done.rows_affected() > 0 => {
+            tracing::warn!(account = %id, "account flagged: the network refused its credentials");
+        }
+        Ok(_) => {}
+        Err(e) => tracing::warn!(error = %e, account = %id, "reconnect flag not saved"),
     }
 }
 
@@ -80,6 +86,7 @@ pub(crate) fn label(provider: &str) -> &str {
         "threads" => "Threads",
         "linkedin" => "LinkedIn",
         "x" => "X",
+        "telegram" => "Telegram",
         "tiktok" => "TikTok",
         "youtube" => "YouTube",
         "pinterest" => "Pinterest",

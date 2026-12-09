@@ -56,6 +56,9 @@ pub struct Model {
     /// The post's own UTM template (`utm::Template`) over its team's; null for none.
     #[sea_orm(column_type = "JsonBinary", nullable)]
     pub utm: Option<Json>,
+    /// Whether the post's links go out as short links (`short_links.rs`), settled when the post
+    /// is saved; null (a post made before the setting, or by an older brain) is off.
+    pub short_links: Option<bool>,
     /// The targets were created (one per account of the platform in the set); a retry never
     /// adds more.
     pub fanned_out: bool,

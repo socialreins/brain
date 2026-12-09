@@ -54,6 +54,23 @@ pub struct Totals {
     pub comments: i64,
     pub shares: i64,
     pub views: i64,
+    /// Clicks on the short links of those posts (`short_links` of a post), all days together;
+    /// `null` when none of them has a short link, so "no number" is not read as 0. Crawlers and
+    /// link previews are not counted.
+    pub clicks: Option<i64>,
+}
+
+impl Totals {
+    fn add(&mut self, s: &Totals) {
+        self.posts += s.posts;
+        self.likes += s.likes;
+        self.comments += s.comments;
+        self.shares += s.shares;
+        self.views += s.views;
+        if let Some(n) = s.clicks {
+            self.clicks = Some(self.clicks.unwrap_or(0) + n);
+        }
+    }
 }
 
 #[derive(Serialize, ToSchema)]
@@ -125,11 +142,15 @@ async fn show(
     get_analytics(&app, &a, q).await
 }
 
-/// The caller's published posts of the range, each with the numbers of its targets together.
+/// The caller's published posts of the range, each with the numbers of its targets together
+/// and the clicks on its short links (null for a post with none).
 /// `$4` is a set token's set, `$5` the set asked for and `$6` a label; each may be null.
 const SCOPED: &str = "WITH scoped AS (SELECT p.id, p.platform, p.published_at, \
     COALESCE(sum(m.likes), 0)::bigint AS likes, COALESCE(sum(m.comments), 0)::bigint AS comments, \
-    COALESCE(sum(m.shares), 0)::bigint AS shares, COALESCE(sum(m.views), 0)::bigint AS views \
+    COALESCE(sum(m.shares), 0)::bigint AS shares, COALESCE(sum(m.views), 0)::bigint AS views, \
+    (SELECT CASE WHEN count(l.id) > 0 THEN COALESCE(sum(c.clicks), 0) END::bigint \
+       FROM short_links l LEFT JOIN short_link_clicks c ON c.link_id = l.id \
+       WHERE l.post_id = p.id) AS clicks \
     FROM posts p LEFT JOIN post_metrics m ON m.post_id = p.id \
     WHERE p.team_id = $1 AND p.status = 'published' AND p.published_at >= $2 \
       AND p.published_at < $3 \
@@ -166,7 +187,8 @@ pub async fn get_analytics(app: &AppState, a: &Actor, q: AnalyticsQuery) -> Resp
         };
         let sums = "SELECT platform, (published_at AT TIME ZONE 'UTC')::date AS day, \
             count(*) AS posts, sum(likes)::bigint AS likes, sum(comments)::bigint AS comments, \
-            sum(shares)::bigint AS shares, sum(views)::bigint AS views \
+            sum(shares)::bigint AS shares, sum(views)::bigint AS views, \
+            sum(clicks)::bigint AS clicks \
             FROM scoped GROUP BY 1, 2";
         let mut totals = Totals::default();
         let mut platforms: BTreeMap<String, Totals> = BTreeMap::new();
@@ -182,6 +204,7 @@ pub async fn get_analytics(app: &AppState, a: &Actor, q: AnalyticsQuery) -> Resp
                 comments: r.try_get("", "comments")?,
                 shares: r.try_get("", "shares")?,
                 views: r.try_get("", "views")?,
+                clicks: r.try_get("", "clicks")?,
             };
             let platform: String = r.try_get("", "platform")?;
             let day: NaiveDate = r.try_get("", "day")?;
@@ -190,11 +213,7 @@ pub async fn get_analytics(app: &AppState, a: &Actor, q: AnalyticsQuery) -> Resp
                 platforms.entry(platform).or_default(),
                 days.entry(day).or_default(),
             ] {
-                to.posts += s.posts;
-                to.likes += s.likes;
-                to.comments += s.comments;
-                to.shares += s.shares;
-                to.views += s.views;
+                to.add(&s);
             }
         }
         let top = format!(

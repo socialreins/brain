@@ -36,6 +36,9 @@ pub struct Model {
     /// The team's UTM template (`utm::Template`); null for none, which is off.
     #[sea_orm(column_type = "JsonBinary", nullable)]
     pub utm: Option<Json>,
+    /// New posts of the team publish their links as short links with click counts
+    /// (`short_links.rs`). Off by default; a post carries its own setting.
+    pub short_links: bool,
     /// An admin took the team's public wall down (`/wall/<team>`): it answers `404` until an
     /// admin brings it back. The team cannot clear it.
     pub wall_hidden: bool,

@@ -42,14 +42,18 @@ pub mod passkeys;
 pub mod pinterest;
 pub mod posts;
 pub mod queue;
+pub mod reply_learning;
+pub mod reply_setup;
 pub mod review;
 pub mod review_login;
+pub mod short_links;
 pub mod social_sets;
 pub mod stripe;
 pub mod subscribers;
 pub mod tasks;
 pub mod team_slugs;
 pub mod teams;
+pub mod telegram;
 pub mod testimonials;
 pub mod threads;
 pub mod threads_webhook;
@@ -114,7 +118,7 @@ const MAX_CONTACTS_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(OpenApi)]
 #[openapi(
-    info(title = "SocialReins brain", version = "0.1.0"),
+    info(title = "SocialReins brain", version = "0.2.0"),
     servers((url = "/v1"))
 )]
 struct ApiDoc;
@@ -136,7 +140,8 @@ fn api() -> OpenApiRouter<AppState> {
         .merge(billing::api())
         .merge(bio::api())
         .merge(ai_key::api())
-        .merge(ai_settings::api())
+        // A reply setup holds 2000 characters of instructions and 30 rules of 200.
+        .merge(ai_settings::api().layer(DefaultBodyLimit::max(MAX_GROUP_BODY_BYTES)))
         .merge(ai_compose::api().layer(DefaultBodyLimit::max(MAX_CONTACT_BODY_BYTES)))
         .merge(stripe::api())
         .merge(webhooks::api())
@@ -145,6 +150,7 @@ fn api() -> OpenApiRouter<AppState> {
         .merge(meta::api())
         .merge(pinterest::api())
         .merge(tiktok::api())
+        .merge(telegram::api())
         .merge(social_sets::api())
         .merge(queue::api())
         .merge(posts::api().layer(DefaultBodyLimit::max(MAX_GROUP_BODY_BYTES)))
@@ -157,6 +163,7 @@ fn api() -> OpenApiRouter<AppState> {
         .merge(lists::api())
         .merge(labels::api())
         .merge(review::api())
+        .merge(short_links::api())
         .merge(library::media_api())
         // A raw file body, streamed and capped by `Media::put_stream`, not by a body limit.
         .merge(uploads::api())

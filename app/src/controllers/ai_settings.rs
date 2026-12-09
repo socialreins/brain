@@ -27,6 +27,8 @@ use super::{
     ai_key::{self, AiKey},
     auth::{internal, Body, FromWeb},
     numbered::{ItemId, ID_PARAM},
+    reply_learning::{self, LearningSummary},
+    reply_setup::{self, Gate, SetupNeeded},
     teams::InTeam,
     waitlist::{error, Error},
 };
@@ -56,21 +58,24 @@ fn stmt(sql: &str, values: Vec<sea_orm::Value>) -> Statement {
 }
 
 /// A team's row, or the defaults of a team that never saved one.
-struct Row {
-    source: String,
-    tone: Option<String>,
-    mode: String,
+pub(super) struct Row {
+    pub(super) source: String,
+    pub(super) tone: Option<String>,
+    pub(super) mode: String,
     skip_handled: bool,
     auto: Option<Uuid>,
-    learn: bool,
-    voice: Option<String>,
+    pub(super) learn: bool,
+    pub(super) voice: Option<String>,
+    /// The learning run's schedule, `weekly` or `daily`; `None` is off (`reply_learning`).
+    pub(super) learn_schedule: Option<String>,
+    pub(super) learn_next_at: Option<chrono::DateTime<chrono::FixedOffset>>,
 }
 
-async fn row_of(db: &impl ConnectionTrait, team: Uuid) -> Result<Row, DbErr> {
+pub(super) async fn row_of(db: &impl ConnectionTrait, team: Uuid) -> Result<Row, DbErr> {
     let found = db
         .query_one_raw(stmt(
             "SELECT source, tone, comment_replies, skip_handled, auto_automation_id, learn, \
-             voice FROM team_ai WHERE team_id = $1",
+             voice, learn_schedule, learn_next_at FROM team_ai WHERE team_id = $1",
             vec![team.into()],
         ))
         .await?;
@@ -83,6 +88,8 @@ async fn row_of(db: &impl ConnectionTrait, team: Uuid) -> Result<Row, DbErr> {
             auto: r.try_get("", "auto_automation_id")?,
             learn: r.try_get("", "learn")?,
             voice: r.try_get("", "voice")?,
+            learn_schedule: r.try_get("", "learn_schedule")?,
+            learn_next_at: r.try_get("", "learn_next_at")?,
         },
         None => Row {
             source: "off".into(),
@@ -92,6 +99,8 @@ async fn row_of(db: &impl ConnectionTrait, team: Uuid) -> Result<Row, DbErr> {
             auto: None,
             learn: true,
             voice: None,
+            learn_schedule: None,
+            learn_next_at: None,
         },
     })
 }
@@ -170,12 +179,22 @@ pub struct AiSettings {
     /// The number of the automation `auto` runs as, while it is on.
     pub auto_automation: Option<i64>,
     /// Suggestions learn from the replies this team sent after asking for them (only ever
-    /// this team's own). Off: nothing new is kept and none are used.
+    /// this team's own). Off: nothing new is kept and none are used, no learning run starts
+    /// and learned lines are not sent (they are kept, and sent again when it is back on).
     pub learn: bool,
     /// How the team's replies sound, written from them on demand and editable; null for none.
+    /// It is in the prompt only until the team saves instructions of its own
+    /// (`/team/ai/reply-setup`), which then take its place.
     pub voice: Option<String>,
     /// Replies kept to learn from.
     pub examples: i64,
+    /// The team saved its setup for AI replies (`/team/ai/reply-setup`): until it has,
+    /// suggestions answer `409 setup_needed`.
+    pub reply_setup: bool,
+    /// The learning run for AI replies (`/team/ai/learning`): its schedule, the schedules
+    /// this team may pick, what a run costs, and how the newest run ended. `notice` is set
+    /// when that run was skipped for lack of credits or failed, so it is never silent.
+    pub learning: LearningSummary,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -230,7 +249,11 @@ async fn answer(app: &AppState, t: &InTeam) -> Result<AiSettings, DbErr> {
         t.team.id,
     )
     .await?;
+    let reply_setup = reply_setup::team_done(&app.db, t.team.id).await?;
+    let learning = reply_learning::summary(app, t.team.id, &r).await?;
     Ok(AiSettings {
+        reply_setup,
+        learning,
         learn: r.learn,
         voice: r.voice,
         examples,
@@ -439,6 +462,10 @@ pub struct Suggestions {
     /// 1 to 5 replies, each fit to send on the item's network. Nothing was sent.
     pub suggestions: Vec<String>,
     pub model: Option<String>,
+    /// The kept set these suggestions are: send it back as `suggestion.set_id`, with the
+    /// picked one's position as `suggestion.index`, on the reply that uses one. `null` when
+    /// the team's learning is off (nothing was kept).
+    pub set_id: Option<Uuid>,
 }
 
 /// The post a comment is under and the earlier messages of its thread, ours included; for a DM,
@@ -545,12 +572,26 @@ async fn dm_refusal(
 /// 3 to 5 reply suggestions for a comment, mention or DM, written by AI from the comment (its
 /// post's caption and media, the earlier messages of its thread) or the DM (its conversation)
 /// and the team's tone, a member's `feedback` and, when the team learns, its voice and up to 8
-/// of its own sent replies as examples. Nothing is sent: a person picks one, edits it and sends
+/// of its own sent replies as examples. The prompt also gets the account's name, handle and
+/// kind (`ai::account_kind`), so the replies are written as that account: a person talking
+/// about someone else's product is not answered for like a brand's support desk. Nothing is
+/// sent: a person picks one, edits it and sends
 /// it; the reply that goes out is kept to learn from (`learn_sent`). Every member, when the
 /// team's Comment replies are on. Paid as one AI call (`automations::ai_pay`); when fewer than 3
 /// suggestions are usable (a finished sentence, no hashtag, no emoji the person did not use, no
 /// address nobody gave, within the network's limit) the model is asked once more, and a request
-/// that gave nothing usable is given back. `422` `invalid_feedback`,
+/// that gave nothing usable is given back.
+///
+/// The team's own instructions and rules (`/team/ai/reply-setup`, and the set's the comment
+/// belongs to) are part of the prompt. A suggestion that breaks a checked rule is not used:
+/// the model is asked once more, told which rules were broken, and what still breaks one is
+/// dropped. That second ask is the same one as above: a request makes at most two model calls
+/// and is paid once, and one where every suggestion was dropped is given back like any other
+/// with nothing usable (`502 ai_failed`).
+///
+/// Setup comes first: `409 setup_needed` (with `level` and `set_id`) until the level in effect,
+/// the team or a set that switched replies on for itself, has saved its setup. `422`
+/// `invalid_feedback`,
 /// `not_a_comment` (a like, a follow or anything else that is not a reply), a DM's refusal as
 /// its reply gives it (`threads_no_dm`, `no_dm_access`, `outside_window`, ...), `ai_off`,
 /// `feature_off`, `no_ai_key`; `402 no_ai_credits`; `429` `ai_daily_cap` or `rate_limited`;
@@ -558,7 +599,8 @@ async fn dm_refusal(
 #[utoipa::path(post, path = "/inbox-items/{id}/suggestions", tag = "inbox",
     request_body = SuggestInput, params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 200, body = Suggestions), (status = 401, body = Error),
-        (status = 402, body = Error), (status = 404, body = Error), (status = 422, body = Error),
+        (status = 402, body = Error), (status = 404, body = Error),
+        (status = 409, body = SetupNeeded), (status = 422, body = Error),
         (status = 429, body = Error), (status = 502, body = Error)))]
 async fn suggest(
     _: FromWeb,
@@ -604,9 +646,13 @@ async fn suggest(
     if settings.source == "off" {
         return unprocessable("ai_off");
     }
-    if settings.mode == "off" {
-        return unprocessable("feature_off");
-    }
+    // The team's switch or the set's own, then setup: nothing is asked or paid before it.
+    let team_part = match reply_setup::for_item(&app.db, &settings, &item).await {
+        Ok(Gate::Ready(part)) => part,
+        Ok(Gate::FeatureOff) => return unprocessable("feature_off"),
+        Ok(Gate::SetupNeeded { level, set }) => return reply_setup::setup_needed(level, set),
+        Err(e) => return internal(e, "reply setup read"),
+    };
     if !app.live_limiter.hit(&app.db, t.current.0.id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
@@ -636,11 +682,7 @@ async fn suggest(
             return reply(status, reason);
         }
     };
-    let tone = settings.tone.unwrap_or_default();
-    let voice = settings
-        .voice
-        .filter(|_| settings.learn)
-        .unwrap_or_default();
+    let reply_setup::Part { tone, voice, layer } = team_part;
     let examples = if settings.learn {
         match examples_of(&app.db, &item, via).await {
             Ok(e) => e,
@@ -657,21 +699,27 @@ async fn suggest(
         .as_deref()
         .or(account.handle.as_deref())
         .unwrap_or_default();
-    // An address may come from the tone, the caption or the member's feedback, as the person
-    // can see them.
+    // An address may come from the tone, the team's instructions and rules, the caption or
+    // the member's feedback, as the person can see them.
     let allowed = format!(
-        "{tone}\n{feedback}\n{}",
+        "{tone}\n{}\n{feedback}\n{}",
+        layer.text(),
         ctx.caption.as_deref().unwrap_or_default()
     );
     let mut seen: Vec<String> = input.previous.iter().map(|p| p.to_lowercase()).collect();
     let mut out: Vec<String> = Vec::new();
     let mut model = None;
+    // The first answer's replies that broke a checked rule of the team, with the rules.
+    let mut broke: Vec<(String, Vec<String>)> = Vec::new();
     // One more call when the first gave fewer than `ai::ENOUGH` usable ones (an error, a cut
-    // answer, replies that break a rule); it asks for new ones and the call is paid once.
+    // answer, replies that break a rule of ours) or when a reply broke a checked rule of the
+    // team; it asks for new ones, names the team's rules that were broken, and the request is
+    // paid once. What breaks a team rule again is dropped.
     for round in 0..2 {
-        if out.len() >= ai::ENOUGH {
+        if round == 1 && out.len() >= ai::ENOUGH && broke.is_empty() {
             break;
         }
+        let again = std::mem::take(&mut broke);
         let avoid: Vec<String> = input.previous.iter().chain(out.iter()).cloned().collect();
         let (system, user) = ai::suggest_prompt(&ai::Ask {
             tone: &tone,
@@ -679,6 +727,8 @@ async fn suggest(
             feedback,
             platform: &account.provider,
             account: account_name,
+            handle: account.handle.as_deref().unwrap_or_default(),
+            kind: ai::account_kind(&account.provider, &account.meta),
             via,
             limit,
             incoming: &item.text,
@@ -686,6 +736,8 @@ async fn suggest(
             ctx: &ctx,
             avoid: &avoid,
             examples: &examples,
+            layer: &layer,
+            broke: &again,
         });
         match app.ai.write(&target, &system, &user).await {
             Ok((answer, m)) => {
@@ -697,9 +749,15 @@ async fn suggest(
                         && !ai::repeats_prompt(&s, &tone)
                         && inbox::fits_for(&account, via, &s)
                         && !seen.contains(&low);
-                    if usable && out.len() < ai::SUGGESTIONS {
+                    if !usable || out.len() >= ai::SUGGESTIONS {
+                        continue;
+                    }
+                    let rules = layer.broken_by(&s);
+                    if rules.is_empty() {
                         seen.push(low);
                         out.push(s);
+                    } else if round == 0 && broke.len() < ai::SUGGESTIONS {
+                        broke.push((s, rules));
                     }
                 }
             }
@@ -707,19 +765,27 @@ async fn suggest(
                 tracing::warn!(?status, provider = %target.provider, item = %item.id, round, "suggestions not written");
             }
         }
+        if !broke.is_empty() {
+            tracing::info!(item = %item.id, count = broke.len(), "suggestions broke a team rule");
+        }
     }
     if out.is_empty() {
         rules::ai_refund(&app, t.team.id, paid, &reference, "ai suggestions unusable").await;
         return reply(StatusCode::BAD_GATEWAY, "ai_failed");
     }
+    let mut set_id = None;
     if settings.learn {
-        if let Err(e) = shown(&app.db, &item, via, &out).await {
-            tracing::warn!(error = %e, item = %item.id, "suggestions not kept to learn from");
+        match shown(&app.db, &item, via, &out, feedback).await {
+            Ok(id) => set_id = Some(id),
+            Err(e) => {
+                tracing::warn!(error = %e, item = %item.id, "suggestions not kept to learn from");
+            }
         }
     }
     Json(Suggestions {
         suggestions: out,
         model,
+        set_id,
     })
     .into_response()
 }
@@ -770,20 +836,35 @@ async fn examples_of(
 }
 
 /// Keeps the suggestions shown for `item`, so the reply a person sends next can be learned
-/// from (`learn_sent`). Rows of the team never answered in 7 days go.
+/// from (`learn_sent`). Rows of the team never answered in 7 days go. Every set shown is also
+/// kept as its own `ai_reply_suggestion_sets` row with the Regenerate note (`feedback`) that
+/// produced it (decision 0037), so a later run can tell the picked suggestion from the ones
+/// passed over; the answer is that row's id. Both writes are one transaction.
 async fn shown(
-    db: &impl ConnectionTrait,
+    db: &sea_orm::DatabaseConnection,
     item: &inbox_items::Model,
     via: Via,
     suggested: &[String],
-) -> Result<(), DbErr> {
-    db.execute_raw(stmt(
+    feedback: &str,
+) -> Result<Uuid, DbErr> {
+    let txn = db.begin().await?;
+    txn.execute_raw(stmt(
         "DELETE FROM ai_reply_examples WHERE team_id = $1 AND reply IS NULL \
          AND created_at < now() - interval '7 days'",
         vec![item.team_id.into()],
     ))
     .await?;
-    db.execute_raw(stmt(
+    // The same 7 days for a set no person answered after it was shown (a tagged reply of a
+    // person to its item, sent after the set was made).
+    txn.execute_raw(stmt(
+        "DELETE FROM ai_reply_suggestion_sets s WHERE s.team_id = $1 \
+         AND s.created_at < now() - interval '7 days' AND NOT EXISTS \
+         (SELECT 1 FROM inbox_replies r WHERE r.inbox_item_id = s.inbox_item_id \
+          AND r.origin IN ('manual', 'ai', 'ai_edited') AND r.created_at >= s.created_at)",
+        vec![item.team_id.into()],
+    ))
+    .await?;
+    txn.execute_raw(stmt(
         "INSERT INTO ai_reply_examples \
            (id, team_id, social_account_id, inbox_item_id, platform, via, comment, suggested) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
@@ -804,7 +885,126 @@ async fn shown(
         ],
     ))
     .await?;
-    Ok(())
+    let set = Uuid::now_v7();
+    txn.execute_raw(stmt(
+        "INSERT INTO ai_reply_suggestion_sets \
+           (id, team_id, social_account_id, inbox_item_id, suggested, feedback) \
+         VALUES ($1, $2, $3, $4, $5, $6)",
+        vec![
+            set.into(),
+            item.team_id.into(),
+            item.social_account_id.into(),
+            item.id.into(),
+            serde_json::json!(suggested).into(),
+            Some(feedback.to_owned()).filter(|f| !f.is_empty()).into(),
+        ],
+    ))
+    .await?;
+    txn.commit().await?;
+    Ok(set)
+}
+
+/// The most sets of one item `origin_of` reads, newest first.
+const ORIGIN_SETS: i64 = 50;
+
+/// Where the reply `text` a person is about to send to `item` came from (decision 0037 in
+/// ArchBoss), decided by brain from the suggestion sets kept for the item. `claim` is the
+/// client's hint, `(set_id, index)`: the suggestion the person started from, in the named set
+/// or, without one, the item's newest. It only says where to look and is never believed:
+///
+/// - `text` equal to a kept suggestion of the item (the claimed one first, then any other,
+///   newest set first) is `ai`, claimed or not;
+/// - else a claim that names a kept suggestion is `ai_edited`, with how much of it changed
+///   (`socialreins_core::edit::ratio`);
+/// - else (no claim, or one that names nothing kept: another item's or team's set, a position
+///   past the end) it is `manual`.
+///
+/// While the team's learning is off nothing is read and the reply stays untagged: no sets are
+/// kept then, so `manual` would be a guess. A read that fails is logged and leaves the reply
+/// untagged too, never the sender's problem.
+pub async fn origin_of(
+    db: &impl ConnectionTrait,
+    item: &inbox_items::Model,
+    text: &str,
+    claim: Option<(Option<Uuid>, u32)>,
+) -> inbox::Origin {
+    match origin_read(db, item, text, claim).await {
+        Ok(o) => o,
+        Err(e) => {
+            tracing::warn!(error = %e, item = %item.id, "reply origin not worked out");
+            inbox::Origin::default()
+        }
+    }
+}
+
+async fn origin_read(
+    db: &impl ConnectionTrait,
+    item: &inbox_items::Model,
+    text: &str,
+    claim: Option<(Option<Uuid>, u32)>,
+) -> Result<inbox::Origin, DbErr> {
+    if !row_of(db, item.team_id).await?.learn {
+        return Ok(inbox::Origin::default());
+    }
+    let rows = db
+        .query_all_raw(stmt(
+            "SELECT id, suggested FROM ai_reply_suggestion_sets \
+             WHERE inbox_item_id = $1 AND team_id = $2 ORDER BY created_at DESC, id DESC LIMIT $3",
+            vec![item.id.into(), item.team_id.into(), ORIGIN_SETS.into()],
+        ))
+        .await?;
+    let mut sets: Vec<(Uuid, Vec<String>)> = Vec::with_capacity(rows.len());
+    for r in &rows {
+        let suggested: serde_json::Value = r.try_get("", "suggested")?;
+        let texts = suggested
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|s| s.as_str().unwrap_or_default().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        sets.push((r.try_get("", "id")?, texts));
+    }
+    Ok(origin_from(&sets, text, claim))
+}
+
+/// `origin_of`'s rule over the item's kept `sets` (newest first), with no database.
+fn origin_from(
+    sets: &[(Uuid, Vec<String>)],
+    text: &str,
+    claim: Option<(Option<Uuid>, u32)>,
+) -> inbox::Origin {
+    let text = text.trim();
+    // The suggestion the client names, when the item has it.
+    let claimed = claim.and_then(|(set, index)| {
+        let (id, texts) = match set {
+            Some(id) => sets.iter().find(|s| s.0 == id)?,
+            None => sets.first()?,
+        };
+        let index = i16::try_from(index).ok()?;
+        let suggestion = texts.get(usize::try_from(index).ok()?)?;
+        Some((*id, index, suggestion.as_str()))
+    });
+    if let Some((set, index, _)) = claimed.filter(|c| c.2.trim() == text) {
+        return inbox::Origin::suggested(set, index, 0.0);
+    }
+    for (set, texts) in sets {
+        if let Some(at) = texts.iter().position(|s| s.trim() == text) {
+            if let Ok(index) = i16::try_from(at) {
+                return inbox::Origin::suggested(*set, index, 0.0);
+            }
+        }
+    }
+    match claimed {
+        Some((set, index, suggestion)) => {
+            let ratio = socialreins_core::edit::ratio(suggestion.trim(), text);
+            // The texts differ, so a ratio of 0 can only be a difference past the compared
+            // start of two very long texts: still an edit.
+            inbox::Origin::suggested(set, index, ratio.max(f32::EPSILON))
+        }
+        None => inbox::Origin::manual(),
+    }
 }
 
 /// A person's reply to `item` went out: when suggestions were shown for it in the last day and
@@ -915,6 +1115,8 @@ async fn write_voice(_: FromWeb, State(app): State<AppState>, t: InTeam) -> Resp
 
 pub fn api() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
+        .merge(reply_setup::api())
+        .merge(reply_learning::api())
         .routes(routes!(show, update))
         .routes(routes!(suggest))
         .routes(routes!(write_voice))
@@ -929,5 +1131,60 @@ mod tests {
         let long = "t".repeat(MAX_TONE_CHARS);
         assert!(auto_prompt(Some(&long)).chars().count() <= ai::MAX_PROMPT_CHARS);
         assert!(auto_prompt(None).contains("Friendly"));
+    }
+
+    #[test]
+    fn a_reply_origin_is_decided_from_the_kept_sets_not_the_claim() {
+        let (new, old) = (Uuid::now_v7(), Uuid::now_v7());
+        let texts = |t: &[&str]| t.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        // Newest first, as `origin_read` hands them over.
+        let sets = vec![
+            (new, texts(&["Thanks a lot!", "Glad you like it."])),
+            (old, texts(&["Thank you.", "See you soon."])),
+        ];
+        let kind = |o: &inbox::Origin| o.kind.unwrap();
+        // No claim: own words are manual, a kept suggestion sent as it was is `ai`.
+        assert_eq!(
+            origin_from(&sets, "From us, with love.", None),
+            inbox::Origin::manual()
+        );
+        let o = origin_from(&sets, " See you soon. ", None);
+        assert_eq!(
+            (kind(&o), o.suggestion, o.edit_ratio),
+            ("ai", Some((old, 1)), Some(0.0))
+        );
+        // A claim without a set means the newest; unchanged is `ai`, changed is `ai_edited`.
+        let o = origin_from(&sets, "Glad you like it.", Some((None, 1)));
+        assert_eq!((kind(&o), o.suggestion), ("ai", Some((new, 1))));
+        let o = origin_from(&sets, "Glad you like it!", Some((None, 1)));
+        assert_eq!((kind(&o), o.suggestion), ("ai_edited", Some((new, 1))));
+        assert_eq!(o.edit_ratio, Some(1.0 / 17.0));
+        // A claim for one suggestion with the text of another: the one that was sent.
+        let o = origin_from(&sets, "Thank you.", Some((Some(new), 0)));
+        assert_eq!(
+            (kind(&o), o.suggestion, o.edit_ratio),
+            ("ai", Some((old, 0)), Some(0.0))
+        );
+        // A claim that names nothing kept (an unknown set, a position past the end) is
+        // manual, unless the text is a kept suggestion anyway.
+        let unknown = Some((Some(Uuid::now_v7()), 0));
+        assert_eq!(
+            origin_from(&sets, "My own words.", unknown),
+            inbox::Origin::manual()
+        );
+        assert_eq!(
+            origin_from(&sets, "My own words.", Some((Some(new), 2))),
+            inbox::Origin::manual()
+        );
+        assert_eq!(
+            origin_from(&sets, "My own words.", Some((None, u32::MAX))),
+            inbox::Origin::manual()
+        );
+        assert_eq!(kind(&origin_from(&sets, "Thank you.", unknown)), "ai");
+        // Nothing kept for the item: always manual.
+        assert_eq!(
+            origin_from(&[], "Thanks a lot!", Some((None, 0))),
+            inbox::Origin::manual()
+        );
     }
 }

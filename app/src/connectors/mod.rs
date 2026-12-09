@@ -5,6 +5,7 @@ pub mod linkedin;
 pub mod mastodon;
 pub mod meta;
 pub mod pinterest;
+pub mod telegram;
 pub mod threads;
 pub mod tiktok;
 pub mod x;

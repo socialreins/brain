@@ -1,7 +1,7 @@
 //! Background jobs, in process: publishing due posts and reading inboxes (then running
 //! automations), taking up waiting automation flows, sending broadcasts, sending newsletters and sending webhooks every minute, mailing the operator digest daily and one task reminder a person a day at 08:00 UTC, (the old app ran every 5), purging expired sessions and sign-in links and inbox items past `INBOX_RETENTION_DAYS` daily, and purging deleted
 //! sets, old idempotency keys, old webhook deliveries and leftover stored media every hour, and
-//! extending Threads and LinkedIn tokens, reading Mastodon servers' limits and mailing about ending ones daily and renewing X tokens, reading RSS feeds and reading post metrics every 15 minutes, each run by one instance at a time through an advisory lock.
+//! extending Threads and LinkedIn tokens, reading Mastodon servers' limits and mailing about ending ones daily and renewing X tokens, reading RSS feeds and reading post metrics every 15 minutes, starting due learning runs for AI replies every 5 minutes, each run by one instance at a time through an advisory lock.
 //! shortcut: no job queue; move to one if jobs need retries or exact times.
 use std::time::Duration;
 
@@ -198,6 +198,40 @@ pub fn spawn(app: AppState) {
             tracing::warn!(error = %e, "webhook tick failed");
         }
     });
+    // Replies queued from the web app: jobs nobody picked up are run, cut-off sends are marked
+    // unsure (`reply_jobs`).
+    start(
+        "reply jobs",
+        Duration::from_secs(30),
+        &app,
+        |app| async move {
+            if let Err(e) = crate::reply_jobs::sweep(&app).await {
+                tracing::error!(error = %e, "reply job sweep failed");
+            }
+        },
+    );
+    // A disconnected account's kept history is deleted after 30 days (`account_archive`).
+    start(
+        "account archives",
+        Duration::from_secs(3600),
+        &app,
+        |app| async move {
+            if let Err(e) = crate::account_archive::purge(&app).await {
+                tracing::warn!(error = %e, "account archive purge failed");
+            }
+        },
+    );
+    // The learning run for AI replies, for the teams whose schedule is due (`reply_learning`).
+    start(
+        "reply learning",
+        Duration::from_secs(crate::controllers::reply_learning::EVERY_SECS),
+        &app,
+        |app| async move {
+            if let Err(e) = crate::controllers::reply_learning::tick(&app).await {
+                tracing::warn!(error = %e, "reply learning tick failed");
+            }
+        },
+    );
     start("automation flows", min, &app, |app| async move {
         if let Err(e) = automations::tick(&app).await {
             tracing::warn!(error = %e, "automation flow tick failed");

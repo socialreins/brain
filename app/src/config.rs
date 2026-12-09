@@ -76,6 +76,10 @@ pub struct Config {
     /// `WEB_URL`: the web app's public base URL, where sign-in lands. An `http://` URL turns
     /// off the cookie's `Secure` flag for local dev. No trailing slash.
     pub web_url: String,
+    /// `SHORT_LINK_BASE`: where a post's short links live, `<base>/l/<code>` (`short_links.rs`).
+    /// The web app answers that address by asking brain where the code goes. Default: `WEB_URL`.
+    /// No trailing slash.
+    pub short_link_base: String,
     /// `REGISTRATION_DISABLED=true`: magic links create only `OWNER_EMAIL`'s account (or, with
     /// no `OWNER_EMAIL`, the first account) and invited ones; existing users still sign in.
     pub registration_disabled: bool,
@@ -145,6 +149,10 @@ pub struct Config {
     /// redirect URI `{BRAIN_URL}/connect/tiktok/callback`. Renewing a token needs them too;
     /// posting with a live one does not.
     pub tiktok: TikTok,
+    /// Telegram: no app of ours. A team connects a chat with its own bot's token, which is
+    /// stored sealed on the account. `TELEGRAM_API_URL` (default `https://api.telegram.org`)
+    /// names another Bot API, such as a local Bot API server.
+    pub telegram: crate::connectors::telegram::Telegram,
     /// `PINTEREST_APP_ID` and `PINTEREST_APP_SECRET`: connecting Pinterest accounts, with the
     /// redirect URI `{BRAIN_URL}/connect/pinterest/callback`. Renewing a token needs them too;
     /// posting with a live one does not.
@@ -238,6 +246,7 @@ impl Config {
         };
         let web_url = base_url("WEB_URL", var("WEB_URL"), "http://localhost:3000")?;
         // Default: the web app only.
+        let short_link_base = base_url("SHORT_LINK_BASE", var("SHORT_LINK_BASE"), &web_url)?;
         let origins = var("CORS_ORIGINS").unwrap_or_else(|| origin(&web_url).into());
         let rp_origin = var("PASSKEY_RP_ORIGIN").unwrap_or_else(|| origin(&web_url).into());
         let webauthn = webauthn(var("PASSKEY_RP_ID"), &rp_origin)?;
@@ -269,6 +278,8 @@ impl Config {
         );
         // Registered on each server as it is first connected: nothing to set up.
         providers.push(("mastodon", true));
+        // Connected with the team's own bot token: nothing to set up.
+        providers.push(("telegram", true));
         Ok(Self {
             database_url,
             database_max_connections,
@@ -288,6 +299,7 @@ impl Config {
             trust_proxy: flag("TRUST_PROXY")?,
             brain_url: base_url("BRAIN_URL", var("BRAIN_URL"), "http://localhost:8080")?,
             web_url,
+            short_link_base,
             registration_disabled: flag("REGISTRATION_DISABLED")?,
             billing_enabled: flag("BILLING_ENABLED")?,
             owner_email: owner_email(var("OWNER_EMAIL"))?,
@@ -328,6 +340,11 @@ impl Config {
                 youtube
             },
             x: X::new(var("X_CLIENT_ID").zip(var("X_CLIENT_SECRET")))?,
+            telegram: crate::connectors::telegram::Telegram::new(&base_url(
+                "TELEGRAM_API_URL",
+                var("TELEGRAM_API_URL"),
+                crate::connectors::telegram::API_URL,
+            )?)?,
             tiktok: TikTok::new(var("TIKTOK_CLIENT_KEY").zip(var("TIKTOK_CLIENT_SECRET")))?,
             pinterest: Pinterest::new(var("PINTEREST_APP_ID").zip(var("PINTEREST_APP_SECRET")))?,
             mastodon: Mastodon::new()?,
@@ -353,6 +370,10 @@ impl Config {
                     ("x100", var("STRIPE_PRICE_X100")),
                     ("x500", var("STRIPE_PRICE_X500")),
                 ],
+            )?
+            .with_agency(
+                var("STRIPE_PRICE_AGENCY"),
+                var("STRIPE_PRICE_AGENCY_YEARLY"),
             )?,
             ai: {
                 let mut ai = crate::ai::Ai::new(var("ANTHROPIC_API_KEY"))?;

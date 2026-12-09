@@ -190,6 +190,13 @@ pub struct Post {
     pub instagram: Option<meta::InstagramOptions>,
     /// The post's own UTM template over its team's (`utm` of `GET /team`), or `null`.
     pub utm: Option<crate::utm::Template>,
+    /// Whether the post's links go out as short links with click counts (`short_links` of
+    /// `POST /posts`), as settled when the post was saved.
+    pub short_links: bool,
+    /// Clicks on the post's short links, all days together; `null` for a post that has none
+    /// (short links off, not published yet, or no link in it). A post is one network's, so the
+    /// posts of a group give the clicks per network. `GET /posts/{id}/short-links` has each link.
+    pub clicks: Option<i64>,
     /// `draft`, `scheduled`, `queued`, `published`, `failed` or `deleted`.
     pub status: String,
     pub scheduled_at: Option<DateTime<FixedOffset>>,
@@ -328,7 +335,7 @@ pub struct PostInput {
     /// A live set of the current team. Required, except with a set token, where absent means
     /// the token's set and any other set is `invalid_set`.
     pub social_set_id: Option<Uuid>,
-    /// `bluesky`, `threads`, `linkedin`, `facebook`, `instagram`, `youtube`, `x`, `tiktok`, `pinterest` or `mastodon` (the platforms that publish today).
+    /// `bluesky`, `threads`, `linkedin`, `facebook`, `instagram`, `youtube`, `x`, `tiktok`, `pinterest`, `telegram` or `mastodon` (the platforms that publish today).
     /// A post goes to every account of its platform in its set (one target each), unless
     /// `account_ids` picks some.
     pub platform: String,
@@ -347,6 +354,9 @@ pub struct PostInput {
     /// Instagram, 280 on X as X counts them (a link is 23, a CJK character or emoji 2; 25,000 when every X account of the set has a paid X plan, its connection's `long_posts`). On YouTube the first line is the video's title (required, at most 100 characters)
     /// and the rest its description (at most 5000 bytes); neither may hold `<` or `>`
     /// (`invalid_text`). On TikTok at most 2200 characters, the video's caption.
+    /// On Telegram (`telegram`, a channel or group through the team's bot) at most 4096
+    /// characters as UTF-16 code units, sent as plain text; with media it is the caption, and
+    /// one over 1024 goes out as a message of its own, a reply to the media.
     #[serde(default)]
     pub body: String,
     /// A PDF is a LinkedIn document: it must be the post's only media item, and the file's bytes
@@ -362,7 +372,9 @@ pub struct PostInput {
     /// images or MP4 or MOV videos (`media_required` without one), on YouTube exactly one MP4 or
     /// MOV video (`media_required` without one), on X at most 4 JPEG, PNG or WebP images, or one
     /// GIF, or one MP4 or MOV video, on TikTok one MP4 or MOV video or 1 to 35 JPEG or WebP
-    /// photos (`media_required` without one).
+    /// photos (`media_required` without one), on Telegram at most 10 JPEG, PNG or WebP photos
+    /// and MP4 videos together (one alone, or an album of 2 to 10), a photo at most 10 MB (a
+    /// larger still one is re-encoded to fit) and a video at most 50 MB.
     ///
     /// Each file is probed when the post is saved (its first bytes and size): a type the
     /// platform does not take is `media_type_not_supported`, a video (or PDF, or GIF on X) next
@@ -375,7 +387,7 @@ pub struct PostInput {
     /// Alt text for each image, in the order of `media`: at most 1000 characters each (trimmed,
     /// no control characters; `invalid_alt_text`, `alt_text_too_long` on `media_alt`) and no more
     /// items than `media` (a shorter list leaves the last images without). Sent to Bluesky, X,
-    /// Threads, Instagram and LinkedIn with the images; Facebook, TikTok and YouTube have none,
+    /// Threads, Instagram and LinkedIn with the images; Facebook, TikTok, YouTube and Telegram have none,
     /// and a video's is ignored. A network that refuses it still gets the post, and the target's
     /// `alt_error` says so. Absent on `PUT /posts/{id}`: the alt texts stored for the same links
     /// stay; `[]` clears them.
@@ -449,6 +461,16 @@ pub struct PostInput {
     /// limit goes out without them. A value no tag can carry is `422 invalid_utm`. Absent or
     /// `null` on an update clears the post's own template.
     pub utm: Option<crate::utm::Template>,
+    /// Publish the post's links as short links (`<site>/l/<code>`, 7 characters) that count
+    /// clicks: when the post publishes, after any UTM tags, each `http` or `https` link in the
+    /// body, the thread parts and the first comment is replaced, one code per post and link (a
+    /// post is one network's, so clicks are counted per network). A link that is already a
+    /// short link (ours or a known shortener's) and anything that is not an http or https link
+    /// are left as written, and the stored text never changes. The length checks count the
+    /// short links when the text only fits with them; text that fits as written but not with
+    /// short links goes out as written. Absent on a new post: the team's `short_links` (`PATCH
+    /// /team`); absent on an edit: the post keeps the setting it has.
+    pub short_links: Option<bool>,
     /// When to publish. Set: `scheduled`; absent or `null`: `draft`.
     pub scheduled_at: Option<DateTime<FixedOffset>>,
     /// `true` on a create: schedule the post at the earliest free slot of its set's queue
@@ -556,6 +578,8 @@ pub struct PostGroupInput {
     pub instagram: Option<meta::InstagramOptions>,
     /// As in `POST /posts`, for every post unless its override has one.
     pub utm: Option<crate::utm::Template>,
+    /// As in `POST /posts`, for every post unless its override has one.
+    pub short_links: Option<bool>,
     /// As in `POST /posts`, for every post.
     pub label_ids: Option<Vec<Uuid>>,
     /// As in `POST /posts`, for every post.
@@ -605,7 +629,7 @@ pub struct Problem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub part: Option<usize>,
     /// The most the platform takes, in the platform's own unit, which `detail` names:
-    /// `too_long` (Bluesky graphemes or bytes, X weighted characters, TikTok UTF-16 code units,
+    /// `too_long` (Bluesky graphemes or bytes, X weighted characters, TikTok and Telegram UTF-16 code units,
     /// YouTube title characters or description bytes, else characters), `too_many_images`
     /// (media items), `too_many_parts` (thread parts), `first_comment_too_long` (characters),
     /// `media_too_large` and `cover_too_large` (bytes).
@@ -691,6 +715,7 @@ pub struct Override {
     pub pinterest: Option<pinterest::Options>,
     pub instagram: Option<meta::InstagramOptions>,
     pub utm: Option<crate::utm::Template>,
+    pub short_links: Option<bool>,
 }
 
 /// A failed target a retry left alone because it may already have posted.
@@ -808,6 +833,7 @@ fn post_json(
     lists: Vec<ListRef>,
     labels: Vec<Label>,
     client_review: Option<super::review::ClientReview>,
+    clicks: Option<i64>,
 ) -> Post {
     Post {
         id: p.id,
@@ -828,6 +854,8 @@ fn post_json(
         pinterest: p.pinterest.and_then(|v| serde_json::from_value(v).ok()),
         instagram: p.instagram.and_then(|v| serde_json::from_value(v).ok()),
         utm: crate::utm::Template::stored(p.utm.as_ref()),
+        short_links: p.short_links.unwrap_or(false),
+        clicks,
         status: p.status,
         scheduled_at: p.scheduled_at,
         published_at: p.published_at,
@@ -956,6 +984,7 @@ pub(crate) async fn posts_json(
     let mut in_lists = lists_of(db, a, &ids).await?;
     let mut labelled = labels_of(db, &ids).await?;
     let mut reviewed = super::review::reviews_of(db, &ids).await?;
+    let clicked = crate::short_links::clicks_of(db, &ids).await?;
     Ok(rows
         .into_iter()
         .map(|p| {
@@ -964,7 +993,8 @@ pub(crate) async fn posts_json(
             let l = in_lists.remove(&p.id).unwrap_or_default();
             let b = labelled.remove(&p.id).unwrap_or_default();
             let r = reviewed.remove(&p.id);
-            post_json(p, t, c, l, b, r)
+            let n = clicked.get(&p.id).copied();
+            post_json(p, t, c, l, b, r, n)
         })
         .collect())
 }
@@ -1024,15 +1054,26 @@ async fn as_problem(res: Response) -> Problem {
 
 /// Every problem of a post that its own rules find (`socialreins_core::post`, no calls), in the
 /// order a save checks them: the first is what a save answers.
-fn rule_problems(input: &PostInput) -> Vec<Problem> {
+///
+/// `base` is where short links live (`AppState::short_link_base`): a post saved with
+/// `short_links` on is measured with them wherever its text only fits that way
+/// (`short_links::measured`), since that is the text that goes out.
+fn rule_problems(input: &PostInput, base: &str) -> Vec<Problem> {
     let platform = input.platform.as_str();
-    let mut found = post::check(platform, &input.body, &input.media);
+    let base = (input.short_links == Some(true)).then_some(base);
+    let body = crate::short_links::measured(platform, &input.body, base);
+    let mut found = post::check(platform, &body, &input.media);
     let unknown = |p: &post::Problem| p.invalid == post::Invalid::UnsupportedPlatform;
     if !found.first().is_some_and(unknown) {
-        let parts: Vec<(&str, &[String])> = input
+        let bodies: Vec<_> = input
             .thread
             .iter()
-            .map(|p| (p.body.as_str(), p.media.as_slice()))
+            .map(|p| crate::short_links::measured(platform, &p.body, base))
+            .collect();
+        let parts: Vec<(&str, &[String])> = bodies
+            .iter()
+            .zip(&input.thread)
+            .map(|(b, p)| (b.as_ref(), p.media.as_slice()))
             .collect();
         found.extend(post::check_thread(platform, &parts));
         found.extend(post::check_alt(&input.media, alt_of(input)));
@@ -1043,8 +1084,9 @@ fn rule_problems(input: &PostInput) -> Vec<Problem> {
                 ..x
             }));
         }
-        let comment = post::first_comment(input.first_comment.as_deref());
-        found.extend(post::check_first_comment(platform, comment));
+        let comment = post::first_comment(input.first_comment.as_deref())
+            .map(|c| crate::short_links::measured_comment(platform, c, base));
+        found.extend(post::check_first_comment(platform, comment.as_deref()));
         let cover = post::cover(input.cover.as_deref());
         let covered = post::validate_cover(platform, cover, &input.media);
         found.extend(covered.err().map(post::Problem::from));
@@ -1101,8 +1143,9 @@ async fn checked(
     db: &impl ConnectionTrait,
     a: &Actor,
     input: &PostInput,
+    base: &str,
 ) -> Result<Result<Uuid, Response>, DbErr> {
-    if let Some(p) = rule_problems(input).first() {
+    if let Some(p) = rule_problems(input, base).first() {
         return Ok(Err(refusal(&input.platform, p)));
     }
     let set = match set_for(db, a, input.social_set_id).await? {
@@ -1388,7 +1431,7 @@ async fn checked_fully(
     a: &Actor,
     input: &PostInput,
 ) -> Result<Result<Uuid, Response>, DbErr> {
-    let set = match checked(&app.db, a, input).await? {
+    let set = match checked(&app.db, a, input, &app.short_link_base).await? {
         Ok(set) => set,
         Err(res) => return Ok(Err(res)),
     };
@@ -1844,7 +1887,7 @@ async fn examine(
     let mut checks: Vec<Check> = inputs
         .into_iter()
         .map(|input| Check {
-            rules: rule_problems(&input),
+            rules: rule_problems(&input, &app.short_link_base),
             probes: Vec::new(),
             account: None,
             input,
@@ -2069,16 +2112,18 @@ async fn create(
 pub async fn create_post(
     app: &AppState,
     a: &Actor,
-    input: PostInput,
+    mut input: PostInput,
     validate_only: bool,
 ) -> Response {
+    // Settled now: a new post takes the team's switch unless it says otherwise.
+    input.short_links = Some(input.short_links.unwrap_or(a.team.short_links));
     let made = async {
         let queued = input.queue;
         if queued && input.scheduled_at.is_some() {
             return Ok(queue_with_time());
         }
         // A post's own rules answer before its set does, as they always did.
-        let rules = rule_problems(&input);
+        let rules = rule_problems(&input, &app.short_link_base);
         if let (false, Some(p)) = (validate_only, rules.first()) {
             return Ok(refusal(&input.platform, p));
         }
@@ -2138,7 +2183,7 @@ async fn insert(
     input: &PostInput,
     group_id: Option<Uuid>,
 ) -> Result<Result<posts::Model, Response>, DbErr> {
-    let set = match checked(txn, a, input).await? {
+    let set = match checked(txn, a, input, &app.short_link_base).await? {
         Ok(set) => set,
         Err(res) => return Ok(Err(res)),
     };
@@ -2172,6 +2217,7 @@ fn stand_in(input: &PostInput) -> PostInput {
         pinterest: None,
         instagram: None,
         utm: None,
+        short_links: None,
         scheduled_at: input.scheduled_at,
         queue: false,
         list_id: input.list_id,
@@ -2208,6 +2254,7 @@ async fn store(
         pinterest: Set(stored_pinterest(input)),
         instagram: Set(stored_instagram(input)),
         utm: Set(stored_utm(input, a.team.utm.as_ref(), None)),
+        short_links: Set(Some(input.short_links.unwrap_or(a.team.short_links))),
         account_ids: Set(stored_accounts(input)),
         status: Set(status_for(input).into()),
         scheduled_at: Set(when(input)),
@@ -2391,6 +2438,12 @@ pub(crate) async fn create_group_guarded(
                         .and_then(|o| o.instagram.clone())
                         .or_else(|| input.instagram.clone().filter(|_| platform == "instagram")),
                     utm: o.and_then(|o| o.utm.clone()).or_else(|| input.utm.clone()),
+                    // Settled now, like a single post's: its own, the group's, else the team's.
+                    short_links: Some(
+                        o.and_then(|o| o.short_links)
+                            .or(input.short_links)
+                            .unwrap_or(a.team.short_links),
+                    ),
                     // A platform none of the chosen accounts is on goes to every account of it.
                     account_ids: chosen.as_ref().and_then(|c| {
                         let mine: Vec<Uuid> = c
@@ -2604,6 +2657,9 @@ pub async fn update_post(app: &AppState, a: &Actor, id: Uuid, mut input: PostInp
         // failed target); only `null` or `[]` resets to every one. The checks see the accounts of
         // the list still in the set, or every account when none is.
         keep_alts(&mut input, &found);
+        // An edit that does not say keeps the post's setting; a post from before the setting
+        // stays without short links, whatever the team's switch says now.
+        input.short_links = Some(input.short_links.or(found.short_links).unwrap_or(false));
         let kept = input
             .account_ids
             .is_none()
@@ -2652,6 +2708,7 @@ pub async fn update_post(app: &AppState, a: &Actor, id: Uuid, mut input: PostInp
                 posts::Column::Utm,
                 stored_utm(&input, a.team.utm.as_ref(), found.utm.as_ref()).into(),
             )
+            .col_expr(posts::Column::ShortLinks, input.short_links.into())
             .col_expr(
                 posts::Column::AccountIds,
                 kept.unwrap_or_else(|| stored_accounts(&input)).into(),

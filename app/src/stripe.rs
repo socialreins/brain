@@ -93,9 +93,49 @@ impl Stripe {
         })
     }
 
-    /// Whether sessions can be made: the key and both prices of every plan.
+    /// The Agency plan's prices (decision 0043), which are optional: both or neither. Until they are
+    /// set the plan is not offered, so checkout of the other two plans is never held up by it.
+    pub fn with_agency(
+        mut self,
+        monthly: Option<String>,
+        yearly: Option<String>,
+    ) -> Result<Self, &'static str> {
+        let (monthly, yearly) = match (monthly, yearly) {
+            (None, None) => return Ok(self),
+            (Some(m), Some(y)) => (m, y),
+            _ => return Err("STRIPE_PRICE_AGENCY and STRIPE_PRICE_AGENCY_YEARLY go together"),
+        };
+        if !monthly.starts_with("price_") || !yearly.starts_with("price_") {
+            return Err("STRIPE_PRICE_AGENCY*: not a Stripe price id (price_...)");
+        }
+        let taken = |p: &str| {
+            self.prices.iter().any(|(_, _, q)| q == p) || self.packs.iter().any(|(_, q)| q == p)
+        };
+        if monthly == yearly || taken(&monthly) || taken(&yearly) {
+            return Err("STRIPE_PRICE_*: two plans, intervals or packs have the same price");
+        }
+        self.prices.push(("agency".into(), "month".into(), monthly));
+        self.prices.push(("agency".into(), "year".into(), yearly));
+        Ok(self)
+    }
+
+    /// Whether sessions can be made: the key and both prices of the Scheduler and Automation plans.
     pub fn configured(&self) -> bool {
-        self.secret.is_some() && self.prices.len() == 4
+        self.secret.is_some()
+            && ["scheduler", "automation"]
+                .iter()
+                .all(|p| self.price_of(p, "month").is_some() && self.price_of(p, "year").is_some())
+    }
+
+    /// The plans a team can buy now: those with a monthly and a yearly price, cheapest first.
+    pub fn offers(&self) -> Vec<&'static str> {
+        if !self.configured() {
+            return Vec::new();
+        }
+        ["scheduler", "automation", "agency"]
+            .into_iter()
+            .filter(|p| self.price_of(p, "month").is_some() && self.price_of(p, "year").is_some())
+            .collect()
     }
 
     /// Whether subscriptions can be read: the key alone.
@@ -221,6 +261,25 @@ impl Stripe {
         Err(StripeError(None, "too_many".into()))
     }
 
+    /// The change a subscription holds for later: the price its next phase moves to and when it
+    /// starts, as a downgrade or a switch to monthly the portal held to the period end. `None`
+    /// when there is no schedule or no phase ahead of `now`. Read only, one GET.
+    pub async fn scheduled_change(
+        &self,
+        subscription: &str,
+        now: i64,
+    ) -> Result<Option<(String, i64)>, StripeError> {
+        let sub = self
+            .call(
+                reqwest::Method::GET,
+                &format!("/v1/subscriptions/{subscription}"),
+                &[("expand[]".to_owned(), "schedule".to_owned())],
+                None,
+            )
+            .await?;
+        Ok(next_phase(&sub["schedule"], now))
+    }
+
     /// The card fingerprint of the payment method a subscription charges (`card.fingerprint`):
     /// one token per card across customers, so a trial can be limited per card as well as per
     /// person. Read only, at most two GETs: the subscription's default payment method (expanded),
@@ -303,17 +362,169 @@ impl Stripe {
         .map(|_| ())
     }
 
-    /// A Billing Portal session for `customer`: where they manage the card and cancel.
+    /// A Billing Portal session for `customer`: where they manage the card, switch plan and
+    /// cancel. It uses our own portal configuration (`portal_configuration`), so an upgrade is
+    /// charged now for the time left and a downgrade waits for the period end. Should that
+    /// configuration not be made, the account's default portal opens instead, never an error.
     pub async fn portal(&self, customer: &str, return_url: &str) -> Result<String, StripeError> {
-        let form = [
+        let mut form = vec![
             ("customer".to_owned(), customer.to_owned()),
             ("return_url".to_owned(), return_url.to_owned()),
         ];
+        match self.portal_configuration().await {
+            Ok(id) => form.push(("configuration".to_owned(), id)),
+            Err(e) => {
+                tracing::warn!(status = ?e.0, code = %e.1, "stripe portal configuration failed");
+            }
+        }
         self.post("/v1/billing_portal/sessions", &form).await?["url"]
             .as_str()
             .map(str::to_owned)
             .ok_or_else(|| StripeError(None, "no_url".into()))
     }
+
+    /// The id of the portal configuration for the plans sold now, found by its tag (the sorted
+    /// plan prices, in `metadata`) or made when there is none, so a new price makes a new one and
+    /// nothing is kept in brain. Decision 0044: switching up is prorated and invoiced at once,
+    /// switching down or to a shorter interval waits for the end of the paid period, and
+    /// cancelling ends at the period end.
+    async fn portal_configuration(&self) -> Result<String, StripeError> {
+        let mut prices: Vec<&str> = self.prices.iter().map(|(_, _, p)| p.as_str()).collect();
+        prices.sort_unstable();
+        let tag = prices.join(",");
+        let query = [
+            ("active".to_owned(), "true".to_owned()),
+            ("limit".to_owned(), "100".to_owned()),
+        ];
+        let found = self
+            .call(
+                reqwest::Method::GET,
+                "/v1/billing_portal/configurations",
+                &query,
+                None,
+            )
+            .await?;
+        let existing = found["data"].as_array().and_then(|list| {
+            list.iter()
+                .find(|c| c["metadata"]["socialreins"].as_str() == Some(tag.as_str()))
+                .and_then(|c| c["id"].as_str())
+        });
+        if let Some(id) = existing {
+            return Ok(id.to_owned());
+        }
+        // Stripe wants each product with the prices of it that may be switched between.
+        let mut products: Vec<(String, Vec<String>)> = Vec::new();
+        for price in &prices {
+            if !id_shaped(price, "price_") {
+                return Err(StripeError(None, "invalid_id".into()));
+            }
+            let read = self
+                .call(
+                    reqwest::Method::GET,
+                    &format!("/v1/prices/{price}"),
+                    &[],
+                    None,
+                )
+                .await?;
+            let product = read["product"]
+                .as_str()
+                .ok_or_else(|| StripeError(None, "no_product".into()))?;
+            match products.iter_mut().find(|(p, _)| p == product) {
+                Some((_, list)) => list.push((*price).to_owned()),
+                None => products.push((product.to_owned(), vec![(*price).to_owned()])),
+            }
+        }
+        let made = self
+            .post(
+                "/v1/billing_portal/configurations",
+                &portal_form(&tag, &products),
+            )
+            .await?;
+        made["id"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| StripeError(None, "no_id".into()))
+    }
+}
+
+/// The price and start of the first phase of a subscription schedule that begins after `now`.
+/// A schedule that is only an id (not expanded) or has no phase ahead answers `None`.
+fn next_phase(schedule: &Value, now: i64) -> Option<(String, i64)> {
+    schedule["phases"]
+        .as_array()?
+        .iter()
+        .filter_map(|phase| {
+            let start = phase["start_date"].as_i64().filter(|s| *s > now)?;
+            let price = &phase["items"][0]["price"];
+            let id = price.as_str().or_else(|| price["id"].as_str())?;
+            Some((id.to_owned(), start))
+        })
+        .min_by_key(|(_, start)| *start)
+}
+
+/// The form for the portal configuration of `tag`: `products` are `(product, its prices)`.
+fn portal_form(tag: &str, products: &[(String, Vec<String>)]) -> Vec<(String, String)> {
+    let mut form: Vec<(String, String)> = [
+        ("name", "SocialReins plans".to_owned()),
+        ("metadata[socialreins]", tag.to_owned()),
+        ("features[invoice_history][enabled]", "true".into()),
+        ("features[payment_method_update][enabled]", "true".into()),
+        ("features[customer_update][enabled]", "true".into()),
+        (
+            "features[customer_update][allowed_updates][0]",
+            "email".into(),
+        ),
+        (
+            "features[customer_update][allowed_updates][1]",
+            "address".into(),
+        ),
+        (
+            "features[customer_update][allowed_updates][2]",
+            "tax_id".into(),
+        ),
+        ("features[subscription_cancel][enabled]", "true".into()),
+        (
+            "features[subscription_cancel][mode]",
+            "at_period_end".into(),
+        ),
+        (
+            "features[subscription_cancel][proration_behavior]",
+            "none".into(),
+        ),
+        ("features[subscription_update][enabled]", "true".into()),
+        (
+            "features[subscription_update][default_allowed_updates][0]",
+            "price".into(),
+        ),
+        (
+            "features[subscription_update][proration_behavior]",
+            "always_invoice".into(),
+        ),
+        (
+            "features[subscription_update][schedule_at_period_end][conditions][0][type]",
+            "decreasing_item_amount".into(),
+        ),
+        (
+            "features[subscription_update][schedule_at_period_end][conditions][1][type]",
+            "shortening_interval".into(),
+        ),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v))
+    .collect();
+    for (i, (product, prices)) in products.iter().enumerate() {
+        form.push((
+            format!("features[subscription_update][products][{i}][product]"),
+            product.clone(),
+        ));
+        for (j, price) in prices.iter().enumerate() {
+            form.push((
+                format!("features[subscription_update][products][{i}][prices][{j}]"),
+                price.clone(),
+            ));
+        }
+    }
+    form
 }
 
 /// Whether a Stripe id has `prefix` and only the characters Stripe uses (`sub_...`, `cus_...`),
@@ -334,7 +545,22 @@ fn card_of(payment_method: &Value) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::Stripe;
+    use super::{next_phase, Stripe};
+
+    #[test]
+    fn the_next_phase_is_the_first_one_that_starts_later() {
+        let schedule = serde_json::json!({"phases": [
+            {"start_date": 100, "items": [{"price": "price_a"}]},
+            {"start_date": 300, "items": [{"price": {"id": "price_s"}}]},
+            {"start_date": 500, "items": [{"price": "price_later"}]},
+        ]});
+        assert_eq!(next_phase(&schedule, 200), Some(("price_s".into(), 300)));
+        assert_eq!(next_phase(&schedule, 50), Some(("price_a".into(), 100)));
+        assert_eq!(next_phase(&schedule, 500), None);
+        // Not expanded, released or missing: nothing is held.
+        assert_eq!(next_phase(&serde_json::json!("sub_sched_1"), 0), None);
+        assert_eq!(next_phase(&serde_json::Value::Null, 0), None);
+    }
 
     fn stripe() -> Stripe {
         Stripe::new(
@@ -352,6 +578,69 @@ mod tests {
             ],
         )
         .unwrap()
+    }
+
+    #[test]
+    fn the_portal_prorates_upgrades_and_holds_downgrades_to_the_period_end() {
+        let form = super::portal_form(
+            "price_a,price_s",
+            &[("prod_1".into(), vec!["price_a".into(), "price_s".into()])],
+        );
+        let get = |k: &str| form.iter().find(|(f, _)| f == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("metadata[socialreins]"), Some("price_a,price_s"));
+        assert_eq!(
+            get("features[subscription_update][proration_behavior]"),
+            Some("always_invoice")
+        );
+        assert_eq!(
+            get("features[subscription_update][schedule_at_period_end][conditions][0][type]"),
+            Some("decreasing_item_amount")
+        );
+        assert_eq!(
+            get("features[subscription_update][schedule_at_period_end][conditions][1][type]"),
+            Some("shortening_interval")
+        );
+        assert_eq!(
+            get("features[subscription_cancel][mode]"),
+            Some("at_period_end")
+        );
+        assert_eq!(
+            get("features[subscription_update][products][0][prices][1]"),
+            Some("price_s")
+        );
+    }
+
+    #[test]
+    fn agency_is_offered_only_with_both_prices_and_never_holds_up_the_others() {
+        let s = stripe();
+        assert_eq!(s.offers(), vec!["scheduler", "automation"]);
+        let both = |m: Option<&str>, y: Option<&str>| {
+            stripe().with_agency(m.map(Into::into), y.map(Into::into))
+        };
+        let on = both(Some("price_g"), Some("price_gy")).unwrap();
+        assert!(on.configured());
+        assert_eq!(on.offers(), vec!["scheduler", "automation", "agency"]);
+        assert_eq!(on.price_of("agency", "year"), Some("price_gy"));
+        assert_eq!(on.plan_of("price_g"), Some("agency"));
+        assert_eq!(both(None, None).unwrap().offers().len(), 2);
+        assert!(both(Some("price_g"), None).is_err());
+        assert!(both(Some("prod_g"), Some("price_gy")).is_err());
+        assert!(both(Some("price_g"), Some("price_g")).is_err());
+        assert!(both(Some("price_a"), Some("price_gy")).is_err());
+        assert!(both(Some("price_p1"), Some("price_gy")).is_err());
+        let none = Stripe::new(
+            Some("sk_test_1".into()),
+            None,
+            [
+                ("scheduler", "month", None),
+                ("automation", "month", None),
+                ("scheduler", "year", None),
+                ("automation", "year", None),
+            ],
+            [("x100", None), ("x500", None)],
+        )
+        .unwrap();
+        assert!(none.offers().is_empty());
     }
 
     #[test]

@@ -78,6 +78,9 @@ pub struct Team {
     /// UTM tags for the links of the team's posts; `null` until set, which is off. A post can
     /// carry its own (`utm` of a post) over it.
     pub utm: Option<crate::utm::Template>,
+    /// New posts of the team publish their links as short links with click counts
+    /// (`short_links` of a post). Off by default; a post already made keeps its own setting.
+    pub short_links: bool,
     /// The caller's role: `owner`, `admin` or `member`.
     pub role: String,
 }
@@ -199,6 +202,10 @@ pub struct TeamChange {
     #[serde(default, deserialize_with = "present")]
     #[schema(value_type = Option<crate::utm::Template>)]
     pub utm: Option<Option<crate::utm::Template>>,
+    /// Whether new posts publish their links as short links with click counts (`short_links` of
+    /// `POST /posts`). Posts already made keep the setting they were made with. Absent:
+    /// unchanged.
+    pub short_links: Option<bool>,
     /// Who the team's newsletters are from, with the postal address. `null` clears it. Absent:
     /// unchanged.
     #[serde(default, deserialize_with = "present")]
@@ -272,6 +279,7 @@ pub(crate) fn team_json(team: &teams::Model, role: Role) -> Team {
         automations_paused: team.automations_paused,
         likes_answer: team.likes_answer,
         utm: crate::utm::Template::stored(team.utm.as_ref()),
+        short_links: team.short_links,
         role: role.as_str().into(),
     }
 }
@@ -744,7 +752,7 @@ async fn utm_preview(
 
 /// Renames the current team (`name`) or switches its public pages (`public_pages`) or their
 /// newsletter sign-up (`newsletter`) or post approvals (`require_approval`) or likes answering
-/// comments (`likes_answer`), or sets its UTM template (`utm`), or pauses every automation (`automations_paused`), or sets or clears
+/// comments (`likes_answer`), or sets its UTM template (`utm`) or its short links (`short_links`), or pauses every automation (`automations_paused`), or sets or clears
 /// who its newsletters are from
 /// (`newsletter_sender`, `422 invalid_sender` with the bad `field`, `name`, `address` or `logo`;
 /// a change clears `tested_at` of the team's draft newsletters). Owners and admins only. The
@@ -796,6 +804,9 @@ async fn rename(
             }
         };
         row.utm = Set(utm.and_then(|u| serde_json::to_value(u).ok()));
+    }
+    if let Some(on) = body.short_links {
+        row.short_links = Set(on);
     }
     let mut sender_changed = false;
     if let Some(from) = body.newsletter_sender {
@@ -863,10 +874,12 @@ pub(super) fn names(team: &teams::Model, named: &str) -> bool {
 /// Deletes the current team with its members, invitations and sets. Owner only, with a sign-in
 /// from the last 10 minutes (else `403 reauth_required`). The caller's last team cannot go.
 /// The body names the team (`team`: its code, slug or id); when that is not the team the request
-/// landed on, nothing is deleted (`409 wrong_team`).
+/// landed on, nothing is deleted (`409 wrong_team`). A plan paid through Stripe is cancelled at
+/// once, last, before the commit: if Stripe will not cancel it, nothing is deleted
+/// (`502 stripe_failed`), so a deleted team is never billed again.
 #[utoipa::path(delete, path = "/team", tag = "teams", request_body = TeamNamed,
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
-        (status = 409, body = Error), (status = 422, body = Error)))]
+        (status = 409, body = Error), (status = 422, body = Error), (status = 502, body = Error)))]
 async fn destroy(
     _: FromWeb,
     State(app): State<AppState>,
@@ -914,8 +927,33 @@ async fn destroy(
             let hold = Statement::from_sql_and_values(DbBackend::Postgres, RETIRE, values);
             txn.execute_raw(hold).await?;
         }
+        // The Stripe plan, if the team pays for one: read before the rows go with the team.
+        let paid = "SELECT provider_subscription_id AS sub FROM subscriptions WHERE team_id = $1 \
+                    AND provider = 'stripe' AND provider_subscription_id IS NOT NULL \
+                    AND status <> 'canceled'";
+        let sub = txn
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                paid,
+                [t.team.id.into()],
+            ))
+            .await?
+            .map(|row| row.try_get::<String>("", "sub"))
+            .transpose()?;
         // API tokens go with the team through their cascading foreign key.
         teams::Entity::delete_by_id(t.team.id).exec(&txn).await?;
+        // Last, so what can fail in the database fails before the one step that cannot be undone
+        // (as in deleting an account). A retry finds the plan ended (`resource_missing`) and goes on.
+        if let Some(sub) = sub {
+            match app.stripe.cancel(&sub).await {
+                Ok(()) => {}
+                Err(e) if e.1 == "resource_missing" => {}
+                Err(e) => {
+                    tracing::error!(status = ?e.0, code = %e.1, "team delete: stripe cancel failed");
+                    return Ok(Some((StatusCode::BAD_GATEWAY, "stripe_failed")));
+                }
+            }
+        }
         txn.commit().await.map(|_| None)
     };
     match deleted.await {
