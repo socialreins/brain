@@ -30,6 +30,7 @@ pub mod labels;
 pub mod library;
 pub mod linkedin;
 pub mod lists;
+pub mod mastodon;
 pub mod media;
 pub mod meta;
 pub mod meta_webhook;
@@ -117,7 +118,7 @@ const MAX_CONTACTS_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(OpenApi)]
 #[openapi(
-    info(title = "SocialReins brain", version = "0.1.0"),
+    info(title = "SocialReins brain", version = "0.2.0"),
     servers((url = "/v1"))
 )]
 struct ApiDoc;
@@ -279,6 +280,7 @@ pub fn router(state: AppState, config: &Config) -> Router {
         .merge(linkedin::routes())
         .merge(youtube::routes())
         .merge(pinterest::routes())
+        .merge(mastodon::routes())
         .merge(tiktok::routes())
         .merge(x::routes())
         .merge(meta::routes())

@@ -1,7 +1,7 @@
 //! Connected social accounts of the current team. Members list them; owners and admins connect,
 //! regroup and disconnect them. Tokens never leave brain: they are sealed at rest and absent from
 //! every response. Every account stays in the team's default set. OAuth providers connect in
-//! their own controllers (`threads.rs`, `meta.rs`, `linkedin.rs`, `youtube.rs`, `x.rs`, `tiktok.rs`, `pinterest.rs`) and save through `save_account`, and so does `telegram.rs` (a bot token, no OAuth). The list takes an API
+//! their own controllers (`threads.rs`, `meta.rs`, `linkedin.rs`, `youtube.rs`, `x.rs`, `tiktok.rs`, `pinterest.rs`, `mastodon.rs`) and save through `save_account`, and so does `telegram.rs` (a bot token, no OAuth). The list takes an API
 //! token too; a set token sees only its set's accounts, each showing that set alone.
 use std::collections::{HashMap, HashSet};
 
@@ -92,6 +92,10 @@ pub struct Connection {
     pub default_board_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_board_name: Option<String>,
+    /// Mastodon: the account's server's limits for a status, read at connect and daily. Absent
+    /// for other networks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mastodon_limits: Option<crate::connectors::mastodon::Limits>,
     /// `ok`; `expiring` when the token ends within 7 days and nothing renews it (the end is
     /// `token_expires_at`); `reconnect` when it expired or the platform refused it. Connect the
     /// account again (the provider's connect link) to clear either.
@@ -103,7 +107,7 @@ pub struct Connection {
 
 #[derive(Serialize, ToSchema)]
 pub struct Provider {
-    /// `bluesky`, `meta`, `threads`, `linkedin`, `x`, `tiktok`, `youtube`, `pinterest` or `telegram`.
+    /// `bluesky`, `meta`, `threads`, `linkedin`, `x`, `tiktok`, `youtube`, `pinterest`, `telegram` or `mastodon`.
     pub provider: String,
     /// Whether this install has the provider's app credentials; Bluesky and `telegram` (the
     /// team's own bot, `POST /connections/telegram`) need none.
@@ -185,6 +189,8 @@ async fn set_ids(
 
 fn connection_json(a: social_accounts::Model, set_ids: Vec<Uuid>) -> Connection {
     let status = expiry::status(&a, Utc::now());
+    let mastodon_limits =
+        (a.provider == "mastodon").then(|| crate::connectors::mastodon::Limits::from_meta(&a.meta));
     Connection {
         status,
         id: a.id,
@@ -203,6 +209,7 @@ fn connection_json(a: social_accounts::Model, set_ids: Vec<Uuid>) -> Connection 
         plan: a.meta["plan"].as_str().map(str::to_owned),
         default_board_id: a.meta["default_board_id"].as_str().map(str::to_owned),
         default_board_name: a.meta["default_board_name"].as_str().map(str::to_owned),
+        mastodon_limits,
         set_ids,
         created_at: a.created_at,
     }

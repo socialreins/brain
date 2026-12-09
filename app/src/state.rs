@@ -117,6 +117,7 @@ pub struct AppState {
     pub tiktok: crate::connectors::tiktok::TikTok,
     pub telegram: crate::connectors::telegram::Telegram,
     pub pinterest: crate::connectors::pinterest::Pinterest,
+    pub mastodon: crate::connectors::mastodon::Mastodon,
     /// The Meta app for connecting, and its two publishers.
     pub meta: crate::connectors::meta::Meta,
     pub facebook: crate::connectors::meta::Facebook,
@@ -221,6 +222,7 @@ impl AppState {
             tiktok: config.tiktok.clone(),
             telegram: config.telegram.clone(),
             pinterest: config.pinterest.clone(),
+            mastodon: config.mastodon.clone(),
             meta: config.meta.clone(),
             facebook: crate::connectors::meta::Facebook(config.meta.clone()),
             instagram: crate::connectors::meta::Instagram(config.meta.clone()),
