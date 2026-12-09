@@ -36212,7 +36212,8 @@ mod teams {
                     c[k].as_str().unwrap().parse().unwrap()
                 };
                 let span = seen(fan1, "last_seen_at") - seen(fan1, "first_seen_at");
-                assert_eq!(span.num_seconds(), 10);
+                // `at()` reads the clock for each timestamp, so the two differ by a few milliseconds: round, do not truncate.
+                assert_eq!((span.num_milliseconds() + 500) / 1000, 10);
                 let dmer = by(&page, "did:plc:dmer");
                 assert_eq!(
                     (&dmer["display_name"], &dmer["items_count"]),
