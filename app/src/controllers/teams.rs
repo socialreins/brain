@@ -874,10 +874,12 @@ pub(super) fn names(team: &teams::Model, named: &str) -> bool {
 /// Deletes the current team with its members, invitations and sets. Owner only, with a sign-in
 /// from the last 10 minutes (else `403 reauth_required`). The caller's last team cannot go.
 /// The body names the team (`team`: its code, slug or id); when that is not the team the request
-/// landed on, nothing is deleted (`409 wrong_team`).
+/// landed on, nothing is deleted (`409 wrong_team`). A plan paid through Stripe is cancelled at
+/// once, last, before the commit: if Stripe will not cancel it, nothing is deleted
+/// (`502 stripe_failed`), so a deleted team is never billed again.
 #[utoipa::path(delete, path = "/team", tag = "teams", request_body = TeamNamed,
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
-        (status = 409, body = Error), (status = 422, body = Error)))]
+        (status = 409, body = Error), (status = 422, body = Error), (status = 502, body = Error)))]
 async fn destroy(
     _: FromWeb,
     State(app): State<AppState>,
@@ -925,8 +927,33 @@ async fn destroy(
             let hold = Statement::from_sql_and_values(DbBackend::Postgres, RETIRE, values);
             txn.execute_raw(hold).await?;
         }
+        // The Stripe plan, if the team pays for one: read before the rows go with the team.
+        let paid = "SELECT provider_subscription_id AS sub FROM subscriptions WHERE team_id = $1 \
+                    AND provider = 'stripe' AND provider_subscription_id IS NOT NULL \
+                    AND status <> 'canceled'";
+        let sub = txn
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                paid,
+                [t.team.id.into()],
+            ))
+            .await?
+            .map(|row| row.try_get::<String>("", "sub"))
+            .transpose()?;
         // API tokens go with the team through their cascading foreign key.
         teams::Entity::delete_by_id(t.team.id).exec(&txn).await?;
+        // Last, so what can fail in the database fails before the one step that cannot be undone
+        // (as in deleting an account). A retry finds the plan ended (`resource_missing`) and goes on.
+        if let Some(sub) = sub {
+            match app.stripe.cancel(&sub).await {
+                Ok(()) => {}
+                Err(e) if e.1 == "resource_missing" => {}
+                Err(e) => {
+                    tracing::error!(status = ?e.0, code = %e.1, "team delete: stripe cancel failed");
+                    return Ok(Some((StatusCode::BAD_GATEWAY, "stripe_failed")));
+                }
+            }
+        }
         txn.commit().await.map(|_| None)
     };
     match deleted.await {

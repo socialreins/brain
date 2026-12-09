@@ -26,6 +26,7 @@ use crate::{
     connectors::{
         bluesky::{self, Bluesky},
         linkedin::{self, LinkedIn},
+        mastodon::{self, Mastodon},
         meta::{self, Facebook, Instagram},
         pinterest::{self, Pinterest},
         threads::{self, Threads},
@@ -926,6 +927,126 @@ impl Publisher for Pinterest {
     }
 }
 
+impl Mastodon {
+    /// One public status on the account's server: text with up to 4 images, or one video or
+    /// GIF, each with its alt text. Held first to the server's own limits (`meta.limits`, read at
+    /// connect and daily), so a status the server would refuse fails before any upload; the
+    /// server's own refusal still says why. The target's id is the status's `Idempotency-Key`.
+    async fn status(
+        &self,
+        account: &social_accounts::Model,
+        secret: &str,
+        body: &str,
+        media: &[Attachment],
+    ) -> Result<Remote, PublishError> {
+        let fail = |msg: String| Err(PublishError::Failed(msg));
+        let Some(host) = account.meta["host"].as_str() else {
+            return fail("The account has no Mastodon server on record. Reconnect it.".into());
+        };
+        let limits = mastodon::Limits::from_meta(&account.meta);
+        let chars = socialreins_core::post::mastodon_length(body) as u64;
+        if chars > limits.max_characters {
+            return fail(format!(
+                "The text is {chars} characters; {host} takes {}.",
+                limits.max_characters
+            ));
+        }
+        if media.len() as u64 > limits.max_media_attachments {
+            return fail(format!(
+                "The post has {} media items; {host} takes {}.",
+                media.len(),
+                limits.max_media_attachments
+            ));
+        }
+        let alone =
+            |a: &Attachment| a.content_type.starts_with("video/") || a.content_type == "image/gif";
+        if media.len() > 1 && media.iter().any(alone) {
+            return fail(
+                "Mastodon takes up to 4 images, or one video or GIF, but not a mix.".into(),
+            );
+        }
+        for (i, a) in media.iter().enumerate() {
+            let n = i + 1;
+            if !mastodon::MEDIA_TYPES.contains(&a.content_type.as_str()) {
+                return fail(format!(
+                    "Image {n} is not a JPEG, PNG, WebP or GIF image or an MP4 or MOV video."
+                ));
+            }
+            let (max, what) = if a.content_type.starts_with("video/") {
+                (limits.video_size_limit, "a video")
+            } else {
+                (limits.image_size_limit, "an image")
+            };
+            if a.bytes.len() > max {
+                return fail(format!(
+                    "Media {n} is over {} MB, {host}'s limit for {what}.",
+                    max / 1_000_000
+                ));
+            }
+        }
+        let files: Vec<(&crate::media::Blob, &str, &str)> = media
+            .iter()
+            .map(|a| (&a.bytes, a.content_type.as_str(), a.alt.as_str()))
+            .collect();
+        let key = crate::connectors::target_key();
+        let (id, url) = self.post(host, secret, body, &files, &key).await?;
+        let url = url.or_else(|| mastodon::status_url(host, account.handle.as_deref()?, &id));
+        Ok(Remote {
+            id,
+            cid: String::new(),
+            url,
+        })
+    }
+}
+
+#[async_trait]
+impl Publisher for Mastodon {
+    async fn publish(
+        &self,
+        account: &social_accounts::Model,
+        secret: &str,
+        body: &str,
+        media: &[Attachment],
+        _: Option<(&Remote, &Remote)>,
+    ) -> Result<Remote, PublishError> {
+        self.status(account, secret, body, media).await
+    }
+
+    async fn delete(
+        &self,
+        account: &social_accounts::Model,
+        secret: &str,
+        remote_id: &str,
+    ) -> Result<(), PublishError> {
+        let Some(host) = account.meta["host"].as_str() else {
+            return Err(PublishError::Failed(
+                "The account has no Mastodon server on record.".into(),
+            ));
+        };
+        Mastodon::delete(self, host, secret, remote_id).await
+    }
+
+    fn url(&self, account: &social_accounts::Model, remote_id: &str) -> Option<String> {
+        mastodon::status_url(
+            account.meta["host"].as_str()?,
+            account.handle.as_deref()?,
+            remote_id,
+        )
+    }
+
+    fn name(&self) -> &'static str {
+        "Mastodon"
+    }
+
+    fn reconnect(&self) -> &'static str {
+        MASTODON_RECONNECT
+    }
+
+    fn timeout(&self) -> Duration {
+        mastodon::PUBLISH_TIMEOUT
+    }
+}
+
 #[async_trait]
 impl Publisher for Facebook {
     async fn publish(
@@ -1111,6 +1232,7 @@ pub fn publisher<'a>(app: &'a AppState, platform: &str) -> Option<&'a dyn Publis
         "x" => Some(&app.x),
         "tiktok" => Some(&app.tiktok),
         "pinterest" => Some(&app.pinterest),
+        "mastodon" => Some(&app.mastodon),
         "facebook" => Some(&app.facebook),
         "instagram" => Some(&app.instagram),
         _ => None,
@@ -1257,6 +1379,9 @@ pub const TIKTOK_RECONNECT: &str = "TikTok refused the account's token, or acces
 pub const PINTEREST_RECONNECT: &str =
     "Pinterest refused the account's token, or access was removed. \
                                         Reconnect the account under Connections.";
+pub const MASTODON_RECONNECT: &str =
+    "The Mastodon server refused the account's token, or access was removed. \
+     Reconnect the account under Connections.";
 pub const X_RECONNECT: &str = "X refused the account's token, or access was removed. \
                                Reconnect the account under Connections.";
 pub const META_RECONNECT: &str = "Meta refused the Page's token or a permission is missing. \
@@ -3187,23 +3312,26 @@ async fn publish_claimed(
     let root = match resumed {
         Some(root) => root,
         None => {
-            let root = match meta::TRIAL
+            let root = match crate::connectors::TARGET
                 .scope(
-                    trial,
-                    send(
-                        with,
-                        publisher,
-                        &account,
-                        &secret,
-                        (
-                            &body,
-                            (&media, &alt),
-                            in_call,
-                            tiktok.as_ref(),
-                            youtube.as_ref(),
-                            pinterest.as_ref(),
+                    id,
+                    meta::TRIAL.scope(
+                        trial,
+                        send(
+                            with,
+                            publisher,
+                            &account,
+                            &secret,
+                            (
+                                &body,
+                                (&media, &alt),
+                                in_call,
+                                tiktok.as_ref(),
+                                youtube.as_ref(),
+                                pinterest.as_ref(),
+                            ),
+                            None,
                         ),
-                        None,
                     ),
                 )
                 .await

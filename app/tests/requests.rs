@@ -5257,10 +5257,13 @@ mod teams {
                     "tiktok",
                     "youtube",
                     "pinterest",
+                    "mastodon",
                     "telegram"
                 ]
             );
             assert_eq!(body[0]["configured"], true);
+            // Mastodon registers itself on each server: always on.
+            assert_eq!(body[8]["configured"], true);
             // The web origin check on a state-changing route.
             let res = s
                 .post("/v1/connections/bluesky")
@@ -21705,6 +21708,840 @@ mod teams {
                 }
             }
 
+            /// Mastodon: connecting on any server (the app registered once per server, PKCE),
+            /// statuses of text, images or a video against a mock server, the server's own limits,
+            /// take down, and a revoked token.
+            mod mastodon_api {
+                use super::threads_api::{location, set_role};
+                use super::*;
+                use axum::{
+                    body::Bytes,
+                    extract::{Form, Path},
+                    http::{HeaderMap, StatusCode},
+                    routing::{delete, get, post},
+                    Json, Router,
+                };
+                use socialreins_brain::connectors::mastodon::{Mastodon, SCOPES};
+                use std::sync::atomic::{AtomicU64, Ordering};
+
+                /// Apps registered on the mock, and the `(client_id, client_secret)` of each.
+                static APPS: std::sync::Mutex<Vec<(String, String)>> =
+                    std::sync::Mutex::new(Vec::new());
+                /// Every token request form, newest last.
+                static FORMS: std::sync::Mutex<Vec<HashMap<String, String>>> =
+                    std::sync::Mutex::new(Vec::new());
+                /// Every status made: (its `Idempotency-Key`, its body), newest last.
+                static STATUSES: std::sync::Mutex<Vec<(String, Value)>> =
+                    std::sync::Mutex::new(Vec::new());
+                /// Every upload: (media id, file type, alt text), newest last.
+                static UPLOADS: std::sync::Mutex<Vec<(String, String, String)>> =
+                    std::sync::Mutex::new(Vec::new());
+                static DELETED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+                /// Status checks of uploaded media, in all, and per media id.
+                static MEDIA_CHECKS: AtomicU64 = AtomicU64::new(0);
+                static CHECKS_OF: std::sync::LazyLock<std::sync::Mutex<HashMap<String, u64>>> =
+                    std::sync::LazyLock::new(Default::default);
+                static NEXT: AtomicU64 = AtomicU64::new(1);
+                /// The server's character limit in its instance answer.
+                static MAX_CHARS: AtomicU64 = AtomicU64::new(500);
+                /// 0: all works, 1: the token was revoked, 2: the server refuses the status, 3: it
+                /// limits the rate, 4: the instance answer is not Mastodon's, 5: the server no
+                /// longer knows the app.
+                static MODE: AtomicU64 = AtomicU64::new(0);
+
+                type Answer = (StatusCode, Json<Value>);
+
+                fn refused(status: StatusCode, error: &str) -> Answer {
+                    (status, Json(json!({ "error": error })))
+                }
+
+                fn bearer_ok(h: &HeaderMap) -> bool {
+                    let bearer = h.get("authorization").and_then(|v| v.to_str().ok());
+                    bearer == Some("Bearer mtok") && MODE.load(Ordering::SeqCst) != 1
+                }
+
+                fn revoked() -> Answer {
+                    refused(StatusCode::UNAUTHORIZED, "The access token is invalid")
+                }
+
+                fn jpeg() -> ([(&'static str, &'static str); 1], Vec<u8>) {
+                    let mut bytes = vec![7u8; 64];
+                    bytes[..4].copy_from_slice(b"\xFF\xD8\xFF\xE0");
+                    ([("content-type", "image/jpeg")], bytes)
+                }
+
+                /// A server name no other test (or earlier run on the same database) used.
+                fn fresh_host() -> String {
+                    format!("s{}.example", uuid::Uuid::now_v7().simple())
+                }
+
+                /// The value of form field `name` in a multipart body, if sent.
+                fn field(body: &str, name: &str) -> Option<String> {
+                    let start = body.find(&format!("name=\"{name}\""))?;
+                    let rest = &body[start..];
+                    let value = &rest[rest.find("\r\n\r\n")? + 4..];
+                    Some(value[..value.find("\r\n--")?].to_owned())
+                }
+
+                /// The newest status with this text: other posts due in the shared database may
+                /// publish too, so a test finds its own.
+                fn sent_status(text: &str) -> (String, Value) {
+                    let all = STATUSES.lock().unwrap();
+                    all.iter()
+                        .rev()
+                        .find(|(_, b)| b["status"] == text)
+                        .cloned()
+                        .expect("a status with that text")
+                }
+
+                /// A Mastodon server (instance, apps, OAuth, account, media, statuses), plus a
+                /// JPEG and an MP4. Code `good` gives a token.
+                async fn mock_mastodon() -> String {
+                    MODE.store(0, Ordering::SeqCst);
+                    MAX_CHARS.store(500, Ordering::SeqCst);
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let base = format!("http://{}", listener.local_addr().unwrap());
+                    let instance = || async {
+                        if MODE.load(Ordering::SeqCst) == 4 {
+                            return (
+                                StatusCode::OK,
+                                Json(json!({"name": "not a fediverse server"})),
+                            );
+                        }
+                        (
+                            StatusCode::OK,
+                            Json(json!({"domain": "mastodon.test", "version": "4.5.0",
+                                "configuration": {
+                                    "statuses": {"max_characters": MAX_CHARS.load(Ordering::SeqCst),
+                                        "max_media_attachments": 4},
+                                    "media_attachments": {"image_size_limit": 16_777_216,
+                                        "video_size_limit": 103_809_024}}})),
+                        )
+                    };
+                    let apps = |Form(f): Form<HashMap<String, String>>| async move {
+                        assert_eq!(f["client_name"], "SocialReins");
+                        assert_eq!(f["scopes"], SCOPES);
+                        assert_eq!(f["website"], "https://socialreins.com");
+                        assert_eq!(
+                            f["redirect_uris"],
+                            "http://localhost:8080/connect/mastodon/callback"
+                        );
+                        let n = NEXT.fetch_add(1, Ordering::SeqCst);
+                        let pair = (format!("cid{n}"), format!("csecret{n}"));
+                        APPS.lock().unwrap().push(pair.clone());
+                        (
+                            StatusCode::OK,
+                            Json(json!({"id": n.to_string(), "name": "SocialReins",
+                                "client_id": pair.0, "client_secret": pair.1})),
+                        )
+                    };
+                    let token = |Form(f): Form<HashMap<String, String>>| async move {
+                        FORMS.lock().unwrap().push(f.clone());
+                        let get = |k: &str| f.get(k).cloned().unwrap_or_default();
+                        let known = APPS
+                            .lock()
+                            .unwrap()
+                            .contains(&(get("client_id"), get("client_secret")));
+                        if !known || MODE.load(Ordering::SeqCst) == 5 {
+                            return refused(StatusCode::UNAUTHORIZED, "invalid_client");
+                        }
+                        if get("grant_type") != "authorization_code"
+                            || get("code") != "good"
+                            || get("code_verifier").is_empty()
+                        {
+                            return refused(StatusCode::BAD_REQUEST, "invalid_grant");
+                        }
+                        (
+                            StatusCode::OK,
+                            Json(json!({"access_token": "mtok", "token_type": "Bearer",
+                                "scope": SCOPES, "created_at": 1_765_000_000})),
+                        )
+                    };
+                    let me = |h: HeaderMap| async move {
+                        if !bearer_ok(&h) {
+                            return revoked();
+                        }
+                        (
+                            StatusCode::OK,
+                            Json(json!({"id": "109", "username": "ann", "acct": "ann",
+                                "display_name": "Ann Toot",
+                                "avatar": "https://files.mastodon.test/ann.png"})),
+                        )
+                    };
+                    let upload = |h: HeaderMap, body: Bytes| async move {
+                        if !bearer_ok(&h) {
+                            return revoked();
+                        }
+                        let text = String::from_utf8_lossy(&body).into_owned();
+                        let lower = text.to_ascii_lowercase();
+                        let kind = lower
+                            .split("content-type: ")
+                            .nth(1)
+                            .and_then(|t| t.split("\r\n").next())
+                            .unwrap_or_default()
+                            .to_owned();
+                        assert!(text.contains("name=\"file\""));
+                        let n = NEXT.fetch_add(1, Ordering::SeqCst);
+                        let id = format!("5{n}");
+                        let alt = field(&text, "description").unwrap_or_default();
+                        UPLOADS.lock().unwrap().push((id.clone(), kind, alt));
+                        // Still processing: the client must ask until it is done.
+                        (
+                            StatusCode::ACCEPTED,
+                            Json(json!({"id": id, "type": "unknown", "url": null})),
+                        )
+                    };
+                    let media = |h: HeaderMap, Path(id): Path<String>| async move {
+                        if !bearer_ok(&h) {
+                            return revoked();
+                        }
+                        MEDIA_CHECKS.fetch_add(1, Ordering::SeqCst);
+                        let n = {
+                            let mut seen = CHECKS_OF.lock().unwrap();
+                            let n = seen.entry(id.clone()).or_default();
+                            *n += 1;
+                            *n
+                        };
+                        // Twice "still processing", then done.
+                        if n <= 2 {
+                            return (
+                                StatusCode::PARTIAL_CONTENT,
+                                Json(json!({"id": id, "url": null})),
+                            );
+                        }
+                        (
+                            StatusCode::OK,
+                            Json(
+                                json!({"id": id, "url": format!("https://files.mastodon.test/{id}")}),
+                            ),
+                        )
+                    };
+                    let status = |h: HeaderMap, Json(body): Json<Value>| async move {
+                        if !bearer_ok(&h) {
+                            return revoked();
+                        }
+                        let key = h
+                            .get("idempotency-key")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or_default()
+                            .to_owned();
+                        STATUSES.lock().unwrap().push((key, body));
+                        match MODE.load(Ordering::SeqCst) {
+                            2 => refused(
+                                StatusCode::UNPROCESSABLE_ENTITY,
+                                "Validation failed: Text character limit of 300 exceeded",
+                            ),
+                            3 => refused(StatusCode::TOO_MANY_REQUESTS, "Too many requests"),
+                            _ => {
+                                let id = format!("11{}", NEXT.fetch_add(1, Ordering::SeqCst));
+                                (
+                                    StatusCode::OK,
+                                    Json(json!({"id": id, "visibility": "public",
+                                        "url": format!("https://mastodon.test/@ann/{id}")})),
+                                )
+                            }
+                        }
+                    };
+                    let unpost = |h: HeaderMap, Path(id): Path<String>| async move {
+                        if !bearer_ok(&h) {
+                            return revoked();
+                        }
+                        DELETED.lock().unwrap().push(id.clone());
+                        if id == "999" {
+                            return refused(StatusCode::NOT_FOUND, "Record not found");
+                        }
+                        (StatusCode::OK, Json(json!({"id": id})))
+                    };
+                    let mut mp4 = vec![0u8; 256];
+                    mp4[..12].copy_from_slice(b"\0\0\0\x18ftypisom");
+                    let app = Router::new()
+                        .route("/api/v2/instance", get(instance))
+                        .route("/api/v1/apps", post(apps))
+                        .route("/oauth/token", post(token))
+                        .route("/api/v1/accounts/verify_credentials", get(me))
+                        .route("/api/v2/media", post(upload))
+                        .route("/api/v1/media/{id}", get(media))
+                        .route("/api/v1/statuses", post(status))
+                        .route("/api/v1/statuses/{id}", delete(unpost))
+                        .route("/a.jpg", get(|| async { jpeg() }))
+                        .route("/b.jpg", get(|| async { jpeg() }))
+                        .route(
+                            "/clip.mp4",
+                            get(move || async move { ([("content-type", "video/mp4")], mp4) }),
+                        );
+                    tokio::spawn(async move { axum::serve(listener, app).await });
+                    base
+                }
+
+                /// A brain whose Mastodon servers are all the mock, its state, and the mock.
+                async fn on_mastodon() -> (TestServer, DatabaseConnection, AppState, String) {
+                    let base = mock_mastodon().await;
+                    let mut config = Config::from_env().expect("test config");
+                    config.trust_proxy = true;
+                    let mut m = Mastodon::new().unwrap();
+                    m.test_origin = Some(base.clone());
+                    m.poll_every = std::time::Duration::from_millis(5);
+                    m.poll_for = std::time::Duration::from_secs(2);
+                    config.mastodon = m;
+                    let disk = object_store::local::LocalFileSystem::new_with_prefix(media_dir())
+                        .unwrap()
+                        .with_automatic_cleanup(true);
+                    config.media = Media::new(std::sync::Arc::new(disk), true);
+                    let db = socialreins_brain::connect(&config)
+                        .await
+                        .expect("database reachable");
+                    let state = AppState::new(db.clone(), &config);
+                    let app = controllers::router(state.clone(), &config);
+                    (TestServer::new(app), db, state, base)
+                }
+
+                /// Starts a connect on `host`: (state, `sr_mastodon=...`, the authorize query).
+                async fn begin(
+                    s: &TestServer,
+                    base: &str,
+                    cookie: &str,
+                    host: &str,
+                ) -> (String, String, HashMap<String, String>) {
+                    let res = s
+                        .get("/connections/mastodon/redirect")
+                        .add_query_param("host", host)
+                        .add_header("cookie", cookie)
+                        .await;
+                    let (to, q) = location(&res);
+                    assert!(to.starts_with(&format!("{base}/oauth/authorize?")), "{to}");
+                    assert_eq!(q["response_type"], "code");
+                    assert_eq!(
+                        q["redirect_uri"],
+                        "http://localhost:8080/connect/mastodon/callback"
+                    );
+                    assert_eq!(q["scope"], SCOPES);
+                    assert_eq!(q["code_challenge_method"], "S256");
+                    let set = res
+                        .iter_headers_by_name("set-cookie")
+                        .map(|v| v.to_str().unwrap().to_owned())
+                        .find(|c| c.starts_with("sr_mastodon="))
+                        .unwrap();
+                    assert!(set.contains("HttpOnly") && set.contains("Path=/connect/mastodon"));
+                    (
+                        q["state"].clone(),
+                        set.split(';').next().unwrap().to_owned(),
+                        q,
+                    )
+                }
+
+                /// Where a start that cannot go on lands: its `connect_error`.
+                async fn refused_start(s: &TestServer, cookie: &str, host: &str) -> String {
+                    let res = s
+                        .get("/connections/mastodon/redirect")
+                        .add_query_param("host", host)
+                        .add_header("cookie", cookie)
+                        .await;
+                    let (to, q) = location(&res);
+                    assert!(
+                        to.starts_with("http://localhost:3000/app/connections?"),
+                        "{to}"
+                    );
+                    assert_eq!(q["provider"], "mastodon");
+                    q["connect_error"].clone()
+                }
+
+                /// The server's redirect back: where it lands, as `(connected, connect_error)`.
+                async fn finish(
+                    s: &TestServer,
+                    cookies: &str,
+                    query: &str,
+                ) -> (Option<String>, Option<String>) {
+                    let res = s
+                        .get(&format!("/connect/mastodon/callback?{query}"))
+                        .add_header("cookie", cookies)
+                        .await;
+                    let (to, q) = location(&res);
+                    assert!(
+                        to.starts_with("http://localhost:3000/app/connections?"),
+                        "{to}"
+                    );
+                    if q.contains_key("connect_error") {
+                        assert_eq!(q["provider"], "mastodon");
+                    }
+                    (q.get("connected").cloned(), q.get("connect_error").cloned())
+                }
+
+                async fn connect_on(s: &TestServer, base: &str, cookie: &str, host: &str) {
+                    let (state, flow, _) = begin(s, base, cookie, host).await;
+                    let both = format!("{cookie}; {flow}");
+                    let got = finish(s, &both, &format!("code=good&state={state}")).await;
+                    assert_eq!(got, (Some("mastodon".into()), None));
+                }
+
+                async fn mastodon_account(
+                    db: &DatabaseConnection,
+                    team_id: &str,
+                ) -> social_accounts::Model {
+                    social_accounts::Entity::find()
+                        .filter(
+                            social_accounts::Column::TeamId
+                                .eq(team_id.parse::<uuid::Uuid>().unwrap()),
+                        )
+                        .filter(social_accounts::Column::Provider.eq("mastodon"))
+                        .one(db)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                }
+
+                async fn apps_on(db: &DatabaseConnection, host: &str) -> Vec<(String, Vec<u8>)> {
+                    use sea_orm::{ConnectionTrait, DbBackend, Statement};
+                    let rows = db
+                        .query_all_raw(Statement::from_sql_and_values(
+                            DbBackend::Postgres,
+                            "SELECT client_id, client_secret FROM mastodon_apps WHERE host = $1",
+                            [host.into()],
+                        ))
+                        .await
+                        .unwrap();
+                    rows.iter()
+                        .map(|r| {
+                            (
+                                r.try_get("", "client_id").unwrap(),
+                                r.try_get("", "client_secret").unwrap(),
+                            )
+                        })
+                        .collect()
+                }
+
+                /// A team with a Mastodon account: (server, db, state, mock base, cookie, team
+                /// id, set id).
+                async fn team() -> (
+                    TestServer,
+                    DatabaseConnection,
+                    AppState,
+                    String,
+                    String,
+                    String,
+                    String,
+                ) {
+                    let (s, db, state, base) = on_mastodon().await;
+                    let (_, cookie, _) = user(&s, &db).await;
+                    let team_id = current(&s, &cookie).await["id"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                    connect_on(&s, &base, &cookie, &fresh_host()).await;
+                    let set = default_set(&db, &team_id).await.to_string();
+                    (s, db, state, base, cookie, team_id, set)
+                }
+
+                fn toot(set: &str, body: &str) -> Value {
+                    let mut v = input(set, body, Some(&past()));
+                    v["platform"] = json!("mastodon");
+                    v
+                }
+
+                /// Saves a status of the mock's files and publishes it: the post.
+                async fn publish_with(
+                    s: &TestServer,
+                    (db, state, base): (&DatabaseConnection, &AppState, &str),
+                    (cookie, set): (&str, &str),
+                    (body, paths): (&str, &[&str]),
+                    extra: Value,
+                ) -> Value {
+                    let mut post = toot(set, body);
+                    post["media"] = json!(paths
+                        .iter()
+                        .map(|m| format!("https://a.example{m}"))
+                        .collect::<Vec<_>>());
+                    for (k, v) in extra.as_object().into_iter().flatten() {
+                        post[k] = v.clone();
+                    }
+                    let res = create(s, cookie, post).await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let id = id_of(&res);
+                    set_media(db, base, &id, paths).await;
+                    publish::tick(state).await.unwrap();
+                    get_post(s, cookie, &id).await
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn connect_registers_the_app_once_per_server_and_saves_the_account() {
+                    let (s, db, _, base) = on_mastodon().await;
+                    let (_, cookie, _) = user(&s, &db).await;
+                    let team_id = current(&s, &cookie).await["id"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                    let host = fresh_host();
+                    let apps = APPS.lock().unwrap().len();
+                    // The server as typed: any case, a link to it.
+                    let typed = format!("https://{}/@ann", host.to_uppercase());
+                    let (state, flow, q) = begin(&s, &base, &cookie, &typed).await;
+                    assert_eq!(APPS.lock().unwrap().len(), apps + 1);
+                    let (client_id, client_secret) = APPS.lock().unwrap()[apps].clone();
+                    assert_eq!(q["client_id"], client_id);
+                    let both = format!("{cookie}; {flow}");
+                    let query = format!("code=good&state={state}");
+                    let got = finish(&s, &both, &query).await;
+                    assert_eq!(got, (Some("mastodon".into()), None));
+                    // The code was swapped with the app's secret and the PKCE verifier.
+                    let form = FORMS.lock().unwrap().last().cloned().unwrap();
+                    assert_eq!(form["client_id"], client_id);
+                    assert_eq!(form["client_secret"], client_secret);
+                    assert_eq!(
+                        socialreins_core::oauth::pkce_challenge(&form["code_verifier"]),
+                        q["code_challenge"]
+                    );
+                    assert_eq!(
+                        form["redirect_uri"],
+                        "http://localhost:8080/connect/mastodon/callback"
+                    );
+                    let listed = list(&s, &cookie).await;
+                    assert_eq!(listed.len(), 1);
+                    let a = &listed[0];
+                    assert_eq!(a["provider"], "mastodon");
+                    assert_eq!(a["external_id"], format!("109@{host}"));
+                    assert_eq!(a["handle"], format!("@ann@{host}"));
+                    assert_eq!(a["display_name"], "Ann Toot");
+                    assert_eq!(a["avatar_url"], "https://files.mastodon.test/ann.png");
+                    assert_eq!(a["status"], "ok");
+                    assert!(a["token_expires_at"].is_null());
+                    assert_eq!(a["mastodon_limits"]["max_characters"], 500);
+                    assert_eq!(a["mastodon_limits"]["max_media_attachments"], 4);
+                    assert!(!a.to_string().contains("mtok"));
+                    let row = mastodon_account(&db, &team_id).await;
+                    assert_eq!(cipher().decrypt(&row.access_token).unwrap(), b"mtok");
+                    assert_eq!(row.meta["host"], host);
+                    assert_eq!(row.meta["limits"]["max_characters"], 500);
+                    assert_eq!(row.meta["limits"]["image_size_limit"], 16_777_216);
+                    // The app is kept per server, its secret sealed.
+                    let kept = apps_on(&db, &host).await;
+                    assert_eq!(kept.len(), 1);
+                    assert_eq!(kept[0].0, client_id);
+                    assert_ne!(kept[0].1, client_secret.as_bytes());
+                    assert_eq!(
+                        cipher().decrypt(&kept[0].1).unwrap(),
+                        client_secret.as_bytes()
+                    );
+                    // The state works once.
+                    assert_eq!(
+                        finish(&s, &both, &query).await,
+                        (None, Some("expired".into()))
+                    );
+
+                    // Another team on the same server reuses the app; a reconnect keeps the row.
+                    let (_, other, _) = user(&s, &db).await;
+                    connect_on(&s, &base, &other, &format!("@ann@{host}")).await;
+                    connect_on(&s, &base, &cookie, &host).await;
+                    assert_eq!(APPS.lock().unwrap().len(), apps + 1);
+                    let again = list(&s, &cookie).await;
+                    assert_eq!(again.len(), 1);
+                    assert_eq!(again[0]["id"], a["id"]);
+                    // Another server gets an app of its own, and an account of its own.
+                    let second = fresh_host();
+                    connect_on(&s, &base, &cookie, &second).await;
+                    assert_eq!(APPS.lock().unwrap().len(), apps + 2);
+                    assert_eq!(apps_on(&db, &second).await.len(), 1);
+                    assert_eq!(list(&s, &cookie).await.len(), 2);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn connects_that_go_wrong_land_with_a_code_and_save_nothing() {
+                    let (s, db, _, base) = on_mastodon().await;
+                    let (_, cookie, user_id) = user(&s, &db).await;
+                    let apps = APPS.lock().unwrap().len();
+                    for bad in [
+                        "",
+                        "localhost",
+                        "127.0.0.1",
+                        "a.example:8443",
+                        "u:p@a.example",
+                    ] {
+                        assert_eq!(
+                            refused_start(&s, &cookie, bad).await,
+                            "invalid_host",
+                            "{bad}"
+                        );
+                    }
+                    MODE.store(4, Ordering::SeqCst);
+                    let host = fresh_host();
+                    assert_eq!(refused_start(&s, &cookie, &host).await, "not_mastodon");
+                    // Nothing was registered for a server that is not Mastodon.
+                    assert_eq!(APPS.lock().unwrap().len(), apps);
+                    MODE.store(0, Ordering::SeqCst);
+                    // The user said no.
+                    let (state, flow, _) = begin(&s, &base, &cookie, &host).await;
+                    let both = format!("{cookie}; {flow}");
+                    let got =
+                        finish(&s, &both, &format!("error=access_denied&state={state}")).await;
+                    assert_eq!(got, (None, Some("cancelled".into())));
+                    // A server that forgot the app: the next connect registers it again.
+                    MODE.store(5, Ordering::SeqCst);
+                    let (state, flow, _) = begin(&s, &base, &cookie, &host).await;
+                    let both = format!("{cookie}; {flow}");
+                    let got = finish(&s, &both, &format!("code=good&state={state}")).await;
+                    assert_eq!(got, (None, Some("mastodon_failed".into())));
+                    assert!(apps_on(&db, &host).await.is_empty());
+                    MODE.store(0, Ordering::SeqCst);
+                    let registered = APPS.lock().unwrap().len();
+                    connect_on(&s, &base, &cookie, &host).await;
+                    assert_eq!(APPS.lock().unwrap().len(), registered + 1);
+                    // A member may not connect, and a signed-out browser is sent back.
+                    set_role(&db, user_id, "member").await;
+                    assert_eq!(refused_start(&s, &cookie, &host).await, "forbidden");
+                    let res = s
+                        .get("/connections/mastodon/redirect?host=mastodon.social")
+                        .await;
+                    assert_eq!(location(&res).1["connect_error"], "unauthorized");
+                    assert_eq!(list(&s, &cookie).await.len(), 1);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn connect_attempts_are_capped_per_server_a_day() {
+                    let (s, db, _, _) = on_mastodon().await;
+                    let (_, cookie, _) = user(&s, &db).await;
+                    MODE.store(4, Ordering::SeqCst);
+                    let host = fresh_host();
+                    for _ in 0..20 {
+                        assert_eq!(refused_start(&s, &cookie, &host).await, "not_mastodon");
+                    }
+                    assert_eq!(refused_start(&s, &cookie, &host).await, "rate_limited");
+                    // Another server still has its own.
+                    assert_eq!(
+                        refused_start(&s, &cookie, &fresh_host()).await,
+                        "not_mastodon"
+                    );
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_text_status_goes_out_public_with_the_targets_idempotency_key() {
+                    let (s, db, state, base, cookie, _, set) = team().await;
+                    let ctx = (&db, &state, base.as_str());
+                    let p = publish_with(
+                        &s,
+                        ctx,
+                        (&cookie, &set),
+                        ("Hello fediverse", &[]),
+                        json!({}),
+                    )
+                    .await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    let (key, body) = sent_status("Hello fediverse");
+                    assert_eq!(body["visibility"], "public");
+                    assert_eq!(body["media_ids"], json!([]));
+                    let t = &p["targets"][0];
+                    assert_eq!(key, format!("socialreins-{}", t["id"].as_str().unwrap()));
+                    let id = t["remote_id"].as_str().unwrap();
+                    assert!(id.starts_with("11"), "{id}");
+                    assert_eq!(t["remote_url"], format!("https://mastodon.test/@ann/{id}"));
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn images_are_uploaded_with_alt_text_and_waited_for() {
+                    let (s, db, state, base, cookie, _, set) = team().await;
+                    let ctx = (&db, &state, base.as_str());
+                    let uploads = UPLOADS.lock().unwrap().len();
+                    let checks = MEDIA_CHECKS.load(Ordering::SeqCst);
+                    let extra = json!({"media_alt": ["A tram on a hill", ""]});
+                    let p = publish_with(
+                        &s,
+                        ctx,
+                        (&cookie, &set),
+                        ("Two pictures", &["/a.jpg", "/b.jpg"]),
+                        extra,
+                    )
+                    .await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    let sent: Vec<_> = UPLOADS.lock().unwrap()[uploads..].to_vec();
+                    assert_eq!(sent.len(), 2);
+                    assert_eq!(sent[0].1, "image/jpeg");
+                    assert_eq!(sent[0].2, "A tram on a hill");
+                    assert_eq!(sent[1].2, "");
+                    // Each answered 206 until the server had processed it.
+                    assert!(MEDIA_CHECKS.load(Ordering::SeqCst) >= checks + 6);
+                    let (_, body) = sent_status("Two pictures");
+                    assert_eq!(body["media_ids"], json!([sent[0].0, sent[1].0]));
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_video_is_uploaded_processed_and_posted() {
+                    let (s, db, state, base, cookie, _, set) = team().await;
+                    let ctx = (&db, &state, base.as_str());
+                    let uploads = UPLOADS.lock().unwrap().len();
+                    let p = publish_with(
+                        &s,
+                        ctx,
+                        (&cookie, &set),
+                        ("A clip", &["/clip.mp4"]),
+                        json!({}),
+                    )
+                    .await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    let sent = UPLOADS.lock().unwrap()[uploads].clone();
+                    assert_eq!(sent.1, "video/mp4");
+                    let (_, body) = sent_status("A clip");
+                    assert_eq!(body["media_ids"], json!([sent.0]));
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn take_down_deletes_the_status_and_one_already_gone_counts() {
+                    let (s, db, state, base, cookie, _, set) = team().await;
+                    let ctx = (&db, &state, base.as_str());
+                    let p = publish_with(&s, ctx, (&cookie, &set), ("Bye", &[]), json!({})).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    let id = p["id"].as_str().unwrap();
+                    let remote = p["targets"][0]["remote_id"].as_str().unwrap().to_owned();
+                    let res = req(&s, Method::DELETE, &format!("/v1/posts/{id}"), &cookie).await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    assert!(DELETED.lock().unwrap().contains(&remote));
+                    assert_eq!(get_post(&s, &cookie, id).await["status"], "deleted");
+
+                    let p = publish_with(&s, ctx, (&cookie, &set), ("Gone", &[]), json!({})).await;
+                    let id = p["id"].as_str().unwrap();
+                    sea_orm::ConnectionTrait::execute_unprepared(
+                        &db,
+                        &format!(
+                            "UPDATE post_targets SET remote_id = '999' WHERE post_id = '{id}'"
+                        ),
+                    )
+                    .await
+                    .unwrap();
+                    let res = req(&s, Method::DELETE, &format!("/v1/posts/{id}"), &cookie).await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    assert!(DELETED.lock().unwrap().contains(&"999".to_owned()));
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_revoked_token_asks_for_a_reconnect() {
+                    let (s, db, state, base, cookie, _, set) = team().await;
+                    let ctx = (&db, &state, base.as_str());
+                    MODE.store(1, Ordering::SeqCst);
+                    let p =
+                        publish_with(&s, ctx, (&cookie, &set), ("Revoked", &[]), json!({})).await;
+                    assert_eq!(p["status"], "failed", "{p}");
+                    let msg = p["targets"][0]["error"].as_str().unwrap();
+                    assert!(
+                        msg.contains("Reconnect the account under Connections"),
+                        "{msg}"
+                    );
+                    assert_eq!(list(&s, &cookie).await[0]["status"], "reconnect");
+                    // Connecting again clears it.
+                    MODE.store(0, Ordering::SeqCst);
+                    let host = list(&s, &cookie).await[0]["handle"]
+                        .as_str()
+                        .unwrap()
+                        .rsplit('@')
+                        .next()
+                        .unwrap()
+                        .to_owned();
+                    connect_on(&s, &base, &cookie, &host).await;
+                    assert_eq!(list(&s, &cookie).await[0]["status"], "ok");
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_refused_status_and_a_rate_limit_say_why() {
+                    let (s, db, state, base, cookie, _, set) = team().await;
+                    let ctx = (&db, &state, base.as_str());
+                    MODE.store(2, Ordering::SeqCst);
+                    let p =
+                        publish_with(&s, ctx, (&cookie, &set), ("Too long", &[]), json!({})).await;
+                    assert_eq!(p["status"], "failed", "{p}");
+                    let msg = p["targets"][0]["error"].as_str().unwrap();
+                    assert!(
+                        msg.contains("Text character limit of 300 exceeded"),
+                        "{msg}"
+                    );
+                    MODE.store(3, Ordering::SeqCst);
+                    let p =
+                        publish_with(&s, ctx, (&cookie, &set), ("Slow down", &[]), json!({})).await;
+                    let msg = p["targets"][0]["error"].as_str().unwrap();
+                    assert!(
+                        msg.contains("limiting") && msg.contains("Nothing was posted"),
+                        "{msg}"
+                    );
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn the_servers_own_limits_are_kept_refreshed_and_held_to() {
+                    let (s, db, state, base, cookie, team_id, set) = team().await;
+                    let ctx = (&db, &state, base.as_str());
+                    // The daily job reads the server's limits again, the least recently read first.
+                    let account = mastodon_account(&db, &team_id).await.id;
+                    sea_orm::ConnectionTrait::execute_unprepared(
+                        &db,
+                        &format!(
+                            "UPDATE social_accounts SET meta = meta - 'limits_at' WHERE id = '{account}'"
+                        ),
+                    )
+                    .await
+                    .unwrap();
+                    MAX_CHARS.store(10, Ordering::SeqCst);
+                    let read = socialreins_brain::controllers::mastodon::refresh_limits(&state)
+                        .await
+                        .unwrap();
+                    assert!(read >= 1);
+                    let row = mastodon_account(&db, &team_id).await;
+                    assert_eq!(row.meta["limits"]["max_characters"], 10);
+                    assert_eq!(row.meta["host"].as_str().map(str::is_empty), Some(false));
+                    // A status over the server's lower limit fails before anything is sent.
+                    let statuses = STATUSES.lock().unwrap().len();
+                    let p = publish_with(
+                        &s,
+                        ctx,
+                        (&cookie, &set),
+                        ("Longer than ten", &[]),
+                        json!({}),
+                    )
+                    .await;
+                    assert_eq!(p["status"], "failed", "{p}");
+                    let msg = p["targets"][0]["error"].as_str().unwrap();
+                    assert!(
+                        msg.contains("15 characters") && msg.contains("takes 10"),
+                        "{msg}"
+                    );
+                    assert!(STATUSES.lock().unwrap()[statuses..]
+                        .iter()
+                        .all(|(_, b)| b["status"] != "Longer than ten"));
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn posts_and_groups_are_checked_against_mastodons_limits() {
+                    let (s, _, _, _, cookie, _, set) = team().await;
+                    let res = create(&s, &cookie, toot(&set, &"a".repeat(501))).await;
+                    assert_eq!(res.status_code(), 422, "{}", res.text());
+                    assert_eq!(res.json::<Value>()["error"], "too_long");
+                    // A link counts as 23.
+                    let linked =
+                        format!("{} https://example.com/{}", "a".repeat(470), "b".repeat(90));
+                    let res = create(&s, &cookie, toot(&set, &linked)).await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let mut five = toot(&set, "five");
+                    five["media"] = json!(vec!["https://a.example/1.jpg"; 5]);
+                    let res = create(&s, &cookie, five).await;
+                    assert_eq!(res.status_code(), 422, "{}", res.text());
+                    let mut thread = toot(&set, "one");
+                    thread["thread"] = json!([{"body": "two", "media": []}]);
+                    let res = create(&s, &cookie, thread).await;
+                    assert_eq!(res.status_code(), 422, "{}", res.text());
+                    // A group with Mastodon makes its post.
+                    let body = json!({"social_set_id": set, "platforms": ["mastodon"],
+                        "body": "Group toot", "media": [], "scheduled_at": null});
+                    let res = req(&s, Method::POST, "/v1/post-groups", &cookie)
+                        .json(&body)
+                        .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    assert_eq!(res.json::<Value>()["posts"][0]["platform"], "mastodon");
+                }
+            }
+
             /// X: the connect flow with PKCE, single-use refresh tokens, publishing text, media
             /// and threads against a mock of API v2, take down, and the failures X bills for.
             mod x_api {
@@ -36212,7 +37049,8 @@ mod teams {
                     c[k].as_str().unwrap().parse().unwrap()
                 };
                 let span = seen(fan1, "last_seen_at") - seen(fan1, "first_seen_at");
-                assert_eq!(span.num_seconds(), 10);
+                // `at()` reads the clock for each timestamp, so the two differ by a few milliseconds: round, do not truncate.
+                assert_eq!((span.num_milliseconds() + 500) / 1000, 10);
                 let dmer = by(&page, "did:plc:dmer");
                 assert_eq!(
                     (&dmer["display_name"], &dmer["items_count"]),
@@ -50245,6 +51083,8 @@ mod teams {
         /// The card fingerprint the mock answers for a subscription's payment method; `None`
         /// is a trial that collected no card. Reset by `on`, and `#[serial]` keeps tests apart.
         static CARD: Mutex<Option<String>> = Mutex::new(None);
+        /// The schedule the mock's subscription read answers with (`null` when none).
+        static SCHEDULE: Mutex<Option<Value>> = Mutex::new(None);
 
         async fn mock() -> String {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -50292,15 +51132,17 @@ mod teams {
                     String::new(),
                     query.unwrap_or_default(),
                 ));
+                let schedule = SCHEDULE.lock().unwrap().clone().unwrap_or(Value::Null);
                 match CARD.lock().unwrap().clone() {
                     Some(fingerprint) => AxJson(json!({
-                        "id": id, "customer": "cus_card",
+                        "id": id, "customer": "cus_card", "schedule": schedule,
                         "default_payment_method": {
                             "id": "pm_card", "card": {"fingerprint": fingerprint}
                         }
                     })),
                     None => AxJson(json!({
-                        "id": id, "customer": "cus_card", "default_payment_method": null
+                        "id": id, "customer": "cus_card", "schedule": schedule,
+                        "default_payment_method": null
                     })),
                 }
             };
@@ -50431,6 +51273,70 @@ mod teams {
             ))
             .await
             .unwrap();
+        }
+
+        #[tokio::test]
+        #[serial]
+        async fn a_change_held_to_the_period_end_is_shown_with_what_that_plan_allows() {
+            let (s, db) = on(true).await;
+            let (_, owner, _) = user(&s, &db).await;
+            let team = current(&s, &owner).await["id"].as_str().unwrap().to_owned();
+            put_sub(&db, &team, "active", Some("cus_9")).await;
+            let set = |plan: &str, cancelling: bool| {
+                let (db, team, plan) = (db.clone(), team.clone(), plan.to_owned());
+                async move {
+                    db.execute_raw(Statement::from_sql_and_values(
+                        DbBackend::Postgres,
+                        "UPDATE subscriptions SET plan_id = $2, provider_subscription_id = 'sub_held', \
+                         cancel_at_period_end = $3 WHERE team_id = $1",
+                        [team.parse::<uuid::Uuid>().unwrap().into(), plan.into(), cancelling.into()],
+                    ))
+                    .await
+                    .unwrap();
+                }
+            };
+            let plan = || async {
+                req(&s, Method::GET, "/v1/team/billing", &owner)
+                    .await
+                    .json::<Value>()["plan"]
+                    .clone()
+            };
+            set("automation", false).await;
+            // No schedule: nothing is held.
+            *SCHEDULE.lock().unwrap() = None;
+            assert_eq!(plan().await["next"], Value::Null);
+            // The portal held a move down to monthly Scheduler for the period end.
+            let at = chrono::Utc::now().timestamp() + 20 * 86_400;
+            *SCHEDULE.lock().unwrap() = Some(json!({"phases": [
+                {"start_date": chrono::Utc::now().timestamp() - 10 * 86_400, "items": [{"price": "price_a"}]},
+                {"start_date": at, "items": [{"price": "price_s"}]},
+            ]}));
+            let next = plan().await["next"].clone();
+            assert_eq!(next["plan_id"], "scheduler");
+            assert_eq!(next["plan_name"], "Scheduler");
+            assert_eq!(next["interval"], "month");
+            assert_eq!(
+                chrono::DateTime::parse_from_rfc3339(next["at"].as_str().unwrap())
+                    .unwrap()
+                    .timestamp(),
+                at
+            );
+            assert_eq!(next["limits"]["automation"], false);
+            assert!(next["limits"]["accounts"].is_number());
+            // A yearly price is told apart from a monthly one.
+            *SCHEDULE.lock().unwrap() = Some(json!({"phases": [
+                {"start_date": at, "items": [{"price": {"id": "price_sy"}}]},
+            ]}));
+            assert_eq!(plan().await["next"]["interval"], "year");
+            // A plan that ends anyway, or a price brain does not sell, shows no change.
+            set("automation", true).await;
+            assert_eq!(plan().await["next"], Value::Null);
+            set("automation", false).await;
+            *SCHEDULE.lock().unwrap() = Some(json!({"phases": [
+                {"start_date": at, "items": [{"price": "price_unknown"}]},
+            ]}));
+            assert_eq!(plan().await["next"], Value::Null);
+            *SCHEDULE.lock().unwrap() = None;
         }
 
         #[tokio::test]
@@ -52742,6 +53648,57 @@ mod teams {
             assert_eq!(acme_rows, 1);
             let left = "SELECT count(*) AS n FROM team_user WHERE team_id = $1";
             assert_eq!(count(&db, left, vec![id(&acme_id).into()]).await, 1);
+        }
+
+        #[tokio::test]
+        #[serial]
+        async fn deleting_a_team_cancels_its_plan_and_stops_when_stripe_refuses() {
+            let (s, db, _) = app().await;
+            let (_, a, _) = user(&s, &db).await;
+            let first = current(&s, &a).await["id"].as_str().unwrap().to_owned();
+            req(&s, Method::POST, "/v1/teams", &a)
+                .json(&json!({"name": "Paid"}))
+                .await;
+            let team = current(&s, &a).await["id"].as_str().unwrap().to_owned();
+            assert_ne!(team, first);
+            let plan = |sub: &str| {
+                let (db, team, sub) = (db.clone(), team.clone(), sub.to_owned());
+                async move {
+                    exec(
+                        &db,
+                        "INSERT INTO subscriptions (team_id, plan_id, status, provider, \
+                         provider_subscription_id) VALUES ($1, 'scheduler', 'active', 'stripe', $2) \
+                         ON CONFLICT (team_id) DO UPDATE SET provider_subscription_id = $2",
+                        vec![id(&team).into(), sub.into()],
+                    )
+                    .await
+                }
+            };
+            let delete = || async {
+                let code = current(&s, &a).await["code"].clone();
+                req(&s, Method::DELETE, "/v1/team", &a)
+                    .json(&json!({ "team": code }))
+                    .await
+            };
+            let teams = || {
+                count(
+                    &db,
+                    "SELECT count(*) AS n FROM teams WHERE id = $1",
+                    vec![id(&team).into()],
+                )
+            };
+            // Stripe refuses: the team stays, and so does the plan.
+            plan("sub_fail").await;
+            let res = delete().await;
+            assert_eq!(res.status_code(), 502);
+            res.assert_json(&json!({"error": "stripe_failed"}));
+            assert_eq!(teams().await, 1);
+            // Stripe cancels it: the team goes, and the call was made for that plan.
+            let sub = format!("sub_team_{}", uuid::Uuid::now_v7().simple());
+            plan(&sub).await;
+            assert_eq!(delete().await.status_code(), 204);
+            assert_eq!(teams().await, 0);
+            assert!(CANCELLED.lock().unwrap().contains(&sub));
         }
 
         #[tokio::test]
