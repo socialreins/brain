@@ -50470,7 +50470,7 @@ mod teams {
             // The portal held a move down to monthly Scheduler for the period end.
             let at = chrono::Utc::now().timestamp() + 20 * 86_400;
             *SCHEDULE.lock().unwrap() = Some(json!({"phases": [
-                {"start_date": at - 10 * 86_400, "items": [{"price": "price_a"}]},
+                {"start_date": chrono::Utc::now().timestamp() - 10 * 86_400, "items": [{"price": "price_a"}]},
                 {"start_date": at, "items": [{"price": "price_s"}]},
             ]}));
             let next = plan().await["next"].clone();
