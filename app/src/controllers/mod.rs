@@ -117,7 +117,7 @@ const MAX_CONTACTS_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(OpenApi)]
 #[openapi(
-    info(title = "SocialReins brain", version = "0.1.0"),
+    info(title = "SocialReins brain", version = "0.2.0"),
     servers((url = "/v1"))
 )]
 struct ApiDoc;
