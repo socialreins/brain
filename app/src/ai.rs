@@ -570,6 +570,7 @@ fn network(platform: &str) -> &str {
         "bluesky" => "Bluesky",
         "linkedin" => "LinkedIn",
         "youtube" => "YouTube",
+        "mastodon" => "Mastodon",
         "telegram" => "Telegram",
         other => other,
     }

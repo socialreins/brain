@@ -34,6 +34,15 @@ pub const PINTEREST_MAX_DESCRIPTION: usize = 800;
 pub const PINTEREST_MAX_MEDIA: usize = 5;
 pub const PINTEREST_MAX_TITLE: usize = 100;
 pub const PINTEREST_MAX_ALT: usize = 500;
+/// Mastodon: a server sets its own limits (`/api/v2/instance`, kept on the account at connect
+/// and refreshed daily); these are Mastodon's defaults, which saving a post holds to: 500
+/// characters (`mastodon_length`), 4 images or one video, images 16 MB and a video 99 MB.
+pub const MASTODON_MAX_CHARS: usize = 500;
+pub const MASTODON_MAX_MEDIA: usize = 4;
+pub const MASTODON_MAX_IMAGE_BYTES: u64 = 16_000_000;
+pub const MASTODON_MAX_VIDEO_BYTES: u64 = 99_000_000;
+/// What Mastodon counts a link as, however long it is.
+const MASTODON_LINK_CHARS: usize = 23;
 /// X: 280 weighted characters (`x_weight`), 4 images or one video or GIF.
 pub const X_MAX_WEIGHT: usize = 280;
 /// X for an account with long posts (Premium, Premium+ or Basic): 25,000 weighted characters.
@@ -361,6 +370,49 @@ pub fn x_weight(text: &str) -> usize {
     total
 }
 
+/// What Mastodon counts against its character limit: each character one, every http or https
+/// link 23 (trailing punctuation stays out of it), and a mention of someone on another server
+/// (`@user@example.social`) only as `@user`.
+pub fn mastodon_length(text: &str) -> usize {
+    let mut total = 0;
+    let mut rest = text;
+    while !rest.is_empty() {
+        let white = rest.len() - rest.trim_start().len();
+        total += rest[..white].chars().count();
+        rest = &rest[white..];
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let word = &rest[..end];
+        let bare = word.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', '"', '\'']);
+        let tail = word[bare.len()..].chars().count();
+        let lower = bare.to_ascii_lowercase();
+        if (lower.starts_with("https://") || lower.starts_with("http://"))
+            && bare.len() > "http://".len()
+        {
+            total += MASTODON_LINK_CHARS + tail;
+        } else if let Some(user) = remote_mention(bare) {
+            total += 1 + user.chars().count() + tail;
+        } else {
+            total += word.chars().count();
+        }
+        rest = &rest[end..];
+    }
+    total
+}
+
+/// The user part of `@user@domain`, a mention Mastodon counts without its domain.
+fn remote_mention(word: &str) -> Option<&str> {
+    let (user, domain) = word.strip_prefix('@')?.split_once('@')?;
+    let user_ok = !user.is_empty()
+        && user
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'));
+    let domain_ok = domain.contains('.')
+        && domain
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '.' | '-'));
+    (user_ok && domain_ok).then_some(user)
+}
+
 /// Whether `c` shows as an emoji on its own (Unicode's Emoji_Presentation): the pictograph
 /// blocks and a few dozen symbols below them. Text-style symbols (a check mark, a heart, a
 /// copyright sign) are not, and count as emoji only when a variation selector follows them.
@@ -398,7 +450,7 @@ pub fn threads_length(text: &str) -> usize {
 }
 
 /// Checks a post for `platform` (`bluesky`, `threads`, `linkedin`, `facebook`, `instagram`,
-/// `youtube`, `x`, `tiktok`, `pinterest` or `telegram`, the ones that publish today).
+/// `youtube`, `x`, `tiktok`, `pinterest`, `telegram` or `mastodon`, the ones that publish today).
 pub fn validate(platform: &str, body: &str, media: &[String]) -> Result<(), Invalid> {
     first(check(platform, body, media), |p| p.invalid)
 }
@@ -457,6 +509,14 @@ pub fn check(platform: &str, body: &str, media: &[String]) -> Vec<Problem> {
         ),
         // A pin's description is the body, and Pinterest needs an image or a video.
         "pinterest" => (chars(PINTEREST_MAX_DESCRIPTION), PINTEREST_MAX_MEDIA),
+        "mastodon" => (
+            vec![(
+                mastodon_length(body),
+                MASTODON_MAX_CHARS,
+                "characters (a link counts as 23)",
+            )],
+            MASTODON_MAX_MEDIA,
+        ),
         "youtube" => {
             let (title, description) = youtube_text(body);
             let lengths = vec![
@@ -600,6 +660,7 @@ pub const VIDEO_LIMITS: &[(&str, &str, u64)] = &[
     ("telegram", "Telegram", TELEGRAM_MAX_VIDEO_BYTES),
     ("bluesky", "Bluesky", 100_000_000),
     ("x", "X", 512_000_000),
+    ("mastodon", "Mastodon", MASTODON_MAX_VIDEO_BYTES),
 ];
 
 /// `platform`'s row of `VIDEO_LIMITS`: its name and byte limit.
@@ -629,6 +690,7 @@ pub const IMAGE_LIMITS: &[(&str, &str, u64, u32)] = &[
     ("telegram", "Telegram", TELEGRAM_MAX_PHOTO_BYTES, 5000),
     ("bluesky", "Bluesky", BLUESKY_MAX_IMAGE_BYTES, 2000),
     ("x", "X", X_MAX_IMAGE_BYTES, u32::MAX),
+    ("mastodon", "Mastodon", MASTODON_MAX_IMAGE_BYTES, u32::MAX),
 ];
 
 /// `platform`'s row of `IMAGE_LIMITS`: its name, byte limit and longest side.
@@ -692,6 +754,10 @@ fn media_types(platform: &str) -> (&'static [&'static str], &'static str) {
             &[JPEG, PNG, WEBP, MP4, MOV],
             "a JPEG, PNG or WebP photo or an MP4 or MOV video",
         ),
+        "mastodon" => (
+            &[JPEG, PNG, WEBP, GIF, MP4, MOV],
+            "a JPEG, PNG, WebP or GIF image or an MP4 or MOV video",
+        ),
         _ => (&[], ""),
     }
 }
@@ -717,6 +783,10 @@ fn alone(platform: &str, t: &str) -> Option<&'static str> {
         "pinterest" if video => Some(
             "A Pinterest pin takes one video, or 1 to 5 images, but not both or several videos.",
         ),
+        // Mastodon makes a GIF a video, which goes alone.
+        "mastodon" if video || t == GIF => {
+            Some("Mastodon takes up to 4 images, or one video or GIF, but not a mix.")
+        }
         _ => None,
     }
 }
@@ -737,6 +807,12 @@ fn size_limit(platform: &str, t: &str, animated: bool) -> (u64, &'static str) {
             "Bluesky's limit for an animated image",
         ),
         "x" if animated => (X_MAX_IMAGE_BYTES, "X's limit for an animated image"),
+        "mastodon" if t == GIF || animated => {
+            (MASTODON_MAX_IMAGE_BYTES, "Mastodon's limit for an image")
+        }
+        "mastodon" if t.starts_with("video/") => {
+            (video_bytes(platform), "Mastodon's limit for a video")
+        }
         "bluesky" if t.starts_with("video/") => {
             (video_bytes(platform), "Bluesky's limit for a video")
         }
@@ -2094,5 +2170,68 @@ mod tests {
         assert!(web_url("https://a.example/x") && web_url("http://a.example"));
         assert!(!web_url("http://") && !web_url("javascript:alert(1)"));
         assert!(!web_url("http://a.example/a b"));
+    }
+
+    #[test]
+    fn mastodon_counts_links_as_23_and_takes_four_images_or_one_video() {
+        let media = |n: usize| vec!["https://a.example/1.jpg".to_owned(); n];
+        assert_eq!(mastodon_length("héllo"), 5);
+        let link = format!("see https://example.com/{}.", "a".repeat(80));
+        assert_eq!(mastodon_length(&link), 4 + 23 + 1);
+        assert_eq!(mastodon_length("hi @ann@mastodon.social!"), 3 + 4 + 1);
+        assert_eq!(mastodon_length("@ann hi"), 7);
+        assert_eq!(mastodon_length("mail a@b.example"), 16);
+        assert_eq!(mastodon_length("http:// x"), 9);
+        assert_eq!(validate("mastodon", &"a".repeat(500), &[]), Ok(()));
+        assert_eq!(
+            validate("mastodon", &"a".repeat(501), &[]),
+            Err(Invalid::TooLong)
+        );
+        let long_link = format!(
+            "{} https://example.com/{}",
+            "a".repeat(476),
+            "b".repeat(200)
+        );
+        assert_eq!(validate("mastodon", &long_link, &[]), Ok(()));
+        assert_eq!(validate("mastodon", "", &media(1)), Ok(()));
+        assert_eq!(validate("mastodon", "", &[]), Err(Invalid::Empty));
+        assert_eq!(validate("mastodon", "hi", &media(4)), Ok(()));
+        assert_eq!(
+            validate("mastodon", "hi", &media(5)),
+            Err(Invalid::TooManyImages)
+        );
+        assert_eq!(
+            validate_thread("mastodon", &[("two", &media(0)[..])]),
+            Err((Invalid::ThreadUnsupported, None))
+        );
+        assert_eq!(
+            validate_first_comment("mastodon", Some("hi")),
+            Err(Invalid::FirstCommentUnsupported)
+        );
+        let f = |t: &'static str, size: u64| {
+            Some(MediaFact {
+                content_type: t,
+                size: Some(size),
+                animated: false,
+            })
+        };
+        let code = |facts: &[Option<MediaFact>]| {
+            validate_media_facts("mastodon", facts).map_err(|(i, _)| i.code())
+        };
+        let jpg = f(JPEG, 1_000);
+        assert_eq!(code(&[jpg, f(PNG, 1), f(WEBP, 1), jpg]), Ok(()));
+        assert_eq!(code(&[f(MP4, 99_000_000)]), Ok(()));
+        assert_eq!(code(&[f(GIF, 16_000_000)]), Ok(()));
+        assert_eq!(code(&[f(MP4, 1), jpg]), Err("mixed_media"));
+        assert_eq!(code(&[f(GIF, 1), jpg]), Err("mixed_media"));
+        assert_eq!(code(&[f(MP4, 99_000_001)]), Err("media_too_large"));
+        assert_eq!(code(&[f(GIF, 16_000_001)]), Err("media_too_large"));
+        // A still image over the limit is shrunk when it publishes.
+        assert_eq!(code(&[f(PNG, 30_000_000)]), Ok(()));
+        assert_eq!(code(&[f(PDF, 1)]), Err("media_type_not_supported"));
+        let (_, msg) = validate_media_facts("mastodon", &[f(MOV, 99_000_001)]).unwrap_err();
+        assert_eq!(msg, "Media 1 is over 99 MB, Mastodon's limit for a video.");
+        assert_eq!(image_limit("mastodon").map(|l| l.1), Some(16_000_000));
+        assert_eq!(video_limit("mastodon"), Some(("Mastodon", 99_000_000)));
     }
 }
