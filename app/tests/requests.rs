@@ -52814,6 +52814,57 @@ mod teams {
 
         #[tokio::test]
         #[serial]
+        async fn deleting_a_team_cancels_its_plan_and_stops_when_stripe_refuses() {
+            let (s, db, _) = app().await;
+            let (_, a, _) = user(&s, &db).await;
+            let first = current(&s, &a).await["id"].as_str().unwrap().to_owned();
+            req(&s, Method::POST, "/v1/teams", &a)
+                .json(&json!({"name": "Paid"}))
+                .await;
+            let team = current(&s, &a).await["id"].as_str().unwrap().to_owned();
+            assert_ne!(team, first);
+            let plan = |sub: &str| {
+                let (db, team, sub) = (db.clone(), team.clone(), sub.to_owned());
+                async move {
+                    exec(
+                        &db,
+                        "INSERT INTO subscriptions (team_id, plan_id, status, provider, \
+                         provider_subscription_id) VALUES ($1, 'scheduler', 'active', 'stripe', $2) \
+                         ON CONFLICT (team_id) DO UPDATE SET provider_subscription_id = $2",
+                        vec![id(&team).into(), sub.into()],
+                    )
+                    .await
+                }
+            };
+            let delete = || async {
+                let code = current(&s, &a).await["code"].clone();
+                req(&s, Method::DELETE, "/v1/team", &a)
+                    .json(&json!({ "team": code }))
+                    .await
+            };
+            let teams = || {
+                count(
+                    &db,
+                    "SELECT count(*) AS n FROM teams WHERE id = $1",
+                    vec![id(&team).into()],
+                )
+            };
+            // Stripe refuses: the team stays, and so does the plan.
+            plan("sub_fail").await;
+            let res = delete().await;
+            assert_eq!(res.status_code(), 502);
+            res.assert_json(&json!({"error": "stripe_failed"}));
+            assert_eq!(teams().await, 1);
+            // Stripe cancels it: the team goes, and the call was made for that plan.
+            let sub = format!("sub_team_{}", uuid::Uuid::now_v7().simple());
+            plan(&sub).await;
+            assert_eq!(delete().await.status_code(), 204);
+            assert_eq!(teams().await, 0);
+            assert!(CANCELLED.lock().unwrap().contains(&sub));
+        }
+
+        #[tokio::test]
+        #[serial]
         async fn a_plan_stripe_will_not_cancel_stops_the_delete_with_nothing_removed() {
             let (s, db, _) = app().await;
             let (email, a, a_id) = user(&s, &db).await;
