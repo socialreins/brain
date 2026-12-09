@@ -71,6 +71,21 @@ pub struct Plan {
     pub cancel_at_period_end: bool,
     /// A free plan an admin gave: nothing to pay, nothing to manage in Stripe.
     pub comped: bool,
+    /// A change held to the period end (a smaller plan, or monthly instead of yearly), as the
+    /// billing portal schedules it; `null` when none, or when Stripe could not be asked.
+    pub next: Option<PlanChange>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct PlanChange {
+    pub plan_id: String,
+    pub plan_name: String,
+    /// `month` or `year`.
+    pub interval: String,
+    /// When it starts: the end of the paid period.
+    pub at: DateTime<Utc>,
+    /// What that plan allows, to compare with `usage`.
+    pub limits: PlanLimits,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -152,6 +167,45 @@ pub(crate) async fn needs_plan(app: &AppState, team: uuid::Uuid) -> Option<Respo
     }
 }
 
+/// The change a Stripe plan holds for its period end, read from Stripe (the webhook keeps no
+/// copy): nothing for a comped plan, a plan that ends anyway, or a Stripe that does not answer
+/// in 4 seconds.
+async fn scheduled_change(
+    app: &AppState,
+    sub: Option<&billing::Subscription>,
+) -> Option<PlanChange> {
+    let s = sub?;
+    if s.provider.as_deref() != Some("stripe")
+        || !billing::live(&s.status)
+        || s.cancel_at_period_end
+        || !app.stripe.can_read()
+    {
+        return None;
+    }
+    let id = s.provider_subscription_id.as_deref()?;
+    let (price, at) = tokio::time::timeout(
+        std::time::Duration::from_secs(4),
+        app.stripe.scheduled_change(id, Utc::now().timestamp()),
+    )
+    .await
+    .ok()?
+    .ok()??;
+    let plan = app.stripe.plan_of(&price)?;
+    let interval = if app.stripe.price_of(plan, "month") == Some(price.as_str()) {
+        "month"
+    } else {
+        "year"
+    };
+    let (plan_name, held) = billing::plan(&app.db, plan).await.ok()??;
+    Some(PlanChange {
+        plan_id: plan.to_owned(),
+        plan_name,
+        interval: interval.to_owned(),
+        at: DateTime::from_timestamp(at, 0)?,
+        limits: limits(held),
+    })
+}
+
 /// The current team's plan, what it allows and what it uses. Any member.
 #[utoipa::path(get, path = "/team/billing", tag = "billing",
     responses((status = 200, body = Billing), (status = 401, body = Error)))]
@@ -189,6 +243,7 @@ async fn show(State(app): State<AppState>, t: InTeam) -> Response {
             super::stripe::trial_offer(&app, &t.current.0.email).await,
             Ok(Some(_))
         );
+    let next = scheduled_change(&app, sub.as_ref()).await;
     Json(Billing {
         enabled: app.billing_enabled,
         trial_available,
@@ -202,6 +257,7 @@ async fn show(State(app): State<AppState>, t: InTeam) -> Response {
             current_period_end: s.current_period_end,
             cancel_at_period_end: s.cancel_at_period_end,
             comped: s.provider.as_deref() == Some("comp"),
+            next,
         }),
         usage: Usage {
             accounts,

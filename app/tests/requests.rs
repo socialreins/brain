@@ -50245,6 +50245,8 @@ mod teams {
         /// The card fingerprint the mock answers for a subscription's payment method; `None`
         /// is a trial that collected no card. Reset by `on`, and `#[serial]` keeps tests apart.
         static CARD: Mutex<Option<String>> = Mutex::new(None);
+        /// The schedule the mock's subscription read answers with (`null` when none).
+        static SCHEDULE: Mutex<Option<Value>> = Mutex::new(None);
 
         async fn mock() -> String {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -50292,15 +50294,17 @@ mod teams {
                     String::new(),
                     query.unwrap_or_default(),
                 ));
+                let schedule = SCHEDULE.lock().unwrap().clone().unwrap_or(Value::Null);
                 match CARD.lock().unwrap().clone() {
                     Some(fingerprint) => AxJson(json!({
-                        "id": id, "customer": "cus_card",
+                        "id": id, "customer": "cus_card", "schedule": schedule,
                         "default_payment_method": {
                             "id": "pm_card", "card": {"fingerprint": fingerprint}
                         }
                     })),
                     None => AxJson(json!({
-                        "id": id, "customer": "cus_card", "default_payment_method": null
+                        "id": id, "customer": "cus_card", "schedule": schedule,
+                        "default_payment_method": null
                     })),
                 }
             };
@@ -50431,6 +50435,70 @@ mod teams {
             ))
             .await
             .unwrap();
+        }
+
+        #[tokio::test]
+        #[serial]
+        async fn a_change_held_to_the_period_end_is_shown_with_what_that_plan_allows() {
+            let (s, db) = on(true).await;
+            let (_, owner, _) = user(&s, &db).await;
+            let team = current(&s, &owner).await["id"].as_str().unwrap().to_owned();
+            put_sub(&db, &team, "active", Some("cus_9")).await;
+            let set = |plan: &str, cancelling: bool| {
+                let (db, team, plan) = (db.clone(), team.clone(), plan.to_owned());
+                async move {
+                    db.execute_raw(Statement::from_sql_and_values(
+                        DbBackend::Postgres,
+                        "UPDATE subscriptions SET plan_id = $2, provider_subscription_id = 'sub_held', \
+                         cancel_at_period_end = $3 WHERE team_id = $1",
+                        [team.parse::<uuid::Uuid>().unwrap().into(), plan.into(), cancelling.into()],
+                    ))
+                    .await
+                    .unwrap();
+                }
+            };
+            let plan = || async {
+                req(&s, Method::GET, "/v1/team/billing", &owner)
+                    .await
+                    .json::<Value>()["plan"]
+                    .clone()
+            };
+            set("automation", false).await;
+            // No schedule: nothing is held.
+            *SCHEDULE.lock().unwrap() = None;
+            assert_eq!(plan().await["next"], Value::Null);
+            // The portal held a move down to monthly Scheduler for the period end.
+            let at = chrono::Utc::now().timestamp() + 20 * 86_400;
+            *SCHEDULE.lock().unwrap() = Some(json!({"phases": [
+                {"start_date": at - 10 * 86_400, "items": [{"price": "price_a"}]},
+                {"start_date": at, "items": [{"price": "price_s"}]},
+            ]}));
+            let next = plan().await["next"].clone();
+            assert_eq!(next["plan_id"], "scheduler");
+            assert_eq!(next["plan_name"], "Scheduler");
+            assert_eq!(next["interval"], "month");
+            assert_eq!(
+                chrono::DateTime::parse_from_rfc3339(next["at"].as_str().unwrap())
+                    .unwrap()
+                    .timestamp(),
+                at
+            );
+            assert_eq!(next["limits"]["automation"], false);
+            assert!(next["limits"]["accounts"].is_number());
+            // A yearly price is told apart from a monthly one.
+            *SCHEDULE.lock().unwrap() = Some(json!({"phases": [
+                {"start_date": at, "items": [{"price": {"id": "price_sy"}}]},
+            ]}));
+            assert_eq!(plan().await["next"]["interval"], "year");
+            // A plan that ends anyway, or a price brain does not sell, shows no change.
+            set("automation", true).await;
+            assert_eq!(plan().await["next"], Value::Null);
+            set("automation", false).await;
+            *SCHEDULE.lock().unwrap() = Some(json!({"phases": [
+                {"start_date": at, "items": [{"price": "price_unknown"}]},
+            ]}));
+            assert_eq!(plan().await["next"], Value::Null);
+            *SCHEDULE.lock().unwrap() = None;
         }
 
         #[tokio::test]

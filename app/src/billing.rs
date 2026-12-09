@@ -97,6 +97,8 @@ pub struct Subscription {
     pub cancel_at_period_end: bool,
     /// `stripe`, or `comp` for a free plan an admin gave.
     pub provider: Option<String>,
+    /// The Stripe subscription, for a plan that is paid through Stripe.
+    pub provider_subscription_id: Option<String>,
     pub limits: Limits,
 }
 
@@ -108,6 +110,7 @@ pub async fn subscription(
     let row = db
         .query_one_raw(stmt(
             "SELECT s.status, s.trial_ends_at, s.current_period_end, s.cancel_at_period_end, s.provider,
+                    s.provider_subscription_id,
                     p.id, p.name, p.max_accounts, p.max_members, p.automation, p.max_contacts,
                     p.max_inboxes, p.ai_monthly, p.learn_daily
              FROM subscriptions s JOIN plans p ON p.id = s.plan_id WHERE s.team_id = $1",
@@ -115,29 +118,48 @@ pub async fn subscription(
         ))
         .await?;
     let Some(r) = row else { return Ok(None) };
-    let count = |c: &str| -> Result<Option<i64>, DbErr> {
-        Ok(r.try_get::<Option<i32>>("", c)?.map(i64::from))
-    };
     Ok(Some(Subscription {
         status: r.try_get("", "status")?,
         trial_ends_at: r.try_get("", "trial_ends_at")?,
         current_period_end: r.try_get("", "current_period_end")?,
         cancel_at_period_end: r.try_get("", "cancel_at_period_end")?,
         provider: r.try_get("", "provider")?,
+        provider_subscription_id: r.try_get("", "provider_subscription_id")?,
         plan_id: r.try_get("", "id")?,
         plan_name: r.try_get("", "name")?,
-        limits: Limits {
-            accounts: count("max_accounts")?,
-            members: count("max_members")?,
-            automation: r.try_get("", "automation")?,
-            contacts: count("max_contacts")?,
-            inboxes: count("max_inboxes")?,
-            ai_monthly: Some(r.try_get::<i32>("", "ai_monthly")?.into()),
-            learn_daily: r
-                .try_get::<Option<bool>>("", "learn_daily")?
-                .unwrap_or(false),
-        },
+        limits: limits_of_row(&r)?,
     }))
+}
+
+/// The limits in a `plans` row (`max_accounts` and the other columns).
+fn limits_of_row(r: &sea_orm::QueryResult) -> Result<Limits, DbErr> {
+    let count = |c: &str| -> Result<Option<i64>, DbErr> {
+        Ok(r.try_get::<Option<i32>>("", c)?.map(i64::from))
+    };
+    Ok(Limits {
+        accounts: count("max_accounts")?,
+        members: count("max_members")?,
+        automation: r.try_get("", "automation")?,
+        contacts: count("max_contacts")?,
+        inboxes: count("max_inboxes")?,
+        ai_monthly: Some(r.try_get::<i32>("", "ai_monthly")?.into()),
+        learn_daily: r
+            .try_get::<Option<bool>>("", "learn_daily")?
+            .unwrap_or(false),
+    })
+}
+
+/// A plan's name and limits, `None` when the id is no plan.
+pub async fn plan(db: &impl ConnectionTrait, id: &str) -> Result<Option<(String, Limits)>, DbErr> {
+    let row = db
+        .query_one_raw(stmt(
+            "SELECT name, max_accounts, max_members, automation, max_contacts, max_inboxes, \
+                    ai_monthly, learn_daily FROM plans WHERE id = $1",
+            vec![id.into()],
+        ))
+        .await?;
+    row.map(|r| Ok((r.try_get("", "name")?, limits_of_row(&r)?)))
+        .transpose()
 }
 
 /// Whether the team has a plan that keeps it working (trial, paid or retrying a payment).
@@ -490,6 +512,7 @@ mod tests {
             current_period_end: None,
             cancel_at_period_end: false,
             provider: None,
+            provider_subscription_id: None,
             limits: Limits {
                 accounts: Some(10),
                 members: Some(3),

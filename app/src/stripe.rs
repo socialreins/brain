@@ -261,6 +261,25 @@ impl Stripe {
         Err(StripeError(None, "too_many".into()))
     }
 
+    /// The change a subscription holds for later: the price its next phase moves to and when it
+    /// starts, as a downgrade or a switch to monthly the portal held to the period end. `None`
+    /// when there is no schedule or no phase ahead of `now`. Read only, one GET.
+    pub async fn scheduled_change(
+        &self,
+        subscription: &str,
+        now: i64,
+    ) -> Result<Option<(String, i64)>, StripeError> {
+        let sub = self
+            .call(
+                reqwest::Method::GET,
+                &format!("/v1/subscriptions/{subscription}"),
+                &[("expand[]".to_owned(), "schedule".to_owned())],
+                None,
+            )
+            .await?;
+        Ok(next_phase(&sub["schedule"], now))
+    }
+
     /// The card fingerprint of the payment method a subscription charges (`card.fingerprint`):
     /// one token per card across customers, so a trial can be limited per card as well as per
     /// person. Read only, at most two GETs: the subscription's default payment method (expanded),
@@ -428,6 +447,21 @@ impl Stripe {
     }
 }
 
+/// The price and start of the first phase of a subscription schedule that begins after `now`.
+/// A schedule that is only an id (not expanded) or has no phase ahead answers `None`.
+fn next_phase(schedule: &Value, now: i64) -> Option<(String, i64)> {
+    schedule["phases"]
+        .as_array()?
+        .iter()
+        .filter_map(|phase| {
+            let start = phase["start_date"].as_i64().filter(|s| *s > now)?;
+            let price = &phase["items"][0]["price"];
+            let id = price.as_str().or_else(|| price["id"].as_str())?;
+            Some((id.to_owned(), start))
+        })
+        .min_by_key(|(_, start)| *start)
+}
+
 /// The form for the portal configuration of `tag`: `products` are `(product, its prices)`.
 fn portal_form(tag: &str, products: &[(String, Vec<String>)]) -> Vec<(String, String)> {
     let mut form: Vec<(String, String)> = [
@@ -511,7 +545,22 @@ fn card_of(payment_method: &Value) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::Stripe;
+    use super::{next_phase, Stripe};
+
+    #[test]
+    fn the_next_phase_is_the_first_one_that_starts_later() {
+        let schedule = serde_json::json!({"phases": [
+            {"start_date": 100, "items": [{"price": "price_a"}]},
+            {"start_date": 300, "items": [{"price": {"id": "price_s"}}]},
+            {"start_date": 500, "items": [{"price": "price_later"}]},
+        ]});
+        assert_eq!(next_phase(&schedule, 200), Some(("price_s".into(), 300)));
+        assert_eq!(next_phase(&schedule, 50), Some(("price_a".into(), 100)));
+        assert_eq!(next_phase(&schedule, 500), None);
+        // Not expanded, released or missing: nothing is held.
+        assert_eq!(next_phase(&serde_json::json!("sub_sched_1"), 0), None);
+        assert_eq!(next_phase(&serde_json::Value::Null, 0), None);
+    }
 
     fn stripe() -> Stripe {
         Stripe::new(
