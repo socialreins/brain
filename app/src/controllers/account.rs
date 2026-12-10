@@ -192,7 +192,7 @@ pub const TEAM_PARTS: &[Part] = &[
         "team_id, url, created_by", TEAM),
     keyed(one(part("ai", "team_ai",
         "source, tone, comment_replies, skip_handled, updated_at, learn, voice, learn_schedule, \
-         learn_next_at",
+         learn_next_at, emojis",
         "team_id, auto_automation_id", TEAM)), "team_id::text"),
     part("ai_reply_examples", "ai_reply_examples",
         "id, social_account_id, inbox_item_id, platform, via, comment, suggested, reply, edited, \
