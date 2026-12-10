@@ -1311,7 +1311,7 @@ Port 5432 taken? Run `PG_PORT=55433 docker compose up -d postgres` and use that 
 | `MAIL_FROM` | with mail | Sender, e.g. `SocialReins <login@example.com>` |
 | `RAILWAY_GIT_COMMIT_SHA` | no | Commit `/version` reports (Railway sets it) |
 | `GIT_COMMIT` | no | Used when `RAILWAY_GIT_COMMIT_SHA` is unset; baked into published images. Else `dev` |
-| `RUST_LOG` | no | `info` |
+| `RUST_LOG` | no | `info,sqlx::query=warn` (every SQL statement is a log line at info, so they are turned down; slow ones still warn). Set `info` to see them all |
 | `META_APP_ID`, `META_APP_SECRET` | no | Both to connect Facebook Pages and Instagram accounts (redirect URI `{BRAIN_URL}/connect/meta/callback`). Publishing with connected accounts needs neither |
 | `META_GRAPH_VERSION` | no | `v26.0`. The Graph API version for Meta calls |
 | `META_HUMAN_AGENT` | no | `true` once Meta granted the app the Human Agent feature (App Review). A person's inbox reply may then go out up to 7 days after the person's last message, with the `HUMAN_AGENT` tag; without it, 24 hours. Automations never use the tag |
