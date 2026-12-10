@@ -17,7 +17,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 use webauthn_rs::prelude::{
-    DiscoverableAuthentication, DiscoverableKey, Passkey, PasskeyRegistration, PublicKeyCredential,
+    DiscoverableAuthentication, Passkey, PasskeyRegistration, PublicKeyCredential,
     RegisterPublicKeyCredential,
 };
 
@@ -97,10 +97,7 @@ async fn register_start(_: FromWeb, State(app): State<AppState>, current: Curren
         Ok(rows) => rows,
         Err(e) => return internal(e, "passkey list"),
     };
-    let exclude = existing
-        .iter()
-        .map(|p| p.credential_id.clone().into())
-        .collect();
+    let exclude = existing.iter().map(|p| p.credential_id.clone()).collect();
     let started =
         app.webauthn
             .start_passkey_registration(user.id, &user.email, &user.name, Some(exclude));
@@ -237,17 +234,17 @@ async fn login_finish(
     let Ok(mut passkey) = serde_json::from_value::<Passkey>(row.credential.clone()) else {
         return internal("stored passkey unreadable", "passkey decode");
     };
-    let result = match app.webauthn.finish_discoverable_authentication(
-        &body.credential,
-        state,
-        &[DiscoverableKey::from(&passkey)],
-    ) {
-        Ok(result) => result,
-        Err(e) => {
-            tracing::info!(error = %e, "passkey sign-in refused");
-            return refused();
-        }
-    };
+    let result =
+        match app
+            .webauthn
+            .finish_discoverable_authentication_v2(&body.credential, state, &passkey)
+        {
+            Ok(result) => result,
+            Err(e) => {
+                tracing::info!(error = %e, "passkey sign-in refused");
+                return refused();
+            }
+        };
     let touched = passkeys::ActiveModel {
         id: Set(row.id),
         last_used_at: Set(Some(Utc::now().fixed_offset())),

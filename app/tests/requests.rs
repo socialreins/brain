@@ -1923,7 +1923,7 @@ mod auth {
             let (_, cookie) = signed_in(&s, &db).await;
             let (_, stranger) = signed_in(&s, &db).await;
             let origin = Url::parse(WEB).unwrap();
-            let mut authenticator = WebauthnAuthenticator::new(SoftPasskey::new(true));
+            let mut authenticator = SoftPasskey::new(true);
 
             let start = post(
                 &s,
@@ -1994,11 +1994,11 @@ mod auth {
             let start = post(&s, "/auth/passkeys/login/start", None, Value::Null).await;
             let mut options = start["body"]["options"].clone();
             options["publicKey"]["allowCredentials"] =
-                json!([{"type": "public-key", "id": credential.raw_id}]);
+                json!([{"type": "public-key", "id": json!(credential)["rawId"]}]);
             let mut assertion = authenticator
                 .do_authentication(origin, serde_json::from_value(options).unwrap())
                 .unwrap();
-            assertion.response.user_handle = Some(user_id.as_bytes().to_vec().into());
+            assertion.response.user_handle = Some(user_id.as_bytes().to_vec());
             let finish = json!({"challenge_id": start["body"]["challenge_id"],
                 "credential": assertion});
             let ok = post(&s, "/auth/passkeys/login/finish", None, finish.clone()).await;
@@ -2054,7 +2054,7 @@ mod auth {
             let start = post(&s, "/auth/passkeys/login/start", None, Value::Null).await;
             // A well-formed assertion from a key brain never registered.
             let mut options = start["body"]["options"].clone();
-            let mut stray = WebauthnAuthenticator::new(SoftPasskey::new(true));
+            let mut stray = SoftPasskey::new(true);
             let reg_start = post(
                 &s,
                 "/auth/passkeys/register/start",
@@ -2071,14 +2071,14 @@ mod auth {
                 )
                 .unwrap();
             options["publicKey"]["allowCredentials"] =
-                json!([{"type": "public-key", "id": stray_cred.raw_id}]);
+                json!([{"type": "public-key", "id": json!(stray_cred)["rawId"]}]);
             let mut assertion = stray
                 .do_authentication(
                     Url::parse(WEB).unwrap(),
                     serde_json::from_value(options).unwrap(),
                 )
                 .unwrap();
-            assertion.response.user_handle = Some(uuid::Uuid::now_v7().as_bytes().to_vec().into());
+            assertion.response.user_handle = Some(uuid::Uuid::now_v7().as_bytes().to_vec());
             let unknown = json!({"challenge_id": uuid::Uuid::now_v7(), "credential": assertion});
             let res = post(&s, "/auth/passkeys/login/finish", None, unknown).await;
             assert_eq!(res["status"], 400);
