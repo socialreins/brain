@@ -64,7 +64,7 @@ Numbers: next to their `id`, posts, lists, automations, broadcasts, newsletters,
 | POST | `/auth/link` | `{"email":"...","name":"..."}` emails a sign-in link, `202 {"status":"sent"}`. `name` is optional, 1 to 80 characters (else `422 invalid_name`), and only names an account this link creates. With `"login_only":true`, an email without an account is sent a pointer to sign up instead of a link |
 | POST | `/auth/link/me` | Session cookie. Emails a sign-in link to the signed-in user's own address, `202 {"status":"sent"}`. No body and no captcha; opening the link starts a fresh session, for actions that answer `403 reauth_required` |
 | GET | `/auth/magic/{token}` | The emailed link: a page with a sign-in button, does not use the link |
-| POST | `/auth/magic` | Form field `token`: uses the link, sets the session cookie, redirects to `WEB_URL` |
+| POST | `/auth/magic` | Form field `token`: uses the link, sets the session cookie, redirects to `WEB_URL/t/_/home` (the app, not the marketing page) |
 | GET | `/auth/me` | The signed-in user with `current_team` (the team as `GET /v1/team` gives it) and `is_admin` (in `ADMIN_EMAILS`), or `401 {"error":"unauthorized"}`. When the request names a team (see "Team codes"), that team is returned, and with the `X-Team` header it becomes the current team |
 | PATCH | `/auth/me` | `{"name":"..."}`: trimmed, 1 to 80 characters, no control characters, else `422 {"error":"invalid_name"}`. Replies like `GET /auth/me`. Origin must be in `CORS_ORIGINS` |
 | POST | `/auth/logout` | Deletes the session, `204`. Origin must be in `CORS_ORIGINS` |
@@ -1296,6 +1296,7 @@ Port 5432 taken? Run `PG_PORT=55433 docker compose up -d postgres` and use that 
 | `PORT` | no | `8080` |
 | `CORS_ORIGINS` | no | The origin of `WEB_URL`. Comma-separated; hosted sets `https://socialreins.com,https://www.socialreins.com` |
 | `TRUST_PROXY` | no | `false`. Set `true` on Railway so the rate limit keys on the real client IP from `X-Forwarded-For`; leave it off anywhere a client could reach brain directly |
+| `TERMS_REQUIRED` | no | `true`. Whether each person must accept the Terms of Service and Privacy Policy before using the app. Those texts are the hosted service's, so a private self-host sets `false`: brain then leaves `terms` out of `GET /auth/me` and sign-in answers, and the web app goes straight in |
 | `WEB_SERVER_KEY` | no | unset. At least 32 characters (`openssl rand -hex 32`), the same value as the web app's `WEB_SERVER_KEY`. The web server sends it as `X-Web-Key` on its own reads of a public link in bio page, so those (all from one address) do not use up the 120 a minute per IP of `GET /v1/public/bio/{handle}`; compared in constant time. Unset: no request is exempt |
 | `BRAIN_URL` | no | `http://localhost:8080`. Public URL of this API: emailed links point here, sign-in posts must come from its origin, and an `http://` value drops the cookie's `Secure` flag |
 | `WEB_URL` | no | `http://localhost:3000`. Public URL of the web app: sign-in redirects there |

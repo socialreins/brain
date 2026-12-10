@@ -535,7 +535,7 @@ mod auth {
         let email = unique_email();
         let secret = link(&db, &email, Duration::minutes(15)).await;
         let (to, cookie) = open(&s, &secret).await;
-        assert_eq!(to, "http://localhost:3000");
+        assert_eq!(to, "http://localhost:3000/t/_/home");
         let cookie = cookie.expect("session cookie");
         assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Lax"));
         assert!(!cookie.contains("Secure"), "http BRAIN_URL drops Secure");
@@ -550,6 +550,22 @@ mod auth {
         assert_eq!(to, "http://localhost:3000/login?error=invalid_link");
         assert!(cookie.is_none());
         assert_eq!(links(&db, &email).await, 0);
+    }
+
+    /// A private self-host sets `TERMS_REQUIRED=false`: the person's record carries no `terms`, so
+    /// the web app has nothing to ask. Everything else about the record stays.
+    #[tokio::test]
+    #[serial]
+    async fn with_terms_not_required_the_person_record_has_no_terms() {
+        let (s, db) = server_where(|c| c.terms_required = false).await;
+        let email = unique_email();
+        let (_, cookie) = open(&s, &link(&db, &email, Duration::minutes(15)).await).await;
+        let cookie = session(&cookie.expect("session cookie"));
+        let me = s.get("/auth/me").add_header("cookie", cookie).await;
+        me.assert_status_ok();
+        let me = me.json::<Value>();
+        assert_eq!(me["email"], email);
+        assert!(me.get("terms").is_none(), "terms is left out: {me}");
     }
 
     /// A public sign-up has no recorded agreement to the Terms and Privacy Policy until the person
@@ -820,7 +836,7 @@ mod auth {
         .await;
         let secret = link(&db, &unique_email(), Duration::minutes(15)).await;
         let (to, cookie) = open_from(&s, &secret, "https://api.example").await;
-        assert_eq!(to, "https://app.example");
+        assert_eq!(to, "https://app.example/t/_/home");
         let cookie = cookie.unwrap();
         assert!(cookie.contains("; Secure"));
         let me = || s.get("/auth/me").add_header("cookie", session(&cookie));
