@@ -219,7 +219,7 @@ pub const TEAM_PARTS: &[Part] = &[
         "id, page_id, position, label, url, image_url, enabled, clicks, created_at, updated_at", "",
         "page_id IN (SELECT id FROM bio_pages WHERE team_id = $1)"),
     part("social_accounts", "social_accounts",
-        "id, provider, external_id, handle, display_name, avatar_url, dm_access, created_by, \
+        "id, provider, external_id, handle, display_name, avatar_url, dm_access, post_by_default, created_by, \
          created_at, updated_at",
         "team_id, access_token, token_expires_at, meta, notifications_seen_at, messages_seen_at, \
          inbox_error_at, notifications_cursor, notifications_pending_at, messages_resume_at, \

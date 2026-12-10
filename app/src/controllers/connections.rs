@@ -100,6 +100,9 @@ pub struct Connection {
     /// `token_expires_at`); `reconnect` when it expired or the platform refused it. Connect the
     /// account again (the provider's connect link) to clear either.
     pub status: Status,
+    /// The composer ticks the account for a new post. On for a new account; an owner or admin
+    /// turns it off with `PUT /connections/{id}/default`.
+    pub post_by_default: bool,
     /// The social sets holding the account; the team's default set is always one of them.
     pub set_ids: Vec<Uuid>,
     pub created_at: DateTime<FixedOffset>,
@@ -126,6 +129,12 @@ pub struct BlueskyLogin {
 pub struct AccountPlan {
     /// `free` (280 characters) or `paid` (25,000), or `null` to go back to what X reported.
     pub plan: Option<String>,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct AccountDefault {
+    /// Whether the composer ticks this account for a new post.
+    pub post_by_default: bool,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -210,6 +219,7 @@ fn connection_json(a: social_accounts::Model, set_ids: Vec<Uuid>) -> Connection 
         default_board_id: a.meta["default_board_id"].as_str().map(str::to_owned),
         default_board_name: a.meta["default_board_name"].as_str().map(str::to_owned),
         mastodon_limits,
+        post_by_default: a.post_by_default,
         set_ids,
         created_at: a.created_at,
     }
@@ -578,6 +588,50 @@ async fn update_sets(
     }
 }
 
+/// Sets whether the composer ticks an account for a new post. Owners and admins; `404` for an
+/// account of another team.
+#[utoipa::path(put, path = "/connections/{id}/default", tag = "connections", request_body = AccountDefault,
+    params(("id" = Uuid, Path)),
+    responses((status = 200, body = Connection), (status = 401, body = Error),
+        (status = 403, body = Error), (status = 404, body = Error)))]
+async fn update_default(
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    Path(id): Path<Uuid>,
+    Body(body): Body<AccountDefault>,
+) -> Response {
+    if !t.role.manages() {
+        return forbidden();
+    }
+    let done = async {
+        let txn = app.db.begin().await?;
+        let acct = social_accounts::Entity::find_by_id(id)
+            .filter(social_accounts::Column::TeamId.eq(t.team.id))
+            .lock_exclusive()
+            .one(&txn)
+            .await?;
+        let Some(mut acct) = acct else {
+            return Ok(Err(not_found()));
+        };
+        let row = social_accounts::ActiveModel {
+            id: Set(id),
+            post_by_default: Set(body.post_by_default),
+            ..Default::default()
+        };
+        social_accounts::Entity::update(row).exec(&txn).await?;
+        acct.post_by_default = body.post_by_default;
+        let json = one_json(&txn, acct).await?;
+        txn.commit().await?;
+        Ok::<_, DbErr>(Ok(json))
+    };
+    match done.await {
+        Ok(Ok(json)) => Json(json).into_response(),
+        Ok(Err(res)) => res,
+        Err(e) => internal(e, "connection default"),
+    }
+}
+
 /// Sets which X plan an X account is on, which decides how long its posts may be and beats what
 /// X reported (`null` removes the setting). Owners and admins; `404` for an account of another
 /// team or a network other than X.
@@ -704,6 +758,7 @@ pub fn api() -> OpenApiRouter<AppState> {
         .routes(routes!(providers))
         .routes(routes!(connect_bluesky))
         .routes(routes!(update_sets))
+        .routes(routes!(update_default))
         .routes(routes!(update_plan))
         .routes(routes!(disconnect))
 }
