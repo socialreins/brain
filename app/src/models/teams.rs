@@ -33,6 +33,9 @@ pub struct Model {
     /// A like (or reaction) a person leaves on a reply we sent answers its comment
     /// (`inbox::liked_reply_answers`). Off by default.
     pub likes_answer: bool,
+    /// The sidebar shows the number of waiting comments on its Comments entry. On by default;
+    /// owners and admins switch it off (`PATCH /v1/team`).
+    pub nav_counts: bool,
     /// The team's UTM template (`utm::Template`); null for none, which is off.
     #[sea_orm(column_type = "JsonBinary", nullable)]
     pub utm: Option<Json>,

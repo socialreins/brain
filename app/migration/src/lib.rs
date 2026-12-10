@@ -153,6 +153,7 @@ mod m20270167_000001_reply_languages;
 mod m20270168_000001_account_archives;
 mod m20270169_000001_agency_plan;
 mod m20270170_000001_mastodon_apps;
+mod m20270171_000001_team_nav_counts;
 mod m20270172_000001_ai_reply_emojis;
 mod url_numbers;
 
@@ -315,6 +316,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20270168_000001_account_archives::Migration),
             Box::new(m20270169_000001_agency_plan::Migration),
             Box::new(m20270170_000001_mastodon_apps::Migration),
+            Box::new(m20270171_000001_team_nav_counts::Migration),
             Box::new(m20270172_000001_ai_reply_emojis::Migration),
             // inject-above (do not remove this comment)
         ]
