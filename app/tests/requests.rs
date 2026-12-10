@@ -836,7 +836,7 @@ mod auth {
         .await;
         let secret = link(&db, &unique_email(), Duration::minutes(15)).await;
         let (to, cookie) = open_from(&s, &secret, "https://api.example").await;
-        assert_eq!(to, "https://app.example");
+        assert_eq!(to, "https://app.example/t/_/home");
         let cookie = cookie.unwrap();
         assert!(cookie.contains("; Secure"));
         let me = || s.get("/auth/me").add_header("cookie", session(&cookie));
