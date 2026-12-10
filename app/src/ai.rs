@@ -433,6 +433,9 @@ pub struct Ask<'a> {
     /// The second ask only: the replies of the first that broke a checked rule, each with the
     /// rules it broke, to be written again.
     pub broke: &'a [(String, Vec<String>)],
+    /// The team lets replies use an emoji where it fits (`team_ai.emojis`). Off: none unless
+    /// the person used one.
+    pub emojis: bool,
 }
 
 /// The team's part of a suggestion prompt, exactly as it is sent: the tone, the voice (while
@@ -586,6 +589,13 @@ fn network(platform: &str) -> &str {
 /// brand asked about its own product still answers as that brand.
 pub fn suggest_prompt(a: &Ask) -> (String, String) {
     let dm = a.via == Via::Dm;
+    let emoji_rule = if a.emojis {
+        "Uses an emoji or two where it fits the message and the tone, such as a smile or a heart \
+         after thanks or a joke, so the reply reads lively; none for a serious, upset or hostile \
+         message, and never more than two."
+    } else {
+        "No emoji unless the person used emoji."
+    };
     let (platform, limit) = (network(a.platform), a.limit);
     let account = if a.account.trim().is_empty() {
         "the account".to_owned()
@@ -691,7 +701,7 @@ pub fn suggest_prompt(a: &Ask) -> (String, String) {
          whose answer needs it. A fragment is fine.\n\
          - Is at most {limit} characters, plain text with no markdown, and ends finished, on a \
          full stop, question mark or exclamation mark, never cut off mid-thought.\n\
-         - Has no hashtags, and no emoji unless the person used emoji.\n\
+         - Has no hashtags. {emoji_rule}\n\
          - Commits {account} to nothing the person did not ask for, and apologises only for \
          something {account} itself did.\n\
          - Invents nothing: no facts, news, causes, experience, numbers, prices, dates, \
@@ -885,9 +895,15 @@ pub fn complete(s: &str) -> bool {
 }
 
 /// Whether a suggestion keeps the form rules: a finished sentence, no hashtag, and no emoji
-/// when the person wrote none (`incoming`).
-pub fn well_formed(s: &str, incoming: &str) -> bool {
-    let emoji_ok = incoming.chars().any(emoji) || !s.chars().any(emoji);
+/// when the person wrote none (`incoming`) unless the team lets replies use them (`emojis`),
+/// then at most two.
+pub fn well_formed(s: &str, incoming: &str, emojis: bool) -> bool {
+    let count = s.chars().filter(|c| emoji(*c)).count();
+    let emoji_ok = if emojis {
+        count <= 2 || incoming.chars().any(emoji)
+    } else {
+        incoming.chars().any(emoji) || count == 0
+    };
     complete(s) && !has_hashtag(s) && emoji_ok
 }
 
@@ -1302,6 +1318,7 @@ mod tests {
             examples,
             layer: &NOTHING,
             broke: &[],
+            emojis: false,
         }
     }
 
@@ -1405,14 +1422,52 @@ mod tests {
         ] {
             assert!(!complete(cut), "{cut}");
         }
-        assert!(well_formed("Yes, Linux too.", "does it run on linux"));
+        assert!(well_formed(
+            "Yes, Linux too.",
+            "does it run on linux",
+            false
+        ));
         assert!(!well_formed(
             "Yes, Linux too. #rust",
-            "does it run on linux"
+            "does it run on linux",
+            false
         ));
-        assert!(well_formed("Issue #42 is fixed.", "is 42 fixed"));
-        assert!(!well_formed("Glad it helped \u{1F64C}", "thanks"));
-        assert!(well_formed("Glad it helped \u{1F64C}", "thanks \u{1F525}"));
+        assert!(well_formed("Issue #42 is fixed.", "is 42 fixed", false));
+        assert!(!well_formed("Glad it helped \u{1F64C}", "thanks", false));
+        assert!(well_formed(
+            "Glad it helped \u{1F64C}",
+            "thanks \u{1F525}",
+            false
+        ));
+        // With emojis allowed a reply may carry one or two, never a string of them.
+        assert!(well_formed("Glad it helped \u{1F64C}", "thanks", true));
+        assert!(well_formed(
+            "Glad it helped \u{1F64C}\u{1F525}",
+            "thanks",
+            true
+        ));
+        assert!(!well_formed(
+            "Glad it helped \u{1F64C}\u{1F525}\u{1F389}",
+            "thanks",
+            true
+        ));
+        // A hashtag is still refused.
+        assert!(!well_formed("Glad \u{1F64C} #rust", "thanks", true));
+    }
+
+    #[test]
+    fn the_prompt_allows_an_emoji_or_two_only_when_the_team_lets_replies_use_them() {
+        let ctx = login_post();
+        let off = suggest_prompt(&login_case(&ctx)).0;
+        assert!(off.contains("No emoji unless the person used emoji."));
+        assert!(!off.contains("Uses an emoji or two"));
+        let on = suggest_prompt(&Ask {
+            emojis: true,
+            ..login_case(&ctx)
+        })
+        .0;
+        assert!(on.contains("Uses an emoji or two where it fits"));
+        assert!(!on.contains("No emoji unless the person used emoji."));
     }
 
     #[test]
@@ -1489,6 +1544,7 @@ mod tests {
             examples: &[],
             layer: &NOTHING,
             broke: &[],
+            emojis: false,
         }
     }
 

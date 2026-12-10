@@ -27,6 +27,8 @@ async fn ai_is_off_until_the_team_turns_it_on() {
     let got = e.get("/v1/team/ai").await.json::<Value>();
     assert_eq!(got["source"], "off", "{got}");
     assert_eq!(got["features"]["comment_replies"]["mode"], "off");
+    // Emojis are allowed in AI replies until a team switches them off.
+    assert_eq!(got["features"]["comment_replies"]["emojis"], true);
     assert_eq!(got["ours_available"], true);
 
     *e.mock.ai_reply.lock().unwrap() = "Thanks!".into();
@@ -461,6 +463,18 @@ async fn automatic_replies_answer_once_and_skip_what_an_automation_handled() {
     // Off switches the automation off and keeps it for its history.
     let off = e.put("/v1/team/ai", settings("ours", "suggest")).await;
     assert_eq!(off.json::<Value>()["auto_automation"], Value::Null);
+    assert_eq!(
+        off.json::<Value>()["features"]["comment_replies"]["emojis"],
+        true
+    );
+    let mut plain = settings("ours", "suggest");
+    plain["features"]["comment_replies"]["emojis"] = json!(false);
+    let saved = e.put("/v1/team/ai", plain).await;
+    saved.assert_status_ok();
+    assert_eq!(
+        saved.json::<Value>()["features"]["comment_replies"]["emojis"],
+        false
+    );
     let shown = e
         .get(&format!("/v1/automations/{id}"))
         .await
