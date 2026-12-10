@@ -1,10 +1,11 @@
 [advisories]
 ignore = [
   # libsqlite3-sys 0.37.0 (C SQLite CVE). Only in Cargo.lock because sea-orm lists sqlx-sqlite as an
-  # optional driver: brain uses Postgres, and `cargo tree --target all` shows it is not compiled.
+  # optional driver: brain uses Postgres, and `cargo tree --target all -i libsqlite3-sys` prints nothing (checked 2026-12-10).
   # The fix needs libsqlite3-sys >= 0.39, which sqlx-sqlite 0.9.0 does not allow. Drop this when sqlx moves on.
   "RUSTSEC-2026-0459",
   # arrow-data 60.0.0 (unsound). Same story: arrow-* come in only through an optional sea-orm feature
-  # that brain does not enable, so no arrow code is compiled. Drop this when sea-orm moves on.
+  # that brain does not enable, so no arrow code is compiled (`cargo tree --target all -i arrow-data` prints nothing,
+  # checked 2026-12-10). Drop this when sea-orm moves on. Re-check both with those commands when either is touched.
   "RUSTSEC-2026-0442",
 ]
