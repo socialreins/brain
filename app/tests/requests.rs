@@ -5080,6 +5080,32 @@ mod teams {
 
         #[tokio::test]
         #[serial]
+        async fn an_account_is_ticked_by_default_until_an_owner_turns_it_off() {
+            let (s, db) = server_on_mock(false).await;
+            let (owner, _, id) = owner_with_account(&s, &db).await;
+            assert_eq!(list(&s, &owner).await[0]["post_by_default"], true);
+            let url = format!("/v1/connections/{id}/default");
+            let res = req(&s, Method::PUT, &url, &owner)
+                .json(&json!({"post_by_default": false}))
+                .await;
+            assert_eq!(res.status_code(), 200);
+            assert_eq!(res.json::<Value>()["post_by_default"], false);
+            assert_eq!(list(&s, &owner).await[0]["post_by_default"], false);
+            let res = req(&s, Method::PUT, &url, &owner)
+                .json(&json!({"post_by_default": true}))
+                .await;
+            assert_eq!(res.json::<Value>()["post_by_default"], true);
+            assert_eq!(list(&s, &owner).await[0]["post_by_default"], true);
+            // An account of another team is not found.
+            let (other, _, _) = owner_with_account(&s, &db).await;
+            let res = req(&s, Method::PUT, &url, &other)
+                .json(&json!({"post_by_default": false}))
+                .await;
+            assert_eq!(res.status_code(), 404);
+        }
+
+        #[tokio::test]
+        #[serial]
         async fn members_list_but_cannot_manage() {
             let (s, db) = server_on_mock(false).await;
             let (owner, team_id, id) = owner_with_account(&s, &db).await;
@@ -5094,6 +5120,14 @@ mod teams {
                     &member,
                 )
                 .json(&json!({"set_ids": [set]}))
+                .await,
+                req(
+                    &s,
+                    Method::PUT,
+                    &format!("/v1/connections/{id}/default"),
+                    &member,
+                )
+                .json(&json!({"post_by_default": false}))
                 .await,
                 req(
                     &s,
@@ -5287,6 +5321,7 @@ mod teams {
                 ("/connections/providers", "get"),
                 ("/connections/bluesky", "post"),
                 ("/connections/{id}/sets", "put"),
+                ("/connections/{id}/default", "put"),
                 ("/connections/{id}/plan", "put"),
                 ("/connections/{id}", "delete"),
             ] {
