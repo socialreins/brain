@@ -1998,7 +1998,7 @@ mod auth {
             let mut assertion = authenticator
                 .do_authentication(origin, serde_json::from_value(options).unwrap())
                 .unwrap();
-            assertion.response.user_handle = Some(user_id.as_bytes().to_vec().into());
+            assertion.response.user_handle = Some(user_id.as_bytes().to_vec());
             let finish = json!({"challenge_id": start["body"]["challenge_id"],
                 "credential": assertion});
             let ok = post(&s, "/auth/passkeys/login/finish", None, finish.clone()).await;
@@ -2078,7 +2078,7 @@ mod auth {
                     serde_json::from_value(options).unwrap(),
                 )
                 .unwrap();
-            assertion.response.user_handle = Some(uuid::Uuid::now_v7().as_bytes().to_vec().into());
+            assertion.response.user_handle = Some(uuid::Uuid::now_v7().as_bytes().to_vec());
             let unknown = json!({"challenge_id": uuid::Uuid::now_v7(), "credential": assertion});
             let res = post(&s, "/auth/passkeys/login/finish", None, unknown).await;
             assert_eq!(res["status"], 400);
