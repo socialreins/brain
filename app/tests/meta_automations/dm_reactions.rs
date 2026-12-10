@@ -26,12 +26,21 @@ async fn a_dm_takes_a_reaction_that_can_change_and_be_taken_back() {
     assert_eq!(shown["can_react"], true, "{shown}");
     assert!(shown.get("my_reaction").is_none(), "{shown}");
 
-    let before = e.mock.sent();
+    // Only the reaction calls count: reading a DM can send a `mark_seen` in the background, which
+    // would otherwise be the last message and bump the count.
+    let reactions = |e: &Env| {
+        e.mock
+            .to("/messages")
+            .into_iter()
+            .filter(|m| m.contains("sender_action=react") || m.contains("sender_action=unreact"))
+            .collect::<Vec<_>>()
+    };
+    let before = reactions(&e).len();
     let res = react(&e, dm.id, json!({"emoji": "\u{1F44D}"})).await;
     assert_eq!(res.status_code(), 200, "{}", res.text());
     assert_eq!(res.json::<Value>()["my_reaction"], "\u{1F44D}");
-    let sent = e.mock.to("/messages");
-    assert_eq!(e.mock.sent(), before + 1);
+    let sent = reactions(&e);
+    assert_eq!(sent.len(), before + 1);
     let last = sent.last().unwrap();
     assert!(last.contains("sender_action=react"), "{last}");
     assert!(last.contains(&dm.remote_id), "{last}");
@@ -46,7 +55,7 @@ async fn a_dm_takes_a_reaction_that_can_change_and_be_taken_back() {
     let res = react(&e, dm.id, json!({"emoji": null})).await;
     assert_eq!(res.status_code(), 200, "{}", res.text());
     assert!(res.json::<Value>().get("my_reaction").is_none());
-    let last = e.mock.to("/messages").pop().unwrap();
+    let last = reactions(&e).pop().unwrap();
     assert!(last.contains("sender_action=unreact"), "{last}");
 }
 
