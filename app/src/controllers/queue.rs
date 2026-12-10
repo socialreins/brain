@@ -37,12 +37,26 @@ const MAX_SLOTS: usize = 50;
 const NEXT: usize = 10;
 const DAY: i32 = 1440;
 
+/// What a slot is for: a primary one is the post you most want out, a secondary one the extra.
+#[derive(
+    Serialize, Deserialize, ToSchema, JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum SlotKind {
+    #[default]
+    Primary,
+    Secondary,
+}
+
 #[derive(Serialize, Deserialize, ToSchema, JsonSchema)]
 pub struct Slot {
     /// 0 is Sunday, 6 Saturday.
     pub weekday: u8,
     /// `HH:MM`, 24-hour, in the schedule's zone.
     pub time: String,
+    /// `primary` when absent.
+    #[serde(default)]
+    pub kind: SlotKind,
 }
 
 #[derive(Deserialize, ToSchema, JsonSchema)]
@@ -59,8 +73,13 @@ pub struct Queue {
     pub time_zone: String,
     /// By weekday, then time.
     pub slots: Vec<Slot>,
-    /// The next 10 slot times that are in the future and hold no scheduled post of the set.
+    /// The next 10 slot times, of either kind, that are in the future and hold no scheduled post
+    /// of the set.
     pub next: Vec<DateTime<Utc>>,
+    /// Like `next`, for the primary slots only.
+    pub next_primary: Vec<DateTime<Utc>>,
+    /// Like `next`, for the secondary slots only.
+    pub next_secondary: Vec<DateTime<Utc>>,
 }
 
 fn reply(status: StatusCode, code: &str) -> Response {
@@ -132,22 +151,54 @@ fn stored_slots(row: &queue_schedules::Model) -> Vec<i32> {
     serde_json::from_value(row.slots.clone()).unwrap_or_default()
 }
 
-async fn schedule(db: &impl ConnectionTrait, set: Uuid) -> Result<Option<(Tz, Vec<i32>)>, DbErr> {
+fn stored_secondary(row: &queue_schedules::Model) -> HashSet<i32> {
+    serde_json::from_value(row.secondary.clone()).unwrap_or_default()
+}
+
+/// The slots of one kind, or every slot for `None`.
+fn of_kind(slots: &[i32], secondary: &HashSet<i32>, kind: Option<SlotKind>) -> Vec<i32> {
+    slots
+        .iter()
+        .copied()
+        .filter(|s| match kind {
+            None => true,
+            Some(SlotKind::Secondary) => secondary.contains(s),
+            Some(SlotKind::Primary) => !secondary.contains(s),
+        })
+        .collect()
+}
+
+type Stored = (Tz, Vec<i32>, HashSet<i32>);
+
+async fn schedule(db: &impl ConnectionTrait, set: Uuid) -> Result<Option<Stored>, DbErr> {
     let row = queue_schedules::Entity::find_by_id(set).one(db).await?;
-    Ok(row.and_then(|r| Some((r.time_zone.parse().ok()?, stored_slots(&r)))))
+    Ok(row.and_then(|r| {
+        Some((
+            r.time_zone.parse().ok()?,
+            stored_slots(&r),
+            stored_secondary(&r),
+        ))
+    }))
 }
 
-/// Whether the set's queue has a slot.
-pub(crate) async fn has_slots(db: &impl ConnectionTrait, set: Uuid) -> Result<bool, DbErr> {
-    Ok(schedule(db, set).await?.is_some_and(|(_, s)| !s.is_empty()))
+/// Whether the set's queue has a slot, of `kind` or of either.
+pub(crate) async fn has_slots(
+    db: &impl ConnectionTrait,
+    set: Uuid,
+    kind: Option<SlotKind>,
+) -> Result<bool, DbErr> {
+    Ok(schedule(db, set)
+        .await?
+        .is_some_and(|(_, s, sec)| !of_kind(&s, &sec, kind).is_empty()))
 }
 
-/// The earliest free slot of the set, under a transaction-level advisory lock per set, so two
+/// The earliest free slot of the set (of `kind`, or of either), under a transaction-level advisory lock per set, so two
 /// queue calls never get the same one: the lock is held until `txn` commits the post. `None`
 /// when the queue has no slot.
 pub(crate) async fn pick(
     txn: &impl ConnectionTrait,
     set: Uuid,
+    kind: Option<SlotKind>,
 ) -> Result<Option<DateTime<Utc>>, DbErr> {
     let sql = "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))";
     let key = format!("queue:{set}");
@@ -157,11 +208,12 @@ pub(crate) async fn pick(
         [key.into()],
     ))
     .await?;
-    let Some((tz, slots)) = schedule(txn, set).await? else {
+    let Some((tz, slots, secondary)) = schedule(txn, set).await? else {
         return Ok(None);
     };
     let now = Utc::now();
     let taken = taken(txn, set, now).await?;
+    let slots = of_kind(&slots, &secondary, kind);
     Ok(upcoming(tz, &slots, now, &taken, 1).first().copied())
 }
 
@@ -180,24 +232,35 @@ async fn set_of(app: &AppState, a: &Actor, id: Uuid) -> Result<bool, DbErr> {
 
 async fn queue_json(db: &impl ConnectionTrait, set: Uuid) -> Result<Queue, DbErr> {
     let row = queue_schedules::Entity::find_by_id(set).one(db).await?;
-    let (zone, slots) = match &row {
-        Some(r) => (r.time_zone.clone(), stored_slots(r)),
-        None => ("UTC".to_owned(), Vec::new()),
+    let (zone, slots, secondary) = match &row {
+        Some(r) => (r.time_zone.clone(), stored_slots(r), stored_secondary(r)),
+        None => ("UTC".to_owned(), Vec::new(), HashSet::new()),
     };
     let tz: Tz = zone.parse().unwrap_or(Tz::UTC);
     let now = Utc::now();
-    let next = upcoming(tz, &slots, now, &taken(db, set, now).await?, NEXT);
+    let taken = taken(db, set, now).await?;
+    let next_of = |kind| upcoming(tz, &of_kind(&slots, &secondary, kind), now, &taken, NEXT);
+    let next = next_of(None);
+    let next_primary = next_of(Some(SlotKind::Primary));
+    let next_secondary = next_of(Some(SlotKind::Secondary));
     let slots = slots
         .iter()
         .map(|s| Slot {
             weekday: (s / DAY) as u8,
             time: format!("{:02}:{:02}", s % DAY / 60, s % 60),
+            kind: if secondary.contains(s) {
+                SlotKind::Secondary
+            } else {
+                SlotKind::Primary
+            },
         })
         .collect();
     Ok(Queue {
         time_zone: zone,
         slots,
         next,
+        next_primary,
+        next_secondary,
     })
 }
 
@@ -260,12 +323,20 @@ pub async fn set_queue(app: &AppState, a: &Actor, id: Uuid, input: QueueInput) -
         return invalid("too_many_slots");
     }
     let mut slots = Vec::with_capacity(input.slots.len());
+    let mut secondary = Vec::new();
     for s in &input.slots {
         match minute_of_day(&s.time) {
-            Some(m) if s.weekday <= 6 => slots.push(i32::from(s.weekday) * DAY + m),
+            Some(m) if s.weekday <= 6 => {
+                let at = i32::from(s.weekday) * DAY + m;
+                slots.push(at);
+                if s.kind == SlotKind::Secondary {
+                    secondary.push(at);
+                }
+            }
             _ => return invalid("invalid_slot"),
         }
     }
+    secondary.sort_unstable();
     slots.sort_unstable();
     let before = slots.len();
     slots.dedup();
@@ -281,12 +352,14 @@ pub async fn set_queue(app: &AppState, a: &Actor, id: Uuid, input: QueueInput) -
             team_id: Set(a.team.id),
             time_zone: Set(zone),
             slots: Set(serde_json::json!(slots)),
+            secondary: Set(serde_json::json!(secondary)),
             updated_at: Set(Utc::now().fixed_offset()),
         };
         let upsert = OnConflict::column(queue_schedules::Column::SocialSetId)
             .update_columns([
                 queue_schedules::Column::TimeZone,
                 queue_schedules::Column::Slots,
+                queue_schedules::Column::Secondary,
                 queue_schedules::Column::UpdatedAt,
             ])
             .to_owned();

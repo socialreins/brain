@@ -11,6 +11,8 @@ pub struct Model {
     pub time_zone: String,
     /// Sorted minutes of the week: `weekday * 1440 + minute_of_day`, weekday 0 is Sunday.
     pub slots: Json,
+    /// The minutes of the week (as in `slots`) of the slots that are secondary; the others are primary.
+    pub secondary: Json,
     pub updated_at: DateTimeWithTimeZone,
 }
 

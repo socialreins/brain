@@ -477,6 +477,10 @@ pub struct PostInput {
     /// queue_not_supported`.
     #[serde(default)]
     pub queue: bool,
+    /// With `queue: true`: take the earliest free slot of this kind, `primary` or `secondary`
+    /// (`GET /social-sets/{id}/queue`); absent takes the earliest of either. `422 queue_empty`
+    /// when the set has no slot of that kind.
+    pub queue_slot: Option<queue::SlotKind>,
     /// A list to put the post in (moving it there when it already is).
     pub list_id: Option<Uuid>,
     /// With `list_id`: the 1-based position; absent appends.
@@ -585,6 +589,8 @@ pub struct PostGroupInput {
     /// As in `POST /posts`: the group takes one slot, every post its time.
     #[serde(default)]
     pub queue: bool,
+    /// As in `POST /posts`: the kind of slot the group takes.
+    pub queue_slot: Option<queue::SlotKind>,
     /// A list to put every post in, in platform order.
     pub list_id: Option<Uuid>,
     /// With `list_id`: the first post's 1-based position, the others right after; absent
@@ -2111,6 +2117,7 @@ pub async fn create_post(
     input.short_links = Some(input.short_links.unwrap_or(a.team.short_links));
     let made = async {
         let queued = input.queue;
+        let queue_slot = input.queue_slot;
         if queued && input.scheduled_at.is_some() {
             return Ok(queue_with_time());
         }
@@ -2137,7 +2144,7 @@ pub async fn create_post(
             }
             Err(res) => return Ok(res),
         };
-        if queued && !queue::has_slots(&app.db, set).await? {
+        if queued && !queue::has_slots(&app.db, set, queue_slot).await? {
             return Ok(queue_empty());
         }
         let mut checks = examine(app, a, set, vec![input], validate_only).await?;
@@ -2149,7 +2156,7 @@ pub async fn create_post(
         }
         let txn = app.db.begin().await?;
         if queued {
-            let Some(at) = queue::pick(&txn, set).await? else {
+            let Some(at) = queue::pick(&txn, set, queue_slot).await? else {
                 return Ok(queue_empty());
             };
             checks[0].input.scheduled_at = Some(at.fixed_offset());
@@ -2212,6 +2219,7 @@ fn stand_in(input: &PostInput) -> PostInput {
         short_links: None,
         scheduled_at: input.scheduled_at,
         queue: false,
+        queue_slot: None,
         list_id: input.list_id,
         position: input.position,
         label_ids: input.label_ids.clone(),
@@ -2343,7 +2351,7 @@ pub(crate) async fn create_group_guarded(
             Ok(set) => set,
             Err(res) => return Ok(stop(res).await),
         };
-        if input.queue && !queue::has_slots(&app.db, set).await? {
+        if input.queue && !queue::has_slots(&app.db, set, input.queue_slot).await? {
             return Ok(queue_empty());
         }
         let chosen = match input.account_ids.as_ref().filter(|ids| !ids.is_empty()) {
@@ -2448,6 +2456,7 @@ pub(crate) async fn create_group_guarded(
                     platform,
                     scheduled_at: input.scheduled_at,
                     queue: false,
+                    queue_slot: None,
                     list_id: input.list_id,
                     position: input.position,
                     label_ids: input.label_ids.clone(),
@@ -2478,7 +2487,7 @@ pub(crate) async fn create_group_guarded(
             }
         }
         if input.queue {
-            let Some(at) = queue::pick(&txn, set).await? else {
+            let Some(at) = queue::pick(&txn, set, input.queue_slot).await? else {
                 return Ok(queue_empty());
             };
             for c in &mut checks {
