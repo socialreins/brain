@@ -25,6 +25,8 @@ pub struct Model {
     pub meta: Json,
     /// The app password may read and send DMs (Bluesky: "Allow access to your direct messages").
     pub dm_access: bool,
+    /// The composer ticks the account for a new post (`PUT /connections/{id}/default`).
+    pub post_by_default: bool,
     /// Ingest cursors: the newest notification and DM already read.
     pub notifications_seen_at: Option<DateTimeWithTimeZone>,
     pub messages_seen_at: Option<DateTimeWithTimeZone>,
