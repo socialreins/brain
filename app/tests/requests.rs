@@ -1994,7 +1994,7 @@ mod auth {
             let start = post(&s, "/auth/passkeys/login/start", None, Value::Null).await;
             let mut options = start["body"]["options"].clone();
             options["publicKey"]["allowCredentials"] =
-                json!([{"type": "public-key", "id": credential.raw_id}]);
+                json!([{"type": "public-key", "id": json!(credential)["rawId"]}]);
             let mut assertion = authenticator
                 .do_authentication(origin, serde_json::from_value(options).unwrap())
                 .unwrap();
@@ -2071,7 +2071,7 @@ mod auth {
                 )
                 .unwrap();
             options["publicKey"]["allowCredentials"] =
-                json!([{"type": "public-key", "id": stray_cred.raw_id}]);
+                json!([{"type": "public-key", "id": json!(stray_cred)["rawId"]}]);
             let mut assertion = stray
                 .do_authentication(
                     Url::parse(WEB).unwrap(),
