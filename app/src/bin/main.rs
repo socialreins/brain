@@ -1,15 +1,25 @@
 use std::{process::ExitCode, time::Duration};
 
 use socialreins_brain::{
-    config::Config, connect_when_ready, controllers, mail, publish, reply_jobs, scheduler,
-    state::AppState,
+    config::Config, connect_when_ready, controllers, error_tracking, mail, publish, reply_jobs,
+    scheduler, state::AppState,
 };
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::{
+    filter::LevelFilter, layer::SubscriberExt, util::SubscriberInitExt, EnvFilter, Layer,
+};
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    // Kept to the end of the process: dropping it flushes what Sentry has not sent yet.
+    let _error_tracking = error_tracking::init();
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    tracing_subscriber::fmt().with_env_filter(filter).init();
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer().with_filter(filter))
+        // Only the error lines that need a person become Sentry issues; nothing else is sent.
+        .with(error_tracking::enabled().then(|| {
+            sentry::integrations::tracing::ErrorLayer::new().with_filter(LevelFilter::ERROR)
+        }))
+        .init();
     match run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
