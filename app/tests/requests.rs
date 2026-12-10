@@ -1923,7 +1923,7 @@ mod auth {
             let (_, cookie) = signed_in(&s, &db).await;
             let (_, stranger) = signed_in(&s, &db).await;
             let origin = Url::parse(WEB).unwrap();
-            let mut authenticator = WebauthnAuthenticator::new(SoftPasskey::new(true));
+            let mut authenticator = SoftPasskey::new(true);
 
             let start = post(
                 &s,
@@ -2054,7 +2054,7 @@ mod auth {
             let start = post(&s, "/auth/passkeys/login/start", None, Value::Null).await;
             // A well-formed assertion from a key brain never registered.
             let mut options = start["body"]["options"].clone();
-            let mut stray = WebauthnAuthenticator::new(SoftPasskey::new(true));
+            let mut stray = SoftPasskey::new(true);
             let reg_start = post(
                 &s,
                 "/auth/passkeys/register/start",
