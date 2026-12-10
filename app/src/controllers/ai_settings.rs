@@ -66,6 +66,8 @@ pub(super) struct Row {
     auto: Option<Uuid>,
     pub(super) learn: bool,
     pub(super) voice: Option<String>,
+    /// Replies may use an emoji where it fits (`features.comment_replies.emojis`).
+    pub(super) emojis: bool,
     /// The learning run's schedule, `weekly` or `daily`; `None` is off (`reply_learning`).
     pub(super) learn_schedule: Option<String>,
     pub(super) learn_next_at: Option<chrono::DateTime<chrono::FixedOffset>>,
@@ -75,7 +77,7 @@ pub(super) async fn row_of(db: &impl ConnectionTrait, team: Uuid) -> Result<Row,
     let found = db
         .query_one_raw(stmt(
             "SELECT source, tone, comment_replies, skip_handled, auto_automation_id, learn, \
-             voice, learn_schedule, learn_next_at FROM team_ai WHERE team_id = $1",
+             voice, emojis, learn_schedule, learn_next_at FROM team_ai WHERE team_id = $1",
             vec![team.into()],
         ))
         .await?;
@@ -88,6 +90,7 @@ pub(super) async fn row_of(db: &impl ConnectionTrait, team: Uuid) -> Result<Row,
             auto: r.try_get("", "auto_automation_id")?,
             learn: r.try_get("", "learn")?,
             voice: r.try_get("", "voice")?,
+            emojis: r.try_get("", "emojis")?,
             learn_schedule: r.try_get("", "learn_schedule")?,
             learn_next_at: r.try_get("", "learn_next_at")?,
         },
@@ -99,6 +102,7 @@ pub(super) async fn row_of(db: &impl ConnectionTrait, team: Uuid) -> Result<Row,
             auto: None,
             learn: true,
             voice: None,
+            emojis: true,
             learn_schedule: None,
             learn_next_at: None,
         },
@@ -124,11 +128,16 @@ pub async fn managed_id(db: &impl ConnectionTrait, team: Uuid) -> Result<Option<
 }
 
 /// What the automatic reply is written from: the team's tone inside fixed instructions.
-fn auto_prompt(tone: Option<&str>) -> String {
+fn auto_prompt(tone: Option<&str>, emojis: bool) -> String {
     let tone = tone.unwrap_or("Friendly, warm and brief.");
+    let emoji = if emojis {
+        "Use an emoji or two where it fits, such as a smile or a heart after thanks, and none for a serious or upset comment."
+    } else {
+        "Use no emoji."
+    };
     format!(
         "Reply to this public comment on behalf of the business. Thank the person, answer \
-         what they ask when you can, keep it short, and never promise anything. Tone: {tone}"
+         what they ask when you can, keep it short, and never promise anything. {emoji} Tone: {tone}"
     )
 }
 
@@ -141,6 +150,10 @@ pub struct CommentReplies {
     /// `auto`: leave alone a comment another automation already acted on or holds a draft for.
     #[serde(default = "yes")]
     pub skip_handled: bool,
+    /// Replies may use an emoji or two where it fits, so they read lively; absent: on. Off
+    /// goes back to no emoji unless the person used one.
+    #[serde(default = "yes")]
+    pub emojis: bool,
 }
 
 fn yes() -> bool {
@@ -263,6 +276,7 @@ async fn answer(app: &AppState, t: &InTeam) -> Result<AiSettings, DbErr> {
             comment_replies: CommentReplies {
                 mode: r.mode,
                 skip_handled: r.skip_handled,
+                emojis: r.emojis,
             },
         },
         ours_available: app.ai.own_key.is_some(),
@@ -370,7 +384,7 @@ async fn update(
             None => None,
         };
         let actions = serde_json::json!([Action::AiReplyPublicly {
-            prompt: auto_prompt(tone)
+            prompt: auto_prompt(tone, c.emojis)
         }]);
         let managed = match (auto, found) {
             (true, Some(a)) => {
@@ -421,7 +435,7 @@ async fn update(
         txn.execute_raw(stmt(
             "UPDATE team_ai SET source = $2, tone = $3, comment_replies = $4, \
              skip_handled = $5, auto_automation_id = $6, learn = $7, voice = $8, \
-             updated_at = now() WHERE team_id = $1",
+             emojis = $9, updated_at = now() WHERE team_id = $1",
             vec![
                 t.team.id.into(),
                 source.into(),
@@ -431,6 +445,7 @@ async fn update(
                 managed.into(),
                 input.learn.into(),
                 voice.map(str::to_owned).into(),
+                c.emojis.into(),
             ],
         ))
         .await?;
@@ -738,13 +753,14 @@ async fn suggest(
             examples: &examples,
             layer: &layer,
             broke: &again,
+            emojis: settings.emojis,
         });
         match app.ai.write(&target, &system, &user).await {
             Ok((answer, m)) => {
                 model = Some(m);
                 for s in ai::parse_suggestions(&answer) {
                     let low = s.to_lowercase();
-                    let usable = ai::well_formed(&s, &item.text)
+                    let usable = ai::well_formed(&s, &item.text, settings.emojis)
                         && !ai::invents_link(&s, &allowed)
                         && !ai::repeats_prompt(&s, &tone)
                         && inbox::fits_for(&account, via, &s)
@@ -1129,8 +1145,10 @@ mod tests {
     #[test]
     fn the_auto_prompt_fits_an_ai_reply() {
         let long = "t".repeat(MAX_TONE_CHARS);
-        assert!(auto_prompt(Some(&long)).chars().count() <= ai::MAX_PROMPT_CHARS);
-        assert!(auto_prompt(None).contains("Friendly"));
+        assert!(auto_prompt(Some(&long), true).chars().count() <= ai::MAX_PROMPT_CHARS);
+        assert!(auto_prompt(None, true).contains("Friendly"));
+        assert!(auto_prompt(None, true).contains("an emoji or two"));
+        assert!(auto_prompt(None, false).contains("Use no emoji."));
     }
 
     #[test]
