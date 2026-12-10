@@ -12,7 +12,10 @@ use tracing_subscriber::{
 async fn main() -> ExitCode {
     // Kept to the end of the process: dropping it flushes what Sentry has not sent yet.
     let _error_tracking = error_tracking::init();
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    // Every SQL statement is an info line from sqlx unless it is turned down, which buried the lines
+    // that matter (789 of 1,102 in a minute). Slow statements still warn. RUST_LOG overrides this.
+    let filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new("info,sqlx::query=warn"));
     tracing_subscriber::registry()
         .with(tracing_subscriber::fmt::layer().with_filter(filter))
         // Only the error lines that need a person become Sentry issues; nothing else is sent.
