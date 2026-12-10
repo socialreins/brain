@@ -661,6 +661,52 @@ pub async fn answered_elsewhere(
     Ok(db.execute_raw(stmt).await?.rows_affected() > 0)
 }
 
+/// `sent` is a message the account itself wrote in a DM conversation on the network, outside
+/// SocialReins (`convo_id` is the person it went to). It is kept as a reply written elsewhere
+/// under the latest message that person sent before it, and every message of theirs up to then
+/// that nobody answered is answered from its time on, so the conversation leaves Unanswered. A
+/// conversation the inbox does not hold, or a message this account already has (one sent from
+/// here comes back this way too) changes nothing. Whether it was new.
+pub async fn sent_elsewhere(
+    db: &impl ConnectionTrait,
+    account: Uuid,
+    sent: &Fresh,
+) -> Result<bool, DbErr> {
+    let Some(convo) = sent.convo_id.as_deref() else {
+        return Ok(false);
+    };
+    if sent.remote_id.is_empty() {
+        return Ok(false);
+    }
+    let stmt = sql(
+        "WITH t AS (SELECT id FROM inbox_items WHERE social_account_id = $1 AND kind = 'dm' \
+         AND convo_id = $2 AND received_at <= $6 ORDER BY received_at DESC LIMIT 1) \
+         INSERT INTO inbox_replies (id, inbox_item_id, kind, text, remote_id, created_at, \
+         elsewhere) SELECT $3, t.id, 'dm', $4, $5, $6, true FROM t WHERE NOT EXISTS \
+         (SELECT 1 FROM inbox_replies r JOIN inbox_items i ON i.id = r.inbox_item_id \
+         WHERE i.social_account_id = $1 AND r.remote_id = $5)",
+        vec![
+            account.into(),
+            convo.into(),
+            Uuid::now_v7().into(),
+            clip(&sent.text).into(),
+            sent.remote_id.clone().into(),
+            sent.at.into(),
+        ],
+    );
+    let new = db.execute_raw(stmt).await?.rows_affected() > 0;
+    if new {
+        let stmt = sql(
+            "UPDATE inbox_items SET replied_at = $3, ai_draft = NULL, state = 'done' \
+             WHERE social_account_id = $1 AND kind = 'dm' AND convo_id = $2 \
+             AND received_at <= $3 AND replied_at IS NULL",
+            vec![account.into(), convo.into(), sent.at.into()],
+        );
+        db.execute_raw(stmt).await?;
+    }
+    Ok(new)
+}
+
 /// A like (or reaction) a person left on a reply we sent answers the comment that reply answers,
 /// for a team that turned `teams.likes_answer` on: the item leaves Unanswered, its AI draft goes
 /// and no automation answers it, as a reply written on the network does (`answered_elsewhere`).
@@ -1683,6 +1729,16 @@ async fn send_inner(
     } else {
         origin
     };
+    // The network's echo of this very message may have come first and been kept as written
+    // elsewhere (`sent_elsewhere`): it is this reply, so it is replaced.
+    if !remote_id.is_empty() {
+        let stmt = sql(
+            "DELETE FROM inbox_replies r USING inbox_items i WHERE i.id = r.inbox_item_id \
+             AND i.social_account_id = $1 AND r.elsewhere AND r.remote_id = $2",
+            vec![item.social_account_id.into(), remote_id.clone().into()],
+        );
+        app.db.execute_raw(stmt).await?;
+    }
     let reply = inbox_replies::ActiveModel {
         id: sea_orm::ActiveValue::Set(Uuid::now_v7()),
         inbox_item_id: sea_orm::ActiveValue::Set(item.id),

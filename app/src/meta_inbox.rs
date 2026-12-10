@@ -395,6 +395,62 @@ pub fn events(object: &str, entry: &Value) -> Vec<Fresh> {
     out
 }
 
+/// One message the account itself sent (an echo), as a DM from the account to `convo_id`, the
+/// person it went to. Anything else (a message from a person, a deletion, one without text or a
+/// file) gives `None`.
+fn echo(m: &Value, entry_time: Option<i64>) -> Option<Fresh> {
+    let msg = &m["message"];
+    if !msg.is_object() || msg["is_echo"] != true || msg["is_deleted"] == true {
+        return None;
+    }
+    let (mid, me, to) = (
+        sid(&msg["mid"])?,
+        sid(&m["sender"]["id"])?,
+        sid(&m["recipient"]["id"])?,
+    );
+    let text = message_body(msg, msg["text"].as_str())?;
+    Some(Fresh {
+        kind: "dm",
+        remote_id: mid,
+        remote_cid: None,
+        parent: None,
+        root: (None, None),
+        convo_id: Some(to),
+        story: None,
+        button_payload: None,
+        author: Author {
+            did: me,
+            ..Author::default()
+        },
+        text,
+        at: at(entry_time, m["timestamp"].as_i64()),
+        permalink: None,
+        attachments: Vec::new(),
+    })
+}
+
+/// The messages the account itself sent that one webhook `entry` holds: Messenger's
+/// `message_echoes` and Instagram's `messages` echoes, in `messaging` or as a change. They are
+/// kept as replies written on the network (`inbox::sent_elsewhere`), never as items.
+pub fn echoes(entry: &Value) -> Vec<Fresh> {
+    let time = entry["time"].as_i64();
+    let mut out = Vec::new();
+    for change in entry["changes"].as_array().into_iter().flatten() {
+        if matches!(
+            change["field"].as_str(),
+            Some("message_echoes" | "messages")
+        ) {
+            out.extend(echo(&change["value"], time));
+        }
+    }
+    for m in entry["messaging"].as_array().into_iter().flatten() {
+        out.extend(echo(m, time));
+    }
+    let me = sid(&entry["id"]).unwrap_or_default();
+    out.retain(|f| f.author.did == me);
+    out
+}
+
 /// A reaction someone put on a message already stored. Meta sends `emoji` (the character) and
 /// `reaction` (its own word for it, `love`, `like`); a removal (`unreact`) carries neither.
 #[derive(Clone, Debug)]
@@ -530,7 +586,8 @@ pub async fn ingest(app: &AppState, payload: &Value, fresh: &mut Stored) -> Resu
         let found = events(object, entry);
         let reacted = reactions(entry);
         let read = reads(entry);
-        if found.is_empty() && reacted.is_empty() && read.is_empty() {
+        let sent = echoes(entry);
+        if found.is_empty() && reacted.is_empty() && read.is_empty() && sent.is_empty() {
             continue;
         }
         let accounts = social_accounts::Entity::find()
@@ -550,6 +607,11 @@ pub async fn ingest(app: &AppState, payload: &Value, fresh: &mut Stored) -> Resu
                 {
                     fresh.push((account.clone(), item));
                 }
+            }
+            // What the account wrote in a conversation itself answers what it is under, so it
+            // comes after the messages of the same delivery.
+            for e in &sent {
+                inbox::sent_elsewhere(&app.db, account.id, e).await?;
             }
             // After the items of the same delivery, so a reaction to a message it also carries
             // finds that message, and so does a read that names it.
@@ -1038,6 +1100,8 @@ struct Found {
     own: Vec<Fresh>,
     /// The names a Page's own Facebook reply tags at its start (`message_tags`), by its id.
     tags: HashMap<String, Vec<String>>,
+    /// What the account itself wrote in the conversations read, as DMs to the other person.
+    sent: Vec<Fresh>,
 }
 
 /// A time as Graph writes it (`2026-11-25T10:00:00+0000`).
@@ -1135,6 +1199,49 @@ fn listed_messages(conversation: &Value, me: &str, floor: DateTime<FixedOffset>)
                 at,
                 permalink: None,
                 attachments: message_attachments(m),
+            })
+        })
+        .collect()
+}
+
+/// What the account itself wrote in a listed conversation since `floor`, as DMs to the other
+/// person (`echo`'s shape). A conversation that does not name the other person gives none.
+fn listed_sent(conversation: &Value, me: &str, floor: DateTime<FixedOffset>) -> Vec<Fresh> {
+    let to = conversation["participants"]["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| sid(&p["id"]))
+        .find(|id| id != me);
+    let Some(to) = to else {
+        return Vec::new();
+    };
+    conversation["messages"]["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            let id = sid(&m["id"])?;
+            (sid(&m["from"]["id"]).as_deref() == Some(me)).then_some(())?;
+            let text = message_body(m, m["message"].as_str())?;
+            let at = graph_time(&m["created_time"]).filter(|t| *t >= floor)?;
+            Some(Fresh {
+                kind: "dm",
+                remote_id: id,
+                remote_cid: None,
+                parent: None,
+                root: (None, None),
+                convo_id: Some(to.clone()),
+                story: None,
+                button_payload: None,
+                author: Author {
+                    did: me.to_owned(),
+                    ..Author::default()
+                },
+                text,
+                at,
+                permalink: None,
+                attachments: Vec::new(),
             })
         })
         .collect()
@@ -1418,7 +1525,7 @@ async fn conversations(
                  animated_gif_url,animated_gif_preview_url},video_data{url,preview_url},\
                  generic_template{media_url}";
     let fields = format!(
-        "updated_time,messages.limit({CONVERSATION_MESSAGES}){{id,message,from,created_time,\
+        "updated_time,participants,messages.limit({CONVERSATION_MESSAGES}){{id,message,from,created_time,\
          attachments{{{files}}},shares{{name,description,type,url,id}}}}"
     );
     let mut query = vec![("fields", fields.as_str()), ("limit", PAGE_SIZE)];
@@ -1431,6 +1538,7 @@ async fn conversations(
             return false;
         }
         let ours = last_from(c, me);
+        out.sent.extend(listed_sent(c, me, floor));
         for m in listed_messages(c, me, floor) {
             if ours.is_some_and(|t| m.at <= t) {
                 out.answered.insert(m.remote_id.clone());
@@ -1500,6 +1608,7 @@ pub async fn backfill(
         answered,
         own,
         tags,
+        sent,
     } = found;
     let handle = account.handle.as_deref();
     let mine = |f: &Fresh| {
@@ -1544,6 +1653,12 @@ pub async fn backfill(
             reply.parent = Some(target);
             inbox::answered_elsewhere(&app.db, account.id, &reply).await?;
         }
+    }
+    // What the account wrote in its conversations itself, oldest first.
+    let mut sent = sent;
+    sent.sort_by_key(|f| f.at);
+    for f in &sent {
+        inbox::sent_elsewhere(&app.db, account.id, f).await?;
     }
     // The text of the posts these comments sit under, once each. A failure costs the caption, not
     // the comment, and is tried again later.
@@ -1815,6 +1930,63 @@ pub async fn tick(app: &AppState) -> Result<(), DbErr> {
     while round(app).await? == BACKFILL_CHUNK as usize && Instant::now() < deadline {}
     Ok(())
 }
+
+/// Reads the Facebook and Instagram accounts of `team` now, instead of waiting for the hourly
+/// read (`tick`), for a person who clicked Refresh: what was written on the network since
+/// (a reply sent there, a late comment) is stored. An account read in the last
+/// `REFRESH_MIN_SECONDS`, one never read, and one that needs a reconnect is left out. How many
+/// accounts were read, and how many items were new. Ends after `REFRESH_BUDGET` whatever is
+/// still unread.
+pub async fn refresh_team(app: &AppState, team: Uuid) -> Result<(usize, usize), DbErr> {
+    let claim = sql(
+        "UPDATE social_accounts SET meta_synced_at = now() WHERE team_id = $1 \
+         AND provider IN ('facebook', 'instagram') AND meta_synced_at IS NOT NULL \
+         AND meta_synced_at < now() - make_interval(secs => $2) \
+         AND COALESCE(meta->>'reconnect', 'false') <> 'true' RETURNING id",
+        vec![team.into(), (REFRESH_MIN_SECONDS as f64).into()],
+    );
+    let ids: Vec<Uuid> = app
+        .db
+        .query_all_raw(claim)
+        .await?
+        .iter()
+        .filter_map(|r| r.try_get("", "id").ok())
+        .collect();
+    let mut reads = Vec::new();
+    for id in ids.iter().take(REFRESH_ACCOUNTS) {
+        let app = app.clone();
+        let id = *id;
+        reads.push(tokio::spawn(async move {
+            let _slot = SLOTS.acquire().await.ok()?;
+            let account = social_accounts::Entity::find_by_id(id)
+                .one(&app.db)
+                .await
+                .ok()??;
+            backfill(&app, &account, false).await.ok()
+        }));
+    }
+    let (mut read, mut added) = (0, 0);
+    let waited = tokio::time::timeout(REFRESH_BUDGET, async {
+        for r in reads {
+            if let Ok(Some(n)) = r.await {
+                read += 1;
+                added += n;
+            }
+        }
+    })
+    .await;
+    if waited.is_err() {
+        tracing::warn!(team = %team, "meta refresh ran out of time");
+    }
+    Ok((read, added))
+}
+
+/// An account read this recently is not read again by Refresh.
+const REFRESH_MIN_SECONDS: i64 = 20;
+/// Accounts one Refresh reads at most.
+const REFRESH_ACCOUNTS: usize = 10;
+/// A Refresh waits this long for its reads, and answers then.
+const REFRESH_BUDGET: Wait = Wait::from_secs(40);
 
 /// One chunk: claims it and reads it, returning how many accounts it claimed.
 async fn round(app: &AppState) -> Result<usize, DbErr> {
@@ -2088,6 +2260,41 @@ mod tests {
         assert_eq!(got[1].author_id, "777");
         assert_eq!(got[1].reaction.as_deref(), Some("love"));
         assert_eq!(got[1].at.timestamp(), 1_700_000_200);
+    }
+
+    #[test]
+    fn what_the_account_sent_comes_as_echoes_and_never_as_items() {
+        let entry = json!({"id": "101", "time": 1_700_000_000, "messaging": [
+            {"sender": {"id": "101"}, "recipient": {"id": "777"}, "timestamp": 1_700_000_300_000i64,
+                "message": {"mid": "m2", "text": "re", "is_echo": true}},
+            {"sender": {"id": "777"}, "recipient": {"id": "101"}, "message": {"mid": "m1", "text": "hi"}},
+            {"sender": {"id": "101"}, "recipient": {"id": "777"},
+                "message": {"mid": "m3", "text": "gone", "is_echo": true, "is_deleted": true}}]});
+        let got = echoes(&entry);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].remote_id, "m2");
+        assert_eq!(got[0].convo_id.as_deref(), Some("777"));
+        assert_eq!(got[0].text, "re");
+        assert_eq!(got[0].at.timestamp(), 1_700_000_300);
+        assert_eq!(events("page", &entry).len(), 1);
+        let change = json!({"id": "101", "time": 1_700_000_000, "changes": [
+            {"field": "message_echoes", "value": {"sender": {"id": "101"},
+                "recipient": {"id": "777"}, "message": {"mid": "m4", "text": "x", "is_echo": true}}}]});
+        assert_eq!(echoes(&change).len(), 1);
+    }
+
+    #[test]
+    fn a_listed_conversation_gives_what_the_account_wrote_to_the_other_person() {
+        let convo = json!({"participants": {"data": [{"id": "101"}, {"id": "777"}]},
+            "messages": {"data": [
+                {"id": "a", "message": "hi", "from": {"id": "777"}, "created_time": "2026-12-10T10:00:00+0000"},
+                {"id": "b", "message": "hello", "from": {"id": "101"}, "created_time": "2026-12-10T10:05:00+0000"}]}});
+        let floor = graph_time(&json!("2026-12-01T00:00:00+0000")).unwrap();
+        let got = listed_sent(&convo, "101", floor);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].remote_id, "b");
+        assert_eq!(got[0].convo_id.as_deref(), Some("777"));
+        assert!(listed_sent(&json!({"messages": convo["messages"]}), "101", floor).is_empty());
     }
 
     #[test]

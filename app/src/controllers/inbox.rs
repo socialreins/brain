@@ -3057,6 +3057,33 @@ async fn check_item(
     Json(StillThere { exists }).into_response()
 }
 
+/// What a refresh did.
+#[derive(Serialize, ToSchema)]
+pub struct Refreshed {
+    /// Facebook and Instagram accounts read now.
+    pub accounts: usize,
+    /// Items that were new.
+    pub added: usize,
+}
+
+/// Reads the team's Facebook and Instagram accounts now instead of at the next hourly read, so
+/// what was done on the network itself (a reply sent there) shows up: `200` with how many
+/// accounts were read and how many items were new, once the read is over (up to 40 seconds).
+/// An account read in the last 20 seconds is skipped. `429 rate_limited` past 60 a minute per
+/// team. Every member.
+#[utoipa::path(post, path = "/inbox/refresh", tag = "inbox",
+    responses((status = 200, body = Refreshed), (status = 401, body = Error),
+        (status = 429, body = Error)))]
+async fn refresh(_: FromWeb, State(app): State<AppState>, t: InTeam) -> Response {
+    if !app.live_limiter.hit(&app.db, t.current.0.id).await {
+        return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+    }
+    match meta_inbox::refresh_team(&app, t.team.id).await {
+        Ok((accounts, added)) => Json(Refreshed { accounts, added }).into_response(),
+        Err(e) => internal(e, "inbox refresh"),
+    }
+}
+
 /// Marks a comment Meta no longer has as deleted and `done`, after asking Meta again: `200` with
 /// the item, or `409 still_there` (or `unknown`) when Meta does not say it is gone. Every member.
 #[utoipa::path(post, path = "/inbox-items/{id}/gone", tag = "inbox",
@@ -3524,6 +3551,7 @@ pub fn api() -> OpenApiRouter<AppState> {
         .routes(routes!(queue_reply))
         .routes(routes!(check_item))
         .routes(routes!(settle_item_gone))
+        .routes(routes!(refresh))
         .routes(routes!(show_reply_job))
         .routes(routes!(show_item, change_item))
         .routes(routes!(conversation))

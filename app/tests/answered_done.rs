@@ -295,3 +295,41 @@ async fn backfill_marks_every_answered_comment_done() {
     drop(db);
     exec(&admin, &format!("DROP DATABASE {name} WITH (FORCE)")).await;
 }
+
+/// A DM the account wrote on the network answers the conversation: kept as a reply written
+/// elsewhere under the latest message before it, every earlier open message answered and done,
+/// a later one left open, and a message already known (or the echo of one sent from here)
+/// changes nothing.
+#[tokio::test]
+#[serial]
+async fn a_dm_written_on_the_network_answers_its_conversation() {
+    let config = Config::from_env().expect("DATABASE_URL must point at a test Postgres");
+    let db = connect(&config).await.expect("database reachable");
+    let (team, a, _) = team(&db).await;
+    for (remote, mins) in [("d1", 30), ("d2", 20), ("d3", 2)] {
+        exec(
+            &db,
+            &format!(
+                "INSERT INTO inbox_items (id, team_id, social_account_id, platform, kind, \
+                 remote_id, convo_id, author_id, text, received_at, state) VALUES \
+                 ('{}', '{team}', '{a}', 'bluesky', 'dm', '{remote}', 'fan', 'fan', 'hi', \
+                 now() - interval '{mins} minutes', 'open')",
+                Uuid::now_v7()
+            ),
+        )
+        .await;
+    }
+    let mut sent = reply("e1", "", "me", None, Utc::now() - Duration::minutes(10));
+    sent.kind = "dm";
+    sent.parent = None;
+    sent.convo_id = Some("fan".into());
+    assert!(inbox::sent_elsewhere(&db, a, &sent).await.unwrap());
+    assert_eq!(seen(&db, a, "d1").await, ("done".into(), true, 0));
+    assert_eq!(seen(&db, a, "d2").await, ("done".into(), true, 1));
+    assert_eq!(seen(&db, a, "d3").await, ("open".into(), false, 0));
+    assert!(!inbox::sent_elsewhere(&db, a, &sent).await.unwrap());
+    let mut nobody = sent.clone();
+    nobody.remote_id = "e2".into();
+    nobody.convo_id = Some("stranger".into());
+    assert!(!inbox::sent_elsewhere(&db, a, &nobody).await.unwrap());
+}
