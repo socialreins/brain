@@ -75,6 +75,9 @@ pub struct Team {
     /// A like (or reaction) by a person on a reply this team sent answers the comment it answers.
     /// Off by default, and a like is not a reply.
     pub likes_answer: bool,
+    /// The web app's sidebar shows the number of waiting comments on its Comments entry. On by
+    /// default; every member reads it, owners and admins change it.
+    pub nav_counts: bool,
     /// UTM tags for the links of the team's posts; `null` until set, which is off. A post can
     /// carry its own (`utm` of a post) over it.
     pub utm: Option<crate::utm::Template>,
@@ -196,6 +199,9 @@ pub struct TeamChange {
     /// a reply written on the network does. An answer the comment already has stays. Absent:
     /// unchanged.
     pub likes_answer: Option<bool>,
+    /// Whether the sidebar shows the number of waiting comments on its Comments entry. Absent:
+    /// unchanged.
+    pub nav_counts: Option<bool>,
     /// The team's UTM template, `on` and the defaults of `source`, `medium` and `campaign`
     /// (saved in lower case with dashes); `null` clears it. A value no tag can carry is `422
     /// invalid_utm` with the `field`. Absent: unchanged.
@@ -278,6 +284,7 @@ pub(crate) fn team_json(team: &teams::Model, role: Role) -> Team {
         require_approval: team.require_approval,
         automations_paused: team.automations_paused,
         likes_answer: team.likes_answer,
+        nav_counts: team.nav_counts,
         utm: crate::utm::Template::stored(team.utm.as_ref()),
         short_links: team.short_links,
         role: role.as_str().into(),
@@ -752,7 +759,7 @@ async fn utm_preview(
 
 /// Renames the current team (`name`) or switches its public pages (`public_pages`) or their
 /// newsletter sign-up (`newsletter`) or post approvals (`require_approval`) or likes answering
-/// comments (`likes_answer`), or sets its UTM template (`utm`) or its short links (`short_links`), or pauses every automation (`automations_paused`), or sets or clears
+/// comments (`likes_answer`), or the sidebar's comment count (`nav_counts`), or sets its UTM template (`utm`) or its short links (`short_links`), or pauses every automation (`automations_paused`), or sets or clears
 /// who its newsletters are from
 /// (`newsletter_sender`, `422 invalid_sender` with the bad `field`, `name`, `address` or `logo`;
 /// a change clears `tested_at` of the team's draft newsletters). Owners and admins only. The
@@ -794,6 +801,9 @@ async fn rename(
     }
     if let Some(on) = body.likes_answer {
         row.likes_answer = Set(on);
+    }
+    if let Some(on) = body.nav_counts {
+        row.nav_counts = Set(on);
     }
     if let Some(utm) = body.utm {
         let utm = match utm.map(|u| u.normal()).transpose() {

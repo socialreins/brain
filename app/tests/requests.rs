@@ -2498,10 +2498,19 @@ mod teams {
             json!({"id": team["id"], "name": team["name"], "code": team["code"],
                 "slug": null, "public_pages": false, "newsletter": false,
                 "newsletter_sender": null, "require_approval": false,
-                "automations_paused": false, "likes_answer": false, "utm": null,
+                "automations_paused": false, "likes_answer": false, "nav_counts": true,
+                "utm": null,
                 "short_links": false, "role": "admin"})
         );
         assert_eq!(current(&s, &invited).await["id"], team["id"]);
+        // The sidebar's comment count is on, and an owner switches it off for everyone.
+        assert_eq!(current(&s, &invited).await["nav_counts"], true);
+        let off = req(&s, Method::PATCH, "/v1/team", &owner)
+            .json(&json!({"nav_counts": false}))
+            .await;
+        off.assert_status_ok();
+        assert_eq!(off.json::<Value>()["nav_counts"], false);
+        assert_eq!(current(&s, &invited).await["nav_counts"], false);
         assert_eq!(memberships(&db, invited_id).await, 2);
         assert_eq!(accept(&invited).await.status_code(), 404, "used once");
         let members = s.get("/v1/team/members").add_header("cookie", &owner).await;
@@ -13950,6 +13959,8 @@ mod teams {
                     assert!(schemas["TeamChange"]["properties"]["require_approval"].is_object());
                     assert!(schemas["Team"]["properties"]["likes_answer"].is_object());
                     assert!(schemas["TeamChange"]["properties"]["likes_answer"].is_object());
+                    assert!(schemas["Team"]["properties"]["nav_counts"].is_object());
+                    assert!(schemas["TeamChange"]["properties"]["nav_counts"].is_object());
                     for field in ["approval", "approval_note", "approval_by", "approval_at"] {
                         assert!(schemas["Post"]["properties"][field].is_object(), "{field}");
                     }
