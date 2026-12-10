@@ -30793,6 +30793,68 @@ mod teams {
 
             #[tokio::test]
             #[serial]
+            async fn a_reply_carries_the_comment_it_answers_and_whether_that_was_answered_and_liked(
+            ) {
+                let (s, db) = server_where(|_| {}).await;
+                let (_, cookie, _) = user(&s, &db).await;
+                let t = current(&s, &cookie).await;
+                let (team, tcode) = (t["id"].as_str().unwrap().to_owned(), code(&t));
+                let fb = account(&db, &team, "facebook").await;
+                let top = item(
+                    &db,
+                    &team,
+                    &fb,
+                    "facebook",
+                    "comment",
+                    "3 hours",
+                    &[
+                        ("root_remote_id", "'root-9'"),
+                        ("parent_remote_id", "'root-9'"),
+                        ("state", "'done'"),
+                        ("replied_at", "now() - interval '2 hours'"),
+                        ("moderation", "'{\"liked\": true}'::jsonb"),
+                    ],
+                )
+                .await;
+                let follow_up = item(
+                    &db,
+                    &team,
+                    &fb,
+                    "facebook",
+                    "comment",
+                    "1 hour",
+                    &[
+                        ("root_remote_id", "'root-9'"),
+                        ("parent_remote_id", &format!("'r-{top}'")),
+                    ],
+                )
+                .await;
+                let all = call(&s, Method::GET, "/v1/inboxes", &cookie, &tcode)
+                    .await
+                    .json::<Value>();
+                let inbox = all[0]["id"].as_str().unwrap();
+                let page = list_of(&s, &cookie, &tcode, inbox, "items", "kind=comments").await;
+                let of = |id: &str| {
+                    page["items"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|i| i["id"] == id)
+                        .cloned()
+                        .unwrap()
+                };
+                // The follow-up shows the comment above it, with what was done to that one.
+                let to = &of(&follow_up)["reply_to"];
+                assert_eq!(to["id"], top.as_str());
+                assert_eq!(to["text"], format!("comment {top}"));
+                assert!(to["replied_at"].as_str().is_some());
+                assert_eq!(to["liked"], true);
+                // A comment on the post itself answers nothing.
+                assert!(of(&top).get("reply_to").is_none());
+            }
+
+            #[tokio::test]
+            #[serial]
             async fn comments_carry_the_post_they_sit_under_from_our_posts_or_the_cache() {
                 let (s, db) = server_where(|_| {}).await;
                 let (_, cookie, _) = user(&s, &db).await;
