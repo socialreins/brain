@@ -43639,15 +43639,100 @@ mod teams {
 
                 #[tokio::test]
                 #[serial]
+                async fn a_slot_is_primary_or_secondary_and_a_post_takes_the_kind_it_asks_for() {
+                    let (s, db) = on_mock(120).await;
+                    let (_, owner, _) = user(&s, &db).await;
+                    let team_id = current(&s, &owner).await["id"].as_str().unwrap().to_owned();
+                    let set = default_set(&db, &team_id).await.to_string();
+                    // 09:00 primary (no kind says primary) and 17:00 secondary, every day.
+                    let mut slots = Vec::new();
+                    for d in 0..7 {
+                        slots.push(json!({"weekday": d, "time": "09:00"}));
+                        slots.push(json!({"weekday": d, "time": "17:00", "kind": "secondary"}));
+                    }
+                    let res = put(
+                        &s,
+                        &owner,
+                        &set,
+                        json!({"time_zone": "UTC", "slots": slots}),
+                    )
+                    .await;
+                    res.assert_status_ok();
+                    let q = res.json::<Value>();
+                    let kinds: Vec<&str> = q["slots"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|v| v["kind"].as_str().unwrap())
+                        .collect();
+                    assert_eq!(kinds.iter().filter(|k| **k == "primary").count(), 7);
+                    assert_eq!(kinds.iter().filter(|k| **k == "secondary").count(), 7);
+                    let at = |key: &str, i: usize| time(&q[key][i]);
+                    assert!(q["next_primary"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .all(|t| time(t).hour() == 9));
+                    assert!(q["next_secondary"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .all(|t| time(t).hour() == 17));
+                    assert_eq!(q["next"].as_array().unwrap().len(), 10);
+
+                    // A post asks for a kind and gets its earliest free slot.
+                    let secondary = json!({"social_set_id": set, "platform": "bluesky", "body": "later",
+                        "queue": true, "queue_slot": "secondary"});
+                    let res = create(&s, &owner, secondary).await;
+                    assert_eq!(res.status_code(), 201);
+                    assert_eq!(
+                        time(&res.json::<Value>()["scheduled_at"]),
+                        at("next_secondary", 0)
+                    );
+                    let primary = json!({"social_set_id": set, "platform": "bluesky", "body": "first",
+                        "queue": true, "queue_slot": "primary"});
+                    let res = create(&s, &owner, primary).await;
+                    assert_eq!(res.status_code(), 201);
+                    assert_eq!(
+                        time(&res.json::<Value>()["scheduled_at"]),
+                        at("next_primary", 0)
+                    );
+                    // With no kind the earliest of either; a bad kind is refused.
+                    let res = create(&s, &owner, queued(&set, "either")).await;
+                    assert_eq!(res.status_code(), 201);
+                    let res = create(
+                        &s,
+                        &owner,
+                        json!({"social_set_id": set, "platform": "bluesky", "body": "x",
+                            "queue": true, "queue_slot": "third"}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 422);
+
+                    // A queue of primary slots only has no secondary one to give.
+                    let res = put(&s, &owner, &set, daily("09:00")).await;
+                    res.assert_status_ok();
+                    let q = res.json::<Value>();
+                    assert_eq!(q["next_secondary"], json!([]));
+                    let secondary = json!({"social_set_id": set, "platform": "bluesky", "body": "none",
+                        "queue": true, "queue_slot": "secondary"});
+                    let res = create(&s, &owner, secondary).await;
+                    assert_eq!(res.status_code(), 422);
+                    res.assert_json(&json!({"error": "queue_empty"}));
+                }
+
+                #[tokio::test]
+                #[serial]
                 async fn the_schedule_is_validated_and_lists_free_times() {
                     let (s, db) = on_mock(120).await;
                     let (_, owner, _) = user(&s, &db).await;
                     let team_id = current(&s, &owner).await["id"].as_str().unwrap().to_owned();
                     let set = default_set(&db, &team_id).await.to_string();
-                    let empty = json!({"time_zone": "UTC", "slots": [], "next": []});
+                    let empty = json!({"time_zone": "UTC", "slots": [], "next": [], "next_primary": [], "next_secondary": []});
                     assert_eq!(get(&s, &owner, &set).await, empty);
 
-                    let slot = |d: i64, t: &str| json!({"weekday": d, "time": t});
+                    let slot =
+                        |d: i64, t: &str| json!({"weekday": d, "time": t, "kind": "primary"});
                     let many: Vec<Value> = (0..51)
                         .map(|i| slot(i % 7, &format!("{:02}:00", i / 7)))
                         .collect();
@@ -43716,7 +43801,7 @@ mod teams {
 
                     // An empty list clears the slots and keeps the zone.
                     let res = put(&s, &owner, &set, json!({"time_zone": "Asia/Dhaka"})).await;
-                    res.assert_json(&json!({"time_zone": "Asia/Dhaka", "slots": [], "next": []}));
+                    res.assert_json(&json!({"time_zone": "Asia/Dhaka", "slots": [], "next": [], "next_primary": [], "next_secondary": []}));
                 }
 
                 #[tokio::test]

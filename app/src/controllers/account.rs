@@ -310,7 +310,7 @@ pub const TEAM_PARTS: &[Part] = &[
     part("feeds", "feeds", "id, social_set_id, url, platforms, template, mode, active, created_at",
         "team_id, etag, last_modified, last_checked_at, last_error, failures, items_posted, \
          created_by", TEAM),
-    keyed(part("queues", "queue_schedules", "social_set_id, time_zone, slots, updated_at",
+    keyed(part("queues", "queue_schedules", "social_set_id, time_zone, slots, secondary, updated_at",
         "team_id", TEAM), "social_set_id::text"),
 ];
 
