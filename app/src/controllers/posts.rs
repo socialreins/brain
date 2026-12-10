@@ -2117,6 +2117,7 @@ pub async fn create_post(
     input.short_links = Some(input.short_links.unwrap_or(a.team.short_links));
     let made = async {
         let queued = input.queue;
+        let queue_slot = input.queue_slot;
         if queued && input.scheduled_at.is_some() {
             return Ok(queue_with_time());
         }
@@ -2143,7 +2144,7 @@ pub async fn create_post(
             }
             Err(res) => return Ok(res),
         };
-        if queued && !queue::has_slots(&app.db, set, input.queue_slot).await? {
+        if queued && !queue::has_slots(&app.db, set, queue_slot).await? {
             return Ok(queue_empty());
         }
         let mut checks = examine(app, a, set, vec![input], validate_only).await?;
@@ -2155,7 +2156,7 @@ pub async fn create_post(
         }
         let txn = app.db.begin().await?;
         if queued {
-            let Some(at) = queue::pick(&txn, set, input.queue_slot).await? else {
+            let Some(at) = queue::pick(&txn, set, queue_slot).await? else {
                 return Ok(queue_empty());
             };
             checks[0].input.scheduled_at = Some(at.fixed_offset());
