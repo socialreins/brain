@@ -157,6 +157,7 @@ mod m20270171_000001_team_nav_counts;
 mod m20270172_000001_ai_reply_emojis;
 mod m20270173_000001_account_post_default;
 mod m20270174_000001_queue_slot_kinds;
+mod m20270175_000001_automation_30_accounts;
 mod url_numbers;
 
 pub struct Migrator;
@@ -322,6 +323,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20270172_000001_ai_reply_emojis::Migration),
             Box::new(m20270173_000001_account_post_default::Migration),
             Box::new(m20270174_000001_queue_slot_kinds::Migration),
+            Box::new(m20270175_000001_automation_30_accounts::Migration),
             // inject-above (do not remove this comment)
         ]
     }
