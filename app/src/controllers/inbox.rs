@@ -205,7 +205,8 @@ pub struct Item {
     /// (Bluesky today); `null` when neither is known (a YouTube comment has `video` instead).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub post: Option<PostSummary>,
-    /// YouTube replies: the comment it answers, while it is still kept; `null` otherwise.
+    /// A reply to a comment or mention of the same account: the comment it answers, while it is still kept, with whether
+    /// it was answered and liked from here, so a reply is read in its context. `null` for a comment on the post itself.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<ReplyTo>,
     /// Facebook and Instagram DMs: until when Meta takes a reply; `null` for any other item.
@@ -269,11 +270,16 @@ pub struct PostSummary {
     pub url: Option<String>,
 }
 
-/// The YouTube comment a reply answers.
+/// The comment a reply answers.
 #[derive(Serialize, ToSchema, Clone)]
 pub struct ReplyTo {
+    pub id: Uuid,
     pub author_name: Option<String>,
     pub text: String,
+    /// When it was first answered from here; `null` while nobody has.
+    pub replied_at: Option<DateTime<FixedOffset>>,
+    /// Facebook and Instagram: whether the account liked it from the inbox.
+    pub liked: bool,
 }
 
 /// What was done to a Facebook or Instagram comment from the inbox, and what may be.
@@ -743,18 +749,18 @@ async fn last_messages(
     Ok(latest.into_iter().map(|(a, p, t)| ((a, p), t)).collect())
 }
 
-/// The videos (by id) and parent comments (by account and id) the YouTube items in `rows` sit under.
-async fn youtube_context(
+/// The videos (by id) the YouTube items in `rows` sit under, and the parent comments (by account and id) that the
+/// replies among `rows` answer, on any network.
+async fn thread_context(
     db: &impl ConnectionTrait,
     rows: &[inbox_items::Model],
 ) -> Result<(HashMap<String, Video>, HashMap<(Uuid, String), ReplyTo>), DbErr> {
     let yt: Vec<&inbox_items::Model> = rows.iter().filter(|i| i.platform == "youtube").collect();
-    if yt.is_empty() {
-        return Ok(Default::default());
-    }
     let ids: Vec<String> = yt.iter().filter_map(|i| i.root_remote_id.clone()).collect();
-    let videos = db
-        .query_all_raw(sql(
+    let videos = if yt.is_empty() {
+        HashMap::new()
+    } else {
+        db.query_all_raw(sql(
             "SELECT video_id, title, thumbnail FROM youtube_videos WHERE video_id = ANY($1)",
             vec![ids.into()],
         ))
@@ -771,9 +777,11 @@ async fn youtube_context(
             };
             Ok((id, video))
         })
-        .collect::<Result<_, DbErr>>()?;
-    let replies: Vec<&&inbox_items::Model> = yt
+        .collect::<Result<_, DbErr>>()?
+    };
+    let replies: Vec<&inbox_items::Model> = rows
         .iter()
+        .filter(|i| matches!(i.kind.as_str(), "comment" | "mention"))
         .filter(|i| i.parent_remote_id.is_some() && i.parent_remote_id != i.root_remote_id)
         .collect();
     let parents = if replies.is_empty() {
@@ -788,13 +796,17 @@ async fn youtube_context(
                 inbox_items::Column::RemoteId
                     .is_in(replies.iter().filter_map(|i| i.parent_remote_id.clone())),
             )
+            .filter(inbox_items::Column::Kind.is_in(["comment", "mention"]))
             .all(db)
             .await?
             .into_iter()
             .map(|p| {
                 let to = ReplyTo {
+                    id: p.id,
                     author_name: p.author_name.or(p.author_handle),
                     text: p.text,
+                    replied_at: p.replied_at,
+                    liked: p.moderation["liked"].as_bool() == Some(true),
                 };
                 ((p.social_account_id, p.remote_id), to)
             })
@@ -925,7 +937,7 @@ pub(super) async fn items_json(
 ) -> Result<Vec<Item>, DbErr> {
     let mut held = held_by(db, &rows).await?;
     let last = last_messages(db, &rows).await?;
-    let (videos, parents) = youtube_context(db, &rows).await?;
+    let (videos, parents) = thread_context(db, &rows).await?;
     let (by_post, by_root) = post_context(db, &rows).await?;
     let tags = tags_of(db, rows.iter().filter_map(|i| i.contact_id)).await?;
     let contacts =
