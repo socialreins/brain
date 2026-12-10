@@ -71,6 +71,10 @@ pub struct Config {
     /// `TRUST_PROXY=true` only behind a proxy that sets `X-Forwarded-For` (Railway). Off by
     /// default: a client could otherwise spoof the header to dodge the rate limit.
     pub trust_proxy: bool,
+    /// `TERMS_REQUIRED` (default `true`): ask each person to accept the Terms of Service and Privacy
+    /// Policy before using the app. A private self-host sets `false`: the text is the hosted
+    /// service's, so brain then leaves `terms` out of the person's record and the web app lets them in.
+    pub terms_required: bool,
     /// `BRAIN_URL`: this API's public base URL, used in emailed links. No trailing slash.
     pub brain_url: String,
     /// `WEB_URL`: the web app's public base URL, where sign-in lands. An `http://` URL turns
@@ -297,6 +301,11 @@ impl Config {
                 .or_else(|| var("GIT_COMMIT"))
                 .unwrap_or_else(|| "dev".into()),
             trust_proxy: flag("TRUST_PROXY")?,
+            terms_required: match var("TERMS_REQUIRED").as_deref() {
+                None | Some("true") => true,
+                Some("false") => false,
+                Some(_) => return Err("TERMS_REQUIRED: expected true or false".into()),
+            },
             brain_url: base_url("BRAIN_URL", var("BRAIN_URL"), "http://localhost:8080")?,
             web_url,
             short_link_base,

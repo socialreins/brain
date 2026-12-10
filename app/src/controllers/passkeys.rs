@@ -277,7 +277,7 @@ async fn login_finish(
         Err(e) => return internal(e, "user lookup"),
     };
     match start_session(&app, user.id).await {
-        Ok(cookie) => ([(header::SET_COOKIE, cookie)], user_json(&user)).into_response(),
+        Ok(cookie) => ([(header::SET_COOKIE, cookie)], user_json(&app, &user)).into_response(),
         Err(e) => internal(e, "session insert"),
     }
 }

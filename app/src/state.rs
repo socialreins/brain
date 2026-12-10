@@ -13,6 +13,8 @@ pub struct AppState {
     pub git_commit: String,
     /// `TRUST_PROXY`: take the client IP from `X-Forwarded-For` (see `rate_limit::ClientIp`).
     pub trust_proxy: bool,
+    /// `TERMS_REQUIRED`: whether sign-in asks for the Terms (`Config::terms_required`).
+    pub terms_required: bool,
     /// Per-IP limit on `POST /v1/waitlist`.
     pub waitlist_limiter: Arc<RateLimiter>,
     /// Per-IP limit shared by `POST /auth/link` and `POST /auth/magic`.
@@ -143,6 +145,7 @@ impl AppState {
             db,
             git_commit: config.git_commit.clone(),
             trust_proxy: config.trust_proxy,
+            terms_required: config.terms_required,
             waitlist_limiter: Arc::new(RateLimiter::per_minute("waitlist", 10)),
             magic_link_limiter: Arc::new(RateLimiter::per_minute("magic-link", 5)),
             login_limiter: Arc::new(RateLimiter::per_minute("login", 10)),

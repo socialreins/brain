@@ -502,7 +502,13 @@ async fn redeem(
         Err(e) => return internal(e, "sign-in user"),
     };
     match start_session(&app, user.id).await {
-        Ok(cookie) => ([(header::SET_COOKIE, cookie)], Redirect::to(&app.web_url)).into_response(),
+        // Into the app: `_` stands for "my team" and the web app swaps in the real address. The web
+        // root is the marketing page, which a signed-in person does not want to land on.
+        Ok(cookie) => (
+            [(header::SET_COOKIE, cookie)],
+            Redirect::to(&format!("{}/t/_/home", app.web_url)),
+        )
+            .into_response(),
         Err(e) => internal(e, "session insert"),
     }
 }
@@ -725,14 +731,20 @@ pub(crate) fn terms_json(user: &users::Model) -> serde_json::Value {
 }
 
 /// The public fields of `user`, as `GET /auth/me` returns them.
-pub(crate) fn user_json(user: &users::Model) -> Json<serde_json::Value> {
-    Json(json!({
+///
+/// `terms` is left out when `TERMS_REQUIRED=false` (a private self-host): the web app reads a missing
+/// `terms` as "nothing to accept" and lets the person in.
+pub(crate) fn user_json(app: &AppState, user: &users::Model) -> Json<serde_json::Value> {
+    let mut body = json!({
         "id": user.id,
         "email": user.email,
         "name": user.name,
         "username": user.username,
-        "terms": terms_json(user),
-    }))
+    });
+    if app.terms_required {
+        body["terms"] = terms_json(user);
+    }
+    Json(body)
 }
 
 /// The user, plus `current_team` `{id, name, code, role}` and `is_admin` (in `ADMIN_EMAILS`).
@@ -751,7 +763,7 @@ async fn me(State(app): State<AppState>, headers: HeaderMap, t: teams::InTeam) -
 }
 
 fn me_json(app: &AppState, user: &users::Model, t: &teams::InTeam) -> Response {
-    let Json(mut body) = user_json(user);
+    let Json(mut body) = user_json(app, user);
     body["current_team"] = json!(teams::team_json(&t.team, t.role));
     body["is_admin"] = super::waitlist::is_admin(app, &user.email).into();
     Json(body).into_response()
