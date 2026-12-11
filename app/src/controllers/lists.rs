@@ -70,15 +70,18 @@ pub struct ListDetail {
     pub list: PostList,
     pub items: Vec<Item>,
     /// The list's playlist on each account of its set (a team-wide list: of the team), made by
-    /// itself the first time a post of the list publishes there.
+    /// itself as soon as a post of the list is scheduled there.
     pub playlists: Vec<Playlist>,
 }
 
 #[derive(Serialize, ToSchema)]
 pub struct Item {
     pub post_id: Uuid,
-    /// 1-based: the post is "Part N" of the list.
+    /// 1-based: the post is the Nth post of the list.
     pub position: i64,
+    /// 1-based: "Part N" of the list. A list of posts for several networks holds one post per
+    /// network and part, so this counts the post among those of its own network.
+    pub part: i64,
     pub post: Post,
 }
 
@@ -90,6 +93,8 @@ pub struct ListRef {
     pub number: i64,
     pub name: String,
     pub position: i64,
+    /// "Part N": the post's place among the list's posts of its own network, from 1.
+    pub part: i64,
     /// Where the post stands in the list's playlists: one entry per account it is published on
     /// whose network has playlists.
     pub playlists: Vec<InPlaylist>,
@@ -225,6 +230,7 @@ struct Placed {
     name: String,
     post_id: Uuid,
     position: i64,
+    part: i64,
 }
 
 /// The seen items of list `list`, or of every live list holding one of `posts`, numbered from 1
@@ -236,9 +242,10 @@ async fn placed(
     posts: Option<&[Uuid]>,
 ) -> Result<Vec<Placed>, DbErr> {
     let sql = format!(
-        "SELECT list_id, number, name, post_id, position FROM ( \
+        "SELECT list_id, number, name, post_id, position, part FROM ( \
            SELECT i.list_id, l.number, l.name, l.created_at, i.post_id, \
-             row_number() OVER (PARTITION BY i.list_id ORDER BY i.position) AS position \
+             row_number() OVER (PARTITION BY i.list_id ORDER BY i.position) AS position, \
+             row_number() OVER (PARTITION BY i.list_id, p.platform ORDER BY i.position) AS part \
            {JOINS} \
            WHERE l.team_id = $1 AND l.deleted_at IS NULL AND {SEEN} \
              AND ($3::uuid IS NULL OR i.list_id = $3) \
@@ -268,6 +275,7 @@ async fn placed(
                 name: r.try_get("", "name")?,
                 post_id: r.try_get("", "post_id")?,
                 position: r.try_get("", "position")?,
+                part: r.try_get("", "part")?,
             })
         })
         .collect()
@@ -298,6 +306,7 @@ pub(crate) async fn lists_of(
             number: p.number,
             name: p.name,
             position: p.position,
+            part: p.part,
             playlists: held.remove(&(p.list_id, p.post_id)).unwrap_or_default(),
         });
     }
@@ -410,6 +419,7 @@ async fn detail(
             by_id.remove(&p.post_id).map(|post| Item {
                 post_id: p.post_id,
                 position: p.position,
+                part: p.part,
                 post,
             })
         })
