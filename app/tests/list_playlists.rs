@@ -444,6 +444,52 @@ async fn a_scheduled_post_gets_its_list_the_playlist_before_any_video_publishes(
 
 #[tokio::test]
 #[serial]
+async fn part_counts_a_post_among_those_of_its_own_network() {
+    let e = env().await;
+    e.post(None).await;
+    // A Bluesky post between two YouTube ones: it is the list's second post, and its first Part.
+    let (team, set) = (e.team, e.set);
+    let other = Uuid::now_v7();
+    e.sql(&format!(
+        "INSERT INTO posts (id, team_id, social_set_id, platform, status) \
+         VALUES ('{other}', '{team}', '{set}', 'bluesky', 'draft')"
+    ))
+    .await;
+    let path = format!("/v1/lists/{}/posts", e.list);
+    let added = e.send(Method::POST, &path, json!({"post_id": other})).await;
+    assert_eq!(added.status_code(), 200, "{}", added.text());
+    e.post(None).await;
+    let d = e.detail().await;
+    let seen: Vec<(i64, i64, String)> = d["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["position"].as_i64().unwrap(),
+                i["part"].as_i64().unwrap(),
+                i["post"]["platform"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (1, 1, "youtube".to_owned()),
+            (2, 1, "bluesky".to_owned()),
+            (3, 2, "youtube".to_owned())
+        ]
+    );
+    // The post says the same.
+    let on_post = &d["items"][2]["post"]["lists"][0];
+    assert_eq!(
+        (&on_post["position"], &on_post["part"]),
+        (&json!(3), &json!(2))
+    );
+}
+
+#[tokio::test]
+#[serial]
 async fn a_lost_answer_never_makes_a_second_playlist_or_item() {
     let e = env().await;
     e.post(Some("vidA")).await;

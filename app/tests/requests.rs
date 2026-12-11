@@ -10202,6 +10202,9 @@ mod teams {
                 assert_eq!(made[0]["lists"][0]["position"], 1);
                 assert_eq!(made[1]["platform"], "linkedin");
                 assert_eq!(made[1]["lists"][0]["position"], 2);
+                // "Part" counts a post among those of its own network: one each, so both are Part 1.
+                assert_eq!(made[0]["lists"][0]["part"], 1);
+                assert_eq!(made[1]["lists"][0]["part"], 1);
                 let skipped = g["skipped"].as_array().unwrap();
                 assert_eq!(skipped.len(), 1, "{g}");
                 assert_eq!(skipped[0]["platform"], "x");
@@ -43503,7 +43506,7 @@ mod teams {
                         .json::<Value>()["number"]
                         .clone();
                     let want = json!([{"id": list, "number": number, "name": "Series",
-                        "position": 2, "playlists": []}]);
+                        "position": 2, "part": 2, "playlists": []}]);
                     assert_eq!(post_lists(&s, &team, &p2).await, want);
                     let all = bearer(&s, Method::GET, "/v1/posts", &team)
                         .await
