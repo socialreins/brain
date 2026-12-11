@@ -408,7 +408,12 @@ async fn a_scheduled_post_gets_its_list_the_playlist_before_any_video_publishes(
     e.tick().await;
     assert_eq!(e.mock.writes(), 0);
     assert_eq!(e.playlist().await["status"], "pending");
-    // Once it is scheduled the playlist is made, empty, and has its address.
+    // Once it is scheduled the playlist is made, empty, and has its address. Publishing makes the
+    // post's targets only when it is queued, so a scheduled post has none yet.
+    e.sql(&format!(
+        "DELETE FROM post_targets WHERE post_id = '{first}'"
+    ))
+    .await;
     e.sql(&format!(
         "UPDATE posts SET status = 'scheduled', scheduled_at = now() + interval '3 days' WHERE id = '{first}'"
     ))
@@ -425,6 +430,12 @@ async fn a_scheduled_post_gets_its_list_the_playlist_before_any_video_publishes(
         )
     );
     // The video that publishes later goes into the same playlist, and nothing is made twice.
+    let account = e.account;
+    e.sql(&format!(
+        "INSERT INTO post_targets (id, post_id, social_account_id, status) \
+         VALUES (gen_random_uuid(), '{first}', '{account}', 'pending')"
+    ))
+    .await;
     e.publish(first, "vidA").await;
     e.tick().await;
     assert_eq!(e.mock.videos("PL1"), ["vidA"]);

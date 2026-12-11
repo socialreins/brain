@@ -82,17 +82,21 @@ const VIDEOS: &str = "FROM post_list_items i \
     JOIN social_accounts a ON a.id = t.social_account_id AND a.team_id = l.team_id \
       AND a.provider = 'youtube'";
 
-/// A post of a list that is waiting to publish on a supported network: `i`, `l`, `p`, `s`, `t`
-/// and `a` joined like `VIDEOS`, but for a target not published yet. Its list gets its playlist
-/// now, so the playlist is there to open before the first video goes out.
+/// A YouTube post of a list that is waiting to publish: `i`, `l`, `p`, `s` and `a` joined like
+/// `VIDEOS`, but for the accounts the post will publish on, found as publishing finds them (the
+/// team's YouTube accounts in the post's set, narrowed to the post's `account_ids` when it names
+/// some): a post has no target until it is queued, so none can be read. Its list gets its
+/// playlist now, so the playlist is there to open before the first video goes out.
 const SCHEDULED: &str = "FROM post_list_items i \
     JOIN post_lists l ON l.id = i.list_id AND l.deleted_at IS NULL \
     JOIN posts p ON p.id = i.post_id AND p.status IN ('scheduled', 'queued') \
+      AND p.platform = 'youtube' \
       AND (l.social_set_id IS NULL OR l.social_set_id = p.social_set_id) \
     JOIN social_sets s ON s.id = p.social_set_id AND s.deleted_at IS NULL \
-    JOIN post_targets t ON t.post_id = p.id AND t.status IN ('pending', 'publishing') \
-    JOIN social_accounts a ON a.id = t.social_account_id AND a.team_id = l.team_id \
-      AND a.provider = 'youtube'";
+    JOIN social_account_social_set m ON m.social_set_id = p.social_set_id \
+    JOIN social_accounts a ON a.id = m.social_account_id AND a.team_id = l.team_id \
+      AND a.provider = 'youtube' \
+      AND (p.account_ids IS NULL OR p.account_ids::jsonb @> to_jsonb(a.id::text))";
 
 /// The playlist of a list on one account, as the list shows it.
 #[derive(Serialize, ToSchema, Debug, PartialEq, Eq)]
