@@ -913,6 +913,42 @@ pub fn moderations(item: &inbox_items::Model) -> Vec<&'static str> {
     can
 }
 
+/// The link to one Instagram comment itself: the post's link (kept as `permalink`) with `/c/<id>/`.
+/// Only a comment made directly on the post gets one; a reply to a comment keeps the post's link.
+pub fn instagram_comment_link(item: &inbox_items::Model) -> Option<String> {
+    comment_link(
+        &item.platform,
+        &item.kind,
+        item.permalink.as_deref()?,
+        &item.remote_id,
+        (
+            item.parent_remote_id.as_deref(),
+            item.root_remote_id.as_deref(),
+        ),
+    )
+}
+
+fn comment_link(
+    platform: &str,
+    kind: &str,
+    permalink: &str,
+    comment: &str,
+    (parent, root): (Option<&str>, Option<&str>),
+) -> Option<String> {
+    let post = permalink.split(['?', '#']).next()?.trim_end_matches('/');
+    let on_a_post = ["/p/", "/reel/", "/tv/"]
+        .iter()
+        .any(|k| post.starts_with("https://www.instagram.com/") && post.contains(k));
+    let top_level = parent.is_some() && parent == root;
+    (platform == "instagram"
+        && kind == "comment"
+        && on_a_post
+        && top_level
+        && !comment.is_empty()
+        && comment.bytes().all(|b| b.is_ascii_digit()))
+    .then(|| format!("{post}/c/{comment}/"))
+}
+
 /// Whether a reaction can be put on this item: a person's DM on Facebook or Instagram.
 pub fn reactable(item: &inbox_items::Model) -> bool {
     item.kind == "dm" && matches!(item.platform.as_str(), "facebook" | "instagram")
@@ -2195,6 +2231,76 @@ pub async fn send(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_instagram_comment_links_to_itself_under_its_post() {
+        let top = (Some("179"), Some("179"));
+        let link = |p, k, u, c, ids| comment_link(p, k, u, c, ids);
+        assert_eq!(
+            link(
+                "instagram",
+                "comment",
+                "https://www.instagram.com/p/Cx1/",
+                "1790012",
+                top
+            )
+            .as_deref(),
+            Some("https://www.instagram.com/p/Cx1/c/1790012/")
+        );
+        assert_eq!(
+            link(
+                "instagram",
+                "comment",
+                "https://www.instagram.com/reel/Cx1/?igsh=a",
+                "1790012",
+                top
+            )
+            .as_deref(),
+            Some("https://www.instagram.com/reel/Cx1/c/1790012/")
+        );
+        // A reply to a comment, another network, a DM or a non-numeric id keep the plain link.
+        let nested = (Some("1790011"), Some("179"));
+        assert!(link(
+            "instagram",
+            "comment",
+            "https://www.instagram.com/p/Cx1/",
+            "1790012",
+            nested
+        )
+        .is_none());
+        assert!(link(
+            "facebook",
+            "comment",
+            "https://www.instagram.com/p/Cx1/",
+            "1790012",
+            top
+        )
+        .is_none());
+        assert!(link(
+            "instagram",
+            "dm",
+            "https://www.instagram.com/p/Cx1/",
+            "1790012",
+            top
+        )
+        .is_none());
+        assert!(link(
+            "instagram",
+            "comment",
+            "https://www.instagram.com/p/Cx1/",
+            "abc",
+            top
+        )
+        .is_none());
+        assert!(link(
+            "instagram",
+            "comment",
+            "https://example.com/p/Cx1/",
+            "1790012",
+            top
+        )
+        .is_none());
+    }
+
     use super::*;
     use serde_json::json;
 
