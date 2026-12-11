@@ -2,7 +2,9 @@
 //! check a bot token and a chat (`getMe`, `getChat`, `getChatMember`), send a post (`sendMessage`,
 //! `sendPhoto`, `sendVideo`, `sendMediaGroup`) and delete one (`deleteMessage`). There is no
 //! OAuth and no app of ours: the token of a bot that may post in the chat is the proof of
-//! control (decision 0036 in ArchBoss).
+//! control (decision 0036 in ArchBoss). The inbox (decision 0045) adds `setWebhook`,
+//! `deleteWebhook`, a reply (`sendMessage` with `reply_parameters`) and a reaction
+//! (`setMessageReaction`).
 //!
 //! The Bot API carries the token in the path of every call (`/bot<token>/<method>`), so nothing
 //! here ever logs, returns or stores an address: request errors are logged `without_url`, and
@@ -14,7 +16,7 @@ use std::time::Duration;
 use reqwest::multipart;
 use serde_json::{json, Value};
 
-use super::bluesky::PostError;
+use super::bluesky::{InboxError, PostError};
 use crate::media::Blob;
 
 /// The Bot API. `TELEGRAM_API_URL` (`config.rs`) names another one, a local Bot API server.
@@ -299,6 +301,55 @@ fn send_error(e: CallError, step: &str) -> PostError {
         )),
         CallError::Refused(r) if r.status == 429 => failed(super::unsent(limited(&r), true)),
         CallError::Refused(r) => refusal(&r, step),
+    }
+}
+
+/// What a refused webhook call means.
+fn webhook_error(e: CallError) -> Error {
+    match e {
+        CallError::NoAnswer { .. } => Error::Unreachable,
+        CallError::Refused(r) if matches!(r.status, 401 | 404) => Error::InvalidToken,
+        CallError::Refused(r) if r.status == 429 => Error::RateLimited,
+        CallError::Refused(_) => Error::Failed,
+    }
+}
+
+/// What a failed reply or reaction means for the person. A removed or restricted bot, and a
+/// token Telegram no longer knows, need the chat connected again; a person who blocked the bot
+/// does not.
+fn inbox_error(e: CallError) -> InboxError {
+    match e {
+        CallError::NoAnswer { sure: true } => {
+            InboxError::Telegram("Telegram could not be reached. Nothing was sent.".into())
+        }
+        CallError::NoAnswer { sure: false } => InboxError::Telegram(
+            "Telegram did not answer; it may have been sent, check the chat.".into(),
+        ),
+        CallError::Refused(r) => {
+            let said = r.said.to_ascii_lowercase();
+            if said.contains("blocked by the user") || said.contains("user is deactivated") {
+                return InboxError::Telegram(
+                    "This person blocked the bot or left Telegram, so nothing was sent.".into(),
+                );
+            }
+            if said.contains("chat not found") || said.contains("have no rights to send") {
+                return InboxError::Telegram(
+                    "Telegram will not let the bot write there (it was removed, or lost its \
+                     right to send). Nothing was sent."
+                        .into(),
+                );
+            }
+            if matches!(r.status, 401 | 403 | 404) || no_rights(&r) {
+                return InboxError::TelegramReconnect;
+            }
+            if r.status == 429 {
+                return InboxError::RateLimited;
+            }
+            if r.said.is_empty() {
+                return InboxError::Telegram(format!("Telegram refused it (HTTP {}).", r.status));
+            }
+            InboxError::Telegram(format!("Telegram said: {}.", r.said.trim_end_matches('.')))
+        }
     }
 }
 
@@ -689,6 +740,102 @@ impl Telegram {
         Err(refusal(&r, "Delete"))
     }
 
+    /// Points the bot's webhook at `url`: Telegram sends `allowed` update kinds there with
+    /// `secret` in `X-Telegram-Bot-Api-Secret-Token`. A bot has one webhook, so this replaces
+    /// any other. `Error::InvalidToken` for a token Telegram does not know.
+    pub async fn set_webhook(
+        &self,
+        token: &str,
+        url: &str,
+        secret: &str,
+        allowed: &[&str],
+    ) -> Result<(), Error> {
+        let body = json!({
+            "url": url,
+            "secret_token": secret,
+            "allowed_updates": allowed,
+            "drop_pending_updates": false,
+            "max_connections": 20,
+        });
+        self.ask(token, "setWebhook", body)
+            .await
+            .map(|_| ())
+            .map_err(webhook_error)
+    }
+
+    /// Takes the webhook away, so Telegram sends nothing more. Updates not yet fetched stay
+    /// with Telegram (`drop_pending_updates` false).
+    pub async fn delete_webhook(&self, token: &str) -> Result<(), Error> {
+        self.ask(
+            token,
+            "deleteWebhook",
+            json!({ "drop_pending_updates": false }),
+        )
+        .await
+        .map(|_| ())
+        .map_err(webhook_error)
+    }
+
+    /// The discussion group linked to a channel (`getChat`'s `linked_chat_id`), none for a chat
+    /// that has none and when Telegram cannot be asked.
+    pub async fn linked_chat(&self, token: &str, chat_id: i64) -> Option<i64> {
+        let found = self
+            .ask(token, "getChat", json!({ "chat_id": chat_id }))
+            .await
+            .ok()?;
+        found["linked_chat_id"].as_i64().filter(|id| *id != 0)
+    }
+
+    /// Sends plain text to `chat_id`, as a reply to message `reply_to` when given (sent as a
+    /// plain message if that message is gone). The id of the message made. Never retried by
+    /// the caller after an answer: a repeat could answer twice.
+    pub async fn send_message(
+        &self,
+        token: &str,
+        chat_id: i64,
+        text: &str,
+        reply_to: Option<i64>,
+    ) -> Result<i64, InboxError> {
+        let mut body = json!({ "chat_id": chat_id, "text": text });
+        if let Some(id) = reply_to {
+            body["reply_parameters"] =
+                json!({ "message_id": id, "allow_sending_without_reply": true });
+        }
+        let sent = self
+            .ask(token, "sendMessage", body)
+            .await
+            .map_err(inbox_error)?;
+        sent["message_id"]
+            .as_i64()
+            .filter(|id| *id > 0)
+            .ok_or_else(|| {
+                InboxError::Telegram(
+                    "Telegram took the message but named none: it may be sent, check the chat."
+                        .into(),
+                )
+            })
+    }
+
+    /// Sets the bot's one reaction on a message, or takes it back with `None`
+    /// (`setMessageReaction`). The bot must be allowed to react in the chat.
+    pub async fn set_reaction(
+        &self,
+        token: &str,
+        chat_id: i64,
+        message_id: i64,
+        emoji: Option<&str>,
+    ) -> Result<(), InboxError> {
+        let reaction: Vec<Value> = emoji
+            .map(|e| json!({ "type": "emoji", "emoji": e }))
+            .into_iter()
+            .collect();
+        let body = json!({ "chat_id": chat_id, "message_id": message_id, "reaction": reaction });
+        self.ask(token, "setMessageReaction", body)
+            .await
+            .map(|_| ())
+            .map_err(inbox_error)
+    }
+
     /// Deletes every message of a saved post (`message_ids`), the newest first. Telegram's
     /// refusal (a message older than 48 hours, a right the bot lost) is the error, never
     /// swallowed; a repeat after a partial delete finds the rest gone and goes on.
@@ -711,6 +858,53 @@ impl Telegram {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn denied(status: u16, said: &str) -> CallError {
+        CallError::Refused(Refusal {
+            status,
+            said: said.into(),
+            retry_after: None,
+            migrated: false,
+        })
+    }
+
+    #[test]
+    fn a_refused_reply_says_who_must_do_what() {
+        let code = |e: CallError| inbox_error(e).code();
+        // A person who blocked the bot is theirs; a bot that lost the chat must be connected again.
+        assert_eq!(
+            code(denied(403, "bot was blocked by the user")),
+            "telegram_failed"
+        );
+        assert_eq!(
+            code(denied(403, "bot was kicked from the supergroup chat")),
+            "telegram_reconnect_required"
+        );
+        assert_eq!(code(denied(401, "")), "telegram_reconnect_required");
+        assert_eq!(code(denied(429, "Too Many Requests")), "rate_limited");
+        assert_eq!(code(denied(400, "REACTION_INVALID")), "telegram_failed");
+        assert_eq!(code(CallError::NoAnswer { sure: false }), "telegram_failed");
+        assert!(inbox_error(denied(403, "bot was blocked by the user"))
+            .message()
+            .contains("blocked the bot"));
+    }
+
+    #[test]
+    fn a_webhook_refusal_is_a_bad_token_a_limit_or_a_failure() {
+        assert_eq!(
+            webhook_error(denied(401, "Unauthorized")),
+            Error::InvalidToken
+        );
+        assert_eq!(webhook_error(denied(429, "")), Error::RateLimited);
+        assert_eq!(
+            webhook_error(denied(400, "bad webhook: HTTPS url must be provided")),
+            Error::Failed
+        );
+        assert_eq!(
+            webhook_error(CallError::NoAnswer { sure: true }),
+            Error::Unreachable
+        );
+    }
 
     const TOKEN: &str = "123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11";
 

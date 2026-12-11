@@ -54,6 +54,7 @@ pub mod tasks;
 pub mod team_slugs;
 pub mod teams;
 pub mod telegram;
+pub mod telegram_webhook;
 pub mod testimonials;
 pub mod threads;
 pub mod threads_webhook;
@@ -285,6 +286,7 @@ pub fn router(state: AppState, config: &Config) -> Router {
         .merge(x::routes())
         .merge(meta::routes())
         .merge(meta_webhook::routes())
+        .merge(telegram_webhook::routes())
         .merge(threads_webhook::routes())
         .merge(stripe::routes())
         .merge(media::routes())

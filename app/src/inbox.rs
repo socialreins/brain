@@ -1522,6 +1522,8 @@ pub fn fits_on(platform: &str, via: Via, text: &str) -> bool {
         ("youtube", Via::Dm) => false,
         ("linkedin", Via::Public) => some && chars <= crate::connectors::linkedin::COMMENT_MAX,
         ("linkedin", Via::Dm) => false,
+        // Telegram counts characters of the text it takes (4096), in a chat or a group alike.
+        ("telegram", _) => some && chars <= 4096,
         _ => fits(via, text),
     }
 }
@@ -1664,7 +1666,7 @@ async fn send_inner(
     if !meta
         && !matches!(
             account.provider.as_str(),
-            "bluesky" | "x" | "threads" | "youtube" | "linkedin"
+            "bluesky" | "x" | "threads" | "youtube" | "linkedin" | "telegram"
         )
     {
         return Ok(Err(InboxError::Invalid("unsupported_platform")));
@@ -1703,6 +1705,8 @@ async fn send_inner(
         crate::youtube_inbox::send(app, account, item, text).await
     } else if account.provider == "linkedin" {
         crate::linkedin_inbox::send(app, account, item, text).await
+    } else if account.provider == "telegram" {
+        crate::telegram_inbox::send(app, account, item, text).await
     } else {
         send_bluesky(app, account, item, (via, text, skip), images).await
     };
@@ -1717,7 +1721,13 @@ async fn send_inner(
         Ok(id) => id,
         Err(e) => {
             // A refused password is the account's state, not this send's: say so everywhere.
-            if matches!(e, InboxError::Reconnect | InboxError::ThreadsReconnect) && !meta {
+            if matches!(
+                e,
+                InboxError::Reconnect
+                    | InboxError::ThreadsReconnect
+                    | InboxError::TelegramReconnect
+            ) && !meta
+            {
                 crate::expiry::flag_reconnect(&app.db, account.id).await;
             }
             return Ok(Err(e));

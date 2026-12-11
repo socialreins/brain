@@ -3270,7 +3270,12 @@ async fn react_item(
     if !app.moderate_limiter.hit(&app.db, t.current.0.id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
-    match meta_inbox::react(&app, &account, &item, emoji).await {
+    let done = if item.platform == "telegram" {
+        crate::telegram_inbox::react(&app, &account, &item, emoji).await
+    } else {
+        meta_inbox::react(&app, &account, &item, emoji).await
+    };
+    match done {
         Ok(Ok(())) => {}
         Ok(Err(e)) => return send_error(&e),
         Err(e) => return internal(e, "inbox reaction"),

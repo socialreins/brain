@@ -859,6 +859,11 @@ pub enum InboxError {
     LinkedInReconnect,
     /// LinkedIn refused the call, or could not be reached; what to tell a person.
     LinkedIn(String),
+    /// Telegram no longer knows the bot's token, or the bot lost its place in the chat: connect
+    /// the chat again.
+    TelegramReconnect,
+    /// Telegram refused the call, or could not be reached; what to tell a person.
+    Telegram(String),
 }
 
 impl InboxError {
@@ -887,6 +892,8 @@ impl InboxError {
             Self::YouTube(_) => "youtube_failed",
             Self::LinkedInReconnect => "linkedin_reconnect_required",
             Self::LinkedIn(_) => "linkedin_failed",
+            Self::TelegramReconnect => "telegram_reconnect_required",
+            Self::Telegram(_) => "telegram_failed",
         }
     }
 
@@ -1047,6 +1054,11 @@ impl InboxError {
                                         missing. Connect the Page again under Accounts."
                 .into(),
             Self::LinkedIn(why) => why.clone(),
+            Self::TelegramReconnect => "Telegram does not accept the bot's token any more, or the \
+                                        bot was removed from the chat. Connect the chat again \
+                                        under Accounts."
+                .into(),
+            Self::Telegram(why) => why.clone(),
         }
     }
 }
