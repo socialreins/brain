@@ -2,7 +2,10 @@
 //! with a random 96-bit nonce per value. A sealed value is `key id (1 byte) || nonce || ciphertext
 //! and tag`; the key id is also the associated data, so a later key can be added for rotation.
 //! shortcut: random 96-bit nonces stay safe for about 2^32 values per key; rotate before that.
-use base64::{engine::general_purpose::STANDARD, Engine};
+use base64::{
+    engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
+    Engine,
+};
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
 
 /// The id of the one key in use today (`ENCRYPTION_KEY`).
@@ -12,9 +15,14 @@ const KEY_ID: u8 = 1;
 pub struct Cipher(LessSafeKey);
 
 impl Cipher {
-    /// 32 bytes, standard base64 (`openssl rand -base64 32`). `None` for anything else.
+    /// 32 bytes, base64 (`openssl rand -base64 32`). The URL-safe alphabet and a missing `=` tail are taken too,
+    /// since hosting templates generate keys in those forms (CloudPloy's `{{secret}}` is 32 bytes of base64url).
+    /// `None` for anything else.
     pub fn from_base64(key: &str) -> Option<Self> {
-        let bytes = STANDARD.decode(key.trim()).ok()?;
+        let key = key.trim();
+        let bytes = [STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD]
+            .iter()
+            .find_map(|engine| engine.decode(key).ok())?;
         // `UnboundKey::new` refuses any length but 32.
         let key = UnboundKey::new(&AES_256_GCM, &bytes).ok()?;
         Some(Self(LessSafeKey::new(key)))
@@ -54,6 +62,10 @@ impl Cipher {
 #[cfg(test)]
 mod tests {
     use super::Cipher;
+    use base64::{
+        engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+        Engine,
+    };
 
     const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
 
@@ -89,6 +101,28 @@ mod tests {
         assert!(Cipher::from_base64(&format!(" {KEY}\n")).is_some());
         assert!(Cipher::from_base64("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHg==").is_none());
         assert!(Cipher::from_base64("not base64!").is_none());
+        // 31 bytes and 33 bytes are refused in every form.
+        assert!(Cipher::from_base64("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwd").is_none());
+        assert!(Cipher::from_base64("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g").is_none());
         assert!(Cipher::from_base64("").is_none());
+    }
+
+    #[test]
+    fn the_url_safe_and_unpadded_forms_of_a_key_are_the_same_key() {
+        // 0xfb 0xff ... gives `+` and `/` in standard base64 and `-` and `_` in the URL-safe form.
+        let bytes: Vec<u8> = (0..32u8)
+            .map(|i| if i % 2 == 0 { 0xfb } else { 0xff })
+            .collect();
+        let standard = STANDARD.encode(&bytes);
+        let url = URL_SAFE_NO_PAD.encode(&bytes);
+        assert!(standard.contains('+') || standard.contains('/'));
+        assert!(url.contains('-') || url.contains('_'));
+        assert_eq!(url.len(), 43);
+        let a = Cipher::from_base64(&standard).unwrap();
+        let b = Cipher::from_base64(&url).unwrap();
+        let c = Cipher::from_base64(standard.trim_end_matches('=')).unwrap();
+        let sealed = a.encrypt(b"token");
+        assert_eq!(b.decrypt(&sealed).as_deref(), Some(&b"token"[..]));
+        assert_eq!(c.decrypt(&sealed).as_deref(), Some(&b"token"[..]));
     }
 }
