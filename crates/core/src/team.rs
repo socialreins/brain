@@ -99,6 +99,7 @@ pub const RESERVED_SLUGS: &[&str] = &[
     "bio",
     "bluesky",
     "blog",
+    "brain-proxy",
     "broadcasts",
     "bytech",
     "calendar",
