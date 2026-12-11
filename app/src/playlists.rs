@@ -1,6 +1,7 @@
 //! A list's playlists on the networks. A list has one playlist per connected account of a
-//! network that has playlists (`SUPPORTED`: YouTube today), made the first time a post of the
-//! list publishes there, with the list's name, description and privacy. Every published video of
+//! network that has playlists (`SUPPORTED`: YouTube today), made as soon as a post of the list is
+//! scheduled to publish there (or, failing that, when one publishes), with the list's name,
+//! description and privacy. Every published video of
 //! the list is then put in it in list order, and a renamed or edited list is sent again. Nothing
 //! here is part of publishing: a round (`tick`, every minute) reads what is missing from the
 //! tables, so a failure never fails a post, is kept on the playlist row and is tried again with a
@@ -81,6 +82,18 @@ const VIDEOS: &str = "FROM post_list_items i \
     JOIN social_accounts a ON a.id = t.social_account_id AND a.team_id = l.team_id \
       AND a.provider = 'youtube'";
 
+/// A post of a list that is waiting to publish on a supported network: `i`, `l`, `p`, `s`, `t`
+/// and `a` joined like `VIDEOS`, but for a target not published yet. Its list gets its playlist
+/// now, so the playlist is there to open before the first video goes out.
+const SCHEDULED: &str = "FROM post_list_items i \
+    JOIN post_lists l ON l.id = i.list_id AND l.deleted_at IS NULL \
+    JOIN posts p ON p.id = i.post_id AND p.status IN ('scheduled', 'queued') \
+      AND (l.social_set_id IS NULL OR l.social_set_id = p.social_set_id) \
+    JOIN social_sets s ON s.id = p.social_set_id AND s.deleted_at IS NULL \
+    JOIN post_targets t ON t.post_id = p.id AND t.status IN ('pending', 'publishing') \
+    JOIN social_accounts a ON a.id = t.social_account_id AND a.team_id = l.team_id \
+      AND a.provider = 'youtube'";
+
 /// The playlist of a list on one account, as the list shows it.
 #[derive(Serialize, ToSchema, Debug, PartialEq, Eq)]
 pub struct Playlist {
@@ -88,8 +101,8 @@ pub struct Playlist {
     pub platform: String,
     pub handle: Option<String>,
     pub display_name: Option<String>,
-    /// `created` (the playlist exists, see `url`), `pending` (it is made when the first post of
-    /// the list publishes on this account, or a video is waiting to be added), `failed` (see
+    /// `created` (the playlist exists, see `url`), `pending` (it is made within a minute of a post of
+    /// the list being scheduled on this account, or a video is waiting to be added), `failed` (see
     /// `error`; it is tried again by itself, and `POST .../retry` tries now) or `unsupported`
     /// (the network has no playlists: the list still orders the posts in SocialReins).
     pub status: String,
@@ -262,6 +275,10 @@ async fn take(db: &DatabaseConnection) -> Result<Vec<(Uuid, Uuid)>, DbErr> {
            SELECT DISTINCT i.list_id, a.id AS social_account_id {VIDEOS} \
            WHERE NOT EXISTS (SELECT 1 FROM list_playlist_items x WHERE x.list_id = i.list_id \
              AND x.social_account_id = a.id AND x.post_target_id = t.id) \
+           UNION \
+           SELECT DISTINCT i.list_id, a.id AS social_account_id {SCHEDULED} \
+           WHERE NOT EXISTS (SELECT 1 FROM list_playlists pl WHERE pl.list_id = i.list_id \
+             AND pl.social_account_id = a.id AND pl.remote_id IS NOT NULL) \
            UNION \
            SELECT pl.list_id, pl.social_account_id FROM list_playlists pl \
            JOIN post_lists l ON l.id = pl.list_id AND l.deleted_at IS NULL \

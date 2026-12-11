@@ -401,6 +401,38 @@ async fn a_list_becomes_one_playlist_with_its_videos_in_list_order() {
 
 #[tokio::test]
 #[serial]
+async fn a_scheduled_post_gets_its_list_the_playlist_before_any_video_publishes() {
+    let e = env().await;
+    let first = e.post(None).await;
+    // A draft waits: nothing is made for it.
+    e.tick().await;
+    assert_eq!(e.mock.writes(), 0);
+    assert_eq!(e.playlist().await["status"], "pending");
+    // Once it is scheduled the playlist is made, empty, and has its address.
+    e.sql(&format!(
+        "UPDATE posts SET status = 'scheduled', scheduled_at = now() + interval '3 days' WHERE id = '{first}'"
+    ))
+    .await;
+    e.tick().await;
+    assert_eq!(e.mock.seen("POST", "/youtube/v3/playlists").len(), 1);
+    let p = e.playlist().await;
+    assert_eq!(
+        (&p["status"], &p["videos"], &p["url"]),
+        (
+            &json!("created"),
+            &json!(0),
+            &json!("https://www.youtube.com/playlist?list=PL1")
+        )
+    );
+    // The video that publishes later goes into the same playlist, and nothing is made twice.
+    e.publish(first, "vidA").await;
+    e.tick().await;
+    assert_eq!(e.mock.videos("PL1"), ["vidA"]);
+    assert_eq!(e.mock.playlists.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+#[serial]
 async fn a_lost_answer_never_makes_a_second_playlist_or_item() {
     let e = env().await;
     e.post(Some("vidA")).await;
