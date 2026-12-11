@@ -1059,7 +1059,9 @@ pub(super) async fn items_json(
             id: i.id,
             number: i.number,
             social_account_id: i.social_account_id,
-            remote_url: i.permalink.or_else(|| url_of(&i.remote_id)),
+            remote_url: meta_inbox::instagram_comment_link(&i)
+                .or(i.permalink)
+                .or_else(|| url_of(&i.remote_id)),
             platform: i.platform,
             kind: i.kind,
             remote_id: i.remote_id,
