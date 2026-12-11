@@ -32,6 +32,18 @@ async fn main() -> ExitCode {
     }
 }
 
+/// Listens on every address, IPv6 included. Railway's private network can be IPv6 only, and `::` takes IPv4 too on Linux;
+/// a host with IPv6 switched off (some container setups) cannot bind it, so those get plain IPv4.
+async fn listen(port: u16) -> std::io::Result<tokio::net::TcpListener> {
+    match tokio::net::TcpListener::bind(("::", port)).await {
+        Ok(listener) => Ok(listener),
+        Err(err) => {
+            tracing::info!(%err, "no IPv6 here, listening on IPv4 only");
+            tokio::net::TcpListener::bind(("0.0.0.0", port)).await
+        }
+    }
+}
+
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::from_env()?;
     // Wait for Postgres instead of dying: a restart loop on a down database only fills the logs.
@@ -47,7 +59,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let state = AppState::new(db, &config);
     scheduler::spawn(state.clone());
     let app = controllers::router(state, &config);
-    let listener = tokio::net::TcpListener::bind(("0.0.0.0", config.port)).await?;
+    let listener = listen(config.port).await?;
     let ip_source = if config.trust_proxy {
         "x-forwarded-for, then socket"
     } else {
