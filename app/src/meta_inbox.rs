@@ -631,7 +631,7 @@ pub async fn ingest(app: &AppState, payload: &Value, fresh: &mut Stored) -> Resu
 /// hold is left alone (no item is made for a reaction), and an event older than what is stored
 /// changes nothing. The person's name and handle come from their contact, else from the newest
 /// item they sent this account, so a reader can say who reacted.
-async fn record_reaction(
+pub(crate) async fn record_reaction(
     app: &AppState,
     account: &social_accounts::Model,
     r: &Reacted,
@@ -949,9 +949,15 @@ fn comment_link(
     .then(|| format!("{post}/c/{comment}/"))
 }
 
-/// Whether a reaction can be put on this item: a person's DM on Facebook or Instagram.
+/// Whether a reaction can be put on this item: a person's DM on Facebook or Instagram, or a DM
+/// or comment on Telegram (where Telegram may still refuse: the bot must be allowed to react
+/// in the chat, and only some emoji exist).
 pub fn reactable(item: &inbox_items::Model) -> bool {
-    item.kind == "dm" && matches!(item.platform.as_str(), "facebook" | "instagram")
+    match item.platform.as_str() {
+        "facebook" | "instagram" => item.kind == "dm",
+        "telegram" => matches!(item.kind.as_str(), "dm" | "comment"),
+        _ => false,
+    }
 }
 
 /// The emoji the account reacted to this message with, as kept on the item.

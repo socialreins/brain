@@ -6,14 +6,14 @@
 //! and no log line, and never expires, so nothing renews it. One bot can serve several chats:
 //! each chat is its own account, and connecting a chat again replaces its token.
 use axum::{
-    extract::State,
+    extract::{Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
 };
 use chrono::Utc;
-use sea_orm::ActiveValue::Set;
-use serde::Deserialize;
+use sea_orm::{ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter};
+use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
@@ -29,6 +29,7 @@ use crate::{
     models::social_accounts,
     rate_limit::{daily_refund, daily_reserve, ClientIp},
     state::AppState,
+    telegram_inbox::{self, SwitchError},
 };
 
 /// Daily cap on one user's Telegram connect attempts (`rate_limit::daily_reserve`), refused
@@ -118,6 +119,22 @@ async fn connect_telegram(
             return telegram_error(e);
         }
     };
+    // A reconnect keeps the inbox switch: Telegram still calls the same address with the same
+    // secret, and `meta` is replaced whole below.
+    let inbox = match social_accounts::Entity::find()
+        .filter(social_accounts::Column::TeamId.eq(t.team.id))
+        .filter(social_accounts::Column::Provider.eq("telegram"))
+        .filter(social_accounts::Column::ExternalId.eq(found.chat_id.to_string()))
+        .one(&app.db)
+        .await
+    {
+        // Only for the same bot: another one was never pointed at this address.
+        Ok(old) => old
+            .filter(|a| a.meta["bot_id"].as_i64() == Some(found.bot_id))
+            .map(|a| a.meta["inbox"].clone())
+            .filter(|i| i.is_object()),
+        Err(e) => return internal(e, "telegram account read"),
+    };
     let now = Utc::now().fixed_offset();
     let new_id = Uuid::now_v7();
     let row = social_accounts::ActiveModel {
@@ -131,11 +148,17 @@ async fn connect_telegram(
         avatar_url: Set(None),
         access_token: Set(app.cipher.encrypt(token.as_bytes())),
         token_expires_at: Set(None),
-        meta: Set(serde_json::json!({
-            "chat_type": found.kind,
-            "bot_id": found.bot_id,
-            "bot_username": found.bot_username,
-        })),
+        meta: Set({
+            let mut meta = serde_json::json!({
+                "chat_type": found.kind,
+                "bot_id": found.bot_id,
+                "bot_username": found.bot_username,
+            });
+            if let Some(inbox) = inbox {
+                meta["inbox"] = inbox;
+            }
+            meta
+        }),
         created_by: Set(Some(user_id)),
         created_at: Set(now),
         updated_at: Set(now),
@@ -160,6 +183,70 @@ async fn connect_telegram(
     }
 }
 
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InboxSwitch {
+    pub enabled: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct InboxState {
+    pub enabled: bool,
+}
+
+/// Switches the Inbox on or off for a Telegram chat (decision 0045 in ArchBoss). On, Telegram is
+/// pointed at brain's webhook (`setWebhook`; a bot has one webhook, so another chat of the same
+/// bot is looked after by the same call) and what people write to the bot, and comments in the
+/// channel's discussion group, arrive from then on: Telegram keeps no history, so nothing older
+/// is read. Off, Telegram is told to stop (`deleteWebhook`) unless another chat of the team's
+/// bot still has its inbox on. Owners and admins; off for a new chat. `422
+/// inbox_needs_public_address` when `BRAIN_URL` is not a public `https` address (a private
+/// self-host still publishes); `invalid_token` when Telegram no longer knows the bot;
+/// `404` for an account that is not a Telegram chat of the team.
+#[utoipa::path(put, path = "/connections/{id}/telegram-inbox", tag = "connections",
+    params(("id" = Uuid, Path)), request_body = InboxSwitch,
+    responses((status = 200, body = InboxState), (status = 401, body = Error),
+        (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error),
+        (status = 429, body = Error), (status = 502, body = Error)))]
+async fn set_inbox(
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    Path(id): Path<Uuid>,
+    Body(body): Body<InboxSwitch>,
+) -> Response {
+    if !t.role.manages() {
+        return reply(StatusCode::FORBIDDEN, "forbidden");
+    }
+    let account = match social_accounts::Entity::find_by_id(id)
+        .filter(social_accounts::Column::TeamId.eq(t.team.id))
+        .filter(social_accounts::Column::Provider.eq("telegram"))
+        .one(&app.db)
+        .await
+    {
+        Ok(Some(a)) => a,
+        Ok(None) => return reply(StatusCode::NOT_FOUND, "not_found"),
+        Err(e) => return internal(e, "telegram account read"),
+    };
+    let done = if body.enabled {
+        telegram_inbox::switch_on(&app, &account).await
+    } else {
+        telegram_inbox::switch_off(&app, &account).await
+    };
+    match done {
+        Ok(()) => Json(InboxState {
+            enabled: body.enabled,
+        })
+        .into_response(),
+        Err(SwitchError::NeedsPublicAddress) => reply(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "inbox_needs_public_address",
+        ),
+        Err(SwitchError::Telegram(e)) => telegram_error(e),
+        Err(SwitchError::Db(e)) => internal(e, "telegram inbox switch"),
+    }
+}
+
 pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(connect_telegram))
+    OpenApiRouter::new().routes(routes!(connect_telegram, set_inbox))
 }

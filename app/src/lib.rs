@@ -43,6 +43,7 @@ pub mod state;
 pub mod stripe;
 pub mod stripe_check;
 pub mod task_mail;
+pub mod telegram_inbox;
 pub mod threads_inbox;
 pub mod turnstile;
 pub mod unknown_outcome;

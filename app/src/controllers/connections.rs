@@ -96,6 +96,10 @@ pub struct Connection {
     /// for other networks.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mastodon_limits: Option<crate::connectors::mastodon::Limits>,
+    /// Telegram: whether the inbox is on for the chat (`PUT /connections/{id}/telegram-inbox`).
+    /// Absent for other networks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub telegram_inbox: Option<bool>,
     /// `ok`; `expiring` when the token ends within 7 days and nothing renews it (the end is
     /// `token_expires_at`); `reconnect` when it expired or the platform refused it. Connect the
     /// account again (the provider's connect link) to clear either.
@@ -200,6 +204,8 @@ fn connection_json(a: social_accounts::Model, set_ids: Vec<Uuid>) -> Connection 
     let status = expiry::status(&a, Utc::now());
     let mastodon_limits =
         (a.provider == "mastodon").then(|| crate::connectors::mastodon::Limits::from_meta(&a.meta));
+    let telegram_inbox =
+        (a.provider == "telegram").then(|| a.meta["inbox"]["enabled"].as_bool() == Some(true));
     Connection {
         status,
         id: a.id,
@@ -219,6 +225,7 @@ fn connection_json(a: social_accounts::Model, set_ids: Vec<Uuid>) -> Connection 
         default_board_id: a.meta["default_board_id"].as_str().map(str::to_owned),
         default_board_name: a.meta["default_board_name"].as_str().map(str::to_owned),
         mastodon_limits,
+        telegram_inbox,
         post_by_default: a.post_by_default,
         set_ids,
         created_at: a.created_at,
@@ -713,6 +720,12 @@ async fn disconnect(
         Ok(found) => found,
         Err(e) => return internal(e, "connection read"),
     };
+    // Telegram keeps calling the webhook of a bot until told not to.
+    if let Some(account) = gone.as_ref().filter(|a| a.provider == "telegram") {
+        if let Err(e) = crate::telegram_inbox::switch_off(&app, account).await {
+            tracing::warn!(error = %e.code(), "telegram webhook not removed on disconnect");
+        }
+    }
     // Its inbox items go with it, and so do the contacts that then have none left.
     let deleted = async {
         let txn = app.db.begin().await?;
