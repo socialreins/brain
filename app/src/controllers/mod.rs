@@ -188,7 +188,7 @@ fn api() -> OpenApiRouter<AppState> {
 }
 
 /// The request span. Logs the path only (no query), with the token in `/auth/magic/{token}`,
-/// `/v1/invitations/{token}`, `/v1/public/review/{token}`, `/review-login/{token}` and `/media/{name}` replaced, so a
+/// `/v1/invitations/{token}`, `/v1/public/review/{token}`, `/review-login/{token}`, `/mcp/{token}` and `/media/{name}` replaced, so a
 /// sign-in, invitation, review login or media link never reaches the log.
 /// Headers are not logged, so neither is an API token's `Authorization` header.
 fn span(req: &axum::http::Request<axum::body::Body>) -> tracing::Span {
@@ -206,6 +206,8 @@ fn logged_path(path: &str) -> &str {
         "/review-login/{token}"
     } else if path.starts_with("/v1/public/review/") {
         "/v1/public/review/{token}"
+    } else if path.starts_with("/mcp/") {
+        "/mcp/{token}"
     } else if path.starts_with("/media/") {
         "/media/{name}"
     } else {
@@ -383,6 +385,7 @@ mod tests {
             ("/v1/invitations/abc123", "/v1/invitations/{token}"),
             ("/review-login/abc123", "/review-login/{token}"),
             ("/media/abc123.png", "/media/{name}"),
+            ("/mcp/sr_team_live_abc", "/mcp/{token}"),
             ("/auth/me", "/auth/me"),
         ] {
             assert_eq!(logged_path(path), logged);
