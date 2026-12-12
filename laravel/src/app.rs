@@ -4,6 +4,7 @@ use std::sync::OnceLock;
 use axum::Router;
 use laravel::Application;
 use laravel::foundation::ApplicationBuilder;
+use laravel::http::middleware::TrustHosts;
 use socialreins_brain::{config::Config, controllers, state::AppState};
 
 use crate::moved;
@@ -16,6 +17,11 @@ pub fn configure(state: AppState, brain_url: &str) -> ApplicationBuilder {
         .with_env("APP_URL", brain_url)
         .with_services(move |app| {
             app.instance(state.clone());
+        })
+        // brain is reached by many names (Railway's health check, the private network, a self-hoster's
+        // address): no host check, and it builds no absolute URL from the Host header.
+        .with_middleware(|middleware, _| {
+            middleware.remove::<TrustHosts>();
         })
         .with_routing(|routing, _| {
             routing.routes(moved::routes);

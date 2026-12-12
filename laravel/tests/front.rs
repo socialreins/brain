@@ -38,3 +38,33 @@ async fn moved_paths_are_answered_by_laravel_and_the_rest_by_the_old_router() {
     assert_eq!(s.get("/nope").await.status_code(), 404);
     s.get("/robots.txt").await.assert_status_ok();
 }
+
+/// brain answers whatever name it is reached by: Railway's health check (`healthcheck.railway.app`),
+/// the web app over the private network, a self-hoster's own address or a bare IP. Laravel's own
+/// host check (a 400 in production) must not apply to the paths it answers.
+#[tokio::test]
+async fn laravel_paths_answer_to_any_host_in_production() {
+    let config = Config::from_env().expect("test config");
+    let db = connect_when_ready(&config, Duration::from_secs(30), Duration::from_secs(1))
+        .await
+        .expect("database");
+    let state = AppState::new(db, &config);
+    let old = controllers::router(state.clone(), &config);
+    let laravel = app::configure(state, "https://brain.socialreins.com")
+        .with_env("APP_ENV", "production")
+        .create();
+    laravel.boot().await.expect("laravel boots");
+    let s = TestServer::new(app::compose(old, laravel.into_router()));
+    for host in [
+        "brain.socialreins.com",
+        "healthcheck.railway.app",
+        "brain.railway.internal:8080",
+        "127.0.0.1:8080",
+        "brain.example.org",
+    ] {
+        for path in ["/health", "/version", "/robots.txt"] {
+            let res = s.get(path).add_header("host", host).await;
+            assert_eq!(res.status_code(), 200, "{path} for Host {host}");
+        }
+    }
+}
