@@ -54,6 +54,14 @@ async fn the_moved_routes_are_answered_by_laravel() {
         ("/v1/waitlist/count", 200),
         // The old extractor runs from Laravel: no session is brain's own 401.
         ("/auth/me", 401),
+        ("/v1/me", 401),
+        ("/v1/teams", 401),
+        ("/v1/team", 401),
+        ("/v1/team/members", 401),
+        ("/v1/team/invitations", 401),
+        ("/v1/team/billing", 401),
+        ("/v1/team/credits", 401),
+        ("/v1/api-tokens", 401),
     ] {
         let res = s.get(path).await;
         assert_eq!(res.status_code(), status, "{path}");
@@ -64,7 +72,7 @@ async fn the_moved_routes_are_answered_by_laravel() {
     }
     // Not moved yet: still the old router.
     assert!(
-        s.get("/v1/me")
+        s.get("/v1/posts")
             .await
             .headers()
             .get("x-request-id")

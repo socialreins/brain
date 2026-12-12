@@ -637,7 +637,7 @@ async fn create(
 /// The caller's teams, oldest membership first.
 #[utoipa::path(get, path = "/teams", tag = "teams",
     responses((status = 200, body = [Team]), (status = 401, body = Error)))]
-async fn list(State(app): State<AppState>, CurrentUser(user, _): CurrentUser) -> Response {
+pub async fn list(State(app): State<AppState>, CurrentUser(user, _): CurrentUser) -> Response {
     if let Err(e) = current_team(&app.db, &user).await {
         return internal(e, "current team lookup");
     }
@@ -687,7 +687,7 @@ async fn switch(
 /// The team the request names (see `InTeam`), else the caller's current team.
 #[utoipa::path(get, path = "/team", tag = "teams",
     responses((status = 200, body = Team), (status = 401, body = Error)))]
-async fn show(t: InTeam) -> Response {
+pub async fn show(t: InTeam) -> Response {
     Json(team_json(&t.team, t.role)).into_response()
 }
 
@@ -989,7 +989,7 @@ async fn destroy(
 /// The current team's members, in the order they joined.
 #[utoipa::path(get, path = "/team/members", tag = "teams",
     responses((status = 200, body = [Member]), (status = 401, body = Error)))]
-async fn members(State(app): State<AppState>, t: InTeam) -> Response {
+pub async fn members(State(app): State<AppState>, t: InTeam) -> Response {
     let rows = team_user::Entity::find()
         .filter(team_user::Column::TeamId.eq(t.team.id))
         .order_by_asc(team_user::Column::CreatedAt)
@@ -1337,7 +1337,7 @@ async fn send_invitation(app: &AppState, t: &InTeam, email: String, role: Role) 
 #[utoipa::path(get, path = "/team/invitations", tag = "teams",
     responses((status = 200, body = [Invitation]), (status = 401, body = Error),
         (status = 403, body = Error)))]
-async fn invitations(State(app): State<AppState>, t: InTeam) -> Response {
+pub async fn invitations(State(app): State<AppState>, t: InTeam) -> Response {
     if !t.role.manages() {
         return forbidden();
     }
