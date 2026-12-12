@@ -36,6 +36,9 @@ pub struct Model {
     /// The sidebar shows the number of waiting comments on its Comments entry. On by default;
     /// owners and admins switch it off (`PATCH /v1/team`).
     pub nav_counts: bool,
+    /// How often owners and admins are mailed the comments and mentions still waiting:
+    /// `off`, `daily` or `weekly` (the default). See `inbox_mail::digest`.
+    pub comment_digest: String,
     /// The team's UTM template (`utm::Template`); null for none, which is off.
     #[sea_orm(column_type = "JsonBinary", nullable)]
     pub utm: Option<Json>,
