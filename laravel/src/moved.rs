@@ -6,6 +6,7 @@
 use std::{sync::OnceLock, time::Duration};
 
 use crate::bridge::Old;
+use axum::extract::State;
 use laravel::http::HeaderMap;
 use laravel::prelude::*;
 use laravel::routing::Router;
@@ -14,8 +15,10 @@ use serde_json::{Value, json};
 use socialreins_brain::{
     controllers::{
         self,
-        auth::{self, internal},
-        teams::InTeam,
+        api_tokens::{self, Actor},
+        auth::{self, CurrentUser, internal},
+        billing,
+        teams::{self, InTeam},
         waitlist,
     },
     state::AppState,
@@ -32,6 +35,14 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("GET", "/openapi.json"),
     ("GET", "/v1/waitlist/count"),
     ("GET", "/auth/me"),
+    ("GET", "/v1/me"),
+    ("GET", "/v1/teams"),
+    ("GET", "/v1/team"),
+    ("GET", "/v1/team/members"),
+    ("GET", "/v1/team/invitations"),
+    ("GET", "/v1/team/billing"),
+    ("GET", "/v1/team/credits"),
+    ("GET", "/v1/api-tokens"),
 ];
 
 pub fn routes(route: &mut Router) {
@@ -43,6 +54,50 @@ pub fn routes(route: &mut Router) {
     route.get("/openapi.json", openapi);
     route.get("/v1/waitlist/count", waitlist_count);
     route.get("/auth/me", me);
+    route.get("/v1/me", token_me);
+    route.get("/v1/teams", teams_list);
+    route.get("/v1/team", team_show);
+    route.get("/v1/team/members", team_members);
+    route.get("/v1/team/invitations", team_invitations);
+    route.get("/v1/team/billing", team_billing);
+    route.get("/v1/team/credits", team_credits);
+    route.get("/v1/api-tokens", tokens_list);
+}
+
+// The team routes below call the old handlers as they are: same body, same answers. Their
+// extractors run through `Old`, so the 401, 403 and 404 are brain's own, and `State(..)` is plain data.
+
+/// The caller's team, and for an API token its set and name (session or token).
+async fn token_me(state: Inject<AppState>, Old(actor): Old<Actor>) -> Response {
+    old(api_tokens::me(State(AppState::clone(&state)), actor).await)
+}
+
+async fn teams_list(state: Inject<AppState>, Old(current): Old<CurrentUser>) -> Response {
+    old(teams::list(State(AppState::clone(&state)), current).await)
+}
+
+async fn team_show(Old(team): Old<InTeam>) -> Response {
+    old(teams::show(team).await)
+}
+
+async fn team_members(state: Inject<AppState>, Old(team): Old<InTeam>) -> Response {
+    old(teams::members(State(AppState::clone(&state)), team).await)
+}
+
+async fn team_invitations(state: Inject<AppState>, Old(team): Old<InTeam>) -> Response {
+    old(teams::invitations(State(AppState::clone(&state)), team).await)
+}
+
+async fn team_billing(state: Inject<AppState>, Old(team): Old<InTeam>) -> Response {
+    old(billing::show(State(AppState::clone(&state)), team).await)
+}
+
+async fn team_credits(state: Inject<AppState>, Old(team): Old<InTeam>) -> Response {
+    old(billing::credits(State(AppState::clone(&state)), team).await)
+}
+
+async fn tokens_list(state: Inject<AppState>, Old(team): Old<InTeam>) -> Response {
+    old(api_tokens::list(State(AppState::clone(&state)), team).await)
 }
 
 /// The signed-in user, their current team and `is_admin`: the same answer as the old route (it is
