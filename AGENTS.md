@@ -686,4 +686,12 @@ cargo run -p socialreins-brain
 - Logging is `tracing` only. Clippy denies `println!`, `eprintln!`, `dbg!`, `todo!` and
   `unimplemented!` workspace-wide.
 - Every new endpoint gets a request test in `app/tests/` against a real Postgres.
+- Laravel Rust (decision 0049 in ArchBoss; the `laravel/` crate, the image runs `brain-laravel`):
+  work test-driven. A route moves from the old router to Laravel (`laravel/src/moved.rs`, `PATHS`)
+  only after its failing test is written, then the handler. The whole old request suite runs
+  unchanged through the front router (`laravel/tests/requests.rs`, CI job `front`) and must stay
+  green. Tests are judged by what they assert (status, JSON body, rows written, mail sent, the
+  error shape), not by lines run; a test that only calls a handler and checks it did not panic
+  does not count. A bug fix starts as a failing regression test. `laravel-rust` is pinned `=0.3.0`:
+  a framework upgrade is its own PR.
 - Copy patterns from the owner's other Rust API (OpsAgentDev/opsagent-brain), not its features.
