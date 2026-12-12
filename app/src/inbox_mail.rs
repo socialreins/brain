@@ -5,14 +5,17 @@
 //! a link to the item. Giving it to yourself queues nothing, unassigning queues nothing, and a
 //! change that keeps the same assignee queues nothing new.
 //!
-//! Besides an assignment, each team gets one waiting digest a day (`digest`): queued at
+//! Besides an assignment, a team gets a waiting digest (`digest`) as often as it chose
+//! (`teams.comment_digest`): `weekly` (the default), `daily` or `off`. It is queued at
 //! `DIGEST_HOUR` UTC, one row a team a day in `inbox_digests`, mailed from the same queue. It
 //! goes to the team's owners and admins, and only when there is at least one unanswered comment
 //! or mention (still open: one marked Done is not waiting, as on the Comments page) from the
-//! last 24 hours: the count, the oldest few with their network, first line and age, how many
-//! are assigned to nobody, and a link to Comments with the unanswered filter.
+//! last 24 hours (`daily`) or 7 days (`weekly`, queued at most once in 7 days): the count, the
+//! oldest few with their network, first line and age, how many are assigned to nobody, and a
+//! link to Comments with the unanswered filter.
 //! A team with none is not mailed, the count is read again when the mail goes out (an item
-//! answered meanwhile is not counted), and a second round the same day sends nothing.
+//! answered meanwhile is not counted, and a team that switched it off meanwhile hears nothing),
+//! and a second round the same day sends nothing.
 //!
 //! A notice or digest whose mail reached nobody (the provider is down) goes back and is tried
 //! again, `RETRIES` times at growing waits (`send_one`, `send_digest`), as a post notice is.
@@ -226,14 +229,20 @@ pub async fn queue_digests(app: &AppState, now: DateTime<Utc>) -> Result<(), DbE
     let Some(hit) = rate_limit::daily_reserve(&app.db, &caps).await? else {
         return Ok(());
     };
-    let since = now - chrono::Duration::hours(24);
+    // A daily team looks back a day; a weekly one looks back 7 days and is not queued again
+    // while a row of the last 6 days exists. A team that switched it off is never queued.
     let stmt = sql(
-        "INSERT INTO inbox_digests (team_id, day) \
-         SELECT DISTINCT i.team_id, $2 FROM inbox_items i \
+        "INSERT INTO inbox_digests (team_id, day, days) \
+         SELECT DISTINCT i.team_id, $2, CASE t.comment_digest WHEN 'weekly' THEN 7 ELSE 1 END \
+         FROM inbox_items i JOIN teams t ON t.id = i.team_id \
          WHERE i.kind IN ('comment', 'mention') AND i.state = 'open' AND i.replied_at IS NULL \
-         AND i.received_at >= $1 AND i.received_at <= $3 \
+         AND i.received_at <= $1 AND ( \
+           (t.comment_digest = 'daily' AND i.received_at >= $1 - interval '1 day') \
+           OR (t.comment_digest = 'weekly' AND i.received_at >= $1 - interval '7 days' \
+               AND NOT EXISTS (SELECT 1 FROM inbox_digests d \
+                               WHERE d.team_id = t.id AND d.day > $2 - 7))) \
          ON CONFLICT (team_id, day) DO NOTHING",
-        vec![since.into(), day.into(), now.into()],
+        vec![now.into(), day.into()],
     );
     if let Err(e) = app.db.execute_raw(stmt).await {
         // Nothing was queued: give the day back so the next round tries again.
@@ -252,7 +261,7 @@ pub async fn send_digests(app: &AppState) {
            SELECT id FROM inbox_digests WHERE sent_at IS NULL \
            AND (retry_at IS NULL OR retry_at <= now()) \
            ORDER BY created_at LIMIT 50 FOR UPDATE SKIP LOCKED) \
-         RETURNING id, team_id, day, tries, sent_at",
+         RETURNING id, team_id, day, days, tries, sent_at",
         vec![],
     );
     let rows = match app.db.query_all_raw(claim).await {
@@ -264,17 +273,19 @@ pub async fn send_digests(app: &AppState) {
             let id: Uuid = row.try_get("", "id")?;
             let team: Uuid = row.try_get("", "team_id")?;
             let day: NaiveDate = row.try_get("", "day")?;
+            let days: i32 = row.try_get("", "days")?;
             let tries: i32 = row.try_get("", "tries")?;
             let claimed: DateTime<Utc> = row.try_get("", "sent_at")?;
-            Ok::<_, DbErr>((id, team, day, (tries, claimed)))
+            Ok::<_, DbErr>((id, team, (day, days), (tries, claimed)))
         })();
-        let Ok((id, team, day, (tries, claimed))) = got else {
+        let Ok((id, team, (day, days), (tries, claimed))) = got else {
             continue;
         };
         let queued = Digest {
             id,
             team,
             day,
+            days,
             tries,
             claimed,
         };
@@ -290,6 +301,8 @@ struct Digest {
     id: Uuid,
     team: Uuid,
     day: NaiveDate,
+    /// How many days back it looks: 1 for a daily digest, 7 for a weekly one.
+    days: i32,
     /// Rounds where nobody got it, so far.
     tries: i32,
     /// The claim this round made (`inbox_digests.sent_at`).
@@ -301,6 +314,7 @@ async fn send_digest(app: &AppState, queued: Digest) -> Result<(), DbErr> {
         id,
         team,
         day,
+        days,
         tries,
         claimed,
     } = queued;
@@ -309,7 +323,22 @@ async fn send_digest(app: &AppState, queued: Digest) -> Result<(), DbErr> {
     if day != now.date_naive() {
         return Ok(());
     }
-    let since = now - chrono::Duration::hours(24);
+    // Switched off since it was queued: nothing to say.
+    let how = app
+        .db
+        .query_one_raw(sql(
+            "SELECT comment_digest FROM teams WHERE id = $1",
+            vec![team.into()],
+        ))
+        .await?;
+    if how
+        .and_then(|r| r.try_get::<String>("", "comment_digest").ok())
+        .as_deref()
+        == Some("off")
+    {
+        return Ok(());
+    }
+    let since = now - chrono::Duration::days(days.into());
     let counted = app
         .db
         .query_one_raw(sql(
@@ -398,10 +427,10 @@ async fn send_digest(app: &AppState, queued: Digest) -> Result<(), DbErr> {
         &app.web_url,
         &team_name,
         &code,
-        total,
-        unassigned,
+        (total, unassigned),
         &oldest,
         now,
+        i64::from(days),
     );
     let (mut sent, mut failed, mut down) = (0, 0, true);
     for email in to {
@@ -470,20 +499,25 @@ fn compose_digest(
     web_url: &str,
     team: &str,
     code: &str,
-    total: i64,
-    unassigned: i64,
+    (total, unassigned): (i64, i64),
     oldest: &[(String, String, DateTime<Utc>)],
     now: DateTime<Utc>,
+    days: i64,
 ) -> (String, String) {
+    let (span, how) = if days > 1 {
+        ("7 days", "weekly")
+    } else {
+        ("24 hours", "daily")
+    };
     let thing = if total == 1 {
         "unanswered comment or mention"
     } else {
         "unanswered comments and mentions"
     };
     let mut text = format!(
-        "{team} has {total} {thing} from the last 24 hours.\n\n\
-         This is the 08:00 UTC waiting digest, sent at most once a team a day. Ages below are \
-         counted in UTC.\n\n"
+        "{team} has {total} {thing} from the last {span}.\n\n\
+         This is the {how} 08:00 UTC waiting digest. Ages below are counted in UTC. Change how \
+         often you get it, or switch it off, in Team settings: {web_url}/t/{code}/team\n\n"
     );
     if !oldest.is_empty() {
         text.push_str("Oldest:\n");
@@ -513,12 +547,14 @@ fn compose_digest(
     (format!("{total} waiting {thing} in {team}"), text)
 }
 
-/// How long ago an item arrived, in whole hours; under an hour is said plainly.
+/// How long ago an item arrived, in whole hours (in whole days from two days on); under an hour
+/// is said plainly.
 fn age_words(now: DateTime<Utc>, at: DateTime<Utc>) -> String {
     let hours = now.signed_duration_since(at).num_hours().max(0);
     match hours {
         0 => "under an hour old".to_owned(),
         1 => "1 hour old".to_owned(),
+        n if n >= 48 => format!("{} days old", n / 24),
         n => format!("{n} hours old"),
     }
 }
@@ -585,8 +621,15 @@ mod tests {
                 "2026-11-28T20:30:00Z".parse().unwrap(),
             ),
         ];
-        let (subject, text) =
-            compose_digest("https://app.test", "Acme", "abc234", 4, 3, &oldest, now);
+        let (subject, text) = compose_digest(
+            "https://app.test",
+            "Acme",
+            "abc234",
+            (4, 3),
+            &oldest,
+            now,
+            1,
+        );
         assert_eq!(
             subject,
             "4 waiting unanswered comments and mentions in Acme"
@@ -615,9 +658,18 @@ mod tests {
             "Hello".to_owned(),
             "2026-11-29T07:30:00Z".parse().unwrap(),
         )];
-        let (subject, text) = compose_digest("https://app.test", "Acme", "abc234", 1, 1, &one, now);
+        let (subject, text) =
+            compose_digest("https://app.test", "Acme", "abc234", (1, 1), &one, now, 7);
         assert_eq!(subject, "1 waiting unanswered comment or mention in Acme");
         assert!(text.contains("under an hour old"), "{text}");
         assert!(text.contains("1 of them is assigned to nobody."), "{text}");
+        // A weekly one says so, looks back 7 days and counts old items in days.
+        assert!(text.contains("from the last 7 days"), "{text}");
+        assert!(text.contains("weekly 08:00 UTC"), "{text}");
+        assert!(text.contains("/t/abc234/team"), "{text}");
+        assert_eq!(
+            age_words(now, "2026-11-26T07:00:00Z".parse().unwrap()),
+            "3 days old"
+        );
     }
 }

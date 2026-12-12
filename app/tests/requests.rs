@@ -2515,7 +2515,7 @@ mod teams {
                 "slug": null, "public_pages": false, "newsletter": false,
                 "newsletter_sender": null, "require_approval": false,
                 "automations_paused": false, "likes_answer": false, "nav_counts": true,
-                "utm": null,
+                "comment_digest": "weekly", "utm": null,
                 "short_links": false, "role": "admin"})
         );
         assert_eq!(current(&s, &invited).await["id"], team["id"]);
@@ -2527,6 +2527,21 @@ mod teams {
         off.assert_status_ok();
         assert_eq!(off.json::<Value>()["nav_counts"], false);
         assert_eq!(current(&s, &invited).await["nav_counts"], false);
+        // The waiting-comments mail is weekly unless the team says otherwise; a made-up value is refused.
+        assert_eq!(current(&s, &invited).await["comment_digest"], "weekly");
+        for how in ["daily", "off", "weekly"] {
+            let set = req(&s, Method::PATCH, "/v1/team", &owner)
+                .json(&json!({ "comment_digest": how }))
+                .await;
+            set.assert_status_ok();
+            assert_eq!(set.json::<Value>()["comment_digest"], how);
+            assert_eq!(current(&s, &invited).await["comment_digest"], how);
+        }
+        let bad = req(&s, Method::PATCH, "/v1/team", &owner)
+            .json(&json!({"comment_digest": "hourly"}))
+            .await;
+        assert_eq!(bad.status_code(), 422);
+        bad.assert_json(&json!({"error": "invalid_comment_digest"}));
         assert_eq!(memberships(&db, invited_id).await, 2);
         assert_eq!(accept(&invited).await.status_code(), 404, "used once");
         let members = s.get("/v1/team/members").add_header("cookie", &owner).await;
@@ -14015,6 +14030,8 @@ mod teams {
                     assert!(schemas["TeamChange"]["properties"]["likes_answer"].is_object());
                     assert!(schemas["Team"]["properties"]["nav_counts"].is_object());
                     assert!(schemas["TeamChange"]["properties"]["nav_counts"].is_object());
+                    assert!(schemas["Team"]["properties"]["comment_digest"].is_object());
+                    assert!(schemas["TeamChange"]["properties"]["comment_digest"].is_object());
                     for field in ["approval", "approval_note", "approval_by", "approval_at"] {
                         assert!(schemas["Post"]["properties"][field].is_object(), "{field}");
                     }
@@ -39347,6 +39364,15 @@ mod teams {
                 }
             }
 
+            /// A team that chose the daily digest (new teams get the weekly one).
+            async fn daily(db: &DatabaseConnection, team: &str) {
+                exec(
+                    db,
+                    format!("UPDATE teams SET comment_digest = 'daily' WHERE id = '{team}'"),
+                )
+                .await;
+            }
+
             async fn fresh_digests(db: &DatabaseConnection) {
                 exec(db, "DELETE FROM inbox_digests".to_owned()).await;
                 exec(
@@ -39538,6 +39564,7 @@ mod teams {
                 let (_, _admin) = joined(&s, &db, &team, "admin").await;
                 let (_, _member) = joined(&s, &db, &team, "member").await;
                 fresh_digests(&db).await;
+                daily(&db, &team).await;
                 let owner_email = email_of(&db, &user_of(&db, &team, "owner").await).await;
                 let admin_email = email_of(&db, &user_of(&db, &team, "admin").await).await;
                 let member_email = email_of(&db, &user_of(&db, &team, "member").await).await;
@@ -39645,6 +39672,7 @@ mod teams {
                 let (state, seen) = mail_to_fake(&state).await;
                 let (_cookie, team, _code, _account) = owner(&s, &db).await;
                 fresh_digests(&db).await;
+                daily(&db, &team).await;
                 let owner_email = email_of(&db, &user_of(&db, &team, "owner").await).await;
                 socialreins_brain::inbox_mail::queue_digests(&state, digest_hour())
                     .await
@@ -39661,6 +39689,7 @@ mod teams {
                 let (state, seen) = mail_to_fake(&state).await;
                 let (_cookie, team, _code, account) = owner(&s, &db).await;
                 fresh_digests(&db).await;
+                daily(&db, &team).await;
                 let owner_email = email_of(&db, &user_of(&db, &team, "owner").await).await;
                 let (id, _) = item(&db, &team, &account, "comment", "Answered soon", 1).await;
                 socialreins_brain::inbox_mail::queue_digests(&state, digest_hour())
@@ -39694,6 +39723,7 @@ mod teams {
 
                 // Only a Done comment: no digest is queued and nobody is mailed.
                 fresh_digests(&db).await;
+                daily(&db, &team).await;
                 socialreins_brain::inbox_mail::queue_digests(&state, digest_hour())
                     .await
                     .unwrap();
@@ -39717,6 +39747,7 @@ mod teams {
                 )
                 .await;
                 fresh_digests(&db).await;
+                daily(&db, &team).await;
                 socialreins_brain::inbox_mail::queue_digests(&state, digest_hour())
                     .await
                     .unwrap();
@@ -39733,6 +39764,118 @@ mod teams {
                 assert!(text.contains("Still waiting"), "{text}");
                 assert!(!text.contains("Marked done"), "{text}");
                 assert!(!text.contains("Was replied"), "{text}");
+            }
+
+            /// A new team is on the weekly digest: it looks back 7 days (in days, not hours), is
+            /// queued at most once in 7 days, and is never queued once switched off.
+            #[tokio::test]
+            #[serial]
+            async fn the_weekly_digest_is_the_default_and_comes_once_a_week() {
+                let (s, db, state) = on_mock().await;
+                let (state, seen) = mail_to_fake(&state).await;
+                let (_cookie, team, _code, account) = owner(&s, &db).await;
+                fresh_digests(&db).await;
+                let owner_email = email_of(&db, &user_of(&db, &team, "owner").await).await;
+                assert_eq!(
+                    value_of(
+                        &db,
+                        format!("SELECT comment_digest AS v FROM teams WHERE id = '{team}'")
+                    )
+                    .await,
+                    "weekly"
+                );
+                item(&db, &team, &account, "comment", "Fresh one", 3).await;
+                item(&db, &team, &account, "comment", "Four days old", 100).await;
+                item(&db, &team, &account, "comment", "Eight days old", 200).await;
+                let queued = |db: DatabaseConnection, team: String| async move {
+                    value_of(
+                        &db,
+                        format!(
+                            "SELECT count(*)::text AS v FROM inbox_digests WHERE team_id = '{team}'"
+                        ),
+                    )
+                    .await
+                };
+
+                socialreins_brain::inbox_mail::queue_digests(&state, digest_hour())
+                    .await
+                    .unwrap();
+                exec(
+                    &db,
+                    format!("DELETE FROM inbox_digests WHERE team_id <> '{team}'"),
+                )
+                .await;
+                send_all_digests(&state, &db).await;
+                let mails = mail_for(&seen.lock().unwrap(), &owner_email);
+                assert_eq!(mails.len(), 1, "{mails:?}");
+                let text = &mails[0].1;
+                assert!(text.contains("has 2 unanswered comments"), "{text}");
+                assert!(text.contains("from the last 7 days"), "{text}");
+                assert!(text.contains("weekly"), "{text}");
+                assert!(text.contains("Four days old"), "{text}");
+                assert!(text.contains("4 days old"), "{text}");
+                assert!(!text.contains("Eight days old"), "{text}");
+
+                // Three days later (a new day's round): nothing is queued again.
+                exec(
+                    &db,
+                    format!("UPDATE inbox_digests SET day = day - 3 WHERE team_id = '{team}'"),
+                )
+                .await;
+                exec(
+                    &db,
+                    "DELETE FROM rate_limit_hits WHERE bucket LIKE 'inbox-digest:%'".to_owned(),
+                )
+                .await;
+                socialreins_brain::inbox_mail::queue_digests(&state, digest_hour())
+                    .await
+                    .unwrap();
+                assert_eq!(queued(db.clone(), team.to_string()).await, "1");
+                // A week after the last one it is queued again.
+                exec(
+                    &db,
+                    format!("UPDATE inbox_digests SET day = day - 4 WHERE team_id = '{team}'"),
+                )
+                .await;
+                exec(
+                    &db,
+                    "DELETE FROM rate_limit_hits WHERE bucket LIKE 'inbox-digest:%'".to_owned(),
+                )
+                .await;
+                socialreins_brain::inbox_mail::queue_digests(&state, digest_hour())
+                    .await
+                    .unwrap();
+                assert_eq!(queued(db.clone(), team.to_string()).await, "2");
+
+                // Off: never queued. Off after it was queued: nothing is sent.
+                exec(
+                    &db,
+                    format!("UPDATE teams SET comment_digest = 'off' WHERE id = '{team}'"),
+                )
+                .await;
+                fresh_digests(&db).await;
+                socialreins_brain::inbox_mail::queue_digests(&state, digest_hour())
+                    .await
+                    .unwrap();
+                assert_eq!(queued(db.clone(), team.to_string()).await, "0");
+                daily(&db, &team).await;
+                fresh_digests(&db).await;
+                socialreins_brain::inbox_mail::queue_digests(&state, digest_hour())
+                    .await
+                    .unwrap();
+                assert_eq!(queued(db.clone(), team.to_string()).await, "1");
+                exec(
+                    &db,
+                    format!("UPDATE teams SET comment_digest = 'off' WHERE id = '{team}'"),
+                )
+                .await;
+                exec(
+                    &db,
+                    format!("DELETE FROM inbox_digests WHERE team_id <> '{team}'"),
+                )
+                .await;
+                send_all_digests(&state, &db).await;
+                assert_eq!(mail_for(&seen.lock().unwrap(), &owner_email).len(), 1);
             }
         }
 
