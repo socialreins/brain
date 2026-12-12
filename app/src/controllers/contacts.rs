@@ -105,6 +105,9 @@ pub struct ContactQuery {
     pub platform: Option<String>,
     /// `next_cursor` of the previous page.
     pub cursor: Option<String>,
+    /// Only contacts who wrote to any of these accounts (the picked set's), up to 100 account
+    /// ids, comma separated. A contact counts when it has an inbox item on one of them.
+    pub account_ids: Option<String>,
     /// 1 to 100, default 50.
     pub limit: Option<u64>,
 }
@@ -218,6 +221,8 @@ pub struct Narrow<'a> {
     pub q: Option<&'a str>,
     pub tag: Option<&'a str>,
     pub platform: Option<&'a str>,
+    /// Only contacts with an inbox item on one of these accounts.
+    pub accounts: Option<&'a [Uuid]>,
     /// The `last_seen_at` and id of the last contact of the page before.
     pub cursor: Option<Seen>,
 }
@@ -243,6 +248,14 @@ pub fn contacts_sql(team: Uuid, n: &Narrow<'_>, limit: u64) -> Statement {
     if let Some(platform) = n.platform {
         values.push(platform.to_owned().into());
         sql += &format!(" AND c.platform = ${}", values.len());
+    }
+    if let Some(accounts) = n.accounts {
+        values.push(accounts.to_vec().into());
+        sql += &format!(
+            " AND EXISTS (SELECT 1 FROM inbox_items i WHERE i.contact_id = c.id \
+             AND i.social_account_id = ANY(${}))",
+            values.len()
+        );
     }
     if let Some((seen, id)) = n.cursor {
         values.extend([seen.into(), id.into()]);
@@ -281,14 +294,32 @@ async fn list(
         .is_none_or(|p| inbox::PLATFORMS.contains(&p));
     let cursor = q.cursor.as_deref().map(seen_of);
     let cursor_ok = cursor.is_none_or(|c| c.is_some());
-    if !search_ok || !tag_ok || !platform_ok || !cursor_ok || !(1..=MAX_PAGE).contains(&limit) {
+    // Up to 100 account ids, comma separated; an empty value is no filter.
+    let accounts = q.account_ids.as_deref().map(|t| {
+        t.split(',')
+            .map(str::trim)
+            .filter(|x| !x.is_empty())
+            .map(|a| a.parse::<Uuid>().ok())
+            .collect::<Option<Vec<Uuid>>>()
+            .filter(|a| a.len() <= 100)
+    });
+    let accounts_ok = accounts.as_ref().is_none_or(Option::is_some);
+    if !search_ok
+        || !tag_ok
+        || !platform_ok
+        || !cursor_ok
+        || !accounts_ok
+        || !(1..=MAX_PAGE).contains(&limit)
+    {
         return bad();
     }
+    let accounts = accounts.flatten().filter(|a| !a.is_empty());
     let tag = tag.flatten();
     let narrow = Narrow {
         q: search,
         tag: tag.as_deref(),
         platform: q.platform.as_deref(),
+        accounts: accounts.as_deref(),
         cursor: cursor.flatten(),
     };
     let found = async {
@@ -756,6 +787,7 @@ mod tests {
             q: Some("50%_off"),
             tag: Some("vip"),
             platform: Some("bluesky"),
+            accounts: None,
             cursor: seen_of(
                 &URL_SAFE_NO_PAD.encode(format!("2026-01-02T03:04:05.000006Z|{}", Uuid::nil())),
             ),
@@ -772,6 +804,20 @@ mod tests {
         let values = got.values.unwrap().0;
         assert_eq!(values[1], Value::from("%50\\%\\_off%".to_owned()));
         assert_eq!(values[6], Value::from(51i64));
+    }
+
+    #[test]
+    fn contacts_narrow_to_the_accounts_they_wrote_to() {
+        let ids = [Uuid::nil(), Uuid::max()];
+        let n = Narrow {
+            accounts: Some(&ids),
+            ..Narrow::default()
+        };
+        let got = contacts_sql(Uuid::nil(), &n, 50);
+        assert!(got.sql.ends_with(
+            " WHERE c.team_id = $1 AND EXISTS (SELECT 1 FROM inbox_items i WHERE i.contact_id = c.id \
+             AND i.social_account_id = ANY($2)) ORDER BY c.last_seen_at DESC, c.id DESC LIMIT $3"
+        ));
     }
 
     #[test]
