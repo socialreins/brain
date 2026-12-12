@@ -44,7 +44,7 @@ Numbers: next to their `id`, posts, lists, automations, broadcasts, newsletters,
 | POST | `/v1/waitlist` | `{"email":"...","source":"..."}` joins the waitlist (unverified) and emails a confirmation link; answers `{"status":"ok","name_token"}` |
 | POST | `/v1/waitlist/name` | `{"token":<name_token>,"name"}` adds the joiner's optional name (1 to 80 characters, no control, invisible or direction-changing characters) within an hour of joining and until the email is verified; `200 {"status":"ok"}` for any well-formed token, `422 invalid_link` or `invalid_name` |
 | POST | `/v1/waitlist/verify` | `{"token"}` from the emailed link: marks the signup verified, `200 {"status":"verified"}`, else `422 {"error":"invalid_link"}` |
-| GET | `/v1/waitlist/count` | `{"count":n}`: verified signups only, cached for 30 seconds |
+| GET | `/v1/waitlist/count` | `{"count":n}`: every signup, verified or not, cached for 30 seconds |
 | GET | `/v1/admin/waitlist` | `ADMIN_EMAILS` only, session cookie: `{"total","verified","signups":[{"id","email","source","name","created_at","verified_at","approved_at"}]}`, newest first, at most 1000 (`?verified=true\|false`, `?hide_stale=true` (leaves out unverified, unapproved signups older than 30 days) and `?q=` (part of the email, any case) filter the list) |
 | GET | `/v1/admin/overview` | Admin console (every `/v1/admin/*` route: `ADMIN_EMAILS` only, session cookie). Totals: `{"users","new_users_7d","teams","accounts":{"total","by_provider":{"bluesky":n}},"posts":{"scheduled","published","failed",...},"waitlist":{"total","verified","approved"}}` |
 | GET | `/v1/admin/users` | `?q=` (part of the email or name, any case), `?limit=` (1 to 200, default 50), `?offset=`: `{"total","users":[{"id","email","name","is_admin","created_at","last_sign_in_at","teams":[{"id","name","role"}]}]}`, newest first. `last_sign_in_at` is the start of the newest session still stored, else `null` |
@@ -247,7 +247,7 @@ try again. The link opens the web app at `WEB_URL/waitlist/verify?token=...`, wh
 token to `POST /v1/waitlist/verify` (so a mail scanner opening the link changes nothing): the
 first post sets `verified_at`, later ones answer the same `200`, and a missing, malformed or
 unknown token gets `422 invalid_link`. A resend replaces the token. It shares the waitlist's
-10 requests a minute per IP. Only the token's SHA-256 hash is stored. `GET /v1/waitlist/count` is public and counts verified signups only. Signups made before names existed keep `verified_at` as it was (set only by opening the link), so none became verified by the migration. `GET /v1/admin/waitlist` needs a session cookie
+10 requests a minute per IP. Only the token's SHA-256 hash is stored. `GET /v1/waitlist/count` is public and counts every signup, verified or not. Signups made before names existed keep `verified_at` as it was (set only by opening the link), so none became verified by the migration. `GET /v1/admin/waitlist` needs a session cookie
 (not an API token) of a user in `ADMIN_EMAILS`: `401 unauthorized` signed out, `403 forbidden`
 otherwise. So does every other `/v1/admin/*` route (the admin console); the ones that change
 something also need an `Origin` in `CORS_ORIGINS`. None of them returns post bodies, tokens or
