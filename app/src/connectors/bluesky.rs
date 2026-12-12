@@ -993,21 +993,27 @@ impl InboxError {
             Self::Invalid("youtube_no_dm") => "YouTube has no direct messages and no private \
                                                replies. Only a public reply works."
                 .into(),
-            Self::Invalid("images_not_supported") => "Only a public reply on Bluesky takes \
-                                                      images. Nothing was sent."
+            Self::Invalid("images_not_supported") => "This reply takes no images. They go on a \
+                                                      public reply on Bluesky or Facebook and on \
+                                                      a Facebook or Instagram direct message. \
+                                                      Nothing was sent."
                 .into(),
-            Self::Invalid("too_many_images") => {
-                "Bluesky takes up to 4 images on a reply. Nothing was sent.".into()
-            }
+            Self::Invalid("too_many_images") => "A reply takes up to 4 images on Bluesky and \
+                                                 in a Facebook or Instagram direct message, and \
+                                                 1 on a Facebook comment. Nothing was sent."
+                .into(),
             Self::Invalid("image_gone") => "An image is no longer stored: add it again. \
                                             Nothing was sent."
                 .into(),
             Self::Invalid("image_not_supported") => "Bluesky takes JPEG, PNG, WebP or GIF \
-                                                     images. Nothing was sent."
+                                                     images; Facebook and Instagram take JPEG, \
+                                                     PNG or GIF. Nothing was sent."
                 .into(),
-            Self::Invalid("image_too_large") => "An image is over Bluesky's 1 MB limit and \
-                                                 could not be made smaller (a GIF cannot be). \
-                                                 Nothing was sent."
+            Self::Invalid("image_too_large") => "An image is over the network's limit (1 MB on \
+                                                 Bluesky, 8 MB on Facebook and Instagram) and \
+                                                 could not be made smaller (only a Bluesky \
+                                                 picture that is not a GIF can be). Nothing was \
+                                                 sent."
                 .into(),
             Self::Invalid("image_unreadable") => "An image could not be read. Try again; \
                                                   nothing was sent."

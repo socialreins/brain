@@ -493,8 +493,12 @@ pub struct ReplyInput {
     /// For a DM: once the reply went out, every open item of its conversation is marked `done`.
     #[serde(default)]
     pub conversation: bool,
-    /// Up to 4 pictures for a public reply on Bluesky (`text` is still required, 300 graphemes
-    /// at most). Any other reply: `422 images_not_supported`.
+    /// Pictures on the reply (`text` is still required). A public reply on Bluesky takes up to 4
+    /// (300 graphemes of text at most); a Facebook or Instagram DM takes up to 4, each sent as a
+    /// message before the text; a public reply to a Facebook comment takes 1. On Facebook and
+    /// Instagram a picture is a JPEG, PNG or GIF of at most 8 MB, and has no alt text. Any other
+    /// reply (an Instagram comment, Threads, X, LinkedIn, YouTube, Telegram): `422
+    /// images_not_supported`. More than the network takes: `422 too_many_images`.
     #[serde(default)]
     pub images: Vec<ReplyImage>,
     /// The AI suggestion `text` started from, when the person picked one (and maybe changed
@@ -521,10 +525,13 @@ pub struct ReplySuggestion {
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReplyImage {
-    /// The `url` of a finished upload of the team (`POST /v1/uploads`): a JPEG, PNG, WebP or
-    /// GIF. Over 1 MB it is shrunk to a JPEG that fits, except a GIF, which is refused.
+    /// The `url` of a finished upload of the team (`POST /v1/uploads`). On Bluesky: a JPEG, PNG,
+    /// WebP or GIF; over 1 MB it is shrunk to a JPEG that fits, except a GIF, which is refused.
+    /// On Facebook and Instagram: a JPEG, PNG or GIF of at most 8 MB (WebP is refused, nothing
+    /// is shrunk); Meta fetches it from brain's link.
     pub url: String,
-    /// What the picture shows, for people who cannot see it: at most 1000 characters.
+    /// What the picture shows, for people who cannot see it: at most 1000 characters. Kept on
+    /// Bluesky; Facebook and Instagram have no alt text on a message or comment, so it is ignored.
     #[serde(default)]
     pub alt: String,
 }
@@ -2826,11 +2833,9 @@ pub(crate) async fn reply_now(
     // here sends nothing, and the answer says so.
     let images: Vec<_> = input.images.into_iter().map(|i| (i.url, i.alt)).collect();
     let pictures = if images.is_empty() {
-        Vec::new()
-    } else if item.platform != "bluesky" || via != Via::Public {
-        return send_error(&InboxError::Invalid("images_not_supported"));
+        inbox::Attached::default()
     } else {
-        match inbox::reply_pictures(app, team_id, &images).await {
+        match inbox::reply_attachments(app, team_id, (&item.platform, via), &images).await {
             Ok(p) => p,
             Err(e) => return send_error(&e),
         }

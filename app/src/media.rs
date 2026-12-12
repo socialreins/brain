@@ -1307,6 +1307,54 @@ impl Media {
         }
     }
 
+    /// Brain's own public link to the upload `url` names, for a network that fetches the image
+    /// itself (Meta): it must be a finished upload of `team` that is still stored, a JPEG, PNG or
+    /// GIF as it was sniffed when uploaded (`types` lists what the network takes), and at most
+    /// `max` bytes. Nothing is read or shrunk, so a picture over the limit is refused.
+    pub async fn reply_image_link(
+        &self,
+        db: &DatabaseConnection,
+        (team, url): (Uuid, &str),
+        (types, max): (&[&str], usize),
+    ) -> Result<String, ReplyImageFail> {
+        let key = self.upload_key(url).ok_or(ReplyImageFail::Gone)?;
+        let stmt = sql(
+            "SELECT storage_key, content_type, size, url FROM media_uploads \
+             WHERE team_id = $1 AND storage_key = $2 AND NOT pending",
+            vec![team.into(), key.into()],
+        );
+        let row = db.query_one_raw(stmt).await.map_err(|e| {
+            tracing::warn!(error = %e, "reply image lookup failed");
+            ReplyImageFail::Unreadable
+        })?;
+        let file = row
+            .as_ref()
+            .and_then(|r| stored(r).ok())
+            .ok_or(ReplyImageFail::Gone)?;
+        match self.store.head(&Path::from(file.key.as_str())).await {
+            Ok(_) => {}
+            Err(object_store::Error::NotFound { .. }) => return Err(ReplyImageFail::Gone),
+            Err(e) => {
+                tracing::warn!(error = %e, "reply image check failed");
+                return Err(ReplyImageFail::Unreadable);
+            }
+        }
+        if !types.contains(&file.content_type.as_str()) {
+            return Err(ReplyImageFail::NotImage);
+        }
+        if file.size.max(0) as usize > max {
+            return Err(ReplyImageFail::TooLarge);
+        }
+        // The link the upload was given when it finished: the same one the person was shown.
+        let link: String = row
+            .as_ref()
+            .and_then(|r| r.try_get("", "url").ok())
+            .filter(|u: &String| !u.is_empty())
+            .or_else(|| self.upload_link(&file))
+            .ok_or(ReplyImageFail::Gone)?;
+        Ok(link)
+    }
+
     /// `bytes`, a still image, as a JPEG of at most `max` bytes and `side` pixels (`fit`), off
     /// the async runtime and in the same two turns as every conversion (`CONVERTING`). `None`
     /// when it cannot be made to fit, is animated or does not decode.

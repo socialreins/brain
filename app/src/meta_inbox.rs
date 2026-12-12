@@ -2155,15 +2155,17 @@ pub async fn mark_seen(app: &AppState, item: &inbox_items::Model) {
 /// Sends `text` for `item` from a Facebook or Instagram `account`, once: a public reply under
 /// a comment, a private reply to a comment (a `Dm` for a comment: within 7 days, one per
 /// comment), or a DM to a person who wrote within 24 hours. `buttons` go with a DM as quick
-/// replies. `human`: a person sent it (not an automation), who may use the Human Agent tag. The
-/// inner `Ok` is the sent id.
+/// replies. `human`: a person sent it (not an automation), who may use the Human Agent tag.
+/// `images` are brain's public links to pictures: in a DM each goes out as a message of its own
+/// before the text (so the text's id is the one returned), on a Facebook comment the one picture
+/// rides with the reply; if one fails, nothing after it is sent. The inner `Ok` is the sent id.
 pub async fn send(
     app: &AppState,
     account: &social_accounts::Model,
     item: &inbox_items::Model,
     via: Via,
     text: &str,
-    (buttons, human): (&[Button], bool),
+    (buttons, human, images): (&[Button], bool, &[String]),
 ) -> Result<Result<String, InboxError>, DbErr> {
     let quick: Vec<(&str, &str)> = buttons
         .iter()
@@ -2183,10 +2185,16 @@ pub async fn send(
         return Ok(Err(InboxError::Invalid("not_repliable")));
     }
     let sent = match (via, item.kind.as_str()) {
+        (Via::Public, "comment") if images.len() > 1 => Err(InboxError::Invalid("too_many_images")),
         (Via::Public, "comment") => {
+            let reply = (text, images.first().map(String::as_str));
             app.meta
-                .reply_to_comment(instagram, &token, &item.remote_id, text)
+                .reply_to_comment(instagram, &token, &item.remote_id, reply)
                 .await
+        }
+        // A private reply to a comment is one message: no picture can go before its text.
+        (Via::Dm, "comment") if !images.is_empty() => {
+            Err(InboxError::Invalid("images_not_supported"))
         }
         (Via::Dm, "comment") => {
             let late = item.received_at < (Utc::now() - Duration::days(PRIVATE_REPLY_DAYS));
@@ -2219,9 +2227,25 @@ pub async fn send(
             match tagged {
                 Some(tag) => {
                     let to = To::Person(&item.author_id);
-                    app.meta
-                        .message(page, &token, to, text, (&quick, tag))
-                        .await
+                    let mut pictures = Ok(());
+                    for url in images {
+                        let made = app
+                            .meta
+                            .image_message((page, instagram), &token, &item.author_id, (url, tag))
+                            .await;
+                        if let Err(e) = made {
+                            pictures = Err(e);
+                            break;
+                        }
+                    }
+                    match pictures {
+                        Ok(()) => {
+                            app.meta
+                                .message(page, &token, to, text, (&quick, tag))
+                                .await
+                        }
+                        Err(e) => Err(e),
+                    }
                 }
                 None => Err(InboxError::Invalid("outside_window")),
             }

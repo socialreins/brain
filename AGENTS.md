@@ -357,7 +357,19 @@ cargo run -p socialreins-brain
   `createRecord` makes the `app.bsky.embed.images` record, so a failed picture sends nothing
   (`422 image_upload_failed`, `image_gone`, `image_too_large`, `too_many_images`,
   `image_alt_invalid`; `images_not_supported` for any other network or a DM). Text is still
-  required and held to 300 graphemes. Automations and AI replies carry no images.
+  required and held to 300 graphemes. Automations and AI replies carry no images. Meta takes
+  pictures too (`inbox::reply_attachments`, `Attached`): up to 4 on a Facebook or Instagram DM,
+  each sent first as its own Send API message (`Meta::image_message`: an `image` attachment with
+  `url`, plus `is_reusable: false` on Facebook), so the text message sent last gives the reply its
+  `remote_id`, and 1 on a Facebook comment reply (`attachment_url` on the comment edge). Meta
+  fetches the image itself, so the `url` is brain's own `/media/` link of the upload
+  (`Media::reply_image_link`: a finished upload of the team still in the store, JPEG, PNG or GIF
+  as sniffed on upload, at most 8 MB; WebP is refused, nothing is shrunk). More than the
+  network takes is `too_many_images`; an Instagram comment reply, a private reply to a comment
+  and every other network is `images_not_supported`. Every picture is checked before the first
+  message goes, the 24 hour and Human Agent rules are unchanged, and if Meta refuses a picture
+  nothing after it is sent (a picture sent before it stays sent). Meta has no alt text, so `alt`
+  is ignored there.
   Likes and reposts of the account's posts (`like`, `repost`; with follows, `inbox::ACTIVITY`) are
   stored `done` and left out of lists, counts and `kind`-less queries via `inbox::NOT_ACTIVITY`;
   `kind=activity` lists them. `GET /inbox-items/{id}/thread` reads `getPostThread` upwards live.

@@ -1575,7 +1575,7 @@ pub async fn send_with(
         text,
         skip,
         from,
-        (buttons, false, &[], Origin::default()),
+        (buttons, false, &Attached::default(), Origin::default()),
     )
     .await
 }
@@ -1621,9 +1621,37 @@ impl Origin {
     }
 }
 
+/// The pictures of a person's reply, as `reply_attachments` made them ready: Bluesky takes the
+/// bytes (shrunk to its limit), Meta fetches brain's public link to each upload itself. Only one
+/// of the two is ever filled.
+#[derive(Default)]
+pub struct Attached {
+    /// A public reply on Bluesky.
+    pub pictures: Vec<Picture>,
+    /// A Facebook or Instagram DM (each its own message, before the text) or a Facebook comment
+    /// reply (one picture, in the comment's `attachment_url`).
+    pub links: Vec<String>,
+}
+
+impl Attached {
+    fn is_empty(&self) -> bool {
+        self.pictures.is_empty() && self.links.is_empty()
+    }
+}
+
+/// Most pictures on a Facebook or Instagram DM.
+pub const META_DM_IMAGES: usize = 4;
+/// Most pictures on a Facebook comment reply: its `attachment_url` takes one.
+pub const META_COMMENT_IMAGES: usize = 1;
+/// The most Meta takes of one image (Messenger and Instagram: 8 MB), in bytes.
+pub const META_IMAGE_BYTES: usize = 8_000_000;
+/// The image types Messenger and Instagram take; WebP is not among them.
+pub const META_IMAGE_TYPES: [&str; 3] = ["image/jpeg", "image/png", "image/gif"];
+
 /// A reply a person typed in the inbox: the only send that may use Meta's Human Agent tag, after
 /// the 24 hours (`META_HUMAN_AGENT`), and the only one that carries `images` (a public reply on
-/// Bluesky; the caller checked). Automations and broadcasts never do. `origin` is where the
+/// Bluesky, a Facebook or Instagram DM, a Facebook comment reply; `reply_attachments` checked).
+/// Automations and broadcasts never do. `origin` is where the
 /// text came from (`ai_settings::origin_of`), kept on the reply's row.
 pub async fn send_as_person(
     app: &AppState,
@@ -1631,7 +1659,7 @@ pub async fn send_as_person(
     item: &inbox_items::Model,
     via: Via,
     text: &str,
-    (user, images): (Uuid, &[Picture]),
+    (user, images): (Uuid, &Attached),
     origin: Origin,
 ) -> Result<Result<inbox_replies::Model, InboxError>, DbErr> {
     let from = (Some(user), None);
@@ -1657,7 +1685,7 @@ async fn send_inner(
     text: &str,
     skip: &[std::ops::Range<usize>],
     (sent_by, automation_id): (Option<Uuid>, Option<Uuid>),
-    (buttons, human, images, origin): (&[Button], bool, &[Picture], Origin),
+    (buttons, human, images, origin): (&[Button], bool, &Attached, Origin),
 ) -> Result<Result<inbox_replies::Model, InboxError>, DbErr> {
     let meta = matches!(account.provider.as_str(), "facebook" | "instagram");
     let lined = numbered(text, buttons);
@@ -1681,7 +1709,17 @@ async fn send_inner(
     if account.provider == "linkedin" && via == Via::Dm {
         return Ok(Err(InboxError::Invalid("linkedin_no_dm")));
     }
-    if !images.is_empty() && (account.provider != "bluesky" || via != Via::Public) {
+    // Pictures go where the network takes them: Bluesky on a public reply, Meta in a DM to a
+    // person or on a Facebook comment (Instagram has no media on a comment reply, and a private
+    // reply to a comment is one message only).
+    let fits = (images.links.is_empty()
+        || match (account.provider.as_str(), via) {
+            ("facebook" | "instagram", Via::Dm) => item.kind == "dm",
+            ("facebook", Via::Public) => item.kind == "comment",
+            _ => false,
+        })
+        && (images.pictures.is_empty() || (account.provider == "bluesky" && via == Via::Public));
+    if !images.is_empty() && !fits {
         return Ok(Err(InboxError::Invalid("images_not_supported")));
     }
     if !fits_for(account, via, text) {
@@ -1696,7 +1734,15 @@ async fn send_inner(
         }
     }
     let sent = if meta {
-        meta_inbox::send(app, account, item, via, text, (buttons, human)).await?
+        meta_inbox::send(
+            app,
+            account,
+            item,
+            via,
+            text,
+            (buttons, human, &images.links),
+        )
+        .await?
     } else if account.provider == "x" {
         crate::x_inbox::send(app, account, item, via, text).await
     } else if account.provider == "threads" {
@@ -1708,7 +1754,7 @@ async fn send_inner(
     } else if account.provider == "telegram" {
         crate::telegram_inbox::send(app, account, item, text).await
     } else {
-        send_bluesky(app, account, item, (via, text, skip), images).await
+        send_bluesky(app, account, item, (via, text, skip), &images.pictures).await
     };
     // Every write X took is counted against the account's budget, a person's too (which the
     // budget never blocks); a failure to count is logged, as the reply is already out.
@@ -1776,6 +1822,64 @@ async fn send_inner(
     );
     app.db.execute_raw(stmt).await?;
     Ok(Ok(reply))
+}
+
+/// What a person's reply to an item of `platform` carries, from `(upload link, alt text)` pairs:
+/// the pictures of a Bluesky public reply (`reply_pictures`), or the links Meta fetches for a
+/// Facebook or Instagram DM (up to 4) or a Facebook comment reply (1). Any other reply takes
+/// none: `images_not_supported`. Nothing is sent here, so an `Err` leaves the reply unsent.
+pub async fn reply_attachments(
+    app: &AppState,
+    team: Uuid,
+    (platform, via): (&str, Via),
+    images: &[(String, String)],
+) -> Result<Attached, InboxError> {
+    match (platform, via) {
+        ("bluesky", Via::Public) => Ok(Attached {
+            pictures: reply_pictures(app, team, images).await?,
+            links: Vec::new(),
+        }),
+        ("facebook" | "instagram", Via::Dm) => Ok(Attached {
+            pictures: Vec::new(),
+            links: meta_image_links(app, team, images, META_DM_IMAGES).await?,
+        }),
+        ("facebook", Via::Public) => Ok(Attached {
+            pictures: Vec::new(),
+            links: meta_image_links(app, team, images, META_COMMENT_IMAGES).await?,
+        }),
+        _ => Err(InboxError::Invalid("images_not_supported")),
+    }
+}
+
+/// Brain's public links to the uploads in `images` for Meta to fetch: at most `most`, each a
+/// finished upload of `team`, a JPEG, PNG or GIF of at most 8 MB. Meta has no alt text on these,
+/// so it is left out.
+async fn meta_image_links(
+    app: &AppState,
+    team: Uuid,
+    images: &[(String, String)],
+    most: usize,
+) -> Result<Vec<String>, InboxError> {
+    use crate::media::ReplyImageFail as Fail;
+    if images.len() > most {
+        return Err(InboxError::Invalid("too_many_images"));
+    }
+    let mut links = Vec::new();
+    for (url, _) in images {
+        let got = app
+            .media
+            .reply_image_link(&app.db, (team, url), (&META_IMAGE_TYPES, META_IMAGE_BYTES))
+            .await;
+        links.push(got.map_err(|f| {
+            InboxError::Invalid(match f {
+                Fail::Gone => "image_gone",
+                Fail::Unreadable => "image_unreadable",
+                Fail::NotImage => "image_not_supported",
+                Fail::TooLarge => "image_too_large",
+            })
+        })?);
+    }
+    Ok(links)
 }
 
 /// The pictures of a Bluesky reply, from `(upload link, alt text)` pairs: at most 4, each a
