@@ -37374,6 +37374,23 @@ mod teams {
                 let all = fetch(&s, &cookie, "/v1/contacts").await;
                 assert_eq!(ids(&all)[0], "did:plc:fan2", "first on a fresh read");
 
+                // Narrowed to the accounts they wrote to: the account holds everyone, another
+                // account (a set without this one) nobody, and a bad id is refused.
+                let mine = fetch(&s, &cookie, &format!("/v1/contacts?account_ids={account}")).await;
+                assert_eq!(ids(&mine).len(), 3, "{mine}");
+                let other = fetch(
+                    &s,
+                    &cookie,
+                    &format!("/v1/contacts?account_ids={}", uuid::Uuid::now_v7()),
+                )
+                .await;
+                assert_eq!(ids(&other).len(), 0, "{other}");
+                let res = s
+                    .get("/v1/contacts?account_ids=nope")
+                    .add_header("cookie", &cookie)
+                    .await;
+                assert_eq!(res.status_code(), 422);
+
                 // Only owners and admins delete; another team finds nothing.
                 let fan1 = by(&all, "did:plc:fan1")["id"].as_str().unwrap().to_owned();
                 let path = format!("/v1/contacts/{fan1}");
