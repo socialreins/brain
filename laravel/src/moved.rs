@@ -5,24 +5,33 @@
 //! (`AppState`), as the old ones did, so a dead database is still a 503 and the old tests apply.
 use std::{sync::OnceLock, time::Duration};
 
+use crate::bridge::Old;
+use laravel::http::HeaderMap;
 use laravel::prelude::*;
 use laravel::routing::Router;
 use sea_orm::ConnectionTrait;
 use serde_json::{Value, json};
 use socialreins_brain::{
-    controllers::{self, auth::internal, waitlist},
+    controllers::{
+        self,
+        auth::{self, internal},
+        teams::InTeam,
+        waitlist,
+    },
     state::AppState,
 };
 
-/// Every path Laravel answers, in the front router (`app::compose`). Keep it in step with `routes`.
-pub const PATHS: &[&str] = &[
-    "/health",
-    "/version",
-    "/robots.txt",
-    "/favicon.ico",
-    "/icon.svg",
-    "/openapi.json",
-    "/v1/waitlist/count",
+/// Every route Laravel answers, as (method, path), in the front router (`app::compose`): other
+/// methods of the same path, and every other path, stay with the old router. Keep it in step with `routes`.
+pub const ROUTES: &[(&str, &str)] = &[
+    ("GET", "/health"),
+    ("GET", "/version"),
+    ("GET", "/robots.txt"),
+    ("GET", "/favicon.ico"),
+    ("GET", "/icon.svg"),
+    ("GET", "/openapi.json"),
+    ("GET", "/v1/waitlist/count"),
+    ("GET", "/auth/me"),
 ];
 
 pub fn routes(route: &mut Router) {
@@ -33,6 +42,13 @@ pub fn routes(route: &mut Router) {
     route.get("/icon.svg", icon);
     route.get("/openapi.json", openapi);
     route.get("/v1/waitlist/count", waitlist_count);
+    route.get("/auth/me", me);
+}
+
+/// The signed-in user, their current team and `is_admin`: the same answer as the old route (it is
+/// the same function), and the old extractor's own `401`, `403` and `404`.
+async fn me(state: Inject<AppState>, headers: HeaderMap, Old(team): Old<InTeam>) -> Response {
+    old(auth::me_response(&state, &headers, &team).await)
 }
 
 /// The SocialReins mark, so brain's own pages show it in the tab.

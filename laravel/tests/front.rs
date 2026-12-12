@@ -14,14 +14,14 @@ async fn server() -> TestServer {
         .expect("database");
     let state = AppState::new(db, &config);
     let old = controllers::router(state.clone(), &config);
-    let laravel = app::configure(state, &config.brain_url)
+    let laravel = app::configure(state.clone(), &config.brain_url)
         .with_env(
             "DB_URL",
             std::env::var("DATABASE_URL").expect("DATABASE_URL"),
         )
         .create();
     laravel.boot().await.expect("laravel boots");
-    TestServer::new(app::compose(old, laravel.into_router()))
+    TestServer::new(app::compose(old, laravel.into_router(), state))
 }
 
 #[tokio::test]
@@ -40,21 +40,23 @@ async fn moved_paths_are_answered_by_laravel_and_the_rest_by_the_old_router() {
 }
 
 /// Laravel puts an `x-request-id` on every answer it gives; the old router never does. So the header
-/// says which of the two answered, and the paths moved so far must carry it.
+/// says which of the two answered, and the routes moved so far must carry it.
 #[tokio::test]
-async fn the_moved_paths_are_answered_by_laravel() {
+async fn the_moved_routes_are_answered_by_laravel() {
     let s = server().await;
-    for path in [
-        "/health",
-        "/version",
-        "/robots.txt",
-        "/favicon.ico",
-        "/icon.svg",
-        "/openapi.json",
-        "/v1/waitlist/count",
+    for (path, status) in [
+        ("/health", 200),
+        ("/version", 200),
+        ("/robots.txt", 200),
+        ("/favicon.ico", 200),
+        ("/icon.svg", 200),
+        ("/openapi.json", 200),
+        ("/v1/waitlist/count", 200),
+        // The old extractor runs from Laravel: no session is brain's own 401.
+        ("/auth/me", 401),
     ] {
         let res = s.get(path).await;
-        assert_eq!(res.status_code(), 200, "{path}");
+        assert_eq!(res.status_code(), status, "{path}");
         assert!(
             res.headers().get("x-request-id").is_some(),
             "{path} was answered by the old router"
@@ -68,6 +70,11 @@ async fn the_moved_paths_are_answered_by_laravel() {
             .get("x-request-id")
             .is_none()
     );
+    // A route moves per method: PATCH /auth/me is still the old router's.
+    let patch = s.patch("/auth/me").await;
+    // The old route asks for the web app's origin before it asks who is signed in.
+    assert_eq!(patch.status_code(), 403);
+    assert!(patch.headers().get("x-request-id").is_none());
 }
 
 /// brain answers whatever name it is reached by: Railway's health check (`healthcheck.railway.app`),
@@ -81,11 +88,11 @@ async fn laravel_paths_answer_to_any_host_in_production() {
         .expect("database");
     let state = AppState::new(db, &config);
     let old = controllers::router(state.clone(), &config);
-    let laravel = app::configure(state, "https://brain.socialreins.com")
+    let laravel = app::configure(state.clone(), "https://brain.socialreins.com")
         .with_env("APP_ENV", "production")
         .create();
     laravel.boot().await.expect("laravel boots");
-    let s = TestServer::new(app::compose(old, laravel.into_router()));
+    let s = TestServer::new(app::compose(old, laravel.into_router(), state));
     for host in [
         "brain.socialreins.com",
         "healthcheck.railway.app",
