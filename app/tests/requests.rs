@@ -25859,16 +25859,23 @@ mod teams {
                                 _ => return refused(100, "unknown edge"),
                             })
                         };
-                    let unsubscribe =
-                        |h: axum::http::HeaderMap, Path((node, edge)): Path<(String, String)>| async move {
-                            if !page_token(&h)
-                                || !["subscribed_apps", "likes"].contains(&edge.as_str())
-                            {
-                                return refused(190, "expired");
-                            }
-                            REMOVED.lock().unwrap().push(format!("{node}/{edge}"));
-                            ok(json!({"success": true}))
-                        };
+                    let unsubscribe = |h: axum::http::HeaderMap,
+                                       Path((node, edge)): Path<(String, String)>,
+                                       axum::extract::Query(q): axum::extract::Query<
+                        HashMap<String, String>,
+                    >| async move {
+                        if !page_token(&h) || !["subscribed_apps", "likes"].contains(&edge.as_str())
+                        {
+                            return refused(190, "expired");
+                        }
+                        // An Instagram unlike names its comment in the query.
+                        let on = q.get("comment_id").map(|c| format!("?comment_id={c}"));
+                        REMOVED
+                            .lock()
+                            .unwrap()
+                            .push(format!("{node}/{edge}{}", on.unwrap_or_default()));
+                        ok(json!({"success": true}))
+                    };
                     // A comment hidden or shown.
                     let update =
                         |h: axum::http::HeaderMap,
@@ -27452,7 +27459,7 @@ mod teams {
                     let ig = get(item("1790")).await;
                     assert_eq!(
                         state(&ig["moderation"]),
-                        (false, false, false, "hide,delete".into())
+                        (false, false, false, "hide,delete,like".into())
                     );
                     let dm = get(item("m_1")).await;
                     assert!(dm.get("moderation").is_none());
@@ -27479,7 +27486,8 @@ mod teams {
                     assert_eq!(calls[1].1["hide"], "true");
                     assert_eq!(calls[2].1["is_hidden"], "false");
 
-                    // Like and unlike as the Page; Instagram has no such call.
+                    // Like and unlike as the Page; on Instagram as the account, by Meta's Like API
+                    // (`{ig-user}/likes` with the comment's id).
                     let res = moderate(item("101_9_5"), "like").await;
                     assert_eq!(res.status_code(), 200, "{}", res.text());
                     assert!(state(&res.json::<Value>()["moderation"]).1);
@@ -27487,8 +27495,18 @@ mod teams {
                     assert_eq!(moderate(item("101_9_5"), "unlike").await.status_code(), 200);
                     assert_eq!(REMOVED.lock().unwrap().last().unwrap(), "101_9_5/likes");
                     let res = moderate(item("1790"), "like").await;
-                    assert_eq!(res.status_code(), 422);
-                    res.assert_json_contains(&json!({"error": "not_supported"}));
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    assert!(state(&res.json::<Value>()["moderation"]).1);
+                    let last = calls_since(before).last().unwrap().clone();
+                    assert_eq!(
+                        (last.0.as_str(), last.1["comment_id"].as_str()),
+                        ("1784/likes", "1790")
+                    );
+                    assert_eq!(moderate(item("1790"), "unlike").await.status_code(), 200);
+                    assert_eq!(
+                        REMOVED.lock().unwrap().last().unwrap(),
+                        "1784/likes?comment_id=1790"
+                    );
                     assert_eq!(moderate(item("m_1"), "hide").await.status_code(), 422);
                     let res = moderate(item("1790"), "shred").await;
                     assert_eq!(res.status_code(), 422);

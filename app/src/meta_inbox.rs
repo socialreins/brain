@@ -898,7 +898,8 @@ pub fn window(last: DateTime<FixedOffset>, human_agent: bool) -> Window {
 }
 
 /// What a person may do to a comment from the inbox, as the action names: hide or show,
-/// delete, and (Facebook only: Instagram has no such call) like or unlike. Nothing for a comment
+/// delete, and like or unlike (on Instagram through Meta's Like API, which needs
+/// `instagram_manage_engagement`). Nothing for a comment
 /// already deleted or an item that is not a comment of ours.
 pub fn moderations(item: &inbox_items::Model) -> Vec<&'static str> {
     let flag = |k: &str| item.moderation[k].as_bool() == Some(true);
@@ -907,9 +908,7 @@ pub fn moderations(item: &inbox_items::Model) -> Vec<&'static str> {
         return Vec::new();
     }
     let mut can = vec![if flag("hidden") { "unhide" } else { "hide" }, "delete"];
-    if item.platform == "facebook" {
-        can.push(if flag("liked") { "unlike" } else { "like" });
-    }
+    can.push(if flag("liked") { "unlike" } else { "like" });
     can
 }
 
@@ -1038,7 +1037,7 @@ pub async fn moderate(
     let Some(token) = inbox::secret(app, account) else {
         return Ok(Err(InboxError::MetaReconnect));
     };
-    let instagram = account.provider == "instagram";
+    let instagram = (account.provider == "instagram").then_some(account.external_id.as_str());
     let done = app
         .meta
         .moderate(instagram, &token, &item.remote_id, action)

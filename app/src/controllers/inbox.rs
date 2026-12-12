@@ -286,7 +286,7 @@ pub struct ReplyTo {
 #[derive(Serialize, ToSchema)]
 pub struct Moderation {
     pub hidden: bool,
-    /// Liked as the Page (Facebook only).
+    /// Liked as the Page (Facebook) or as the account (Instagram).
     pub liked: bool,
     /// Deleted on the platform; the item is `done` and cannot be answered.
     pub deleted: bool,
@@ -3151,9 +3151,9 @@ pub struct ModerateInput {
 
 /// Moderates a Facebook or Instagram comment on the platform: hide or show it, delete it (owners
 /// and admins only; the item becomes `done` and cannot be answered), or like it as the Page
-/// (Facebook only). Needs `pages_manage_engagement` (Facebook) or `instagram_manage_comments`
-/// (Instagram). Every member for the rest; at most 60 a minute per user. `200` with the item. `422` with `invalid_action`, or `not_supported` for an
-/// action the item cannot take (a like on Instagram, a Bluesky item), or a Meta refusal worded as
+/// (Instagram as the account). Needs `pages_manage_engagement` (Facebook) or `instagram_manage_comments`
+/// and, for a like, `instagram_manage_engagement` (Instagram). Every member for the rest; at most 60 a minute per user. `200` with the item. `422` with `invalid_action`, or `not_supported` for an
+/// action the item cannot take (a Bluesky item), or a Meta refusal worded as
 /// for a reply (`meta_reconnect_required`, `meta_denied`, `meta_failed`, `rate_limited`).
 #[utoipa::path(post, path = "/inbox-items/{id}/moderate", tag = "inbox",
     request_body = ModerateInput, params(("id" = String, Path, description = ID_PARAM)),
