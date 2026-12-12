@@ -7,13 +7,15 @@ COPY Cargo.toml Cargo.lock ./
 COPY app/Cargo.toml app/Cargo.toml
 COPY app/migration/Cargo.toml app/migration/Cargo.toml
 COPY crates/core/Cargo.toml crates/core/Cargo.toml
-RUN mkdir -p app/src/bin app/migration/src crates/core/src \
+COPY laravel/Cargo.toml laravel/Cargo.toml
+RUN mkdir -p app/src/bin app/migration/src crates/core/src laravel/src \
     && echo 'fn main() {}' > app/src/bin/main.rs \
-    && touch app/src/lib.rs app/migration/src/lib.rs crates/core/src/lib.rs \
+    && echo 'fn main() {}' > laravel/src/main.rs \
+    && touch app/src/lib.rs app/migration/src/lib.rs crates/core/src/lib.rs laravel/src/lib.rs \
     && cargo build --release -p socialreins-brain --bin socialreins-brain
 COPY . .
 # Newer mtimes than the stub build, so cargo recompiles the workspace crates.
-RUN find app crates -name '*.rs' -exec touch {} + \
+RUN find app crates laravel -name '*.rs' -exec touch {} + \
     && cargo build --release -p socialreins-brain --bin socialreins-brain
 
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e

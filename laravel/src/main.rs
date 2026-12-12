@@ -2,9 +2,7 @@
 //! Not the deployed binary yet; the Dockerfile still builds `brain`.
 use std::{process::ExitCode, time::Duration};
 
-use socialreins_brain::{
-    config::Config, connect_when_ready, controllers, scheduler, state::AppState,
-};
+use socialreins_brain::{config::Config, connect_when_ready, scheduler, state::AppState};
 use socialreins_brain_laravel::app;
 use tracing_subscriber::EnvFilter;
 
@@ -27,13 +25,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let db = connect_when_ready(&config, Duration::from_secs(300), Duration::from_secs(5)).await?;
     let state = AppState::new(db, &config);
     scheduler::spawn(state.clone());
-    let old = controllers::router(state.clone(), &config);
-    let laravel = app::configure(state, &config.brain_url).create();
-    laravel
-        .boot()
-        .await
-        .map_err(|e| format!("laravel did not boot: {e}"))?;
-    let router = app::compose(old, laravel.into_router());
+    let router = app::front(state, &config).await?;
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", config.port)).await?;
     tracing::info!(port = config.port, "listening (laravel front)");
     axum::serve(

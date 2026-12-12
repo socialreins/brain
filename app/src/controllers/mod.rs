@@ -231,7 +231,7 @@ fn panic_response(panic: Box<dyn std::any::Any + Send + 'static>) -> axum::respo
         .into_response()
 }
 
-pub fn router(state: AppState, config: &Config) -> Router {
+fn routes(state: AppState) -> Router<AppState> {
     let (v1, mut doc) = api().split_for_parts();
     let (auth_api, mut auth_doc) = auth::api().split_for_parts();
     for item in auth_doc.paths.paths.values_mut() {
@@ -247,28 +247,6 @@ pub fn router(state: AppState, config: &Config) -> Router {
         "api_token",
         SecurityScheme::Http(Http::new(HttpAuthScheme::Bearer)),
     );
-    let cors = CorsLayer::new()
-        .allow_origin(AllowOrigin::list(config.cors_origins.clone()))
-        .allow_methods([
-            Method::GET,
-            Method::POST,
-            Method::PUT,
-            Method::PATCH,
-            Method::DELETE,
-        ])
-        // `X-Team`: the web app names the team of each call (`teams::InTeam`).
-        .allow_headers([
-            header::CONTENT_TYPE,
-            header::HeaderName::from_static(teams::TEAM_HEADER),
-        ])
-        // `x-total-count`: the capped lists (broadcasts, newsletters) say in it how many rows
-        // there are in all. Browsers hide response headers from cross-origin scripts unless
-        // they are named here.
-        .expose_headers([header::HeaderName::from_static("x-total-count")])
-        // The header makes every call preflighted; browsers may reuse the answer for an hour.
-        .max_age(std::time::Duration::from_secs(3600))
-        // The web app sends the session cookie on cross-origin calls to `/auth/*`.
-        .allow_credentials(true);
     Router::new()
         .merge(health::routes())
         .merge(
@@ -318,6 +296,35 @@ pub fn router(state: AppState, config: &Config) -> Router {
                 .nest_service("/mcp", mcp::service(&state))
                 .route_layer(from_fn_with_state(state.clone(), mcp::auth::layer)),
         )
+}
+
+/// The layers every answer passes through, whoever answers: panics become a 500, CORS, the
+/// request span, HSTS, noindex and JSON compression. Outermost, so the front router
+/// (`socialreins-brain-laravel`) puts the same layers around Laravel's own routes.
+pub fn wrap<S: Clone + Send + Sync + 'static>(router: Router<S>, config: &Config) -> Router<S> {
+    let cors = CorsLayer::new()
+        .allow_origin(AllowOrigin::list(config.cors_origins.clone()))
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+        ])
+        // `X-Team`: the web app names the team of each call (`teams::InTeam`).
+        .allow_headers([
+            header::CONTENT_TYPE,
+            header::HeaderName::from_static(teams::TEAM_HEADER),
+        ])
+        // `x-total-count`: the capped lists (broadcasts, newsletters) say in it how many rows
+        // there are in all. Browsers hide response headers from cross-origin scripts unless
+        // they are named here.
+        .expose_headers([header::HeaderName::from_static("x-total-count")])
+        // The header makes every call preflighted; browsers may reuse the answer for an hour.
+        .max_age(std::time::Duration::from_secs(3600))
+        // The web app sends the session cookie on cross-origin calls to `/auth/*`.
+        .allow_credentials(true);
+    router
         // Innermost, so the 500 still gets the CORS headers and the request span.
         .layer(CatchPanicLayer::custom(panic_response))
         .layer(cors)
@@ -335,7 +342,30 @@ pub fn router(state: AppState, config: &Config) -> Router {
         // JSON only: a post list is several MB and compresses 5 to 8 times, while media streams
         // (`/media`) are already compressed and are sent with a length and ranges.
         .layer(CompressionLayer::new().compress_when(SizeAbove::new(1024).and(JsonOnly)))
-        .with_state(state)
+}
+
+/// Every route, with the old handlers, and no outer layers (`wrap`). The front router answers the
+/// paths it has moved and sends the rest here.
+pub fn bare(state: AppState, _config: &Config) -> Router {
+    routes(state.clone()).with_state(state)
+}
+
+/// Builds the router the front installs (tests only: the `brain` binary never sets one).
+pub type Front = fn(AppState, &Config) -> Router;
+
+static FRONT: std::sync::OnceLock<Front> = std::sync::OnceLock::new();
+
+/// Makes `router` build `front` instead of the old router, so the whole request suite can run
+/// against the Laravel front router. Set once, before the first request.
+pub fn install_front(front: Front) {
+    let _ = FRONT.set(front);
+}
+
+pub fn router(state: AppState, config: &Config) -> Router {
+    match FRONT.get() {
+        Some(front) => front(state, config),
+        None => wrap(bare(state, config), config),
+    }
 }
 
 /// Compresses responses whose type is JSON (`application/json`, `application/problem+json`).
