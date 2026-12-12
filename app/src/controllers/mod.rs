@@ -231,7 +231,8 @@ fn panic_response(panic: Box<dyn std::any::Any + Send + 'static>) -> axum::respo
         .into_response()
 }
 
-fn routes(state: AppState) -> Router<AppState> {
+/// The `/v1` routes, the `/auth` ones, and the OpenAPI document of both.
+fn documented() -> (Router<AppState>, Router<AppState>, utoipa::openapi::OpenApi) {
     let (v1, mut doc) = api().split_for_parts();
     let (auth_api, mut auth_doc) = auth::api().split_for_parts();
     for item in auth_doc.paths.paths.values_mut() {
@@ -247,6 +248,16 @@ fn routes(state: AppState) -> Router<AppState> {
         "api_token",
         SecurityScheme::Http(Http::new(HttpAuthScheme::Bearer)),
     );
+    (v1, auth_api, doc)
+}
+
+/// The OpenAPI document `GET /openapi.json` serves.
+pub fn openapi() -> utoipa::openapi::OpenApi {
+    documented().2
+}
+
+fn routes(state: AppState) -> Router<AppState> {
+    let (v1, auth_api, doc) = documented();
     Router::new()
         .merge(health::routes())
         .merge(

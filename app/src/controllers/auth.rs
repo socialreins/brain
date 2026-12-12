@@ -63,7 +63,7 @@ struct LinkRequest {
     turnstile_token: Option<String>,
 }
 
-pub(crate) fn internal(e: impl std::fmt::Display, what: &str) -> Response {
+pub fn internal(e: impl std::fmt::Display, what: &str) -> Response {
     tracing::error!(error = %e, what, "auth query failed");
     error(StatusCode::INTERNAL_SERVER_ERROR, "internal").into_response()
 }

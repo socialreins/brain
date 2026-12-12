@@ -3,21 +3,73 @@
 //! No session, no CSRF check and no `/api` prefix: these are brain's own paths, with brain's own
 //! JSON shapes (`routing.routes`, not `web` or `api`). The handlers use brain's own database pool
 //! (`AppState`), as the old ones did, so a dead database is still a 503 and the old tests apply.
-use std::time::Duration;
+use std::{sync::OnceLock, time::Duration};
 
 use laravel::prelude::*;
 use laravel::routing::Router;
 use sea_orm::ConnectionTrait;
 use serde_json::{Value, json};
-use socialreins_brain::state::AppState;
+use socialreins_brain::{
+    controllers::{self, auth::internal, waitlist},
+    state::AppState,
+};
 
 /// Every path Laravel answers, in the front router (`app::compose`). Keep it in step with `routes`.
-pub const PATHS: &[&str] = &["/health", "/version", "/robots.txt"];
+pub const PATHS: &[&str] = &[
+    "/health",
+    "/version",
+    "/robots.txt",
+    "/favicon.ico",
+    "/icon.svg",
+    "/openapi.json",
+    "/v1/waitlist/count",
+];
 
 pub fn routes(route: &mut Router) {
     route.get("/health", health);
     route.get("/version", version);
     route.get("/robots.txt", robots);
+    route.get("/favicon.ico", favicon);
+    route.get("/icon.svg", icon);
+    route.get("/openapi.json", openapi);
+    route.get("/v1/waitlist/count", waitlist_count);
+}
+
+/// The SocialReins mark, so brain's own pages show it in the tab.
+async fn favicon() -> Response {
+    asset("image/x-icon", controllers::health::FAVICON_ICO)
+}
+
+async fn icon() -> Response {
+    asset("image/svg+xml", controllers::health::ICON_SVG)
+}
+
+/// An old handler's answer, as Laravel's `Response`: brain's own helpers keep their shapes.
+fn old(response: impl axum::response::IntoResponse) -> Response {
+    Response::from_http(response.into_response())
+}
+
+fn asset(content_type: &'static str, body: &'static [u8]) -> Response {
+    old(controllers::health::asset(content_type, body))
+}
+
+/// The document is built once: it only changes with a new build.
+async fn openapi() -> Json<Value> {
+    static DOC: OnceLock<Value> = OnceLock::new();
+    Json(
+        DOC.get_or_init(|| {
+            serde_json::to_value(controllers::openapi()).expect("the OpenAPI document is JSON")
+        })
+        .clone(),
+    )
+}
+
+/// The waitlist's size for the landing page, from the same 30 second cache as before.
+async fn waitlist_count(state: Inject<AppState>) -> Response {
+    match waitlist::counted(&state).await {
+        Ok(count) => Json(json!({ "count": count })).into_response(),
+        Err(e) => old(internal(e, "waitlist count")),
+    }
 }
 
 /// Longest the database may take to answer `/health`: a pool or database that is slower than
