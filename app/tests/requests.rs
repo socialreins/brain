@@ -1,4 +1,5 @@
-//! Request tests against a real Postgres at `DATABASE_URL` (see README).
+// Request tests against a real Postgres at `DATABASE_URL` (see README). A plain comment, not `//!`:
+// laravel/tests/requests.rs includes this file to run it against the Laravel front router.
 use axum_test::TestServer;
 use object_store::ObjectStoreExt as _;
 use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
@@ -4149,13 +4150,13 @@ mod teams {
                         return (
                             axum::http::StatusCode::UNAUTHORIZED,
                             Json(json!({"error": "AuthFactorTokenRequired"})),
-                        )
+                        );
                     }
                     _ => {
                         return (
                             axum::http::StatusCode::UNAUTHORIZED,
                             Json(json!({"error": "AuthenticationRequired"})),
-                        )
+                        );
                     }
                 };
                 let body = json!({"did": did, "handle": handle, "accessJwt": jwt_for(scope, &did),
@@ -10713,12 +10714,18 @@ mod teams {
                     for agent in [
                         None,
                         Some(""),
-                        Some("facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)"),
+                        Some(
+                            "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)",
+                        ),
                         Some("Twitterbot/1.0"),
-                        Some("LinkedInBot/1.0 (compatible; Mozilla/5.0; Apache-HttpClient +http://www.linkedin.com)"),
+                        Some(
+                            "LinkedInBot/1.0 (compatible; Mozilla/5.0; Apache-HttpClient +http://www.linkedin.com)",
+                        ),
                         Some("TelegramBot (like TwitterBot)"),
                         Some("Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)"),
-                        Some("Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"),
+                        Some(
+                            "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+                        ),
                         Some("WhatsApp/2.23.20.0"),
                         Some("curl/8.4.0"),
                     ] {
@@ -10903,7 +10910,9 @@ mod teams {
                     }
                     let left = count(
                         &db,
-                        format!("SELECT count(*) AS n FROM short_links WHERE code IN ('{one}', '{two}')"),
+                        format!(
+                            "SELECT count(*) AS n FROM short_links WHERE code IN ('{one}', '{two}')"
+                        ),
                     )
                     .await;
                     assert_eq!(left, 0);
@@ -12415,7 +12424,9 @@ mod teams {
                     let code = db
                         .query_one_raw(sea_orm::Statement::from_string(
                             sea_orm::DbBackend::Postgres,
-                            format!("SELECT COALESCE(slug, code) AS v FROM teams WHERE id = '{team_id}'"),
+                            format!(
+                                "SELECT COALESCE(slug, code) AS v FROM teams WHERE id = '{team_id}'"
+                            ),
                         ))
                         .await
                         .unwrap()
@@ -18274,7 +18285,7 @@ mod teams {
                                     "videoNotFound",
                                     "The video could not be found.",
                                 )
-                                .into_response()
+                                .into_response();
                             }
                             2 => {
                                 return google_error(
@@ -18282,7 +18293,7 @@ mod teams {
                                     "insufficientPermissions",
                                     "Insufficient Permission",
                                 )
-                                .into_response()
+                                .into_response();
                             }
                             _ => {}
                         }
@@ -24574,7 +24585,7 @@ mod teams {
                             return no(
                                 400,
                                 "Bad Request: not enough rights to send text messages to the chat",
-                            )
+                            );
                         }
                         6 => {
                             let t = &call.token;
@@ -25713,14 +25724,14 @@ mod teams {
                                 "media_publish" => json!({"id": n.to_string()}),
                                 // Page 102 may not subscribe (permission missing).
                                 "subscribed_apps" if node == "102" => {
-                                    return refused(200, "(#200) pages_manage_metadata is missing")
+                                    return refused(200, "(#200) pages_manage_metadata is missing");
                                 }
                                 "subscribed_apps" => json!({"success": true}),
                                 // A first comment with REFUSE in it is turned down.
                                 "comments"
                                     if f.get("message").is_some_and(|m| m.contains("REFUSE")) =>
                                 {
-                                    return refused(100, "(#100) Invalid comment")
+                                    return refused(100, "(#100) Invalid comment");
                                 }
                                 "likes" => json!({"success": true}),
                                 "comments" | "replies" => json!({"id": format!("{node}_r{n}")}),
@@ -27825,9 +27836,9 @@ mod teams {
                             // A call the brain makes on its own (a read receipt) may land
                             // after `before` was taken: what matters is that this reply never
                             // went out.
-                            assert!(calls_since(before).iter().all(|(_, form)| !form
-                                .values()
-                                .any(|v| v.contains("Sorry for the wait"))));
+                            assert!(calls_since(before).iter().all(|(_, form)| {
+                                !form.values().any(|v| v.contains("Sorry for the wait"))
+                            }));
                         }
 
                         // Eight days on: nothing goes out, tag or not.
@@ -29417,10 +29428,10 @@ mod teams {
                         wrote(&db, &t.fb, COMMENT, ("779", "Fay"), 1).await;
                         wrote(&db, &t.ig, DM, ("555", "Gus"), 1).await;
                         let flag = format!(
-            "UPDATE social_accounts SET meta = meta || '{{\"reconnect\": true}}'::jsonb \
+                            "UPDATE social_accounts SET meta = meta || '{{\"reconnect\": true}}'::jsonb \
              WHERE id = '{}'",
-            t.ig.id
-        );
+                            t.ig.id
+                        );
                         exec(&db, &flag).await;
                         // No tag, or a follower who never wrote: not in the audience, or not reachable.
                         said(&db, &t.bsky, DM, (&t.did("zed"), "Zed"), 1).await;
@@ -30111,10 +30122,10 @@ mod teams {
                             204
                         );
                         let flag = format!(
-            "UPDATE social_accounts SET meta = meta || '{{\"reconnect\": true}}'::jsonb \
+                            "UPDATE social_accounts SET meta = meta || '{{\"reconnect\": true}}'::jsonb \
              WHERE id = '{}'",
-            t.ig.id
-        );
+                            t.ig.id
+                        );
                         exec(&db, &flag).await;
 
                         let before = meta_sent(0).len();
@@ -30309,10 +30320,10 @@ mod teams {
                             said(&db, &t.bsky, DM, (&t.did(&format!("p{i}x")), "P"), 1).await;
                         }
                         let tag = format!(
-            "INSERT INTO contact_tags (contact_id, tag) SELECT id, 'vip' FROM contacts \
+                            "INSERT INTO contact_tags (contact_id, tag) SELECT id, 'vip' FROM contacts \
              WHERE team_id = '{}'",
-            t.id
-        );
+                            t.id
+                        );
                         exec(&db, &tag).await;
                         let id = draft(&s, &t.cookie, vip("Launch", "Hello")).await;
                         let p = act(&s, &t.cookie, &id, "preview", json!({}))
@@ -53132,10 +53143,9 @@ mod teams {
             let rows = trial_rows(&db, [&keys[0], &keys[1]]).await;
             assert_eq!(rows.len(), 2, "{rows:?}");
             assert_ne!(hashes[0], hashes[1]);
-            assert!(rows
-                .iter()
-                .all(|(_, card)| [hashes[0].as_str(), hashes[1].as_str()]
-                    .contains(&card.as_deref().unwrap())));
+            assert!(rows.iter().all(|(_, card)| {
+                [hashes[0].as_str(), hashes[1].as_str()].contains(&card.as_deref().unwrap())
+            }));
         }
 
         /// A trial that collected no card (or whose read failed) keeps the person rule: two

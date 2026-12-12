@@ -1,0 +1,40 @@
+//! The front router: moved paths are answered by Laravel (through its own database layer), every
+//! other path by the old brain router, unchanged. Needs the test database (`DATABASE_URL`) and
+//! `ENCRYPTION_KEY`, as brain's own tests do.
+use std::time::Duration;
+
+use axum_test::TestServer;
+use socialreins_brain::{config::Config, connect_when_ready, controllers, state::AppState};
+use socialreins_brain_laravel::app;
+
+async fn server() -> TestServer {
+    let config = Config::from_env().expect("test config");
+    let db = connect_when_ready(&config, Duration::from_secs(30), Duration::from_secs(1))
+        .await
+        .expect("database");
+    let state = AppState::new(db, &config);
+    let old = controllers::router(state.clone(), &config);
+    let laravel = app::configure(state, &config.brain_url)
+        .with_env(
+            "DB_URL",
+            std::env::var("DATABASE_URL").expect("DATABASE_URL"),
+        )
+        .create();
+    laravel.boot().await.expect("laravel boots");
+    TestServer::new(app::compose(old, laravel.into_router()))
+}
+
+#[tokio::test]
+async fn moved_paths_are_answered_by_laravel_and_the_rest_by_the_old_router() {
+    let s = server().await;
+    let health = s.get("/health").await;
+    health.assert_status_ok();
+    health.assert_json(&serde_json::json!({"status": "ok"}));
+    let version = s.get("/version").await;
+    version.assert_status_ok();
+    assert!(version.json::<serde_json::Value>()["commit"].is_string());
+    // Not moved: the old router answers, with its own 401 and its own 404.
+    assert_eq!(s.get("/v1/me").await.status_code(), 401);
+    assert_eq!(s.get("/nope").await.status_code(), 404);
+    s.get("/robots.txt").await.assert_status_ok();
+}
