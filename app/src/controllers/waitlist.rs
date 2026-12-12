@@ -421,21 +421,27 @@ pub struct Count {
 #[utoipa::path(get, path = "/waitlist/count", tag = "waitlist",
     responses((status = 200, body = Count), (status = 500, body = Error)))]
 async fn count(State(app): State<AppState>) -> Response {
+    match counted(&app).await {
+        Ok(n) => Json(Count { count: n }).into_response(),
+        Err(e) => internal(e, "waitlist count"),
+    }
+}
+
+/// How many signups there are, from the 30 second cache or a fresh count. Shared by the old
+/// route and the Laravel one (`socialreins-brain-laravel`).
+pub async fn counted(app: &AppState) -> Result<u64, sea_orm::DbErr> {
     let cached = *app
         .waitlist_count
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some((_, n)) = cached.filter(|(at, _)| at.elapsed() < COUNT_TTL) {
-        return Json(Count { count: n }).into_response();
+        return Ok(n);
     }
-    let n = match waitlist_signups::Entity::find().count(&app.db).await {
-        Ok(n) => n,
-        Err(e) => return internal(e, "waitlist count"),
-    };
+    let n = waitlist_signups::Entity::find().count(&app.db).await?;
     *app.waitlist_count
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((Instant::now(), n));
-    Json(Count { count: n }).into_response()
+    Ok(n)
 }
 
 #[derive(Deserialize, IntoParams)]

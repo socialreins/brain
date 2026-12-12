@@ -43,10 +43,10 @@ async fn version(State(app): State<AppState>) -> Json<Value> {
 }
 
 // The SocialReins mark, so brain's own pages (the sign-in confirm page) show it in the tab.
-const FAVICON_ICO: &[u8] = include_bytes!("../../assets/favicon.ico");
-const ICON_SVG: &[u8] = include_bytes!("../../assets/icon.svg");
+pub const FAVICON_ICO: &[u8] = include_bytes!("../../assets/favicon.ico");
+pub const ICON_SVG: &[u8] = include_bytes!("../../assets/icon.svg");
 
-fn asset(content_type: &'static str, body: &'static [u8]) -> impl IntoResponse {
+pub fn asset(content_type: &'static str, body: &'static [u8]) -> impl IntoResponse {
     (
         [
             (header::CONTENT_TYPE, content_type),

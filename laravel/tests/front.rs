@@ -39,6 +39,37 @@ async fn moved_paths_are_answered_by_laravel_and_the_rest_by_the_old_router() {
     s.get("/robots.txt").await.assert_status_ok();
 }
 
+/// Laravel puts an `x-request-id` on every answer it gives; the old router never does. So the header
+/// says which of the two answered, and the paths moved so far must carry it.
+#[tokio::test]
+async fn the_moved_paths_are_answered_by_laravel() {
+    let s = server().await;
+    for path in [
+        "/health",
+        "/version",
+        "/robots.txt",
+        "/favicon.ico",
+        "/icon.svg",
+        "/openapi.json",
+        "/v1/waitlist/count",
+    ] {
+        let res = s.get(path).await;
+        assert_eq!(res.status_code(), 200, "{path}");
+        assert!(
+            res.headers().get("x-request-id").is_some(),
+            "{path} was answered by the old router"
+        );
+    }
+    // Not moved yet: still the old router.
+    assert!(
+        s.get("/v1/me")
+            .await
+            .headers()
+            .get("x-request-id")
+            .is_none()
+    );
+}
+
 /// brain answers whatever name it is reached by: Railway's health check (`healthcheck.railway.app`),
 /// the web app over the private network, a self-hoster's own address or a bare IP. Laravel's own
 /// host check (a 400 in production) must not apply to the paths it answers.
