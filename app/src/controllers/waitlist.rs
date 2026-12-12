@@ -1,7 +1,7 @@
 //! The socialreins.com waitlist: `POST /v1/waitlist` joins and emails a confirmation link to the
 //! web app, which posts its token to `POST /v1/waitlist/verify`, `POST /v1/waitlist/name` adds an
-//! optional name for the signup that just joined, `GET /v1/waitlist/count` counts the verified
-//! signups, and `GET /v1/admin/waitlist` lists them for `ADMIN_EMAILS` (approve and delete: `admin.rs`).
+//! optional name for the signup that just joined, `GET /v1/waitlist/count` counts every
+//! signup, verified or not, and `GET /v1/admin/waitlist` lists them for `ADMIN_EMAILS` (approve and delete: `admin.rs`).
 use std::time::{Duration as StdDuration, Instant};
 
 use axum::{
@@ -413,11 +413,11 @@ fn clean_name(name: &str) -> Option<String> {
 
 #[derive(Serialize, ToSchema)]
 pub struct Count {
-    /// Verified signups. Up to 30 seconds old.
+    /// Every signup, verified or not. Up to 30 seconds old.
     pub count: u64,
 }
 
-/// The number of verified signups, for the landing page. Cached in memory for 30 seconds.
+/// The number of signups (verified or not), for the landing page. Cached in memory for 30 seconds.
 #[utoipa::path(get, path = "/waitlist/count", tag = "waitlist",
     responses((status = 200, body = Count), (status = 500, body = Error)))]
 async fn count(State(app): State<AppState>) -> Response {
@@ -428,11 +428,7 @@ async fn count(State(app): State<AppState>) -> Response {
     if let Some((_, n)) = cached.filter(|(at, _)| at.elapsed() < COUNT_TTL) {
         return Json(Count { count: n }).into_response();
     }
-    let n = match waitlist_signups::Entity::find()
-        .filter(waitlist_signups::Column::VerifiedAt.is_not_null())
-        .count(&app.db)
-        .await
-    {
+    let n = match waitlist_signups::Entity::find().count(&app.db).await {
         Ok(n) => n,
         Err(e) => return internal(e, "waitlist count"),
     };

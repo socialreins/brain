@@ -54892,24 +54892,22 @@ mod waitlist_confirm {
 
     #[tokio::test]
     #[serial]
-    async fn count_is_the_verified_signups_cached() {
+    async fn count_is_every_signup_cached() {
         let (s, db, seen, _) = app().await;
         let res = s.get("/v1/waitlist/count").await;
         res.assert_status_ok();
-        let verified = || async {
-            waitlist_signups::Entity::find()
-                .filter(waitlist_signups::Column::VerifiedAt.is_not_null())
-                .count(&db)
-                .await
-                .unwrap()
-        };
-        let before = verified().await;
+        let total = || async { waitlist_signups::Entity::find().count(&db).await.unwrap() };
+        let before = total().await;
         res.assert_json(&json!({"count": before}));
         let email = unique_email();
         join(&s, &email).await;
         let (fresh, _, _, _) = app().await;
         let now = fresh.get("/v1/waitlist/count").await.json::<Value>();
-        assert_eq!(now["count"], before, "an unverified signup is not counted");
+        assert_eq!(
+            now["count"],
+            before + 1,
+            "an unverified signup is counted too"
+        );
         verify(&s, &token_of(&mails(&seen, &email).await[0])).await;
         let again = s.get("/v1/waitlist/count").await.json::<Value>();
         assert_eq!(again["count"], before, "served from the 30 second cache");
