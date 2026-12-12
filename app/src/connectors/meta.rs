@@ -24,7 +24,7 @@ pub const DEFAULT_VERSION: &str = "v26.0";
 const SCOPES: &str = "pages_show_list,pages_read_engagement,pages_manage_posts,\
 business_management,instagram_basic,instagram_content_publish,instagram_manage_contents,\
 pages_manage_metadata,pages_messaging,pages_manage_engagement,pages_read_user_content,\
-instagram_manage_comments,instagram_manage_messages";
+instagram_manage_comments,instagram_manage_messages,instagram_manage_engagement";
 /// What a Page subscribes to. Instagram messages and comments, a reaction on a message
 /// (`message_reactions`) and a read receipt (`message_reads`) come through the same Page
 /// subscription (the app's Instagram webhooks need no field of their own here). A Page
@@ -191,6 +191,18 @@ pub(super) fn about_the_request(status: reqwest::StatusCode, body: &Value) -> bo
 }
 
 /// A reply or message that Meta did not take, as the inbox words it.
+/// A like on Instagram that Meta refuses for a permission: the account was connected before
+/// `instagram_manage_engagement` was asked for, so say how to grant it.
+fn instagram_like_denied(e: InboxError) -> InboxError {
+    match e {
+        InboxError::MetaDenied(said) => InboxError::MetaDenied(format!(
+            "Instagram likes need the instagram_manage_engagement permission: connect this account \
+             again under Accounts and allow it. Meta said: {said}"
+        )),
+        other => other,
+    }
+}
+
 fn inbox_error(refused: Refused) -> InboxError {
     let Refused::Graph(status, body) = refused else {
         return InboxError::Meta("Meta could not be reached.".into());
@@ -988,11 +1000,13 @@ impl Meta {
     }
 
     /// Moderates a comment with the Page token: hide or show it (`is_hidden` on Facebook, `hide`
-    /// on Instagram), delete it, or like it as the Page (Facebook only). Facebook needs
-    /// `pages_manage_engagement`, Instagram `instagram_manage_comments`.
+    /// on Instagram), delete it, or like it (as the Page on Facebook, `{comment}/likes`; as the
+    /// account on Instagram, `{ig-user}/likes` with `comment_id`, Meta's Like API of April 2026).
+    /// Facebook needs `pages_manage_engagement`, Instagram `instagram_manage_comments` and, to
+    /// like, `instagram_manage_engagement`. `instagram` is the Instagram account's id.
     pub async fn moderate(
         &self,
-        instagram: bool,
+        instagram: Option<&str>,
         token: &str,
         comment: &str,
         action: Moderate,
@@ -1004,7 +1018,11 @@ impl Meta {
         let likes = format!("{comment}/likes");
         let done = match (action, instagram) {
             (Moderate::Hide | Moderate::Unhide, _) => {
-                let name = if instagram { "hide" } else { "is_hidden" };
+                let name = if instagram.is_some() {
+                    "hide"
+                } else {
+                    "is_hidden"
+                };
                 let form = [(name, shown(action == Moderate::Hide))];
                 self.inbox_call(Method::POST, comment, token, Some(&form))
                     .await?
@@ -1016,15 +1034,33 @@ impl Meta {
                     done => done?,
                 }
             }
-            (Moderate::Like, false) => {
+            (Moderate::Like, None) => {
                 self.inbox_call(Method::POST, &likes, token, Some(&[]))
                     .await?
             }
-            (Moderate::Unlike, false) => {
+            (Moderate::Unlike, None) => {
                 self.inbox_call(Method::DELETE, &likes, token, None).await?
             }
-            // Instagram's API has no like for a comment.
-            (Moderate::Like | Moderate::Unlike, true) => {
+            // Instagram likes as the account: the comment goes in `comment_id`. Liking what is
+            // liked does nothing.
+            (Moderate::Like, Some(account)) if graph_id(account) => {
+                let form = [("comment_id", comment)];
+                self.inbox_call(
+                    Method::POST,
+                    &format!("{account}/likes"),
+                    token,
+                    Some(&form),
+                )
+                .await
+                .map_err(instagram_like_denied)?
+            }
+            (Moderate::Unlike, Some(account)) if graph_id(account) => {
+                let path = format!("{account}/likes?comment_id={comment}");
+                self.inbox_call(Method::DELETE, &path, token, None)
+                    .await
+                    .map_err(instagram_like_denied)?
+            }
+            (Moderate::Like | Moderate::Unlike, Some(_)) => {
                 return Err(InboxError::Invalid("not_supported"))
             }
         };
@@ -1338,6 +1374,19 @@ mod tests {
             matches!(&err, Err(PostError::Failed(e)) if e.contains("did not finish processing")),
             "{:?}",
             err.err()
+        );
+    }
+
+    #[test]
+    fn an_instagram_like_refused_for_a_permission_says_how_to_grant_it() {
+        let said = instagram_like_denied(InboxError::MetaDenied("(#10) no".into()));
+        let InboxError::MetaDenied(text) = said else {
+            panic!("a permission refusal stays one")
+        };
+        assert!(text.contains("instagram_manage_engagement") && text.contains("(#10) no"));
+        assert_eq!(
+            instagram_like_denied(InboxError::RateLimited),
+            InboxError::RateLimited
         );
     }
 
