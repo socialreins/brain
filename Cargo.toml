@@ -1,5 +1,5 @@
 [workspace]
-members = ["app", "app/migration", "crates/*"]
+members = ["app", "app/migration", "crates/*", "laravel"]
 resolver = "2"
 
 [workspace.lints.clippy]

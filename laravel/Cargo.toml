@@ -1,0 +1,29 @@
+[package]
+name = "socialreins-brain-laravel"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+description = "Brain on Laravel Rust: the new framework layer in front of the existing brain (decision 0049). Not deployed yet."
+
+[[bin]]
+name = "brain-laravel"
+path = "src/main.rs"
+
+[dependencies]
+axum = "0.8"
+# Pinned exactly: the framework is a beta and its minor versions break (decision 0049).
+laravel-rust = { version = "=0.3.0", default-features = false, features = ["database-postgres"] }
+sea-orm = { version = "2.0", default-features = false }
+serde_json = "1"
+socialreins-brain = { path = "../app" }
+tokio = { version = "1.45", default-features = false, features = ["rt-multi-thread", "signal", "net", "macros", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+axum-test = "21"
+sea-orm = { version = "2.0", default-features = false, features = ["runtime-tokio-rustls", "sqlx-postgres"] }
