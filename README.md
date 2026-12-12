@@ -1281,6 +1281,12 @@ cargo test --workspace                # uses the same DATABASE_URL
 cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings
 ```
 
+The published image runs `brain-laravel`: brain behind the Laravel Rust front router, which answers
+`/health`, `/version` and `/robots.txt` itself and passes every other path to the same code as before
+(`cargo run -p socialreins-brain-laravel`). The image also holds `socialreins-brain`, the same brain
+without the front: to roll back, start the container with that command instead of `brain-laravel`.
+The environment variables and the API are the same for both.
+
 Port 5432 taken? Run `PG_PORT=55433 docker compose up -d postgres` and use that port in
 `DATABASE_URL`.
 

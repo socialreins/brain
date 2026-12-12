@@ -5904,7 +5904,6 @@ dependencies = [
  "tokio",
  "tower-http 0.7.1",
  "tracing",
- "tracing-subscriber",
  "uuid",
  "webauthn-authenticator-rs",
  "webauthn-rs",

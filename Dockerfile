@@ -12,22 +12,24 @@ RUN mkdir -p app/src/bin app/migration/src crates/core/src laravel/src \
     && echo 'fn main() {}' > app/src/bin/main.rs \
     && echo 'fn main() {}' > laravel/src/main.rs \
     && touch app/src/lib.rs app/migration/src/lib.rs crates/core/src/lib.rs laravel/src/lib.rs \
-    && cargo build --release -p socialreins-brain --bin socialreins-brain
+    && cargo build --release -p socialreins-brain --bin socialreins-brain -p socialreins-brain-laravel --bin brain-laravel
 COPY . .
 # Newer mtimes than the stub build, so cargo recompiles the workspace crates.
 RUN find app crates laravel -name '*.rs' -exec touch {} + \
-    && cargo build --release -p socialreins-brain --bin socialreins-brain
+    && cargo build --release -p socialreins-brain --bin socialreins-brain -p socialreins-brain-laravel --bin brain-laravel
 
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --no-create-home brain \
     && mkdir -p /var/lib/brain/media && chown brain /var/lib/brain/media
-COPY --from=builder /src/target/release/socialreins-brain /usr/local/bin/socialreins-brain
+# Both binaries ship: `brain-laravel` (brain behind the Laravel Rust front router, decision 0049) runs by
+# default; `socialreins-brain` (the same code without the front) stays as the rollback, one CMD away.
+COPY --from=builder /src/target/release/socialreins-brain /src/target/release/brain-laravel /usr/local/bin/
 USER brain
 # The commit /version reports in published images (Railway sets RAILWAY_GIT_COMMIT_SHA instead).
 ARG GIT_COMMIT
 # Post media lives here only while a post publishes; mount a volume to keep it across restarts.
 ENV PORT=8080 GIT_COMMIT=$GIT_COMMIT MEDIA_DIR=/var/lib/brain/media
 EXPOSE 8080
-CMD ["socialreins-brain"]
+CMD ["brain-laravel"]
