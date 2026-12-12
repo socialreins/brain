@@ -25607,6 +25607,8 @@ mod teams {
                 static DELETE_MODE: AtomicU64 = AtomicU64::new(0);
                 /// How many calls the mock turned away with a 429.
                 static LIMITED: AtomicU64 = AtomicU64::new(0);
+                /// 1: Meta refuses every message that carries an image attachment.
+                static IMAGE_MODE: AtomicU64 = AtomicU64::new(0);
                 /// `META_HUMAN_AGENT` for the brains `on_meta` makes.
                 static HUMAN_AGENT: std::sync::atomic::AtomicBool =
                     std::sync::atomic::AtomicBool::new(false);
@@ -25650,6 +25652,7 @@ mod teams {
                 async fn mock_meta() -> String {
                     THUMB_MODE.store(0, Ordering::SeqCst);
                     DELETE_MODE.store(0, Ordering::SeqCst);
+                    IMAGE_MODE.store(0, Ordering::SeqCst);
                     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                     let base = format!("http://{}", listener.local_addr().unwrap());
                     let token = |Form(f): Form<HashMap<String, String>>| async move {
@@ -25692,7 +25695,7 @@ mod teams {
                     let edge =
                         |h: axum::http::HeaderMap,
                          Path((node, edge)): Path<(String, String)>,
-                         Form(f): Form<HashMap<String, String>>| async move {
+                         Form(mut f): Form<HashMap<String, String>>| async move {
                             if !page_token(&h) {
                                 return refused(190, "Error validating access token");
                             }
@@ -25751,6 +25754,11 @@ mod teams {
                                     if said.contains("DENIED") {
                                         return refused(200, "(#200) Permission denied");
                                     }
+                                    if said.contains("\"attachment\"")
+                                        && IMAGE_MODE.load(Ordering::SeqCst) == 1
+                                    {
+                                        return refused(100, "(#100) Invalid attachment URL");
+                                    }
                                     if said.contains("WINDOW") {
                                         return refused_sub(
                                             10,
@@ -25762,6 +25770,10 @@ mod teams {
                                 }
                                 _ => return refused(100, "unknown edge"),
                             };
+                            // The id a message got, so a test can tell which one a reply kept.
+                            if let Some(mid) = answer["message_id"].as_str() {
+                                f.insert("mid".into(), mid.into());
+                            }
                             CALLS.lock().unwrap().push((format!("{node}/{edge}"), f));
                             ok(answer)
                         };
@@ -25995,6 +26007,19 @@ mod teams {
                     configured: bool,
                     hook: Option<&str>,
                 ) -> (TestServer, DatabaseConnection, AppState, String) {
+                    build_meta(configured, hook, false).await
+                }
+
+                /// `on_meta` with brain's upload links on, so an image can be uploaded and sent.
+                async fn on_meta_uploads() -> (TestServer, DatabaseConnection, AppState, String) {
+                    build_meta(true, Some("vtoken"), true).await
+                }
+
+                async fn build_meta(
+                    configured: bool,
+                    hook: Option<&str>,
+                    linked: bool,
+                ) -> (TestServer, DatabaseConnection, AppState, String) {
                     let base = mock_meta().await;
                     let mut config = Config::from_env().expect("test config");
                     config.trust_proxy = true;
@@ -26013,7 +26038,13 @@ mod teams {
                     let db = socialreins_brain::connect(&config)
                         .await
                         .expect("database reachable");
-                    let state = AppState::new(db.clone(), &config);
+                    let mut state = AppState::new(db.clone(), &config);
+                    if linked {
+                        state.media = state
+                            .media
+                            .clone()
+                            .linked("https://brain.test", state.cipher.clone());
+                    }
                     let app = controllers::router(state.clone(), &config);
                     (TestServer::new(app), db, state, base)
                 }
@@ -27852,6 +27883,392 @@ mod teams {
                         res.assert_json_contains(&json!({"error": "meta_denied"}));
                     }
                     HUMAN_AGENT.store(false, Ordering::SeqCst);
+                }
+
+                /// Uploads `bytes` as `cookie`'s team: brain's link to the file.
+                async fn upload_image(s: &TestServer, cookie: &str, bytes: Vec<u8>) -> String {
+                    let res = req(s, Method::POST, "/v1/uploads", cookie)
+                        .content_type("application/octet-stream")
+                        .bytes(bytes.into())
+                        .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    res.json::<Value>()["url"].as_str().unwrap().to_owned()
+                }
+
+                /// A file that starts as `kind` says (`jpg`, `png`, `gif`, `webp`, `pdf`), `len`
+                /// bytes long, made unique by `tag`.
+                fn file_of(kind: &str, len: usize, tag: u8) -> Vec<u8> {
+                    let head: &[u8] = match kind {
+                        "jpg" => b"\xFF\xD8\xFF\xE0",
+                        "png" => b"\x89PNG\r\n\x1a\n",
+                        "gif" => b"GIF89a",
+                        "webp" => b"RIFF\0\0\0\0WEBP",
+                        _ => b"%PDF-1.4",
+                    };
+                    let mut bytes = vec![tag; len];
+                    bytes[..head.len()].copy_from_slice(head);
+                    bytes
+                }
+
+                /// What went out as messages since `before`, as `(recipient, message)` with the message
+                /// parsed: a read receipt the brain sends on its own is left out.
+                fn messages_since(before: usize) -> Vec<(Value, Value, HashMap<String, String>)> {
+                    calls_since(before)
+                        .into_iter()
+                        .filter(|(path, form)| {
+                            path.ends_with("/messages") && form.contains_key("message")
+                        })
+                        .map(|(_, form)| {
+                            let to = serde_json::from_str(&form["recipient"]).unwrap();
+                            let message = serde_json::from_str(&form["message"]).unwrap();
+                            (to, message, form)
+                        })
+                        .collect()
+                }
+
+                /// The image attachment Messenger takes: `url`, and `is_reusable: false` on Facebook.
+                fn image_message(url: &str, facebook: bool) -> Value {
+                    let mut payload = json!({ "url": url });
+                    if facebook {
+                        payload["is_reusable"] = json!(false);
+                    }
+                    json!({"attachment": {"type": "image", "payload": payload}})
+                }
+
+                /// Facebook and Instagram DMs take pictures: each goes out as its own message before
+                /// the text, so the text's id is the reply's, and nothing else changes for a DM.
+                #[tokio::test]
+                #[serial]
+                async fn a_dm_on_facebook_or_instagram_sends_its_images_before_the_text() {
+                    let (s, db, _, _) = on_meta_uploads().await;
+                    clean(&db).await;
+                    let (cookie, team_id) = owner_connected(&s, &db).await;
+                    deliver(&s, &page_message("101", "m_1", "777", "hello")).await;
+                    deliver(&s, &ig_message("1784", "m_2", "555")).await;
+                    let items = stored(&db, &team_id).await;
+                    let item =
+                        |remote: &str| items.iter().find(|i| i.remote_id == remote).unwrap().id;
+                    let jpg = upload_image(&s, &cookie, file_of("jpg", 64, 1)).await;
+                    let png = upload_image(&s, &cookie, file_of("png", 64, 2)).await;
+                    let gif = upload_image(&s, &cookie, file_of("gif", 64, 3)).await;
+                    let reply = |id: uuid::Uuid, body: Value| {
+                        req(
+                            &s,
+                            Method::POST,
+                            &format!("/v1/inbox-items/{id}/reply"),
+                            &cookie,
+                        )
+                        .json(&body)
+                    };
+
+                    // Facebook: two pictures, then the text; alt text is not sent anywhere.
+                    let before = calls_since(0).len();
+                    let res = reply(
+                        item("m_1"),
+                        json!({"text": "Here you go", "images": [{"url": jpg, "alt": "a cat"}, {"url": png}]}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let sent = messages_since(before);
+                    let messages: Vec<_> = sent.iter().map(|m| m.1.clone()).collect();
+                    assert_eq!(
+                        messages,
+                        [
+                            image_message(&jpg, true),
+                            image_message(&png, true),
+                            json!({"text": "Here you go"}),
+                        ]
+                    );
+                    for (to, _, form) in &sent {
+                        assert_eq!(to, &json!({"id": "777"}));
+                        assert_eq!(form["messaging_type"], "RESPONSE");
+                    }
+                    let body = res.json::<Value>();
+                    assert_eq!(body["replies"].as_array().unwrap().len(), 1);
+                    assert_eq!(body["replies"][0]["text"], "Here you go");
+                    assert_eq!(body["replies"][0]["kind"], "dm");
+
+                    // Instagram goes through the linked Page, with no `is_reusable`; a GIF is fine.
+                    let before = calls_since(0).len();
+                    let res = reply(
+                        item("m_2"),
+                        json!({"text": "Thanks!", "images": [{"url": gif}]}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let sent = messages_since(before);
+                    let messages: Vec<_> = sent.iter().map(|m| m.1.clone()).collect();
+                    assert_eq!(
+                        messages,
+                        [image_message(&gif, false), json!({"text": "Thanks!"})]
+                    );
+                    assert_eq!(sent[0].0, json!({"id": "555"}));
+
+                    // A text-only reply is what it always was: one message, no attachment.
+                    let before = calls_since(0).len();
+                    let res = reply(item("m_1"), json!({"text": "Plain"})).await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let messages: Vec<_> =
+                        messages_since(before).into_iter().map(|m| m.1).collect();
+                    assert_eq!(messages, [json!({"text": "Plain"})]);
+                }
+
+                /// The reply's own id is the text message's, the last one sent, never an image's.
+                #[tokio::test]
+                #[serial]
+                async fn the_reply_keeps_the_text_messages_id_when_images_went_first() {
+                    let (s, db, _, _) = on_meta_uploads().await;
+                    clean(&db).await;
+                    let (cookie, team_id) = owner_connected(&s, &db).await;
+                    deliver(&s, &page_message("101", "m_1", "777", "hello")).await;
+                    let id = stored(&db, &team_id).await[0].id;
+                    let jpg = upload_image(&s, &cookie, file_of("jpg", 64, 1)).await;
+                    let res = req(
+                        &s,
+                        Method::POST,
+                        &format!("/v1/inbox-items/{id}/reply"),
+                        &cookie,
+                    )
+                    .json(&json!({"text": "Look", "images": [{"url": jpg}, {"url": jpg}]}))
+                    .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let row = inbox_replies::Entity::find()
+                        .filter(inbox_replies::Column::InboxItemId.eq(id))
+                        .one(&db)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    let sent = messages_since(0);
+                    assert_eq!(sent.len(), 3);
+                    assert_eq!(row.text, "Look");
+                    assert_eq!(row.remote_id.as_deref(), Some(sent[2].2["mid"].as_str()));
+                    assert_ne!(row.remote_id.as_deref(), Some(sent[1].2["mid"].as_str()));
+                }
+
+                /// A Facebook comment reply takes one picture, in the comment edge's `attachment_url`.
+                /// An Instagram comment reply takes none: Meta has no media on it.
+                #[tokio::test]
+                #[serial]
+                async fn a_facebook_comment_reply_carries_one_image_and_an_instagram_one_none() {
+                    let (s, db, _, _) = on_meta_uploads().await;
+                    clean(&db).await;
+                    let (cookie, team_id) = owner_connected(&s, &db).await;
+                    deliver(&s, &page_comment("101_9_5", "Love it", "777", now())).await;
+                    deliver(&s, &ig_comment("1784", "1790", "555")).await;
+                    let items = stored(&db, &team_id).await;
+                    let item =
+                        |remote: &str| items.iter().find(|i| i.remote_id == remote).unwrap().id;
+                    let jpg = upload_image(&s, &cookie, file_of("jpg", 64, 1)).await;
+                    let png = upload_image(&s, &cookie, file_of("png", 64, 2)).await;
+                    let reply = |id: uuid::Uuid, body: Value| {
+                        req(
+                            &s,
+                            Method::POST,
+                            &format!("/v1/inbox-items/{id}/reply"),
+                            &cookie,
+                        )
+                        .json(&body)
+                    };
+
+                    // More than one is refused, and nothing goes out.
+                    let before = calls_since(0).len();
+                    let res = reply(
+                        item("101_9_5"),
+                        json!({"text": "two", "images": [{"url": jpg}, {"url": png}]}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 422);
+                    assert_eq!(res.json::<Value>()["error"], "too_many_images");
+                    // Instagram: refused, whatever the picture.
+                    let res = reply(
+                        item("1790"),
+                        json!({"text": "hi", "images": [{"url": jpg}]}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 422);
+                    let got = res.json::<Value>();
+                    assert_eq!(got["error"], "images_not_supported");
+                    assert!(got["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Nothing was sent"));
+                    assert!(calls_since(before).is_empty(), "{:?}", calls_since(before));
+
+                    // One picture on Facebook: the text and `attachment_url` in one call.
+                    let res = reply(
+                        item("101_9_5"),
+                        json!({"text": "Thanks!", "images": [{"url": jpg}]}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let calls = calls_since(before);
+                    assert_eq!(calls.len(), 1, "{calls:?}");
+                    assert_eq!(calls[0].0, "101_9_5/comments");
+                    assert_eq!(calls[0].1["message"], "Thanks!");
+                    assert_eq!(calls[0].1["attachment_url"], jpg);
+                    assert_eq!(res.json::<Value>()["replies"][0]["kind"], "public");
+
+                    // Text only: no attachment on either network.
+                    let before = calls_since(0).len();
+                    assert_eq!(
+                        reply(item("1790"), json!({"text": "ok"}))
+                            .await
+                            .status_code(),
+                        201
+                    );
+                    let calls = calls_since(before);
+                    assert_eq!(calls[0].0, "1790/replies");
+                    assert!(!calls[0].1.contains_key("attachment_url"));
+                }
+
+                /// An image that is not the team's, not finished, not a JPEG, PNG or GIF, or over 8 MB
+                /// is refused before anything is sent, even when an earlier one was fine.
+                #[tokio::test]
+                #[serial]
+                async fn an_image_meta_cannot_take_is_refused_before_anything_is_sent() {
+                    let (s, db, _, _) = on_meta_uploads().await;
+                    clean(&db).await;
+                    let (cookie, team_id) = owner_connected(&s, &db).await;
+                    deliver(&s, &page_message("101", "m_1", "777", "hello")).await;
+                    deliver(&s, &page_comment("101_9_5", "Love it", "777", now())).await;
+                    let items = stored(&db, &team_id).await;
+                    let item =
+                        |remote: &str| items.iter().find(|i| i.remote_id == remote).unwrap().id;
+                    let jpg = upload_image(&s, &cookie, file_of("jpg", 64, 1)).await;
+                    let webp = upload_image(&s, &cookie, file_of("webp", 64, 2)).await;
+                    let pdf = upload_image(&s, &cookie, file_of("pdf", 64, 3)).await;
+                    let big = upload_image(&s, &cookie, file_of("jpg", 8_000_001, 4)).await;
+                    let (_, other, _) = user(&s, &db).await;
+                    let theirs = upload_image(&s, &other, file_of("jpg", 64, 5)).await;
+
+                    let before = calls_since(0).len();
+                    let cases = [
+                        (vec![theirs.clone()], "image_gone"),
+                        (
+                            vec![jpg.clone(), "https://brain.test/media/nope".to_owned()],
+                            "image_gone",
+                        ),
+                        (vec!["https://example.com/a.jpg".to_owned()], "image_gone"),
+                        (vec![jpg.clone(), webp.clone()], "image_not_supported"),
+                        (vec![pdf.clone()], "image_not_supported"),
+                        (vec![jpg.clone(), big.clone()], "image_too_large"),
+                        (vec![jpg.clone(); 5], "too_many_images"),
+                    ];
+                    for (urls, error) in cases {
+                        let images: Vec<Value> = urls.iter().map(|u| json!({ "url": u })).collect();
+                        let res = req(
+                            &s,
+                            Method::POST,
+                            &format!("/v1/inbox-items/{}/reply", item("m_1")),
+                            &cookie,
+                        )
+                        .json(&json!({"text": "keep me", "images": images}))
+                        .await;
+                        assert_eq!(res.status_code(), 422, "{error}: {}", res.text());
+                        let got = res.json::<Value>();
+                        assert_eq!(got["error"], error);
+                        assert!(
+                            got["message"]
+                                .as_str()
+                                .unwrap()
+                                .contains("Nothing was sent"),
+                            "{got}"
+                        );
+                    }
+                    // The same on a Facebook comment.
+                    let res = req(
+                        &s,
+                        Method::POST,
+                        &format!("/v1/inbox-items/{}/reply", item("101_9_5")),
+                        &cookie,
+                    )
+                    .json(&json!({"text": "keep me", "images": [{"url": webp}]}))
+                    .await;
+                    assert_eq!(res.json::<Value>()["error"], "image_not_supported");
+                    // Text stays required.
+                    let res = req(
+                        &s,
+                        Method::POST,
+                        &format!("/v1/inbox-items/{}/reply", item("m_1")),
+                        &cookie,
+                    )
+                    .json(&json!({"text": "  ", "images": [{"url": jpg}]}))
+                    .await;
+                    assert_eq!(res.json::<Value>()["error"], "invalid_text");
+                    assert!(
+                        messages_since(before).is_empty(),
+                        "{:?}",
+                        messages_since(before)
+                    );
+                    assert!(calls_since(before)
+                        .iter()
+                        .all(|(path, _)| path != "101_9_5/comments"));
+                    // Nothing was kept as a reply.
+                    let replies = inbox_replies::Entity::find()
+                        .filter(
+                            inbox_replies::Column::InboxItemId
+                                .is_in([item("m_1"), item("101_9_5")]),
+                        )
+                        .all(&db)
+                        .await
+                        .unwrap();
+                    assert!(replies.is_empty());
+                }
+
+                /// The messaging window rules do not change with an image, and an image Meta refuses stops
+                /// the reply: no text goes out and no reply is kept.
+                #[tokio::test]
+                #[serial]
+                async fn the_window_and_a_refused_image_stop_the_whole_reply() {
+                    let (s, db, _, _) = on_meta_uploads().await;
+                    clean(&db).await;
+                    let (cookie, team_id) = owner_connected(&s, &db).await;
+                    deliver(&s, &page_message("101", "m_1", "777", "hello")).await;
+                    let id = stored(&db, &team_id).await[0].id;
+                    let jpg = upload_image(&s, &cookie, file_of("jpg", 64, 1)).await;
+                    let reply = || {
+                        req(
+                            &s,
+                            Method::POST,
+                            &format!("/v1/inbox-items/{id}/reply"),
+                            &cookie,
+                        )
+                        .json(&json!({"text": "With a picture", "images": [{"url": jpg}]}))
+                    };
+                    let kept = || async {
+                        inbox_replies::Entity::find()
+                            .filter(inbox_replies::Column::InboxItemId.eq(id))
+                            .all(&db)
+                            .await
+                            .unwrap()
+                            .len()
+                    };
+
+                    // Meta refuses the picture: its error, nothing after it.
+                    IMAGE_MODE.store(1, Ordering::SeqCst);
+                    let before = calls_since(0).len();
+                    let res = reply().await;
+                    IMAGE_MODE.store(0, Ordering::SeqCst);
+                    assert_eq!(res.status_code(), 422, "{}", res.text());
+                    assert_eq!(res.json::<Value>()["error"], "meta_failed");
+                    assert!(messages_since(before).is_empty());
+                    assert_eq!(kept().await, 0);
+
+                    // Past the 24 hours, without the Human Agent feature: outside the window, and no
+                    // picture is sent first.
+                    let at = (chrono::Utc::now() - chrono::Duration::hours(30)).fixed_offset();
+                    let row = inbox_items::ActiveModel {
+                        id: Set(id),
+                        received_at: Set(at),
+                        ..Default::default()
+                    };
+                    inbox_items::Entity::update(row).exec(&db).await.unwrap();
+                    let before = calls_since(0).len();
+                    let res = reply().await;
+                    assert_eq!(res.status_code(), 422);
+                    assert_eq!(res.json::<Value>()["error"], "outside_window");
+                    assert!(messages_since(before).is_empty());
+                    assert_eq!(kept().await, 0);
                 }
 
                 /// The webhook is not the only way in: the last days of comments and conversations are

@@ -980,18 +980,26 @@ impl Meta {
 
     /// A public reply under `comment`: `{comment}/comments` on Facebook (`pages_manage_engagement`),
     /// `{comment}/replies` on Instagram (`instagram_manage_comments`). Returns the reply's id.
+    /// `image` is the public URL of one picture for a Facebook reply (the edge's `attachment_url`);
+    /// Instagram has no media on a reply, so one there is refused before anything is sent.
     pub async fn reply_to_comment(
         &self,
         instagram: bool,
         token: &str,
         comment: &str,
-        message: &str,
+        (message, image): (&str, Option<&str>),
     ) -> Result<String, InboxError> {
         if !graph_id(comment) {
             return Err(InboxError::Invalid("not_repliable"));
         }
+        if instagram && image.is_some() {
+            return Err(InboxError::Invalid("images_not_supported"));
+        }
         let edge = if instagram { "replies" } else { "comments" };
-        let form = [("message", message)];
+        let mut form = vec![("message", message)];
+        if let Some(url) = image {
+            form.push(("attachment_url", url));
+        }
         let path = format!("{comment}/{edge}");
         let made = self
             .inbox_call(Method::POST, &path, token, Some(&form))
@@ -1082,6 +1090,46 @@ impl Meta {
         body: &str,
         (buttons, human_agent): (&[(&str, &str)], bool),
     ) -> Result<String, InboxError> {
+        let mut message = serde_json::json!({ "text": body });
+        if !buttons.is_empty() {
+            let quick = buttons.iter().map(|(label, payload)| {
+                serde_json::json!({"content_type": "text", "title": label, "payload": payload})
+            });
+            message["quick_replies"] = quick.collect();
+        }
+        self.send_message(page, token, to, message, human_agent)
+            .await
+    }
+
+    /// A picture as a message of its own, to a person: Messenger's image attachment from a public
+    /// `url` (JPEG, PNG or GIF, 8 MB at most), through the linked Page for Instagram, which takes
+    /// the same message without `is_reusable`. Same window and tag rules as `message`. Returns the
+    /// message id.
+    pub async fn image_message(
+        &self,
+        (page, instagram): (&str, bool),
+        token: &str,
+        person: &str,
+        (url, human_agent): (&str, bool),
+    ) -> Result<String, InboxError> {
+        let mut payload = serde_json::json!({ "url": url });
+        if !instagram {
+            payload["is_reusable"] = false.into();
+        }
+        let message = serde_json::json!({"attachment": {"type": "image", "payload": payload}});
+        self.send_message(page, token, To::Person(person), message, human_agent)
+            .await
+    }
+
+    /// The Send API call both kinds of message share.
+    async fn send_message(
+        &self,
+        page: &str,
+        token: &str,
+        to: To<'_>,
+        message: Value,
+        human_agent: bool,
+    ) -> Result<String, InboxError> {
         let (To::Comment(id) | To::Person(id)) = to;
         if !graph_id(page) || !graph_id(id) {
             return Err(InboxError::Invalid("not_repliable"));
@@ -1091,13 +1139,6 @@ impl Meta {
             To::Person(id) => serde_json::json!({ "id": id }),
         }
         .to_string();
-        let mut message = serde_json::json!({ "text": body });
-        if !buttons.is_empty() {
-            let quick = buttons.iter().map(|(label, payload)| {
-                serde_json::json!({"content_type": "text", "title": label, "payload": payload})
-            });
-            message["quick_replies"] = quick.collect();
-        }
         let message = message.to_string();
         let mut form = vec![
             ("recipient", recipient.as_str()),
