@@ -1,7 +1,9 @@
 //! The Laravel application, and the front router that sends each path to it or to the old brain.
 use std::sync::OnceLock;
 
-use axum::Router;
+use std::collections::BTreeMap;
+
+use axum::{Router, routing::MethodRouter};
 use laravel::Application;
 use laravel::foundation::ApplicationBuilder;
 use laravel::http::middleware::TrustHosts;
@@ -28,12 +30,30 @@ pub fn configure(state: AppState, brain_url: &str) -> ApplicationBuilder {
         })
 }
 
-/// Moved paths to Laravel, everything else to `old`. The Laravel router answers only the paths
-/// listed in `moved::PATHS`, so an unknown path is still the old router's 404.
-pub fn compose(old: Router, laravel: Router) -> Router {
+/// Moved routes to Laravel, everything else to `old`. A path whose methods are only partly moved
+/// sends the others to `old` too, so an unknown path or method is still the old router's answer.
+pub fn compose(old: Router, laravel: Router, state: AppState) -> Router {
+    // The old extractors that moved handlers use (`bridge::Old`) read `AppState` from here.
+    let laravel = laravel.layer(axum::Extension(state));
+    let mut methods: BTreeMap<&str, MethodRouter> = BTreeMap::new();
+    for (method, path) in moved::ROUTES {
+        let to_laravel = laravel.clone().into_service();
+        let current = methods
+            .remove(path)
+            .unwrap_or_else(|| MethodRouter::new().fallback_service(old.clone().into_service()));
+        let next = match *method {
+            "GET" => current.get_service(to_laravel),
+            "POST" => current.post_service(to_laravel),
+            "PUT" => current.put_service(to_laravel),
+            "PATCH" => current.patch_service(to_laravel),
+            "DELETE" => current.delete_service(to_laravel),
+            other => panic!("moved route with method {other}"),
+        };
+        methods.insert(path, next);
+    }
     let mut front = Router::new();
-    for path in moved::PATHS {
-        front = front.route_service(path, laravel.clone().into_service());
+    for (path, method_router) in methods {
+        front = front.route(path, method_router);
     }
     front.fallback_service(old)
 }
@@ -46,9 +66,9 @@ pub async fn front(state: AppState, config: &Config) -> Result<Router, String> {
         .boot()
         .await
         .map_err(|e| format!("laravel did not boot: {e}"))?;
-    let old = controllers::bare(state, config);
+    let old = controllers::bare(state.clone(), config);
     Ok(controllers::wrap(
-        compose(old, laravel.into_router()),
+        compose(old, laravel.into_router(), state),
         config,
     ))
 }

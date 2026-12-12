@@ -753,13 +753,18 @@ pub(crate) fn user_json(app: &AppState, user: &users::Model) -> Json<serde_json:
 /// opened last. `?team=` does not switch: another site can send a browser to a link, but only
 /// the web app's origins may send the header.
 async fn me(State(app): State<AppState>, headers: HeaderMap, t: teams::InTeam) -> Response {
+    me_response(&app, &headers, &t).await
+}
+
+/// The answer of `GET /auth/me`, shared by the old route and the Laravel one.
+pub async fn me_response(app: &AppState, headers: &HeaderMap, t: &teams::InTeam) -> Response {
     let user = &t.current.0;
     if headers.contains_key(teams::TEAM_HEADER) && user.current_team_id != Some(t.team.id) {
         if let Err(e) = teams::set_current(&app.db, user.id, t.team.id).await {
             return internal(e, "current team update");
         }
     }
-    me_json(&app, user, &t)
+    me_json(app, user, t)
 }
 
 fn me_json(app: &AppState, user: &users::Model, t: &teams::InTeam) -> Response {
