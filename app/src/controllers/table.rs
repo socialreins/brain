@@ -87,14 +87,6 @@ impl Route {
         Self::new(Method::POST, path, flow, handler)
     }
 
-    pub fn patch<H: Handler<T, AppState>, T: 'static>(
-        path: &'static str,
-        flow: Flow,
-        handler: H,
-    ) -> Self {
-        Self::new(Method::PATCH, path, flow, handler)
-    }
-
     /// Runs the handler for `req`, with what is put around it.
     pub async fn call(&self, state: AppState, req: Request) -> Response {
         let limit = match self.flow {
