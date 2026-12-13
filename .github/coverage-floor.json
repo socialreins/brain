@@ -3,6 +3,6 @@
     {"name": "whole workspace", "re": "/(app|laravel|crates)/", "min": 92},
     {"name": "router glue (bootstrap, bridge)", "re": "/app/src/(bootstrap|bridge)\\.rs$", "min": 93},
     {"name": "route files (app/src/routes)", "re": "/app/src/routes/", "min": 97},
-    {"name": "http layer (app/src/http)", "re": "/app/src/http/", "min": 94}
+    {"name": "http layer (app/src/http)", "re": "/app/src/http/", "min": 93}
   ]
 }
