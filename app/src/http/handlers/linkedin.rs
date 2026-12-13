@@ -4,6 +4,7 @@
 //! profile and saves it as a `linkedin` account in that team's default set. A refresh token, which
 //! only partner apps get, is kept sealed in `meta`; without one the account shows as expired
 //! after its 60 days and the member signs in again.
+use crate::bridge::Old;
 use axum::{
     extract::{Query, State},
     http::HeaderMap,
@@ -14,7 +15,7 @@ use chrono::{Duration, Utc};
 use sea_orm::{ActiveValue::Set, ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
 use uuid::Uuid;
 
-use super::{
+use crate::controllers::{
     connections::save_account,
     oauth::{self, Callback},
     teams::InTeam,
@@ -31,7 +32,10 @@ const PROVIDER: &str = "linkedin";
 const REFRESH_LOCK: i64 = 0x004c_4b44_5245_4652;
 
 /// `GET /connections/linkedin/redirect`: owners and admins of the current team only.
-async fn start(State(app): State<AppState>, t: Result<InTeam, Reply>) -> Response {
+pub async fn start(
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<Result<InTeam, Reply>>,
+) -> Response {
     let how = (PROVIDER, app.linkedin.configured());
     oauth::start(&app, t, how, |uri, state| {
         app.linkedin.authorize_url(uri, state)
@@ -58,8 +62,8 @@ fn meta_of(app: &AppState, token: &Token) -> serde_json::Value {
 
 /// `GET /connect/linkedin/callback`: LinkedIn sends the browser here with `code` and `state`, or
 /// with `error` when the user said no.
-async fn callback(
-    State(app): State<AppState>,
+pub async fn callback(
+    Old(State(app)): Old<State<AppState>>,
     headers: HeaderMap,
     Query(q): Query<Callback>,
 ) -> Response {
@@ -221,13 +225,4 @@ pub async fn refresh_tokens(app: &AppState) -> Result<u64, DbErr> {
     }
     lock.commit().await?;
     Ok(done)
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, OPEN};
-    vec![
-        Route::get("/connections/linkedin/redirect", OPEN, start),
-        Route::get("/connect/linkedin/callback", OPEN, callback),
-    ]
 }

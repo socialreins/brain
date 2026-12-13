@@ -219,7 +219,7 @@ fn connection_json(a: social_accounts::Model, set_ids: Vec<Uuid>) -> Connection 
         webhook_error: a.meta["webhook_error"].as_str().map(str::to_owned),
         reconnect: a.meta["reconnect"].as_bool() == Some(true),
         replies_denied: a.meta["replies_denied"].as_bool() == Some(true),
-        long_posts: super::x::x_long_posts(&a.meta),
+        long_posts: crate::http::handlers::x::x_long_posts(&a.meta),
         detected_long_posts: a.meta["long_posts"].as_bool(),
         plan: a.meta["plan"].as_str().map(str::to_owned),
         default_board_id: a.meta["default_board_id"].as_str().map(str::to_owned),
@@ -756,7 +756,7 @@ async fn disconnect(
     match deleted.await {
         Ok(r) if r.rows_affected == 1 => {
             if let Some(gone) = gone {
-                super::meta::unsubscribe(&app, &gone).await;
+                crate::http::handlers::meta::unsubscribe(&app, &gone).await;
             }
             StatusCode::NO_CONTENT.into_response()
         }

@@ -7706,7 +7706,7 @@ mod teams {
                     let (id, key, q) = row(pending);
                     db.execute_unprepared(&q).await.unwrap();
                     put(key.clone()).await;
-                    app::controllers::uploads::release_pending(&state, id).await;
+                    app::http::handlers::uploads::release_pending(&state, id).await;
                     let kept = state.media.store.head(&key.as_str().into()).await.is_ok();
                     assert_eq!(kept, !pending, "pending {pending}");
                 }
@@ -15895,7 +15895,7 @@ mod teams {
 
             mod threads_api {
                 use super::*;
-                use app::{connectors::threads::Threads, controllers::threads};
+                use app::{connectors::threads::Threads, http::handlers::threads};
                 use axum::{
                     extract::{Form, Path, Query},
                     routing::{delete, get, post},
@@ -16721,7 +16721,7 @@ mod teams {
                 use super::*;
                 use app::{
                     connectors::linkedin::{LinkedIn, API_VERSION},
-                    controllers::linkedin,
+                    http::handlers::linkedin,
                 };
                 use axum::{
                     extract::{Form, Path, Query},
@@ -20255,9 +20255,9 @@ mod teams {
                     let renewed = REFRESHES.load(Ordering::SeqCst);
                     let fresh = |a: social_accounts::Model| {
                         let state = state.clone();
-                        tokio::spawn(
-                            async move { controllers::tiktok::fresh_token(&state, &a).await },
-                        )
+                        tokio::spawn(async move {
+                            app::http::handlers::tiktok::fresh_token(&state, &a).await
+                        })
                     };
                     let (one, two) = (fresh(row.clone()), fresh(row));
                     let (one, two) = (one.await.unwrap(), two.await.unwrap());
@@ -21803,7 +21803,7 @@ mod teams {
                     let fresh = |a: social_accounts::Model| {
                         let state = state.clone();
                         tokio::spawn(async move {
-                            controllers::pinterest::fresh_token(&state, &a).await
+                            app::http::handlers::pinterest::fresh_token(&state, &a).await
                         })
                     };
                     let (one, two) = (fresh(row.clone()), fresh(row));
@@ -21821,13 +21821,13 @@ mod teams {
                     let renewed = REFRESHES.load(Ordering::SeqCst);
                     // 20 days left: left alone.
                     set_token(&db, row.id, 20 * 86_400).await;
-                    controllers::pinterest::refresh_tokens(&state)
+                    app::http::handlers::pinterest::refresh_tokens(&state)
                         .await
                         .unwrap();
                     assert_eq!(REFRESHES.load(Ordering::SeqCst), renewed);
                     // 5 days left: renewed.
                     set_token(&db, row.id, 5 * 86_400).await;
-                    let done = controllers::pinterest::refresh_tokens(&state)
+                    let done = app::http::handlers::pinterest::refresh_tokens(&state)
                         .await
                         .unwrap();
                     assert!(done >= 1);
@@ -21848,7 +21848,7 @@ mod teams {
                         .exec(&db)
                         .await
                         .unwrap();
-                    controllers::pinterest::refresh_tokens(&state)
+                    app::http::handlers::pinterest::refresh_tokens(&state)
                         .await
                         .unwrap();
                     let flagged = pinterest_account(&db, &team_id).await;
@@ -22733,7 +22733,7 @@ mod teams {
                     .await
                     .unwrap();
                     MAX_CHARS.store(10, Ordering::SeqCst);
-                    let read = app::controllers::mastodon::refresh_limits(&state)
+                    let read = app::http::handlers::mastodon::refresh_limits(&state)
                         .await
                         .unwrap();
                     assert!(read >= 1);
@@ -22797,7 +22797,7 @@ mod teams {
             mod x_api {
                 use super::threads_api::{location, set_role};
                 use super::*;
-                use app::{connectors::x::X, controllers::x};
+                use app::{connectors::x::X, http::handlers::x};
                 use axum::{
                     extract::{Form, Path, Query, State},
                     http::{HeaderMap, StatusCode},

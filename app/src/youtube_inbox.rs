@@ -43,7 +43,6 @@ use crate::{
         bluesky::{InboxError, PostError},
         youtube::{is_quota, Comment, Thread, QUOTA_MESSAGE},
     },
-    controllers,
     inbox::{self, Fresh},
     models::{inbox_items, social_accounts},
     state::AppState,
@@ -687,7 +686,7 @@ async fn poll(app: &AppState, id: Uuid) -> Result<(), DbErr> {
     if !s.enabled || s.paused_reason.is_some() {
         return Ok(());
     }
-    let token = match controllers::youtube::fresh_token(app, &account).await {
+    let token = match crate::http::handlers::youtube::fresh_token(app, &account).await {
         Ok(t) => t,
         Err(e) => return on_error(db, id, e).await,
     };
@@ -814,7 +813,7 @@ async fn older(
     if videos.is_empty() {
         return Ok(());
     }
-    let token = match controllers::youtube::fresh_token(app, account).await {
+    let token = match crate::http::handlers::youtube::fresh_token(app, account).await {
         Ok(t) => t,
         Err(e) => return on_error(db, account.id, e).await,
     };
@@ -995,7 +994,7 @@ fn refused(e: PostError) -> InboxError {
 }
 
 async fn token_of(app: &AppState, account: &social_accounts::Model) -> Result<String, InboxError> {
-    match controllers::youtube::fresh_token(app, account).await {
+    match crate::http::handlers::youtube::fresh_token(app, account).await {
         Err(PostError::Reconnect) => {
             crate::expiry::flag_reconnect(&app.db, account.id).await;
             Err(InboxError::YouTubeReconnect)

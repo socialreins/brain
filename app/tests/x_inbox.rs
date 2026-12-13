@@ -7,8 +7,7 @@ use std::sync::{
 };
 
 use app::{
-    config::Config, connect, connectors::x::X, controllers, models::magic_links, state::AppState,
-    x_inbox,
+    config::Config, connect, connectors::x::X, models::magic_links, state::AppState, x_inbox,
 };
 use axum::{
     body::Bytes,
@@ -916,7 +915,7 @@ async fn a_renewed_token_keeps_the_granted_scopes() {
         .await
         .unwrap()
         .unwrap();
-    let token = controllers::x::fresh_token(&e.state, &account)
+    let token = app::http::handlers::x::fresh_token(&e.state, &account)
         .await
         .unwrap();
     assert_eq!(token, "renewed");

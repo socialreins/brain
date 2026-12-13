@@ -1289,7 +1289,7 @@ async fn tiktok_offered(
         .map(|account| {
             let (app, account) = (app.clone(), account.clone());
             tokio::spawn(async move {
-                let token = super::tiktok::fresh_token(&app, &account).await?;
+                let token = crate::http::handlers::tiktok::fresh_token(&app, &account).await?;
                 app.tiktok.creator_info(&token).await
             })
         })
@@ -1371,7 +1371,7 @@ async fn x_short(
     }
     let short = accounts
         .iter()
-        .find(|acc| !super::x::x_long_posts(&acc.meta));
+        .find(|acc| !crate::http::handlers::x::x_long_posts(&acc.meta));
     Ok(short.map(|acc| {
         let name = acc
             .handle
@@ -1648,7 +1648,7 @@ async fn upload_problem(
         .map(String::as_str)
         .chain(input.cover.as_deref())
         .collect();
-    let bad = super::uploads::foreign(app, db, a.team.id, &urls).await?;
+    let bad = crate::http::handlers::uploads::foreign(app, db, a.team.id, &urls).await?;
     Ok(bad.map(|url| Problem {
         code: "invalid_upload".into(),
         field: Some(if input.cover.as_deref() == Some(url.as_str()) {

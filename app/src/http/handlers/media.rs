@@ -5,6 +5,7 @@
 //! bytes: `206` with `Content-Range`, or `416` for a range past the end.
 //!
 //! `GET /pictures/{name}` serves a kept picture (`picture` below), which is not temporary.
+use crate::bridge::Old;
 use std::ops::Range;
 
 use object_store::ObjectStoreExt;
@@ -51,8 +52,8 @@ fn byte_range(header: Option<&str>, size: u64) -> Option<Result<Range<u64>, ()>>
     })
 }
 
-async fn serve(
-    State(app): State<AppState>,
+pub async fn serve(
+    Old(State(app)): Old<State<AppState>>,
     Path(name): Path<String>,
     headers: HeaderMap,
 ) -> Response {
@@ -144,7 +145,7 @@ async fn serve(
 /// unguessable name. Small (`pictures::copy` shrinks it), so it is read whole; a name is written
 /// once and never changes, so it may be cached for good. A name whose file the store no longer
 /// has loses its record, and the next sync copies the picture again.
-async fn picture(State(app): State<AppState>, Path(name): Path<String>) -> Response {
+pub async fn picture(Old(State(app)): Old<State<AppState>>, Path(name): Path<String>) -> Response {
     let Some((key, content_type)) = crate::pictures::stored(&name) else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -176,15 +177,6 @@ async fn picture(State(app): State<AppState>, Path(name): Path<String>) -> Respo
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, OPEN};
-    vec![
-        Route::get("/media/{name}", OPEN, serve),
-        Route::get("/pictures/{name}", OPEN, picture),
-    ]
 }
 
 #[cfg(test)]

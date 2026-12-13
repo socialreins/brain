@@ -43,7 +43,6 @@ use crate::{
             status_url,
         },
     },
-    controllers,
     inbox::{self, Fresh, Via},
     models::{inbox_items, social_accounts},
     state::AppState,
@@ -576,7 +575,7 @@ async fn poll(app: &AppState, id: Uuid) -> Result<(), DbErr> {
             return note(db, id, "The team has no X credits. Add some to read X.").await;
         }
     }
-    let token = match controllers::x::fresh_token(app, &account).await {
+    let token = match crate::http::handlers::x::fresh_token(app, &account).await {
         Ok(t) => t,
         Err(PostError::Reconnect | PostError::Denied) => {
             return note(db, id, &ApiError::Reconnect.message()).await
@@ -811,7 +810,7 @@ fn refused(e: ApiError, via: Via) -> InboxError {
 }
 
 async fn token_of(app: &AppState, account: &social_accounts::Model) -> Result<String, InboxError> {
-    match controllers::x::fresh_token(app, account).await {
+    match crate::http::handlers::x::fresh_token(app, account).await {
         Ok(t) => Ok(t),
         Err(PostError::Reconnect | PostError::Denied) => Err(InboxError::XReconnect),
         Err(PostError::Failed(why)) => Err(InboxError::X(why)),

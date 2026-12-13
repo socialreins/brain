@@ -534,7 +534,7 @@ fn media_max_bytes(value: Option<String>) -> Result<usize, String> {
 /// (`uploads::MAX_STORAGE_BYTES`, 1 TiB, the console's own limit) is refused at start, so a typo
 /// fails there instead of silently capping or uncapping every team.
 fn team_storage_bytes(value: Option<String>) -> Result<i64, String> {
-    let max = crate::controllers::uploads::MAX_STORAGE_BYTES;
+    let max = crate::http::handlers::uploads::MAX_STORAGE_BYTES;
     match value.map(|v| v.trim().parse::<i64>()) {
         None => Ok(DEFAULT_TEAM_STORAGE_BYTES),
         Some(Ok(n)) if (0..=max).contains(&n) => Ok(n),

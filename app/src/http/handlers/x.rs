@@ -9,6 +9,7 @@
 //! renewing at once spend it once. A refresh X refuses sets `meta.reconnect`, which stays until
 //! the user connects the account again. A process that dies between X's answer and the commit
 //! loses the new refresh token, and the account then asks for a reconnect.
+use crate::bridge::Old;
 use axum::{
     extract::{Query, State},
     http::HeaderMap,
@@ -20,7 +21,7 @@ use sea_orm::{ActiveValue::Set, ConnectionTrait, DbBackend, DbErr, Statement, Tr
 use socialreins_core::{oauth::pkce_challenge, token};
 use uuid::Uuid;
 
-use super::{
+use crate::controllers::{
     connections::save_account,
     oauth::{self, Callback},
     teams::InTeam,
@@ -54,17 +55,17 @@ fn unseal_str(app: &AppState, sealed: &str) -> Option<String> {
 }
 
 #[derive(serde::Deserialize)]
-struct Start {
+pub struct Start {
     /// `1`: also ask for the inbox's DM, like and hide permissions.
     inbox: Option<String>,
 }
 
 /// `GET /connections/x/redirect`: owners and admins of the current team only. `?inbox=1` also
 /// asks for the inbox permissions, which the X app must allow (see `INBOX_SCOPES`).
-async fn start(
-    State(app): State<AppState>,
+pub async fn start(
+    Old(State(app)): Old<State<AppState>>,
     Query(q): Query<Start>,
-    t: Result<InTeam, Reply>,
+    Old(t): Old<Result<InTeam, Reply>>,
 ) -> Response {
     let how = (PROVIDER, app.x.configured());
     let verifier = token::new();
@@ -123,8 +124,8 @@ fn log(e: &PostError, step: &str) {
 
 /// `GET /connect/x/callback`: X sends the browser here with `code` and `state`, or with `error`
 /// when the user said no.
-async fn callback(
-    State(app): State<AppState>,
+pub async fn callback(
+    Old(State(app)): Old<State<AppState>>,
     headers: HeaderMap,
     Query(q): Query<Callback>,
 ) -> Response {
@@ -410,13 +411,4 @@ pub async fn refresh_tokens(app: &AppState) -> Result<u64, DbErr> {
     }
     lock.commit().await?;
     Ok(done)
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, OPEN};
-    vec![
-        Route::get("/connections/x/redirect", OPEN, start),
-        Route::get("/connect/x/callback", OPEN, callback),
-    ]
 }

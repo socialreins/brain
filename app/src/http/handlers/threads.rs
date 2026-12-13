@@ -2,6 +2,7 @@
 //! `GET /connections/threads/redirect`, then `GET /connect/threads/callback` (path registered with
 //! Threads, fixed) swaps the code for a 60-day token, reads the profile and saves it as a
 //! `threads` account in that team's default set.
+use crate::bridge::Old;
 use axum::{
     extract::{Query, State},
     http::HeaderMap,
@@ -11,7 +12,7 @@ use chrono::{Duration, Utc};
 use sea_orm::{ActiveValue::Set, ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
 use uuid::Uuid;
 
-use super::{
+use crate::controllers::{
     connections::save_account,
     oauth::{self, Callback},
     teams::InTeam,
@@ -24,7 +25,10 @@ const PROVIDER: &str = "threads";
 const REFRESH_LOCK: i64 = 0x0054_4852_4541_4453;
 
 /// `GET /connections/threads/redirect`: owners and admins of the current team only.
-async fn start(State(app): State<AppState>, t: Result<InTeam, Reply>) -> Response {
+pub async fn start(
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<Result<InTeam, Reply>>,
+) -> Response {
     let how = (PROVIDER, app.threads.configured());
     oauth::start(&app, t, how, |uri, state| {
         app.threads.authorize_url(uri, state)
@@ -34,8 +38,8 @@ async fn start(State(app): State<AppState>, t: Result<InTeam, Reply>) -> Respons
 
 /// `GET /connect/threads/callback`: Threads sends the browser here with `code` and `state`, or
 /// with `error` when the user said no.
-async fn callback(
-    State(app): State<AppState>,
+pub async fn callback(
+    Old(State(app)): Old<State<AppState>>,
     headers: HeaderMap,
     Query(q): Query<Callback>,
 ) -> Response {
@@ -183,13 +187,4 @@ pub async fn refresh_tokens(app: &AppState) -> Result<u64, DbErr> {
     }
     lock.commit().await?;
     Ok(done)
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, OPEN};
-    vec![
-        Route::get("/connections/threads/redirect", OPEN, start),
-        Route::get("/connect/threads/callback", OPEN, callback),
-    ]
 }

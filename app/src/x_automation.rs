@@ -38,7 +38,7 @@ pub const BUDGET: &str = "x_budget";
 /// The longest reply an X account (its `meta`) may post: 25,000 with a paid X plan, else 280, as X
 /// counts.
 pub fn reply_limit(meta: &serde_json::Value) -> usize {
-    if crate::controllers::x::x_long_posts(meta) {
+    if crate::http::handlers::x::x_long_posts(meta) {
         X_MAX_LONG_WEIGHT
     } else {
         X_MAX_WEIGHT

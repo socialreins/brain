@@ -124,7 +124,7 @@ pub(crate) async fn start_with(
 }
 
 #[derive(Deserialize)]
-pub(crate) struct Callback {
+pub struct Callback {
     code: Option<String>,
     state: Option<String>,
 }

@@ -7,6 +7,7 @@
 //! then as long as a post of the team that may still publish names it: one not published yet,
 //! or published with a failed target to retry (`media::sweep`). Uploads belong to the team, not
 //! a set, so a set-scoped token is `403 team_token_required`.
+use crate::bridge::{Old, OldBody};
 use axum::{
     body::Body,
     extract::State,
@@ -18,10 +19,9 @@ use object_store::ObjectStoreExt;
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
 use serde::Serialize;
 use utoipa::ToSchema;
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::{
+use crate::controllers::{
     api_tokens::{refuses_set_token, Actor},
     auth::internal,
     library::lock,
@@ -167,11 +167,15 @@ pub async fn release_pending(app: &AppState, id: Uuid) {
     responses((status = 201, body = Upload), (status = 401, body = Error),
         (status = 402, body = Error), (status = 403, body = Error), (status = 409, body = Error),
         (status = 413, body = Error), (status = 422, body = Error), (status = 429, body = Error)))]
-async fn create(State(app): State<AppState>, a: Actor, body: Body) -> Response {
+pub async fn create(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    OldBody(body): OldBody<Body>,
+) -> Response {
     if let Some(res) = refuses_set_token(&a) {
         return res;
     }
-    if let Some(res) = super::billing::needs_plan(&app, a.team.id).await {
+    if let Some(res) = crate::controllers::billing::needs_plan(&app, a.team.id).await {
         return res;
     }
     if !app.upload_limiter.hit(&app.db, a.team.id).await {
@@ -323,12 +327,7 @@ pub async fn foreign(
     Ok(None)
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(create))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, V1};
-    vec![Route::post("/v1/uploads", V1, create)]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(create))]
+pub struct Doc;

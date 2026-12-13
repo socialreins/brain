@@ -1743,7 +1743,7 @@ async fn storage_budget(
     }
     if body
         .bytes
-        .is_some_and(|n| !(0..=crate::controllers::uploads::MAX_STORAGE_BYTES).contains(&n))
+        .is_some_and(|n| !(0..=crate::http::handlers::uploads::MAX_STORAGE_BYTES).contains(&n))
     {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_storage_budget");
     }

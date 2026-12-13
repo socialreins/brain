@@ -11,12 +11,19 @@ pub mod chat_channels;
 pub mod contact;
 pub mod contacts;
 pub mod feeds;
+pub mod google;
 pub mod image;
 pub mod inbox_actions;
 pub mod labels;
+pub mod linkedin;
 pub mod lists;
+pub mod mastodon;
+pub mod media;
+pub mod meta;
+pub mod meta_webhook;
 pub mod newsletters;
 pub mod pages;
+pub mod pinterest;
 pub mod queue;
 pub mod review;
 pub mod review_login;
@@ -24,10 +31,18 @@ pub mod short_links;
 pub mod social_sets;
 pub mod subscribers;
 pub mod tasks;
+pub mod telegram;
+pub mod telegram_webhook;
 pub mod testimonials;
+pub mod threads;
+pub mod threads_webhook;
+pub mod tiktok;
+pub mod uploads;
 pub mod views;
 pub mod webhooks;
+pub mod x;
 pub mod x_inbox;
+pub mod youtube;
 pub mod youtube_inbox;
 
 /// Registers the routes of every area that has moved.
@@ -39,12 +54,19 @@ pub fn register(route: &mut Router) {
     contact::register(route);
     contacts::register(route);
     feeds::register(route);
+    google::register(route);
     image::register(route);
     inbox_actions::register(route);
     labels::register(route);
+    linkedin::register(route);
     lists::register(route);
+    mastodon::register(route);
+    media::register(route);
+    meta::register(route);
+    meta_webhook::register(route);
     newsletters::register(route);
     pages::register(route);
+    pinterest::register(route);
     queue::register(route);
     review::register(route);
     review_login::register(route);
@@ -52,10 +74,18 @@ pub fn register(route: &mut Router) {
     social_sets::register(route);
     subscribers::register(route);
     tasks::register(route);
+    telegram::register(route);
+    telegram_webhook::register(route);
     testimonials::register(route);
+    threads::register(route);
+    threads_webhook::register(route);
+    tiktok::register(route);
+    uploads::register(route);
     views::register(route);
     webhooks::register(route);
+    x::register(route);
     x_inbox::register(route);
+    youtube::register(route);
     youtube_inbox::register(route);
 }
 
@@ -69,12 +99,19 @@ pub fn all() -> Vec<(String, &'static str)> {
         contact::all(),
         contacts::all(),
         feeds::all(),
+        google::all(),
         image::all(),
         inbox_actions::all(),
         labels::all(),
+        linkedin::all(),
         lists::all(),
+        mastodon::all(),
+        media::all(),
+        meta::all(),
+        meta_webhook::all(),
         newsletters::all(),
         pages::all(),
+        pinterest::all(),
         queue::all(),
         review::all(),
         review_login::all(),
@@ -82,10 +119,18 @@ pub fn all() -> Vec<(String, &'static str)> {
         social_sets::all(),
         subscribers::all(),
         tasks::all(),
+        telegram::all(),
+        telegram_webhook::all(),
         testimonials::all(),
+        threads::all(),
+        threads_webhook::all(),
+        tiktok::all(),
+        uploads::all(),
         views::all(),
         webhooks::all(),
+        x::all(),
         x_inbox::all(),
+        youtube::all(),
         youtube_inbox::all(),
     ]
     .concat()

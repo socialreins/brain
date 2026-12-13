@@ -5,6 +5,7 @@
 //! default set. The refresh token is kept sealed in `meta`; `fresh_token` renews the access
 //! token under a lock on the account row whenever a call is about to be made with one near its
 //! end, and saves the refresh token TikTok sends back with it in the same transaction.
+use crate::bridge::Old;
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
@@ -17,10 +18,9 @@ use sea_orm::{
     sea_query, ActiveValue::Set, ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait,
     QueryFilter, Statement, TransactionTrait,
 };
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::{
+use crate::controllers::{
     api_tokens::Actor,
     auth::internal,
     connections::save_account,
@@ -43,7 +43,10 @@ const PROVIDER: &str = "tiktok";
 const RENEW_WITHIN: Duration = Duration::minutes(10);
 
 /// `GET /connections/tiktok/redirect`: owners and admins of the current team only.
-async fn start(State(app): State<AppState>, t: Result<InTeam, Reply>) -> Response {
+pub async fn start(
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<Result<InTeam, Reply>>,
+) -> Response {
     let how = (PROVIDER, app.tiktok.configured());
     oauth::start(&app, t, how, |uri, state| {
         app.tiktok.authorize_url(uri, state)
@@ -170,8 +173,8 @@ fn log(e: &PostError, step: &str) {
 
 /// `GET /connect/tiktok/callback`: TikTok sends the browser here with `code` and `state`, or
 /// with `error` when the user said no.
-async fn callback(
-    State(app): State<AppState>,
+pub async fn callback(
+    Old(State(app)): Old<State<AppState>>,
     headers: HeaderMap,
     Query(q): Query<Callback>,
 ) -> Response {
@@ -268,7 +271,11 @@ async fn callback(
     security(("session" = []), ("api_token" = [])), params(("id" = Uuid, Path)),
     responses((status = 200, body = Creator), (status = 401, body = Error),
         (status = 404, body = Error), (status = 409, body = Error), (status = 502, body = Error)))]
-async fn creator(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>) -> Response {
+pub async fn creator(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Path(id): Path<Uuid>,
+) -> Response {
     let mut sel = social_accounts::Entity::find_by_id(id)
         .filter(social_accounts::Column::TeamId.eq(a.team.id))
         .filter(social_accounts::Column::Provider.eq(PROVIDER));
@@ -301,16 +308,7 @@ async fn creator(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>) ->
     }
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(creator))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, OPEN, V1};
-    vec![
-        Route::get("/v1/connections/{id}/tiktok", V1, creator),
-        Route::get("/connections/tiktok/redirect", OPEN, start),
-        Route::get("/connect/tiktok/callback", OPEN, callback),
-    ]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(creator))]
+pub struct Doc;

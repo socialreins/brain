@@ -6,6 +6,7 @@
 //! sealed for 15 minutes and the browser lands on `?pick=meta`; `/v1/connections/meta/pick`
 //! then lists the choices (ids, names and pictures, never tokens), saves the picked ones, or
 //! drops the pick. Else it lands on `?connected=meta`.
+use crate::bridge::{Old, OldBody};
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -25,10 +26,9 @@ use sea_orm::{
 use serde::{Deserialize, Serialize};
 use tokio::{sync::Semaphore, task::JoinSet};
 use utoipa::ToSchema;
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::{
+use crate::controllers::{
     auth::{internal, Body, FromWeb},
     connections::{save_account, Connection},
     oauth::{self, Callback},
@@ -77,7 +77,10 @@ fn reply(status: StatusCode, code: &str) -> Response {
 }
 
 /// `GET /connections/meta/redirect`: owners and admins of the current team only.
-async fn start(State(app): State<AppState>, t: Result<InTeam, Reply>) -> Response {
+pub async fn start(
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<Result<InTeam, Reply>>,
+) -> Response {
     let how = (PROVIDER, app.meta.configured());
     oauth::start(&app, t, how, |uri, state| {
         app.meta.authorize_url(uri, state)
@@ -312,8 +315,8 @@ async fn refresh_and_hold(
 
 /// `GET /connect/meta/callback`: Meta sends the browser here with `code` and `state`, or with
 /// `error` when the user said no.
-async fn callback(
-    State(app): State<AppState>,
+pub async fn callback(
+    Old(State(app)): Old<State<AppState>>,
     headers: HeaderMap,
     Query(q): Query<Callback>,
 ) -> Response {
@@ -385,7 +388,7 @@ async fn drop_pick(app: &AppState, t: &InTeam) -> Result<(), DbErr> {
 #[utoipa::path(get, path = "/connections/meta/pick", tag = "connections",
     responses((status = 200, body = Choices), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error)))]
-async fn choices(State(app): State<AppState>, t: InTeam) -> Response {
+pub async fn choices(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
@@ -432,11 +435,11 @@ async fn choices(State(app): State<AppState>, t: InTeam) -> Response {
 #[utoipa::path(post, path = "/connections/meta/pick", tag = "connections", request_body = Picked,
     responses((status = 201, body = [Connection]), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
-async fn pick(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    Body(body): Body<Picked>,
+pub async fn pick(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    OldBody(Body(body)): OldBody<Body<Picked>>,
 ) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
@@ -481,7 +484,7 @@ async fn pick(
         Ok(Ok(saved)) => (StatusCode::CREATED, Json(saved)).into_response(),
         Ok(Err(res)) => res,
         Err(e) if crate::billing::is_account_limit(&e) => {
-            super::billing::plan_limit(crate::billing::Limit::Accounts)
+            crate::controllers::billing::plan_limit(crate::billing::Limit::Accounts)
         }
         Err(e) => internal(e, "meta pick save"),
     }
@@ -490,7 +493,11 @@ async fn pick(
 /// Drops the caller's pick, so its Page tokens are gone. Owners and admins; `204` either way.
 #[utoipa::path(delete, path = "/connections/meta/pick", tag = "connections",
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error)))]
-async fn cancel(_: FromWeb, State(app): State<AppState>, t: InTeam) -> Response {
+pub async fn cancel(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
@@ -500,18 +507,7 @@ async fn cancel(_: FromWeb, State(app): State<AppState>, t: InTeam) -> Response 
     }
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(choices, pick, cancel))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, OPEN, V1};
-    vec![
-        Route::get("/v1/connections/meta/pick", V1, choices),
-        Route::post("/v1/connections/meta/pick", V1, pick),
-        Route::delete("/v1/connections/meta/pick", V1, cancel),
-        Route::get("/connections/meta/redirect", OPEN, start),
-        Route::get("/connect/meta/callback", OPEN, callback),
-    ]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(choices, pick, cancel))]
+pub struct Doc;

@@ -349,7 +349,7 @@ impl X {
             .post(format!("{}/2/oauth2/token", self.api_url))
             .basic_auth(id, Some(secret))
             .form(form)
-            // The token call holds the account's row lock (`controllers::x::renew`): not the
+            // The token call holds the account's row lock (`http::handlers::x::renew`): not the
             // client's 120 seconds.
             .timeout(TOKEN_TIMEOUT);
         let body = self.send(req, step, true).await?;

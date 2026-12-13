@@ -13,20 +13,13 @@ pub mod auth;
 pub mod automations;
 pub mod billing;
 pub mod connections;
-pub mod google;
 pub mod health;
 pub mod idempotency;
 pub mod inbox;
 pub mod library;
-pub mod linkedin;
-pub mod mastodon;
-pub mod media;
-pub mod meta;
-pub mod meta_webhook;
 pub mod numbered;
 pub mod oauth;
 pub mod passkeys;
-pub mod pinterest;
 pub mod posts;
 pub mod reply_learning;
 pub mod reply_setup;
@@ -34,15 +27,7 @@ pub mod stripe;
 pub mod table;
 pub mod team_slugs;
 pub mod teams;
-pub mod telegram;
-pub mod telegram_webhook;
-pub mod threads;
-pub mod threads_webhook;
-pub mod tiktok;
-pub mod uploads;
 pub mod waitlist;
-pub mod x;
-pub mod youtube;
 
 use axum::{
     http::{header, HeaderValue, Method},
@@ -125,10 +110,18 @@ fn api() -> OpenApiRouter<AppState> {
             crate::http::handlers::chat_channels::Doc::openapi(),
         ))
         .merge(connections::api())
-        .merge(meta::api())
-        .merge(pinterest::api())
-        .merge(tiktok::api())
-        .merge(telegram::api())
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::meta::Doc::openapi(),
+        ))
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::pinterest::Doc::openapi(),
+        ))
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::tiktok::Doc::openapi(),
+        ))
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::telegram::Doc::openapi(),
+        ))
         .merge(OpenApiRouter::with_openapi(
             crate::http::handlers::social_sets::Doc::openapi(),
         ))
@@ -148,7 +141,9 @@ fn api() -> OpenApiRouter<AppState> {
             crate::http::handlers::labels::Doc::openapi(),
         ))
         .merge(library::media_api())
-        .merge(uploads::api())
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::uploads::Doc::openapi(),
+        ))
         .merge(library::snippets_api())
         .merge(OpenApiRouter::with_openapi(
             crate::http::handlers::feeds::Doc::openapi(),

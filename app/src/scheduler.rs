@@ -9,8 +9,10 @@ use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, 
 
 use crate::{
     automations, broadcasts,
-    controllers::{idempotency, linkedin, mastodon, pinterest, threads, x},
-    expiry, feeds, inbox, media, meta_inbox, metrics, newsletters, publish,
+    controllers::idempotency,
+    expiry, feeds,
+    http::handlers::{linkedin, mastodon, pinterest, threads, x},
+    inbox, media, meta_inbox, metrics, newsletters, publish,
     state::AppState,
     webhooks,
 };

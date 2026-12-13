@@ -5,6 +5,7 @@
 //! stored, or deliberately skipped (`telegram_inbox::parse`), is answered `200`; a database
 //! failure is a `500`, so Telegram sends it again (storing is idempotent, and Telegram keeps an
 //! unconfirmed update for 24 hours). The automations run after the `200`.
+use crate::bridge::Old;
 use axum::{
     body::Bytes,
     extract::{Path, State},
@@ -15,7 +16,7 @@ use sea_orm::EntityTrait;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{auth::internal, waitlist::error};
+use crate::controllers::{auth::internal, waitlist::error};
 use crate::{models::social_accounts, state::AppState, telegram_inbox};
 
 /// Largest delivery taken: Telegram sends one update, and a message is at most 4096 characters.
@@ -27,8 +28,8 @@ fn reply(status: StatusCode, code: &str) -> Response {
 
 /// `404` for an account that is not a Telegram account with its inbox on, `401` when the secret
 /// is not the one given to Telegram.
-async fn receive(
-    State(app): State<AppState>,
+pub async fn receive(
+    Old(State(app)): Old<State<AppState>>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
     body: Bytes,
@@ -66,14 +67,4 @@ async fn receive(
         Ok(()) => StatusCode::OK.into_response(),
         Err(e) => internal(e, "telegram webhook"),
     }
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{plain, Route};
-    vec![Route::post(
-        "/webhooks/telegram/{account_id}",
-        plain(MAX_BODY_BYTES),
-        receive,
-    )]
 }

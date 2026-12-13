@@ -10,6 +10,7 @@
 //! `mastodon` with platform id `<account id>@<host>` and handle `@user@host`; `meta.host` is the
 //! server and `meta.limits` its limits, refreshed daily (`refresh_limits`). Mastodon tokens do
 //! not expire: there is no renewal, and a revoked one fails a post with "reconnect".
+use crate::bridge::Old;
 use axum::{
     extract::{Query, State},
     http::HeaderMap,
@@ -23,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use socialreins_core::{oauth::pkce_challenge, token};
 use uuid::Uuid;
 
-use super::{
+use crate::controllers::{
     connections::save_account,
     oauth::{self, Callback},
     teams::InTeam,
@@ -141,7 +142,7 @@ async fn client_id(app: &AppState, host: &str) -> Result<String, &'static str> {
 }
 
 #[derive(Deserialize)]
-struct Start {
+pub struct Start {
     /// The server, as the user typed it (`mastodon.social`, a link to it, or `@user@server`).
     host: Option<String>,
 }
@@ -149,10 +150,10 @@ struct Start {
 /// `GET /connections/mastodon/redirect?host=...`: owners and admins of the current team only.
 /// Lands back on the connections page with `connect_error` `invalid_host`, `not_mastodon`,
 /// `mastodon_unreachable`, `mastodon_failed` or `rate_limited` when it cannot start.
-async fn start(
-    State(app): State<AppState>,
+pub async fn start(
+    Old(State(app)): Old<State<AppState>>,
     Query(q): Query<Start>,
-    t: Result<InTeam, Reply>,
+    Old(t): Old<Result<InTeam, Reply>>,
 ) -> Response {
     let fail = |code| oauth::back_failed(&app, PROVIDER, code);
     let Ok(t) = t else {
@@ -231,8 +232,8 @@ async fn client_secret(app: &AppState, host: &str, client: &str) -> Result<Optio
 
 /// `GET /connect/mastodon/callback`: the server sends the browser here with `code` and
 /// `state`, or with `error` when the user said no.
-async fn callback(
-    State(app): State<AppState>,
+pub async fn callback(
+    Old(State(app)): Old<State<AppState>>,
     headers: HeaderMap,
     Query(q): Query<Callback>,
 ) -> Response {
@@ -410,13 +411,4 @@ pub async fn refresh_limits(app: &AppState) -> Result<u64, DbErr> {
     }
     lock.commit().await?;
     Ok(done)
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, OPEN};
-    vec![
-        Route::get("/connections/mastodon/redirect", OPEN, start),
-        Route::get("/connect/mastodon/callback", OPEN, callback),
-    ]
 }

@@ -4,6 +4,7 @@
 //! Messenger messages) and Instagram (`comments`, `messages`): the signature of the raw body is
 //! checked before anything is read, then the items are stored (`meta_inbox`) and the rest of
 //! the work (names, links, automations) runs after the `200`.
+use crate::bridge::Old;
 use std::collections::HashMap;
 
 use axum::{
@@ -14,7 +15,7 @@ use axum::{
 };
 use serde_json::Value;
 
-use super::{auth::internal, waitlist::error};
+use crate::controllers::{auth::internal, waitlist::error};
 use crate::{meta_inbox, state::AppState};
 
 /// Largest delivery taken. Meta batches events; a few hundred fit in this.
@@ -27,7 +28,10 @@ fn reply(status: StatusCode, code: &str) -> Response {
 /// `GET /webhooks/meta`: the handshake. `hub.mode=subscribe` and a `hub.verify_token` equal to
 /// `META_WEBHOOK_VERIFY_TOKEN` (or the one saved in the admin console) get `hub.challenge` back as plain text; `403` otherwise, `404`
 /// while neither is set.
-async fn verify(State(app): State<AppState>, Query(q): Query<HashMap<String, String>>) -> Response {
+pub async fn verify(
+    Old(State(app)): Old<State<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
     let Some(token) = app.meta.verify_token() else {
         return reply(StatusCode::NOT_FOUND, "not_found");
     };
@@ -52,7 +56,11 @@ static FOLLOW_UPS: std::sync::LazyLock<tokio::sync::Semaphore> =
 /// under `META_APP_SECRET` (`404` while Meta is not set up). A signed delivery is answered
 /// `200` once its items are stored, whatever it holds; a database failure is a `500`, so Meta
 /// sends it again (storing is idempotent).
-async fn receive(State(app): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+pub async fn receive(
+    Old(State(app)): Old<State<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     if !app.meta.configured() {
         return reply(StatusCode::NOT_FOUND, "not_found");
     }
@@ -105,13 +113,4 @@ async fn receive(State(app): State<AppState>, headers: HeaderMap, body: Bytes) -
         Ok(()) => StatusCode::OK.into_response(),
         Err(e) => internal(e, "meta webhook"),
     }
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{plain, Route};
-    vec![
-        Route::get("/webhooks/meta", plain(MAX_BODY_BYTES), verify),
-        Route::post("/webhooks/meta", plain(MAX_BODY_BYTES), receive),
-    ]
 }

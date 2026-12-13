@@ -5,6 +5,7 @@
 //! is the proof of control. The token is sealed like every other credential, is in no answer
 //! and no log line, and never expires, so nothing renews it. One bot can serve several chats:
 //! each chat is its own account, and connecting a chat again replaces its token.
+use crate::bridge::{Old, OldBody};
 use axum::{
     extract::{Path, State},
     http::StatusCode,
@@ -15,10 +16,9 @@ use chrono::Utc;
 use sea_orm::{ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::{
+use crate::controllers::{
     auth::{internal, Body, FromWeb},
     connections::{save_account, Connection},
     teams::InTeam,
@@ -79,12 +79,12 @@ fn telegram_error(e: TelegramError) -> Response {
     responses((status = 201, body = Connection), (status = 200, body = Connection),
         (status = 401, body = Error), (status = 402, body = Error), (status = 403, body = Error),
         (status = 422, body = Error), (status = 429, body = Error), (status = 502, body = Error)))]
-async fn connect_telegram(
-    _: FromWeb,
-    State(app): State<AppState>,
-    ClientIp(ip): ClientIp,
-    t: InTeam,
-    Body(body): Body<TelegramLogin>,
+pub async fn connect_telegram(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(ClientIp(ip)): Old<ClientIp>,
+    Old(t): Old<InTeam>,
+    OldBody(Body(body)): OldBody<Body<TelegramLogin>>,
 ) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
@@ -175,7 +175,7 @@ async fn connect_telegram(
     ];
     match save_account(&app, (t.team.id, new_id), row, refresh).await {
         Err(e) if crate::billing::is_account_limit(&e) => {
-            super::billing::plan_limit(crate::billing::Limit::Accounts)
+            crate::controllers::billing::plan_limit(crate::billing::Limit::Accounts)
         }
         Ok((true, json)) => (StatusCode::CREATED, Json(json)).into_response(),
         Ok((false, json)) => Json(json).into_response(),
@@ -208,12 +208,12 @@ pub struct InboxState {
     responses((status = 200, body = InboxState), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error),
         (status = 429, body = Error), (status = 502, body = Error)))]
-async fn set_inbox(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
+pub async fn set_inbox(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
     Path(id): Path<Uuid>,
-    Body(body): Body<InboxSwitch>,
+    OldBody(Body(body)): OldBody<Body<InboxSwitch>>,
 ) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
@@ -247,15 +247,7 @@ async fn set_inbox(
     }
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(connect_telegram, set_inbox))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, V1};
-    vec![
-        Route::post("/v1/connections/telegram", V1, connect_telegram),
-        Route::put("/v1/connections/{id}/telegram-inbox", V1, set_inbox),
-    ]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(connect_telegram, set_inbox))]
+pub struct Doc;

@@ -1394,8 +1394,8 @@ const COMMENT_CUT_OFF: &str =
 const STUCK: &str = "Unknown, check the account: publishing stopped midway and it may have posted.";
 
 /// The token to call the platform with. YouTube's lasts an hour, X's two and TikTok's a day, so
-/// they are renewed first when near their end (`controllers::youtube::fresh_token`,
-/// `controllers::x::fresh_token`, `controllers::tiktok::fresh_token`); the others use the stored secret as it is, and an unreadable one is a
+/// they are renewed first when near their end (`http::handlers::youtube::fresh_token`,
+/// `http::handlers::x::fresh_token`, `http::handlers::tiktok::fresh_token`); the others use the stored secret as it is, and an unreadable one is a
 /// reconnect.
 pub(crate) async fn credential(
     app: &AppState,
@@ -1434,16 +1434,16 @@ async fn read_credential(
     account: &social_accounts::Model,
 ) -> Result<String, PublishError> {
     if account.provider == "youtube" {
-        return crate::controllers::youtube::fresh_token(app, account).await;
+        return crate::http::handlers::youtube::fresh_token(app, account).await;
     }
     if account.provider == "x" {
-        return crate::controllers::x::fresh_token(app, account).await;
+        return crate::http::handlers::x::fresh_token(app, account).await;
     }
     if account.provider == "tiktok" {
-        return crate::controllers::tiktok::fresh_token(app, account).await;
+        return crate::http::handlers::tiktok::fresh_token(app, account).await;
     }
     if account.provider == "pinterest" {
-        return crate::controllers::pinterest::fresh_token(app, account).await;
+        return crate::http::handlers::pinterest::fresh_token(app, account).await;
     }
     app.cipher
         .decrypt(&account.access_token)
@@ -3042,7 +3042,7 @@ async fn send(
     });
     // YouTube's token lasts an hour and a large upload many minutes: `upload` may renew it.
     let refresh = (account.provider == "youtube")
-        .then(|| crate::controllers::youtube::unseal(app, account))
+        .then(|| crate::http::handlers::youtube::unseal(app, account))
         .flatten();
     let sent = youtube::REFRESH.scope(refresh, sent);
     match tokio::time::timeout(limit, sent).await {

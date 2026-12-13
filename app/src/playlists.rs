@@ -384,7 +384,7 @@ async fn sync(app: &AppState, list: Uuid, account: Uuid) -> Result<(), Stop> {
     if !room(db, team, false).await? {
         return Err(Stop::Capped);
     }
-    let token = crate::controllers::youtube::fresh_token(app, &acct).await?;
+    let token = crate::http::handlers::youtube::fresh_token(app, &acct).await?;
     let yt = &app.youtube;
     let save = "UPDATE list_playlists SET remote_id = $3, synced = $4, synced_at = now(), \
                 updated_at = now() \
@@ -511,7 +511,7 @@ async fn gone(app: &AppState, list: Uuid, account: Uuid) -> Result<(), Stop> {
     if row.try_get::<Option<bool>>("", "fresh")?.unwrap_or(false) {
         return Err(Stop::Failed(NOT_FOUND_YET.into()));
     }
-    let token = crate::controllers::youtube::fresh_token(app, &acct).await?;
+    let token = crate::http::handlers::youtube::fresh_token(app, &acct).await?;
     if app.youtube.playlist_exists(&token, &id).await? {
         Err(Stop::Failed(NOT_FOUND_YET.into()))
     } else {

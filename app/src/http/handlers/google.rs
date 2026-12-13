@@ -7,6 +7,7 @@
 //! `mode=login` a Google account without an account here lands on `/signup?error=no_account`,
 //! or on `/login?error=registration_disabled` when sign-up would refuse it.
 //! `GET /auth/providers` says whether Google is set up.
+use crate::bridge::Old;
 use axum::{
     extract::{Query, State},
     http::{header, HeaderMap, StatusCode},
@@ -22,7 +23,7 @@ use serde::Deserialize;
 use serde_json::json;
 use socialreins_core::{email, oauth, team, token};
 
-use super::{
+use crate::controllers::{
     auth::{
         cookie_value, find_user, may_sign_up, named_cookie, refused, signed_in, start_session,
         user_for_sign_in,
@@ -48,7 +49,7 @@ fn not_configured() -> Response {
 /// (`open`, `closed`, `domains`; `null` when it cannot be read) so the sign-up page can say when
 /// it is closed. `mail` says sign-in links are emailed (not only written to the server's log), so the
 /// sign-in page can say when they are not. The domain list stays private.
-async fn providers(State(app): State<AppState>) -> Json<serde_json::Value> {
+pub async fn providers(Old(State(app)): Old<State<AppState>>) -> Json<serde_json::Value> {
     let turnstile_site_key = app.turnstile.as_ref().map(|t| &t.site_key);
     let signup = crate::controllers::auth::signup_rules(&app)
         .await
@@ -63,16 +64,16 @@ async fn providers(State(app): State<AppState>) -> Json<serde_json::Value> {
 }
 
 #[derive(Deserialize)]
-struct Start {
+pub struct Start {
     next: Option<String>,
     /// `login`: only sign in to an existing account, never create one.
     mode: Option<String>,
 }
 
 /// `GET /auth/google/start?next=/path`: `next` must be a path on the web app, else `/app`.
-async fn start(
-    State(app): State<AppState>,
-    ClientIp(ip): ClientIp,
+pub async fn start(
+    Old(State(app)): Old<State<AppState>>,
+    Old(ClientIp(ip)): Old<ClientIp>,
     Query(q): Query<Start>,
 ) -> Response {
     let Some(google) = app.google.get() else {
@@ -120,7 +121,7 @@ async fn start(
 }
 
 #[derive(Deserialize)]
-struct Callback {
+pub struct Callback {
     code: Option<String>,
     state: Option<String>,
 }
@@ -173,7 +174,7 @@ enum Outcome {
 async fn account_for(
     app: &AppState,
     id: &Identity,
-    current: Option<&super::auth::CurrentUser>,
+    current: Option<&crate::controllers::auth::CurrentUser>,
     login_only: bool,
 ) -> Result<Outcome, DbErr> {
     let linked = users::Entity::find()
@@ -243,9 +244,9 @@ async fn account_for(
 }
 
 /// `GET /auth/google/callback`: Google sends the browser here with `code` and `state`.
-async fn callback(
-    State(app): State<AppState>,
-    ClientIp(ip): ClientIp,
+pub async fn callback(
+    Old(State(app)): Old<State<AppState>>,
+    Old(ClientIp(ip)): Old<ClientIp>,
     headers: HeaderMap,
     Query(q): Query<Callback>,
 ) -> Response {
@@ -328,14 +329,4 @@ async fn callback(
         Redirect::to(&to),
     )
         .into_response()
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, PLAIN};
-    vec![
-        Route::get("/auth/providers", PLAIN, providers),
-        Route::get("/auth/google/start", PLAIN, start),
-        Route::get("/auth/google/callback", PLAIN, callback),
-    ]
 }

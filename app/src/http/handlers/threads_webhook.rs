@@ -3,6 +3,7 @@
 //! `replies` and `mentions` only to an approved app, so brain polls anyway; a delivery just asks
 //! for an early read of the accounts it names (`threads_inbox::hint`) and stores nothing itself.
 //! That keeps a delivery's worth small, and every delivery must carry a right signature.
+use crate::bridge::Old;
 use std::collections::HashMap;
 
 use axum::{
@@ -13,11 +14,11 @@ use axum::{
 };
 use serde_json::Value;
 
-use super::{auth::internal, waitlist::error};
+use crate::controllers::{auth::internal, waitlist::error};
 use crate::{state::AppState, threads_inbox};
 
 /// Largest delivery taken.
-const MAX_BODY_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_BODY_BYTES: usize = 256 * 1024;
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()
@@ -26,7 +27,10 @@ fn reply(status: StatusCode, code: &str) -> Response {
 /// `GET /webhooks/threads`: the handshake, as Meta's: `hub.mode=subscribe` and a
 /// `hub.verify_token` equal to `THREADS_WEBHOOK_VERIFY_TOKEN` (or the one saved in the admin console) get `hub.challenge` back as plain
 /// text; `403` otherwise, `404` while neither is set.
-async fn verify(State(app): State<AppState>, Query(q): Query<HashMap<String, String>>) -> Response {
+pub async fn verify(
+    Old(State(app)): Old<State<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
     let Some(token) = app.threads.verify_token() else {
         return reply(StatusCode::NOT_FOUND, "not_found");
     };
@@ -46,7 +50,11 @@ async fn verify(State(app): State<AppState>, Query(q): Query<HashMap<String, Str
 /// `POST /webhooks/threads`: `404` while the webhook is off, `403` for an `X-Hub-Signature-256`
 /// that is not the HMAC-SHA256 of the raw body under `THREADS_APP_SECRET` (none is not one), else
 /// `200`.
-async fn receive(State(app): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+pub async fn receive(
+    Old(State(app)): Old<State<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     if app.threads.verify_token().is_none() {
         return reply(StatusCode::NOT_FOUND, "not_found");
     }
@@ -64,13 +72,4 @@ async fn receive(State(app): State<AppState>, headers: HeaderMap, body: Bytes) -
         Ok(_) => StatusCode::OK.into_response(),
         Err(e) => internal(e, "threads webhook"),
     }
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{plain, Route};
-    vec![
-        Route::get("/webhooks/threads", plain(MAX_BODY_BYTES), verify),
-        Route::post("/webhooks/threads", plain(MAX_BODY_BYTES), receive),
-    ]
 }

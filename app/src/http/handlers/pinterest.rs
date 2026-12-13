@@ -7,6 +7,7 @@
 //! about to be made with one near its end, and a daily job renews the ones that would otherwise
 //! sit unused until their refresh token ran out. The account's default board (the one a pin
 //! goes to when the post names none) is `meta.default_board_id`, kept across a reconnect.
+use crate::bridge::{Old, OldBody};
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
@@ -21,10 +22,9 @@ use sea_orm::{
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::{
+use crate::controllers::{
     api_tokens::Actor,
     auth::{internal, Body, FromWeb},
     connections::save_account,
@@ -51,7 +51,10 @@ const JOB_RENEW_WITHIN: Duration = Duration::days(10);
 const REFRESH_LOCK: i64 = 0x0050_494e_5452_4546;
 
 /// `GET /connections/pinterest/redirect`: owners and admins of the current team only.
-async fn start(State(app): State<AppState>, t: Result<InTeam, Reply>) -> Response {
+pub async fn start(
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<Result<InTeam, Reply>>,
+) -> Response {
     let how = (PROVIDER, app.pinterest.configured());
     oauth::start(&app, t, how, |uri, state| {
         app.pinterest.authorize_url(uri, state)
@@ -236,8 +239,8 @@ fn log(e: &PostError, step: &str) {
 
 /// `GET /connect/pinterest/callback`: Pinterest sends the browser here with `code` and `state`,
 /// or with `error` when the user said no.
-async fn callback(
-    State(app): State<AppState>,
+pub async fn callback(
+    Old(State(app)): Old<State<AppState>>,
     headers: HeaderMap,
     Query(q): Query<Callback>,
 ) -> Response {
@@ -370,7 +373,11 @@ fn failure(e: PostError) -> Response {
     security(("session" = []), ("api_token" = [])), params(("id" = Uuid, Path)),
     responses((status = 200, body = Boards), (status = 401, body = Error),
         (status = 404, body = Error), (status = 409, body = Error), (status = 502, body = Error)))]
-async fn boards(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>) -> Response {
+pub async fn boards(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Path(id): Path<Uuid>,
+) -> Response {
     let account = match find(&app, (a.team.id, a.set_id()), id).await {
         Ok(Some(account)) => account,
         Ok(None) => return error(StatusCode::NOT_FOUND, "not_found").into_response(),
@@ -409,12 +416,12 @@ pub struct DefaultBoardSaved {
     responses((status = 200, body = DefaultBoardSaved), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error), (status = 502, body = Error)))]
-async fn set_default(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
+pub async fn set_default(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
     Path(id): Path<Uuid>,
-    Body(body): Body<DefaultBoard>,
+    OldBody(Body(body)): OldBody<Body<DefaultBoard>>,
 ) -> Response {
     if !t.role.manages() {
         return error(StatusCode::FORBIDDEN, "forbidden").into_response();
@@ -470,17 +477,7 @@ async fn set_default(
     }
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(boards, set_default))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, OPEN, V1};
-    vec![
-        Route::get("/v1/connections/{id}/pinterest/boards", V1, boards),
-        Route::put("/v1/connections/{id}/pinterest", V1, set_default),
-        Route::get("/connections/pinterest/redirect", OPEN, start),
-        Route::get("/connect/pinterest/callback", OPEN, callback),
-    ]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(boards, set_default))]
+pub struct Doc;
