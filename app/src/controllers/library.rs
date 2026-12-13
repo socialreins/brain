@@ -665,6 +665,19 @@ pub fn snippets_api() -> OpenApiRouter<AppState> {
         .routes(routes!(snippet_update, snippet_destroy))
 }
 
+/// The routes of this file that Laravel's router answers (`table`).
+pub fn table() -> Vec<super::table::Route> {
+    use super::table::{v1, Route, V1};
+    vec![
+        Route::get("/v1/media-library", V1, media_index),
+        Route::get(
+            "/v1/snippets",
+            v1(super::MAX_CONTACT_BODY_BYTES),
+            snippet_index,
+        ),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::{default_name, percent_decode};

@@ -17,10 +17,7 @@ use axum::{
 };
 use futures_util::FutureExt;
 
-use super::{
-    bio, idempotency, image, pages, panic_response, review, short_links, team_slugs, teams,
-    testimonials,
-};
+use super::{idempotency, panic_response};
 use crate::state::AppState;
 
 type Call =
@@ -162,15 +159,31 @@ fn strip_prefix(req: Request, prefix: &str) -> Request {
 /// Every moved route, in the order the controllers list them.
 pub fn moved() -> Vec<Route> {
     [
-        bio::table(),
-        idempotency::table(),
-        image::table(),
-        pages::table(),
-        review::table(),
-        short_links::table(),
-        team_slugs::table(),
-        teams::table(),
-        testimonials::table(),
+        super::bio::table(),
+        super::idempotency::table(),
+        super::image::table(),
+        super::pages::table(),
+        super::review::table(),
+        super::short_links::table(),
+        super::team_slugs::table(),
+        super::teams::table(),
+        super::testimonials::table(),
+        super::ai_key::table(),
+        super::ai_settings::table(),
+        super::reply_setup::table(),
+        super::reply_learning::table(),
+        super::chat_channels::table(),
+        super::webhooks::table(),
+        super::analytics::table(),
+        super::views::table(),
+        super::labels::table(),
+        super::social_sets::table(),
+        super::connections::table(),
+        super::queue::table(),
+        super::tasks::table(),
+        super::library::table(),
+        super::lists::table(),
+        super::feeds::table(),
     ]
     .concat()
 }

@@ -629,5 +629,6 @@ pub fn table() -> Vec<super::table::Route> {
     vec![
         Route::get("/v1/public/bio/{handle}", V1, public),
         Route::get("/v1/public/bio/{handle}/go/{link}", V1, go),
+        Route::get("/v1/bio", V1, show),
     ]
 }

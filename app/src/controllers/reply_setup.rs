@@ -1054,6 +1054,28 @@ pub fn api() -> OpenApiRouter<AppState> {
         .routes(routes!(show_set, update_set, destroy_set))
 }
 
+/// The routes of this file that Laravel's router answers (`table`).
+pub fn table() -> Vec<super::table::Route> {
+    use super::table::{v1, Route};
+    vec![
+        Route::get(
+            "/v1/team/ai/reply-setup",
+            v1(super::MAX_GROUP_BODY_BYTES),
+            show_team,
+        ),
+        Route::get(
+            "/v1/social-sets/{id}/reply-setup",
+            v1(super::MAX_GROUP_BODY_BYTES),
+            show_set,
+        ),
+        Route::get(
+            "/v1/team/ai/reply-setup/preview",
+            v1(super::MAX_GROUP_BODY_BYTES),
+            preview,
+        ),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

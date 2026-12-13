@@ -376,6 +376,12 @@ pub fn api() -> OpenApiRouter<AppState> {
     OpenApiRouter::new().routes(routes!(show, replace))
 }
 
+/// The routes of this file that Laravel's router answers (`table`).
+pub fn table() -> Vec<super::table::Route> {
+    use super::table::{Route, V1};
+    vec![Route::get("/v1/social-sets/{id}/queue", V1, show)]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
