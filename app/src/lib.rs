@@ -41,6 +41,7 @@ pub mod reply_learning;
 pub mod reply_rules;
 pub mod scheduler;
 pub mod server;
+pub mod settings;
 pub mod short_links;
 pub mod state;
 pub mod stripe;

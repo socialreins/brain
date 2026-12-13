@@ -70,7 +70,10 @@ pub struct AppState {
     pub ai: crate::ai::Ai,
     pub owner_email: Option<String>,
     pub signup_domains: Vec<String>,
+    /// Follows the mail settings saved in the console (`settings.rs`).
     pub mailer: Mailer,
+    /// The server settings saved in the admin console.
+    pub settings: crate::settings::AppSettings,
     pub cipher: Arc<Cipher>,
     pub bluesky: Bluesky,
     /// Google sign-in: the Google app, which the admin console can swap while the server runs
@@ -185,6 +188,14 @@ impl AppState {
                 google: google.clone(),
             },
         );
+        let (mailer, mailer_cell) = Mailer::shared(config.mailer.clone());
+        let settings = crate::settings::AppSettings::new(
+            config.cipher.clone(),
+            config.settings_env.clone(),
+            config.mailer.clone(),
+            mailer_cell,
+            config.resend_endpoint.clone(),
+        );
         Self {
             db,
             git_commit: config.git_commit.clone(),
@@ -215,7 +226,8 @@ impl AppState {
             ai: config.ai.clone(),
             owner_email: config.owner_email.clone(),
             signup_domains: config.signup_domains.clone(),
-            mailer: config.mailer.clone(),
+            mailer,
+            settings,
             cipher: config.cipher.clone(),
             bluesky: config.bluesky.clone(),
             google,

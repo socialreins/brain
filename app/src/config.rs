@@ -88,6 +88,11 @@ pub struct Config {
     /// `RESEND_API_KEY`, else `SMTP_URL` (either needs `MAIL_FROM`), else the log, which needs
     /// `MAIL_LOG=true` so sign-in links never reach the log by accident.
     pub mailer: Mailer,
+    /// Resend's API address: only a test points it elsewhere.
+    pub resend_endpoint: String,
+    /// The environment's value of each setting an admin can also save in the console
+    /// (`settings::DEFS`), by key.
+    pub settings_env: std::collections::HashMap<String, String>,
     /// WebAuthn relying party: `PASSKEY_RP_ID` (default: the host of `WEB_URL`) is the domain
     /// web and brain share, `PASSKEY_RP_ORIGIN` (default: the origin of `WEB_URL`) is where the
     /// browser runs the ceremony.
@@ -292,6 +297,11 @@ impl Config {
             owner_email: owner_email(var("OWNER_EMAIL"))?,
             signup_domains: signup_domains(var("SIGNUP_DOMAINS"))?,
             mailer,
+            resend_endpoint: crate::mail::RESEND_API.into(),
+            settings_env: crate::settings::DEFS
+                .iter()
+                .filter_map(|d| var(d.env).map(|v| (d.key.to_owned(), v.trim().to_owned())))
+                .collect(),
             webauthn,
             cipher: Arc::new(cipher),
             bluesky: Bluesky::new(BLUESKY_APPVIEW, PLC_DIRECTORY)?,

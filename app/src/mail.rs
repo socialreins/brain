@@ -1,5 +1,7 @@
 //! Outgoing mail: Resend, any SMTP server, or the log (`MAIL_LOG=true`, single-user self-host).
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
+
+use crate::provider_apps::Live;
 
 use lettre::{
     message::{
@@ -9,7 +11,7 @@ use lettre::{
     AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
 };
 
-const RESEND_API: &str = "https://api.resend.com/emails";
+pub const RESEND_API: &str = "https://api.resend.com/emails";
 const ONE_CLICK: &str = "List-Unsubscribe=One-Click";
 
 /// What makes a mail a newsletter: the name it comes from (the address stays ours) and the URL
@@ -70,6 +72,9 @@ pub async fn drain(limit: Duration) {
 
 #[derive(Clone)]
 pub enum Mailer {
+    /// What the server's mail is now: swapped when an admin saves mail settings (`settings.rs`),
+    /// so every clone follows.
+    Shared(Live<Arc<Mailer>>),
     /// `MAIL_LOG=true`: each message, sign-in link included, is written to the log at info level.
     Log,
     Smtp {
@@ -86,6 +91,23 @@ pub enum Mailer {
 }
 
 impl Mailer {
+    /// A mailer whose provider can be swapped while the server runs: it starts as `inner`, and
+    /// the cell changes what every clone of it sends through.
+    pub fn shared(inner: Mailer) -> (Self, Live<Arc<Mailer>>) {
+        let cell = Live::new(Arc::new(inner));
+        (Self::Shared(cell.clone()), cell)
+    }
+
+    /// `resend`, `smtp` or `log`.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Shared(cell) => cell.get().kind(),
+            Self::Log => "log",
+            Self::Smtp { .. } => "smtp",
+            Self::Resend { .. } => "resend",
+        }
+    }
+
     /// `SMTP_URL`, e.g. `smtps://user:pass@smtp.example.com` (see lettre's `from_url`).
     pub fn smtp(url: &str, from: &str) -> Result<Self, String> {
         let transport = AsyncSmtpTransport::<Tokio1Executor>::from_url(url)
@@ -178,11 +200,16 @@ impl Mailer {
         html: Option<String>,
         list: Option<List<'_>>,
     ) -> Result<(), String> {
+        if let Self::Shared(cell) = self {
+            let inner = cell.get();
+            return Box::pin(inner.deliver(to, reply_to, subject, body, html, list)).await;
+        }
         let named = |from: &Mailbox| match list {
             Some(l) => Mailbox::new(Some(l.from_name.to_owned()), from.email.clone()),
             None => from.clone(),
         };
         let (transport, from) = match self {
+            Self::Shared(_) => unreachable!("handled above"),
             Self::Log => {
                 tracing::info!(
                     to,
@@ -363,6 +390,11 @@ fn html(subject: &str, text: &str, web_url: &str) -> String {
         title = escape(subject),
         web = escape(web_url)
     )
+}
+
+/// Whether `from` is a sender address (`hello@example.com` or `Name <hello@example.com>`).
+pub fn valid_from(from: &str) -> bool {
+    from.parse::<Mailbox>().is_ok()
 }
 
 fn parse_from(from: &str) -> Result<Mailbox, String> {

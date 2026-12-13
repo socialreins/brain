@@ -74,6 +74,9 @@ where
     if let Err(e) = state.provider_apps.load(&state.db).await {
         tracing::warn!(error = %e, "saved social apps not read at start");
     }
+    if let Err(e) = state.settings.load(&state.db).await {
+        tracing::warn!(error = %e, "saved settings not read at start");
+    }
     if let Err(e) = state.admins.load(&state.db).await {
         tracing::warn!(error = %e, "saved admins not read at start");
     }

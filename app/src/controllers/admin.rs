@@ -31,6 +31,7 @@ use crate::{
     models::waitlist_signups,
     provider_apps::{Input, SaveError, Status},
     rate_limit::{daily_refund, daily_reserve},
+    settings::{self, SaveError as SettingsError},
     state::AppState,
 };
 
@@ -1431,6 +1432,206 @@ async fn remove_admin(
     }
 }
 
+#[derive(Serialize, ToSchema)]
+pub struct ServerSetting {
+    /// The key to save it under, such as `mail.from`.
+    pub key: String,
+    pub label: String,
+    /// What it is for and where to find it, in plain words.
+    pub help: String,
+    /// A secret is sealed and never returned: only `has_value` says one is in use.
+    pub secret: bool,
+    /// The environment variable this replaces.
+    pub env: String,
+    /// Only takes effect after the server restarts.
+    pub restart: bool,
+    /// `saved` here, `env` (the server's own settings) or `none`.
+    pub source: String,
+    pub has_value: bool,
+    /// The value, for a setting that is not a secret; `null` otherwise.
+    pub value: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ServerSettingGroup {
+    pub group: String,
+    pub label: String,
+    pub help: String,
+    /// The email group only: a mail provider is set up (not the log).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub configured: Option<bool>,
+    /// The email group only: `resend`, `smtp` or `log`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    pub settings: Vec<ServerSetting>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ServerSettings {
+    pub groups: Vec<ServerSettingGroup>,
+}
+
+fn server_settings(app: &AppState) -> ServerSettings {
+    let groups = settings::GROUPS
+        .iter()
+        .map(|g| {
+            let email = g.key == "email";
+            ServerSettingGroup {
+                group: g.key.to_owned(),
+                label: g.label.to_owned(),
+                help: g.help.to_owned(),
+                configured: email.then(|| app.settings.mail_provider() != "log"),
+                provider: email.then(|| app.settings.mail_provider().to_owned()),
+                settings: app
+                    .settings
+                    .statuses(g.key)
+                    .into_iter()
+                    .map(|s| ServerSetting {
+                        key: s.def.key.to_owned(),
+                        label: s.def.label.to_owned(),
+                        help: s.def.help.to_owned(),
+                        secret: s.def.secret,
+                        env: s.def.env.to_owned(),
+                        restart: s.def.restart,
+                        source: s.source.map_or("none", settings::Source::as_str).to_owned(),
+                        has_value: s.has_value,
+                        value: s.value,
+                    })
+                    .collect(),
+            }
+        })
+        .collect();
+    ServerSettings { groups }
+}
+
+fn settings_error(e: SettingsError, what: &str) -> Response {
+    match e {
+        SettingsError::Unknown => reply(StatusCode::NOT_FOUND, "not_found"),
+        SettingsError::Invalid(code) => reply(StatusCode::UNPROCESSABLE_ENTITY, code),
+        SettingsError::Db(e) => internal(e, what),
+    }
+}
+
+/// Every setting an admin can save here instead of an environment variable, by group, with where
+/// each value comes from (`saved` here, `env`, or `none`). A secret is never returned.
+#[utoipa::path(get, path = "/admin/server-settings", tag = "admin", security(("session" = [])),
+    responses((status = 200, body = ServerSettings), (status = 401, body = Error),
+        (status = 403, body = Error), (status = 500, body = Error)))]
+async fn server_settings_list(State(app): State<AppState>, _: Admin) -> Response {
+    Json(server_settings(&app)).into_response()
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct NewServerSettings {
+    /// Key to value. A blank value clears a setting that is not a secret and keeps a secret.
+    pub values: std::collections::BTreeMap<String, String>,
+}
+
+/// Saves settings together, all or none, and applies them at once with no restart (other replicas
+/// follow within a minute). Needs a sign-in from the last 10 minutes (else `403 reauth_required`).
+/// `404` for a key that is not a setting; `422`: `invalid_value`, `mail_from_required` (a mail
+/// provider needs the address it sends from).
+#[utoipa::path(put, path = "/admin/server-settings", tag = "admin", security(("session" = [])),
+    request_body = NewServerSettings,
+    responses((status = 200, body = ServerSettings), (status = 400, body = Error),
+        (status = 401, body = Error), (status = 403, body = Error), (status = 404, body = Error),
+        (status = 413, body = Error), (status = 415, body = Error), (status = 422, body = Error),
+        (status = 500, body = Error)))]
+async fn save_server_settings(
+    _: FromWeb,
+    State(app): State<AppState>,
+    Admin(current): Admin,
+    Body(body): Body<NewServerSettings>,
+) -> Response {
+    if !current.recent() {
+        return reply(StatusCode::FORBIDDEN, "reauth_required");
+    }
+    let keys: Vec<String> = body.values.keys().cloned().collect();
+    match app.settings.save(&app.db, current.0.id, body.values).await {
+        Ok(()) => {
+            tracing::info!(admin = %current.0.email, ?keys, "server settings saved");
+            Json(server_settings(&app)).into_response()
+        }
+        Err(e) => settings_error(e, "server settings save"),
+    }
+}
+
+/// Takes a saved setting away: the environment's value applies again. `200` also when nothing was
+/// saved; `404` for a key that is not a setting; `422 mail_from_required` when it would leave a
+/// mail provider without its address. Needs a sign-in from the last 10 minutes.
+#[utoipa::path(delete, path = "/admin/server-settings/{key}", tag = "admin",
+    security(("session" = [])), params(("key" = String, Path,)),
+    responses((status = 200, body = ServerSettings), (status = 401, body = Error),
+        (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error),
+        (status = 500, body = Error)))]
+async fn remove_server_setting(
+    _: FromWeb,
+    State(app): State<AppState>,
+    Admin(current): Admin,
+    Path(key): Path<String>,
+) -> Response {
+    if !current.recent() {
+        return reply(StatusCode::FORBIDDEN, "reauth_required");
+    }
+    match app.settings.remove(&app.db, &key).await {
+        Ok(()) => {
+            tracing::info!(admin = %current.0.email, key, "server setting removed");
+            Json(server_settings(&app)).into_response()
+        }
+        Err(e) => settings_error(e, "server setting remove"),
+    }
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct TestMailSent {
+    pub ok: bool,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct TestMail {
+    /// Where to send the test mail, usually the admin's own address.
+    pub to: String,
+}
+
+/// Sends a test mail through the mail provider now in force, so an admin can see it works.
+/// `422 mail_not_configured` while mail only goes to the log, `422 invalid_email`, `502
+/// mail_failed` when the provider refused it or could not be reached. Needs a sign-in from the
+/// last 10 minutes.
+#[utoipa::path(post, path = "/admin/server-settings/email/test", tag = "admin",
+    security(("session" = [])), request_body = TestMail,
+    responses((status = 200, body = TestMailSent), (status = 400, body = Error), (status = 401, body = Error),
+        (status = 403, body = Error), (status = 413, body = Error), (status = 415, body = Error),
+        (status = 422, body = Error), (status = 502, body = Error), (status = 500, body = Error)))]
+async fn send_test_mail(
+    _: FromWeb,
+    State(app): State<AppState>,
+    Admin(current): Admin,
+    Body(body): Body<TestMail>,
+) -> Response {
+    if !current.recent() {
+        return reply(StatusCode::FORBIDDEN, "reauth_required");
+    }
+    let Some(to) = socialreins_core::email::normalize(&body.to) else {
+        return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_email");
+    };
+    if app.settings.mail_provider() == "log" {
+        return reply(StatusCode::UNPROCESSABLE_ENTITY, "mail_not_configured");
+    }
+    let text = "This is a test email from your SocialReins server. If you can read it, mail works."
+        .to_owned();
+    match app
+        .mailer
+        .send(&to, "SocialReins test email", text, &app.web_url)
+        .await
+    {
+        Ok(()) => Json(TestMailSent { ok: true }).into_response(),
+        Err(e) => {
+            tracing::warn!(error = %e, "test mail not sent");
+            reply(StatusCode::BAD_GATEWAY, "mail_failed")
+        }
+    }
+}
+
 #[derive(Deserialize, ToSchema)]
 pub struct NewStorageBudget {
     /// Bytes: 0 is unlimited for this team, and the most is 1 TiB (1099511627776). `null`
@@ -1531,6 +1732,9 @@ pub fn api() -> OpenApiRouter<AppState> {
         .routes(routes!(signup_settings, save_signup_settings))
         .routes(routes!(social_apps))
         .routes(routes!(admins, add_admin))
+        .routes(routes!(server_settings_list, save_server_settings))
+        .routes(routes!(remove_server_setting))
+        .routes(routes!(send_test_mail))
         .routes(routes!(remove_admin))
         .routes(routes!(save_social_app, remove_social_app))
 }

@@ -147,6 +147,12 @@ pub fn spawn(app: AppState) {
             tracing::warn!(error = %e, "saved social apps not read");
         }
     });
+    // The settings saved in the console on any replica (`settings`).
+    start("server settings", min, &app, |app| async move {
+        if let Err(e) = app.settings.load(&app.db).await {
+            tracing::warn!(error = %e, "saved settings not read");
+        }
+    });
     // The admins named in the console on any replica (`admins`).
     start("site admins", min, &app, |app| async move {
         if let Err(e) = app.admins.load(&app.db).await {

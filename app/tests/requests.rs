@@ -55819,6 +55819,16 @@ mod admin_console {
             (Method::GET, "/v1/admin/settings/apps".to_owned()),
             (Method::PUT, "/v1/admin/settings/apps/x".to_owned()),
             (Method::DELETE, "/v1/admin/settings/apps/x".to_owned()),
+            (Method::GET, "/v1/admin/server-settings".to_owned()),
+            (Method::PUT, "/v1/admin/server-settings".to_owned()),
+            (
+                Method::DELETE,
+                "/v1/admin/server-settings/mail.from".to_owned(),
+            ),
+            (
+                Method::POST,
+                "/v1/admin/server-settings/email/test".to_owned(),
+            ),
             (Method::GET, "/v1/admin/admins".to_owned()),
             (Method::POST, "/v1/admin/admins".to_owned()),
             (Method::DELETE, "/v1/admin/admins/a@example.com".to_owned()),
@@ -57587,6 +57597,344 @@ mod admin_console {
         c.done().await;
     }
 
+    const SETTINGS: &str = "/v1/admin/server-settings";
+    const RESEND_KEY: &str = "re_live_0123456789abcdef";
+
+    /// The group `group` of the server settings answer.
+    fn group_of(list: &Value, group: &str) -> Value {
+        list["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["group"] == group)
+            .unwrap_or_else(|| panic!("no group {group}"))
+            .clone()
+    }
+
+    fn setting_of(group: &Value, key: &str) -> Value {
+        group["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["key"] == key)
+            .unwrap_or_else(|| panic!("no setting {key}"))
+            .clone()
+    }
+
+    fn save_settings(c: &Console, cookie: &str, values: Value) -> TestRequest {
+        c.req(Method::PUT, SETTINGS, cookie)
+            .json(&json!({ "values": values }))
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn the_email_settings_say_where_each_value_comes_from_and_never_show_a_secret() {
+        let c = console(|c| {
+            c.settings_env
+                .insert("mail.from".into(), "Env <env@example.com>".into());
+            c.settings_env.insert(
+                "mail.smtp_url".into(),
+                "smtps://user:pw@smtp.example.com".into(),
+            );
+        })
+        .await;
+        let admin = c.admin().await;
+        let list = c.get(SETTINGS, &admin).await;
+        let email = group_of(&list, "email");
+        assert_eq!(email["label"], "Email");
+        let keys: Vec<&str> = email["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(keys, ["mail.resend_api_key", "mail.smtp_url", "mail.from"]);
+        let from = setting_of(&email, "mail.from");
+        assert_eq!(from["source"], "env");
+        assert_eq!(from["value"], "Env <env@example.com>");
+        assert_eq!(from["secret"], false);
+        assert_eq!(from["env"], "MAIL_FROM");
+        assert_eq!(from["restart"], false);
+        for key in ["mail.resend_api_key", "mail.smtp_url"] {
+            assert_eq!(setting_of(&email, key)["secret"], true, "{key}");
+        }
+        let smtp = setting_of(&email, "mail.smtp_url");
+        assert_eq!(smtp["source"], "env");
+        assert_eq!(smtp["has_value"], true);
+        assert_eq!(
+            smtp["value"],
+            Value::Null,
+            "an environment secret is not shown"
+        );
+        let resend = setting_of(&email, "mail.resend_api_key");
+        assert_eq!(resend["source"], "none");
+        assert_eq!(resend["has_value"], false);
+        assert!(!list.to_string().contains("pw@smtp"));
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn saving_the_email_settings_turns_mail_on_at_once_and_the_test_mail_uses_it() {
+        let (mail, seen) = resend().await;
+        let c = console(|c| {
+            c.mailer = Mailer::Log;
+            c.resend_endpoint = mail.clone();
+        })
+        .await;
+        let admin = c.admin().await;
+        let email = group_of(&c.get(SETTINGS, &admin).await, "email");
+        assert_eq!(email["configured"], false);
+        assert_eq!(email["provider"], "log");
+        let to = unique_email();
+        let test = |to: &str| {
+            c.req(Method::POST, &format!("{SETTINGS}/email/test"), &admin)
+                .json(&json!({ "to": to }))
+        };
+        let none = test(&to).await;
+        assert_eq!(error_of(&none), (422, "mail_not_configured".into()));
+
+        let saved = save_settings(
+            &c,
+            &admin,
+            json!({"mail.resend_api_key": RESEND_KEY, "mail.from": "Hi <hi@example.com>"}),
+        )
+        .await;
+        saved.assert_status_ok();
+        let list = saved.json::<Value>();
+        let email = group_of(&list, "email");
+        assert_eq!(email["configured"], true);
+        assert_eq!(email["provider"], "resend");
+        let key = setting_of(&email, "mail.resend_api_key");
+        assert_eq!(key["source"], "saved");
+        assert_eq!(key["has_value"], true);
+        assert_eq!(key["value"], Value::Null);
+        assert_eq!(
+            setting_of(&email, "mail.from")["value"],
+            "Hi <hi@example.com>"
+        );
+        assert!(!list.to_string().contains(RESEND_KEY), "{list}");
+
+        let sent = test(&to).await;
+        sent.assert_status_ok();
+        let mails = seen.lock().unwrap().clone();
+        let mail = mails
+            .iter()
+            .find(|m| m["to"] == json!([to]))
+            .expect("the test mail went through the saved settings");
+        assert_eq!(mail["subject"], "SocialReins test email");
+        assert!(mail["from"].as_str().unwrap().contains("hi@example.com"));
+
+        // Sealed at rest: the key is not readable in the database, the from address is plain.
+        let rows =
+            c.db.query_all_raw(sea_orm::Statement::from_string(
+                sea_orm::DbBackend::Postgres,
+                "SELECT key, value, sealed FROM app_settings ORDER BY key",
+            ))
+            .await
+            .unwrap();
+        let stored: Vec<(String, Option<String>, bool)> = rows
+            .iter()
+            .map(|r| {
+                (
+                    r.try_get("", "key").unwrap(),
+                    r.try_get("", "value").unwrap(),
+                    r.try_get::<Option<Vec<u8>>>("", "sealed")
+                        .unwrap()
+                        .is_some_and(|b| {
+                            !b.windows(RESEND_KEY.len())
+                                .any(|w| w == RESEND_KEY.as_bytes())
+                        }),
+                )
+            })
+            .collect();
+        assert_eq!(
+            stored,
+            [
+                (
+                    "mail.from".to_owned(),
+                    Some("Hi <hi@example.com>".to_owned()),
+                    false
+                ),
+                ("mail.resend_api_key".to_owned(), None, true),
+            ]
+        );
+
+        // Removing the key puts the server's mail back (here the log).
+        let gone = c
+            .req(
+                Method::DELETE,
+                &format!("{SETTINGS}/mail.resend_api_key"),
+                &admin,
+            )
+            .await;
+        gone.assert_status_ok();
+        let email = group_of(&gone.json::<Value>(), "email");
+        assert_eq!(email["provider"], "log");
+        assert_eq!(setting_of(&email, "mail.resend_api_key")["source"], "none");
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn email_settings_saves_are_checked() {
+        let c = console(|c| c.mailer = Mailer::Log).await;
+        let admin = c.admin().await;
+        let cases = [
+            (json!({"mail.nope": "x"}), 404, "not_found"),
+            (json!({"mail.from": "nope"}), 422, "invalid_value"),
+            (
+                json!({"mail.from": "a\nb@example.com"}),
+                422,
+                "invalid_value",
+            ),
+            (
+                json!({"mail.smtp_url": "http://not-smtp.example.com"}),
+                422,
+                "invalid_value",
+            ),
+            (
+                json!({"mail.resend_api_key": "has space"}),
+                422,
+                "invalid_value",
+            ),
+            // A provider needs the address it sends from.
+            (
+                json!({"mail.resend_api_key": RESEND_KEY}),
+                422,
+                "mail_from_required",
+            ),
+        ];
+        for (body, status, code) in cases {
+            let res = save_settings(&c, &admin, body.clone()).await;
+            assert_eq!(error_of(&res), (status, code.into()), "{body}");
+        }
+        let bad_body = c
+            .req(Method::PUT, SETTINGS, &admin)
+            .json(&json!({"values": "x"}))
+            .await;
+        assert_eq!(error_of(&bad_body), (422, "invalid_body".into()));
+        let list = c.get(SETTINGS, &admin).await;
+        assert_eq!(
+            group_of(&list, "email")["provider"],
+            "log",
+            "a refused save changes nothing"
+        );
+        let rows =
+            c.db.query_all_raw(sea_orm::Statement::from_string(
+                sea_orm::DbBackend::Postgres,
+                "SELECT key FROM app_settings",
+            ))
+            .await
+            .unwrap();
+        assert!(rows.is_empty());
+
+        // The test mail asks for an address, and says when the provider did not take it.
+        let bad = c
+            .req(Method::POST, &format!("{SETTINGS}/email/test"), &admin)
+            .json(&json!({"to": "nope"}))
+            .await;
+        assert_eq!(error_of(&bad), (422, "invalid_email".into()));
+        // A blank value on a secret keeps it; on a plain setting it clears it.
+        save_settings(
+            &c,
+            &admin,
+            json!({"mail.from": "Hi <hi@example.com>", "mail.smtp_url": "smtps://u:p@smtp.example.com"}),
+        )
+        .await
+        .assert_status_ok();
+        let kept = save_settings(
+            &c,
+            &admin,
+            json!({"mail.smtp_url": "", "mail.from": "Hi <hi@example.com>"}),
+        )
+        .await;
+        kept.assert_status_ok();
+        let email = group_of(&kept.json::<Value>(), "email");
+        assert_eq!(email["provider"], "smtp");
+        assert_eq!(setting_of(&email, "mail.smtp_url")["has_value"], true);
+        let cleared = save_settings(&c, &admin, json!({"mail.from": ""})).await;
+        assert_eq!(
+            error_of(&cleared),
+            (422, "mail_from_required".into()),
+            "clearing the address a provider needs is refused"
+        );
+
+        // Saving needs a sign-in from the last 10 minutes.
+        c.sql("UPDATE sessions SET created_at = now() - interval '11 minutes'")
+            .await;
+        let stale = save_settings(&c, &admin, json!({"mail.from": "x@example.com"})).await;
+        assert_eq!(error_of(&stale), (403, "reauth_required".into()));
+        let stale = c
+            .req(Method::POST, &format!("{SETTINGS}/email/test"), &admin)
+            .json(&json!({"to": unique_email()}))
+            .await;
+        assert_eq!(error_of(&stale), (403, "reauth_required".into()));
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn a_provider_that_cannot_be_reached_is_said_in_the_test_mail() {
+        let c = console(|c| {
+            c.mailer = Mailer::Log;
+            c.resend_endpoint = "http://127.0.0.1:9/emails".into();
+        })
+        .await;
+        let admin = c.admin().await;
+        save_settings(
+            &c,
+            &admin,
+            json!({"mail.resend_api_key": RESEND_KEY, "mail.from": "hi@example.com"}),
+        )
+        .await
+        .assert_status_ok();
+        let res = c
+            .req(Method::POST, &format!("{SETTINGS}/email/test"), &admin)
+            .json(&json!({"to": unique_email()}))
+            .await;
+        assert_eq!(error_of(&res), (502, "mail_failed".into()));
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn another_replica_follows_the_email_settings_at_its_next_refresh() {
+        let (mail, _seen) = resend().await;
+        let c = console(|c| {
+            c.mailer = Mailer::Log;
+            c.resend_endpoint = mail.clone();
+        })
+        .await;
+        let admin = c.admin().await;
+        let mut config = Config::from_env().unwrap();
+        config.mailer = Mailer::Log;
+        config.resend_endpoint = mail.clone();
+        let other = AppState::new(c.db.clone(), &config);
+        other.settings.load(&other.db).await.unwrap();
+        assert_eq!(other.mailer.kind(), "log");
+        save_settings(
+            &c,
+            &admin,
+            json!({"mail.resend_api_key": RESEND_KEY, "mail.from": "hi@example.com"}),
+        )
+        .await
+        .assert_status_ok();
+        assert_eq!(other.mailer.kind(), "log", "until its refresh");
+        other.settings.load(&other.db).await.unwrap();
+        assert_eq!(other.mailer.kind(), "resend");
+        c.req(
+            Method::DELETE,
+            &format!("{SETTINGS}/mail.resend_api_key"),
+            &admin,
+        )
+        .await
+        .assert_status_ok();
+        other.settings.load(&other.db).await.unwrap();
+        assert_eq!(other.mailer.kind(), "log");
+        c.done().await;
+    }
+
     #[tokio::test]
     #[serial]
     async fn openapi_documents_the_console() {
@@ -57606,6 +57954,10 @@ mod admin_console {
             ("/admin/settings/apps", "get"),
             ("/admin/settings/apps/{provider}", "put"),
             ("/admin/settings/apps/{provider}", "delete"),
+            ("/admin/server-settings", "get"),
+            ("/admin/server-settings", "put"),
+            ("/admin/server-settings/{key}", "delete"),
+            ("/admin/server-settings/email/test", "post"),
             ("/admin/admins", "get"),
             ("/admin/admins", "post"),
             ("/admin/admins/{email}", "delete"),

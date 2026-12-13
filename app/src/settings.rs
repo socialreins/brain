@@ -1,0 +1,404 @@
+//! The server settings an admin can set from the admin console instead of environment variables.
+//! Each is listed in `DEFS` with its group, its words, whether it is a secret, and the
+//! environment variable it replaces. What is saved (`app_settings`; a secret is sealed with
+//! `ENCRYPTION_KEY`) overrides the environment, which overrides the default.
+//!
+//! The values are read at start and every minute (the scheduler), and a save applies at once on
+//! the replica that took it. Something that is built from settings (the mailer today) is rebuilt
+//! when they change, with no restart. A setting that cannot be swapped while running is marked
+//! `restart`. Social apps have their own table and rules (`provider_apps.rs`).
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::{Arc, Mutex},
+};
+
+use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, TransactionTrait};
+use socialreins_core::crypto::Cipher;
+use uuid::Uuid;
+
+use crate::{mail::Mailer, provider_apps::Live};
+
+/// A set of settings the console shows together.
+pub struct Group {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub help: &'static str,
+}
+
+pub const GROUPS: &[Group] = &[Group {
+    key: "email",
+    label: "Email",
+    help: "SocialReins sends sign-in links and notices by email. Without a provider, sign-in links are only written to the server's log.",
+}];
+
+/// One setting.
+pub struct Def {
+    pub key: &'static str,
+    pub group: &'static str,
+    pub label: &'static str,
+    /// What it is for and where to find it, in a sentence or two a non-technical person follows.
+    pub help: &'static str,
+    /// Sealed at rest and never returned.
+    pub secret: bool,
+    /// The environment variable it replaces.
+    pub env: &'static str,
+    /// Only takes effect after the server restarts.
+    pub restart: bool,
+}
+
+pub const DEFS: &[Def] = &[
+    Def {
+        key: "mail.resend_api_key",
+        group: "email",
+        label: "Resend API key",
+        help: "The easiest way to send mail. Make a free account at resend.com, add your domain, create an API key and paste it here.",
+        secret: true,
+        env: "RESEND_API_KEY",
+        restart: false,
+    },
+    Def {
+        key: "mail.smtp_url",
+        group: "email",
+        label: "SMTP address",
+        help: "Instead of Resend, any mail server. Paste its address in the form smtps://user:password@smtp.example.com. Used only when there is no Resend key.",
+        secret: true,
+        env: "SMTP_URL",
+        restart: false,
+    },
+    Def {
+        key: "mail.from",
+        group: "email",
+        label: "Send mail from",
+        help: "The address mail comes from, for example SocialReins <hello@example.com>. It must be on the domain you set up with your mail provider.",
+        secret: false,
+        env: "MAIL_FROM",
+        restart: false,
+    },
+];
+
+pub fn def(key: &str) -> Option<&'static Def> {
+    DEFS.iter().find(|d| d.key == key)
+}
+
+/// Where a setting's value comes from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Source {
+    Saved,
+    Env,
+}
+
+impl Source {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Source::Saved => "saved",
+            Source::Env => "env",
+        }
+    }
+}
+
+/// A setting as the console shows it.
+pub struct Status {
+    pub def: &'static Def,
+    pub source: Option<Source>,
+    /// The value, for a setting that is not a secret.
+    pub value: Option<String>,
+    pub has_value: bool,
+}
+
+#[derive(Debug)]
+pub enum SaveError {
+    Unknown,
+    /// A code the console explains.
+    Invalid(&'static str),
+    Db(DbErr),
+}
+
+impl From<DbErr> for SaveError {
+    fn from(e: DbErr) -> Self {
+        Self::Db(e)
+    }
+}
+
+/// Longest value saved.
+const MAX_VALUE: usize = 2000;
+
+struct Inner {
+    cipher: Arc<Cipher>,
+    env: HashMap<String, String>,
+    saved: Live<HashMap<String, String>>,
+    /// The mailer the environment built: in force while no mail setting is saved.
+    base: Mailer,
+    mailer: Live<Arc<Mailer>>,
+    resend_endpoint: String,
+    lock: tokio::sync::Mutex<()>,
+    unreadable: Mutex<HashSet<String>>,
+}
+
+#[derive(Clone)]
+pub struct AppSettings(Arc<Inner>);
+
+impl AppSettings {
+    pub fn new(
+        cipher: Arc<Cipher>,
+        env: HashMap<String, String>,
+        base: Mailer,
+        mailer: Live<Arc<Mailer>>,
+        resend_endpoint: String,
+    ) -> Self {
+        Self(Arc::new(Inner {
+            cipher,
+            env,
+            saved: Live::new(HashMap::new()),
+            base,
+            mailer,
+            resend_endpoint,
+            lock: tokio::sync::Mutex::new(()),
+            unreadable: Mutex::new(HashSet::new()),
+        }))
+    }
+
+    /// The value in force: what is saved, else the environment's.
+    pub fn get(&self, key: &str) -> Option<(String, Source)> {
+        Self::get_in(&self.0.saved.get(), &self.0.env, key)
+    }
+
+    fn get_in(
+        saved: &HashMap<String, String>,
+        env: &HashMap<String, String>,
+        key: &str,
+    ) -> Option<(String, Source)> {
+        saved
+            .get(key)
+            .map(|v| (v.clone(), Source::Saved))
+            .or_else(|| env.get(key).map(|v| (v.clone(), Source::Env)))
+    }
+
+    /// The mail provider in force: `resend`, `smtp` or `log`.
+    pub fn mail_provider(&self) -> &'static str {
+        self.0.mailer.get().kind()
+    }
+
+    /// The mailer the given values make, or `None` when they name no provider (the one the
+    /// environment built stays).
+    fn build_mail(
+        &self,
+        get: impl Fn(&str) -> Option<String>,
+    ) -> Result<Option<Mailer>, &'static str> {
+        let from = || get("mail.from").ok_or("mail_from_required");
+        if let Some(key) = get("mail.resend_api_key") {
+            let from = from()?;
+            return Mailer::resend_at(&self.0.resend_endpoint, &key, &from)
+                .map(Some)
+                .map_err(|_| "invalid_value");
+        }
+        if let Some(url) = get("mail.smtp_url") {
+            let from = from()?;
+            return Mailer::smtp(&url, &from)
+                .map(Some)
+                .map_err(|_| "invalid_value");
+        }
+        Ok(None)
+    }
+
+    /// Puts the mailer the values in force make in place.
+    fn apply(&self) {
+        let saved = self.0.saved.get();
+        if saved.is_empty() {
+            self.0.mailer.set(Arc::new(self.0.base.clone()));
+            return;
+        }
+        match self.build_mail(|k| Self::get_in(&saved, &self.0.env, k).map(|(v, _)| v)) {
+            Ok(Some(mail)) => self.0.mailer.set(Arc::new(mail)),
+            Ok(None) => self.0.mailer.set(Arc::new(self.0.base.clone())),
+            Err(code) => tracing::warn!(
+                code,
+                "the saved mail settings do not make a mailer: keeping the last one"
+            ),
+        }
+    }
+
+    async fn rows(
+        db: &impl ConnectionTrait,
+    ) -> Result<Vec<(String, Option<String>, Option<Vec<u8>>)>, DbErr> {
+        let sql = "SELECT key, value, sealed FROM app_settings ORDER BY key";
+        let rows = db
+            .query_all_raw(Statement::from_string(DbBackend::Postgres, sql))
+            .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push((
+                row.try_get("", "key")?,
+                row.try_get("", "value")?,
+                row.try_get("", "sealed")?,
+            ));
+        }
+        Ok(out)
+    }
+
+    /// Reads what is saved, at start and every minute, and applies it.
+    pub async fn load(&self, db: &DatabaseConnection) -> Result<(), DbErr> {
+        let _held = self.0.lock.lock().await;
+        let mut saved = HashMap::new();
+        let mut bad = HashSet::new();
+        for (key, value, sealed) in Self::rows(db).await? {
+            let value = match (value, sealed) {
+                (Some(v), _) => Some(v),
+                (None, Some(s)) => self
+                    .0
+                    .cipher
+                    .decrypt(&s)
+                    .and_then(|b| String::from_utf8(b).ok()),
+                (None, None) => None,
+            };
+            match value {
+                Some(v) => {
+                    saved.insert(key, v);
+                }
+                None => {
+                    bad.insert(key);
+                }
+            }
+        }
+        // Said once, not every minute, for as long as the row stays unreadable.
+        let mut unreadable = self.0.unreadable.lock().unwrap_or_else(|e| e.into_inner());
+        for key in &bad {
+            if unreadable.insert(key.clone()) {
+                tracing::warn!(
+                    key,
+                    "a saved setting cannot be read (was ENCRYPTION_KEY changed?): using the server's"
+                );
+            }
+        }
+        unreadable.retain(|k| bad.contains(k));
+        drop(unreadable);
+        self.0.saved.set(saved);
+        self.apply();
+        Ok(())
+    }
+
+    /// Every setting of `group`, with where its value comes from.
+    pub fn statuses(&self, group: &str) -> Vec<Status> {
+        let saved = self.0.saved.get();
+        DEFS.iter()
+            .filter(|d| d.group == group)
+            .map(|def| {
+                let found = Self::get_in(&saved, &self.0.env, def.key);
+                Status {
+                    def,
+                    source: found.as_ref().map(|(_, s)| *s),
+                    has_value: found.is_some(),
+                    value: found.filter(|_| !def.secret).map(|(v, _)| v),
+                }
+            })
+            .collect()
+    }
+
+    /// Saves `values` together: all or none. A blank value clears a setting that is not a
+    /// secret and leaves a secret as it is (the console never shows one, so a blank box means
+    /// "keep it").
+    pub async fn save(
+        &self,
+        db: &DatabaseConnection,
+        by: Uuid,
+        values: BTreeMap<String, String>,
+    ) -> Result<(), SaveError> {
+        let _held = self.0.lock.lock().await;
+        let mut set = Vec::new();
+        let mut clear = Vec::new();
+        for (key, value) in values {
+            let def = def(&key).ok_or(SaveError::Unknown)?;
+            let value = value.trim().to_owned();
+            if value.is_empty() {
+                if !def.secret {
+                    clear.push(key);
+                }
+                continue;
+            }
+            check(def, &value)?;
+            set.push((def, value));
+        }
+        let mut next = self.0.saved.get();
+        for key in &clear {
+            next.remove(key);
+        }
+        for (def, value) in &set {
+            next.insert(def.key.to_owned(), value.clone());
+        }
+        self.validate(&next)?;
+        let txn = db.begin().await?;
+        for key in &clear {
+            delete(&txn, key).await?;
+        }
+        for (def, value) in &set {
+            let (plain, sealed) = if def.secret {
+                (None, Some(self.0.cipher.encrypt(value.as_bytes())))
+            } else {
+                (Some(value.clone()), None)
+            };
+            let sql = "INSERT INTO app_settings (key, value, sealed, updated_by) \
+                       VALUES ($1, $2, $3, $4) ON CONFLICT (key) DO UPDATE SET \
+                       value = $2, sealed = $3, updated_at = now(), updated_by = $4";
+            let stmt = Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                sql,
+                [def.key.into(), plain.into(), sealed.into(), by.into()],
+            );
+            txn.execute_raw(stmt).await?;
+        }
+        txn.commit().await?;
+        self.0.saved.set(next);
+        self.apply();
+        Ok(())
+    }
+
+    /// Takes a saved setting away: the environment's value applies again.
+    pub async fn remove(&self, db: &DatabaseConnection, key: &str) -> Result<(), SaveError> {
+        let _held = self.0.lock.lock().await;
+        def(key).ok_or(SaveError::Unknown)?;
+        let mut next = self.0.saved.get();
+        next.remove(key);
+        self.validate(&next)?;
+        delete(db, key).await?;
+        self.0.saved.set(next);
+        self.apply();
+        Ok(())
+    }
+
+    /// Whether the settings `saved` (over the environment's) hold together.
+    fn validate(&self, saved: &HashMap<String, String>) -> Result<(), SaveError> {
+        self.build_mail(|k| Self::get_in(saved, &self.0.env, k).map(|(v, _)| v))
+            .map(|_| ())
+            .map_err(SaveError::Invalid)
+    }
+}
+
+async fn delete(db: &impl ConnectionTrait, key: &str) -> Result<(), DbErr> {
+    let stmt = Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "DELETE FROM app_settings WHERE key = $1",
+        [key.into()],
+    );
+    db.execute_raw(stmt).await.map(|_| ())
+}
+
+/// One value, before it is saved: one line, not too long, and what its kind needs.
+fn check(def: &Def, value: &str) -> Result<(), SaveError> {
+    let one_line = !value.chars().any(char::is_control);
+    if !one_line || value.len() > MAX_VALUE {
+        return Err(SaveError::Invalid("invalid_value"));
+    }
+    let ok = match def.key {
+        "mail.resend_api_key" => !value.contains(char::is_whitespace),
+        "mail.smtp_url" => {
+            !value.contains(char::is_whitespace)
+                && (value.starts_with("smtp://") || value.starts_with("smtps://"))
+        }
+        "mail.from" => crate::mail::valid_from(value),
+        _ => true,
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(SaveError::Invalid("invalid_value"))
+    }
+}
