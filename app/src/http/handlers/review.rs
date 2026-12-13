@@ -31,10 +31,9 @@ use crate::controllers::{
     api_tokens::{refuses_set_token, Actor},
     auth::{internal, Body},
     idempotency::IDEMPOTENCY,
-    library::lock,
-    posts::ThreadPart,
     waitlist::{error, Error},
 };
+use crate::http::handlers::{library::lock, posts::ThreadPart};
 use crate::{rate_limit::ClientIp, state::AppState};
 
 /// Most posts one link names.

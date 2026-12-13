@@ -26,6 +26,7 @@
 //! the prompt (`with_learned`): the active lines of the team's level and of the set's, not
 //! the ones a person marked wrong, and only while the team learns (`team_ai.learn`). The
 //! preview shows them as `kind: "learned"` and names the ones a checked rule keeps out.
+use crate::bridge::{Old, OldBody};
 use axum::{
     extract::{rejection::QueryRejection, Path, Query, State},
     http::StatusCode,
@@ -37,15 +38,14 @@ use schemars::JsonSchema;
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, QueryResult, Statement};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::{
-    ai_settings::{row_of, Row},
+use crate::controllers::{
     auth::{internal, Body, FromWeb},
     teams::InTeam,
     waitlist::{error, Error},
 };
+use crate::http::handlers::ai_settings::{row_of, Row};
 use crate::{
     ai,
     models::inbox_items,
@@ -195,7 +195,7 @@ pub(super) async fn with_learned(
     set: &mut Option<Stored>,
 ) -> Result<(), DbErr> {
     for level in [team, set].into_iter().flatten() {
-        level.learned = super::reply_learning::for_prompt(db, level.id).await?;
+        level.learned = crate::http::handlers::reply_learning::for_prompt(db, level.id).await?;
     }
     Ok(())
 }
@@ -477,7 +477,7 @@ pub(super) async fn live(db: &impl ConnectionTrait, team: Uuid, set: Uuid) -> Re
 /// Every member.
 #[utoipa::path(get, path = "/team/ai/reply-setup", tag = "billing",
     responses((status = 200, body = ReplySetup), (status = 401, body = Error)))]
-async fn show_team(State(app): State<AppState>, t: InTeam) -> Response {
+pub async fn show_team(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) -> Response {
     match team_answer(&app, t.team.id).await {
         Ok(s) => Json(s).into_response(),
         Err(e) => internal(e, "reply setup read"),
@@ -491,7 +491,11 @@ async fn show_team(State(app): State<AppState>, t: InTeam) -> Response {
     params(("id" = Uuid, Path)),
     responses((status = 200, body = ReplySetup), (status = 401, body = Error),
         (status = 404, body = Error)))]
-async fn show_set(State(app): State<AppState>, t: InTeam, Path(id): Path<Uuid>) -> Response {
+pub async fn show_set(
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Path(id): Path<Uuid>,
+) -> Response {
     let found = async {
         if !live(&app.db, t.team.id, id).await? {
             return Ok(None);
@@ -735,11 +739,11 @@ async fn write(
     request_body = ReplySetupInput,
     responses((status = 200, body = ReplySetup), (status = 401, body = Error),
         (status = 403, body = Error), (status = 422, body = Error)))]
-async fn update_team(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    Body(mut input): Body<ReplySetupInput>,
+pub async fn update_team(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    OldBody(Body(mut input)): OldBody<Body<ReplySetupInput>>,
 ) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
@@ -787,12 +791,12 @@ async fn update_team(
     request_body = ReplySetupInput, params(("id" = Uuid, Path)),
     responses((status = 200, body = ReplySetup), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
-async fn update_set(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
+pub async fn update_set(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
     Path(id): Path<Uuid>,
-    Body(mut input): Body<ReplySetupInput>,
+    OldBody(Body(mut input)): OldBody<Body<ReplySetupInput>>,
 ) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
@@ -857,10 +861,10 @@ async fn update_set(
     params(("id" = Uuid, Path)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-async fn destroy_set(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
+pub async fn destroy_set(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
     Path(id): Path<Uuid>,
 ) -> Response {
     if !t.role.manages() {
@@ -1013,10 +1017,10 @@ fn preview_of(level: Level, set: Option<Uuid>, part: &Part) -> Preview {
     params(PreviewQuery),
     responses((status = 200, body = Preview), (status = 401, body = Error),
         (status = 404, body = Error), (status = 422, body = Error)))]
-async fn preview(
-    State(app): State<AppState>,
-    t: InTeam,
-    q: Result<Query<PreviewQuery>, QueryRejection>,
+pub async fn preview(
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(q): Old<Result<Query<PreviewQuery>, QueryRejection>>,
 ) -> Response {
     let Ok(Query(q)) = q else {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
@@ -1047,49 +1051,10 @@ async fn preview(
     }
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(show_team, update_team))
-        .routes(routes!(preview))
-        .routes(routes!(show_set, update_set, destroy_set))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{v1, Route};
-    vec![
-        Route::get(
-            "/v1/team/ai/reply-setup",
-            v1(super::MAX_GROUP_BODY_BYTES),
-            show_team,
-        ),
-        Route::get(
-            "/v1/social-sets/{id}/reply-setup",
-            v1(super::MAX_GROUP_BODY_BYTES),
-            show_set,
-        ),
-        Route::get(
-            "/v1/team/ai/reply-setup/preview",
-            v1(super::MAX_GROUP_BODY_BYTES),
-            preview,
-        ),
-        Route::put(
-            "/v1/team/ai/reply-setup",
-            v1(super::MAX_GROUP_BODY_BYTES),
-            update_team,
-        ),
-        Route::put(
-            "/v1/social-sets/{id}/reply-setup",
-            v1(super::MAX_GROUP_BODY_BYTES),
-            update_set,
-        ),
-        Route::delete(
-            "/v1/social-sets/{id}/reply-setup",
-            v1(super::MAX_GROUP_BODY_BYTES),
-            destroy_set,
-        ),
-    ]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(show_team, show_set, preview, update_team, update_set, destroy_set))]
+pub struct Doc;
 
 #[cfg(test)]
 mod tests {

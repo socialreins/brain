@@ -28,9 +28,11 @@ use crate::controllers::{
     api_tokens::{refuses_set_token, Actor},
     auth::{internal, Body},
     idempotency::IDEMPOTENCY,
+    waitlist::{error, Error},
+};
+use crate::http::handlers::{
     library::lock,
     posts::{find, one_json, PostId, ID_PARAM},
-    waitlist::{error, Error},
 };
 use crate::state::AppState;
 
@@ -369,7 +371,7 @@ pub async fn destroy(
 #[utoipa::path(put, path = "/posts/{id}/labels", tag = "labels",
     security(("session" = []), ("api_token" = [])), request_body = PostLabels,
     params(("id" = String, Path, description = ID_PARAM), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
-    responses((status = 200, body = crate::controllers::posts::Post), (status = 401, body = Error),
+    responses((status = 200, body = crate::http::handlers::posts::Post), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
 pub async fn put_post_labels(
     Old(State(app)): Old<State<AppState>>,

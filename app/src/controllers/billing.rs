@@ -234,13 +234,15 @@ pub async fn show(State(app): State<AppState>, t: InTeam) -> Response {
         | (_, _, _, _, Err(e)) => return internal(e, "billing usage"),
     };
     let (learning_runs, learning_run_calls) =
-        match super::reply_learning::month_usage(&app.db, t.team.id, Utc::now()).await {
+        match crate::http::handlers::reply_learning::month_usage(&app.db, t.team.id, Utc::now())
+            .await
+        {
             Ok(u) => u,
             Err(e) => return internal(e, "billing usage"),
         };
     let trial_available = sub.is_none()
         && matches!(
-            super::stripe::trial_offer(&app, &t.current.0.email).await,
+            crate::http::handlers::stripe::trial_offer(&app, &t.current.0.email).await,
             Ok(Some(_))
         );
     let next = scheduled_change(&app, sub.as_ref()).await;

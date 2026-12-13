@@ -447,7 +447,7 @@ impl Media {
     pub fn upload_key(&self, url: &str) -> Option<String> {
         let (base, cipher) = self.links.as_ref()?;
         let base = Url::parse(base).ok()?;
-        let path = crate::controllers::library::percent_decode(Url::parse(url).ok()?.path());
+        let path = crate::http::handlers::library::percent_decode(Url::parse(url).ok()?.path());
         let key = unsealed(cipher, path.strip_prefix(base.path())?)?;
         key.starts_with("uploads/").then_some(key)
     }

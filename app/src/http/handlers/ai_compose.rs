@@ -3,15 +3,15 @@
 //! edits a suggestion before it goes anywhere. The key and payment are the AI steps' own
 //! (`automations::ai_pay`): the team's key first, else ours under the daily cap or the plan's
 //! allowance and credits. A person gets 10 calls in 10 minutes.
+use crate::bridge::{Old, OldBody};
 use std::{collections::BTreeMap, sync::LazyLock, time::Duration};
 
 use axum::{extract::State, http::StatusCode, response::IntoResponse, response::Response, Json};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
-use utoipa_axum::{router::OpenApiRouter, routes};
 
-use super::{
+use crate::controllers::{
     auth::{Body, FromWeb},
     teams::InTeam,
     waitlist::{error, Error},
@@ -207,11 +207,11 @@ pub fn read_answer(
 #[utoipa::path(post, path = "/ai/compose", tag = "posts", request_body = ComposeInput,
     responses((status = 200, body = Composed), (status = 401, body = Error),
         (status = 422, body = Error), (status = 429, body = Error), (status = 502, body = Error)))]
-async fn compose(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    Body(body): Body<ComposeInput>,
+pub async fn compose(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    OldBody(Body(body)): OldBody<Body<ComposeInput>>,
 ) -> Response {
     if !["ideas", "rewrite", "hashtags"].contains(&body.task.as_str()) {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_task");
@@ -284,19 +284,10 @@ async fn compose(
     }
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(compose))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{v1, Route};
-    vec![Route::post(
-        "/v1/ai/compose",
-        v1(super::MAX_CONTACT_BODY_BYTES),
-        compose,
-    )]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(compose))]
+pub struct Doc;
 
 #[cfg(test)]
 mod tests {

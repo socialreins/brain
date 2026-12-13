@@ -4,17 +4,25 @@
 //! another method is a bare 405, a path with none a bare 404) and for the route snapshot.
 use laravel::routing::Router;
 
+pub mod account;
+pub mod admin;
+pub mod ai_compose;
+pub mod ai_key;
+pub mod ai_settings;
 pub mod analytics;
 pub mod bio;
 pub mod broadcasts;
 pub mod chat_channels;
+pub mod connections;
 pub mod contact;
 pub mod contacts;
 pub mod feeds;
 pub mod google;
 pub mod image;
+pub mod inbox;
 pub mod inbox_actions;
 pub mod labels;
+pub mod library;
 pub mod linkedin;
 pub mod lists;
 pub mod mastodon;
@@ -23,14 +31,20 @@ pub mod meta;
 pub mod meta_webhook;
 pub mod newsletters;
 pub mod pages;
+pub mod passkeys;
 pub mod pinterest;
+pub mod posts;
 pub mod queue;
+pub mod reply_learning;
+pub mod reply_setup;
 pub mod review;
 pub mod review_login;
 pub mod short_links;
 pub mod social_sets;
+pub mod stripe;
 pub mod subscribers;
 pub mod tasks;
+pub mod team_slugs;
 pub mod telegram;
 pub mod telegram_webhook;
 pub mod testimonials;
@@ -47,17 +61,25 @@ pub mod youtube_inbox;
 
 /// Registers the routes of every area that has moved.
 pub fn register(route: &mut Router) {
+    account::register(route);
+    admin::register(route);
+    ai_compose::register(route);
+    ai_key::register(route);
+    ai_settings::register(route);
     analytics::register(route);
     bio::register(route);
     broadcasts::register(route);
     chat_channels::register(route);
+    connections::register(route);
     contact::register(route);
     contacts::register(route);
     feeds::register(route);
     google::register(route);
     image::register(route);
+    inbox::register(route);
     inbox_actions::register(route);
     labels::register(route);
+    library::register(route);
     linkedin::register(route);
     lists::register(route);
     mastodon::register(route);
@@ -66,14 +88,20 @@ pub fn register(route: &mut Router) {
     meta_webhook::register(route);
     newsletters::register(route);
     pages::register(route);
+    passkeys::register(route);
     pinterest::register(route);
+    posts::register(route);
     queue::register(route);
+    reply_learning::register(route);
+    reply_setup::register(route);
     review::register(route);
     review_login::register(route);
     short_links::register(route);
     social_sets::register(route);
+    stripe::register(route);
     subscribers::register(route);
     tasks::register(route);
+    team_slugs::register(route);
     telegram::register(route);
     telegram_webhook::register(route);
     testimonials::register(route);
@@ -92,17 +120,25 @@ pub fn register(route: &mut Router) {
 /// (method, path) of every route of the areas that have moved.
 pub fn all() -> Vec<(String, &'static str)> {
     [
+        account::all(),
+        admin::all(),
+        ai_compose::all(),
+        ai_key::all(),
+        ai_settings::all(),
         analytics::all(),
         bio::all(),
         broadcasts::all(),
         chat_channels::all(),
+        connections::all(),
         contact::all(),
         contacts::all(),
         feeds::all(),
         google::all(),
         image::all(),
+        inbox::all(),
         inbox_actions::all(),
         labels::all(),
+        library::all(),
         linkedin::all(),
         lists::all(),
         mastodon::all(),
@@ -111,14 +147,20 @@ pub fn all() -> Vec<(String, &'static str)> {
         meta_webhook::all(),
         newsletters::all(),
         pages::all(),
+        passkeys::all(),
         pinterest::all(),
+        posts::all(),
         queue::all(),
+        reply_learning::all(),
+        reply_setup::all(),
         review::all(),
         review_login::all(),
         short_links::all(),
         social_sets::all(),
+        stripe::all(),
         subscribers::all(),
         tasks::all(),
+        team_slugs::all(),
         telegram::all(),
         telegram_webhook::all(),
         testimonials::all(),

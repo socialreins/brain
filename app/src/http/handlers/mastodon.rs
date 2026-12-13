@@ -25,11 +25,11 @@ use socialreins_core::{oauth::pkce_challenge, token};
 use uuid::Uuid;
 
 use crate::controllers::{
-    connections::save_account,
     oauth::{self, Callback},
     teams::InTeam,
     waitlist::Reply,
 };
+use crate::http::handlers::connections::save_account;
 use crate::{
     connectors::{
         bluesky::PostError,

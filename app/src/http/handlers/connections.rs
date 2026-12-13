@@ -3,6 +3,7 @@
 //! every response. Every account stays in the team's default set. OAuth providers connect in
 //! their own controllers (`threads.rs`, `meta.rs`, `linkedin.rs`, `youtube.rs`, `x.rs`, `tiktok.rs`, `pinterest.rs`, `mastodon.rs`) and save through `save_account`, and so does `telegram.rs` (a bot token, no OAuth). The list takes an API
 //! token too; a set token sees only its set's accounts, each showing that set alone.
+use crate::bridge::{Old, OldBody};
 use std::collections::{HashMap, HashSet};
 
 use axum::{
@@ -20,10 +21,9 @@ use sea_orm::{
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::{
+use crate::controllers::{
     api_tokens::Actor,
     auth::{internal, Body, CurrentUser, FromWeb},
     teams::InTeam,
@@ -255,7 +255,7 @@ async fn default_set(db: &impl ConnectionTrait, team_id: Uuid) -> Result<Uuid, D
 #[utoipa::path(get, path = "/connections", tag = "connections",
     security(("session" = []), ("api_token" = [])),
     responses((status = 200, body = [Connection]), (status = 401, body = Error)))]
-async fn list(State(app): State<AppState>, a: Actor) -> Response {
+pub async fn list(Old(State(app)): Old<State<AppState>>, Old(a): Old<Actor>) -> Response {
     list_connections(&app, &a).await
 }
 
@@ -301,7 +301,10 @@ pub async fn list_connections(app: &AppState, a: &Actor) -> Response {
 /// Every provider and whether this install can connect it.
 #[utoipa::path(get, path = "/connections/providers", tag = "connections",
     responses((status = 200, body = [Provider]), (status = 401, body = Error)))]
-async fn providers(State(app): State<AppState>, _: CurrentUser) -> Json<Vec<Provider>> {
+pub async fn providers(
+    Old(State(app)): Old<State<AppState>>,
+    Old(_): Old<CurrentUser>,
+) -> Json<Vec<Provider>> {
     Json(
         app.providers()
             .into_iter()
@@ -323,12 +326,12 @@ async fn providers(State(app): State<AppState>, _: CurrentUser) -> Json<Vec<Prov
     responses((status = 201, body = Connection), (status = 200, body = Connection),
         (status = 401, body = Error), (status = 403, body = Error), (status = 422, body = Error),
         (status = 429, body = Error), (status = 502, body = Error)))]
-async fn connect_bluesky(
-    _: FromWeb,
-    State(app): State<AppState>,
-    ClientIp(ip): ClientIp,
-    t: InTeam,
-    Body(body): Body<BlueskyLogin>,
+pub async fn connect_bluesky(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(ClientIp(ip)): Old<ClientIp>,
+    Old(t): Old<InTeam>,
+    OldBody(Body(body)): OldBody<Body<BlueskyLogin>>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -457,7 +460,7 @@ async fn connect_bluesky(
     ];
     match save_account(&app, (t.team.id, new_id), row, refresh).await {
         Err(e) if crate::billing::is_account_limit(&e) => {
-            super::billing::plan_limit(crate::billing::Limit::Accounts)
+            crate::controllers::billing::plan_limit(crate::billing::Limit::Accounts)
         }
         Ok((true, json)) => (StatusCode::CREATED, Json(json)).into_response(),
         Ok((false, json)) => Json(json).into_response(),
@@ -536,12 +539,12 @@ pub(crate) async fn save_account(
     params(("id" = Uuid, Path)),
     responses((status = 200, body = Connection), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
-async fn update_sets(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
+pub async fn update_sets(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
     Path(id): Path<Uuid>,
-    Body(body): Body<AccountSets>,
+    OldBody(Body(body)): OldBody<Body<AccountSets>>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -601,12 +604,12 @@ async fn update_sets(
     params(("id" = Uuid, Path)),
     responses((status = 200, body = Connection), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error)))]
-async fn update_default(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
+pub async fn update_default(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
     Path(id): Path<Uuid>,
-    Body(body): Body<AccountDefault>,
+    OldBody(Body(body)): OldBody<Body<AccountDefault>>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -646,12 +649,12 @@ async fn update_default(
     params(("id" = Uuid, Path)),
     responses((status = 200, body = Connection), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
-async fn update_plan(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
+pub async fn update_plan(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
     Path(id): Path<Uuid>,
-    Body(body): Body<AccountPlan>,
+    OldBody(Body(body)): OldBody<Body<AccountPlan>>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -700,10 +703,10 @@ async fn update_plan(
     params(("id" = Uuid, Path)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-async fn disconnect(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
+pub async fn disconnect(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
     Path(id): Path<Uuid>,
 ) -> Response {
     if !t.role.manages() {
@@ -765,27 +768,15 @@ async fn disconnect(
     }
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(list))
-        .routes(routes!(providers))
-        .routes(routes!(connect_bluesky))
-        .routes(routes!(update_sets))
-        .routes(routes!(update_default))
-        .routes(routes!(update_plan))
-        .routes(routes!(disconnect))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, V1};
-    vec![
-        Route::get("/v1/connections", V1, list),
-        Route::get("/v1/connections/providers", V1, providers),
-        Route::post("/v1/connections/bluesky", V1, connect_bluesky),
-        Route::put("/v1/connections/{id}/sets", V1, update_sets),
-        Route::put("/v1/connections/{id}/default", V1, update_default),
-        Route::put("/v1/connections/{id}/plan", V1, update_plan),
-        Route::delete("/v1/connections/{id}", V1, disconnect),
-    ]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(
+    list,
+    providers,
+    connect_bluesky,
+    update_sets,
+    update_default,
+    update_plan,
+    disconnect
+))]
+pub struct Doc;

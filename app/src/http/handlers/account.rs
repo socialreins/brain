@@ -6,6 +6,7 @@
 //! early, which the client sees as a failed download. One export an hour per user.
 //! `DELETE /v1/account` deletes the user and the teams they alone belong to in one transaction
 //! (see `erase`). Both only touch the caller's own rows.
+use crate::bridge::{Old, OldBody};
 use axum::{
     body::Body,
     extract::State,
@@ -21,14 +22,13 @@ use serde::Deserialize;
 use socialreins_core::email;
 use tokio::sync::mpsc;
 use utoipa::ToSchema;
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::{
+use crate::controllers::{
     auth::{internal, named_cookie, Body as JsonBody, CurrentUser, FromWeb, SESSION_COOKIE},
-    team_slugs::RETIRE,
     waitlist::{error, Error},
 };
+use crate::http::handlers::team_slugs::RETIRE;
 use crate::{http::handlers::review_login::is_demo_email, models::users, state::AppState};
 
 /// Rows read at a time: the most an export holds in memory (plus what it has queued).
@@ -558,10 +558,10 @@ async fn reserve(db: &DatabaseConnection, user: Uuid) -> Result<Option<i64>, DbE
 #[utoipa::path(post, path = "/account/export", tag = "account",
     responses((status = 200, content_type = "application/json", description = "The export file"),
         (status = 401, body = Error), (status = 403, body = Error), (status = 429, body = Error)))]
-async fn export(
-    _: FromWeb,
-    State(app): State<AppState>,
-    CurrentUser(user, _): CurrentUser,
+pub async fn export(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(CurrentUser(user, _)): Old<CurrentUser>,
 ) -> Response {
     let hit = match reserve(&app.db, user.id).await {
         Ok(Some(id)) => id,
@@ -608,7 +608,7 @@ async fn export(
 }
 
 #[derive(Deserialize, ToSchema)]
-struct Confirm {
+pub struct Confirm {
     /// The account's own email address, typed to confirm.
     email: String,
 }
@@ -742,11 +742,11 @@ async fn erase(app: &AppState, user: &users::Model) -> Result<Erased, DbErr> {
 #[utoipa::path(delete, path = "/account", tag = "account", request_body = Confirm,
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 409, body = Error), (status = 422, body = Error), (status = 502, body = Error)))]
-async fn destroy(
-    _: FromWeb,
-    State(app): State<AppState>,
-    current: CurrentUser,
-    JsonBody(body): JsonBody<Confirm>,
+pub async fn destroy(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(current): Old<CurrentUser>,
+    OldBody(JsonBody(body)): OldBody<JsonBody<Confirm>>,
 ) -> Response {
     let user = current.0.clone();
     if is_demo_email(&user.email) {
@@ -800,17 +800,7 @@ async fn destroy(
     (StatusCode::NO_CONTENT, [(header::SET_COOKIE, clear)]).into_response()
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(export))
-        .routes(routes!(destroy))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, V1};
-    vec![
-        Route::post("/v1/account/export", V1, export),
-        Route::delete("/v1/account", V1, destroy),
-    ]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(export, destroy))]
+pub struct Doc;

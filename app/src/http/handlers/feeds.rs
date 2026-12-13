@@ -24,9 +24,9 @@ use crate::controllers::{
     api_tokens::Actor,
     auth::{internal, Body},
     idempotency::IDEMPOTENCY,
-    posts::accounts_in,
     waitlist::{error, Error},
 };
+use crate::http::handlers::posts::accounts_in;
 use crate::{
     feeds::{self as reader, Item},
     models::{feeds, social_sets},

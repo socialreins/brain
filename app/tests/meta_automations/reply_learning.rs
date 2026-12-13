@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 use uuid::Uuid;
 
-use app::controllers::reply_learning::{claim, run_team, tick, Trigger, LEARN_LOCK};
+use app::http::handlers::reply_learning::{claim, run_team, tick, Trigger, LEARN_LOCK};
 use serial_test::serial;
 
 use super::support::*;

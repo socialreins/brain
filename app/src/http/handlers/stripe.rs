@@ -3,6 +3,7 @@
 //! only thing that writes a team's subscription (`subscriptions`), and a team is only trusted
 //! through the id brain put in the subscription's metadata, never through anything the browser
 //! sends back.
+use crate::bridge::{Old, OldBody};
 use axum::{
     body::Bytes,
     extract::State,
@@ -16,10 +17,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use socialreins_core::team::Role;
 use utoipa::ToSchema;
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::{
+use crate::controllers::{
     auth::{internal, Body, FromWeb},
     teams::InTeam,
     waitlist::{error, Error},
@@ -178,11 +178,11 @@ type Alert = (&'static str, String);
     responses((status = 200, body = Redirect), (status = 401, body = Error),
         (status = 403, body = Error), (status = 409, body = Error), (status = 422, body = Error),
         (status = 502, body = Error), (status = 503, body = Error)))]
-async fn checkout(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    Body(body): Body<CheckoutInput>,
+pub async fn checkout(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    OldBody(Body(body)): OldBody<Body<CheckoutInput>>,
 ) -> Response {
     if let Some(res) = gate(&app, &t) {
         return res;
@@ -258,11 +258,11 @@ async fn checkout(
     responses((status = 200, body = Redirect), (status = 401, body = Error),
         (status = 403, body = Error), (status = 422, body = Error), (status = 502, body = Error),
         (status = 503, body = Error)))]
-async fn buy_credits(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    Body(body): Body<CreditsInput>,
+pub async fn buy_credits(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    OldBody(Body(body)): OldBody<Body<CreditsInput>>,
 ) -> Response {
     if let Some(res) = gate(&app, &t) {
         return res;
@@ -328,7 +328,11 @@ async fn buy_credits(
     responses((status = 200, body = Redirect), (status = 401, body = Error),
         (status = 403, body = Error), (status = 409, body = Error), (status = 502, body = Error),
         (status = 503, body = Error)))]
-async fn portal(_: FromWeb, State(app): State<AppState>, t: InTeam) -> Response {
+pub async fn portal(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+) -> Response {
     if let Some(res) = gate(&app, &t) {
         return res;
     }
@@ -347,13 +351,6 @@ async fn portal(_: FromWeb, State(app): State<AppState>, t: InTeam) -> Response 
             reply(StatusCode::BAD_GATEWAY, "stripe_failed")
         }
     }
-}
-
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(checkout))
-        .routes(routes!(portal))
-        .routes(routes!(buy_credits))
 }
 
 /// Stripe's subscription status as ours; `None` for one that has not started (`incomplete`).
@@ -830,7 +827,11 @@ async fn take_back(
 /// `.deleted`, and `checkout.session.completed` and `.async_payment_succeeded` (credit packs).
 /// The owners are mailed when a live plan ends, on `customer.subscription.trial_will_end` and on
 /// the first `invoice.payment_failed` of an invoice. Every other event is taken and ignored.
-async fn receive(State(app): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+pub async fn receive(
+    Old(State(app)): Old<State<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     if !app.stripe.webhook_on() {
         return reply(StatusCode::NOT_FOUND, "not_found");
     }
@@ -1011,13 +1012,7 @@ async fn receive(State(app): State<AppState>, headers: HeaderMap, body: Bytes) -
     }
 }
 
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{plain, Route, V1};
-    vec![
-        Route::post("/v1/team/billing/checkout", V1, checkout),
-        Route::post("/v1/team/billing/credits", V1, buy_credits),
-        Route::post("/v1/team/billing/portal", V1, portal),
-        Route::post("/webhooks/stripe", plain(MAX_BODY_BYTES), receive),
-    ]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(checkout, buy_credits, portal))]
+pub struct Doc;

@@ -4,6 +4,7 @@
 //! Every slug a team gives up goes into `team_slug_history`: for one window of
 //! `team::SLUG_WINDOW_DAYS` (400 days) no other team may take it, and its old links are
 //! redirected for the same window, so an old link never opens another team's address.
+use crate::bridge::{Old, OldBody};
 use axum::{
     extract::{rejection::QueryRejection, Path, Query, State},
     http::{header, StatusCode},
@@ -17,10 +18,9 @@ use sea_orm::{
 use serde::{Deserialize, Serialize};
 use socialreins_core::team::{self, Role, SLUG_WINDOW_DAYS};
 use utoipa::{IntoParams, ToSchema};
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::{
+use crate::controllers::{
     auth::{internal, Body, CurrentUser, FromWeb},
     teams::{names, team_by_code, team_json, InTeam, Team},
     waitlist::{error, Error},
@@ -30,7 +30,7 @@ use crate::{models::teams, rate_limit::ClientIp, state::AppState};
 /// A team may give up a slug (change it or clear it) this many times in 30 days.
 const CHANGES_PER_30_DAYS: i64 = 3;
 /// Written when a team gives up slug `$1` (team `$2`), also when the team is deleted.
-pub(super) const RETIRE: &str = "INSERT INTO team_slug_history (slug, team_id) VALUES ($1, $2)";
+pub(crate) const RETIRE: &str = "INSERT INTO team_slug_history (slug, team_id) VALUES ($1, $2)";
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()
@@ -44,7 +44,7 @@ fn bad_slug(reason: &str) -> Response {
 /// Whether `slug` cannot be taken by team `team` (`None`: one not made yet): it is some team's
 /// code, another team's slug, or another team's slug given up in the last `SLUG_WINDOW_DAYS`
 /// (a deleted team's too). A team may take back its own.
-pub(super) async fn taken(
+pub(crate) async fn taken(
     db: &impl ConnectionTrait,
     slug: &str,
     team: Option<Uuid>,
@@ -86,11 +86,11 @@ pub struct SlugChange {
     responses((status = 200, body = Team), (status = 401, body = Error),
         (status = 403, body = Error), (status = 409, body = Error),
         (status = 422, body = Error), (status = 429, body = Error)))]
-async fn change(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    Body(body): Body<SlugChange>,
+pub async fn change(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    OldBody(Body(body)): OldBody<Body<SlugChange>>,
 ) -> Response {
     if t.role != Role::Owner {
         return reply(StatusCode::FORBIDDEN, "forbidden");
@@ -189,10 +189,10 @@ pub struct SlugCheck {
 #[utoipa::path(get, path = "/slugs/check", tag = "teams", params(CheckQuery),
     responses((status = 200, body = SlugCheck), (status = 401, body = Error),
         (status = 404, body = Error), (status = 422, body = Error), (status = 429, body = Error)))]
-async fn check(
-    State(app): State<AppState>,
-    CurrentUser(user, _): CurrentUser,
-    q: Result<Query<CheckQuery>, QueryRejection>,
+pub async fn check(
+    Old(State(app)): Old<State<AppState>>,
+    Old(CurrentUser(user, _)): Old<CurrentUser>,
+    Old(q): Old<Result<Query<CheckQuery>, QueryRejection>>,
 ) -> Response {
     let Ok(Query(q)) = q else {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
@@ -251,9 +251,9 @@ pub struct SlugAddress {
     responses((status = 200, body = SlugAddress,
             headers(("Cache-Control" = String, description = "`public, max-age=60`"))),
         (status = 404, body = Error), (status = 429, body = Error)))]
-async fn address(
-    State(app): State<AppState>,
-    ClientIp(ip): ClientIp,
+pub async fn address(
+    Old(State(app)): Old<State<AppState>>,
+    Old(ClientIp(ip)): Old<ClientIp>,
     Path(slug): Path<String>,
 ) -> Response {
     if !app.slug_lookup_limiter.allow(&app.db, ip).await {
@@ -296,19 +296,7 @@ async fn address(
     }
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(change))
-        .routes(routes!(check))
-        .routes(routes!(address))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, V1};
-    vec![
-        Route::get("/v1/public/team-slugs/{slug}", V1, address),
-        Route::get("/v1/slugs/check", V1, check),
-        Route::patch("/v1/team/slug", V1, change),
-    ]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(address, check, change))]
+pub struct Doc;

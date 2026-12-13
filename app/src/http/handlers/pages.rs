@@ -25,9 +25,11 @@ use uuid::Uuid;
 use crate::controllers::{
     api_tokens::Actor,
     auth::{internal, Body},
+    waitlist::{error, Error},
+};
+use crate::http::handlers::{
     connections::live_sets,
     posts::{self as posts_api, PostId, ThreadPart, ID_PARAM},
-    waitlist::{error, Error},
 };
 use crate::{
     models::{post_pages, post_targets, posts, teams},

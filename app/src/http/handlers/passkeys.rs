@@ -1,6 +1,7 @@
 //! Passkeys (WebAuthn). The ceremonies run in the web app's pages, which post here: each
 //! `start` stores the ceremony state server side for 5 minutes and returns its `challenge_id`
 //! with the options for `navigator.credentials`; the matching `finish` uses it once.
+use crate::bridge::{Old, OldBody};
 use axum::{
     extract::{Path, State},
     http::{header, StatusCode},
@@ -20,7 +21,7 @@ use webauthn_rs::prelude::{
     RegisterPublicKeyCredential,
 };
 
-use super::{
+use crate::controllers::{
     auth::{end_other_sessions, internal, start_session, user_json, Body, CurrentUser, FromWeb},
     waitlist::error,
 };
@@ -84,7 +85,11 @@ async fn take_challenge<T: DeserializeOwned>(
 
 /// `POST /auth/passkeys/register/start`: needs a sign-in from the last 10 minutes, so a stolen
 /// old cookie cannot add a passkey. Any body is ignored.
-async fn register_start(_: FromWeb, State(app): State<AppState>, current: CurrentUser) -> Response {
+pub async fn register_start(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(current): Old<CurrentUser>,
+) -> Response {
     if !current.recent() {
         return reply(StatusCode::FORBIDDEN, "reauth_required");
     }
@@ -115,18 +120,18 @@ async fn register_start(_: FromWeb, State(app): State<AppState>, current: Curren
 }
 
 #[derive(Deserialize)]
-struct RegisterFinish {
+pub struct RegisterFinish {
     challenge_id: Uuid,
     credential: RegisterPublicKeyCredential,
     name: Option<String>,
 }
 
 /// `POST /auth/passkeys/register/finish`: verifies the new credential and stores it.
-async fn register_finish(
-    _: FromWeb,
-    State(app): State<AppState>,
-    CurrentUser(user, _): CurrentUser,
-    Body(body): Body<RegisterFinish>,
+pub async fn register_finish(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(CurrentUser(user, _)): Old<CurrentUser>,
+    OldBody(Body(body)): OldBody<Body<RegisterFinish>>,
 ) -> Response {
     let name = body.name.as_deref().map(str::trim).unwrap_or_default();
     let name = if name.is_empty() { "Passkey" } else { name };
@@ -174,7 +179,11 @@ async fn register_finish(
 }
 
 /// `POST /auth/passkeys/login/start`: options for a discoverable credential, no email needed.
-async fn login_start(_: FromWeb, State(app): State<AppState>, ClientIp(ip): ClientIp) -> Response {
+pub async fn login_start(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(ClientIp(ip)): Old<ClientIp>,
+) -> Response {
     if !app.login_limiter.allow(&app.db, ip).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
@@ -191,18 +200,18 @@ async fn login_start(_: FromWeb, State(app): State<AppState>, ClientIp(ip): Clie
 }
 
 #[derive(Deserialize)]
-struct LoginFinish {
+pub struct LoginFinish {
     challenge_id: Uuid,
     credential: PublicKeyCredential,
 }
 
 /// `POST /auth/passkeys/login/finish`: verifies the assertion and starts a session. Every
 /// failure past the challenge is the same `401 {"error":"invalid_passkey"}`.
-async fn login_finish(
-    _: FromWeb,
-    State(app): State<AppState>,
-    ClientIp(ip): ClientIp,
-    Body(body): Body<LoginFinish>,
+pub async fn login_finish(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(ClientIp(ip)): Old<ClientIp>,
+    OldBody(Body(body)): OldBody<Body<LoginFinish>>,
 ) -> Response {
     if !app.login_limiter.allow(&app.db, ip).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
@@ -299,7 +308,10 @@ fn listed(p: &passkeys::Model) -> serde_json::Value {
 }
 
 /// `GET /auth/passkeys`: the signed-in user's passkeys, oldest first.
-async fn list(State(app): State<AppState>, CurrentUser(user, _): CurrentUser) -> Response {
+pub async fn list(
+    Old(State(app)): Old<State<AppState>>,
+    Old(CurrentUser(user, _)): Old<CurrentUser>,
+) -> Response {
     match own_passkeys(&app, user.id).await {
         Ok(rows) => Json(rows.iter().map(listed).collect::<Vec<_>>()).into_response(),
         Err(e) => internal(e, "passkey list"),
@@ -310,10 +322,10 @@ async fn list(State(app): State<AppState>, CurrentUser(user, _): CurrentUser) ->
 /// Needs a session from the last 10 minutes, like adding one, so a stolen old cookie cannot
 /// remove the owner's passkey (and with it their other sessions). Every other session of the
 /// user ends, in case one was opened with that passkey.
-async fn remove(
-    _: FromWeb,
-    State(app): State<AppState>,
-    current: CurrentUser,
+pub async fn remove(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(current): Old<CurrentUser>,
     Path(id): Path<Uuid>,
 ) -> Response {
     if !current.recent() {
@@ -334,37 +346,4 @@ async fn remove(
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => internal(e, "session revoke"),
     }
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{plain, Route};
-    vec![
-        Route::get("/auth/passkeys", plain(super::MAX_PASSKEY_BODY_BYTES), list),
-        Route::delete(
-            "/auth/passkeys/{id}",
-            plain(super::MAX_PASSKEY_BODY_BYTES),
-            remove,
-        ),
-        Route::post(
-            "/auth/passkeys/register/start",
-            plain(super::MAX_PASSKEY_BODY_BYTES),
-            register_start,
-        ),
-        Route::post(
-            "/auth/passkeys/register/finish",
-            plain(super::MAX_PASSKEY_BODY_BYTES),
-            register_finish,
-        ),
-        Route::post(
-            "/auth/passkeys/login/start",
-            plain(super::MAX_PASSKEY_BODY_BYTES),
-            login_start,
-        ),
-        Route::post(
-            "/auth/passkeys/login/finish",
-            plain(super::MAX_PASSKEY_BODY_BYTES),
-            login_finish,
-        ),
-    ]
 }

@@ -5,6 +5,7 @@
 //! (`api_tokens::refuses_set_token`); a read-only token only reads (the `Actor` extractor and
 //! `/mcp` refuse its writes). Each create runs under a per-team advisory lock, so the caps and
 //! the duplicate checks hold under concurrent calls.
+use crate::bridge::{Old, OldBody};
 use axum::{
     extract::{rejection::QueryRejection, Path, Query, State},
     http::StatusCode,
@@ -23,10 +24,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use socialreins_core::{post::https_url, team::name_up_to};
 use utoipa::{IntoParams, ToSchema};
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::{
+use crate::controllers::{
     api_tokens::{refuses_set_token, Actor},
     auth::{internal, Body},
     idempotency::IDEMPOTENCY,
@@ -229,10 +229,10 @@ fn default_name(url: &str) -> String {
     security(("session" = []), ("api_token" = [])), params(MediaQuery),
     responses((status = 200, body = MediaPage), (status = 401, body = Error),
         (status = 403, body = Error), (status = 422, body = Error)))]
-async fn media_index(
-    State(app): State<AppState>,
-    a: Actor,
-    q: Result<Query<MediaQuery>, QueryRejection>,
+pub async fn media_index(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Old(q): Old<Result<Query<MediaQuery>, QueryRejection>>,
 ) -> Response {
     match q {
         Ok(Query(q)) => list_media(&app, &a, q).await,
@@ -295,10 +295,10 @@ pub async fn list_media(app: &AppState, a: &Actor, q: MediaQuery) -> Response {
     params(("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 201, body = MediaItem), (status = 401, body = Error),
         (status = 403, body = Error), (status = 409, body = Error), (status = 422, body = Error)))]
-async fn media_create(
-    State(app): State<AppState>,
-    a: Actor,
-    Body(input): Body<MediaInput>,
+pub async fn media_create(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    OldBody(Body(input)): OldBody<Body<MediaInput>>,
 ) -> Response {
     add_media(&app, &a, input).await
 }
@@ -371,11 +371,11 @@ pub async fn add_media(app: &AppState, a: &Actor, input: MediaInput) -> Response
     params(("id" = Uuid, Path), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 200, body = MediaItem), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
-async fn media_rename(
-    State(app): State<AppState>,
-    a: Actor,
+pub async fn media_rename(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
     Path(id): Path<Uuid>,
-    Body(input): Body<MediaName>,
+    OldBody(Body(input)): OldBody<Body<MediaName>>,
 ) -> Response {
     if let Some(res) = refuses_set_token(&a) {
         return res;
@@ -402,7 +402,11 @@ async fn media_rename(
     params(("id" = Uuid, Path), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-async fn media_destroy(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>) -> Response {
+pub async fn media_destroy(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Path(id): Path<Uuid>,
+) -> Response {
     if let Some(res) = refuses_set_token(&a) {
         return res;
     }
@@ -423,10 +427,10 @@ async fn media_destroy(State(app): State<AppState>, a: Actor, Path(id): Path<Uui
     security(("session" = []), ("api_token" = [])), params(SnippetQuery),
     responses((status = 200, body = SnippetList), (status = 401, body = Error),
         (status = 403, body = Error), (status = 422, body = Error)))]
-async fn snippet_index(
-    State(app): State<AppState>,
-    a: Actor,
-    q: Result<Query<SnippetQuery>, QueryRejection>,
+pub async fn snippet_index(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Old(q): Old<Result<Query<SnippetQuery>, QueryRejection>>,
 ) -> Response {
     match q {
         Ok(Query(q)) => list_snippets(&app, &a, q).await,
@@ -511,10 +515,10 @@ fn name_taken_reply() -> Response {
     params(("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 201, body = Snippet), (status = 401, body = Error),
         (status = 403, body = Error), (status = 409, body = Error), (status = 422, body = Error)))]
-async fn snippet_create(
-    State(app): State<AppState>,
-    a: Actor,
-    Body(input): Body<SnippetInput>,
+pub async fn snippet_create(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    OldBody(Body(input)): OldBody<Body<SnippetInput>>,
 ) -> Response {
     create_snippet(&app, &a, input).await
 }
@@ -573,11 +577,11 @@ pub async fn create_snippet(app: &AppState, a: &Actor, input: SnippetInput) -> R
     responses((status = 200, body = Snippet), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error)))]
-async fn snippet_update(
-    State(app): State<AppState>,
-    a: Actor,
+pub async fn snippet_update(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
     Path(id): Path<Uuid>,
-    Body(input): Body<SnippetInput>,
+    OldBody(Body(input)): OldBody<Body<SnippetInput>>,
 ) -> Response {
     update_snippet(&app, &a, id, input).await
 }
@@ -629,7 +633,11 @@ pub async fn update_snippet(app: &AppState, a: &Actor, id: Uuid, input: SnippetI
     params(("id" = Uuid, Path), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-async fn snippet_destroy(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>) -> Response {
+pub async fn snippet_destroy(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Path(id): Path<Uuid>,
+) -> Response {
     delete_snippet(&app, &a, id).await
 }
 
@@ -650,51 +658,15 @@ pub async fn delete_snippet(app: &AppState, a: &Actor, id: Uuid) -> Response {
     }
 }
 
-/// `/media-library` routes; a set-scoped token is `403 team_token_required` on each.
-pub fn media_api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(media_index, media_create))
-        .routes(routes!(media_rename, media_destroy))
-}
+/// The media library's routes in `/openapi.json`.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(media_index, media_create, media_rename, media_destroy))]
+pub struct MediaDoc;
 
-/// `/snippets` routes; a set-scoped token is `403 team_token_required` on each, and a
-/// 5000-character body can pass 4 KiB.
-pub fn snippets_api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(snippet_index, snippet_create))
-        .routes(routes!(snippet_update, snippet_destroy))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{v1, Route, V1};
-    vec![
-        Route::get("/v1/media-library", V1, media_index),
-        Route::get(
-            "/v1/snippets",
-            v1(super::MAX_CONTACT_BODY_BYTES),
-            snippet_index,
-        ),
-        Route::post("/v1/media-library", V1, media_create),
-        Route::patch("/v1/media-library/{id}", V1, media_rename),
-        Route::delete("/v1/media-library/{id}", V1, media_destroy),
-        Route::post(
-            "/v1/snippets",
-            v1(super::MAX_CONTACT_BODY_BYTES),
-            snippet_create,
-        ),
-        Route::put(
-            "/v1/snippets/{id}",
-            v1(super::MAX_CONTACT_BODY_BYTES),
-            snippet_update,
-        ),
-        Route::delete(
-            "/v1/snippets/{id}",
-            v1(super::MAX_CONTACT_BODY_BYTES),
-            snippet_destroy,
-        ),
-    ]
-}
+/// The snippets' routes in `/openapi.json`.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(snippet_index, snippet_create, snippet_update, snippet_destroy))]
+pub struct SnippetsDoc;
 
 #[cfg(test)]
 mod tests {

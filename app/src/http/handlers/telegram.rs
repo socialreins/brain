@@ -20,10 +20,10 @@ use uuid::Uuid;
 
 use crate::controllers::{
     auth::{internal, Body, FromWeb},
-    connections::{save_account, Connection},
     teams::InTeam,
     waitlist::{error, Error},
 };
+use crate::http::handlers::connections::{save_account, Connection};
 use crate::{
     connectors::telegram::{self, Error as TelegramError},
     models::social_accounts,

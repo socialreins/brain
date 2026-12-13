@@ -7,6 +7,7 @@
 //! creates one post per platform in one go, tied by a `group_id`; `POST /posts/{id}/retry` and
 //! `POST /post-groups/{group_id}/retry` publish the targets that failed again, and
 //! `POST /post-groups/{group_id}/takedown` takes the whole group down.
+use crate::bridge::{Old, OldBody};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use axum::{
@@ -27,17 +28,15 @@ use sea_orm::{
 use serde::{Deserialize, Serialize};
 use socialreins_core::post;
 use utoipa::{IntoParams, ToSchema};
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::{
+use crate::controllers::{
     api_tokens::{validate_only, Actor, ValidateOnly},
     auth::{internal, Body},
-    connections::live_sets,
     idempotency::IDEMPOTENCY,
-    library,
     waitlist::{error, Error},
 };
+use crate::http::handlers::{connections::live_sets, library};
 use crate::{
     connectors::{meta, pinterest, tiktok, youtube},
     http::handlers::{
@@ -348,7 +347,7 @@ pub struct PostInput {
     /// an account is `422 invalid_accounts` (`field: "account_ids"`, `social_account_id` the
     /// first bad one). An account that leaves the set or is disconnected before the post goes
     /// out gets a `failed` target saying so.
-    #[serde(default, deserialize_with = "super::teams::present")]
+    #[serde(default, deserialize_with = "crate::controllers::teams::present")]
     #[schema(value_type = Option<Vec<Uuid>>)]
     #[schemars(with = "Option<Vec<Uuid>>")]
     pub account_ids: Option<Option<Vec<Uuid>>>,
@@ -1721,10 +1720,10 @@ pub(crate) async fn narrowed(
     security(("session" = []), ("api_token" = [])), params(PostQuery),
     responses((status = 200, body = [Post]), (status = 401, body = Error),
         (status = 422, body = Error)))]
-async fn list(
-    State(app): State<AppState>,
-    a: Actor,
-    q: Result<Query<PostQuery>, QueryRejection>,
+pub async fn list(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Old(q): Old<Result<Query<PostQuery>, QueryRejection>>,
 ) -> Response {
     let Ok(Query(q)) = q else {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
@@ -1813,7 +1812,11 @@ pub async fn list_posts(app: &AppState, a: &Actor, q: PostQuery) -> Response {
     security(("session" = []), ("api_token" = [])), params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 200, body = Post), (status = 401, body = Error),
         (status = 404, body = Error)))]
-async fn show(State(app): State<AppState>, a: Actor, PostId(id): PostId) -> Response {
+pub async fn show(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Old(PostId(id)): Old<PostId>,
+) -> Response {
     get_post(&app, &a, id).await
 }
 
@@ -2048,7 +2051,7 @@ fn validation(platforms: Vec<PlatformReport>, problems: Vec<Problem>) -> Respons
 /// The flag is a query parameter here and an argument of the MCP tools, so a body that has it
 /// is refused: ignoring it would create for real what the caller only meant to check.
 #[derive(Deserialize)]
-struct Creating<T> {
+pub struct Creating<T> {
     #[serde(flatten)]
     input: T,
     #[serde(default, deserialize_with = "present")]
@@ -2094,11 +2097,11 @@ fn flag_in_body() -> Response {
     responses((status = 201, body = Post), (status = 200, body = Validation),
         (status = 401, body = Error), (status = 403, body = Error), (status = 409, body = Error),
         (status = 422, body = Problem)))]
-async fn create(
-    State(app): State<AppState>,
-    a: Actor,
+pub async fn create(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
     uri: Uri,
-    Body(body): Body<Creating<PostInput>>,
+    OldBody(Body(body)): OldBody<Body<Creating<PostInput>>>,
 ) -> Response {
     match validate_only(&uri) {
         Some(_) if body.validate_only => flag_in_body(),
@@ -2302,11 +2305,11 @@ async fn store(
     responses((status = 201, body = CreatedGroup), (status = 200, body = Validation),
         (status = 401, body = Error), (status = 403, body = Error), (status = 404, body = Error),
         (status = 409, body = Error), (status = 422, body = Problem)))]
-async fn create_group(
-    State(app): State<AppState>,
-    a: Actor,
+pub async fn create_group(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
     uri: Uri,
-    Body(body): Body<Creating<PostGroupInput>>,
+    OldBody(Body(body)): OldBody<Body<Creating<PostGroupInput>>>,
 ) -> Response {
     match validate_only(&uri) {
         Some(_) if body.validate_only => flag_in_body(),
@@ -2576,7 +2579,11 @@ async fn group_rows(
     security(("session" = []), ("api_token" = [])), params(("group_id" = Uuid, Path)),
     responses((status = 200, body = PostGroup), (status = 401, body = Error),
         (status = 404, body = Error)))]
-async fn show_group(State(app): State<AppState>, a: Actor, Path(group_id): Path<Uuid>) -> Response {
+pub async fn show_group(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Path(group_id): Path<Uuid>,
+) -> Response {
     let found = async {
         let rows = group_rows(&app.db, &a, group_id).await?;
         if rows.is_empty() {
@@ -2635,11 +2642,11 @@ async fn naming(res: Response, platform: &str) -> Response {
     responses((status = 200, body = Post), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error)))]
-async fn update(
-    State(app): State<AppState>,
-    a: Actor,
-    PostId(id): PostId,
-    Body(input): Body<PostInput>,
+pub async fn update(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Old(PostId(id)): Old<PostId>,
+    OldBody(Body(input)): OldBody<Body<PostInput>>,
 ) -> Response {
     update_post(&app, &a, id, input).await
 }
@@ -2782,7 +2789,11 @@ pub async fn update_post(app: &AppState, a: &Actor, id: Uuid, mut input: PostInp
     responses((status = 202, body = Post), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 429, body = Error)))]
-async fn publish_now(State(app): State<AppState>, a: Actor, PostId(id): PostId) -> Response {
+pub async fn publish_now(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Old(PostId(id)): Old<PostId>,
+) -> Response {
     if !app.post_limiter.hit(&app.db, a.key()).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
@@ -2954,11 +2965,11 @@ pub async fn set_repeat(app: &AppState, a: &Actor, id: Uuid, rule: Option<Repeat
     responses((status = 200, body = Post), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error)))]
-async fn put_repeat(
-    State(app): State<AppState>,
-    a: Actor,
-    PostId(id): PostId,
-    Body(rule): Body<Repeat>,
+pub async fn put_repeat(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Old(PostId(id)): Old<PostId>,
+    OldBody(Body(rule)): OldBody<Body<Repeat>>,
 ) -> Response {
     set_repeat(&app, &a, id, Some(rule)).await
 }
@@ -2970,7 +2981,11 @@ async fn put_repeat(
     params(("id" = String, Path, description = ID_PARAM), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 200, body = Post), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error)))]
-async fn delete_repeat(State(app): State<AppState>, a: Actor, PostId(id): PostId) -> Response {
+pub async fn delete_repeat(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Old(PostId(id)): Old<PostId>,
+) -> Response {
     set_repeat(&app, &a, id, None).await
 }
 
@@ -2983,7 +2998,11 @@ async fn delete_repeat(State(app): State<AppState>, a: Actor, PostId(id): PostId
     responses((status = 204), (status = 200, body = Post), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error), (status = 429, body = Error)))]
-async fn destroy(State(app): State<AppState>, a: Actor, PostId(id): PostId) -> Response {
+pub async fn destroy(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Old(PostId(id)): Old<PostId>,
+) -> Response {
     delete_post(&app, &a, id).await
 }
 
@@ -3031,9 +3050,9 @@ pub struct GroupTakedown {
     params(("group_id" = Uuid, Path), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 200, body = GroupTakedown), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 429, body = Error)))]
-async fn takedown_group(
-    State(app): State<AppState>,
-    a: Actor,
+pub async fn takedown_group(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
     Path(group_id): Path<Uuid>,
 ) -> Response {
     takedown_post_group(&app, &a, group_id).await
@@ -3308,7 +3327,11 @@ fn publish_in_background(app: &AppState, ids: Vec<Uuid>) {
     responses((status = 202, body = PostRetry), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 429, body = Error)))]
-async fn retry_post(State(app): State<AppState>, a: Actor, PostId(id): PostId) -> Response {
+pub async fn retry_post(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Old(PostId(id)): Old<PostId>,
+) -> Response {
     if !app.post_limiter.hit(&app.db, a.key()).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
@@ -3351,9 +3374,9 @@ async fn retry_post(State(app): State<AppState>, a: Actor, PostId(id): PostId) -
     responses((status = 202, body = GroupRetry), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 429, body = Error)))]
-async fn retry_group(
-    State(app): State<AppState>,
-    a: Actor,
+pub async fn retry_group(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
     Path(group_id): Path<Uuid>,
 ) -> Response {
     if !app.post_limiter.hit(&app.db, a.key()).await {
@@ -3523,10 +3546,10 @@ async fn decide_group(
     responses((status = 200, body = Post), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error)))]
-async fn approve(
-    State(app): State<AppState>,
-    a: Actor,
-    PostId(id): PostId,
+pub async fn approve(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Old(PostId(id)): Old<PostId>,
     body: Bytes,
 ) -> Response {
     match decision(&body) {
@@ -3543,10 +3566,10 @@ async fn approve(
     responses((status = 200, body = Post), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error)))]
-async fn reject(
-    State(app): State<AppState>,
-    a: Actor,
-    PostId(id): PostId,
+pub async fn reject(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Old(PostId(id)): Old<PostId>,
     body: Bytes,
 ) -> Response {
     match decision(&body) {
@@ -3564,9 +3587,9 @@ async fn reject(
     responses((status = 200, body = DecidedPosts), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error)))]
-async fn approve_group(
-    State(app): State<AppState>,
-    a: Actor,
+pub async fn approve_group(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
     Path(group_id): Path<Uuid>,
     body: Bytes,
 ) -> Response {
@@ -3580,9 +3603,9 @@ async fn approve_group(
     responses((status = 200, body = DecidedPosts), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error)))]
-async fn reject_group(
-    State(app): State<AppState>,
-    a: Actor,
+pub async fn reject_group(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
     Path(group_id): Path<Uuid>,
     body: Bytes,
 ) -> Response {
@@ -3599,7 +3622,11 @@ const REFRESH_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
     security(("session" = []), ("api_token" = [])), params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 200, body = Post), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 429, body = Error)))]
-async fn refresh_metrics(State(app): State<AppState>, a: Actor, PostId(id): PostId) -> Response {
+pub async fn refresh_metrics(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Old(PostId(id)): Old<PostId>,
+) -> Response {
     let done = async {
         let Some(post) = find(&app.db, &a, id).await? else {
             return Ok(not_found());
@@ -3676,11 +3703,11 @@ fn event_after(cursor: &str) -> Option<(DateTime<FixedOffset>, Uuid)> {
     params(("id" = String, Path, description = ID_PARAM), EventQuery),
     responses((status = 200, body = PostEventPage), (status = 401, body = Error),
         (status = 404, body = Error), (status = 422, body = Error)))]
-async fn events(
-    State(app): State<AppState>,
-    a: Actor,
-    PostId(id): PostId,
-    q: Result<Query<EventQuery>, QueryRejection>,
+pub async fn events(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Old(PostId(id)): Old<PostId>,
+    Old(q): Old<Result<Query<EventQuery>, QueryRejection>>,
 ) -> Response {
     let Ok(Query(q)) = q else {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
@@ -3739,108 +3766,33 @@ async fn events(
     }
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(refresh_metrics))
-        .routes(routes!(events))
-        .routes(routes!(list, create))
-        .routes(routes!(show, update, destroy))
-        .routes(routes!(publish_now))
-        .routes(routes!(retry_post))
-        .routes(routes!(approve))
-        .routes(routes!(reject))
-        .routes(routes!(put_repeat, delete_repeat))
-}
+/// The documented routes of `/posts`, merged into `/openapi.json` where they sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(
+    refresh_metrics,
+    events,
+    list,
+    create,
+    show,
+    update,
+    destroy,
+    publish_now,
+    retry_post,
+    approve,
+    reject,
+    put_repeat,
+    delete_repeat
+))]
+pub struct Doc;
 
-/// `POST /post-groups`, apart so it can take a larger body than the rest of `/v1`.
-pub fn groups_api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(create_group))
-        .routes(routes!(show_group))
-        .routes(routes!(retry_group))
-        .routes(routes!(takedown_group))
-        .routes(routes!(approve_group))
-        .routes(routes!(reject_group))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{v1, Route};
-    vec![
-        Route::get("/v1/posts", v1(super::MAX_GROUP_BODY_BYTES), list),
-        Route::get("/v1/posts/{id}", v1(super::MAX_GROUP_BODY_BYTES), show),
-        Route::get(
-            "/v1/post-groups/{group_id}",
-            v1(super::MAX_GROUP_BODY_BYTES),
-            show_group,
-        ),
-        Route::get(
-            "/v1/posts/{id}/events",
-            v1(super::MAX_GROUP_BODY_BYTES),
-            events,
-        ),
-        Route::post("/v1/posts", v1(super::MAX_GROUP_BODY_BYTES), create),
-        Route::post(
-            "/v1/post-groups",
-            v1(super::MAX_GROUP_BODY_BYTES),
-            create_group,
-        ),
-        Route::put("/v1/posts/{id}", v1(super::MAX_GROUP_BODY_BYTES), update),
-        Route::post(
-            "/v1/posts/{id}/publish",
-            v1(super::MAX_GROUP_BODY_BYTES),
-            publish_now,
-        ),
-        Route::put(
-            "/v1/posts/{id}/repeat",
-            v1(super::MAX_GROUP_BODY_BYTES),
-            put_repeat,
-        ),
-        Route::delete(
-            "/v1/posts/{id}/repeat",
-            v1(super::MAX_GROUP_BODY_BYTES),
-            delete_repeat,
-        ),
-        Route::delete("/v1/posts/{id}", v1(super::MAX_GROUP_BODY_BYTES), destroy),
-        Route::post(
-            "/v1/post-groups/{group_id}/takedown",
-            v1(super::MAX_GROUP_BODY_BYTES),
-            takedown_group,
-        ),
-        Route::post(
-            "/v1/posts/{id}/retry",
-            v1(super::MAX_GROUP_BODY_BYTES),
-            retry_post,
-        ),
-        Route::post(
-            "/v1/post-groups/{group_id}/retry",
-            v1(super::MAX_GROUP_BODY_BYTES),
-            retry_group,
-        ),
-        Route::post(
-            "/v1/posts/{id}/approve",
-            v1(super::MAX_GROUP_BODY_BYTES),
-            approve,
-        ),
-        Route::post(
-            "/v1/posts/{id}/reject",
-            v1(super::MAX_GROUP_BODY_BYTES),
-            reject,
-        ),
-        Route::post(
-            "/v1/post-groups/{group_id}/approve",
-            v1(super::MAX_GROUP_BODY_BYTES),
-            approve_group,
-        ),
-        Route::post(
-            "/v1/post-groups/{group_id}/reject",
-            v1(super::MAX_GROUP_BODY_BYTES),
-            reject_group,
-        ),
-        Route::post(
-            "/v1/posts/{id}/metrics/refresh",
-            v1(super::MAX_GROUP_BODY_BYTES),
-            refresh_metrics,
-        ),
-    ]
-}
+/// `/post-groups`, apart so it can take a larger body than the rest of `/v1`.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(
+    create_group,
+    show_group,
+    retry_group,
+    takedown_group,
+    approve_group,
+    reject_group
+))]
+pub struct GroupsDoc;

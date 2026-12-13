@@ -20,7 +20,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::{
-    controllers::posts::{live_posts, MAX_POSTS},
+    http::handlers::posts::{live_posts, MAX_POSTS},
     models::{posts, queue_schedules},
     post_mail,
 };

@@ -1,6 +1,6 @@
 //! AI text for automation steps (`ai_send_dm`, `ai_reply_publicly`): one short reply written by
 //! a model from the owner's prompt and the incoming comment or DM. The team's own key
-//! (`controllers::ai_key::key_of`) goes first; without one, our `ANTHROPIC_API_KEY`, which on
+//! (`http::handlers::ai_key::key_of`) goes first; without one, our `ANTHROPIC_API_KEY`, which on
 //! Cloud costs the team 1 `ai` credit a reply. Keys and prompts are never logged.
 use std::{
     collections::HashSet,

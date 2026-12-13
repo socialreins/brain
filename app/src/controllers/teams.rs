@@ -29,9 +29,9 @@ use uuid::Uuid;
 
 use super::{
     auth::{internal, Body, CurrentUser, FromWeb},
-    team_slugs::RETIRE,
     waitlist::{error, Error, Reply},
 };
+use crate::http::handlers::team_slugs::RETIRE;
 use crate::{
     models::{social_sets, team_invitations, team_user, teams, users},
     rate_limit::{daily_refund, daily_reserve, ClientIp},
@@ -490,7 +490,7 @@ async fn named_team(parts: &mut Parts, app: &AppState) -> Option<String> {
 
 /// The team with the code or slug `named` (any case) and the user's role in it; `None` when
 /// there is no such team or the user is not in it, so the two look the same to the caller.
-pub(super) async fn team_by_code(
+pub(crate) async fn team_by_code(
     db: &DatabaseConnection,
     user_id: Uuid,
     named: &str,
@@ -602,7 +602,7 @@ async fn create(
         let txn = app.db.begin().await?;
         let mut team = create_team(&txn, user.id, &name).await?;
         if let Some(slug) = slug {
-            if super::team_slugs::taken(&txn, &slug, Some(team.id)).await? {
+            if crate::http::handlers::team_slugs::taken(&txn, &slug, Some(team.id)).await? {
                 return Ok(None);
             }
             let row = teams::ActiveModel {
@@ -884,7 +884,7 @@ pub struct TeamNamed {
 /// Whether `named` (a body's `team`) is the team the request landed on: its code, its slug or
 /// its id. A call that names another team is one the client sent to the wrong place (a tab that
 /// moved to another team before an old request went out), so it is refused, never guessed at.
-pub(super) fn names(team: &teams::Model, named: &str) -> bool {
+pub(crate) fn names(team: &teams::Model, named: &str) -> bool {
     let named = named.trim().to_lowercase();
     named == team.code
         || team

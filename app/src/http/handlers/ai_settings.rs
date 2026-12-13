@@ -7,6 +7,7 @@
 //! `ai_reply_publicly` on every account, 10 minute cool-down, run after the team's other
 //! automations and, unless `skip_handled` is off, never on a comment one of them handled).
 //! Every AI call of a team is paid and gated in one place, `automations::ai_pay`.
+use crate::bridge::{Old, OldBody};
 use axum::{
     extract::State,
     http::StatusCode,
@@ -20,17 +21,18 @@ use sea_orm::{
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::{
-    ai_key::{self, AiKey},
+use crate::controllers::{
     auth::{internal, Body, FromWeb},
     numbered::{ItemId, ID_PARAM},
-    reply_learning::{self, LearningSummary},
-    reply_setup::{self, Gate, SetupNeeded},
     teams::InTeam,
     waitlist::{error, Error},
+};
+use crate::http::handlers::{
+    ai_key::{self, AiKey},
+    reply_learning::{self, LearningSummary},
+    reply_setup::{self, Gate, SetupNeeded},
 };
 use crate::{
     ai,
@@ -291,7 +293,7 @@ async fn answer(app: &AppState, t: &InTeam) -> Result<AiSettings, DbErr> {
 /// suggestions); only owners and admins see the key.
 #[utoipa::path(get, path = "/team/ai", tag = "billing",
     responses((status = 200, body = AiSettings), (status = 401, body = Error)))]
-async fn show(State(app): State<AppState>, t: InTeam) -> Response {
+pub async fn show(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) -> Response {
     match answer(&app, &t).await {
         Ok(s) => Json(s).into_response(),
         Err(e) => internal(e, "ai settings read"),
@@ -306,11 +308,11 @@ async fn show(State(app): State<AppState>, t: InTeam) -> Response {
 #[utoipa::path(put, path = "/team/ai", tag = "billing", request_body = AiSettingsInput,
     responses((status = 200, body = AiSettings), (status = 401, body = Error),
         (status = 402, body = Error), (status = 403, body = Error), (status = 422, body = Error)))]
-async fn update(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    Body(input): Body<AiSettingsInput>,
+pub async fn update(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    OldBody(Body(input)): OldBody<Body<AiSettingsInput>>,
 ) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
@@ -357,7 +359,7 @@ async fn update(
     }
     let auto = c.mode == "auto";
     if auto {
-        if let Some(res) = super::billing::needs_automation(&app, t.team.id).await {
+        if let Some(res) = crate::controllers::billing::needs_automation(&app, t.team.id).await {
             return res;
         }
     }
@@ -617,12 +619,12 @@ async fn dm_refusal(
         (status = 402, body = Error), (status = 404, body = Error),
         (status = 409, body = SetupNeeded), (status = 422, body = Error),
         (status = 429, body = Error), (status = 502, body = Error)))]
-async fn suggest(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    ItemId(id): ItemId,
-    Body(input): Body<SuggestInput>,
+pub async fn suggest(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(ItemId(id)): Old<ItemId>,
+    OldBody(Body(input)): OldBody<Body<SuggestInput>>,
 ) -> Response {
     let unprocessable = |code: &str| reply(StatusCode::UNPROCESSABLE_ENTITY, code);
     if input.previous.len() > 10 || input.previous.iter().any(|p| p.chars().count() > 2000) {
@@ -1057,7 +1059,11 @@ pub struct Voice {
     responses((status = 200, body = Voice), (status = 401, body = Error),
         (status = 402, body = Error), (status = 403, body = Error), (status = 422, body = Error),
         (status = 429, body = Error), (status = 502, body = Error)))]
-async fn write_voice(_: FromWeb, State(app): State<AppState>, t: InTeam) -> Response {
+pub async fn write_voice(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
@@ -1129,33 +1135,10 @@ async fn write_voice(_: FromWeb, State(app): State<AppState>, t: InTeam) -> Resp
     }
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .merge(reply_setup::api())
-        .merge(reply_learning::api())
-        .routes(routes!(show, update))
-        .routes(routes!(suggest))
-        .routes(routes!(write_voice))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{v1, Route};
-    vec![
-        Route::get("/v1/team/ai", v1(super::MAX_GROUP_BODY_BYTES), show),
-        Route::put("/v1/team/ai", v1(super::MAX_GROUP_BODY_BYTES), update),
-        Route::post(
-            "/v1/inbox-items/{id}/suggestions",
-            v1(super::MAX_GROUP_BODY_BYTES),
-            suggest,
-        ),
-        Route::post(
-            "/v1/team/ai/voice",
-            v1(super::MAX_GROUP_BODY_BYTES),
-            write_voice,
-        ),
-    ]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(show, update, suggest, write_voice))]
+pub struct Doc;
 
 #[cfg(test)]
 mod tests {

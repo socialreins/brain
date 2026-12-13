@@ -263,7 +263,7 @@ fn automation_json(a: automations::Model) -> Automation {
 
 /// `409 managed` when `id` is the automation the team's AI settings own.
 async fn refuse_managed(db: &impl ConnectionTrait, team: Uuid, id: Uuid) -> Option<Response> {
-    match super::ai_settings::managed_id(db, team).await {
+    match crate::http::handlers::ai_settings::managed_id(db, team).await {
         Ok(m) if m != Some(id) => None,
         Ok(_) => Some(reply(StatusCode::CONFLICT, "managed")),
         Err(e) => Some(internal(e, "automation managed read")),
@@ -543,7 +543,7 @@ async fn list(State(app): State<AppState>, t: InTeam) -> Response {
             .all(&app.db)
             .await?;
         let mut stats = run_stats(&app.db, t.team.id, None).await?;
-        let managed = super::ai_settings::managed_id(&app.db, t.team.id).await?;
+        let managed = crate::http::handlers::ai_settings::managed_id(&app.db, t.team.id).await?;
         Ok::<_, DbErr>(
             rows.into_iter()
                 .map(|a| {
@@ -573,7 +573,8 @@ async fn show(State(app): State<AppState>, t: InTeam, AutomationId(id): Automati
             return Ok(None);
         };
         let runs = run_stats(&app.db, t.team.id, Some(id)).await?.remove(&id);
-        let managed = super::ai_settings::managed_id(&app.db, t.team.id).await? == Some(id);
+        let managed =
+            crate::http::handlers::ai_settings::managed_id(&app.db, t.team.id).await? == Some(id);
         Ok::<_, DbErr>(Some(Automation {
             runs: Some(runs.unwrap_or_default()),
             managed,

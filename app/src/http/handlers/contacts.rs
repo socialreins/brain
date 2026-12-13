@@ -30,10 +30,10 @@ use crate::controllers::numbered::{ContactId, ID_PARAM};
 use crate::controllers::{
     auth::{internal, Body, FromWeb},
     billing::plan_limit,
-    inbox::{items_json, tags_of, Item},
     teams::{present, InTeam},
     waitlist::{error, Error},
 };
+use crate::http::handlers::inbox::{items_json, tags_of, Item};
 use crate::{
     billing::{self, Limit},
     inbox::{self, MAX_TAGS},

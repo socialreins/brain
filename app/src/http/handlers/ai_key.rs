@@ -3,15 +3,15 @@
 //! source is `own` (`controllers::ai_settings`); saving one makes it so. Owners and admins set,
 //! test, read and delete it; it is sealed with the app cipher and never answered again, only
 //! its last 4 characters.
+use crate::bridge::{Old, OldBody};
 use axum::{extract::State, http::StatusCode, response::IntoResponse, response::Response, Json};
 use chrono::{DateTime, FixedOffset};
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::{
+use crate::controllers::{
     auth::{internal, Body, FromWeb},
     teams::InTeam,
     waitlist::{error, Error},
@@ -144,7 +144,7 @@ pub async fn shown(db: &impl ConnectionTrait, team: Uuid) -> Result<Option<AiKey
 #[utoipa::path(get, path = "/team/ai-key", tag = "billing",
     responses((status = 200, body = Option<AiKey>), (status = 401, body = Error),
         (status = 403, body = Error)))]
-async fn show(State(app): State<AppState>, t: InTeam) -> Response {
+pub async fn show(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
@@ -162,11 +162,11 @@ async fn show(State(app): State<AppState>, t: InTeam) -> Response {
 #[utoipa::path(put, path = "/team/ai-key", tag = "billing", request_body = AiKeyInput,
     responses((status = 200, body = AiKey), (status = 401, body = Error),
         (status = 403, body = Error), (status = 422, body = Error)))]
-async fn set(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    Body(body): Body<AiKeyInput>,
+pub async fn set(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    OldBody(Body(body)): OldBody<Body<AiKeyInput>>,
 ) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
@@ -234,7 +234,11 @@ async fn set(
 #[utoipa::path(delete, path = "/team/ai-key", tag = "billing",
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-async fn destroy(_: FromWeb, State(app): State<AppState>, t: InTeam) -> Response {
+pub async fn destroy(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
@@ -258,7 +262,11 @@ async fn destroy(_: FromWeb, State(app): State<AppState>, t: InTeam) -> Response
 #[utoipa::path(post, path = "/team/ai-key/test", tag = "billing",
     responses((status = 200, body = AiKeyTest), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 429, body = Error)))]
-async fn test(_: FromWeb, State(app): State<AppState>, t: InTeam) -> Response {
+pub async fn test(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
@@ -290,22 +298,10 @@ async fn test(_: FromWeb, State(app): State<AppState>, t: InTeam) -> Response {
     Json(test).into_response()
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(show, set, destroy))
-        .routes(routes!(test))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, V1};
-    vec![
-        Route::get("/v1/team/ai-key", V1, show),
-        Route::put("/v1/team/ai-key", V1, set),
-        Route::delete("/v1/team/ai-key", V1, destroy),
-        Route::post("/v1/team/ai-key/test", V1, test),
-    ]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(show, set, destroy, test))]
+pub struct Doc;
 
 #[cfg(test)]
 mod tests {

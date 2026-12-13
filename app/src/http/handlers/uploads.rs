@@ -24,9 +24,9 @@ use uuid::Uuid;
 use crate::controllers::{
     api_tokens::{refuses_set_token, Actor},
     auth::internal,
-    library::lock,
     waitlist::{error, Error},
 };
+use crate::http::handlers::library::lock;
 use crate::{
     media::{Fail, Stored, MAX_STILL_BYTES},
     state::AppState,

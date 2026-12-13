@@ -51544,7 +51544,7 @@ mod teams {
             let app =
                 app::state::AppState::new(db.clone(), &Config::from_env().expect("test config"));
             let id: uuid::Uuid = team.parse().unwrap();
-            let got = controllers::ai_key::key_of(&app, id).await.unwrap();
+            let got = app::http::handlers::ai_key::key_of(&app, id).await.unwrap();
             let got = got.map(|t| (t.provider, t.key, t.base_url, t.model));
             assert_eq!(
                 got,
@@ -51554,7 +51554,7 @@ mod teams {
             res.assert_status_ok();
             assert_eq!(res.json::<Value>()["last4"], "ghij");
             assert_eq!(
-                controllers::ai_key::key_of(&app, id)
+                app::http::handlers::ai_key::key_of(&app, id)
                     .await
                     .unwrap()
                     .unwrap()
@@ -51565,7 +51565,7 @@ mod teams {
             let res = req(&s, Method::DELETE, "/v1/team/ai-key", &owner).await;
             assert_eq!(res.status_code(), 204);
             show(&s, &owner).await.assert_json(&Value::Null);
-            assert!(controllers::ai_key::key_of(&app, id)
+            assert!(app::http::handlers::ai_key::key_of(&app, id)
                 .await
                 .unwrap()
                 .is_none());
@@ -53834,11 +53834,11 @@ mod teams {
         }
     }
 
-    /// Self-serve export and deletion (`controllers::account`, decision 0019).
+    /// Self-serve export and deletion (`http::handlers::account`, decision 0019).
     mod account_api {
         use super::*;
         use app::{
-            controllers::account::{MEMBER, NOT_EXPORTED, OWN, TEAM_PARTS},
+            http::handlers::account::{MEMBER, NOT_EXPORTED, OWN, TEAM_PARTS},
             mail::Mailer,
             stripe::Stripe,
         };

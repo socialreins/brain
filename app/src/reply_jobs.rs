@@ -14,7 +14,7 @@ use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
 use uuid::Uuid;
 
 use crate::{
-    controllers::inbox::{reply_now, ReplyInput},
+    http::handlers::inbox::{reply_now, ReplyInput},
     state::AppState,
 };
 

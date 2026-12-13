@@ -22,9 +22,9 @@ use uuid::Uuid;
 use crate::controllers::{
     api_tokens::Actor,
     auth::internal,
-    posts::{self, Post},
     waitlist::{error, Error},
 };
+use crate::http::handlers::posts::{self, Post};
 use crate::{metrics::SUPPORTED, models::posts as post_rows, state::AppState};
 
 /// Most days one call covers.

@@ -32,6 +32,7 @@
 //! skipped or failed is so tried again a day later. With billing on, Weekly needs a live
 //! plan and Daily the top plan (`plans.learn_daily`); a self-hosted install and a team on its
 //! own AI key pick freely (`allowed`).
+use crate::bridge::{Old, OldBody};
 use std::{sync::LazyLock, time::Duration};
 
 use axum::{
@@ -46,16 +47,17 @@ use sea_orm::{
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::{
-    ai_settings::{row_of, Row},
+use crate::controllers::{
     auth::{internal, Body, FromWeb},
     billing::plan_limit,
-    reply_setup::{self, RuleInput, SetupNeeded, Stored},
     teams::InTeam,
     waitlist::{error, Error},
+};
+use crate::http::handlers::{
+    ai_settings::{row_of, Row},
+    reply_setup::{self, RuleInput, SetupNeeded, Stored},
 };
 use crate::{
     automations::{ai_pay_as, ai_refund, AiAccess},
@@ -1328,7 +1330,7 @@ async fn learning_of(app: &AppState, team: Uuid, set: Option<Uuid>) -> Result<Le
 /// what a run costs, and the sets that have lines of their own. Every member.
 #[utoipa::path(get, path = "/team/ai/learning", tag = "billing",
     responses((status = 200, body = Learning), (status = 401, body = Error)))]
-async fn show_team(State(app): State<AppState>, t: InTeam) -> Response {
+pub async fn show_team(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) -> Response {
     match learning_of(&app, t.team.id, None).await {
         Ok(l) => Json(l).into_response(),
         Err(e) => internal(e, "reply learning read"),
@@ -1343,7 +1345,11 @@ async fn show_team(State(app): State<AppState>, t: InTeam) -> Response {
     params(("id" = Uuid, Path)),
     responses((status = 200, body = Learning), (status = 401, body = Error),
         (status = 404, body = Error)))]
-async fn show_set(State(app): State<AppState>, t: InTeam, Path(id): Path<Uuid>) -> Response {
+pub async fn show_set(
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Path(id): Path<Uuid>,
+) -> Response {
     let found = async {
         if !reply_setup::live(&app.db, t.team.id, id).await? {
             return Ok(None);
@@ -1408,12 +1414,12 @@ pub struct LineInput {
     request_body = LineInput, params(("id" = Uuid, Path)),
     responses((status = 200, body = Learning), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
-async fn update_line(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
+pub async fn update_line(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
     Path(id): Path<Uuid>,
-    Body(input): Body<LineInput>,
+    OldBody(Body(input)): OldBody<Body<LineInput>>,
 ) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
@@ -1509,10 +1515,10 @@ async fn answer(app: &AppState, team: Uuid, set: Option<Uuid>) -> Response {
     params(("id" = Uuid, Path)),
     responses((status = 200, body = Learning), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error)))]
-async fn destroy_line(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
+pub async fn destroy_line(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
     Path(id): Path<Uuid>,
 ) -> Response {
     if !t.role.manages() {
@@ -1554,10 +1560,10 @@ pub struct MadeRule {
     params(("id" = Uuid, Path)),
     responses((status = 200, body = MadeRule), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
-async fn make_rule(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
+pub async fn make_rule(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
     Path(id): Path<Uuid>,
 ) -> Response {
     if !t.role.manages() {
@@ -1655,11 +1661,11 @@ pub struct ScheduleInput {
     request_body = ScheduleInput,
     responses((status = 200, body = Schedule), (status = 401, body = Error),
         (status = 402, body = Error), (status = 403, body = Error), (status = 422, body = Error)))]
-async fn update_schedule(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    Body(input): Body<ScheduleInput>,
+pub async fn update_schedule(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    OldBody(Body(input)): OldBody<Body<ScheduleInput>>,
 ) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
@@ -1723,7 +1729,11 @@ async fn update_schedule(
     responses((status = 202, body = Learning), (status = 401, body = Error),
         (status = 403, body = Error), (status = 409, body = SetupNeeded),
         (status = 422, body = Error), (status = 429, body = Error)))]
-async fn run_now(_: FromWeb, State(app): State<AppState>, t: InTeam) -> Response {
+pub async fn run_now(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
@@ -1775,57 +1785,18 @@ async fn run_now(_: FromWeb, State(app): State<AppState>, t: InTeam) -> Response
     }
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(show_team))
-        .routes(routes!(show_set))
-        .routes(routes!(update_line, destroy_line))
-        .routes(routes!(make_rule))
-        .routes(routes!(update_schedule))
-        .routes(routes!(run_now))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{v1, Route};
-    vec![
-        Route::get(
-            "/v1/team/ai/learning",
-            v1(super::MAX_GROUP_BODY_BYTES),
-            show_team,
-        ),
-        Route::get(
-            "/v1/social-sets/{id}/learning",
-            v1(super::MAX_GROUP_BODY_BYTES),
-            show_set,
-        ),
-        Route::patch(
-            "/v1/team/ai/learning/lines/{id}",
-            v1(super::MAX_GROUP_BODY_BYTES),
-            update_line,
-        ),
-        Route::delete(
-            "/v1/team/ai/learning/lines/{id}",
-            v1(super::MAX_GROUP_BODY_BYTES),
-            destroy_line,
-        ),
-        Route::post(
-            "/v1/team/ai/learning/lines/{id}/rule",
-            v1(super::MAX_GROUP_BODY_BYTES),
-            make_rule,
-        ),
-        Route::put(
-            "/v1/team/ai/learning/schedule",
-            v1(super::MAX_GROUP_BODY_BYTES),
-            update_schedule,
-        ),
-        Route::post(
-            "/v1/team/ai/learning/run",
-            v1(super::MAX_GROUP_BODY_BYTES),
-            run_now,
-        ),
-    ]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(
+    show_team,
+    show_set,
+    update_line,
+    destroy_line,
+    make_rule,
+    update_schedule,
+    run_now
+))]
+pub struct Doc;
 
 #[cfg(test)]
 mod tests {

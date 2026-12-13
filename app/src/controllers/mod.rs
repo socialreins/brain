@@ -3,29 +3,15 @@
 //! the media library and snippets, inboxes, contacts, broadcasts, newsletters, testimonials,
 //! automations, public post pages), `/webhooks/meta` (Facebook and Instagram deliveries), `/mcp` (see `crate::mcp`), the Threads and Meta connect pages and
 //! `/media/{name}` (stored post files for platforms that download them).
-pub mod account;
-pub mod admin;
-pub mod ai_compose;
-pub mod ai_key;
-pub mod ai_settings;
 pub mod api_tokens;
 pub mod auth;
 pub mod automations;
 pub mod billing;
-pub mod connections;
 pub mod health;
 pub mod idempotency;
-pub mod inbox;
-pub mod library;
 pub mod numbered;
 pub mod oauth;
-pub mod passkeys;
-pub mod posts;
-pub mod reply_learning;
-pub mod reply_setup;
-pub mod stripe;
 pub mod table;
-pub mod team_slugs;
 pub mod teams;
 pub mod waitlist;
 
@@ -93,23 +79,45 @@ fn api() -> OpenApiRouter<AppState> {
             crate::http::handlers::Documented::openapi(),
         ))
         .merge(waitlist::api())
-        .merge(admin::api())
-        .merge(account::api())
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::admin::Doc::openapi(),
+        ))
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::account::Doc::openapi(),
+        ))
         .merge(teams::api())
-        .merge(team_slugs::api())
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::team_slugs::Doc::openapi(),
+        ))
         .merge(api_tokens::api())
         .merge(billing::api())
-        .merge(ai_key::api())
-        .merge(ai_settings::api())
-        .merge(ai_compose::api())
-        .merge(stripe::api())
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::ai_key::Doc::openapi(),
+        ))
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::reply_setup::Doc::openapi(),
+        ))
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::reply_learning::Doc::openapi(),
+        ))
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::ai_settings::Doc::openapi(),
+        ))
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::ai_compose::Doc::openapi(),
+        ))
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::stripe::Doc::openapi(),
+        ))
         .merge(OpenApiRouter::with_openapi(
             crate::http::handlers::webhooks::Doc::openapi(),
         ))
         .merge(OpenApiRouter::with_openapi(
             crate::http::handlers::chat_channels::Doc::openapi(),
         ))
-        .merge(connections::api())
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::connections::Doc::openapi(),
+        ))
         .merge(OpenApiRouter::with_openapi(
             crate::http::handlers::meta::Doc::openapi(),
         ))
@@ -128,8 +136,12 @@ fn api() -> OpenApiRouter<AppState> {
         .merge(OpenApiRouter::with_openapi(
             crate::http::handlers::queue::Doc::openapi(),
         ))
-        .merge(posts::api())
-        .merge(posts::groups_api())
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::posts::Doc::openapi(),
+        ))
+        .merge(OpenApiRouter::with_openapi(
+            <crate::http::handlers::posts::GroupsDoc as utoipa::OpenApi>::openapi(),
+        ))
         .merge(OpenApiRouter::with_openapi(
             crate::http::handlers::subscribers::Doc::openapi(),
         ))
@@ -140,15 +152,21 @@ fn api() -> OpenApiRouter<AppState> {
         .merge(OpenApiRouter::with_openapi(
             crate::http::handlers::labels::Doc::openapi(),
         ))
-        .merge(library::media_api())
+        .merge(OpenApiRouter::with_openapi(
+            <crate::http::handlers::library::MediaDoc as utoipa::OpenApi>::openapi(),
+        ))
         .merge(OpenApiRouter::with_openapi(
             crate::http::handlers::uploads::Doc::openapi(),
         ))
-        .merge(library::snippets_api())
+        .merge(OpenApiRouter::with_openapi(
+            <crate::http::handlers::library::SnippetsDoc as utoipa::OpenApi>::openapi(),
+        ))
         .merge(OpenApiRouter::with_openapi(
             crate::http::handlers::feeds::Doc::openapi(),
         ))
-        .merge(inbox::api())
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::inbox::Doc::openapi(),
+        ))
         .merge(OpenApiRouter::with_openapi(
             crate::http::handlers::inbox_actions::Doc::openapi(),
         ))

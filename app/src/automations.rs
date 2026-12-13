@@ -58,8 +58,8 @@ use crate::{
     billing::{self, AiSpent},
     bluesky_actions,
     connectors::{bluesky::InboxError, meta::Moderate},
-    controllers::ai_key::key_of,
-    controllers::connections::live_sets,
+    http::handlers::ai_key::key_of,
+    http::handlers::connections::live_sets,
     http::handlers::pages,
     inbox::{self, Button, Via},
     models::{
@@ -1446,7 +1446,7 @@ async fn run_matching(
     // The AI settings' automatic comment replies run after every automation of the team, so
     // they can leave alone what another one already handled.
     let (managed, skip_handled) =
-        crate::controllers::ai_settings::auto_of(db, item.team_id).await?;
+        crate::http::handlers::ai_settings::auto_of(db, item.team_id).await?;
     if let Some(m) = managed {
         autos.sort_by_key(|a| a.id == m);
     }
@@ -3164,7 +3164,7 @@ pub(crate) async fn ai_pay_as(
     reference: &str,
     reason: &str,
 ) -> Result<AiAccess, (&'static str, &'static str)> {
-    let source = match crate::controllers::ai_settings::source_of(&app.db, team).await {
+    let source = match crate::http::handlers::ai_settings::source_of(&app.db, team).await {
         Ok(s) => s,
         Err(e) => {
             tracing::error!(error = %e, %team, "ai source unreadable");
@@ -3305,13 +3305,14 @@ pub(crate) async fn ai_write(
         limit,
     );
     // The team's languages (decision 0040) apply to automatic replies too.
-    let languages = match crate::controllers::reply_setup::languages_for_item(&app.db, item).await {
-        Ok(l) => l,
-        Err(e) => {
-            tracing::warn!(error = %e, item = %item.id, "reply languages not read");
-            Languages::default()
-        }
-    };
+    let languages =
+        match crate::http::handlers::reply_setup::languages_for_item(&app.db, item).await {
+            Ok(l) => l,
+            Err(e) => {
+                tracing::warn!(error = %e, item = %item.id, "reply languages not read");
+                Languages::default()
+            }
+        };
     let system = format!("{system} {}", ai::language_rule(&languages));
     let mut model = None;
     let mut unavailable = false;

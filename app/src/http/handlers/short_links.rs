@@ -17,9 +17,9 @@ use utoipa::ToSchema;
 use crate::controllers::{
     api_tokens::Actor,
     auth::internal,
-    posts::{self, PostId, ID_PARAM},
     waitlist::{error, Error},
 };
+use crate::http::handlers::posts::{self, PostId, ID_PARAM};
 use crate::{rate_limit::ClientIp, short_links::VISITOR_AGENT, state::AppState};
 
 fn reply(status: StatusCode, code: &str) -> Response {

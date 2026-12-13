@@ -13,11 +13,11 @@ use sea_orm::{ActiveValue::Set, ConnectionTrait, DbBackend, DbErr, Statement, Tr
 use uuid::Uuid;
 
 use crate::controllers::{
-    connections::save_account,
     oauth::{self, Callback},
     teams::InTeam,
     waitlist::Reply,
 };
+use crate::http::handlers::connections::save_account;
 use crate::{connectors::bluesky::PostError, models::social_accounts, state::AppState};
 
 const PROVIDER: &str = "threads";

@@ -964,7 +964,7 @@ const POSTS_A_ROUND: usize = 50;
 
 /// Reads once the Bluesky posts that new comments and mentions sit under and keeps them in
 /// `inbox_posts` for the Comments page, so showing them never calls Bluesky. Ours are read too:
-/// their text comes from `posts`, their picture from here (`controllers::inbox::post_context`).
+/// their text comes from `posts`, their picture from here (`http::handlers::inbox::post_context`).
 /// A read that fails leaves them unread; the next new comment under the same post tries again.
 async fn remember_posts(
     app: &AppState,
@@ -1078,7 +1078,7 @@ const CAPTION_DAYS: i32 = 30;
 /// set) are here only with `ours_too`, and only when they carry media: `posts` already holds
 /// their text, but the one picture of a post that keeps working is the network's own (a post's
 /// `media` are the addresses its files were read from at publish time, a video file or a link
-/// that expires among them), so `controllers::inbox::post_context` shows this one. A network
+/// that expires among them), so `http::handlers::inbox::post_context` shows this one. A network
 /// that gives no picture passes `false` and reads nothing for ours. At most `CAPTIONS_A_ROUND`,
 /// so one pass stays cheap, and a post is read once ever: its row in `inbox_posts` is the record
 /// of it.
