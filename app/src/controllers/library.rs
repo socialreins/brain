@@ -675,6 +675,24 @@ pub fn table() -> Vec<super::table::Route> {
             v1(super::MAX_CONTACT_BODY_BYTES),
             snippet_index,
         ),
+        Route::post("/v1/media-library", V1, media_create),
+        Route::patch("/v1/media-library/{id}", V1, media_rename),
+        Route::delete("/v1/media-library/{id}", V1, media_destroy),
+        Route::post(
+            "/v1/snippets",
+            v1(super::MAX_CONTACT_BODY_BYTES),
+            snippet_create,
+        ),
+        Route::put(
+            "/v1/snippets/{id}",
+            v1(super::MAX_CONTACT_BODY_BYTES),
+            snippet_update,
+        ),
+        Route::delete(
+            "/v1/snippets/{id}",
+            v1(super::MAX_CONTACT_BODY_BYTES),
+            snippet_destroy,
+        ),
     ]
 }
 

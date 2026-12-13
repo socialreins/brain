@@ -782,5 +782,10 @@ pub fn table() -> Vec<super::table::Route> {
     vec![
         Route::get("/v1/connections", V1, list),
         Route::get("/v1/connections/providers", V1, providers),
+        Route::post("/v1/connections/bluesky", V1, connect_bluesky),
+        Route::put("/v1/connections/{id}/sets", V1, update_sets),
+        Route::put("/v1/connections/{id}/default", V1, update_default),
+        Route::put("/v1/connections/{id}/plan", V1, update_plan),
+        Route::delete("/v1/connections/{id}", V1, disconnect),
     ]
 }

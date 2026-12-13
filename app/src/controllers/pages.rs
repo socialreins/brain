@@ -496,5 +496,11 @@ pub fn table() -> Vec<super::table::Route> {
     vec![
         Route::get("/v1/public/pages/{code}", V1, public),
         Route::get("/v1/posts/{id}/page", v1(super::MAX_GROUP_BODY_BYTES), show),
+        Route::put("/v1/posts/{id}/page", v1(super::MAX_GROUP_BODY_BYTES), save),
+        Route::post(
+            "/v1/public/pages/{code}/report",
+            v1(super::MAX_GROUP_BODY_BYTES),
+            report,
+        ),
     ]
 }

@@ -1141,11 +1141,20 @@ pub fn api() -> OpenApiRouter<AppState> {
 /// The routes of this file that Laravel's router answers (`table`).
 pub fn table() -> Vec<super::table::Route> {
     use super::table::{v1, Route};
-    vec![Route::get(
-        "/v1/team/ai",
-        v1(super::MAX_GROUP_BODY_BYTES),
-        show,
-    )]
+    vec![
+        Route::get("/v1/team/ai", v1(super::MAX_GROUP_BODY_BYTES), show),
+        Route::put("/v1/team/ai", v1(super::MAX_GROUP_BODY_BYTES), update),
+        Route::post(
+            "/v1/inbox-items/{id}/suggestions",
+            v1(super::MAX_GROUP_BODY_BYTES),
+            suggest,
+        ),
+        Route::post(
+            "/v1/team/ai/voice",
+            v1(super::MAX_GROUP_BODY_BYTES),
+            write_voice,
+        ),
+    ]
 }
 
 #[cfg(test)]

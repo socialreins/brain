@@ -250,3 +250,12 @@ async fn set_inbox(
 pub fn api() -> OpenApiRouter<AppState> {
     OpenApiRouter::new().routes(routes!(connect_telegram, set_inbox))
 }
+
+/// The routes of this file that Laravel's router answers (`table`).
+pub fn table() -> Vec<super::table::Route> {
+    use super::table::{Route, V1};
+    vec![
+        Route::post("/v1/connections/telegram", V1, connect_telegram),
+        Route::put("/v1/connections/{id}/telegram-inbox", V1, set_inbox),
+    ]
+}

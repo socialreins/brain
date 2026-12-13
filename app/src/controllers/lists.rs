@@ -819,5 +819,16 @@ pub fn table() -> Vec<super::table::Route> {
     vec![
         Route::get("/v1/lists", V1, list),
         Route::get("/v1/lists/{id}", V1, show),
+        Route::post("/v1/lists", V1, create),
+        Route::patch("/v1/lists/{id}", V1, rename),
+        Route::post(
+            "/v1/lists/{id}/playlists/{account_id}/retry",
+            V1,
+            retry_playlist,
+        ),
+        Route::delete("/v1/lists/{id}", V1, destroy),
+        Route::post("/v1/lists/{id}/posts", V1, add),
+        Route::delete("/v1/lists/{id}/posts/{post_id}", V1, remove),
+        Route::put("/v1/lists/{id}/order", V1, reorder),
     ]
 }

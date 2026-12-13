@@ -449,5 +449,13 @@ pub fn table() -> Vec<super::table::Route> {
     vec![
         Route::get("/v1/feeds", v1(super::MAX_CONTACT_BODY_BYTES), index),
         Route::get("/v1/feeds/{id}", v1(super::MAX_CONTACT_BODY_BYTES), show),
+        Route::post("/v1/feeds", v1(super::MAX_CONTACT_BODY_BYTES), create),
+        Route::put("/v1/feeds/{id}", v1(super::MAX_CONTACT_BODY_BYTES), update),
+        Route::delete("/v1/feeds/{id}", v1(super::MAX_CONTACT_BODY_BYTES), destroy),
+        Route::post(
+            "/v1/feeds/{id}/check",
+            v1(super::MAX_CONTACT_BODY_BYTES),
+            check,
+        ),
     ]
 }

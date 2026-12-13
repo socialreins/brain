@@ -1799,6 +1799,31 @@ pub fn table() -> Vec<super::table::Route> {
             v1(super::MAX_GROUP_BODY_BYTES),
             show_set,
         ),
+        Route::patch(
+            "/v1/team/ai/learning/lines/{id}",
+            v1(super::MAX_GROUP_BODY_BYTES),
+            update_line,
+        ),
+        Route::delete(
+            "/v1/team/ai/learning/lines/{id}",
+            v1(super::MAX_GROUP_BODY_BYTES),
+            destroy_line,
+        ),
+        Route::post(
+            "/v1/team/ai/learning/lines/{id}/rule",
+            v1(super::MAX_GROUP_BODY_BYTES),
+            make_rule,
+        ),
+        Route::put(
+            "/v1/team/ai/learning/schedule",
+            v1(super::MAX_GROUP_BODY_BYTES),
+            update_schedule,
+        ),
+        Route::post(
+            "/v1/team/ai/learning/run",
+            v1(super::MAX_GROUP_BODY_BYTES),
+            run_now,
+        ),
     ]
 }
 

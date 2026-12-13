@@ -646,5 +646,9 @@ pub fn table() -> Vec<super::table::Route> {
     vec![
         Route::get("/v1/public/testimonials/{team}", V1, wall),
         Route::get("/v1/testimonials", V1, index),
+        Route::post("/v1/testimonials", V1, create),
+        Route::patch("/v1/testimonials/{id}", V1, update),
+        Route::delete("/v1/testimonials/{id}", V1, destroy),
+        Route::post("/v1/public/testimonials/{team}/report", V1, report_wall),
     ]
 }

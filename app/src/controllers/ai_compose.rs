@@ -288,6 +288,16 @@ pub fn api() -> OpenApiRouter<AppState> {
     OpenApiRouter::new().routes(routes!(compose))
 }
 
+/// The routes of this file that Laravel's router answers (`table`).
+pub fn table() -> Vec<super::table::Route> {
+    use super::table::{v1, Route};
+    vec![Route::post(
+        "/v1/ai/compose",
+        v1(super::MAX_CONTACT_BODY_BYTES),
+        compose,
+    )]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

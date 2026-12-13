@@ -203,6 +203,8 @@ pub fn moved() -> Vec<Route> {
         super::api_tokens::table(),
         super::contact::table(),
         super::stripe::table(),
+        super::ai_compose::table(),
+        super::telegram::table(),
     ]
     .concat()
 }

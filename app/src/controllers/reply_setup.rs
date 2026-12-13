@@ -1073,6 +1073,21 @@ pub fn table() -> Vec<super::table::Route> {
             v1(super::MAX_GROUP_BODY_BYTES),
             preview,
         ),
+        Route::put(
+            "/v1/team/ai/reply-setup",
+            v1(super::MAX_GROUP_BODY_BYTES),
+            update_team,
+        ),
+        Route::put(
+            "/v1/social-sets/{id}/reply-setup",
+            v1(super::MAX_GROUP_BODY_BYTES),
+            update_set,
+        ),
+        Route::delete(
+            "/v1/social-sets/{id}/reply-setup",
+            v1(super::MAX_GROUP_BODY_BYTES),
+            destroy_set,
+        ),
     ]
 }
 
