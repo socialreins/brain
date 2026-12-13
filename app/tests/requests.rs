@@ -58445,6 +58445,98 @@ mod admin_console {
 
     #[tokio::test]
     #[serial]
+    async fn the_site_settings_are_listed_checked_and_wait_for_a_restart() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        let site = group_of(&c.get(SETTINGS, &admin).await, "site");
+        assert_eq!(site["label"], "Spam protection and contact");
+        let keys: Vec<&str> = site["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "site.turnstile_site_key",
+                "site.turnstile_secret_key",
+                "site.contact_to"
+            ]
+        );
+        for s in site["settings"].as_array().unwrap() {
+            assert_eq!(s["restart"], true, "{}", s["key"]);
+        }
+        assert_eq!(
+            setting_of(&site, "site.turnstile_secret_key")["secret"],
+            true
+        );
+        assert_eq!(setting_of(&site, "site.contact_to")["env"], "CONTACT_TO");
+        assert_eq!(site["configured"], false);
+        assert_eq!(site["restart_pending"], false);
+
+        for body in [
+            // Both keys or neither.
+            json!({"site.turnstile_site_key": "0x4AAA"}),
+            json!({"site.turnstile_secret_key": "0x4BBB"}),
+            json!({"site.turnstile_site_key": "has space", "site.turnstile_secret_key": "0x4BBB"}),
+            json!({"site.contact_to": "nope"}),
+        ] {
+            let res = save_settings(&c, &admin, body.clone()).await;
+            assert_eq!(error_of(&res), (422, "invalid_value".into()), "{body}");
+        }
+        let saved = save_settings(
+            &c,
+            &admin,
+            json!({"site.turnstile_site_key": "0x4AAA", "site.turnstile_secret_key": "0x4BBB-secret",
+                "site.contact_to": " Help@Example.com "}),
+        )
+        .await;
+        saved.assert_status_ok();
+        assert!(!saved.text().contains("0x4BBB-secret"));
+        let site = group_of(&saved.json::<Value>(), "site");
+        assert_eq!(
+            setting_of(&site, "site.contact_to")["value"],
+            "Help@Example.com"
+        );
+        assert_eq!(site["restart_pending"], true);
+        assert_eq!(
+            site["configured"], false,
+            "the running server is not using it yet"
+        );
+        c.sql("UPDATE sessions SET created_at = now() - interval '11 minutes'")
+            .await;
+        let stale = save_settings(&c, &admin, json!({"site.contact_to": ""})).await;
+        assert_eq!(error_of(&stale), (403, "reauth_required".into()));
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn saved_site_settings_are_used_when_the_server_starts() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        save_settings(
+            &c,
+            &admin,
+            json!({"site.turnstile_site_key": "0x4AAA", "site.turnstile_secret_key": "0x4BBB",
+                "site.contact_to": " Help@Example.com "}),
+        )
+        .await
+        .assert_status_ok();
+        let config = Config::from_env().unwrap();
+        let mut state = AppState::new(c.db.clone(), &config);
+        assert!(state.turnstile.is_none() && state.contact_to.is_none());
+        state.settings.load(&c.db).await.unwrap();
+        state.use_saved_settings().unwrap();
+        assert_eq!(state.turnstile.as_ref().unwrap().site_key, "0x4AAA");
+        assert_eq!(state.contact_to.as_deref(), Some("help@example.com"));
+        assert!(!state.settings.restart_pending("site"));
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
     async fn the_email_settings_say_where_each_value_comes_from_and_never_show_a_secret() {
         let c = console(|c| {
             c.settings_env

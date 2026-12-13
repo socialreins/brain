@@ -143,7 +143,7 @@ pub struct AppState {
 impl AppState {
     /// Settings that only take effect at start are applied once, before the state is shared: media
     /// goes to the bucket saved in the admin console, when one is, in place of the environment's
-    /// store, and billing follows the saved billing settings (`settings.rs`). Files already
+    /// store, and billing, Turnstile and the contact address follow the saved settings (`settings.rs`). Files already
     /// stored stay where they are, which is why neither changes while running.
     pub fn use_saved_settings(&mut self) -> Result<(), String> {
         if self.settings.group_saved("storage") {
@@ -158,6 +158,16 @@ impl AppState {
             stripe.api_url.clone_from(&self.stripe.api_url);
             self.stripe = stripe;
             self.billing_enabled = self.settings.billing_on();
+        }
+        if self.settings.group_saved("site") {
+            let (turnstile, contact_to) = self.settings.site().map_err(str::to_owned)?;
+            self.turnstile = turnstile.map(|mut t| {
+                if let Some(old) = &self.turnstile {
+                    t.verify_url.clone_from(&old.verify_url);
+                }
+                t
+            });
+            self.contact_to = contact_to;
         }
         self.settings.mark_started();
         Ok(())

@@ -42,6 +42,11 @@ pub const GROUPS: &[Group] = &[
         help: "Only for a server that charges for plans, as socialreins.com does. A server for your own team leaves this empty: nothing is limited or charged. Billing uses Stripe.",
     },
     Group {
+        key: "site",
+        label: "Spam protection and contact",
+        help: "Cloudflare Turnstile checks that a person, not a bot, is signing up or writing to you. The contact address receives what people send from your contact form.",
+    },
+    Group {
         key: "storage",
         label: "Media storage",
         help: "Pictures and videos for your posts are kept here while a post publishes. By default they go on the server's own disk. If the server has no persistent disk, or you want them elsewhere, use a bucket from Cloudflare R2, Amazon S3 or any S3-compatible service.",
@@ -209,6 +214,33 @@ pub const DEFS: &[Def] = &[
         restart: true,
     },
     Def {
+        key: "site.turnstile_site_key",
+        group: "site",
+        label: "Turnstile site key",
+        help: "In the Cloudflare dashboard: Turnstile, Add widget, add your site's domain. Copy the Site Key (public). Both keys go together; leave both empty to switch the check off.",
+        secret: false,
+        env: "TURNSTILE_SITE_KEY",
+        restart: true,
+    },
+    Def {
+        key: "site.turnstile_secret_key",
+        group: "site",
+        label: "Turnstile secret key",
+        help: "The Secret Key of the same widget.",
+        secret: true,
+        env: "TURNSTILE_SECRET_KEY",
+        restart: true,
+    },
+    Def {
+        key: "site.contact_to",
+        group: "site",
+        label: "Contact address",
+        help: "Where messages from your contact form are emailed, for example hello@example.com. Leave empty to switch the contact form off.",
+        secret: false,
+        env: "CONTACT_TO",
+        restart: true,
+    },
+    Def {
         key: "storage.s3_bucket",
         group: "storage",
         label: "Bucket name",
@@ -311,6 +343,29 @@ pub fn stripe_from(
         )
     })
     .map_err(|_| "invalid_value")
+}
+
+/// Turnstile as the effective values make it: both keys or neither.
+pub fn turnstile_from(
+    get: impl Fn(&str) -> Option<String>,
+) -> Result<Option<crate::turnstile::Turnstile>, &'static str> {
+    match (
+        get("site.turnstile_site_key"),
+        get("site.turnstile_secret_key"),
+    ) {
+        (Some(site), Some(secret)) => crate::turnstile::Turnstile::new(&site, &secret)
+            .map(Some)
+            .map_err(|_| "invalid_value"),
+        (None, None) => Ok(None),
+        _ => Err("invalid_value"),
+    }
+}
+
+/// The contact address, normalized.
+pub fn contact_from(get: impl Fn(&str) -> Option<String>) -> Result<Option<String>, &'static str> {
+    get("site.contact_to")
+        .map(|e| socialreins_core::email::normalize(&e).ok_or("invalid_value"))
+        .transpose()
 }
 
 pub fn def(key: &str) -> Option<&'static Def> {
@@ -477,6 +532,14 @@ impl AppSettings {
     pub fn billing_on(&self) -> bool {
         self.get("billing.enabled")
             .is_some_and(|(v, _)| v == "true")
+    }
+
+    /// Turnstile and the contact address as the values in force make them.
+    pub fn site(
+        &self,
+    ) -> Result<(Option<crate::turnstile::Turnstile>, Option<String>), &'static str> {
+        let get = |k: &str| self.get(k).map(|(v, _)| v);
+        Ok((turnstile_from(get)?, contact_from(get)?))
     }
 
     /// Stripe as the values in force make it.
@@ -690,6 +753,8 @@ impl AppSettings {
         self.build_mail(get).map_err(SaveError::Invalid)?;
         S3Params::from_values(get).map_err(SaveError::Invalid)?;
         stripe_from(get).map_err(SaveError::Invalid)?;
+        turnstile_from(get).map_err(SaveError::Invalid)?;
+        contact_from(get).map_err(SaveError::Invalid)?;
         Ok(())
     }
 }
@@ -721,6 +786,10 @@ fn check(def: &Def, value: &str) -> Result<(), SaveError> {
             !value.contains(char::is_whitespace)
         }
         k if k.starts_with("billing.price_") => !value.contains(char::is_whitespace),
+        "site.turnstile_site_key" | "site.turnstile_secret_key" => {
+            !value.contains(char::is_whitespace)
+        }
+        "site.contact_to" => socialreins_core::email::normalize(value).is_some(),
         "ai.anthropic_api_key" => !value.contains(char::is_whitespace),
         "ai.daily_cap" => value
             .parse::<i64>()

@@ -1458,7 +1458,7 @@ pub struct ServerSettingGroup {
     pub label: String,
     pub help: String,
     /// The email group: a mail provider is set up (not the log). The AI group: the server has a
-    /// key of its own. The billing group: the running server charges for plans.
+    /// key of its own. The billing group: the running server charges for plans. The site group: Turnstile is on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub configured: Option<bool>,
     /// The email group: `resend`, `smtp` or `log`. The storage group: `bucket` or `disk`, what
@@ -1492,6 +1492,7 @@ fn server_settings(app: &AppState) -> ServerSettings {
                     match g.key {
                         "ai" => Some(app.ai.key().is_some()),
                         "billing" => Some(app.billing_enabled && app.stripe.configured()),
+                        "site" => Some(app.turnstile.is_some()),
                         _ => None,
                     }
                 },
