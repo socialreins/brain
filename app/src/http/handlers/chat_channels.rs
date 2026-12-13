@@ -1,6 +1,7 @@
 //! The current team's Slack and Discord alert channels (see `crate::chat`): owners and admins
 //! list, connect, change, test and remove them with a session. The channel's incoming webhook
 //! URL is sealed and never answered: the API shows its host and last 4 characters.
+use crate::bridge::{Old, OldBody};
 use axum::{
     extract::{Path, State},
     http::StatusCode,
@@ -11,10 +12,9 @@ use chrono::{DateTime, FixedOffset};
 use sea_orm::{ConnectionTrait, DbBackend, QueryResult, Statement};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::{
+use crate::controllers::{
     auth::{internal, Body, FromWeb},
     teams::InTeam,
     waitlist::{error, Error},
@@ -124,7 +124,7 @@ fn name_of(raw: &str) -> Option<String> {
 #[utoipa::path(get, path = "/team/chat-channels", tag = "chat-channels",
     responses((status = 200, body = Vec<ChatChannel>), (status = 401, body = Error),
         (status = 403, body = Error)))]
-async fn list(State(app): State<AppState>, t: InTeam) -> Response {
+pub async fn list(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
@@ -163,11 +163,11 @@ async fn list(State(app): State<AppState>, t: InTeam) -> Response {
 #[utoipa::path(post, path = "/team/chat-channels", tag = "chat-channels", request_body = NewChannel,
     responses((status = 201, body = ChatChannel), (status = 401, body = Error),
         (status = 403, body = Error), (status = 409, body = Error), (status = 422, body = Error)))]
-async fn create(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    Body(body): Body<NewChannel>,
+pub async fn create(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    OldBody(Body(body)): OldBody<Body<NewChannel>>,
 ) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
@@ -251,12 +251,12 @@ async fn create(
     params(("id" = Uuid, Path)), request_body = ChannelPatch,
     responses((status = 200, body = ChatChannel), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
-async fn change(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
+pub async fn change(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
     Path(id): Path<Uuid>,
-    Body(body): Body<ChannelPatch>,
+    OldBody(Body(body)): OldBody<Body<ChannelPatch>>,
 ) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
@@ -300,10 +300,10 @@ async fn change(
     params(("id" = Uuid, Path)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-async fn destroy(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
+pub async fn destroy(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
     Path(id): Path<Uuid>,
 ) -> Response {
     if !t.role.manages() {
@@ -329,10 +329,10 @@ async fn destroy(
     params(("id" = Uuid, Path)),
     responses((status = 200, body = ChannelTest), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 429, body = Error)))]
-async fn test(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
+pub async fn test(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
     Path(id): Path<Uuid>,
 ) -> Response {
     if !t.role.manages() {
@@ -394,21 +394,7 @@ async fn test(
     Json(ChannelTest { status, error }).into_response()
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(list, create))
-        .routes(routes!(change, destroy))
-        .routes(routes!(test))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, V1};
-    vec![
-        Route::get("/v1/team/chat-channels", V1, list),
-        Route::post("/v1/team/chat-channels", V1, create),
-        Route::patch("/v1/team/chat-channels/{id}", V1, change),
-        Route::delete("/v1/team/chat-channels/{id}", V1, destroy),
-        Route::post("/v1/team/chat-channels/{id}/test", V1, test),
-    ]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(list, create, change, destroy, test))]
+pub struct Doc;

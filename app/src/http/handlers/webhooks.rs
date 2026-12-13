@@ -1,15 +1,15 @@
 //! The current team's outbound webhook (see `crate::webhooks`): owners and admins read, set,
 //! delete and test it with a session. The signing secret is answered once, when it is made.
+use crate::bridge::{Old, OldBody};
 use axum::{extract::State, http::StatusCode, response::IntoResponse, response::Response, Json};
 use chrono::{DateTime, FixedOffset, Utc};
 use sea_orm::{ConnectionTrait, DbBackend, QueryResult, Statement};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use utoipa::ToSchema;
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::{
+use crate::controllers::{
     auth::{internal, Body, FromWeb},
     teams::InTeam,
     waitlist::{error, Error},
@@ -64,7 +64,7 @@ fn webhook_json(r: &QueryResult) -> Result<Webhook, sea_orm::DbErr> {
 #[utoipa::path(get, path = "/team/webhook", tag = "webhooks",
     responses((status = 200, body = Webhook), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error)))]
-async fn show(State(app): State<AppState>, t: InTeam) -> Response {
+pub async fn show(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
@@ -104,11 +104,11 @@ async fn show(State(app): State<AppState>, t: InTeam) -> Response {
 #[utoipa::path(put, path = "/team/webhook", tag = "webhooks", request_body = WebhookInput,
     responses((status = 201, body = NewWebhookReply), (status = 200, body = Webhook),
         (status = 401, body = Error), (status = 403, body = Error), (status = 422, body = Error)))]
-async fn set(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    Body(body): Body<WebhookInput>,
+pub async fn set(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    OldBody(Body(body)): OldBody<Body<WebhookInput>>,
 ) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
@@ -154,7 +154,11 @@ async fn set(
 #[utoipa::path(delete, path = "/team/webhook", tag = "webhooks",
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-async fn destroy(_: FromWeb, State(app): State<AppState>, t: InTeam) -> Response {
+pub async fn destroy(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
@@ -177,7 +181,11 @@ async fn destroy(_: FromWeb, State(app): State<AppState>, t: InTeam) -> Response
 #[utoipa::path(post, path = "/team/webhook/test", tag = "webhooks",
     responses((status = 200, body = PingReply), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 429, body = Error)))]
-async fn test(_: FromWeb, State(app): State<AppState>, t: InTeam) -> Response {
+pub async fn test(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
@@ -223,19 +231,7 @@ async fn test(_: FromWeb, State(app): State<AppState>, t: InTeam) -> Response {
     Json(PingReply { status, error }).into_response()
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(show, set, destroy))
-        .routes(routes!(test))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, V1};
-    vec![
-        Route::get("/v1/team/webhook", V1, show),
-        Route::put("/v1/team/webhook", V1, set),
-        Route::delete("/v1/team/webhook", V1, destroy),
-        Route::post("/v1/team/webhook/test", V1, test),
-    ]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(show, set, destroy, test))]
+pub struct Doc;

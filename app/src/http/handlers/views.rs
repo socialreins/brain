@@ -3,6 +3,7 @@
 //! person and team: a view is never shown to another member and another team's id is `404`, the
 //! same as one that does not exist. The page owns the meaning of `filters` (a map of short strings,
 //! its own query); brain checks only its shape and size.
+use crate::bridge::{Old, OldBody};
 use axum::{
     extract::{rejection::QueryRejection, Path, Query, State},
     http::StatusCode,
@@ -13,10 +14,9 @@ use chrono::{DateTime, FixedOffset};
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait, Value};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::{
+use crate::controllers::{
     auth::{internal, Body, FromWeb},
     teams::InTeam,
     waitlist::{error, Error},
@@ -128,10 +128,10 @@ const COLS: &str = "id, scope, name, filters, is_default, created_at, updated_at
 #[utoipa::path(get, path = "/views", tag = "views", params(ViewQuery),
     responses((status = 200, body = [View]), (status = 401, body = Error),
         (status = 422, body = Error)))]
-async fn list(
-    State(app): State<AppState>,
-    t: InTeam,
-    q: Result<Query<ViewQuery>, QueryRejection>,
+pub async fn list(
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(q): Old<Result<Query<ViewQuery>, QueryRejection>>,
 ) -> Response {
     let Ok(Query(q)) = q else {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
@@ -169,11 +169,11 @@ fn is_unique(e: &DbErr) -> bool {
 #[utoipa::path(post, path = "/views", tag = "views", request_body = ViewInput,
     responses((status = 201, body = View), (status = 401, body = Error),
         (status = 409, body = Error), (status = 422, body = Error)))]
-async fn create(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    Body(input): Body<ViewInput>,
+pub async fn create(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    OldBody(Body(input)): OldBody<Body<ViewInput>>,
 ) -> Response {
     let (Some(name), true, true) = (
         name_ok(&input.name),
@@ -254,12 +254,12 @@ async fn create(
     params(("id" = Uuid, Path, description = "The view's id.")),
     responses((status = 200, body = View), (status = 401, body = Error),
         (status = 404, body = Error), (status = 409, body = Error), (status = 422, body = Error)))]
-async fn update(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
+pub async fn update(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
     Path(id): Path<String>,
-    Body(input): Body<ViewChange>,
+    OldBody(Body(input)): OldBody<Body<ViewChange>>,
 ) -> Response {
     let Ok(id) = id.parse::<Uuid>() else {
         return reply(StatusCode::NOT_FOUND, "not_found");
@@ -332,10 +332,10 @@ async fn update(
 #[utoipa::path(delete, path = "/views/{id}", tag = "views",
     params(("id" = Uuid, Path, description = "The view's id.")),
     responses((status = 204), (status = 401, body = Error), (status = 404, body = Error)))]
-async fn destroy(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
+pub async fn destroy(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
     Path(id): Path<String>,
 ) -> Response {
     let Ok(id) = id.parse::<Uuid>() else {
@@ -352,19 +352,7 @@ async fn destroy(
     }
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(list, create))
-        .routes(routes!(update, destroy))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, V1};
-    vec![
-        Route::get("/v1/views", V1, list),
-        Route::post("/v1/views", V1, create),
-        Route::put("/v1/views/{id}", V1, update),
-        Route::delete("/v1/views/{id}", V1, destroy),
-    ]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(list, create, update, destroy))]
+pub struct Doc;

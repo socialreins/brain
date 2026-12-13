@@ -2,6 +2,7 @@
 //! assignee from the team, an optional due date and, when it came from one, a link to the comment,
 //! message or post it was made from. Tasks belong to the team: every member reads, creates, edits
 //! and completes them; only the member who made one, an owner or an admin deletes it.
+use crate::bridge::{Old, OldBody};
 use axum::{
     extract::{rejection::QueryRejection, Path, Query, State},
     http::StatusCode,
@@ -19,10 +20,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use socialreins_core::team::Role;
 use utoipa::{IntoParams, ToSchema};
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::{
+use crate::controllers::{
     api_tokens::{refuses_set_token, Actor},
     auth::{internal, Body},
     idempotency::IDEMPOTENCY,
@@ -267,10 +267,10 @@ async fn counts_of(
     security(("session" = []), ("api_token" = [])), params(CountsQuery),
     responses((status = 200, body = TaskCounts), (status = 401, body = Error),
         (status = 403, body = Error), (status = 422, body = Error)))]
-async fn counts(
-    State(app): State<AppState>,
-    a: Actor,
-    q: Result<Query<CountsQuery>, QueryRejection>,
+pub async fn counts(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Old(q): Old<Result<Query<CountsQuery>, QueryRejection>>,
 ) -> Response {
     if let Some(res) = refuses_set_token(&a) {
         return res;
@@ -300,10 +300,10 @@ async fn counts(
     security(("session" = []), ("api_token" = [])), params(TaskQuery),
     responses((status = 200, body = TaskPage), (status = 401, body = Error),
         (status = 403, body = Error), (status = 422, body = Error)))]
-async fn index(
-    State(app): State<AppState>,
-    a: Actor,
-    q: Result<Query<TaskQuery>, QueryRejection>,
+pub async fn index(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Old(q): Old<Result<Query<TaskQuery>, QueryRejection>>,
 ) -> Response {
     if let Some(res) = refuses_set_token(&a) {
         return res;
@@ -433,7 +433,11 @@ async fn index(
     responses((status = 201, body = Task), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error),
         (status = 422, body = Error)))]
-async fn create(State(app): State<AppState>, a: Actor, Body(input): Body<TaskInput>) -> Response {
+pub async fn create(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    OldBody(Body(input)): OldBody<Body<TaskInput>>,
+) -> Response {
     if let Some(res) = refuses_set_token(&a) {
         return res;
     }
@@ -521,11 +525,11 @@ async fn member(app: &AppState, team: Uuid, user: Uuid) -> bool {
     responses((status = 200, body = Task), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error),
         (status = 422, body = Error)))]
-async fn update(
-    State(app): State<AppState>,
-    a: Actor,
+pub async fn update(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
     Path(id): Path<Uuid>,
-    Body(input): Body<TaskChange>,
+    OldBody(Body(input)): OldBody<Body<TaskChange>>,
 ) -> Response {
     if let Some(res) = refuses_set_token(&a) {
         return res;
@@ -612,7 +616,11 @@ async fn update(
         ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-async fn destroy(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>) -> Response {
+pub async fn destroy(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Path(id): Path<Uuid>,
+) -> Response {
     if let Some(res) = refuses_set_token(&a) {
         return res;
     }
@@ -634,29 +642,10 @@ async fn destroy(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>) ->
     }
 }
 
-/// `/tasks` routes; a set-scoped token is `403 team_token_required` on each.
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(index, create))
-        .routes(routes!(counts))
-        .routes(routes!(update, destroy))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{v1, Route};
-    vec![
-        Route::get(
-            "/v1/tasks/counts",
-            v1(super::MAX_CONTACT_BODY_BYTES),
-            counts,
-        ),
-        Route::get("/v1/tasks", v1(super::MAX_CONTACT_BODY_BYTES), index),
-        Route::post("/v1/tasks", v1(super::MAX_CONTACT_BODY_BYTES), create),
-        Route::patch("/v1/tasks/{id}", v1(super::MAX_CONTACT_BODY_BYTES), update),
-        Route::delete("/v1/tasks/{id}", v1(super::MAX_CONTACT_BODY_BYTES), destroy),
-    ]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(counts, index, create, update, destroy))]
+pub struct Doc;
 
 #[cfg(test)]
 mod tests {

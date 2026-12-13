@@ -226,7 +226,7 @@ pub struct TeamChange {
 }
 
 /// A field that was sent, `null` included (an absent one stays `None` through `default`).
-pub(super) fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+pub(crate) fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
 ) -> Result<Option<Option<T>>, D::Error> {
     Deserialize::deserialize(d).map(Some)

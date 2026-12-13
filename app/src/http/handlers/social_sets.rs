@@ -3,6 +3,7 @@
 //! cannot be deleted; it can be renamed. A deleted set keeps its account links and can be
 //! restored for 30 days, then `scheduler` purges it. The list takes an API token too; a set token
 //! sees only its own set. Deleting a set revokes its set tokens for good.
+use crate::bridge::{Old, OldBody};
 use std::collections::HashMap;
 
 use axum::{
@@ -20,10 +21,9 @@ use sea_orm::{
 use serde::{Deserialize, Serialize};
 use socialreins_core::team;
 use utoipa::{IntoParams, ToSchema};
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::{
+use crate::controllers::{
     api_tokens::Actor,
     auth::{internal, Body, FromWeb},
     teams::InTeam,
@@ -156,10 +156,10 @@ async fn live_count_locked(db: &impl ConnectionTrait, team_id: Uuid) -> Result<u
     security(("session" = []), ("api_token" = [])),
     responses((status = 200, body = [SocialSet]), (status = 401, body = Error),
         (status = 422, body = Error)))]
-async fn list(
-    State(app): State<AppState>,
-    a: Actor,
-    q: Result<Query<ListQuery>, QueryRejection>,
+pub async fn list(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Old(q): Old<Result<Query<ListQuery>, QueryRejection>>,
 ) -> Response {
     let Ok(Query(q)) = q else {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
@@ -198,11 +198,11 @@ pub async fn list_sets(app: &AppState, a: &Actor, q: ListQuery) -> Response {
 #[utoipa::path(post, path = "/social-sets", tag = "social-sets", request_body = SetName,
     responses((status = 201, body = SocialSet), (status = 401, body = Error),
         (status = 403, body = Error), (status = 409, body = Error), (status = 422, body = Error)))]
-async fn create(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    Body(body): Body<SetName>,
+pub async fn create(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    OldBody(Body(body)): OldBody<Body<SetName>>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -245,12 +245,12 @@ async fn create(
     responses((status = 200, body = SocialSet), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error)))]
-async fn rename(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
+pub async fn rename(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
     Path(id): Path<Uuid>,
-    Body(body): Body<SetName>,
+    OldBody(Body(body)): OldBody<Body<SetName>>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -296,10 +296,10 @@ async fn rename(
     params(("id" = Uuid, Path)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error), (status = 409, body = Error)))]
-async fn destroy(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
+pub async fn destroy(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
     Path(id): Path<Uuid>,
 ) -> Response {
     if !t.role.manages() {
@@ -364,10 +364,10 @@ async fn destroy(
     params(("id" = Uuid, Path)),
     responses((status = 200, body = SocialSet), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error)))]
-async fn restore(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
+pub async fn restore(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
     Path(id): Path<Uuid>,
 ) -> Response {
     if !t.role.manages() {
@@ -406,21 +406,7 @@ async fn restore(
     }
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(list, create))
-        .routes(routes!(rename, destroy))
-        .routes(routes!(restore))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, V1};
-    vec![
-        Route::get("/v1/social-sets", V1, list),
-        Route::post("/v1/social-sets", V1, create),
-        Route::patch("/v1/social-sets/{id}", V1, rename),
-        Route::delete("/v1/social-sets/{id}", V1, destroy),
-        Route::post("/v1/social-sets/{id}/restore", V1, restore),
-    ]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(list, create, rename, destroy, restore))]
+pub struct Doc;

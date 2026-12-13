@@ -1,6 +1,7 @@
 //! The posting queue of a social set: a weekly schedule of posting times in an IANA zone. Every
 //! member reads and replaces it, as with posts; a set token only its own set's. `POST /posts`
 //! and `POST /post-groups` with `queue: true` take the earliest free slot (`pick`).
+use crate::bridge::{Old, OldBody};
 use std::collections::HashSet;
 
 use axum::{
@@ -18,10 +19,9 @@ use sea_orm::{
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::{
+use crate::controllers::{
     api_tokens::Actor,
     auth::{internal, Body},
     waitlist::{error, Error},
@@ -281,7 +281,11 @@ fn minute_of_day(time: &str) -> Option<i32> {
     params(("id" = Uuid, Path)), security(("session" = []), ("api_token" = [])),
     responses((status = 200, body = Queue), (status = 401, body = Error),
         (status = 404, body = Error)))]
-async fn show(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>) -> Response {
+pub async fn show(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Path(id): Path<Uuid>,
+) -> Response {
     get_queue(&app, &a, id).await
 }
 
@@ -304,11 +308,11 @@ pub async fn get_queue(app: &AppState, a: &Actor, id: Uuid) -> Response {
     security(("session" = []), ("api_token" = [])),
     responses((status = 200, body = Queue), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
-async fn replace(
-    State(app): State<AppState>,
-    a: Actor,
+pub async fn replace(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
     Path(id): Path<Uuid>,
-    Body(body): Body<QueueInput>,
+    OldBody(Body(body)): OldBody<Body<QueueInput>>,
 ) -> Response {
     set_queue(&app, &a, id, body).await
 }
@@ -372,18 +376,10 @@ pub async fn set_queue(app: &AppState, a: &Actor, id: Uuid, input: QueueInput) -
     saved.await.unwrap_or_else(|e| internal(e, "queue save"))
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(show, replace))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, V1};
-    vec![
-        Route::get("/v1/social-sets/{id}/queue", V1, show),
-        Route::put("/v1/social-sets/{id}/queue", V1, replace),
-    ]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(show, replace))]
+pub struct Doc;
 
 #[cfg(test)]
 mod tests {

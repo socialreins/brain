@@ -4,38 +4,89 @@
 //! another method is a bare 405, a path with none a bare 404) and for the route snapshot.
 use laravel::routing::Router;
 
+pub mod analytics;
 pub mod bio;
+pub mod broadcasts;
+pub mod chat_channels;
 pub mod contact;
+pub mod contacts;
+pub mod feeds;
 pub mod image;
+pub mod inbox_actions;
+pub mod labels;
+pub mod lists;
+pub mod newsletters;
 pub mod pages;
+pub mod queue;
 pub mod review;
 pub mod review_login;
 pub mod short_links;
+pub mod social_sets;
+pub mod subscribers;
+pub mod tasks;
 pub mod testimonials;
+pub mod views;
+pub mod webhooks;
+pub mod x_inbox;
+pub mod youtube_inbox;
 
 /// Registers the routes of every area that has moved.
 pub fn register(route: &mut Router) {
-    contact::register(route);
-    review::register(route);
+    analytics::register(route);
     bio::register(route);
-    testimonials::register(route);
+    broadcasts::register(route);
+    chat_channels::register(route);
+    contact::register(route);
+    contacts::register(route);
+    feeds::register(route);
+    image::register(route);
+    inbox_actions::register(route);
+    labels::register(route);
+    lists::register(route);
+    newsletters::register(route);
     pages::register(route);
+    queue::register(route);
+    review::register(route);
     review_login::register(route);
     short_links::register(route);
-    image::register(route);
+    social_sets::register(route);
+    subscribers::register(route);
+    tasks::register(route);
+    testimonials::register(route);
+    views::register(route);
+    webhooks::register(route);
+    x_inbox::register(route);
+    youtube_inbox::register(route);
 }
 
 /// (method, path) of every route of the areas that have moved.
 pub fn all() -> Vec<(String, &'static str)> {
     [
-        contact::all(),
-        image::all(),
-        short_links::all(),
-        review_login::all(),
-        pages::all(),
-        testimonials::all(),
+        analytics::all(),
         bio::all(),
+        broadcasts::all(),
+        chat_channels::all(),
+        contact::all(),
+        contacts::all(),
+        feeds::all(),
+        image::all(),
+        inbox_actions::all(),
+        labels::all(),
+        lists::all(),
+        newsletters::all(),
+        pages::all(),
+        queue::all(),
         review::all(),
+        review_login::all(),
+        short_links::all(),
+        social_sets::all(),
+        subscribers::all(),
+        tasks::all(),
+        testimonials::all(),
+        views::all(),
+        webhooks::all(),
+        x_inbox::all(),
+        youtube_inbox::all(),
     ]
     .concat()
 }

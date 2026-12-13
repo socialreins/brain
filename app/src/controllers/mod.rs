@@ -8,43 +8,30 @@ pub mod admin;
 pub mod ai_compose;
 pub mod ai_key;
 pub mod ai_settings;
-pub mod analytics;
 pub mod api_tokens;
 pub mod auth;
 pub mod automations;
 pub mod billing;
-pub mod broadcasts;
-pub mod chat_channels;
 pub mod connections;
-pub mod contacts;
-pub mod feeds;
 pub mod google;
 pub mod health;
 pub mod idempotency;
 pub mod inbox;
-pub mod inbox_actions;
-pub mod labels;
 pub mod library;
 pub mod linkedin;
-pub mod lists;
 pub mod mastodon;
 pub mod media;
 pub mod meta;
 pub mod meta_webhook;
-pub mod newsletters;
 pub mod numbered;
 pub mod oauth;
 pub mod passkeys;
 pub mod pinterest;
 pub mod posts;
-pub mod queue;
 pub mod reply_learning;
 pub mod reply_setup;
-pub mod social_sets;
 pub mod stripe;
-pub mod subscribers;
 pub mod table;
-pub mod tasks;
 pub mod team_slugs;
 pub mod teams;
 pub mod telegram;
@@ -53,13 +40,9 @@ pub mod threads;
 pub mod threads_webhook;
 pub mod tiktok;
 pub mod uploads;
-pub mod views;
 pub mod waitlist;
-pub mod webhooks;
 pub mod x;
-pub mod x_inbox;
 pub mod youtube;
-pub mod youtube_inbox;
 
 use axum::{
     http::{header, HeaderValue, Method},
@@ -90,22 +73,22 @@ use crate::{config::Config, state::AppState};
 /// Largest `/v1` and `/auth` request body; a waitlist signup is well under 1 KB.
 pub(crate) const MAX_BODY_BYTES: usize = 4096;
 /// Passkey bodies carry an attestation or assertion, which can run past 4 KiB.
-const MAX_PASSKEY_BODY_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_PASSKEY_BODY_BYTES: usize = 16 * 1024;
 /// 50 sign-up domains can pass 4 KiB.
-const MAX_ADMIN_BODY_BYTES: usize = 16 * 1024;
-const MAX_AUTOMATION_BODY_BYTES: usize = 32 * 1024;
+pub(crate) const MAX_ADMIN_BODY_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_AUTOMATION_BODY_BYTES: usize = 32 * 1024;
 /// A contact message, or a draft for AI writing help, of 5000 characters can pass 4 KiB.
 pub(crate) const MAX_CONTACT_BODY_BYTES: usize = 32 * 1024;
 /// A post group carries a body and media per platform, a post a thread of up to 26 posts;
 /// `/mcp` takes the same.
 pub(crate) const MAX_GROUP_BODY_BYTES: usize = 64 * 1024;
 /// A newsletter body of 20000 characters, each up to 4 bytes and some escaped.
-const MAX_NEWSLETTER_BODY_BYTES: usize = 128 * 1024;
+pub(crate) const MAX_NEWSLETTER_BODY_BYTES: usize = 128 * 1024;
 /// A bulk inbox change names up to 200 items, each a UUID: about 8 KB.
-const MAX_BULK_BODY_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_BULK_BODY_BYTES: usize = 16 * 1024;
 /// 2000 contacts with a handle, a name, an email and 20 tags each; the web app caps its CSV at
 /// 1 MB, which a JSON array can grow past.
-const MAX_CONTACTS_BODY_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_CONTACTS_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(OpenApi)]
 #[openapi(
@@ -135,35 +118,69 @@ fn api() -> OpenApiRouter<AppState> {
         .merge(ai_settings::api())
         .merge(ai_compose::api())
         .merge(stripe::api())
-        .merge(webhooks::api())
-        .merge(chat_channels::api())
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::webhooks::Doc::openapi(),
+        ))
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::chat_channels::Doc::openapi(),
+        ))
         .merge(connections::api())
         .merge(meta::api())
         .merge(pinterest::api())
         .merge(tiktok::api())
         .merge(telegram::api())
-        .merge(social_sets::api())
-        .merge(queue::api())
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::social_sets::Doc::openapi(),
+        ))
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::queue::Doc::openapi(),
+        ))
         .merge(posts::api())
         .merge(posts::groups_api())
-        .merge(subscribers::api())
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::subscribers::Doc::openapi(),
+        ))
         .merge(idempotency::api())
-        .merge(lists::api())
-        .merge(labels::api())
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::lists::Doc::openapi(),
+        ))
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::labels::Doc::openapi(),
+        ))
         .merge(library::media_api())
         .merge(uploads::api())
         .merge(library::snippets_api())
-        .merge(feeds::api())
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::feeds::Doc::openapi(),
+        ))
         .merge(inbox::api())
-        .merge(inbox_actions::api())
-        .merge(x_inbox::api())
-        .merge(youtube_inbox::api())
-        .merge(contacts::api())
-        .merge(broadcasts::api())
-        .merge(newsletters::api())
-        .merge(analytics::api())
-        .merge(views::api())
-        .merge(tasks::api())
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::inbox_actions::Doc::openapi(),
+        ))
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::x_inbox::Doc::openapi(),
+        ))
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::youtube_inbox::Doc::openapi(),
+        ))
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::contacts::Doc::openapi(),
+        ))
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::broadcasts::Doc::openapi(),
+        ))
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::newsletters::Doc::openapi(),
+        ))
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::analytics::Doc::openapi(),
+        ))
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::views::Doc::openapi(),
+        ))
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::tasks::Doc::openapi(),
+        ))
         .merge(automations::api())
 }
 

@@ -1,6 +1,7 @@
 //! Broadcasts of the current team: one DM to every reachable contact with a tag
 //! (`crate::broadcasts`). Members list and read them; owners and admins write, preview, send,
 //! cancel and read recipients. Like contacts, these routes take a session only.
+use crate::bridge::{Old, OldBody};
 use axum::{
     extract::{rejection::QueryRejection, Query, State},
     http::StatusCode,
@@ -12,11 +13,10 @@ use sea_orm::{ConnectionTrait, DbBackend, DbErr, QueryResult, Statement, Value};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use utoipa::{IntoParams, ToSchema};
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::numbered::{BroadcastId, ID_PARAM};
-use super::{
+use crate::controllers::numbered::{BroadcastId, ID_PARAM};
+use crate::controllers::{
     auth::{internal, Body, FromWeb},
     teams::InTeam,
     waitlist::{error, Error},
@@ -232,7 +232,7 @@ async fn shown(app: &AppState, team: Uuid, id: Uuid, status: StatusCode) -> Resp
     responses((status = 200, body = [Broadcast],
         headers(("x-total-count" = u64, description = "Every broadcast of the team, whether shown or not."))),
         (status = 401, body = Error)))]
-async fn list(State(app): State<AppState>, t: InTeam) -> Response {
+pub async fn list(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) -> Response {
     let sql = format!("{SELECT} ORDER BY b.created_at DESC, b.id DESC LIMIT $2");
     let found = async {
         let rows = app
@@ -269,16 +269,16 @@ async fn list(State(app): State<AppState>, t: InTeam) -> Response {
 #[utoipa::path(post, path = "/broadcasts", tag = "broadcasts", request_body = BroadcastInput,
     responses((status = 201, body = Broadcast), (status = 401, body = Error),
         (status = 403, body = Error), (status = 422, body = Error)))]
-async fn create(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    Body(input): Body<BroadcastInput>,
+pub async fn create(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    OldBody(Body(input)): OldBody<Body<BroadcastInput>>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
     }
-    if let Some(res) = super::billing::needs_automation(&app, t.team.id).await {
+    if let Some(res) = crate::controllers::billing::needs_automation(&app, t.team.id).await {
         return res;
     }
     let (name, text, tag, platform) = match checked(input) {
@@ -307,7 +307,11 @@ async fn create(
 #[utoipa::path(get, path = "/broadcasts/{id}", tag = "broadcasts", params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 200, body = Broadcast), (status = 401, body = Error),
         (status = 404, body = Error)))]
-async fn show(State(app): State<AppState>, t: InTeam, BroadcastId(id): BroadcastId) -> Response {
+pub async fn show(
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(BroadcastId(id)): Old<BroadcastId>,
+) -> Response {
     shown(&app, t.team.id, id, StatusCode::OK).await
 }
 
@@ -327,12 +331,12 @@ async fn refused(app: &AppState, team: Uuid, id: Uuid, code: &str) -> Response {
     responses((status = 200, body = Broadcast), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error)))]
-async fn update(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    BroadcastId(id): BroadcastId,
-    Body(input): Body<BroadcastInput>,
+pub async fn update(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(BroadcastId(id)): Old<BroadcastId>,
+    OldBody(Body(input)): OldBody<Body<BroadcastInput>>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -363,11 +367,11 @@ async fn update(
 #[utoipa::path(delete, path = "/broadcasts/{id}", tag = "broadcasts", params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error), (status = 409, body = Error)))]
-async fn destroy(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    BroadcastId(id): BroadcastId,
+pub async fn destroy(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(BroadcastId(id)): Old<BroadcastId>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -399,11 +403,11 @@ async fn preview_of(app: &AppState, team: Uuid, id: Uuid) -> Result<Option<Previ
     params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 200, body = Preview), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error)))]
-async fn preview(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    BroadcastId(id): BroadcastId,
+pub async fn preview(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(BroadcastId(id)): Old<BroadcastId>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -429,17 +433,17 @@ async fn preview(
     responses((status = 200, body = Broadcast), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error), (status = 429, body = Error)))]
-async fn send(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    BroadcastId(id): BroadcastId,
-    Body(input): Body<SendInput>,
+pub async fn send(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(BroadcastId(id)): Old<BroadcastId>,
+    OldBody(Body(input)): OldBody<Body<SendInput>>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
     }
-    if let Some(res) = super::billing::needs_automation(&app, t.team.id).await {
+    if let Some(res) = crate::controllers::billing::needs_automation(&app, t.team.id).await {
         return res;
     }
     let team = t.team.id;
@@ -475,11 +479,11 @@ async fn send(
     params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 200, body = Broadcast), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error)))]
-async fn cancel(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    BroadcastId(id): BroadcastId,
+pub async fn cancel(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(BroadcastId(id)): Old<BroadcastId>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -499,11 +503,11 @@ async fn cancel(
     params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 200, body = Broadcast), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error)))]
-async fn resume(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    BroadcastId(id): BroadcastId,
+pub async fn resume(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(BroadcastId(id)): Old<BroadcastId>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -523,11 +527,11 @@ async fn resume(
     params(("id" = String, Path, description = ID_PARAM), RecipientQuery),
     responses((status = 200, body = RecipientPage), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
-async fn recipients(
-    State(app): State<AppState>,
-    t: InTeam,
-    BroadcastId(id): BroadcastId,
-    q: Result<Query<RecipientQuery>, QueryRejection>,
+pub async fn recipients(
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(BroadcastId(id)): Old<BroadcastId>,
+    Old(q): Old<Result<Query<RecipientQuery>, QueryRejection>>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -583,65 +587,12 @@ async fn recipients(
     }
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(list, create))
-        .routes(routes!(show, update, destroy))
-        .routes(routes!(preview))
-        .routes(routes!(send))
-        .routes(routes!(cancel))
-        .routes(routes!(resume))
-        .routes(routes!(recipients))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{v1, Route};
-    vec![
-        Route::get("/v1/broadcasts", v1(super::MAX_CONTACT_BODY_BYTES), list),
-        Route::get(
-            "/v1/broadcasts/{id}",
-            v1(super::MAX_CONTACT_BODY_BYTES),
-            show,
-        ),
-        Route::get(
-            "/v1/broadcasts/{id}/recipients",
-            v1(super::MAX_CONTACT_BODY_BYTES),
-            recipients,
-        ),
-        Route::post("/v1/broadcasts", v1(super::MAX_CONTACT_BODY_BYTES), create),
-        Route::put(
-            "/v1/broadcasts/{id}",
-            v1(super::MAX_CONTACT_BODY_BYTES),
-            update,
-        ),
-        Route::delete(
-            "/v1/broadcasts/{id}",
-            v1(super::MAX_CONTACT_BODY_BYTES),
-            destroy,
-        ),
-        Route::post(
-            "/v1/broadcasts/{id}/preview",
-            v1(super::MAX_CONTACT_BODY_BYTES),
-            preview,
-        ),
-        Route::post(
-            "/v1/broadcasts/{id}/send",
-            v1(super::MAX_CONTACT_BODY_BYTES),
-            send,
-        ),
-        Route::post(
-            "/v1/broadcasts/{id}/cancel",
-            v1(super::MAX_CONTACT_BODY_BYTES),
-            cancel,
-        ),
-        Route::post(
-            "/v1/broadcasts/{id}/resume",
-            v1(super::MAX_CONTACT_BODY_BYTES),
-            resume,
-        ),
-    ]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(
+    list, create, show, update, destroy, preview, send, cancel, resume, recipients
+))]
+pub struct Doc;
 
 #[cfg(test)]
 mod tests {

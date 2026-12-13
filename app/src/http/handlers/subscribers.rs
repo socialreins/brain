@@ -6,6 +6,7 @@
 //! `POST /public/newsletter/unsubscribe` takes the token of a newsletter's unsubscribe links
 //! (`crate::newsletters`) and sets `unsubscribed_at`, which keeps the address out of every send
 //! until the person signs up again and confirms.
+use crate::bridge::Old;
 use axum::{
     extract::{rejection::QueryRejection, FromRequest, Path, Query, Request, State},
     http::StatusCode,
@@ -20,10 +21,9 @@ use sea_orm::{
 use serde::{Deserialize, Serialize};
 use socialreins_core::{email, token};
 use utoipa::ToSchema;
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::{
+use crate::controllers::{
     auth::{internal, FromWeb},
     teams::InTeam,
     waitlist::{error, rejected, Error, Status, VerifyBody},
@@ -96,9 +96,9 @@ fn reply(status: StatusCode, code: &str) -> Response {
     responses((status = 200, body = Status), (status = 400, body = Error),
         (status = 404, body = Error), (status = 413, body = Error), (status = 415, body = Error),
         (status = 422, body = Error), (status = 429, body = Error), (status = 500, body = Error)))]
-async fn subscribe(
-    State(app): State<AppState>,
-    ClientIp(ip): ClientIp,
+pub async fn subscribe(
+    Old(State(app)): Old<State<AppState>>,
+    Old(ClientIp(ip)): Old<ClientIp>,
     Path(code): Path<String>,
     request: Request,
 ) -> Response {
@@ -256,7 +256,11 @@ async fn unclaim(app: &AppState, secret: &str) {
     responses((status = 200, body = Confirmed), (status = 400, body = Error),
         (status = 413, body = Error), (status = 415, body = Error), (status = 422, body = Error),
         (status = 429, body = Error), (status = 500, body = Error)))]
-async fn verify(State(app): State<AppState>, ClientIp(ip): ClientIp, request: Request) -> Response {
+pub async fn verify(
+    Old(State(app)): Old<State<AppState>>,
+    Old(ClientIp(ip)): Old<ClientIp>,
+    request: Request,
+) -> Response {
     if !app.waitlist_limiter.allow(&app.db, ip).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
@@ -290,7 +294,7 @@ async fn verify(State(app): State<AppState>, ClientIp(ip): ClientIp, request: Re
 }
 
 #[derive(Deserialize)]
-struct UnsubscribeQuery {
+pub struct UnsubscribeQuery {
     token: Option<String>,
 }
 
@@ -306,10 +310,10 @@ struct UnsubscribeQuery {
     responses((status = 200, body = Status), (status = 400, body = Error),
         (status = 413, body = Error), (status = 415, body = Error), (status = 422, body = Error),
         (status = 429, body = Error), (status = 500, body = Error)))]
-async fn unsubscribe(
-    State(app): State<AppState>,
-    ClientIp(ip): ClientIp,
-    query: Result<Query<UnsubscribeQuery>, QueryRejection>,
+pub async fn unsubscribe(
+    Old(State(app)): Old<State<AppState>>,
+    Old(ClientIp(ip)): Old<ClientIp>,
+    Old(query): Old<Result<Query<UnsubscribeQuery>, QueryRejection>>,
     request: Request,
 ) -> Response {
     if !app.unsubscribe_limiter.allow(&app.db, ip).await {
@@ -338,7 +342,7 @@ async fn unsubscribe(
 #[utoipa::path(get, path = "/subscribers", tag = "teams",
     responses((status = 200, body = Subscribers), (status = 401, body = Error),
         (status = 403, body = Error)))]
-async fn list(State(app): State<AppState>, t: InTeam) -> Response {
+pub async fn list(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
@@ -380,10 +384,10 @@ async fn list(State(app): State<AppState>, t: InTeam) -> Response {
     params(("id" = Uuid, Path)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-async fn remove(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
+pub async fn remove(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
     Path(id): Path<Uuid>,
 ) -> Response {
     if !t.role.manages() {
@@ -401,23 +405,7 @@ async fn remove(
     }
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(subscribe))
-        .routes(routes!(verify))
-        .routes(routes!(unsubscribe))
-        .routes(routes!(list))
-        .routes(routes!(remove))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, V1};
-    vec![
-        Route::get("/v1/subscribers", V1, list),
-        Route::post("/v1/public/pages/{code}/subscribe", V1, subscribe),
-        Route::post("/v1/public/newsletter/verify", V1, verify),
-        Route::post("/v1/public/newsletter/unsubscribe", V1, unsubscribe),
-        Route::delete("/v1/subscribers/{id}", V1, remove),
-    ]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(subscribe, verify, unsubscribe, list, remove))]
+pub struct Doc;

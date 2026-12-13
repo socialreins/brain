@@ -641,7 +641,7 @@ fn url_of(remote_id: &str) -> Option<String> {
 }
 
 /// Each contact's tags, by name.
-pub(super) async fn tags_of(
+pub(crate) async fn tags_of(
     db: &impl ConnectionTrait,
     contacts: impl IntoIterator<Item = Uuid>,
 ) -> Result<HashMap<Uuid, Vec<String>>, DbErr> {
@@ -937,7 +937,7 @@ async fn post_context(
     Ok((by_post, by_root))
 }
 
-pub(super) async fn items_json(
+pub(crate) async fn items_json(
     db: &impl ConnectionTrait,
     rows: Vec<inbox_items::Model>,
     human_agent: bool,

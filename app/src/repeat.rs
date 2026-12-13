@@ -243,7 +243,7 @@ async fn copy(
     };
     let made = posts::Entity::insert(copy).exec_with_returning(txn).await?;
     // The series keeps its labels: the copy is made by the scheduler, not by a person's edit.
-    crate::controllers::labels::copy(txn, from, made.id).await
+    crate::http::handlers::labels::copy(txn, from, made.id).await
 }
 
 #[cfg(test)]

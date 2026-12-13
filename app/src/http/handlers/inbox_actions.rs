@@ -2,6 +2,7 @@
 //! repost, follow, mute, block, hide a reply, delete our reply, report. Confirmed in the body and
 //! logged. Members like, repost, follow and mute; owners and admins block, hide, delete a reply
 //! and report.
+use crate::bridge::{Old, OldBody};
 use axum::{
     extract::State,
     http::StatusCode,
@@ -16,11 +17,10 @@ use sea_orm::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use utoipa::ToSchema;
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::numbered::{ItemId, ID_PARAM};
-use super::{
+use crate::controllers::numbered::{ItemId, ID_PARAM};
+use crate::controllers::{
     auth::{internal, Body, FromWeb},
     teams::InTeam,
     waitlist::error,
@@ -126,7 +126,11 @@ fn failed(e: &InboxError) -> Response {
     params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 200, body = Actions), (status = 401, body = crate::controllers::waitlist::Error),
         (status = 404, body = crate::controllers::waitlist::Error)))]
-async fn list(State(app): State<AppState>, t: InTeam, ItemId(id): ItemId) -> Response {
+pub async fn list(
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(ItemId(id)): Old<ItemId>,
+) -> Response {
     if !app.live_limiter.hit(&app.db, t.current.0.id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
@@ -190,12 +194,12 @@ async fn list(State(app): State<AppState>, t: InTeam, ItemId(id): ItemId) -> Res
     responses((status = 200, body = ActionDone), (status = 401, body = crate::controllers::waitlist::Error),
         (status = 403, body = crate::controllers::waitlist::Error), (status = 404, body = crate::controllers::waitlist::Error),
         (status = 422, body = crate::controllers::waitlist::Error), (status = 429, body = crate::controllers::waitlist::Error)))]
-async fn act(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    ItemId(id): ItemId,
-    Body(input): Body<ActionInput>,
+pub async fn act(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(ItemId(id)): Old<ItemId>,
+    OldBody(Body(input)): OldBody<Body<ActionInput>>,
 ) -> Response {
     if input.action.manages() && !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
@@ -307,15 +311,7 @@ async fn act(
     }
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(list, act))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, V1};
-    vec![
-        Route::get("/v1/inbox-items/{id}/actions", V1, list),
-        Route::post("/v1/inbox-items/{id}/actions", V1, act),
-    ]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(list, act))]
+pub struct Doc;

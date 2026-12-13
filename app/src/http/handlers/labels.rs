@@ -7,6 +7,7 @@
 //! everywhere. Labels are a table of their own, so none of this writes to a post: a label made,
 //! renamed, recoloured or deleted changes no post's text, time or status, and a label on a
 //! post changes nothing about how it publishes.
+use crate::bridge::{Old, OldBody};
 use std::collections::HashMap;
 
 use axum::{
@@ -21,10 +22,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use socialreins_core::team::name_up_to;
 use utoipa::ToSchema;
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::{
+use crate::controllers::{
     api_tokens::{refuses_set_token, Actor},
     auth::{internal, Body},
     idempotency::IDEMPOTENCY,
@@ -177,7 +177,7 @@ pub(crate) async fn copy(db: &impl ConnectionTrait, from: Uuid, to: Uuid) -> Res
 #[utoipa::path(get, path = "/labels", tag = "labels",
     security(("session" = []), ("api_token" = [])),
     responses((status = 200, body = Vec<Label>), (status = 401, body = Error)))]
-async fn index(State(app): State<AppState>, a: Actor) -> Response {
+pub async fn index(Old(State(app)): Old<State<AppState>>, Old(a): Old<Actor>) -> Response {
     list_labels(&app, &a).await
 }
 
@@ -221,7 +221,11 @@ fn refuses_member(a: &Actor) -> Option<Response> {
     params(("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 201, body = Label), (status = 401, body = Error),
         (status = 403, body = Error), (status = 409, body = Error), (status = 422, body = Error)))]
-async fn create(State(app): State<AppState>, a: Actor, Body(input): Body<LabelInput>) -> Response {
+pub async fn create(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    OldBody(Body(input)): OldBody<Body<LabelInput>>,
+) -> Response {
     if let Some(res) = refuses_member(&a) {
         return res;
     }
@@ -283,11 +287,11 @@ async fn create(State(app): State<AppState>, a: Actor, Body(input): Body<LabelIn
     responses((status = 200, body = Label), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error)))]
-async fn update(
-    State(app): State<AppState>,
-    a: Actor,
+pub async fn update(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
     Path(id): Path<Uuid>,
-    Body(input): Body<LabelInput>,
+    OldBody(Body(input)): OldBody<Body<LabelInput>>,
 ) -> Response {
     if let Some(res) = refuses_member(&a) {
         return res;
@@ -338,7 +342,11 @@ async fn update(
     params(("id" = Uuid, Path), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-async fn destroy(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>) -> Response {
+pub async fn destroy(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Path(id): Path<Uuid>,
+) -> Response {
     if let Some(res) = refuses_member(&a) {
         return res;
     }
@@ -361,13 +369,13 @@ async fn destroy(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>) ->
 #[utoipa::path(put, path = "/posts/{id}/labels", tag = "labels",
     security(("session" = []), ("api_token" = [])), request_body = PostLabels,
     params(("id" = String, Path, description = ID_PARAM), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
-    responses((status = 200, body = super::posts::Post), (status = 401, body = Error),
+    responses((status = 200, body = crate::controllers::posts::Post), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
-async fn put_post_labels(
-    State(app): State<AppState>,
-    a: Actor,
-    PostId(id): PostId,
-    Body(input): Body<PostLabels>,
+pub async fn put_post_labels(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Old(PostId(id)): Old<PostId>,
+    OldBody(Body(input)): OldBody<Body<PostLabels>>,
 ) -> Response {
     let done = async {
         let txn = app.db.begin().await?;
@@ -388,21 +396,7 @@ async fn put_post_labels(
     }
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(index, create))
-        .routes(routes!(update, destroy))
-        .routes(routes!(put_post_labels))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, V1};
-    vec![
-        Route::get("/v1/labels", V1, index),
-        Route::post("/v1/labels", V1, create),
-        Route::put("/v1/labels/{id}", V1, update),
-        Route::delete("/v1/labels/{id}", V1, destroy),
-        Route::put("/v1/posts/{id}/labels", V1, put_post_labels),
-    ]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(index, create, update, destroy, put_post_labels))]
+pub struct Doc;

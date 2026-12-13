@@ -8,6 +8,7 @@
 //! `Idempotency-Key` header (see `idempotency`). On a network with playlists a list is also a
 //! playlist of each account its posts publish on (`crate::playlists`): `playlists` of a list and
 //! of each `lists` entry of a post say how that stands.
+use crate::bridge::{Old, OldBody};
 use std::collections::HashMap;
 
 use axum::{
@@ -25,11 +26,10 @@ use sea_orm::{
 use serde::{Deserialize, Serialize};
 use socialreins_core::team;
 use utoipa::ToSchema;
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::numbered::{AccountParam, ListId, PostParam, ID_PARAM};
-use super::{
+use crate::controllers::numbered::{AccountParam, ListId, PostParam, ID_PARAM};
+use crate::controllers::{
     api_tokens::Actor,
     auth::{internal, Body},
     connections::live_sets,
@@ -452,7 +452,7 @@ async fn detail_reply(app: &AppState, a: &Actor, id: Uuid, what: &str) -> Respon
 #[utoipa::path(get, path = "/lists", tag = "lists",
     security(("session" = []), ("api_token" = [])),
     responses((status = 200, body = [PostList]), (status = 401, body = Error)))]
-async fn list(State(app): State<AppState>, a: Actor) -> Response {
+pub async fn list(Old(State(app)): Old<State<AppState>>, Old(a): Old<Actor>) -> Response {
     list_lists(&app, &a).await
 }
 
@@ -477,7 +477,11 @@ pub async fn list_lists(app: &AppState, a: &Actor) -> Response {
     params(("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 201, body = ListDetail), (status = 401, body = Error),
         (status = 403, body = Error), (status = 422, body = Error)))]
-async fn create(State(app): State<AppState>, a: Actor, Body(input): Body<ListInput>) -> Response {
+pub async fn create(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    OldBody(Body(input)): OldBody<Body<ListInput>>,
+) -> Response {
     create_list(&app, &a, input).await
 }
 
@@ -536,7 +540,11 @@ pub async fn create_list(app: &AppState, a: &Actor, input: ListInput) -> Respons
     security(("session" = []), ("api_token" = [])), params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 200, body = ListDetail), (status = 401, body = Error),
         (status = 404, body = Error)))]
-async fn show(State(app): State<AppState>, a: Actor, ListId(id): ListId) -> Response {
+pub async fn show(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Old(ListId(id)): Old<ListId>,
+) -> Response {
     get_list(&app, &a, id).await
 }
 
@@ -557,11 +565,11 @@ fn may_edit(a: &Actor, l: &post_lists::Model) -> bool {
     params(("id" = String, Path, description = ID_PARAM), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 200, body = ListDetail), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
-async fn rename(
-    State(app): State<AppState>,
-    a: Actor,
-    ListId(id): ListId,
-    Body(input): Body<ListEdit>,
+pub async fn rename(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Old(ListId(id)): Old<ListId>,
+    OldBody(Body(input)): OldBody<Body<ListEdit>>,
 ) -> Response {
     let done = async {
         let Some(l) = find(&app.db, &a, id, false).await? else {
@@ -612,11 +620,11 @@ async fn rename(
     params(("id" = String, Path, description = ID_PARAM), ("account_id" = Uuid, Path), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 200, body = ListDetail), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error)))]
-async fn retry_playlist(
-    State(app): State<AppState>,
-    a: Actor,
-    ListId(id): ListId,
-    AccountParam(account): AccountParam,
+pub async fn retry_playlist(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Old(ListId(id)): Old<ListId>,
+    Old(AccountParam(account)): Old<AccountParam>,
 ) -> Response {
     let done = async {
         match find(&app.db, &a, id, false).await? {
@@ -652,7 +660,11 @@ async fn retry_playlist(
     params(("id" = String, Path, description = ID_PARAM), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-async fn destroy(State(app): State<AppState>, a: Actor, ListId(id): ListId) -> Response {
+pub async fn destroy(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Old(ListId(id)): Old<ListId>,
+) -> Response {
     let done = async {
         let Some(l) = find(&app.db, &a, id, false).await? else {
             return Ok(Err(not_found()));
@@ -685,11 +697,11 @@ async fn destroy(State(app): State<AppState>, a: Actor, ListId(id): ListId) -> R
     params(("id" = String, Path, description = ID_PARAM), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 200, body = ListDetail), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
-async fn add(
-    State(app): State<AppState>,
-    a: Actor,
-    ListId(id): ListId,
-    Body(input): Body<AddPost>,
+pub async fn add(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Old(ListId(id)): Old<ListId>,
+    OldBody(Body(input)): OldBody<Body<AddPost>>,
 ) -> Response {
     add_post(&app, &a, id, input).await
 }
@@ -720,11 +732,11 @@ pub async fn add_post(app: &AppState, a: &Actor, id: Uuid, input: AddPost) -> Re
     params(("id" = String, Path, description = ID_PARAM), ("post_id" = Uuid, Path), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-async fn remove(
-    State(app): State<AppState>,
-    a: Actor,
-    ListId(id): ListId,
-    PostParam(post_id): PostParam,
+pub async fn remove(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Old(ListId(id)): Old<ListId>,
+    Old(PostParam(post_id)): Old<PostParam>,
 ) -> Response {
     remove_post(&app, &a, id, post_id).await
 }
@@ -762,11 +774,11 @@ pub async fn remove_post(app: &AppState, a: &Actor, id: Uuid, post_id: Uuid) -> 
     params(("id" = String, Path, description = ID_PARAM), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 200, body = ListDetail), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
-async fn reorder(
-    State(app): State<AppState>,
-    a: Actor,
-    ListId(id): ListId,
-    Body(input): Body<Order>,
+pub async fn reorder(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Old(ListId(id)): Old<ListId>,
+    OldBody(Body(input)): OldBody<Body<Order>>,
 ) -> Response {
     reorder_list(&app, &a, id, input).await
 }
@@ -803,32 +815,17 @@ pub async fn reorder_list(app: &AppState, a: &Actor, id: Uuid, input: Order) -> 
     }
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(list, create))
-        .routes(routes!(show, rename, destroy))
-        .routes(routes!(add))
-        .routes(routes!(remove))
-        .routes(routes!(reorder))
-        .routes(routes!(retry_playlist))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, V1};
-    vec![
-        Route::get("/v1/lists", V1, list),
-        Route::get("/v1/lists/{id}", V1, show),
-        Route::post("/v1/lists", V1, create),
-        Route::patch("/v1/lists/{id}", V1, rename),
-        Route::post(
-            "/v1/lists/{id}/playlists/{account_id}/retry",
-            V1,
-            retry_playlist,
-        ),
-        Route::delete("/v1/lists/{id}", V1, destroy),
-        Route::post("/v1/lists/{id}/posts", V1, add),
-        Route::delete("/v1/lists/{id}/posts/{post_id}", V1, remove),
-        Route::put("/v1/lists/{id}/order", V1, reorder),
-    ]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(
+    list,
+    create,
+    show,
+    rename,
+    retry_playlist,
+    destroy,
+    add,
+    remove,
+    reorder
+))]
+pub struct Doc;

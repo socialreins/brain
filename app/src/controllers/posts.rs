@@ -35,14 +35,16 @@ use super::{
     auth::{internal, Body},
     connections::live_sets,
     idempotency::IDEMPOTENCY,
-    labels::{self, labels_of, Label},
     library,
-    lists::{self, lists_of, ListRef},
-    queue,
     waitlist::{error, Error},
 };
 use crate::{
     connectors::{meta, pinterest, tiktok, youtube},
+    http::handlers::{
+        labels::{self, labels_of, Label},
+        lists::{self, lists_of, ListRef},
+        queue,
+    },
     media::Probed,
     metrics,
     models::{

@@ -5,6 +5,7 @@
 //! them and writes their notes and tags, as with inbox items; owners and admins delete one.
 //! `opted_out` keeps a contact out of broadcasts (`crate::broadcasts`). Like the inbox,
 //! these routes take a session only.
+use crate::bridge::{Old, OldBody};
 use std::collections::HashSet;
 
 use axum::{
@@ -22,12 +23,11 @@ use sea_orm::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use utoipa::{IntoParams, ToSchema};
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::numbered::{ContactId, ID_PARAM};
+use crate::controllers::numbered::{ContactId, ID_PARAM};
 
-use super::{
+use crate::controllers::{
     auth::{internal, Body, FromWeb},
     billing::plan_limit,
     inbox::{items_json, tags_of, Item},
@@ -274,10 +274,10 @@ pub fn contacts_sql(team: Uuid, n: &Narrow<'_>, limit: u64) -> Statement {
 #[utoipa::path(get, path = "/contacts", tag = "contacts", params(ContactQuery),
     responses((status = 200, body = ContactPage), (status = 401, body = Error),
         (status = 422, body = Error)))]
-async fn list(
-    State(app): State<AppState>,
-    t: InTeam,
-    q: Result<Query<ContactQuery>, QueryRejection>,
+pub async fn list(
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(q): Old<Result<Query<ContactQuery>, QueryRejection>>,
 ) -> Response {
     let bad = || reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
     let Ok(Query(q)) = q else {
@@ -343,7 +343,11 @@ async fn list(
 #[utoipa::path(get, path = "/contacts/{id}", tag = "contacts", params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 200, body = ContactDetail), (status = 401, body = Error),
         (status = 404, body = Error)))]
-async fn show(State(app): State<AppState>, t: InTeam, ContactId(id): ContactId) -> Response {
+pub async fn show(
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(ContactId(id)): Old<ContactId>,
+) -> Response {
     let found = async {
         let Some(contact) = find(&app.db, t.team.id, id).await? else {
             return Ok(None);
@@ -385,12 +389,12 @@ fn checked_tags(raw: &[String]) -> Option<Vec<String>> {
     params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 200, body = Contact), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
-async fn change(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    ContactId(id): ContactId,
-    Body(input): Body<ContactChange>,
+pub async fn change(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(ContactId(id)): Old<ContactId>,
+    OldBody(Body(input)): OldBody<Body<ContactChange>>,
 ) -> Response {
     // Opting someone back in widens who a broadcast reaches.
     if input.opted_out == Some(false) && !t.role.manages() {
@@ -455,11 +459,11 @@ async fn change(
 #[utoipa::path(delete, path = "/contacts/{id}", tag = "contacts", params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-async fn destroy(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    ContactId(id): ContactId,
+pub async fn destroy(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(ContactId(id)): Old<ContactId>,
 ) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
@@ -476,7 +480,7 @@ async fn destroy(
 /// The tags the team's contacts have, the most used first, then by name.
 #[utoipa::path(get, path = "/contact-tags", tag = "contacts",
     responses((status = 200, body = [TagCount]), (status = 401, body = Error)))]
-async fn tags(State(app): State<AppState>, t: InTeam) -> Response {
+pub async fn tags(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) -> Response {
     let sql = "SELECT t.tag, count(*) AS count FROM contact_tags t \
                JOIN contacts c ON c.id = t.contact_id WHERE c.team_id = $1 \
                GROUP BY t.tag ORDER BY count DESC, t.tag";
@@ -750,11 +754,11 @@ async fn import_rows(
     responses((status = 200, body = ImportSummary), (status = 401, body = Error),
         (status = 402, body = Error), (status = 403, body = Error),
         (status = 422, body = Error), (status = 429, body = Error)))]
-async fn import(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    Body(body): Body<ContactImport>,
+pub async fn import(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    OldBody(Body(body)): OldBody<Body<ContactImport>>,
 ) -> Response {
     if body.rows.len() > MAX_IMPORT {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "too_many_rows");
@@ -769,42 +773,10 @@ async fn import(
     }
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(list))
-        .routes(routes!(import))
-        .routes(routes!(show, change, destroy))
-        .routes(routes!(tags))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{v1, Route};
-    vec![
-        Route::get("/v1/contacts", v1(super::MAX_CONTACTS_BODY_BYTES), list),
-        Route::get(
-            "/v1/contacts/{id}",
-            v1(super::MAX_CONTACTS_BODY_BYTES),
-            show,
-        ),
-        Route::get("/v1/contact-tags", v1(super::MAX_CONTACTS_BODY_BYTES), tags),
-        Route::patch(
-            "/v1/contacts/{id}",
-            v1(super::MAX_CONTACTS_BODY_BYTES),
-            change,
-        ),
-        Route::delete(
-            "/v1/contacts/{id}",
-            v1(super::MAX_CONTACTS_BODY_BYTES),
-            destroy,
-        ),
-        Route::post(
-            "/v1/contacts/import",
-            v1(super::MAX_CONTACTS_BODY_BYTES),
-            import,
-        ),
-    ]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(list, show, change, destroy, tags, import))]
+pub struct Doc;
 
 #[cfg(test)]
 mod tests {

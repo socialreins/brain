@@ -1,5 +1,6 @@
 //! Analytics of the current team: the metrics `metrics.rs` keeps for published posts, summed
 //! over a range of days. Any member reads it, and so does a token (a set token for its set).
+use crate::bridge::Old;
 use std::collections::{BTreeMap, HashMap};
 
 use axum::{
@@ -16,10 +17,9 @@ use sea_orm::{
 };
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::{
+use crate::controllers::{
     api_tokens::Actor,
     auth::internal,
     posts::{self, Post},
@@ -131,10 +131,10 @@ fn range(q: &AnalyticsQuery) -> Option<(NaiveDate, NaiveDate)> {
     security(("session" = []), ("api_token" = [])), params(AnalyticsQuery),
     responses((status = 200, body = Analytics), (status = 401, body = Error),
         (status = 422, body = Error)))]
-async fn show(
-    State(app): State<AppState>,
-    a: Actor,
-    q: Result<Query<AnalyticsQuery>, QueryRejection>,
+pub async fn show(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Old(q): Old<Result<Query<AnalyticsQuery>, QueryRejection>>,
 ) -> Response {
     let Ok(Query(q)) = q else {
         return error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query").into_response();
@@ -369,10 +369,10 @@ fn best_slots(rows: &[(DateTime<Utc>, f64)], zone: Tz) -> Vec<Slot> {
     security(("session" = []), ("api_token" = [])), params(BestTimesQuery),
     responses((status = 200, body = BestTimes), (status = 401, body = Error),
         (status = 422, body = Error)))]
-async fn best_times(
-    State(app): State<AppState>,
-    a: Actor,
-    q: Result<Query<BestTimesQuery>, QueryRejection>,
+pub async fn best_times(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Old(q): Old<Result<Query<BestTimesQuery>, QueryRejection>>,
 ) -> Response {
     let Ok(Query(q)) = q else {
         return error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query").into_response();
@@ -453,20 +453,10 @@ async fn best_times(
     .into_response()
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(show))
-        .routes(routes!(best_times))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, V1};
-    vec![
-        Route::get("/v1/analytics", V1, show),
-        Route::get("/v1/analytics/best-times", V1, best_times),
-    ]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(show, best_times))]
+pub struct Doc;
 
 #[cfg(test)]
 mod tests {

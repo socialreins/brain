@@ -2,6 +2,7 @@
 //! social set (`crate::feeds`). A feed posts on its own, so only owners, admins and full tokens
 //! write them; every member and a read-only token read. A set token sees and writes its own
 //! set's feeds only. Creates take a per-team advisory lock, so the cap holds.
+use crate::bridge::{Old, OldBody};
 use axum::{
     extract::{Path, State},
     http::StatusCode,
@@ -17,10 +18,9 @@ use sea_orm::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use utoipa::ToSchema;
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::{
+use crate::controllers::{
     api_tokens::Actor,
     auth::{internal, Body},
     idempotency::IDEMPOTENCY,
@@ -216,7 +216,7 @@ async fn checked(
 #[utoipa::path(get, path = "/feeds", tag = "feeds",
     security(("session" = []), ("api_token" = [])),
     responses((status = 200, body = [Feed]), (status = 401, body = Error)))]
-async fn index(State(app): State<AppState>, a: Actor) -> Response {
+pub async fn index(Old(State(app)): Old<State<AppState>>, Old(a): Old<Actor>) -> Response {
     list_feeds(&app, &a).await
 }
 
@@ -243,7 +243,11 @@ pub async fn list_feeds(app: &AppState, a: &Actor) -> Response {
     params(("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 201, body = Feed), (status = 401, body = Error),
         (status = 403, body = Error), (status = 422, body = Error)))]
-async fn create(State(app): State<AppState>, a: Actor, Body(input): Body<FeedInput>) -> Response {
+pub async fn create(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    OldBody(Body(input)): OldBody<Body<FeedInput>>,
+) -> Response {
     add_feed(&app, &a, input).await
 }
 
@@ -314,7 +318,11 @@ pub async fn add_feed(app: &AppState, a: &Actor, input: FeedInput) -> Response {
     security(("session" = []), ("api_token" = [])),
     responses((status = 200, body = Feed), (status = 401, body = Error),
         (status = 404, body = Error)))]
-async fn show(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>) -> Response {
+pub async fn show(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Path(id): Path<Uuid>,
+) -> Response {
     match find(&app.db, &a, id).await {
         Ok(Some(f)) => Json(feed_json(f)).into_response(),
         Ok(None) => not_found(),
@@ -329,11 +337,11 @@ async fn show(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>) -> Re
     security(("session" = []), ("api_token" = [])), request_body = FeedInput,
     responses((status = 200, body = Feed), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
-async fn update(
-    State(app): State<AppState>,
-    a: Actor,
+pub async fn update(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
     Path(id): Path<Uuid>,
-    Body(input): Body<FeedInput>,
+    OldBody(Body(input)): OldBody<Body<FeedInput>>,
 ) -> Response {
     if !a.role.manages() {
         return forbidden();
@@ -390,7 +398,11 @@ async fn update(
     security(("session" = []), ("api_token" = [])),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-async fn destroy(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>) -> Response {
+pub async fn destroy(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Path(id): Path<Uuid>,
+) -> Response {
     remove_feed(&app, &a, id).await
 }
 
@@ -416,7 +428,11 @@ pub async fn remove_feed(app: &AppState, a: &Actor, id: Uuid) -> Response {
     security(("session" = []), ("api_token" = [])),
     responses((status = 200, body = Feed), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 429, body = Error)))]
-async fn check(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>) -> Response {
+pub async fn check(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Path(id): Path<Uuid>,
+) -> Response {
     if !a.role.manages() {
         return forbidden();
     }
@@ -436,26 +452,7 @@ async fn check(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>) -> R
     done.await.unwrap_or_else(|e| internal(e, "feed check"))
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(index, create))
-        .routes(routes!(show, update, destroy))
-        .routes(routes!(check))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{v1, Route};
-    vec![
-        Route::get("/v1/feeds", v1(super::MAX_CONTACT_BODY_BYTES), index),
-        Route::get("/v1/feeds/{id}", v1(super::MAX_CONTACT_BODY_BYTES), show),
-        Route::post("/v1/feeds", v1(super::MAX_CONTACT_BODY_BYTES), create),
-        Route::put("/v1/feeds/{id}", v1(super::MAX_CONTACT_BODY_BYTES), update),
-        Route::delete("/v1/feeds/{id}", v1(super::MAX_CONTACT_BODY_BYTES), destroy),
-        Route::post(
-            "/v1/feeds/{id}/check",
-            v1(super::MAX_CONTACT_BODY_BYTES),
-            check,
-        ),
-    ]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(index, create, show, update, destroy, check))]
+pub struct Doc;

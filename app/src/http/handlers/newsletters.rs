@@ -1,6 +1,7 @@
 //! Newsletters of the current team: one email to every confirmed subscriber who did not
 //! unsubscribe (`crate::newsletters`). Owners and admins only, reads included, and like
 //! broadcasts these routes take a session only.
+use crate::bridge::{Old, OldBody};
 use axum::{
     extract::State,
     http::StatusCode,
@@ -13,11 +14,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use socialreins_core::token;
 use utoipa::ToSchema;
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::numbered::{NewsletterId, ID_PARAM};
-use super::{
+use crate::controllers::numbered::{NewsletterId, ID_PARAM};
+use crate::controllers::{
     auth::{internal, Body, FromWeb},
     teams::InTeam,
     waitlist::{error, Error},
@@ -172,7 +172,7 @@ async fn refused(app: &AppState, team: Uuid, id: Uuid, code: &str) -> Response {
     responses((status = 200, body = [Newsletter],
         headers(("x-total-count" = u64, description = "Every newsletter of the team, whether shown or not."))),
         (status = 401, body = Error), (status = 403, body = Error)))]
-async fn list(State(app): State<AppState>, t: InTeam) -> Response {
+pub async fn list(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) -> Response {
     if !t.role.manages() {
         return forbidden();
     }
@@ -212,16 +212,16 @@ async fn list(State(app): State<AppState>, t: InTeam) -> Response {
 #[utoipa::path(post, path = "/newsletters", tag = "newsletters", request_body = NewsletterInput,
     responses((status = 201, body = Newsletter), (status = 401, body = Error),
         (status = 403, body = Error), (status = 422, body = Error)))]
-async fn create(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    Body(input): Body<NewsletterInput>,
+pub async fn create(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    OldBody(Body(input)): OldBody<Body<NewsletterInput>>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
     }
-    if let Some(res) = super::billing::needs_automation(&app, t.team.id).await {
+    if let Some(res) = crate::controllers::billing::needs_automation(&app, t.team.id).await {
         return res;
     }
     let (subject, body) = match newsletters::checked(&input.subject, &input.body) {
@@ -248,7 +248,11 @@ async fn create(
 #[utoipa::path(get, path = "/newsletters/{id}", tag = "newsletters", params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 200, body = Newsletter), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error)))]
-async fn show(State(app): State<AppState>, t: InTeam, NewsletterId(id): NewsletterId) -> Response {
+pub async fn show(
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(NewsletterId(id)): Old<NewsletterId>,
+) -> Response {
     if !t.role.manages() {
         return forbidden();
     }
@@ -262,12 +266,12 @@ async fn show(State(app): State<AppState>, t: InTeam, NewsletterId(id): Newslett
     responses((status = 200, body = Newsletter), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error)))]
-async fn update(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    NewsletterId(id): NewsletterId,
-    Body(input): Body<NewsletterInput>,
+pub async fn update(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(NewsletterId(id)): Old<NewsletterId>,
+    OldBody(Body(input)): OldBody<Body<NewsletterInput>>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -293,11 +297,11 @@ async fn update(
     params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error), (status = 409, body = Error)))]
-async fn destroy(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    NewsletterId(id): NewsletterId,
+pub async fn destroy(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(NewsletterId(id)): Old<NewsletterId>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -322,11 +326,11 @@ async fn destroy(
     responses((status = 200, body = Newsletter), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error), (status = 429, body = Error), (status = 502, body = Error)))]
-async fn test(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    NewsletterId(id): NewsletterId,
+pub async fn test(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(NewsletterId(id)): Old<NewsletterId>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -400,17 +404,17 @@ async fn test(
     responses((status = 200, body = Newsletter), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error), (status = 429, body = Error)))]
-async fn send(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    NewsletterId(id): NewsletterId,
-    Body(input): Body<SendInput>,
+pub async fn send(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(NewsletterId(id)): Old<NewsletterId>,
+    OldBody(Body(input)): OldBody<Body<SendInput>>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
     }
-    if let Some(res) = super::billing::needs_automation(&app, t.team.id).await {
+    if let Some(res) = crate::controllers::billing::needs_automation(&app, t.team.id).await {
         return res;
     }
     let team = t.team.id;
@@ -441,11 +445,11 @@ async fn send(
     params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 200, body = Newsletter), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error)))]
-async fn cancel(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    NewsletterId(id): NewsletterId,
+pub async fn cancel(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(NewsletterId(id)): Old<NewsletterId>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -464,11 +468,11 @@ async fn cancel(
     params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 200, body = Newsletter), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error)))]
-async fn resume(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    NewsletterId(id): NewsletterId,
+pub async fn resume(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(NewsletterId(id)): Old<NewsletterId>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -481,64 +485,7 @@ async fn resume(
     }
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(list, create))
-        .routes(routes!(show, update, destroy))
-        .routes(routes!(test))
-        .routes(routes!(send))
-        .routes(routes!(cancel))
-        .routes(routes!(resume))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{v1, Route};
-    vec![
-        Route::get(
-            "/v1/newsletters",
-            v1(super::MAX_NEWSLETTER_BODY_BYTES),
-            list,
-        ),
-        Route::get(
-            "/v1/newsletters/{id}",
-            v1(super::MAX_NEWSLETTER_BODY_BYTES),
-            show,
-        ),
-        Route::post(
-            "/v1/newsletters",
-            v1(super::MAX_NEWSLETTER_BODY_BYTES),
-            create,
-        ),
-        Route::put(
-            "/v1/newsletters/{id}",
-            v1(super::MAX_NEWSLETTER_BODY_BYTES),
-            update,
-        ),
-        Route::delete(
-            "/v1/newsletters/{id}",
-            v1(super::MAX_NEWSLETTER_BODY_BYTES),
-            destroy,
-        ),
-        Route::post(
-            "/v1/newsletters/{id}/test",
-            v1(super::MAX_NEWSLETTER_BODY_BYTES),
-            test,
-        ),
-        Route::post(
-            "/v1/newsletters/{id}/send",
-            v1(super::MAX_NEWSLETTER_BODY_BYTES),
-            send,
-        ),
-        Route::post(
-            "/v1/newsletters/{id}/cancel",
-            v1(super::MAX_NEWSLETTER_BODY_BYTES),
-            cancel,
-        ),
-        Route::post(
-            "/v1/newsletters/{id}/resume",
-            v1(super::MAX_NEWSLETTER_BODY_BYTES),
-            resume,
-        ),
-    ]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(list, create, show, update, destroy, test, send, cancel, resume))]
+pub struct Doc;

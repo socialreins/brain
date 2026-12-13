@@ -2,6 +2,7 @@
 //! 10,000 units a day are shared by every team), so `PUT /connections/{id}/youtube-inbox` is where
 //! a team turns it on for one channel and sets how often it is read and how many units a day it
 //! may spend (`youtube_inbox`). Owners and admins change settings; every member can read them.
+use crate::bridge::{Old, OldBody};
 use axum::{
     extract::{Path, State},
     http::StatusCode,
@@ -12,10 +13,9 @@ use chrono::{DateTime, Utc};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::{
+use crate::controllers::{
     auth::{internal, Body, FromWeb},
     teams::InTeam,
     waitlist::{error, Error},
@@ -144,7 +144,11 @@ async fn account_of(
     security(("session" = []), ("api_token" = [])), params(("id" = Uuid, Path)),
     responses((status = 200, body = YouTubeInbox), (status = 401, body = Error),
         (status = 404, body = Error)))]
-async fn show(State(app): State<AppState>, t: InTeam, Path(id): Path<Uuid>) -> Response {
+pub async fn show(
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Path(id): Path<Uuid>,
+) -> Response {
     let found = async {
         let Some(account) = account_of(&app, t.team.id, id).await? else {
             return Ok(None);
@@ -170,12 +174,12 @@ async fn show(State(app): State<AppState>, t: InTeam, Path(id): Path<Uuid>) -> R
     responses((status = 200, body = YouTubeInbox), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error)))]
-async fn update(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
+pub async fn update(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
     Path(id): Path<Uuid>,
-    Body(input): Body<YouTubeInboxInput>,
+    OldBody(Body(input)): OldBody<Body<YouTubeInboxInput>>,
 ) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
@@ -220,10 +224,10 @@ async fn update(
     security(("session" = []), ("api_token" = [])), params(("id" = Uuid, Path)),
     responses((status = 200, body = YouTubeInbox), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error)))]
-async fn resume(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
+pub async fn resume(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
     Path(id): Path<Uuid>,
 ) -> Response {
     if !t.role.manages() {
@@ -246,18 +250,7 @@ async fn resume(
     }
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(show, update))
-        .routes(routes!(resume))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, V1};
-    vec![
-        Route::get("/v1/connections/{id}/youtube-inbox", V1, show),
-        Route::put("/v1/connections/{id}/youtube-inbox", V1, update),
-        Route::post("/v1/connections/{id}/youtube-inbox/resume", V1, resume),
-    ]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(show, update, resume))]
+pub struct Doc;
