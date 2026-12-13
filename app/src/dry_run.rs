@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::{
     automations::{self as rules, Action, ActionResult, Conditions, Facts, Step, RUNS_PER_DAY},
     connectors::x::inbox::Granted,
-    controllers::pages,
+    http::handlers::pages,
     inbox::{self, Button, Via},
     meta_rules::Clock,
     models::{inbox_items, social_accounts},

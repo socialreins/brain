@@ -3,6 +3,7 @@
 //! of a group share one page (`post_pages.subject`). `GET /public/pages/{code}` serves it to
 //! anyone once a post of it is `published`, and never shows ids, errors, first comments or
 //! unpublished versions.
+use crate::bridge::{Old, OldBody};
 use std::collections::HashMap;
 
 use axum::{
@@ -19,10 +20,9 @@ use sea_orm::{
 use serde::{Deserialize, Serialize};
 use socialreins_core::team;
 use utoipa::ToSchema;
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::{
+use crate::controllers::{
     api_tokens::Actor,
     auth::{internal, Body},
     connections::live_sets,
@@ -114,7 +114,7 @@ async fn published(
 
 /// The page with `code`, its team and its published posts, when the public route serves it:
 /// the page is enabled, the team has public pages on and a post of it is published.
-pub(super) async fn live(
+pub(crate) async fn live(
     db: &impl ConnectionTrait,
     code: String,
 ) -> Result<Option<(post_pages::Model, teams::Model, Vec<posts::Model>)>, DbErr> {
@@ -205,7 +205,11 @@ fn answer(found: Result<Option<Page>, DbErr>, what: &str) -> Response {
     security(("session" = []), ("api_token" = [])), params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 200, body = Page), (status = 401, body = Error),
         (status = 404, body = Error)))]
-async fn show(State(app): State<AppState>, a: Actor, PostId(id): PostId) -> Response {
+pub async fn show(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Old(PostId(id)): Old<PostId>,
+) -> Response {
     let found = async {
         let Some(post) = posts_api::find(&app.db, &a, id).await? else {
             return Ok(None);
@@ -229,11 +233,11 @@ async fn show(State(app): State<AppState>, a: Actor, PostId(id): PostId) -> Resp
     responses((status = 200, body = Page), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error),
         (status = 422, body = Error)))]
-async fn save(
-    State(app): State<AppState>,
-    a: Actor,
-    PostId(id): PostId,
-    Body(input): Body<PageInput>,
+pub async fn save(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Old(PostId(id)): Old<PostId>,
+    OldBody(Body(input)): OldBody<Body<PageInput>>,
 ) -> Response {
     let post = match posts_api::find(&app.db, &a, id).await {
         Ok(Some(post)) => post,
@@ -278,9 +282,9 @@ async fn save(
     responses((status = 200, body = PublicPage,
             headers(("Cache-Control" = String, description = "`public, max-age=60`"))),
         (status = 404, body = Error), (status = 429, body = Error)))]
-async fn public(
-    State(app): State<AppState>,
-    ClientIp(ip): ClientIp,
+pub async fn public(
+    Old(State(app)): Old<State<AppState>>,
+    Old(ClientIp(ip)): Old<ClientIp>,
     Path(code): Path<String>,
 ) -> Response {
     if !app.page_limiter.allow(&app.db, ip).await {
@@ -355,7 +359,7 @@ pub struct NewReport {
 /// Checks a public report's reason, note and email, shared by page and wall reports: the trimmed
 /// note and the reporter's normalised address. The `Err` code is `invalid_reason`,
 /// `invalid_message` or `invalid_email`.
-pub(super) fn checked_report(body: &NewReport) -> Result<(String, Option<String>), &'static str> {
+pub(crate) fn checked_report(body: &NewReport) -> Result<(String, Option<String>), &'static str> {
     if !REASONS.contains(&body.reason.as_str()) {
         return Err("invalid_reason");
     }
@@ -394,9 +398,9 @@ pub(super) fn checked_report(body: &NewReport) -> Result<(String, Option<String>
         (status = 404, body = Error), (status = 413, body = Error), (status = 415, body = Error),
         (status = 422, body = Error), (status = 429, body = Error), (status = 500, body = Error),
         (status = 503, body = Error)))]
-async fn report(
-    State(app): State<AppState>,
-    ClientIp(ip): ClientIp,
+pub async fn report(
+    Old(State(app)): Old<State<AppState>>,
+    Old(ClientIp(ip)): Old<ClientIp>,
     Path(code): Path<String>,
     request: axum::extract::Request,
 ) -> Response {
@@ -406,7 +410,7 @@ async fn report(
     }
     let body = match Json::<NewReport>::from_request(request, &()).await {
         Ok(Json(body)) => body,
-        Err(r) => return super::waitlist::rejected(&r).into_response(),
+        Err(r) => return crate::controllers::waitlist::rejected(&r).into_response(),
     };
     let (message, contact) = match checked_report(&body) {
         Ok(checked) => checked,
@@ -481,26 +485,4 @@ async fn report(
         }
     }
     (StatusCode::ACCEPTED, Json(serde_json::json!({}))).into_response()
-}
-
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(show, save))
-        .routes(routes!(public))
-        .routes(routes!(report))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{v1, Route, V1};
-    vec![
-        Route::get("/v1/public/pages/{code}", V1, public),
-        Route::get("/v1/posts/{id}/page", v1(super::MAX_GROUP_BODY_BYTES), show),
-        Route::put("/v1/posts/{id}/page", v1(super::MAX_GROUP_BODY_BYTES), save),
-        Route::post(
-            "/v1/public/pages/{code}/report",
-            v1(super::MAX_GROUP_BODY_BYTES),
-            report,
-        ),
-    ]
 }

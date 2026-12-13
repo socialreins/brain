@@ -233,7 +233,7 @@ pub struct Post {
     pub labels: Vec<Label>,
     /// What the client said on a review link (decision 0032), while it still matches the post:
     /// `null` when no link was answered or the post was edited since. Advice, not an approval.
-    pub client_review: Option<super::review::ClientReview>,
+    pub client_review: Option<crate::http::handlers::review::ClientReview>,
 }
 
 /// One account a post goes (or went) to.
@@ -836,7 +836,7 @@ fn post_json(
     accounts: Vec<PostAccount>,
     lists: Vec<ListRef>,
     labels: Vec<Label>,
-    client_review: Option<super::review::ClientReview>,
+    client_review: Option<crate::http::handlers::review::ClientReview>,
     clicks: Option<i64>,
 ) -> Post {
     Post {
@@ -987,7 +987,7 @@ pub(crate) async fn posts_json(
     let mut accounts = accounts_of(db, a.team.id, &rows, &targets).await?;
     let mut in_lists = lists_of(db, a, &ids).await?;
     let mut labelled = labels_of(db, &ids).await?;
-    let mut reviewed = super::review::reviews_of(db, &ids).await?;
+    let mut reviewed = crate::http::handlers::review::reviews_of(db, &ids).await?;
     let clicked = crate::short_links::clicks_of(db, &ids).await?;
     Ok(rows
         .into_iter()

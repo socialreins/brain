@@ -6,7 +6,7 @@
 //! `AppState` reaches it through a request extension that the front router sets (`app::front`).
 use crate::state::AppState;
 use axum::{
-    extract::FromRequestParts,
+    extract::{FromRequest, FromRequestParts, Request},
     http::{request::Parts, StatusCode},
     response::{IntoResponse, Response},
 };
@@ -29,6 +29,29 @@ where
         E::from_request_parts(parts, &state)
             .await
             .map(Old)
+            .map_err(IntoResponse::into_response)
+    }
+}
+
+/// An old body extractor `E` (`FromRequest<AppState>`: brain's `Body<T>`), run for a Laravel handler.
+/// It reads the body, so it is the handler's last argument.
+pub struct OldBody<E>(pub E);
+
+impl<E, S> FromRequest<S> for OldBody<E>
+where
+    E: FromRequest<AppState>,
+    S: Send + Sync,
+{
+    type Rejection = Response;
+
+    async fn from_request(req: Request, _: &S) -> Result<Self, Response> {
+        let Some(state) = req.extensions().get::<AppState>().cloned() else {
+            tracing::error!("the front router did not set AppState on the request");
+            return Err(StatusCode::INTERNAL_SERVER_ERROR.into_response());
+        };
+        E::from_request(req, &state)
+            .await
+            .map(OldBody)
             .map_err(IntoResponse::into_response)
     }
 }

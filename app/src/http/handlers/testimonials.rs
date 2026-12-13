@@ -2,6 +2,8 @@
 //! the author are copied when it is made, so a purged inbox item (`INBOX_RETENTION_DAYS`) never
 //! empties it, and `permission` records whether the person agreed to it being published again.
 //! Any member adds one; only the person who did, or an owner or admin, changes or removes it.
+use super::pages::{checked_report, NewReport};
+use crate::bridge::{Old, OldBody};
 use axum::{
     extract::{rejection::QueryRejection, Path, Query, State},
     http::{header, StatusCode},
@@ -18,14 +20,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use socialreins_core::team::{self, Role};
 use utoipa::{IntoParams, ToSchema};
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::{
+use crate::controllers::{
     api_tokens::{refuses_set_token, Actor},
     auth::{internal, Body},
     idempotency::IDEMPOTENCY,
-    pages::{checked_report, NewReport},
     waitlist::{error, Error},
 };
 use crate::{
@@ -172,10 +172,10 @@ fn may_change(a: &Actor, t: &testimonials::Model) -> bool {
     security(("session" = []), ("api_token" = [])), params(TestimonialQuery),
     responses((status = 200, body = TestimonialPage), (status = 401, body = Error),
         (status = 403, body = Error), (status = 422, body = Error)))]
-async fn index(
-    State(app): State<AppState>,
-    a: Actor,
-    q: Result<Query<TestimonialQuery>, QueryRejection>,
+pub async fn index(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Old(q): Old<Result<Query<TestimonialQuery>, QueryRejection>>,
 ) -> Response {
     if let Some(res) = refuses_set_token(&a) {
         return res;
@@ -226,10 +226,10 @@ async fn index(
     responses((status = 201, body = Testimonial), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error),
         (status = 409, body = Error), (status = 422, body = Error)))]
-async fn create(
-    State(app): State<AppState>,
-    a: Actor,
-    Body(input): Body<TestimonialInput>,
+pub async fn create(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    OldBody(Body(input)): OldBody<Body<TestimonialInput>>,
 ) -> Response {
     if let Some(res) = refuses_set_token(&a) {
         return res;
@@ -307,11 +307,11 @@ async fn create(
     params(("id" = Uuid, Path), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 200, body = Testimonial), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
-async fn update(
-    State(app): State<AppState>,
-    a: Actor,
+pub async fn update(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
     Path(id): Path<Uuid>,
-    Body(input): Body<TestimonialChange>,
+    OldBody(Body(input)): OldBody<Body<TestimonialChange>>,
 ) -> Response {
     if let Some(res) = refuses_set_token(&a) {
         return res;
@@ -381,7 +381,11 @@ async fn update(
         ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-async fn destroy(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>) -> Response {
+pub async fn destroy(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Path(id): Path<Uuid>,
+) -> Response {
     if let Some(res) = refuses_set_token(&a) {
         return res;
     }
@@ -448,9 +452,9 @@ const WALL_MAX: u64 = 200;
     responses((status = 200, body = Wall,
             headers(("Cache-Control" = String, description = "`public, max-age=300`"))),
         (status = 404, body = Error), (status = 429, body = Error)))]
-async fn wall(
-    State(app): State<AppState>,
-    ClientIp(ip): ClientIp,
+pub async fn wall(
+    Old(State(app)): Old<State<AppState>>,
+    Old(ClientIp(ip)): Old<ClientIp>,
     Path(team): Path<String>,
 ) -> Response {
     if !app.wall_limiter.allow(&app.db, ip).await {
@@ -526,9 +530,9 @@ const WALL_REPORTS_PER_DAY: i64 = 200;
         (status = 404, body = Error), (status = 413, body = Error), (status = 415, body = Error),
         (status = 422, body = Error), (status = 429, body = Error), (status = 500, body = Error),
         (status = 503, body = Error)))]
-async fn report_wall(
-    State(app): State<AppState>,
-    ClientIp(ip): ClientIp,
+pub async fn report_wall(
+    Old(State(app)): Old<State<AppState>>,
+    Old(ClientIp(ip)): Old<ClientIp>,
     Path(team): Path<String>,
     request: axum::extract::Request,
 ) -> Response {
@@ -538,7 +542,7 @@ async fn report_wall(
     }
     let body = match Json::<NewReport>::from_request(request, &()).await {
         Ok(Json(body)) => body,
-        Err(r) => return super::waitlist::rejected(&r).into_response(),
+        Err(r) => return crate::controllers::waitlist::rejected(&r).into_response(),
     };
     let (message, contact) = match checked_report(&body) {
         Ok(checked) => checked,
@@ -630,25 +634,4 @@ async fn report_wall(
         }
     }
     (StatusCode::ACCEPTED, Json(json!({}))).into_response()
-}
-
-/// `/testimonials` routes; a set-scoped token is `403 team_token_required` on each.
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(index, create))
-        .routes(routes!(update, destroy))
-        .routes(routes!(wall, report_wall))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, V1};
-    vec![
-        Route::get("/v1/public/testimonials/{team}", V1, wall),
-        Route::get("/v1/testimonials", V1, index),
-        Route::post("/v1/testimonials", V1, create),
-        Route::patch("/v1/testimonials/{id}", V1, update),
-        Route::delete("/v1/testimonials/{id}", V1, destroy),
-        Route::post("/v1/public/testimonials/{team}/report", V1, report_wall),
-    ]
 }

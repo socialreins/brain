@@ -1,6 +1,7 @@
 //! Link in bio: a public mobile page per set at `/l/<handle>` (the web app), with buttons the
 //! team edits. Members read, owners and admins write (session only). The public page and its
 //! redirect take no sign-in; a click is one counter bump and keeps nothing about the visitor.
+use crate::bridge::{Old, OldBody};
 use std::collections::HashSet;
 
 use axum::{
@@ -16,10 +17,9 @@ use sea_orm::{
 use serde::{Deserialize, Serialize};
 use socialreins_core::{bio, team::SLUG_WINDOW_DAYS};
 use utoipa::{IntoParams, ToSchema};
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::{
+use crate::controllers::{
     auth::{internal, Body, FromWeb},
     teams::InTeam,
     waitlist::{error, Error},
@@ -139,10 +139,10 @@ pub struct SetQuery {
 #[utoipa::path(get, path = "/bio", tag = "bio", params(SetQuery),
     responses((status = 200, body = Option<BioPage>), (status = 401, body = Error),
         (status = 404, body = Error)))]
-async fn show(
-    State(app): State<AppState>,
-    t: InTeam,
-    q: Result<Query<SetQuery>, QueryRejection>,
+pub async fn show(
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(q): Old<Result<Query<SetQuery>, QueryRejection>>,
 ) -> Response {
     let Ok(Query(q)) = q else {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
@@ -269,11 +269,11 @@ const STALE_DAYS: i32 = 90;
     responses((status = 200, body = BioPage), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error),
         (status = 409, body = Error), (status = 422, body = Error)))]
-async fn save(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    Body(input): Body<BioInput>,
+pub async fn save(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    OldBody(Body(input)): OldBody<Body<BioInput>>,
 ) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
@@ -398,11 +398,11 @@ async fn save(
 #[utoipa::path(delete, path = "/bio", tag = "bio", params(SetQuery),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-async fn remove(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    q: Result<Query<SetQuery>, QueryRejection>,
+pub async fn remove(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(q): Old<Result<Query<SetQuery>, QueryRejection>>,
 ) -> Response {
     let Ok(Query(q)) = q else {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
@@ -487,9 +487,9 @@ async fn moved(db: &impl ConnectionTrait, handle: &str) -> Result<Option<String>
     responses((status = 200, body = PublicBio,
             headers(("Cache-Control" = String, description = "`public, max-age=60`"))),
         (status = 404, body = Error), (status = 429, body = Error)))]
-async fn public(
-    State(app): State<AppState>,
-    ClientIp(ip): ClientIp,
+pub async fn public(
+    Old(State(app)): Old<State<AppState>>,
+    Old(ClientIp(ip)): Old<ClientIp>,
     headers: HeaderMap,
     Path(handle): Path<String>,
 ) -> Response {
@@ -554,9 +554,9 @@ async fn public(
     params(("handle" = String, Path), ("link" = Uuid, Path)),
     responses((status = 302, headers(("Location" = String, description = "The button's link"))),
         (status = 404, body = Error), (status = 429, body = Error)))]
-async fn go(
-    State(app): State<AppState>,
-    ClientIp(ip): ClientIp,
+pub async fn go(
+    Old(State(app)): Old<State<AppState>>,
+    Old(ClientIp(ip)): Old<ClientIp>,
     method: Method,
     headers: HeaderMap,
     Path((handle, link)): Path<(String, Uuid)>,
@@ -614,23 +614,4 @@ async fn go(
         HeaderValue::from_static("noindex, nofollow"),
     );
     res
-}
-
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(show, save, remove))
-        .routes(routes!(public))
-        .routes(routes!(go))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, V1};
-    vec![
-        Route::get("/v1/public/bio/{handle}", V1, public),
-        Route::get("/v1/public/bio/{handle}/go/{link}", V1, go),
-        Route::get("/v1/bio", V1, show),
-        Route::put("/v1/bio", V1, save),
-        Route::delete("/v1/bio", V1, remove),
-    ]
 }

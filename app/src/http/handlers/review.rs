@@ -11,10 +11,11 @@
 //! A client's answer is advice, not the team's approval (`posts.approval` is untouched): a member
 //! can make a link, so letting it approve would let a member release a post their team holds back
 //! for an owner or admin.
+use crate::bridge::{Old, OldBody};
 use std::collections::HashMap;
 
 use axum::{
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{Path, State},
     http::{header, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -24,10 +25,9 @@ use sea_orm::{ConnectionTrait, DbBackend, DbErr, QueryResult, Statement, Transac
 use serde::{Deserialize, Serialize};
 use socialreins_core::{team::name_up_to, token};
 use utoipa::ToSchema;
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::{
+use crate::controllers::{
     api_tokens::{refuses_set_token, Actor},
     auth::{internal, Body},
     idempotency::IDEMPOTENCY,
@@ -49,7 +49,7 @@ const DEFAULT_DAYS: i64 = 14;
 const MAX_DAYS: i64 = 90;
 /// The answers of `POST /public/review/{token}/posts/{item}/decision` are small; this covers 1000
 /// characters of any script in a JSON body.
-const MAX_BODY_BYTES: usize = 8 * 1024;
+pub(crate) const MAX_BODY_BYTES: usize = 8 * 1024;
 
 /// What a client sees of a post, hashed: the same expression on every query, so "the post as the
 /// client saw it" means one thing. It leaves out the approval, the status and every label, which
@@ -252,10 +252,10 @@ pub(crate) async fn reviews_of(
     params(("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 201, body = NewReviewLink), (status = 401, body = Error),
         (status = 403, body = Error), (status = 422, body = Error), (status = 429, body = Error)))]
-async fn create(
-    State(app): State<AppState>,
-    a: Actor,
-    Body(input): Body<NewLinkInput>,
+pub async fn create(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    OldBody(Body(input)): OldBody<Body<NewLinkInput>>,
 ) -> Response {
     if let Some(res) = refuses_set_token(&a) {
         return res;
@@ -361,7 +361,7 @@ async fn create(
     security(("session" = []), ("api_token" = [])),
     responses((status = 200, body = Vec<ReviewLink>), (status = 401, body = Error),
         (status = 403, body = Error)))]
-async fn index(State(app): State<AppState>, a: Actor) -> Response {
+pub async fn index(Old(State(app)): Old<State<AppState>>, Old(a): Old<Actor>) -> Response {
     if let Some(res) = refuses_set_token(&a) {
         return res;
     }
@@ -377,7 +377,11 @@ async fn index(State(app): State<AppState>, a: Actor) -> Response {
     security(("session" = []), ("api_token" = [])), params(("id" = Uuid, Path)),
     responses((status = 200, body = ReviewLinkDetail), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error)))]
-async fn show(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>) -> Response {
+pub async fn show(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Path(id): Path<Uuid>,
+) -> Response {
     if let Some(res) = refuses_set_token(&a) {
         return res;
     }
@@ -430,7 +434,11 @@ async fn show(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>) -> Re
         ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-async fn revoke(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>) -> Response {
+pub async fn revoke(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Path(id): Path<Uuid>,
+) -> Response {
     if let Some(res) = refuses_set_token(&a) {
         return res;
     }
@@ -524,9 +532,9 @@ pub struct PublicReview {
     responses((status = 200, body = PublicReview,
             headers(("Cache-Control" = String, description = "`no-store`"))),
         (status = 404, body = Error), (status = 429, body = Error)))]
-async fn public(
-    State(app): State<AppState>,
-    ClientIp(ip): ClientIp,
+pub async fn public(
+    Old(State(app)): Old<State<AppState>>,
+    Old(ClientIp(ip)): Old<ClientIp>,
     Path(secret): Path<String>,
 ) -> Response {
     if !app.review_read_limiter.allow(&app.db, ip).await {
@@ -663,11 +671,11 @@ fn comment_of(raw: Option<String>) -> Result<Option<String>, &'static str> {
     params(("token" = String, Path), ("item" = Uuid, Path)), request_body = DecisionInput,
     responses((status = 200, body = Decided), (status = 404, body = Error),
         (status = 409, body = Error), (status = 422, body = Error), (status = 429, body = Error)))]
-async fn decide(
-    State(app): State<AppState>,
-    ClientIp(ip): ClientIp,
+pub async fn decide(
+    Old(State(app)): Old<State<AppState>>,
+    Old(ClientIp(ip)): Old<ClientIp>,
     Path((secret, item)): Path<(String, Uuid)>,
-    Body(input): Body<DecisionInput>,
+    OldBody(Body(input)): OldBody<Body<DecisionInput>>,
 ) -> Response {
     private(decide_in(&app, ip, &secret, item, input).await)
 }
@@ -770,32 +778,6 @@ async fn decide_in(
     } else {
         reply(StatusCode::CONFLICT, "changed")
     }
-}
-
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(index, create))
-        .routes(routes!(show, revoke))
-        .routes(routes!(public))
-        .routes(routes!(decide))
-        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{v1, Route};
-    vec![
-        Route::get("/v1/public/review/{token}", v1(MAX_BODY_BYTES), public),
-        Route::get("/v1/review-links", v1(MAX_BODY_BYTES), index),
-        Route::get("/v1/review-links/{id}", v1(MAX_BODY_BYTES), show),
-        Route::post("/v1/review-links", v1(MAX_BODY_BYTES), create),
-        Route::delete("/v1/review-links/{id}", v1(MAX_BODY_BYTES), revoke),
-        Route::post(
-            "/v1/public/review/{token}/posts/{item}/decision",
-            v1(MAX_BODY_BYTES),
-            decide,
-        ),
-    ]
 }
 
 #[cfg(test)]

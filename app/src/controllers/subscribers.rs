@@ -25,10 +25,10 @@ use uuid::Uuid;
 
 use super::{
     auth::{internal, FromWeb},
-    pages,
     teams::InTeam,
     waitlist::{error, rejected, Error, Status, VerifyBody},
 };
+use crate::http::handlers::pages;
 use crate::{
     models::subscribers,
     rate_limit::{self, daily_refund, daily_reserve, ClientIp},

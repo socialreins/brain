@@ -170,13 +170,9 @@ impl Route {
 /// Every moved route, in the order the controllers list them.
 pub fn moved() -> Vec<Route> {
     [
-        super::bio::table(),
         super::idempotency::table(),
-        super::pages::table(),
-        super::review::table(),
         super::team_slugs::table(),
         super::teams::table(),
-        super::testimonials::table(),
         super::ai_key::table(),
         super::ai_settings::table(),
         super::reply_setup::table(),

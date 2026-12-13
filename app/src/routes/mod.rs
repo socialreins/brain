@@ -4,14 +4,22 @@
 //! another method is a bare 405, a path with none a bare 404) and for the route snapshot.
 use laravel::routing::Router;
 
+pub mod bio;
 pub mod contact;
 pub mod image;
+pub mod pages;
+pub mod review;
 pub mod review_login;
 pub mod short_links;
+pub mod testimonials;
 
 /// Registers the routes of every area that has moved.
 pub fn register(route: &mut Router) {
     contact::register(route);
+    review::register(route);
+    bio::register(route);
+    testimonials::register(route);
+    pages::register(route);
     review_login::register(route);
     short_links::register(route);
     image::register(route);
@@ -24,6 +32,10 @@ pub fn all() -> Vec<(String, &'static str)> {
         image::all(),
         short_links::all(),
         review_login::all(),
+        pages::all(),
+        testimonials::all(),
+        bio::all(),
+        review::all(),
     ]
     .concat()
 }

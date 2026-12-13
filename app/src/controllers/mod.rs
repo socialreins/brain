@@ -13,7 +13,6 @@ pub mod api_tokens;
 pub mod auth;
 pub mod automations;
 pub mod billing;
-pub mod bio;
 pub mod broadcasts;
 pub mod chat_channels;
 pub mod connections;
@@ -35,14 +34,12 @@ pub mod meta_webhook;
 pub mod newsletters;
 pub mod numbered;
 pub mod oauth;
-pub mod pages;
 pub mod passkeys;
 pub mod pinterest;
 pub mod posts;
 pub mod queue;
 pub mod reply_learning;
 pub mod reply_setup;
-pub mod review;
 pub mod social_sets;
 pub mod stripe;
 pub mod subscribers;
@@ -52,7 +49,6 @@ pub mod team_slugs;
 pub mod teams;
 pub mod telegram;
 pub mod telegram_webhook;
-pub mod testimonials;
 pub mod threads;
 pub mod threads_webhook;
 pub mod tiktok;
@@ -135,7 +131,6 @@ fn api() -> OpenApiRouter<AppState> {
         .merge(team_slugs::api())
         .merge(api_tokens::api())
         .merge(billing::api())
-        .merge(bio::api())
         .merge(ai_key::api())
         .merge(ai_settings::api())
         .merge(ai_compose::api())
@@ -151,12 +146,10 @@ fn api() -> OpenApiRouter<AppState> {
         .merge(queue::api())
         .merge(posts::api())
         .merge(posts::groups_api())
-        .merge(pages::api())
         .merge(subscribers::api())
         .merge(idempotency::api())
         .merge(lists::api())
         .merge(labels::api())
-        .merge(review::api())
         .merge(library::media_api())
         .merge(uploads::api())
         .merge(library::snippets_api())
@@ -170,7 +163,6 @@ fn api() -> OpenApiRouter<AppState> {
         .merge(newsletters::api())
         .merge(analytics::api())
         .merge(views::api())
-        .merge(testimonials::api())
         .merge(tasks::api())
         .merge(automations::api())
 }
