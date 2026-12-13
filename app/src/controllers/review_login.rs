@@ -14,7 +14,7 @@ use socialreins_core::token;
 
 use super::{
     auth::{find_user, internal, start_session},
-    waitlist::{error, is_admin},
+    waitlist::error,
 };
 use crate::{models::users, rate_limit::ClientIp, state::AppState};
 
@@ -40,7 +40,7 @@ async fn review_login(
     if !token::same(&token::hash(&secret), &token::hash(want)) {
         return not_found();
     }
-    if is_admin(&app, DEMO_EMAIL) {
+    if app.admins.is_named(DEMO_EMAIL) {
         tracing::warn!("review login refused: the demo email is in ADMIN_EMAILS");
         return not_found();
     }

@@ -1,6 +1,6 @@
 //! The site admin console, `/v1/admin/*`: totals, users, teams, waitlist approval, the sign-up
-//! rules and the social apps (the credentials of the apps registered at each network). Only for
-//! a user in `ADMIN_EMAILS`, or `OWNER_EMAIL`, signed in with the session cookie (API tokens
+//! rules, the social apps (the credentials of the apps registered at each network) and the admins
+//! themselves. Only for a site admin (`admins.rs`), signed in with the session cookie (API tokens
 //! do not reach it: `CurrentUser` reads the cookie alone). Nothing here returns post bodies,
 //! tokens or any credential: a social app's secret goes in and is never given back. The waitlist list itself is `waitlist::admin_list`.
 use std::collections::BTreeMap;
@@ -26,6 +26,7 @@ use super::{
     waitlist::{error, is_admin, like, AdminSignup, Error, Reply},
 };
 use crate::{
+    admins::{RemoveError, Source},
     config::signup_entry,
     models::waitlist_signups,
     provider_apps::{Input, SaveError, Status},
@@ -54,7 +55,7 @@ impl FromRequestParts<AppState> for Admin {
 
     async fn from_request_parts(parts: &mut Parts, app: &AppState) -> Result<Self, Reply> {
         let current = CurrentUser::from_request_parts(parts, app).await?;
-        if !is_admin(app, &current.0.email) {
+        if !is_admin(app, &current.0.email).await {
             return Err(error(StatusCode::FORBIDDEN, "forbidden"));
         }
         Ok(Self(current))
@@ -242,6 +243,7 @@ async fn users(
         let total = total(&app, count, &pattern).await?;
         let values = [pattern.into(), limit.into(), offset.into()];
         let rows = app.db.query_all_raw(stmt(USERS, values)).await?;
+        let admins = app.admins.snapshot(&app.db).await?;
         let users = rows
             .iter()
             .map(|r| {
@@ -249,7 +251,7 @@ async fn users(
                 let teams: serde_json::Value = r.try_get("", "teams")?;
                 Ok(AdminUser {
                     id: r.try_get("", "id")?,
-                    is_admin: is_admin(&app, &email),
+                    is_admin: admins.contains(&email),
                     email,
                     name: r.try_get("", "name")?,
                     created_at: r.try_get("", "created_at")?,
@@ -1316,6 +1318,119 @@ async fn remove_social_app(
     }
 }
 
+#[derive(Serialize, ToSchema)]
+pub struct AdminEntry {
+    pub email: String,
+    /// `env` (`ADMIN_EMAILS`), `owner` (`OWNER_EMAIL`), `saved` (named in the console) or
+    /// `first_user` (nobody is named, so the oldest account is the admin).
+    pub source: String,
+    /// Only the ones named in the console can be removed here.
+    pub removable: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct AdminList {
+    /// Every site admin now.
+    pub admins: Vec<AdminEntry>,
+    /// `first_user` while nobody is named: the admin is only the oldest account, and the console
+    /// should say so and ask for a name. `null` otherwise.
+    pub notice: Option<String>,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct NewAdmin {
+    /// An email address; it need not belong to a user yet.
+    pub email: String,
+}
+
+async fn admin_list(app: &AppState) -> Response {
+    match app.admins.list(&app.db).await {
+        Ok(list) => {
+            let first = list.iter().any(|e| e.source == Source::FirstUser);
+            Json(AdminList {
+                notice: first.then(|| Source::FirstUser.as_str().to_owned()),
+                admins: list
+                    .into_iter()
+                    .map(|e| AdminEntry {
+                        email: e.email,
+                        removable: e.source == Source::Saved,
+                        source: e.source.as_str().to_owned(),
+                    })
+                    .collect(),
+            })
+            .into_response()
+        }
+        Err(e) => internal(e, "admins"),
+    }
+}
+
+/// The site admins and where each comes from: `ADMIN_EMAILS`, `OWNER_EMAIL`, the ones named in the
+/// console, or, while nobody is named, the oldest account (`notice` `first_user`).
+#[utoipa::path(get, path = "/admin/admins", tag = "admin", security(("session" = [])),
+    responses((status = 200, body = AdminList), (status = 401, body = Error),
+        (status = 403, body = Error), (status = 500, body = Error)))]
+async fn admins(State(app): State<AppState>, _: Admin) -> Response {
+    admin_list(&app).await
+}
+
+/// Names an admin. The email need not belong to a user yet: it may sign up, whatever the sign-up
+/// rules say, and is an admin from then on. Naming one twice changes nothing. Needs a sign-in from
+/// the last 10 minutes (else `403 reauth_required`); `422 invalid_email`.
+#[utoipa::path(post, path = "/admin/admins", tag = "admin", security(("session" = [])),
+    request_body = NewAdmin,
+    responses((status = 200, body = AdminList), (status = 400, body = Error),
+        (status = 401, body = Error), (status = 403, body = Error), (status = 413, body = Error),
+        (status = 415, body = Error), (status = 422, body = Error), (status = 500, body = Error)))]
+async fn add_admin(
+    _: FromWeb,
+    State(app): State<AppState>,
+    Admin(current): Admin,
+    Body(body): Body<NewAdmin>,
+) -> Response {
+    if !current.recent() {
+        return reply(StatusCode::FORBIDDEN, "reauth_required");
+    }
+    let Some(email) = socialreins_core::email::normalize(&body.email) else {
+        return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_email");
+    };
+    if let Err(e) = app.admins.add(&app.db, &email, current.0.id).await {
+        return internal(e, "admin add");
+    }
+    tracing::info!(admin = %current.0.email, added = %email, "admin named");
+    admin_list(&app).await
+}
+
+/// Takes an admin named in the console off the list. `422 set_by_server` for one set by
+/// `ADMIN_EMAILS` or `OWNER_EMAIL`, `422 last_admin` for the only one named; a name that is not
+/// there is no error. Needs a sign-in from the last 10 minutes.
+#[utoipa::path(delete, path = "/admin/admins/{email}", tag = "admin",
+    security(("session" = [])), params(("email" = String, Path,)),
+    responses((status = 200, body = AdminList), (status = 401, body = Error),
+        (status = 403, body = Error), (status = 422, body = Error), (status = 500, body = Error)))]
+async fn remove_admin(
+    _: FromWeb,
+    State(app): State<AppState>,
+    Admin(current): Admin,
+    Path(email): Path<String>,
+) -> Response {
+    if !current.recent() {
+        return reply(StatusCode::FORBIDDEN, "reauth_required");
+    }
+    // Not an address: nobody was named that.
+    let Some(email) = socialreins_core::email::normalize(&email) else {
+        return admin_list(&app).await;
+    };
+    match app.admins.remove(&app.db, &email).await {
+        Ok(()) => {
+            tracing::info!(admin = %current.0.email, removed = %email, "admin removed");
+            admin_list(&app).await
+        }
+        Err(RemoveError::SetByServer) => reply(StatusCode::UNPROCESSABLE_ENTITY, "set_by_server"),
+        Err(RemoveError::LastAdmin) => reply(StatusCode::UNPROCESSABLE_ENTITY, "last_admin"),
+        Err(RemoveError::Db(e)) => internal(e, "admin remove"),
+    }
+}
+
 #[derive(Deserialize, ToSchema)]
 pub struct NewStorageBudget {
     /// Bytes: 0 is unlimited for this team, and the most is 1 TiB (1099511627776). `null`
@@ -1415,5 +1530,7 @@ pub fn api() -> OpenApiRouter<AppState> {
         .routes(routes!(disable_short_link))
         .routes(routes!(signup_settings, save_signup_settings))
         .routes(routes!(social_apps))
+        .routes(routes!(admins, add_admin))
+        .routes(routes!(remove_admin))
         .routes(routes!(save_social_app, remove_social_app))
 }

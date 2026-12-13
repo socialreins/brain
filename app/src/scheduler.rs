@@ -147,6 +147,12 @@ pub fn spawn(app: AppState) {
             tracing::warn!(error = %e, "saved social apps not read");
         }
     });
+    // The admins named in the console on any replica (`admins`).
+    start("site admins", min, &app, |app| async move {
+        if let Err(e) = app.admins.load(&app.db).await {
+            tracing::warn!(error = %e, "saved admins not read");
+        }
+    });
     start(
         "feeds",
         Duration::from_secs(feeds::EVERY_SECS as u64),

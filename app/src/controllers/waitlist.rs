@@ -514,10 +514,16 @@ pub struct AdminWaitlist {
     pub signups: Vec<AdminSignup>,
 }
 
-/// Whether `email` is in `ADMIN_EMAILS` or is `OWNER_EMAIL`: the person who set an install up
-/// (the Railway template sets only `OWNER_EMAIL`) can always reach its admin console.
-pub(crate) fn is_admin(app: &AppState, email: &str) -> bool {
-    app.admin_emails.iter().any(|a| a == email) || app.owner_email.as_deref() == Some(email)
+/// Whether `email` is a site admin (`admins.rs`): in `ADMIN_EMAILS`, `OWNER_EMAIL` or named in the
+/// console, or the oldest account while nobody is named. A database error is no admin.
+pub(crate) async fn is_admin(app: &AppState, email: &str) -> bool {
+    match app.admins.is_admin(&app.db, email).await {
+        Ok(admin) => admin,
+        Err(e) => {
+            tracing::error!(error = %e, "admin check failed");
+            false
+        }
+    }
 }
 
 /// Every signup with whether it is verified, for a user in `ADMIN_EMAILS` (or `OWNER_EMAIL`) signed in with the
@@ -532,7 +538,7 @@ async fn admin_list(
     q: Result<Query<AdminQuery>, QueryRejection>,
 ) -> Response {
     use waitlist_signups::{Column, Entity};
-    if !is_admin(&app, &user.email) {
+    if !is_admin(&app, &user.email).await {
         return error(StatusCode::FORBIDDEN, "forbidden").into_response();
     }
     let Ok(Query(q)) = q else {

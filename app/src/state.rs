@@ -76,6 +76,8 @@ pub struct AppState {
     /// Google sign-in: the Google app, which the admin console can swap while the server runs
     /// (`provider_apps`).
     pub google: crate::provider_apps::Live<Option<crate::connectors::google::Google>>,
+    /// Who is a site admin (`admins.rs`).
+    pub admins: crate::admins::Admins,
     /// The apps saved in the admin console, applied to the connectors (`provider_apps.rs`).
     pub provider_apps: crate::provider_apps::ProviderApps,
     pub webhooks: crate::webhooks::Webhooks,
@@ -218,6 +220,10 @@ impl AppState {
             bluesky: config.bluesky.clone(),
             google,
             provider_apps,
+            admins: crate::admins::Admins::new(
+                config.admin_emails.clone(),
+                config.owner_email.clone(),
+            ),
             webhooks: crate::webhooks::Webhooks::default(),
             turnstile: config.turnstile.clone(),
             web_server_key: config.web_server_key.clone(),

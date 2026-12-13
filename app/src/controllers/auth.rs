@@ -352,7 +352,8 @@ pub(crate) async fn signup_rules(app: &AppState) -> Result<SignupRules, DbErr> {
 
 /// Mode `domains` admits anyone whose domain or exact address is listed, `open` anyone. `closed`
 /// admits only, with no `OWNER_EMAIL`, whoever signs up first (from a listed domain, when any is
-/// listed). `OWNER_EMAIL`, invited emails and approved waitlist emails are always admitted.
+/// listed). `OWNER_EMAIL`, admins named in the console, invited emails and approved waitlist emails are
+/// always admitted.
 async fn sign_up(app: &AppState, email: &str) -> Result<SignUp, DbErr> {
     let rules = signup_rules(app).await?;
     // Domain entries have no `@` and email entries do, so one equality test serves both.
@@ -364,6 +365,7 @@ async fn sign_up(app: &AppState, email: &str) -> Result<SignUp, DbErr> {
             .is_some_and(|(_, d)| rules.domains.iter().any(|a| a == d || a == email));
     if (domain_ok && rules.mode != "closed")
         || app.owner_email.as_deref() == Some(email)
+        || app.admins.is_saved(email)
         || teams::invited(&app.db, email).await?
         || waitlist::approved(app, email).await?
     {
@@ -747,7 +749,8 @@ pub(crate) fn user_json(app: &AppState, user: &users::Model) -> Json<serde_json:
     Json(body)
 }
 
-/// The user, plus `current_team` `{id, name, code, role}` and `is_admin` (in `ADMIN_EMAILS`, or `OWNER_EMAIL`).
+/// The user, plus `current_team` `{id, name, code, role}` and `is_admin` (a site admin: `ADMIN_EMAILS`, `OWNER_EMAIL`, named in the console, or the oldest
+/// account while nobody is named).
 /// `current_team` is the team the request names (see `InTeam`). Named in the `X-Team` header,
 /// it also becomes the user's current team, so the web app's old addresses lead to the team
 /// opened last. `?team=` does not switch: another site can send a browser to a link, but only
@@ -764,13 +767,13 @@ pub async fn me_response(app: &AppState, headers: &HeaderMap, t: &teams::InTeam)
             return internal(e, "current team update");
         }
     }
-    me_json(app, user, t)
+    me_json(app, user, t).await
 }
 
-fn me_json(app: &AppState, user: &users::Model, t: &teams::InTeam) -> Response {
+async fn me_json(app: &AppState, user: &users::Model, t: &teams::InTeam) -> Response {
     let Json(mut body) = user_json(app, user);
     body["current_team"] = json!(teams::team_json(&t.team, t.role));
-    body["is_admin"] = super::waitlist::is_admin(app, &user.email).into();
+    body["is_admin"] = super::waitlist::is_admin(app, &user.email).await.into();
     Json(body).into_response()
 }
 
@@ -802,7 +805,7 @@ async fn rename(
         ..Default::default()
     };
     match users::Entity::update(row).exec(&app.db).await {
-        Ok(user) => me_json(&app, &user, &t),
+        Ok(user) => me_json(&app, &user, &t).await,
         Err(e) => internal(e, "user rename"),
     }
 }

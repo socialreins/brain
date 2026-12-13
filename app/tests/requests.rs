@@ -55819,6 +55819,9 @@ mod admin_console {
             (Method::GET, "/v1/admin/settings/apps".to_owned()),
             (Method::PUT, "/v1/admin/settings/apps/x".to_owned()),
             (Method::DELETE, "/v1/admin/settings/apps/x".to_owned()),
+            (Method::GET, "/v1/admin/admins".to_owned()),
+            (Method::POST, "/v1/admin/admins".to_owned()),
+            (Method::DELETE, "/v1/admin/admins/a@example.com".to_owned()),
             (
                 Method::POST,
                 format!("/v1/admin/teams/{}/credits", uuid::Uuid::nil()),
@@ -57405,6 +57408,185 @@ mod admin_console {
         c.done().await;
     }
 
+    const ADMINS: &str = "/v1/admin/admins";
+
+    /// `(email, source, removable)` of each admin the list shows.
+    fn admin_rows(list: &Value) -> Vec<(String, String, bool)> {
+        list["admins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| {
+                (
+                    a["email"].as_str().unwrap().to_owned(),
+                    a["source"].as_str().unwrap().to_owned(),
+                    a["removable"].as_bool().unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn admins_are_listed_added_and_removed_in_the_panel() {
+        let owner = unique_email();
+        let c = console(|c| c.owner_email = Some(owner.clone())).await;
+        let admin = c.admin().await;
+        let list = c.get(ADMINS, &admin).await;
+        assert_eq!(
+            admin_rows(&list),
+            [
+                (ADMIN.to_owned(), "env".to_owned(), false),
+                (owner.clone(), "owner".to_owned(), false)
+            ]
+        );
+        assert_eq!(list["notice"], Value::Null);
+
+        // A closed sign-up still admits an admin added here, who is not a user yet.
+        let closed = c
+            .req(Method::PUT, "/v1/admin/settings/signup", &admin)
+            .json(&json!({"mode": "closed", "domains": ["nobody.test"]}))
+            .await;
+        closed.assert_status_ok();
+        let new = unique_email();
+        assert!(c.sign_in(&new).await.is_none(), "closed to a stranger");
+        let add = |email: String| {
+            c.req(Method::POST, ADMINS, &admin)
+                .json(&json!({ "email": email }))
+        };
+        let added = add(format!("  {}  ", new.to_uppercase())).await;
+        added.assert_status_ok();
+        assert_eq!(
+            admin_rows(&added.json::<Value>()).last().unwrap(),
+            &(new.clone(), "saved".to_owned(), true)
+        );
+        let again = add(new.clone()).await;
+        again.assert_status_ok();
+        assert_eq!(admin_rows(&again.json::<Value>()).len(), 3, "added once");
+
+        let boss = c.sign_in(&new).await.expect("an added admin may sign up");
+        assert_eq!(c.get("/auth/me", &boss).await["is_admin"], true);
+        c.req(Method::GET, "/v1/admin/overview", &boss)
+            .await
+            .assert_status_ok();
+        let users = c.get("/v1/admin/users", &admin).await;
+        let row = users["users"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|u| u["email"] == new.as_str())
+            .unwrap();
+        assert_eq!(row["is_admin"], true);
+
+        for bad in ["nope", "", "a@b", "x y@example.com"] {
+            let res = add(bad.to_owned()).await;
+            assert_eq!(error_of(&res), (422, "invalid_email".into()), "{bad:?}");
+        }
+        let body = c
+            .req(Method::POST, ADMINS, &admin)
+            .json(&json!({"mail": "a@example.com"}))
+            .await;
+        assert_eq!(error_of(&body), (422, "invalid_body".into()));
+
+        // The server's own admins are not the panel's to remove; a name nobody has is no error.
+        let env = c
+            .req(Method::DELETE, &format!("{ADMINS}/{ADMIN}"), &admin)
+            .await;
+        assert_eq!(error_of(&env), (422, "set_by_server".into()));
+        c.req(
+            Method::DELETE,
+            &format!("{ADMINS}/{}", unique_email()),
+            &admin,
+        )
+        .await
+        .assert_status_ok();
+
+        // Adding and removing need a sign-in from the last 10 minutes.
+        c.sql("UPDATE sessions SET created_at = now() - interval '11 minutes'")
+            .await;
+        let stale = add(unique_email()).await;
+        assert_eq!(error_of(&stale), (403, "reauth_required".into()));
+        let stale = c
+            .req(Method::DELETE, &format!("{ADMINS}/{new}"), &admin)
+            .await;
+        assert_eq!(error_of(&stale), (403, "reauth_required".into()));
+        assert_eq!(admin_rows(&c.get(ADMINS, &admin).await).len(), 3);
+        c.sql("UPDATE sessions SET created_at = now()").await;
+
+        let gone = c
+            .req(Method::DELETE, &format!("{ADMINS}/{new}"), &admin)
+            .await;
+        gone.assert_status_ok();
+        assert_eq!(admin_rows(&gone.json::<Value>()).len(), 2);
+        assert_eq!(c.get("/auth/me", &boss).await["is_admin"], false);
+        let res = c.req(Method::GET, "/v1/admin/overview", &boss).await;
+        assert_eq!(error_of(&res), (403, "forbidden".into()));
+        c.req(Method::DELETE, &format!("{ADMINS}/{new}"), &admin)
+            .await
+            .assert_status_ok();
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn with_no_admin_named_the_oldest_account_is_the_admin_and_the_last_one_is_kept() {
+        let c = console(|c| c.admin_emails = vec![]).await;
+        // Nobody has signed in, so nobody is an admin yet.
+        let first = unique_email();
+        let boss = c.sign_in(&first).await.expect("the first user signs up");
+        let second = c.sign_in(&unique_email()).await.unwrap();
+        assert_eq!(c.get("/auth/me", &boss).await["is_admin"], true);
+        assert_eq!(c.get("/auth/me", &second).await["is_admin"], false);
+        let res = c.req(Method::GET, ADMINS, &second).await;
+        assert_eq!(error_of(&res), (403, "forbidden".into()));
+        c.req(Method::GET, "/v1/admin/overview", &boss)
+            .await
+            .assert_status_ok();
+        let list = c.get(ADMINS, &boss).await;
+        assert_eq!(
+            admin_rows(&list),
+            [(first.clone(), "first_user".to_owned(), false)]
+        );
+        assert_eq!(list["notice"], "first_user");
+
+        // Naming an admin ends the fallback; the account that was one by being first now needs a name.
+        let name = |who: &str| {
+            c.req(Method::POST, ADMINS, &boss)
+                .json(&json!({ "email": who }))
+        };
+        let other = unique_email();
+        name(&other).await.assert_status_ok();
+        assert_eq!(c.get("/auth/me", &boss).await["is_admin"], false);
+        let res = c.req(Method::GET, ADMINS, &boss).await;
+        assert_eq!(error_of(&res), (403, "forbidden".into()));
+        let other_cookie = c.sign_in(&other).await.unwrap();
+        let list = c.get(ADMINS, &other_cookie).await;
+        assert_eq!(list["notice"], Value::Null);
+        assert_eq!(
+            admin_rows(&list),
+            [(other.clone(), "saved".to_owned(), true)]
+        );
+
+        // The last admin stays; with a second one the first can go.
+        let last = c
+            .req(Method::DELETE, &format!("{ADMINS}/{other}"), &other_cookie)
+            .await;
+        assert_eq!(error_of(&last), (422, "last_admin".into()));
+        c.req(Method::POST, ADMINS, &other_cookie)
+            .json(&json!({"email": first}))
+            .await
+            .assert_status_ok();
+        c.req(Method::DELETE, &format!("{ADMINS}/{other}"), &other_cookie)
+            .await
+            .assert_status_ok();
+        assert_eq!(c.get("/auth/me", &boss).await["is_admin"], true);
+        let res = c
+            .req(Method::DELETE, &format!("{ADMINS}/{first}"), &boss)
+            .await;
+        assert_eq!(error_of(&res), (422, "last_admin".into()));
+        c.done().await;
+    }
+
     #[tokio::test]
     #[serial]
     async fn openapi_documents_the_console() {
@@ -57424,6 +57606,9 @@ mod admin_console {
             ("/admin/settings/apps", "get"),
             ("/admin/settings/apps/{provider}", "put"),
             ("/admin/settings/apps/{provider}", "delete"),
+            ("/admin/admins", "get"),
+            ("/admin/admins", "post"),
+            ("/admin/admins/{email}", "delete"),
         ] {
             assert!(doc["paths"][path][method].is_object(), "{path}");
         }
