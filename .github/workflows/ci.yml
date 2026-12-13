@@ -145,7 +145,7 @@ jobs:
             else
               echo "| $name | $lines | $pct% | $min% |" | tee -a "$GITHUB_STEP_SUMMARY"
             fi
-          done < <(jq -r '.parts[] | [.name, .re, .min] | @tsv' .github/coverage-floor.json)
+          done < <(jq -r '.parts[] | "\(.name)\t\(.re)\t\(.min)"' .github/coverage-floor.json)
           exit $fail
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
