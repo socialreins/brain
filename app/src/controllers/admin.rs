@@ -1738,3 +1738,43 @@ pub fn api() -> OpenApiRouter<AppState> {
         .routes(routes!(remove_admin))
         .routes(routes!(save_social_app, remove_social_app))
 }
+
+/// The routes of this file that Laravel's router answers (`table`).
+pub fn table() -> Vec<super::table::Route> {
+    use super::table::{v1, Route};
+    vec![
+        Route::get(
+            "/v1/admin/overview",
+            v1(super::MAX_ADMIN_BODY_BYTES),
+            overview,
+        ),
+        Route::get("/v1/admin/users", v1(super::MAX_ADMIN_BODY_BYTES), users),
+        Route::get("/v1/admin/teams", v1(super::MAX_ADMIN_BODY_BYTES), teams),
+        Route::get(
+            "/v1/admin/waitlist-invites",
+            v1(super::MAX_ADMIN_BODY_BYTES),
+            invite_preview,
+        ),
+        Route::get(
+            "/v1/admin/page-reports",
+            v1(super::MAX_ADMIN_BODY_BYTES),
+            page_reports,
+        ),
+        Route::get(
+            "/v1/admin/settings/signup",
+            v1(super::MAX_ADMIN_BODY_BYTES),
+            signup_settings,
+        ),
+        Route::get(
+            "/v1/admin/settings/apps",
+            v1(super::MAX_ADMIN_BODY_BYTES),
+            social_apps,
+        ),
+        Route::get("/v1/admin/admins", v1(super::MAX_ADMIN_BODY_BYTES), admins),
+        Route::get(
+            "/v1/admin/server-settings",
+            v1(super::MAX_ADMIN_BODY_BYTES),
+            server_settings_list,
+        ),
+    ]
+}

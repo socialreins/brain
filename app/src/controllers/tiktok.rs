@@ -311,3 +311,9 @@ pub fn routes() -> Router<AppState> {
         .route("/connections/tiktok/redirect", get(start))
         .route("/connect/tiktok/callback", get(callback))
 }
+
+/// The routes of this file that Laravel's router answers (`table`).
+pub fn table() -> Vec<super::table::Route> {
+    use super::table::{Route, V1};
+    vec![Route::get("/v1/connections/{id}/tiktok", V1, creator)]
+}

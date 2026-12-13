@@ -70,9 +70,9 @@ async fn the_moved_routes_are_answered_by_laravel() {
             "{path} was answered by the old router"
         );
     }
-    // Not moved yet: still the old router.
+    // Not moved yet: still the old router (GET /v1/posts moved, POST has not).
     assert!(
-        s.get("/v1/posts")
+        s.post("/v1/posts")
             .await
             .headers()
             .get("x-request-id")
@@ -185,6 +185,28 @@ const TABLE_ROUTES: &[(&str, &str)] = &[
     ("GET", "/v1/subscribers"),
     ("GET", "/v1/connections/x/x-inbox"),
     ("GET", "/v1/connections/x/youtube-inbox"),
+    ("GET", "/v1/admin/overview"),
+    ("GET", "/v1/admin/users"),
+    ("GET", "/v1/admin/teams"),
+    ("GET", "/v1/admin/waitlist-invites"),
+    ("GET", "/v1/admin/page-reports"),
+    ("GET", "/v1/admin/settings/signup"),
+    ("GET", "/v1/admin/settings/apps"),
+    ("GET", "/v1/admin/admins"),
+    ("GET", "/v1/admin/server-settings"),
+    ("GET", "/v1/connections/meta/pick"),
+    ("GET", "/v1/posts/x/page"),
+    ("GET", "/v1/connections/x/pinterest/boards"),
+    ("GET", "/v1/posts"),
+    ("GET", "/v1/posts/x"),
+    ("GET", "/v1/post-groups/x"),
+    ("GET", "/v1/posts/x/events"),
+    ("GET", "/v1/review-links"),
+    ("GET", "/v1/review-links/x"),
+    ("GET", "/v1/posts/x/short-links"),
+    ("GET", "/v1/testimonials"),
+    ("GET", "/v1/connections/x/tiktok"),
+    ("GET", "/v1/admin/waitlist"),
 ];
 
 #[tokio::test]

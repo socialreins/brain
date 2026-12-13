@@ -3760,3 +3760,22 @@ pub fn groups_api() -> OpenApiRouter<AppState> {
         .routes(routes!(approve_group))
         .routes(routes!(reject_group))
 }
+
+/// The routes of this file that Laravel's router answers (`table`).
+pub fn table() -> Vec<super::table::Route> {
+    use super::table::{v1, Route};
+    vec![
+        Route::get("/v1/posts", v1(super::MAX_GROUP_BODY_BYTES), list),
+        Route::get("/v1/posts/{id}", v1(super::MAX_GROUP_BODY_BYTES), show),
+        Route::get(
+            "/v1/post-groups/{group_id}",
+            v1(super::MAX_GROUP_BODY_BYTES),
+            show_group,
+        ),
+        Route::get(
+            "/v1/posts/{id}/events",
+            v1(super::MAX_GROUP_BODY_BYTES),
+            events,
+        ),
+    ]
+}
