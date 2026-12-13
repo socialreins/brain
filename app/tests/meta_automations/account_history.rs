@@ -1,9 +1,9 @@
 //! What a disconnect keeps (decision 0041 in ArchBoss): the account's inbox history for 30
 //! days, put back when the same account (provider and the network's own id) is connected to the
 //! same team again, and deleted for good after that.
+use app::account_archive;
 use sea_orm::TransactionTrait;
 use serde_json::json;
-use socialreins_brain::account_archive;
 
 use serial_test::serial;
 
@@ -23,7 +23,7 @@ async fn disconnect(e: &Env) {
 }
 
 /// Connects the same account again, as `save_account` does, and puts its history back.
-async fn reconnect(e: &Env, external: &str) -> socialreins_brain::models::social_accounts::Model {
+async fn reconnect(e: &Env, external: &str) -> app::models::social_accounts::Model {
     let account = new_account(&e.state, &e.db, e.team, &e.account.provider, external).await;
     let txn = e.db.begin().await.unwrap();
     account_archive::restore(&txn, &account).await;

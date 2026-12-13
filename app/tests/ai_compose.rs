@@ -3,13 +3,13 @@
 //! Needs `DATABASE_URL` like the request tests.
 use std::sync::{Arc, Mutex};
 
+use app::{config::Config, connect, models::magic_links, state::AppState};
 use axum::{extract::State, http::HeaderMap, routing::post, Json, Router};
 use axum_test::TestServer;
 use chrono::{Duration, Utc};
 use sea_orm::{ActiveValue::Set, EntityTrait};
 use serde_json::{json, Value};
 use serial_test::serial;
-use socialreins_brain::{config::Config, connect, models::magic_links, state::AppState};
 use socialreins_core::token;
 use uuid::Uuid;
 
@@ -68,9 +68,7 @@ async fn env(own_key: Option<&str>, daily_cap: i64) -> Env {
     config.ai.anthropic_url = base;
     let db = connect(&config).await.expect("database reachable");
     let state = AppState::new(db.clone(), &config);
-    let s = TestServer::new(socialreins_brain_laravel::app::front_blocking(
-        state, &config,
-    ));
+    let s = TestServer::new(app::bootstrap::front_blocking(state, &config));
     let secret = token::new();
     let b = token::new().into_bytes();
     let row = magic_links::ActiveModel {

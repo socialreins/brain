@@ -2,9 +2,9 @@
 //! they are not due again at once, a paused account is left alone, and one tick reaches every
 //! account that is due, not a few. Needs `DATABASE_URL` like the request
 //! tests. The accounts hold no usable password, so nothing is read from a network.
+use app::{config::Config, connect, inbox, meta_inbox, state::AppState};
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serial_test::serial;
-use socialreins_brain::{config::Config, connect, inbox, meta_inbox, state::AppState};
 use uuid::Uuid;
 
 #[tokio::test]

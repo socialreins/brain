@@ -2,17 +2,17 @@
 //! another connected account of the team is the team answering (`inbox::store_with`), and the
 //! one-off backfill does both for what was stored before. Needs `DATABASE_URL` like the request
 //! tests; the backfill test makes a database of its own from it.
-use chrono::{DateTime, Duration, FixedOffset, Utc};
-use migration::{Migrator, MigratorTrait};
-use sea_orm::{ConnectionTrait, Database, DatabaseConnection, EntityTrait};
-use serial_test::serial;
-use socialreins_brain::{
+use app::{
     config::Config,
     connect,
     connectors::bluesky::Author,
     inbox::{self, Fresh},
     models::social_accounts,
 };
+use chrono::{DateTime, Duration, FixedOffset, Utc};
+use migration::{Migrator, MigratorTrait};
+use sea_orm::{ConnectionTrait, Database, DatabaseConnection, EntityTrait};
+use serial_test::serial;
 use uuid::Uuid;
 
 const NAME: &str = "m20270155_000001_answered_done";

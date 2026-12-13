@@ -4,19 +4,19 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+use crate::{config::Config, controllers, state::AppState};
 use axum::{
-    Router,
     extract::Request,
-    http::{Method, StatusCode, header},
+    http::{header, Method, StatusCode},
     response::{IntoResponse, Response},
+    Router,
 };
-use laravel::Application;
 use laravel::foundation::ApplicationBuilder;
 use laravel::http::middleware::{
     ConvertEmptyStringsToNull, HandleCors, LimitBody, LimitUploads, SecurityHeaders, SpoofMethods,
     Timeout, TrimStrings, TrustHosts,
 };
-use socialreins_brain::{config::Config, controllers, state::AppState};
+use laravel::Application;
 use tower::ServiceExt;
 
 use crate::{

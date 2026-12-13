@@ -3,9 +3,9 @@
 //! after a few seconds instead of hanging.
 use std::time::{Duration, Instant};
 
+use app::{config::Config, connect, connect_when_ready};
 use sea_orm::{ConnectionTrait, Database, TransactionTrait};
 use serial_test::serial;
-use socialreins_brain::{config::Config, connect, connect_when_ready};
 
 /// `DATABASE_URL` with its database name replaced.
 fn url_for(config: &Config, name: &str) -> String {

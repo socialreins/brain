@@ -2,6 +2,7 @@
 //! Instagram picture link is replaced by the one Meta gives now, and an account that needs a
 //! reconnect or that Meta refuses keeps its link. A person who sent a DM lately gets their
 //! picture asked for again onto their items and contact; one who wrote long ago does not. Needs `DATABASE_URL` like the request tests.
+use app::{config::Config, connect, meta_avatars, state::AppState};
 use axum::{
     http::{StatusCode, Uri},
     response::{IntoResponse, Response},
@@ -10,7 +11,6 @@ use axum::{
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde_json::json;
 use serial_test::serial;
-use socialreins_brain::{config::Config, connect, meta_avatars, state::AppState};
 use uuid::Uuid;
 
 async fn graph(uri: Uri) -> Response {

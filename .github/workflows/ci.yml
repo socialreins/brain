@@ -57,34 +57,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Throwaway ENCRYPTION_KEY
         run: echo "ENCRYPTION_KEY=$(openssl rand -base64 32)" >> "$GITHUB_ENV"
-      - run: cargo test --workspace --exclude socialreins-brain-laravel
-
-  # The Laravel crate's own tests (decision 0049): the router, the route tables and Laravel's defaults.
-  # A separate job so it runs beside `test` (brain's request tests, which build the same router), each
-  # on its own database.
-  front:
-    needs: lint
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_USER: brain
-          POSTGRES_PASSWORD: brain
-          POSTGRES_DB: socialreins_brain_test
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U brain" --health-interval 5s --health-timeout 5s --health-retries 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Throwaway ENCRYPTION_KEY
-        run: echo "ENCRYPTION_KEY=$(openssl rand -base64 32)" >> "$GITHUB_ENV"
-      - run: cargo test -p socialreins-brain-laravel
+      - run: cargo test --workspace
 
   # Line coverage of the Laravel crate and the controllers, measured by running the whole suite under
   # instrumentation (decisions 0049 and 0051). A gate: every part must stay at or above its floor in

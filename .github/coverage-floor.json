@@ -1,7 +1,7 @@
 {
   "parts": [
     {"name": "whole workspace", "re": "/(app|laravel|crates)/", "min": 92},
-    {"name": "laravel crate (laravel/src)", "re": "/laravel/src/", "min": 93},
+    {"name": "router glue (bootstrap, bridge, moved)", "re": "/app/src/(bootstrap|bridge|moved)\\.rs$", "min": 93},
     {"name": "route tables (controllers/table.rs)", "re": "/controllers/table\\.rs$", "min": 97},
     {"name": "all controllers (app/src/controllers)", "re": "/app/src/controllers/", "min": 94}
   ]

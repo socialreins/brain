@@ -5,6 +5,14 @@ use std::sync::{
     Arc, Mutex,
 };
 
+use app::{
+    config::Config,
+    connect,
+    connectors::{bluesky::Author, meta::Meta},
+    inbox::{self, Fresh},
+    models::{inbox_items, magic_links, social_accounts},
+    state::AppState,
+};
 use axum::{
     body::Bytes,
     extract::State,
@@ -18,14 +26,6 @@ use sea_orm::{
     ActiveValue::Set, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, Statement,
 };
 use serde_json::{json, Value};
-use socialreins_brain::{
-    config::Config,
-    connect,
-    connectors::{bluesky::Author, meta::Meta},
-    inbox::{self, Fresh},
-    models::{inbox_items, magic_links, social_accounts},
-    state::AppState,
-};
 use socialreins_core::token;
 use uuid::Uuid;
 
@@ -112,7 +112,7 @@ struct Sent<'a> {
     text: &'a str,
     age_minutes: i64,
     post: &'a str,
-    attachments: Vec<socialreins_brain::inbox::Attachment>,
+    attachments: Vec<app::inbox::Attachment>,
 }
 
 impl<'a> Sent<'a> {
@@ -182,10 +182,7 @@ pub async fn env_with(opts: Opts) -> Env {
     config.billing_enabled = opts.billing;
     let db = connect(&config).await.expect("database reachable");
     let state = AppState::new(db.clone(), &config);
-    let s = TestServer::new(socialreins_brain_laravel::app::front_blocking(
-        state.clone(),
-        &config,
-    ));
+    let s = TestServer::new(app::bootstrap::front_blocking(state.clone(), &config));
     let email = format!("{}@example.com", Uuid::now_v7());
     let secret = token::new();
     let b = token::new().into_bytes();
@@ -381,7 +378,7 @@ impl Env {
         author: &str,
         text: &str,
         age_minutes: i64,
-        attachments: Vec<socialreins_brain::inbox::Attachment>,
+        attachments: Vec<app::inbox::Attachment>,
     ) -> inbox_items::Model {
         let item = self
             .stored(
@@ -396,7 +393,7 @@ impl Env {
                 },
             )
             .await;
-        socialreins_brain::automations::run(&self.state, &self.account, &item)
+        app::automations::run(&self.state, &self.account, &item)
             .await
             .unwrap();
         item
@@ -420,7 +417,7 @@ impl Env {
                 },
             )
             .await;
-        socialreins_brain::automations::run(&self.state, account, &item)
+        app::automations::run(&self.state, account, &item)
             .await
             .unwrap();
         item

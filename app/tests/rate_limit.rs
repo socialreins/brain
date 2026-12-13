@@ -5,10 +5,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use app::{config::Config, connect, rate_limit::RateLimiter, state::AppState};
 use chrono::{DateTime, Utc};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use serial_test::serial;
-use socialreins_brain::{config::Config, connect, rate_limit::RateLimiter, state::AppState};
 use uuid::Uuid;
 
 async fn db() -> DatabaseConnection {

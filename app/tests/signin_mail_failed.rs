@@ -2,18 +2,18 @@
 //! is not. Needs `DATABASE_URL` like the request tests.
 use std::{sync::Arc, time::Duration};
 
-use axum::{routing::post, Json, Router};
-use axum_test::TestServer;
-use chrono::Utc;
-use serde_json::{json, Value};
-use serial_test::serial;
-use socialreins_brain::{
+use app::{
     config::Config,
     connect,
     mail::{Mailer, SIGNIN_FAILED},
     rate_limit,
     state::AppState,
 };
+use axum::{routing::post, Json, Router};
+use axum_test::TestServer;
+use chrono::Utc;
+use serde_json::{json, Value};
+use serial_test::serial;
 use uuid::Uuid;
 
 async fn server(mailer_at: &str) -> (TestServer, AppState) {
@@ -22,7 +22,7 @@ async fn server(mailer_at: &str) -> (TestServer, AppState) {
     let db = connect(&config).await.expect("database reachable");
     let mut state = AppState::new(db, &config);
     state.mailer = Mailer::resend_at(mailer_at, "re_test", "b@example.com").unwrap();
-    let app = socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
+    let app = app::bootstrap::front_blocking(state.clone(), &config);
     (TestServer::new(app), state)
 }
 

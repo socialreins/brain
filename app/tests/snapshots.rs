@@ -12,10 +12,10 @@
 //! of code, which is every PR of the migration, must leave all three files as they are.
 use std::{fs, path::PathBuf, time::Duration};
 
+use app::{bootstrap, moved_routes};
+use app::{config::Config, connect_when_ready, state::AppState};
 use axum_test::TestServer;
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
-use socialreins_brain::{config::Config, connect_when_ready, state::AppState};
-use socialreins_brain_laravel::{app, moved_routes};
 
 fn path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -72,9 +72,9 @@ fn the_route_table_is_unchanged() {
 #[tokio::test]
 async fn the_openapi_document_is_unchanged() {
     let (state, config) = state().await;
-    let laravel = app::configure(state.clone(), &config.brain_url).create();
+    let laravel = bootstrap::configure(state.clone(), &config.brain_url).create();
     laravel.boot().await.expect("laravel boots");
-    let server = TestServer::new(app::compose(laravel.into_router(), state));
+    let server = TestServer::new(bootstrap::compose(laravel.into_router(), state));
     let res = server.get("/openapi.json").await;
     res.assert_status_ok();
     let doc: serde_json::Value = res.json();

@@ -10,6 +10,16 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use app::{
+    config::Config,
+    connect, inbox,
+    media::Media,
+    meta_inbox,
+    models::{magic_links, social_accounts},
+    pictures,
+    state::AppState,
+    threads_inbox,
+};
 use axum::{
     body::Bytes,
     extract::State,
@@ -25,16 +35,6 @@ use sea_orm::{
 };
 use serde_json::{json, Value};
 use serial_test::serial;
-use socialreins_brain::{
-    config::Config,
-    connect, inbox,
-    media::Media,
-    meta_inbox,
-    models::{magic_links, social_accounts},
-    pictures,
-    state::AppState,
-    threads_inbox,
-};
 use socialreins_core::token;
 use uuid::Uuid;
 
@@ -147,10 +147,7 @@ async fn env() -> Env {
     config.media.probe_rewrite = Some((CDN.into(), format!("{base}/cdn/")));
     let db = connect(&config).await.expect("database reachable");
     let state = AppState::new(db.clone(), &config);
-    let s = TestServer::new(socialreins_brain_laravel::app::front_blocking(
-        state.clone(),
-        &config,
-    ));
+    let s = TestServer::new(app::bootstrap::front_blocking(state.clone(), &config));
     let email = format!("{}@example.com", Uuid::now_v7());
     let secret = token::new();
     let b = token::new().into_bytes();
@@ -236,7 +233,7 @@ impl Env {
             parent: Some(root.to_owned()),
             root: (Some(root.to_owned()), None),
             convo_id: None,
-            author: socialreins_brain::connectors::bluesky::Author {
+            author: app::connectors::bluesky::Author {
                 did: author.to_owned(),
                 ..Default::default()
             },
@@ -670,7 +667,7 @@ async fn a_webhook_comment_gets_its_authors_photo_in_the_follow_up() {
     );
     let id = e.comment_by("facebook", "w1", "101_1", "7003").await;
     let account = e.account("facebook").await;
-    let item = socialreins_brain::models::inbox_items::Entity::find_by_id(id)
+    let item = app::models::inbox_items::Entity::find_by_id(id)
         .one(&e.db)
         .await
         .unwrap()
@@ -681,7 +678,7 @@ async fn a_webhook_comment_gets_its_authors_photo_in_the_follow_up() {
     // The person is known now: their next comment asks nobody.
     let calls = e.mock.calls.lock().unwrap().len();
     let next = e.comment_by("facebook", "w2", "101_1", "7003").await;
-    let item = socialreins_brain::models::inbox_items::Entity::find_by_id(next)
+    let item = app::models::inbox_items::Entity::find_by_id(next)
         .one(&e.db)
         .await
         .unwrap()

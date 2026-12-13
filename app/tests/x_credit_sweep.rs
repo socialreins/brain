@@ -1,9 +1,7 @@
 //! The X credit sweep: credits a failed target spent and never got back return once, and
 //! credits of a post that may have gone out, a published one, or a recent spend do not. Needs
 //! `DATABASE_URL` like the request tests.
-use sea_orm::ConnectionTrait;
-use serial_test::serial;
-use socialreins_brain::{
+use app::{
     billing::{self, Kind},
     config::Config,
     connect,
@@ -11,6 +9,8 @@ use socialreins_brain::{
     state::AppState,
     x_credit_sweep::sweep,
 };
+use sea_orm::ConnectionTrait;
+use serial_test::serial;
 use uuid::Uuid;
 
 struct Env {

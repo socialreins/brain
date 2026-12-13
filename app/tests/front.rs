@@ -3,9 +3,9 @@
 //! `ENCRYPTION_KEY`, as brain's own tests do.
 use std::time::Duration;
 
+use app::bootstrap;
+use app::{config::Config, connect_when_ready, controllers, state::AppState};
 use axum_test::TestServer;
-use socialreins_brain::{config::Config, connect_when_ready, controllers, state::AppState};
-use socialreins_brain_laravel::app;
 
 async fn server() -> TestServer {
     let config = Config::from_env().expect("test config");
@@ -13,14 +13,14 @@ async fn server() -> TestServer {
         .await
         .expect("database");
     let state = AppState::new(db, &config);
-    let laravel = app::configure(state.clone(), &config.brain_url)
+    let laravel = bootstrap::configure(state.clone(), &config.brain_url)
         .with_env(
             "DB_URL",
             std::env::var("DATABASE_URL").expect("DATABASE_URL"),
         )
         .create();
     laravel.boot().await.expect("laravel boots");
-    TestServer::new(app::compose(laravel.into_router(), state))
+    TestServer::new(bootstrap::compose(laravel.into_router(), state))
 }
 
 #[tokio::test]
@@ -85,11 +85,11 @@ async fn laravel_paths_answer_to_any_host_in_production() {
         .await
         .expect("database");
     let state = AppState::new(db, &config);
-    let laravel = app::configure(state.clone(), "https://brain.socialreins.com")
+    let laravel = bootstrap::configure(state.clone(), "https://brain.socialreins.com")
         .with_env("APP_ENV", "production")
         .create();
     laravel.boot().await.expect("laravel boots");
-    let s = TestServer::new(app::compose(laravel.into_router(), state));
+    let s = TestServer::new(bootstrap::compose(laravel.into_router(), state));
     for host in [
         "brain.socialreins.com",
         "healthcheck.railway.app",
@@ -461,7 +461,7 @@ async fn the_table_is_what_this_file_expects() {
             .collect::<Vec<_>>()
             .join("/")
     };
-    let mut in_table: Vec<String> = socialreins_brain::controllers::table::moved()
+    let mut in_table: Vec<String> = app::controllers::table::moved()
         .iter()
         .map(|r| format!("{} {}", r.method, filled(r.path)))
         .collect();
@@ -541,7 +541,11 @@ async fn every_forwarded_address_has_its_own_limit_on_a_moved_route() {
         .await
         .expect("database");
     let state = AppState::new(db, &config);
-    let s = TestServer::new(app::front(state, &config).await.expect("front router"));
+    let s = TestServer::new(
+        bootstrap::front(state, &config)
+            .await
+            .expect("front router"),
+    );
     let b = uuid::Uuid::now_v7().into_bytes();
     for i in 0..130u8 {
         let ip = format!("10.{}.{}.{}", b[13], b[14].wrapping_add(i), b[15]);
@@ -578,7 +582,7 @@ async fn unknown_paths_and_wrong_methods_answer_bare_404_and_405() {
     }
 
     let mut takes: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (method, path) in socialreins_brain_laravel::moved_routes() {
+    for (method, path) in app::moved_routes() {
         let url = path
             .split('/')
             .map(|part| if part.starts_with('{') { "x" } else { part })

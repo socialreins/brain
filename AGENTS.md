@@ -15,15 +15,14 @@ export MAIL_LOG=true   # sign-in links go to the log
 export ENCRYPTION_KEY=$(openssl rand -base64 32)
 cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo run -p socialreins-brain-laravel
+cargo run -p socialreins-brain
 ```
 
 ## Layout
 
-- `laravel/`: the server (`brain-laravel`, the only binary; decision 0049): the Laravel Rust router (`app.rs`), the hand-written handlers that need Laravel's types (`moved.rs`) and the bridge to brain's own extractors (`bridge.rs`). `app/` is a library the server and its tests use.
-- `app/`: brain's code as a library. `controllers/` parse and respond, `models/` hold SeaORM entities,
+- `app/`: the one application crate (package `socialreins-brain`, library `app`, binary `brain-laravel`, the only server; decisions 0049 and 0051). `bootstrap.rs` is the Laravel Rust router, `moved.rs` the hand-written handlers that need Laravel's types and `bridge.rs` the bridge to brain's own extractors. The code is being moved into Laravel's layout area by area (decision 0051 in ArchBoss). `controllers/` parse and respond, `models/` hold SeaORM entities,
   `config.rs` reads every env var (defaults live there and only there), `mail.rs` sends mail.
-- Architecture migration (ArchBoss decision 0051): brain is being moved area by area into Laravel Rust's own layout. A move must not change what brain does, and three snapshots in `laravel/tests/snapshots/` prove it: `routes.txt`, `openapi.json` and `schema.txt` (CI job `front`). Change one only for a real route, API or migration change: `UPDATE_SNAPSHOTS=1 cargo test -p socialreins-brain-laravel --test snapshots`, then read the diff. `laravel/tests/support/golden.rs` records an area's answers before it moves (`UPDATE_GOLDEN=1`) and replays them after. CI job `coverage` gates on the floors in `.github/coverage-floor.json`; raise a floor in the PR that earns it.
+- Architecture migration (ArchBoss decision 0051): brain is being moved area by area into Laravel Rust's own layout. A move must not change what brain does, and three snapshots in `app/tests/snapshots/` prove it: `routes.txt`, `openapi.json` and `schema.txt` (CI job `test`). Change one only for a real route, API or migration change: `UPDATE_SNAPSHOTS=1 cargo test -p socialreins-brain --test snapshots`, then read the diff. `app/tests/support/golden.rs` records an area's answers before it moves (`UPDATE_GOLDEN=1`) and replays them after. CI job `coverage` gates on the floors in `.github/coverage-floor.json`; raise a floor in the PR that earns it.
 - `ops/backup/`: the database backup job (pg_dump, age, S3-compatible bucket; own Dockerfile, README, runs as a cron service, not part of the brain image). Its prune rule has a test: `bash ops/backup/prune_test.sh` (GNU date).
 - `app/migration/`: one file per migration, raw SQL, registered in `lib.rs`. Applied on boot. Needs Postgres's `pg_trgm` extension (contrib; the official image has it): inbox search (`ILIKE '%q%'` on `inbox_items.text`, `author_name`, `author_handle`) uses trigram GIN indexes, and `grouped_sql` makes a search prove a matching DM per conversation so those indexes are used.
 - `crates/*`: framework-free domain code. Never depend on `axum` or `sea-orm` there.
@@ -691,9 +690,9 @@ cargo run -p socialreins-brain-laravel
 - Logging is `tracing` only. Clippy denies `println!`, `eprintln!`, `dbg!`, `todo!` and
   `unimplemented!` workspace-wide.
 - Every new endpoint gets a request test in `app/tests/` against a real Postgres.
-- Laravel Rust (decision 0049 in ArchBoss; the `laravel/` crate is the server, the image runs `brain-laravel`):
+- Laravel Rust (decision 0049 in ArchBoss; the `app/` crate is the server, the image runs `brain-laravel`):
   every route is answered by Laravel; the old axum router is gone. Work test-driven: a failing request
-  test first (`app/tests/`, run through `socialreins_brain_laravel::app::front_blocking`, which builds the
+  test first (`app/tests/`, run through `app::bootstrap::front_blocking`, which builds the
   router the server runs), then the handler. Tests are judged by what they assert (status, JSON body,
   rows written, mail sent, the error shape), not by lines run; a test that only calls a handler and
   checks it did not panic does not count. A bug fix starts as a failing regression test. `laravel-rust`
@@ -701,9 +700,9 @@ cargo run -p socialreins-brain-laravel
   How a route is added: its controller lists it in `table()` (`Route::get("/v1/posts", V1, list)`,
   `app/src/controllers/table.rs` collects the tables); `Route::call` puts around the handler what every
   route had (body limit, the `/v1` prefix, idempotency, catch-panic). First add it to `TABLE_ROUTES` in
-  `laravel/tests/front.rs` and see the test fail, then add the entry; `every_documented_route_is_answered_by_laravel`
+  `app/tests/front.rs` and see the test fail, then add the entry; `every_documented_route_is_answered_by_laravel`
   fails for a `#[utoipa::path]` route that is not in a table. A path or method with no route answers a bare
-  `404` or `405` with `Allow` (`app::compose`). Laravel's own defaults that change a request or an answer
+  `404` or `405` with `Allow` (`bootstrap::compose`). Laravel's own defaults that change a request or an answer
   (host check, CORS, security headers, body size, timeout, trimming) are off, each with a test in
-  `laravel/tests/defaults.rs`. CI job `coverage` prints line coverage (not a gate).
+  `app/tests/defaults.rs`. CI job `coverage` gates on the floors in `.github/coverage-floor.json`.
 - Copy patterns from the owner's other Rust API (OpsAgentDev/opsagent-brain), not its features.

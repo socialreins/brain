@@ -1,11 +1,11 @@
 //! MCP sign-in with OAuth (`mcp::oauth`) against a real Postgres at `DATABASE_URL` (see README).
+use app::{config::Config, connect, state::AppState};
 use axum_test::TestServer;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{Duration, Utc};
 use sea_orm::{ActiveValue::Set, ConnectionTrait, DatabaseConnection, EntityTrait};
 use serde_json::{json, Value};
 use serial_test::serial;
-use socialreins_brain::{config::Config, connect, state::AppState};
 use socialreins_core::token;
 
 const WEB: &str = "http://localhost:3000";
@@ -14,8 +14,7 @@ const REDIRECT: &str = "https://claude.ai/api/mcp/auth_callback";
 async fn server() -> (TestServer, DatabaseConnection) {
     let config = Config::from_env().expect("DATABASE_URL must point at a test Postgres");
     let db = connect(&config).await.expect("database reachable");
-    let app =
-        socialreins_brain_laravel::app::front_blocking(AppState::new(db.clone(), &config), &config);
+    let app = app::bootstrap::front_blocking(AppState::new(db.clone(), &config), &config);
     (TestServer::new(app), db)
 }
 
@@ -23,13 +22,13 @@ async fn server() -> (TestServer, DatabaseConnection) {
 async fn signed_in(s: &TestServer, db: &DatabaseConnection) -> String {
     let email = format!("{}@example.com", uuid::Uuid::now_v7().simple());
     let secret = token::new();
-    let row = socialreins_brain::models::magic_links::ActiveModel {
+    let row = app::models::magic_links::ActiveModel {
         token_hash: Set(token::hash(&secret)),
         email: Set(email),
         expires_at: Set((Utc::now() + Duration::minutes(15)).fixed_offset()),
         ..Default::default()
     };
-    socialreins_brain::models::magic_links::Entity::insert(row)
+    app::models::magic_links::Entity::insert(row)
         .exec_without_returning(db)
         .await
         .unwrap();

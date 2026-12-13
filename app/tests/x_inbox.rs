@@ -6,6 +6,10 @@ use std::sync::{
     Arc, Mutex,
 };
 
+use app::{
+    config::Config, connect, connectors::x::X, controllers, models::magic_links, state::AppState,
+    x_inbox,
+};
 use axum::{
     body::Bytes,
     extract::State,
@@ -21,10 +25,6 @@ use sea_orm::{
 };
 use serde_json::{json, Value};
 use serial_test::serial;
-use socialreins_brain::{
-    config::Config, connect, connectors::x::X, controllers, models::magic_links, state::AppState,
-    x_inbox,
-};
 use socialreins_core::token;
 use uuid::Uuid;
 
@@ -200,10 +200,7 @@ async fn env(scope: &str, billing: bool) -> Env {
         .await
         .unwrap();
     let state = AppState::new(db.clone(), &config);
-    let s = TestServer::new(socialreins_brain_laravel::app::front_blocking(
-        state.clone(),
-        &config,
-    ));
+    let s = TestServer::new(app::bootstrap::front_blocking(state.clone(), &config));
     let email = format!("{}@example.com", Uuid::now_v7());
     let secret = token::new();
     let b = token::new().into_bytes();
@@ -356,13 +353,9 @@ impl Env {
             .await
     }
     async fn credits(&self) -> i64 {
-        socialreins_brain::billing::balance(
-            &self.db,
-            self.team,
-            socialreins_brain::billing::Kind::X,
-        )
-        .await
-        .unwrap()
+        app::billing::balance(&self.db, self.team, app::billing::Kind::X)
+            .await
+            .unwrap()
     }
 }
 
@@ -764,16 +757,9 @@ async fn an_account_without_the_scopes_is_told_to_reconnect() {
 #[serial]
 async fn with_billing_replies_and_reads_spend_team_credits() {
     let e = env(ALL, true).await;
-    socialreins_brain::billing::grant(
-        &e.db,
-        e.team,
-        socialreins_brain::billing::Kind::X,
-        3,
-        "test",
-        Some("g"),
-    )
-    .await
-    .unwrap();
+    app::billing::grant(&e.db, e.team, app::billing::Kind::X, 3, "test", Some("g"))
+        .await
+        .unwrap();
     e.put(json!({"enabled": true})).await.assert_status_ok();
     // Billing on without a live plan: nothing is read.
     e.tick().await;
@@ -925,7 +911,7 @@ async fn a_renewed_token_keeps_the_granted_scopes() {
         e.account
     ))
     .await;
-    let account = socialreins_brain::models::social_accounts::Entity::find_by_id(e.account)
+    let account = app::models::social_accounts::Entity::find_by_id(e.account)
         .one(&e.db)
         .await
         .unwrap()
@@ -997,18 +983,18 @@ impl Env {
             self.team, self.account
         ))
         .await;
-        let item = socialreins_brain::models::inbox_items::Entity::find()
-            .filter(socialreins_brain::models::inbox_items::Column::RemoteId.eq(remote))
+        let item = app::models::inbox_items::Entity::find()
+            .filter(app::models::inbox_items::Column::RemoteId.eq(remote))
             .one(&self.db)
             .await
             .unwrap()
             .unwrap();
-        let account = socialreins_brain::models::social_accounts::Entity::find_by_id(self.account)
+        let account = app::models::social_accounts::Entity::find_by_id(self.account)
             .one(&self.db)
             .await
             .unwrap()
             .unwrap();
-        socialreins_brain::automations::run(&self.state, &account, &item)
+        app::automations::run(&self.state, &account, &item)
             .await
             .unwrap();
         item.id
@@ -1228,7 +1214,7 @@ async fn a_pause_ends_waiting_flows_and_a_cooldown_holds_a_flow() {
     pause(true).await;
     e.sql("UPDATE automation_runs SET resume_at = now() - interval '1 minute' WHERE status = 'waiting'")
         .await;
-    socialreins_brain::automations::resume_due(&e.state, socialreins_brain::automations::ROUND)
+    app::automations::resume_due(&e.state, app::automations::ROUND)
         .await
         .unwrap();
     assert_eq!(
@@ -1487,16 +1473,9 @@ async fn a_used_up_budget_or_no_credits_stop_automations_with_their_own_reason()
     );
     assert_eq!(e.mock.seen("POST", "/2/tweets").len(), 0);
     // A credit pays for the send and the write counts against the account's budget.
-    socialreins_brain::billing::grant(
-        &e.db,
-        e.team,
-        socialreins_brain::billing::Kind::X,
-        20,
-        "test",
-        Some("t1"),
-    )
-    .await
-    .unwrap();
+    app::billing::grant(&e.db, e.team, app::billing::Kind::X, 20, "test", Some("t1"))
+        .await
+        .unwrap();
     e.arrive(&who(), "hello").await;
     assert_eq!(e.mock.seen("POST", "/2/tweets").len(), 1);
     let spent = || async {

@@ -3,6 +3,13 @@
 //! read. Needs `DATABASE_URL` like the request tests.
 use std::sync::{Arc, Mutex};
 
+use app::{
+    config::Config,
+    connect,
+    state::AppState,
+    stripe::Stripe,
+    stripe_check::{self, Mismatch},
+};
 use axum::{
     extract::{Query, State},
     http::{Method, StatusCode},
@@ -14,13 +21,6 @@ use chrono::Utc;
 use sea_orm::ConnectionTrait;
 use serde_json::{json, Value};
 use serial_test::serial;
-use socialreins_brain::{
-    config::Config,
-    connect,
-    state::AppState,
-    stripe::Stripe,
-    stripe_check::{self, Mismatch},
-};
 use uuid::Uuid;
 
 #[derive(Default)]

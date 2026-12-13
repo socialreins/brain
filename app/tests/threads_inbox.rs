@@ -10,6 +10,10 @@ use std::{
     time::Duration as Wait,
 };
 
+use app::{
+    config::Config, connect, connectors::threads::Threads, models::magic_links, state::AppState,
+    threads_inbox,
+};
 use axum::{
     body::Bytes,
     extract::State,
@@ -24,10 +28,6 @@ use sea_orm::{
 };
 use serde_json::{json, Value};
 use serial_test::serial;
-use socialreins_brain::{
-    config::Config, connect, connectors::threads::Threads, models::magic_links, state::AppState,
-    threads_inbox,
-};
 use socialreins_core::token;
 use uuid::Uuid;
 
@@ -183,10 +183,7 @@ async fn env() -> Env {
     .await
     .unwrap();
     let state = AppState::new(db.clone(), &config);
-    let s = TestServer::new(socialreins_brain_laravel::app::front_blocking(
-        state.clone(),
-        &config,
-    ));
+    let s = TestServer::new(app::bootstrap::front_blocking(state.clone(), &config));
     let email = format!("{}@example.com", Uuid::now_v7());
     let secret = token::new();
     let b = token::new().into_bytes();
@@ -713,9 +710,7 @@ async fn a_queued_reply_is_answered_at_once_then_sent_in_the_background() {
          FROM inbox_items WHERE id = '{other}'"
     ))
     .await;
-    socialreins_brain::reply_jobs::sweep(&e.state)
-        .await
-        .unwrap();
+    app::reply_jobs::sweep(&e.state).await.unwrap();
     let cut =
         e.db.query_one_raw(Statement::from_string(
             DbBackend::Postgres,
@@ -1326,7 +1321,7 @@ async fn one_tick_reads_every_account_that_is_due_across_chunks() {
 #[tokio::test]
 #[serial]
 async fn a_cut_off_post_is_settled_by_looking_at_the_account() {
-    use socialreins_brain::unknown_outcome;
+    use app::unknown_outcome;
     let e = env().await;
     let set = Uuid::now_v7();
     e.sql(&format!(
@@ -1404,7 +1399,7 @@ async fn a_cut_off_post_is_settled_by_looking_at_the_account() {
         let r = read(t).await;
         assert_eq!(r.0.as_deref(), Some("failed"));
         assert_eq!(r.3.as_deref(), Some(unknown_outcome::NOT_POSTED));
-        assert!(!socialreins_brain::publish::outcome_unknown(r.3.as_deref()));
+        assert!(!app::publish::outcome_unknown(r.3.as_deref()));
         assert_eq!(r.4.as_deref(), Some("failed"));
     }
     assert!(

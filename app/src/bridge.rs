@@ -4,12 +4,12 @@
 //! request and the database through `AppState`, and answer `401`, `403` or `404` with brain's own
 //! JSON. `Old<E>` runs one of them unchanged, so a moved handler keeps the same rejections.
 //! `AppState` reaches it through a request extension that the front router sets (`app::front`).
+use crate::state::AppState;
 use axum::{
     extract::FromRequestParts,
-    http::{StatusCode, request::Parts},
+    http::{request::Parts, StatusCode},
     response::{IntoResponse, Response},
 };
-use socialreins_brain::state::AppState;
 
 /// An old extractor `E` (`FromRequestParts<AppState>`), run for a Laravel handler.
 pub struct Old<E>(pub E);

@@ -5820,7 +5820,9 @@ dependencies = [
  "feed-rs",
  "futures-util",
  "image",
+ "laravel-rust",
  "lettre",
+ "matchit",
  "migration",
  "object_store",
  "regex",
@@ -5832,7 +5834,6 @@ dependencies = [
  "serde",
  "serde_json",
  "serial_test",
- "socialreins-brain-laravel",
  "socialreins-core",
  "tokio",
  "tower",
@@ -5847,25 +5848,6 @@ dependencies = [
  "webauthn-authenticator-rs",
  "webauthn-rs",
  "whatlang",
-]
-
-[[package]]
-name = "socialreins-brain-laravel"
-version = "0.0.0"
-dependencies = [
- "axum",
- "axum-test",
- "laravel-rust",
- "matchit",
- "regex",
- "sea-orm",
- "serde_json",
- "socialreins-brain",
- "tokio",
- "tower",
- "tracing",
- "utoipa",
- "uuid",
 ]
 
 [[package]]

@@ -438,7 +438,7 @@ async fn automatic_replies_answer_once_and_skip_what_an_automation_handled() {
     assert_eq!(e.run(&id, plain.id).await.unwrap().0, "sent");
     assert_eq!(e.mock.to("/comments").len(), 1, "one public reply");
     // The same comment again (the sweep takes it) is never answered twice.
-    socialreins_brain::automations::run(&e.state, &e.account, &plain)
+    app::automations::run(&e.state, &e.account, &plain)
         .await
         .unwrap();
     assert_eq!(e.mock.to("/comments").len(), 1);

@@ -2,7 +2,18 @@
 name = "socialreins-brain"
 version = "0.2.0"
 edition = "2021"
+rust-version = "1.99"
 publish = false
+description = "Brain, the SocialReins backend, on Laravel Rust (decisions 0049 and 0051)."
+
+# The library is named `app`, as Laravel Rust expects of an application (its macros and tests import `app::...`).
+[lib]
+name = "app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "brain-laravel"
+path = "src/main.rs"
 
 [dependencies]
 async-trait = "0.1"
@@ -15,7 +26,10 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 chrono-tz = "0.10"
 # PNG and WebP to JPEG for Instagram and TikTok, which take JPEG only.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+# Pinned exactly: the framework is a beta and its minor versions break (decision 0049).
+laravel-rust = { version = "=0.3.0", default-features = false }
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "pool", "tokio1", "tokio1-rustls", "ring", "webpki-roots"] }
+matchit = "0.8"
 migration = { path = "migration" }
 # Local disk, S3 and R2 behind one trait; its S3 client takes a custom endpoint, path-style.
 object_store = { version = "0.14", features = ["aws"] }
@@ -46,10 +60,9 @@ feed-rs = { version = "3.0.0", default-features = false }
 whatlang = "0.18.0"
 
 [dev-dependencies]
-# Brain's request tests run against its router, which is built by the Laravel crate (a dev-dependency
-# cycle: that crate depends on this one).
-socialreins-brain-laravel = { path = "../laravel" }
 axum-test = "21"
+tokio = { version = "1.45", features = ["test-util"] }
+regex = "1"
 serial_test = "4"
 webauthn-authenticator-rs = { version = "0.6.2", features = ["softpasskey"] }
 

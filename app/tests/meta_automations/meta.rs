@@ -1,7 +1,7 @@
 //! What Facebook and Instagram let a message do, as "Test this automation" plays it, and the
 //! Instagram story mention trigger.
+use app::inbox::Attachment;
 use serde_json::{json, Value};
-use socialreins_brain::inbox::Attachment;
 
 use super::support::*;
 

@@ -6,6 +6,8 @@ pub mod automation_misses;
 pub mod automations;
 pub mod billing;
 pub mod bluesky_actions;
+pub mod bootstrap;
+mod bridge;
 pub mod broadcasts;
 pub mod chat;
 pub mod config;
@@ -26,6 +28,7 @@ pub mod meta_inbox;
 pub mod meta_rules;
 pub mod metrics;
 pub mod models;
+mod moved;
 pub mod newsletters;
 pub mod operator_digest;
 pub mod pictures;
@@ -163,4 +166,9 @@ pub async fn connect_when_ready(
         tracing::warn!(error = %e, "database not ready, trying again");
         tokio::time::sleep(retry).await;
     }
+}
+
+/// Every (method, path) that Laravel answers, for the tests of the router.
+pub fn moved_routes() -> Vec<(String, &'static str)> {
+    moved::all()
 }

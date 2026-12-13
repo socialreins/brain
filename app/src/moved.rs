@@ -9,23 +9,23 @@ use std::{
 };
 
 use crate::bridge::Old;
-use axum::extract::{Request, State};
-use laravel::http::HeaderMap;
-use laravel::prelude::*;
-use laravel::routing::Router;
-use sea_orm::ConnectionTrait;
-use serde_json::{Value, json};
-use socialreins_brain::{
+use crate::{
     controllers::{
         self,
         api_tokens::{self, Actor},
-        auth::{self, CurrentUser, internal},
+        auth::{self, internal, CurrentUser},
         billing, table,
         teams::{self, InTeam},
         waitlist,
     },
     state::AppState,
 };
+use axum::extract::{Request, State};
+use laravel::http::HeaderMap;
+use laravel::prelude::*;
+use laravel::routing::Router;
+use sea_orm::ConnectionTrait;
+use serde_json::{json, Value};
 
 /// The routes written by hand as Laravel handlers below, as (method, path). The rest of the moved
 /// routes are the controllers' own tables (`controllers::table`), registered by `routes`.

@@ -1,8 +1,8 @@
 //! A flow that sends a private reply to a comment, waits for the person to answer, and goes on
 //! in their conversation: Meta takes one private reply per comment, and the answer opens a new
 //! 24 hour window.
+use app::automations;
 use serde_json::{json, Value};
-use socialreins_brain::automations;
 
 use serial_test::serial;
 

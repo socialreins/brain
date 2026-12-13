@@ -1,14 +1,14 @@
 //! `GET /review-login/{token}` against a real Postgres at `DATABASE_URL` (see README).
-use axum_test::TestServer;
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter};
-use serde_json::{json, Value};
-use serial_test::serial;
-use socialreins_brain::{
+use app::{
     config::Config,
     connect, controllers,
     models::{sessions, social_sets, team_invitations, team_user, users},
     state::AppState,
 };
+use axum_test::TestServer;
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter};
+use serde_json::{json, Value};
+use serial_test::serial;
 
 const EMAIL: &str = "review@socialreins.com";
 const TOKEN: &str = "review-token-for-tests";
@@ -17,8 +17,7 @@ async fn app(edit: impl FnOnce(&mut Config)) -> (TestServer, DatabaseConnection)
     let mut config = Config::from_env().expect("DATABASE_URL must point at a test Postgres");
     edit(&mut config);
     let db = connect(&config).await.expect("database reachable");
-    let app =
-        socialreins_brain_laravel::app::front_blocking(AppState::new(db.clone(), &config), &config);
+    let app = app::bootstrap::front_blocking(AppState::new(db.clone(), &config), &config);
     (TestServer::new(app), db)
 }
 

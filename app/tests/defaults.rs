@@ -4,20 +4,20 @@
 //! to a route made for the test.
 use std::time::Duration;
 
-use axum::{
-    body::{Body, to_bytes},
-    extract::Request,
-    http::{HeaderMap, StatusCode},
-    response::Response,
-};
-use axum_test::TestServer;
-use socialreins_brain::{
+use app::bootstrap;
+use app::{
     config::Config,
     connect_when_ready,
     controllers::table::{Flow, Route},
     state::AppState,
 };
-use socialreins_brain_laravel::app;
+use axum::{
+    body::{to_bytes, Body},
+    extract::Request,
+    http::{HeaderMap, StatusCode},
+    response::Response,
+};
+use axum_test::TestServer;
 
 async fn state() -> (AppState, Config) {
     let config = Config::from_env().expect("test config");
@@ -30,7 +30,7 @@ async fn state() -> (AppState, Config) {
 /// The application as the front boots it, with the routes `routes` adds.
 async fn laravel_with(routes: fn(&mut laravel::routing::Router)) -> TestServer {
     let (state, config) = state().await;
-    let app = app::configure(state, &config.brain_url)
+    let app = bootstrap::configure(state, &config.brain_url)
         .with_routing(move |routing, _| {
             routing.routes(routes);
         })
@@ -52,7 +52,7 @@ async fn forwarded(headers: HeaderMap) -> String {
 #[tokio::test]
 async fn forwarded_for_reaches_the_handler() {
     let (state, config) = state().await;
-    let app = app::configure(state, &config.brain_url)
+    let app = bootstrap::configure(state, &config.brain_url)
         .with_routing(|routing, _| {
             routing.routes(|route| {
                 route.get("/who", forwarded);

@@ -1300,12 +1300,12 @@ export DATABASE_URL=postgres://brain:brain@localhost:5432/socialreins_brain
 export MAIL_LOG=true                  # sign-in links go to the log
 export ENCRYPTION_KEY=$(openssl rand -base64 32)
 # or: cp .env.example .env and load it with your shell or direnv
-cargo run -p socialreins-brain-laravel  # http://localhost:8080
+cargo run -p socialreins-brain  # http://localhost:8080
 cargo test --workspace                # uses the same DATABASE_URL
 cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-The published image runs `brain-laravel`, brain on the Laravel Rust router (the `laravel/` crate; the
+The published image runs `brain-laravel`, brain on the Laravel Rust router (the `app/` crate; the
 handlers and domain code live in `app/`). There is no other server binary.
 
 Port 5432 taken? Run `PG_PORT=55433 docker compose up -d postgres` and use that port in

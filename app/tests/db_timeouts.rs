@@ -3,9 +3,9 @@
 //! Needs `DATABASE_URL` like the request tests.
 use std::time::Duration;
 
+use app::{config::Config, connect};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, TransactionTrait};
 use serial_test::serial;
-use socialreins_brain::{config::Config, connect};
 
 async fn show(db: &DatabaseConnection, setting: &str) -> String {
     let stmt = Statement::from_string(DbBackend::Postgres, format!("SHOW {setting}"));
@@ -67,7 +67,7 @@ async fn a_long_statement_and_a_forgotten_transaction_are_cut() {
 #[serial]
 async fn migrations_time_out_on_a_table_lock() {
     let config = Config::from_env().expect("DATABASE_URL must point at a test Postgres");
-    let db = socialreins_brain::migrating_pool(&config)
+    let db = app::migrating_pool(&config)
         .await
         .expect("database reachable");
     assert_eq!(show(&db, "lock_timeout").await, "15s");

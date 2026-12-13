@@ -9,6 +9,12 @@ use std::{
     time::Duration,
 };
 
+use app::{
+    config::Config,
+    connect, inbox,
+    models::{magic_links, social_accounts},
+    state::AppState,
+};
 use axum::{
     body::Bytes,
     extract::State,
@@ -23,12 +29,6 @@ use sea_orm::{
 };
 use serde_json::{json, Value};
 use serial_test::serial;
-use socialreins_brain::{
-    config::Config,
-    connect, inbox,
-    models::{magic_links, social_accounts},
-    state::AppState,
-};
 use socialreins_core::token;
 use uuid::Uuid;
 
@@ -110,10 +110,7 @@ async fn env(answer: Answer) -> Env {
     config.meta.graph_url = base;
     let db = connect(&config).await.expect("database reachable");
     let state = AppState::new(db.clone(), &config);
-    let s = TestServer::new(socialreins_brain_laravel::app::front_blocking(
-        state.clone(),
-        &config,
-    ));
+    let s = TestServer::new(app::bootstrap::front_blocking(state.clone(), &config));
     let email = format!("{}@example.com", Uuid::now_v7());
     let secret = token::new();
     let b = token::new().into_bytes();
@@ -215,7 +212,7 @@ impl Env {
                 (None, None)
             },
             convo_id: (kind == "dm").then(|| author.to_owned()),
-            author: socialreins_brain::connectors::bluesky::Author {
+            author: app::connectors::bluesky::Author {
                 did: author.to_owned(),
                 ..Default::default()
             },

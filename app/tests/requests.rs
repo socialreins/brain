@@ -1,13 +1,11 @@
 // Request tests against a real Postgres at `DATABASE_URL` (see README). A plain comment, not `//!`:
 // laravel/tests/requests.rs includes this file to run it against the Laravel front router.
+use app::{config::Config, connect, controllers, models::waitlist_signups, state::AppState};
 use axum_test::TestServer;
 use object_store::ObjectStoreExt as _;
 use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
 use serde_json::{json, Value};
 use serial_test::serial;
-use socialreins_brain::{
-    config::Config, connect, controllers, models::waitlist_signups, state::AppState,
-};
 
 /// A fresh app (fresh rate limiter) over the migrated test database.
 async fn server() -> (TestServer, sea_orm::DatabaseConnection) {
@@ -19,8 +17,7 @@ async fn server_with(trust_proxy: bool) -> (TestServer, sea_orm::DatabaseConnect
     config.git_commit = "dev".into();
     config.trust_proxy = trust_proxy;
     let db = connect(&config).await.expect("database reachable");
-    let app =
-        socialreins_brain_laravel::app::front_blocking(AppState::new(db.clone(), &config), &config);
+    let app = app::bootstrap::front_blocking(AppState::new(db.clone(), &config), &config);
     (TestServer::new(app), db)
 }
 
@@ -61,8 +58,7 @@ async fn health_is_503_when_the_database_is_gone() {
     let mut config = Config::from_env().expect("DATABASE_URL must point at a test Postgres");
     config.git_commit = "dev".into();
     let db = connect(&config).await.expect("database reachable");
-    let app =
-        socialreins_brain_laravel::app::front_blocking(AppState::new(db.clone(), &config), &config);
+    let app = app::bootstrap::front_blocking(AppState::new(db.clone(), &config), &config);
     let s = TestServer::new(app);
     s.get("/health").await.assert_status_ok();
     // Closing the pool is what a dead database looks like to a handler: every query errors.
@@ -272,19 +268,16 @@ async fn openapi_documents_the_waitlist() {
 
 mod auth {
     use super::*;
+    use app::models::{magic_links, sessions, users};
     use chrono::{Duration, Utc};
     use sea_orm::{ActiveValue::Set, DatabaseConnection};
-    use socialreins_brain::models::{magic_links, sessions, users};
     use socialreins_core::token;
 
     async fn server_where(edit: impl FnOnce(&mut Config)) -> (TestServer, DatabaseConnection) {
         let mut config = Config::from_env().expect("DATABASE_URL must point at a test Postgres");
         edit(&mut config);
         let db = connect(&config).await.expect("database reachable");
-        let app = socialreins_brain_laravel::app::front_blocking(
-            AppState::new(db.clone(), &config),
-            &config,
-        );
+        let app = app::bootstrap::front_blocking(AppState::new(db.clone(), &config), &config);
         (TestServer::new(app), db)
     }
 
@@ -1224,7 +1217,7 @@ mod auth {
     #[tokio::test]
     #[serial]
     async fn personal_team_is_named_after_the_first_word() {
-        use socialreins_brain::models::{team_user, teams};
+        use app::models::{team_user, teams};
         let (s, db) = server_where(|_| {}).await;
         let team_of = |email: String| {
             let db = db.clone();
@@ -1306,7 +1299,7 @@ mod auth {
     #[tokio::test]
     #[serial]
     async fn signup_domains_limit_new_accounts() {
-        use socialreins_brain::models::{team_invitations, team_user};
+        use app::models::{team_invitations, team_user};
         let domain = format!("{}.test", uuid::Uuid::now_v7().simple());
         let at = |d: &str| format!("{}@{d}", uuid::Uuid::now_v7());
         let (s, db) = server_where(|c| c.signup_domains = vec![domain.clone()]).await;
@@ -1475,9 +1468,9 @@ mod auth {
     /// `code`; the mock adds issuer, audience and expiry unless the claims set them.
     mod google {
         use super::*;
+        use app::connectors::google::Google;
         use axum::{routing::post, Form, Json, Router};
         use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-        use socialreins_brain::connectors::google::Google;
         use std::collections::HashMap;
 
         static VERIFIERS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -1610,12 +1603,11 @@ mod auth {
         #[tokio::test]
         #[serial]
         async fn the_providers_say_when_mail_only_goes_to_the_log() {
-            let (s, _) = server_where(|c| c.mailer = socialreins_brain::mail::Mailer::Log).await;
+            let (s, _) = server_where(|c| c.mailer = app::mail::Mailer::Log).await;
             let got = s.get("/auth/providers").await.json::<serde_json::Value>();
             assert_eq!(got["mail"], false, "{got}");
             let (s, _) = server_where(|c| {
-                c.mailer = socialreins_brain::mail::Mailer::resend("re_test", "brain@example.com")
-                    .unwrap();
+                c.mailer = app::mail::Mailer::resend("re_test", "brain@example.com").unwrap();
             })
             .await;
             let got = s.get("/auth/providers").await.json::<serde_json::Value>();
@@ -2127,7 +2119,7 @@ mod auth {
 
             // The conditional counter update reads this path; it must exist in what we store.
             let made_id: uuid::Uuid = made["body"]["id"].as_str().unwrap().parse().unwrap();
-            let stored = socialreins_brain::models::passkeys::Entity::find_by_id(made_id)
+            let stored = app::models::passkeys::Entity::find_by_id(made_id)
                 .one(&db)
                 .await
                 .unwrap()
@@ -2206,6 +2198,7 @@ mod auth {
 
 mod teams {
     use super::*;
+    use app::models::{sessions, social_sets, team_invitations, team_user, users};
     use axum::http::Method;
     use axum_test::TestRequest;
     use chrono::{Duration, Utc};
@@ -2213,7 +2206,6 @@ mod teams {
         ActiveValue::Set, ConnectionTrait, DatabaseConnection, DbBackend, Statement,
         TransactionTrait,
     };
-    use socialreins_brain::models::{sessions, social_sets, team_invitations, team_user, users};
     use socialreins_core::{team, token};
 
     const WEB: &str = "http://localhost:3000";
@@ -2224,10 +2216,7 @@ mod teams {
         config.trust_proxy = true;
         edit(&mut config);
         let db = connect(&config).await.expect("database reachable");
-        let app = socialreins_brain_laravel::app::front_blocking(
-            AppState::new(db.clone(), &config),
-            &config,
-        );
+        let app = app::bootstrap::front_blocking(AppState::new(db.clone(), &config), &config);
         (TestServer::new(app), db)
     }
 
@@ -2235,13 +2224,13 @@ mod teams {
     async fn sign_in(s: &TestServer, db: &DatabaseConnection, email: &str) -> Option<String> {
         let secret = token::new();
         let b = token::new().into_bytes();
-        let row = socialreins_brain::models::magic_links::ActiveModel {
+        let row = app::models::magic_links::ActiveModel {
             token_hash: Set(token::hash(&secret)),
             email: Set(email.into()),
             expires_at: Set((Utc::now() + Duration::minutes(15)).fixed_offset()),
             ..Default::default()
         };
-        socialreins_brain::models::magic_links::Entity::insert(row)
+        app::models::magic_links::Entity::insert(row)
             .exec_without_returning(db)
             .await
             .unwrap();
@@ -2833,7 +2822,7 @@ mod teams {
             .unwrap();
         assert_eq!(made.code, free);
         assert!(draws.is_empty());
-        socialreins_brain::models::teams::Entity::delete_by_id(made.id)
+        app::models::teams::Entity::delete_by_id(made.id)
             .exec(&db)
             .await
             .unwrap();
@@ -3271,7 +3260,7 @@ mod teams {
             .await
             .unwrap();
         assert_eq!(made.code, free);
-        socialreins_brain::models::teams::Entity::delete_by_id(made.id)
+        app::models::teams::Entity::delete_by_id(made.id)
             .exec(&db)
             .await
             .unwrap();
@@ -4273,13 +4262,13 @@ mod teams {
     /// server), so tests never reach the real network.
     mod connections {
         use super::*;
+        use app::models::{social_account_social_set, social_accounts};
         use axum::{
             extract::{Path, Query, State},
             routing::{get, post},
             Json, Router,
         };
         use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-        use socialreins_brain::models::{social_account_social_set, social_accounts};
         use std::collections::HashMap;
 
         pub(super) const APP_PASSWORD: &str = "abcd-efgh-ijkl-mnop";
@@ -5566,9 +5555,9 @@ mod teams {
         /// `/v1/social-sets`.
         mod sets {
             use super::*;
+            use app::models::sessions;
+            use app::scheduler;
             use sea_orm::{ConnectionTrait, DbBackend, Statement};
-            use socialreins_brain::models::sessions;
-            use socialreins_brain::scheduler;
 
             async fn make(s: &TestServer, cookie: &str, name: &str) -> axum_test::TestResponse {
                 req(s, Method::POST, "/v1/social-sets", cookie)
@@ -6001,7 +5990,7 @@ mod teams {
         /// `/v1/posts` and the publish pipeline, against the mock PDS.
         mod posts_api {
             use super::*;
-            use socialreins_brain::{
+            use app::{
                 media::{self, Media},
                 models::{post_targets, posts},
                 publish,
@@ -6021,7 +6010,7 @@ mod teams {
 
             /// A brain on the mock, with its state for driving the publish pipeline directly.
             async fn on_mock() -> (TestServer, DatabaseConnection, AppState) {
-                on_mock_capped(socialreins_brain::media::MAX_BYTES).await
+                on_mock_capped(app::media::MAX_BYTES).await
             }
 
             /// `on_mock` with `MEDIA_MAX_BYTES` set to `cap`.
@@ -6070,9 +6059,7 @@ mod teams {
                 // Saved media URLs are https: `https://media.test/...` is probed on the mock.
                 config.media.probe_rewrite = Some((PROBED.into(), base));
                 config.media.max_bytes = cap;
-                let db = socialreins_brain::connect(&config)
-                    .await
-                    .expect("database reachable");
+                let db = app::connect(&config).await.expect("database reachable");
                 // No downtime on record (`publish::note_tick`): lateness is plain.
                 sea_orm::ConnectionTrait::execute_unprepared(&db, "DELETE FROM scheduler_ticks")
                     .await
@@ -6082,7 +6069,7 @@ mod teams {
                 if let Some(url) = brain_url {
                     state.media = state.media.clone().linked(url, state.cipher.clone());
                 }
-                let app = socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
+                let app = app::bootstrap::front_blocking(state.clone(), &config);
                 (TestServer::new(app), db, state)
             }
 
@@ -7719,7 +7706,7 @@ mod teams {
                     let (id, key, q) = row(pending);
                     db.execute_unprepared(&q).await.unwrap();
                     put(key.clone()).await;
-                    socialreins_brain::controllers::uploads::release_pending(&state, id).await;
+                    app::controllers::uploads::release_pending(&state, id).await;
                     let kept = state.media.store.head(&key.as_str().into()).await.is_ok();
                     assert_eq!(kept, !pending, "pending {pending}");
                 }
@@ -7815,7 +7802,7 @@ mod teams {
                 let (cookie, team_id, _) = owner_with_account(&s, &db).await;
                 // A second server on the same database and media store, so both uploads run at
                 // once. The team's advisory lock is what keeps them apart, not one process.
-                let other = TestServer::new(socialreins_brain_laravel::app::front_blocking(
+                let other = TestServer::new(app::bootstrap::front_blocking(
                     state.clone(),
                     &Config::from_env().unwrap(),
                 ));
@@ -10541,15 +10528,12 @@ mod teams {
                         .unwrap()
                         .with_automatic_cleanup(true);
                     config.media = Media::new(std::sync::Arc::new(disk), true);
-                    let db = socialreins_brain::connect(&config)
-                        .await
-                        .expect("database reachable");
+                    let db = app::connect(&config).await.expect("database reachable");
                     db.execute_unprepared("DELETE FROM scheduler_ticks")
                         .await
                         .unwrap();
                     let state = AppState::new(db.clone(), &config);
-                    let app =
-                        socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
+                    let app = app::bootstrap::front_blocking(state.clone(), &config);
                     (TestServer::new(app), db, state)
                 }
 
@@ -12279,12 +12263,8 @@ mod teams {
                     let url = format!("http://{}/emails", listener.local_addr().unwrap());
                     tokio::spawn(async move { axum::serve(listener, app).await });
                     let mut state = state.clone();
-                    state.mailer = socialreins_brain::mail::Mailer::resend_at(
-                        &url,
-                        "re_test",
-                        "b@example.com",
-                    )
-                    .unwrap();
+                    state.mailer =
+                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap();
                     (state, seen)
                 }
 
@@ -12453,12 +12433,8 @@ mod teams {
                     let url = format!("http://{}/emails", listener.local_addr().unwrap());
                     tokio::spawn(async move { axum::serve(listener, app).await });
                     let mut state = state.clone();
-                    state.mailer = socialreins_brain::mail::Mailer::resend_at(
-                        &url,
-                        "re_test",
-                        "b@example.com",
-                    )
-                    .unwrap();
+                    state.mailer =
+                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap();
                     let (cookie, team_id, _) = owner_with_account(&s, &db).await;
                     let set = default_set(&db, &team_id).await.to_string();
                     exec(
@@ -12531,8 +12507,8 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn the_operator_digest_is_counted_clean_and_sent_once_a_day() {
+                    use app::operator_digest::{run, Outcome};
                     use chrono::TimeZone;
-                    use socialreins_brain::operator_digest::{run, Outcome};
                     let (s, db, state) = on_mock().await;
                     let (mut state, seen) = mail_to_fake(&state).await;
                     state.admin_emails = vec!["ops@example.com".into()];
@@ -14786,12 +14762,8 @@ mod teams {
                     let url = format!("http://{}/emails", listener.local_addr().unwrap());
                     tokio::spawn(async move { axum::serve(listener, app).await });
                     let mut state = state.clone();
-                    state.mailer = socialreins_brain::mail::Mailer::resend_at(
-                        &url,
-                        "re_test",
-                        "b@example.com",
-                    )
-                    .unwrap();
+                    state.mailer =
+                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap();
                     let t = team(&s, &db, true).await;
                     let res = create(&s, &t.member, input(&t.set, "waits", Some(&soon()))).await;
                     assert_eq!(res.status_code(), 201, "{}", res.text());
@@ -15923,12 +15895,12 @@ mod teams {
 
             mod threads_api {
                 use super::*;
+                use app::{connectors::threads::Threads, controllers::threads};
                 use axum::{
                     extract::{Form, Path, Query},
                     routing::{delete, get, post},
                     Json, Router,
                 };
-                use socialreins_brain::{connectors::threads::Threads, controllers::threads};
                 use std::sync::atomic::{AtomicU64, Ordering};
 
                 /// Every container the mock made: (user, params), oldest first.
@@ -16088,12 +16060,9 @@ mod teams {
                         .unwrap()
                         .with_automatic_cleanup(true);
                     config.media = Media::new(std::sync::Arc::new(disk), true);
-                    let db = socialreins_brain::connect(&config)
-                        .await
-                        .expect("database reachable");
+                    let db = app::connect(&config).await.expect("database reachable");
                     let state = AppState::new(db.clone(), &config);
-                    let app =
-                        socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
+                    let app = app::bootstrap::front_blocking(state.clone(), &config);
                     (TestServer::new(app), db, state, base)
                 }
 
@@ -16750,16 +16719,16 @@ mod teams {
             mod linkedin_api {
                 use super::threads_api::{location, set_flag, set_role};
                 use super::*;
+                use app::{
+                    connectors::linkedin::{LinkedIn, API_VERSION},
+                    controllers::linkedin,
+                };
                 use axum::{
                     extract::{Form, Path, Query},
                     http::{HeaderMap, StatusCode, Uri},
                     response::IntoResponse,
                     routing::{get, post, put},
                     Json, Router,
-                };
-                use socialreins_brain::{
-                    connectors::linkedin::{LinkedIn, API_VERSION},
-                    controllers::linkedin,
                 };
                 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -17055,12 +17024,9 @@ mod teams {
                         .unwrap()
                         .with_automatic_cleanup(true);
                     config.media = Media::new(std::sync::Arc::new(disk), true);
-                    let db = socialreins_brain::connect(&config)
-                        .await
-                        .expect("database reachable");
+                    let db = app::connect(&config).await.expect("database reachable");
                     let state = AppState::new(db.clone(), &config);
-                    let app =
-                        socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
+                    let app = app::bootstrap::front_blocking(state.clone(), &config);
                     (TestServer::new(app), db, state, base)
                 }
 
@@ -17489,7 +17455,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn recovery_fails_a_cut_off_first_comment_and_never_sends_it() {
-                    use socialreins_brain::models::post_targets;
+                    use app::models::post_targets;
                     let (s, db, state, _, cookie, _, set) = team().await;
                     let mut body = linkedin_post(&set, "Hello");
                     body["first_comment"] = json!("Sources");
@@ -18068,12 +18034,8 @@ mod teams {
                     let url = format!("http://{}/emails", listener.local_addr().unwrap());
                     tokio::spawn(async move { axum::serve(listener, app).await });
                     let mut state = state.clone();
-                    state.mailer = socialreins_brain::mail::Mailer::resend_at(
-                        &url,
-                        "re_test",
-                        "b@example.com",
-                    )
-                    .unwrap();
+                    state.mailer =
+                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap();
                     (state, seen)
                 }
 
@@ -18125,18 +18087,18 @@ mod teams {
                     set_token(&db, account, "lin", 3).await;
                     // The mail service is down: nothing went out, so the claim is released.
                     let mut broken = state.clone();
-                    broken.mailer = socialreins_brain::mail::Mailer::resend_at(
+                    broken.mailer = app::mail::Mailer::resend_at(
                         "http://127.0.0.1:9/emails",
                         "k",
                         "b@example.com",
                     )
                     .unwrap();
-                    socialreins_brain::expiry::notify(&broken).await.unwrap();
+                    app::expiry::notify(&broken).await.unwrap();
                     let row = linkedin_account(&db, &team_id).await;
                     assert!(row.meta.get("expiry_notice").is_none(), "{}", row.meta);
                     // Once it works, the next run mails.
                     let (state, seen) = mail_to_fake(&state).await;
-                    socialreins_brain::expiry::notify(&state).await.unwrap();
+                    app::expiry::notify(&state).await.unwrap();
                     assert_eq!(mails(&seen, &owner).len(), 1);
                     let row = linkedin_account(&db, &team_id).await;
                     assert_eq!(row.meta["expiry_notice"], "expiring");
@@ -18170,7 +18132,7 @@ mod teams {
                     }
                     let (state, _seen) = mail_to_fake(&state).await;
                     for _ in 0..2 {
-                        socialreins_brain::expiry::notify(&state).await.unwrap();
+                        app::expiry::notify(&state).await.unwrap();
                     }
                     let rows = db
                         .query_all_raw(Statement::from_string(
@@ -18211,12 +18173,12 @@ mod teams {
 
                     // Plenty of time left: nothing.
                     set_token(&db, account, "lin", 30).await;
-                    socialreins_brain::expiry::notify(&state).await.unwrap();
+                    app::expiry::notify(&state).await.unwrap();
                     assert_eq!(count(&owner), 0);
 
                     // Within a week: the owner and the admin, not the member, with the end date.
                     set_token(&db, account, "lin", 5).await;
-                    socialreins_brain::expiry::notify(&state).await.unwrap();
+                    app::expiry::notify(&state).await.unwrap();
                     assert_eq!((count(&owner), count(&admin), count(&member)), (1, 1, 0));
                     let (subject, text) = mails(&seen, &owner).remove(0);
                     let end = (Utc::now() + Duration::days(5))
@@ -18228,18 +18190,16 @@ mod teams {
                     );
                     assert!(text.contains("/app/connections"), "{text}");
                     // Every later run, and a second instance racing it, stays quiet.
-                    let (a, b) = tokio::join!(
-                        socialreins_brain::expiry::notify(&state),
-                        socialreins_brain::expiry::notify(&state)
-                    );
+                    let (a, b) =
+                        tokio::join!(app::expiry::notify(&state), app::expiry::notify(&state));
                     a.unwrap();
                     b.unwrap();
                     assert_eq!((count(&owner), count(&admin)), (1, 1));
 
                     // Once it ended: one more mail each, then quiet again.
                     set_token(&db, account, "lin", -1).await;
-                    socialreins_brain::expiry::notify(&state).await.unwrap();
-                    socialreins_brain::expiry::notify(&state).await.unwrap();
+                    app::expiry::notify(&state).await.unwrap();
+                    app::expiry::notify(&state).await.unwrap();
                     assert_eq!((count(&owner), count(&admin), count(&member)), (2, 2, 0));
                     assert!(mails(&seen, &owner)[1]
                         .0
@@ -18248,19 +18208,19 @@ mod teams {
                     // A reconnect starts a new cycle.
                     connect_with(&s, &cookie, "good").await;
                     set_token(&db, account, "lin", 3).await;
-                    socialreins_brain::expiry::notify(&state).await.unwrap();
+                    app::expiry::notify(&state).await.unwrap();
                     assert_eq!(count(&owner), 3);
                     // So does a renewal: back above a week, then near the end again.
                     set_token(&db, account, "lin", 40).await;
-                    socialreins_brain::expiry::notify(&state).await.unwrap();
+                    app::expiry::notify(&state).await.unwrap();
                     set_token(&db, account, "lin", 2).await;
-                    socialreins_brain::expiry::notify(&state).await.unwrap();
+                    app::expiry::notify(&state).await.unwrap();
                     assert_eq!(count(&owner), 4);
 
                     // A refused token is announced too, even with a date far ahead.
                     connect_with(&s, &cookie, "good").await;
                     set_flag(&db, account).await;
-                    socialreins_brain::expiry::notify(&state).await.unwrap();
+                    app::expiry::notify(&state).await.unwrap();
                     assert_eq!(count(&owner), 5);
                     assert!(mails(&seen, &owner)[4]
                         .0
@@ -18273,6 +18233,7 @@ mod teams {
             mod youtube_api {
                 use super::threads_api::{location, set_role};
                 use super::*;
+                use app::connectors::youtube::YouTube;
                 use axum::{
                     extract::{Form, Query},
                     http::{HeaderMap, StatusCode},
@@ -18280,7 +18241,6 @@ mod teams {
                     routing::{delete, get, post},
                     Json, Router,
                 };
-                use socialreins_brain::connectors::youtube::YouTube;
                 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
                 /// Every session start: (metadata, `X-Upload-Content-Length`, `X-Upload-Content-Type`).
@@ -18592,12 +18552,9 @@ mod teams {
                         .unwrap()
                         .with_automatic_cleanup(true);
                     config.media = Media::new(std::sync::Arc::new(disk), true);
-                    let db = socialreins_brain::connect(&config)
-                        .await
-                        .expect("database reachable");
+                    let db = app::connect(&config).await.expect("database reachable");
                     let state = AppState::new(db.clone(), &config);
-                    let app =
-                        socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
+                    let app = app::bootstrap::front_blocking(state.clone(), &config);
                     (TestServer::new(app), db, state, base)
                 }
 
@@ -19022,7 +18979,7 @@ mod teams {
                         if want == "private" {
                             assert_eq!(note, &Value::Null);
                         } else {
-                            assert_eq!(note, socialreins_brain::connectors::youtube::KEPT_PRIVATE);
+                            assert_eq!(note, app::connectors::youtube::KEPT_PRIVATE);
                         }
                     }
                 }
@@ -19241,7 +19198,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn recovery_marks_a_cut_off_cover_as_not_set_and_never_sets_it() {
-                    use socialreins_brain::models::post_targets;
+                    use app::models::post_targets;
                     let (s, db, state, base, cookie, _, set) = team().await;
                     let ctx = (&s, &db, &state, base.as_str());
                     let p = publish_covered(ctx, (&cookie, &set), "/cover.jpg").await;
@@ -19555,13 +19512,13 @@ mod teams {
             mod tiktok_api {
                 use super::threads_api::{location, set_role};
                 use super::*;
+                use app::connectors::tiktok::TikTok;
                 use axum::{
                     extract::Form,
                     http::{HeaderMap, StatusCode},
                     routing::{get, post},
                     Json, Router,
                 };
-                use socialreins_brain::connectors::tiktok::TikTok;
                 use std::sync::atomic::{AtomicU64, Ordering};
 
                 /// Every init: (path, body).
@@ -19791,12 +19748,9 @@ mod teams {
                         .with_automatic_cleanup(true);
                     config.media = Media::new(std::sync::Arc::new(disk), true);
                     config.media.probe_rewrite = Some((PROBED_TIKTOK.into(), base.clone()));
-                    let db = socialreins_brain::connect(&config)
-                        .await
-                        .expect("database reachable");
+                    let db = app::connect(&config).await.expect("database reachable");
                     let state = AppState::new(db.clone(), &config);
-                    let app =
-                        socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
+                    let app = app::bootstrap::front_blocking(state.clone(), &config);
                     (TestServer::new(app), db, state, base)
                 }
 
@@ -20191,7 +20145,7 @@ mod teams {
                     assert_eq!(levels, ["PUBLIC_TO_EVERYONE", "SELF_ONLY"]);
                     assert_eq!(
                         p["targets"][0]["visibility_note"],
-                        socialreins_brain::connectors::tiktok::KEPT_PRIVATE
+                        app::connectors::tiktok::KEPT_PRIVATE
                     );
                 }
 
@@ -20925,6 +20879,7 @@ mod teams {
             mod pinterest_api {
                 use super::threads_api::{location, set_role};
                 use super::*;
+                use app::connectors::pinterest::Pinterest;
                 use axum::{
                     body::Bytes,
                     extract::{Form, Path, Query},
@@ -20933,7 +20888,6 @@ mod teams {
                     Json, Router,
                 };
                 use base64::engine::general_purpose::STANDARD;
-                use socialreins_brain::connectors::pinterest::Pinterest;
                 use std::sync::atomic::{AtomicU64, Ordering};
 
                 const ALL: &str =
@@ -21201,12 +21155,9 @@ mod teams {
                         .unwrap()
                         .with_automatic_cleanup(true);
                     config.media = Media::new(std::sync::Arc::new(disk), true);
-                    let db = socialreins_brain::connect(&config)
-                        .await
-                        .expect("database reachable");
+                    let db = app::connect(&config).await.expect("database reachable");
                     let state = AppState::new(db.clone(), &config);
-                    let app =
-                        socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
+                    let app = app::bootstrap::front_blocking(state.clone(), &config);
                     (TestServer::new(app), db, state, base)
                 }
 
@@ -22015,6 +21966,7 @@ mod teams {
             mod mastodon_api {
                 use super::threads_api::{location, set_role};
                 use super::*;
+                use app::connectors::mastodon::{Mastodon, SCOPES};
                 use axum::{
                     body::Bytes,
                     extract::{Form, Path},
@@ -22022,7 +21974,6 @@ mod teams {
                     routing::{delete, get, post},
                     Json, Router,
                 };
-                use socialreins_brain::connectors::mastodon::{Mastodon, SCOPES};
                 use std::sync::atomic::{AtomicU64, Ordering};
 
                 /// Apps registered on the mock, and the `(client_id, client_secret)` of each.
@@ -22288,12 +22239,9 @@ mod teams {
                         .unwrap()
                         .with_automatic_cleanup(true);
                     config.media = Media::new(std::sync::Arc::new(disk), true);
-                    let db = socialreins_brain::connect(&config)
-                        .await
-                        .expect("database reachable");
+                    let db = app::connect(&config).await.expect("database reachable");
                     let state = AppState::new(db.clone(), &config);
-                    let app =
-                        socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
+                    let app = app::bootstrap::front_blocking(state.clone(), &config);
                     (TestServer::new(app), db, state, base)
                 }
 
@@ -22785,7 +22733,7 @@ mod teams {
                     .await
                     .unwrap();
                     MAX_CHARS.store(10, Ordering::SeqCst);
-                    let read = socialreins_brain::controllers::mastodon::refresh_limits(&state)
+                    let read = app::controllers::mastodon::refresh_limits(&state)
                         .await
                         .unwrap();
                     assert!(read >= 1);
@@ -22849,6 +22797,7 @@ mod teams {
             mod x_api {
                 use super::threads_api::{location, set_role};
                 use super::*;
+                use app::{connectors::x::X, controllers::x};
                 use axum::{
                     extract::{Form, Path, Query, State},
                     http::{HeaderMap, StatusCode},
@@ -22858,7 +22807,6 @@ mod teams {
                 };
                 use base64::engine::general_purpose::STANDARD;
                 use sea_orm::ConnectionTrait;
-                use socialreins_brain::{connectors::x::X, controllers::x};
                 use std::sync::{
                     atomic::{AtomicU64, Ordering},
                     Arc, Mutex,
@@ -23229,12 +23177,9 @@ mod teams {
                         .unwrap()
                         .with_automatic_cleanup(true);
                     config.media = Media::new(std::sync::Arc::new(disk), true);
-                    let db = socialreins_brain::connect(&config)
-                        .await
-                        .expect("database reachable");
+                    let db = app::connect(&config).await.expect("database reachable");
                     let state = AppState::new(db.clone(), &config);
-                    let app =
-                        socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
+                    let app = app::bootstrap::front_blocking(state.clone(), &config);
                     (TestServer::new(app), db, state, base, mock)
                 }
 
@@ -23783,7 +23728,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn posts_stop_when_the_plan_ends() {
-                    use socialreins_brain::billing::{self, Kind};
+                    use app::billing::{self, Kind};
                     let (s, db, mut state, _, mock, cookie, team_id, set) = team().await;
                     state.billing_enabled = true;
                     let team: uuid::Uuid = team_id.parse().unwrap();
@@ -23835,7 +23780,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn x_posts_spend_credits_when_billing_is_on() {
-                    use socialreins_brain::billing::{self, Kind};
+                    use app::billing::{self, Kind};
                     let (s, db, mut state, _, mock, cookie, team_id, set) = team().await;
                     state.billing_enabled = true;
                     let team: uuid::Uuid = team_id.parse().unwrap();
@@ -23902,7 +23847,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn credits_for_x_posts_that_failed_come_back() {
-                    use socialreins_brain::billing::{self, Kind};
+                    use app::billing::{self, Kind};
                     let (s, db, mut state, _, _, cookie, team_id, set) = team().await;
                     state.billing_enabled = true;
                     let team: uuid::Uuid = team_id.parse().unwrap();
@@ -23932,8 +23877,8 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn a_database_error_before_the_call_to_x_is_retried_not_stranded() {
+                    use app::billing::{self, Kind};
                     use futures_util::FutureExt;
-                    use socialreins_brain::billing::{self, Kind};
                     let (s, db, mut state, _, mock, cookie, team_id, set) = team().await;
                     state.billing_enabled = true;
                     let team: uuid::Uuid = team_id.parse().unwrap();
@@ -23994,7 +23939,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn the_last_x_credit_pays_for_one_post_even_when_posts_are_due_together() {
-                    use socialreins_brain::billing::{self, Kind};
+                    use app::billing::{self, Kind};
                     let (s, db, mut state, _, mock, cookie, team_id, set) = team().await;
                     state.billing_enabled = true;
                     let team: uuid::Uuid = team_id.parse().unwrap();
@@ -24607,6 +24552,7 @@ mod teams {
             mod telegram_api {
                 use super::threads_api::set_role;
                 use super::*;
+                use app::connectors::telegram::Telegram;
                 use axum::{
                     body::Bytes,
                     extract::Path,
@@ -24614,7 +24560,6 @@ mod teams {
                     routing::{get, post},
                     Json, Router,
                 };
-                use socialreins_brain::connectors::telegram::Telegram;
                 use std::sync::atomic::{AtomicU64, Ordering};
 
                 /// The bot the mock knows, and the token @BotFather gave after a revoke.
@@ -24955,12 +24900,9 @@ mod teams {
                         .unwrap()
                         .with_automatic_cleanup(true);
                     config.media = Media::new(std::sync::Arc::new(disk), true);
-                    let db = socialreins_brain::connect(&config)
-                        .await
-                        .expect("database reachable");
+                    let db = app::connect(&config).await.expect("database reachable");
                     let state = AppState::new(db.clone(), &config);
-                    let app =
-                        socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
+                    let app = app::bootstrap::front_blocking(state.clone(), &config);
                     (TestServer::new(app), db, state)
                 }
 
@@ -25792,12 +25734,12 @@ mod teams {
             mod meta_api {
                 use super::threads_api::{location, set_role};
                 use super::*;
+                use app::connectors::meta::Meta;
                 use axum::{
                     extract::{Form, Path, Query},
                     routing::{get, post},
                     Json, Router,
                 };
-                use socialreins_brain::connectors::meta::Meta;
                 use std::sync::atomic::{AtomicU64, Ordering};
 
                 /// Every POST the mock took: (path, form), oldest first.
@@ -26246,9 +26188,7 @@ mod teams {
                         .unwrap()
                         .with_automatic_cleanup(true);
                     config.media = Media::new(std::sync::Arc::new(disk), true);
-                    let db = socialreins_brain::connect(&config)
-                        .await
-                        .expect("database reachable");
+                    let db = app::connect(&config).await.expect("database reachable");
                     let mut state = AppState::new(db.clone(), &config);
                     if linked {
                         state.media = state
@@ -26256,8 +26196,7 @@ mod teams {
                             .clone()
                             .linked("https://brain.test", state.cipher.clone());
                     }
-                    let app =
-                        socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
+                    let app = app::bootstrap::front_blocking(state.clone(), &config);
                     (TestServer::new(app), db, state, base)
                 }
 
@@ -27122,11 +27061,11 @@ mod teams {
 
                 // The Meta webhook: handshake, signatures, ingest, replies, subscriptions.
 
-                use sea_orm::QueryOrder;
-                use socialreins_brain::{
+                use app::{
                     inbox::{self, Via},
                     models::{inbox_items, inbox_replies},
                 };
+                use sea_orm::QueryOrder;
 
                 /// Meta accounts left by earlier tests would take part in these deliveries.
                 async fn clean(db: &DatabaseConnection) {
@@ -28055,7 +27994,7 @@ mod teams {
                         .unwrap();
                         assert!(matches!(
                             sent,
-                            Err(socialreins_brain::connectors::bluesky::InboxError::Invalid(
+                            Err(app::connectors::bluesky::InboxError::Invalid(
                                 "outside_window"
                             ))
                         ));
@@ -28488,7 +28427,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn backfill_reads_what_the_webhook_missed() {
-                    use socialreins_brain::meta_inbox;
+                    use app::meta_inbox;
                     let (s, db, state, _) = on_meta(true).await;
                     clean(&db).await;
                     let (_, team_id) = owner_connected(&s, &db).await;
@@ -28733,7 +28672,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn older_posts_and_media_are_read_for_answers_written_elsewhere() {
-                    use socialreins_brain::meta_inbox;
+                    use app::meta_inbox;
                     let (s, db, state, _) = on_meta(true).await;
                     clean(&db).await;
                     let (_, team_id) = owner_connected(&s, &db).await;
@@ -28827,8 +28766,8 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn backfill_runs_on_connect_and_then_hourly() {
+                    use app::meta_inbox;
                     use sea_orm::ConnectionTrait;
-                    use socialreins_brain::meta_inbox;
                     let (s, db, state, _) = on_meta(true).await;
                     clean(&db).await;
                     let (_, team_id) = owner_connected(&s, &db).await;
@@ -28883,7 +28822,7 @@ mod teams {
                     meta_inbox::tick(&state).await.unwrap();
                     assert_eq!(reads().await, 0, "not due after 30 minutes");
                     age(61).await;
-                    socialreins_brain::expiry::flag_reconnect(&db, fb.id).await;
+                    app::expiry::flag_reconnect(&db, fb.id).await;
                     meta_inbox::tick(&state).await.unwrap();
                     assert_eq!(reads().await, 1, "only the account that needs no reconnect");
                 }
@@ -29636,7 +29575,7 @@ mod teams {
                 /// (`inbox::store`), rounds driven by hand.
                 mod broadcasts_api {
                     use super::*;
-                    use socialreins_brain::{
+                    use app::{
                         broadcasts,
                         connectors::bluesky::Author,
                         inbox::{self, Fresh},
@@ -29660,14 +29599,11 @@ mod teams {
                         m.poll_every = std::time::Duration::ZERO;
                         m.webhook_token = Some("vtoken".to_owned());
                         config.meta = m;
-                        let db = socialreins_brain::connect(&config)
-                            .await
-                            .expect("database reachable");
+                        let db = app::connect(&config).await.expect("database reachable");
                         exec(&db, "DELETE FROM broadcasts").await;
                         clean(&db).await;
                         let state = AppState::new(db.clone(), &config);
-                        let app =
-                            socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
+                        let app = app::bootstrap::front_blocking(state.clone(), &config);
                         (TestServer::new(app), db, state)
                     }
 
@@ -32303,7 +32239,7 @@ mod teams {
         /// against the mock (notifications, chat proxy, replies).
         mod inbox_api {
             use super::*;
-            use socialreins_brain::{inbox, models::inbox_items};
+            use app::{inbox, models::inbox_items};
 
             async fn on_mock() -> (TestServer, DatabaseConnection, AppState) {
                 let base = mock_bluesky().await;
@@ -32312,11 +32248,9 @@ mod teams {
                 config.bluesky.appview = base.clone();
                 config.bluesky.plc = base;
                 config.bluesky.allow_insecure_pds = true;
-                let db = socialreins_brain::connect(&config)
-                    .await
-                    .expect("database reachable");
+                let db = app::connect(&config).await.expect("database reachable");
                 let state = AppState::new(db.clone(), &config);
-                let app = socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
+                let app = app::bootstrap::front_blocking(state.clone(), &config);
                 (TestServer::new(app), db, state)
             }
 
@@ -33489,17 +33423,14 @@ mod teams {
                 let disk = object_store::local::LocalFileSystem::new_with_prefix(dir)
                     .unwrap()
                     .with_automatic_cleanup(true);
-                config.media =
-                    socialreins_brain::media::Media::new(std::sync::Arc::new(disk), true);
-                let db = socialreins_brain::connect(&config)
-                    .await
-                    .expect("database reachable");
+                config.media = app::media::Media::new(std::sync::Arc::new(disk), true);
+                let db = app::connect(&config).await.expect("database reachable");
                 let mut state = AppState::new(db.clone(), &config);
                 state.media = state
                     .media
                     .clone()
                     .linked("https://brain.test", state.cipher.clone());
-                let app = socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
+                let app = app::bootstrap::front_blocking(state.clone(), &config);
                 (TestServer::new(app), db, state)
             }
 
@@ -33829,8 +33760,8 @@ mod teams {
                 ))
                 .await;
                 let before = SENT.lock().unwrap().len();
-                socialreins_brain::automations::sweep(&state).await.unwrap();
-                socialreins_brain::automations::sweep(&state).await.unwrap();
+                app::automations::sweep(&state).await.unwrap();
+                app::automations::sweep(&state).await.unwrap();
                 let sent = SENT.lock().unwrap().clone();
                 assert_eq!(sent.len(), before + 1, "the recent one, once");
                 assert_eq!(sent.last().unwrap()["convoId"], "convo-did:plc:late1");
@@ -34094,7 +34025,7 @@ mod teams {
 
             mod ai_steps {
                 use super::*;
-                use socialreins_brain::billing::{self, Kind};
+                use app::billing::{self, Kind};
 
                 const TEAM_KEY: &str = "sk-ant-api03-teamteamteamteamteamteam";
                 const OUR_KEY: &str = "sk-ant-api03-oursoursoursoursoursours";
@@ -34150,7 +34081,7 @@ mod teams {
                     billing: bool,
                     own_key: Option<&str>,
                 ) -> (TestServer, DatabaseConnection, AppState) {
-                    on_ai_capped(billing, own_key, socialreins_brain::ai::DEFAULT_DAILY_CAP).await
+                    on_ai_capped(billing, own_key, app::ai::DEFAULT_DAILY_CAP).await
                 }
 
                 async fn on_ai_capped(
@@ -34169,12 +34100,9 @@ mod teams {
                     config.ai.own_key = own_key.map(Into::into);
                     config.ai.daily_cap = daily_cap;
                     config.ai.anthropic_url = ai;
-                    let db = socialreins_brain::connect(&config)
-                        .await
-                        .expect("database reachable");
+                    let db = app::connect(&config).await.expect("database reachable");
                     let state = AppState::new(db.clone(), &config);
-                    let app =
-                        socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
+                    let app = app::bootstrap::front_blocking(state.clone(), &config);
                     (TestServer::new(app), db, state)
                 }
 
@@ -34372,14 +34300,14 @@ mod teams {
                     let result = &run["results"][0];
                     assert_eq!(result["type"], "ai_send_dm");
                     assert_eq!(result["provider"], "anthropic");
-                    assert_eq!(result["model"], socialreins_brain::ai::ANTHROPIC_MODEL);
+                    assert_eq!(result["model"], app::ai::ANTHROPIC_MODEL);
                     assert!(!run.to_string().contains("sk-ant"));
                     let last = SENT.lock().unwrap().last().cloned().unwrap();
                     assert_eq!(last["message"]["text"], text);
                     assert_eq!(last["convoId"], "convo-did:plc:ai2");
                     let (key, body) = AI_CALLS.lock().unwrap().last().cloned().unwrap();
                     assert_eq!(key, TEAM_KEY);
-                    assert_eq!(body["model"], socialreins_brain::ai::ANTHROPIC_MODEL);
+                    assert_eq!(body["model"], app::ai::ANTHROPIC_MODEL);
                     // A Bluesky DM: 1000 graphemes, with room to spare.
                     assert!(body["system"].as_str().unwrap().contains("at most 900"));
                     let asked = body["messages"][0]["content"].as_str().unwrap();
@@ -35102,7 +35030,7 @@ mod teams {
                             ))
                             .await
                             .unwrap();
-                            socialreins_brain::automations::tick(state).await.unwrap();
+                            app::automations::tick(state).await.unwrap();
                         }
                     };
 
@@ -35190,7 +35118,7 @@ mod teams {
                             ))
                             .await
                             .unwrap();
-                            socialreins_brain::automations::tick(state).await.unwrap();
+                            app::automations::tick(state).await.unwrap();
                         }
                     };
 
@@ -35202,7 +35130,7 @@ mod teams {
                     assert_eq!(used().await.unwrap(), 0, "paid back");
                     assert_eq!(SENT.lock().unwrap().len(), sent0);
                     // Not due yet: a round leaves it.
-                    socialreins_brain::automations::tick(&state).await.unwrap();
+                    app::automations::tick(&state).await.unwrap();
                     assert_eq!(runs(&s, &cookie, &id).await[0]["status"], "waiting");
                     // Back at the next round after the wait: written, sent and paid once.
                     reply("Hi again!");
@@ -35214,7 +35142,7 @@ mod teams {
                     assert_eq!(SENT.lock().unwrap().len(), sent0 + 1);
                     assert_eq!(run["results"].as_array().unwrap().len(), 1, "{run}");
                     // A round after it does nothing more.
-                    socialreins_brain::automations::tick(&state).await.unwrap();
+                    app::automations::tick(&state).await.unwrap();
                     assert_eq!(SENT.lock().unwrap().len(), sent0 + 1);
 
                     // Down for good: three more tries, then it ends failed, paid back, nothing sent.
@@ -35298,7 +35226,7 @@ mod teams {
                     let results = run["results"].as_array().unwrap();
                     assert_eq!(results.len(), 2, "{run}");
                     assert_eq!(results[1]["reason"], "ai_failed", "{run}");
-                    socialreins_brain::automations::tick(&state).await.unwrap();
+                    app::automations::tick(&state).await.unwrap();
                     let again = runs(&s, &cookie, &id).await[0].clone();
                     assert_eq!(again["status"], "sent", "{again}");
                     assert_eq!(again["results"], run["results"]);
@@ -35374,15 +35302,13 @@ mod teams {
                     };
                     let team: uuid::Uuid = team.parse().unwrap();
                     let items = || {
-                        socialreins_brain::models::inbox_items::Entity::find()
-                            .filter(socialreins_brain::models::inbox_items::Column::TeamId.eq(team))
+                        app::models::inbox_items::Entity::find()
+                            .filter(app::models::inbox_items::Column::TeamId.eq(team))
                             .count(&db)
                     };
                     let runs = || {
-                        socialreins_brain::models::automation_runs::Entity::find()
-                            .filter(
-                                socialreins_brain::models::automation_runs::Column::TeamId.eq(team),
-                            )
+                        app::models::automation_runs::Entity::find()
+                            .filter(app::models::automation_runs::Column::TeamId.eq(team))
                             .count(&db)
                     };
                     let (sent0, calls0) =
@@ -35438,7 +35364,7 @@ mod teams {
                         "Thanks! The guide: https://shop.example/guide"
                     );
                     assert_eq!(step["provider"], "anthropic");
-                    assert_eq!(step["model"], socialreins_brain::ai::ANTHROPIC_MODEL);
+                    assert_eq!(step["model"], app::ai::ANTHROPIC_MODEL);
                     assert_eq!(AI_CALLS.lock().unwrap().len(), calls0 + 1);
                     // The same checks as a run: an invented link is refused.
                     reply("Grab it at evil.example now");
@@ -36245,24 +36171,20 @@ mod teams {
                 assert_eq!(res.json::<Value>()[0]["runs"], counts);
 
                 // Not due yet: a tick leaves it, and a stuck-run sweep does too.
-                socialreins_brain::automations::tick(&state).await.unwrap();
-                socialreins_brain::automations::recover_stuck(&db)
-                    .await
-                    .unwrap();
+                app::automations::tick(&state).await.unwrap();
+                app::automations::recover_stuck(&db).await.unwrap();
                 exec(
                     &db,
                     "UPDATE automation_runs SET updated_at = now() - interval '1 hour' \
                            WHERE status = 'waiting'",
                 )
                 .await;
-                socialreins_brain::automations::recover_stuck(&db)
-                    .await
-                    .unwrap();
+                app::automations::recover_stuck(&db).await.unwrap();
                 assert_eq!(runs(&s, &cookie, &id).await[0]["status"], "waiting");
                 assert_eq!(sent_to(&convo).len(), 1);
 
                 due(&db).await;
-                socialreins_brain::automations::tick(&state).await.unwrap();
+                app::automations::tick(&state).await.unwrap();
                 assert_eq!(sent_to(&convo), [first, "Still there, Flo?"]);
                 let got = runs(&s, &cookie, &id).await;
                 assert_eq!(got[0]["status"], "sent", "{got:?}");
@@ -36280,7 +36202,7 @@ mod teams {
                 );
 
                 // Nothing is left to take up.
-                socialreins_brain::automations::tick(&state).await.unwrap();
+                app::automations::tick(&state).await.unwrap();
                 assert_eq!(sent_to(&convo).len(), 2);
             }
 
@@ -36305,7 +36227,7 @@ mod teams {
                 ingest(&db, &state, &account).await;
                 assert_eq!(runs(&s, &cookie, &id).await[0]["status"], "waiting");
                 due(&db).await;
-                socialreins_brain::automations::tick(&state).await.unwrap();
+                app::automations::tick(&state).await.unwrap();
 
                 let got = runs(&s, &cookie, &id).await;
                 assert_eq!(got[0]["status"], "skipped", "{got:?}");
@@ -36317,7 +36239,7 @@ mod teams {
                 assert_eq!(results[0]["status"], "sent");
                 assert_eq!(results[1]["status"], "skipped");
                 due(&db).await;
-                socialreins_brain::automations::tick(&state).await.unwrap();
+                app::automations::tick(&state).await.unwrap();
                 assert_eq!(sent_to(&convo), ["One"]);
                 assert_eq!(stats(&s, &cookie, &id).await["skipped"], 1);
             }
@@ -36391,7 +36313,7 @@ mod teams {
                 .await;
                 res.assert_status_ok();
                 due(&db).await;
-                socialreins_brain::automations::tick(&state).await.unwrap();
+                app::automations::tick(&state).await.unwrap();
                 let sent = sent_to(&convo);
                 assert_eq!(sent.len(), 5, "{sent:?}");
                 assert_eq!(sent[4], "renamed second");
@@ -36418,14 +36340,8 @@ mod teams {
                 ingest(&db, &state, &account).await;
                 due(&db).await;
                 let (a, b) = tokio::join!(
-                    socialreins_brain::automations::resume_due(
-                        &state,
-                        socialreins_brain::automations::ROUND
-                    ),
-                    socialreins_brain::automations::resume_due(
-                        &state,
-                        socialreins_brain::automations::ROUND
-                    ),
+                    app::automations::resume_due(&state, app::automations::ROUND),
+                    app::automations::resume_due(&state, app::automations::ROUND),
                 );
                 assert_eq!(a.unwrap() + b.unwrap(), 1, "one round took the run");
                 assert_eq!(sent_to(&convo), ["One", "Two"]);
@@ -36440,12 +36356,9 @@ mod teams {
                     "UPDATE automation_runs SET step_index = 4 WHERE status = 'waiting'",
                 )
                 .await;
-                socialreins_brain::automations::resume_due(
-                    &state,
-                    socialreins_brain::automations::ROUND,
-                )
-                .await
-                .unwrap();
+                app::automations::resume_due(&state, app::automations::ROUND)
+                    .await
+                    .unwrap();
                 assert_eq!(sent_to(&convo), ["One", "Two"]);
             }
 
@@ -36454,7 +36367,7 @@ mod teams {
             #[tokio::test]
             #[serial]
             async fn a_run_never_goes_on_after_its_flow_changed() {
-                use socialreins_brain::models::automation_runs;
+                use app::models::automation_runs;
                 let (s, db, state) = on_mock().await;
                 let (cookie, _, account, me) = owner(&s, &db).await;
                 no_waiting(&db).await;
@@ -36520,12 +36433,10 @@ mod teams {
                 for id in &ids[1..] {
                     let run = run_of(id).await;
                     assert_eq!(run.status, "running");
-                    socialreins_brain::automations::resume(&state, &run)
-                        .await
-                        .unwrap();
+                    app::automations::resume(&state, &run).await.unwrap();
                 }
                 due(&db).await;
-                socialreins_brain::automations::tick(&state).await.unwrap();
+                app::automations::tick(&state).await.unwrap();
                 assert_eq!(sent_to(&convo).len(), 4, "{:?}", sent_to(&convo));
                 for id in &ids {
                     let got = runs(&s, &cookie, id).await;
@@ -36545,7 +36456,7 @@ mod teams {
                 .await;
                 res.assert_status_ok();
                 due(&db).await;
-                socialreins_brain::automations::tick(&state).await.unwrap();
+                app::automations::tick(&state).await.unwrap();
                 assert_eq!(sent_to(&convo).len(), 4);
             }
 
@@ -36568,7 +36479,7 @@ mod teams {
                 ingest(&db, &state, &account).await;
                 due(&db).await;
                 let none = std::time::Duration::ZERO;
-                let took = socialreins_brain::automations::resume_due(&state, none).await;
+                let took = app::automations::resume_due(&state, none).await;
                 assert_eq!(took.unwrap(), 1);
                 let got = runs(&s, &cookie, &id).await;
                 assert_eq!(got[0]["status"], "waiting", "{got:?}");
@@ -36582,11 +36493,9 @@ mod teams {
                            updated_at = now() - interval '1 hour' WHERE status = 'waiting'",
                 )
                 .await;
-                socialreins_brain::automations::recover_stuck(&db)
-                    .await
-                    .unwrap();
+                app::automations::recover_stuck(&db).await.unwrap();
                 assert_eq!(runs(&s, &cookie, &id).await[0]["status"], "waiting");
-                socialreins_brain::automations::tick(&state).await.unwrap();
+                app::automations::tick(&state).await.unwrap();
                 assert_eq!(sent_to(&convo), ["One", "Two"]);
                 assert_eq!(runs(&s, &cookie, &id).await[0]["status"], "sent");
             }
@@ -36627,7 +36536,7 @@ mod teams {
                 );
                 exec(&db, &fill).await;
                 due(&db).await;
-                socialreins_brain::automations::tick(&state).await.unwrap();
+                app::automations::tick(&state).await.unwrap();
                 let got = runs(&s, &cookie, &id).await;
                 assert_eq!(got[0]["status"], "skipped", "{got:?}");
                 assert_eq!(got[0]["reason"], "daily_cap");
@@ -39263,9 +39172,7 @@ mod teams {
                      WHERE reasons = ARRAY['wrong_post']",
                 )
                 .await;
-                socialreins_brain::automation_misses::prune(&db)
-                    .await
-                    .unwrap();
+                app::automation_misses::prune(&db).await.unwrap();
                 let miss = fetch(&s, &cookie, &format!("/v1/automations/{reposted}/misses")).await;
                 assert_eq!(miss["misses"].as_array().unwrap().len(), 0, "{miss}");
             }
@@ -39483,12 +39390,9 @@ mod teams {
                 let password =
                     std::env::var("BLUESKY_TEST_APP_PASSWORD").expect("BLUESKY_TEST_APP_PASSWORD");
                 let config = Config::from_env().expect("test config");
-                let db = socialreins_brain::connect(&config).await.unwrap();
+                let db = app::connect(&config).await.unwrap();
                 let state = AppState::new(db.clone(), &config);
-                let s = TestServer::new(socialreins_brain_laravel::app::front_blocking(
-                    state.clone(),
-                    &config,
-                ));
+                let s = TestServer::new(app::bootstrap::front_blocking(state.clone(), &config));
                 let (_, cookie, _) = user(&s, &db).await;
                 let res = connect(&s, &cookie, &handle, &password).await;
                 assert!(res.status_code().is_success(), "connect: {}", res.text());
@@ -39558,7 +39462,7 @@ mod teams {
                         parent: Some(root_uri.clone()),
                         root: (Some(root_uri.clone()), Some(root_cid.clone())),
                         convo_id: None,
-                        author: socialreins_brain::connectors::bluesky::Author {
+                        author: app::connectors::bluesky::Author {
                             did: "did:plc:livetestauthor".into(),
                             handle: Some("live.test".into()),
                             display_name: Some("Live test".into()),
@@ -39718,12 +39622,9 @@ mod teams {
                 let password =
                     std::env::var("BLUESKY_TEST_APP_PASSWORD").expect("BLUESKY_TEST_APP_PASSWORD");
                 let config = Config::from_env().expect("test config");
-                let db = socialreins_brain::connect(&config).await.unwrap();
+                let db = app::connect(&config).await.unwrap();
                 let state = AppState::new(db.clone(), &config);
-                let s = TestServer::new(socialreins_brain_laravel::app::front_blocking(
-                    state.clone(),
-                    &config,
-                ));
+                let s = TestServer::new(app::bootstrap::front_blocking(state.clone(), &config));
                 let (_, cookie, _) = user(&s, &db).await;
                 let res = connect(&s, &cookie, &handle, &password).await;
                 assert!(res.status_code().is_success(), "connect: {}", res.text());
@@ -39767,7 +39668,7 @@ mod teams {
                         parent: None,
                         root: (None, None),
                         convo_id: convo["id"].as_str().map(str::to_owned),
-                        author: socialreins_brain::connectors::bluesky::Author {
+                        author: app::connectors::bluesky::Author {
                             did: "did:plc:livetestauthor".into(),
                             ..Default::default()
                         },
@@ -39820,12 +39721,9 @@ mod teams {
                 let password =
                     std::env::var("BLUESKY_TEST_APP_PASSWORD").expect("BLUESKY_TEST_APP_PASSWORD");
                 let config = Config::from_env().expect("test config");
-                let db = socialreins_brain::connect(&config).await.unwrap();
+                let db = app::connect(&config).await.unwrap();
                 let state = AppState::new(db.clone(), &config);
-                let s = TestServer::new(socialreins_brain_laravel::app::front_blocking(
-                    state.clone(),
-                    &config,
-                ));
+                let s = TestServer::new(app::bootstrap::front_blocking(state.clone(), &config));
                 let (_, cookie, _) = user(&s, &db).await;
                 let res = connect(&s, &cookie, &handle, &password).await;
                 assert!(res.status_code().is_success(), "connect: {}", res.text());
@@ -39854,11 +39752,9 @@ mod teams {
                 config.bluesky.appview = base.clone();
                 config.bluesky.plc = base;
                 config.bluesky.allow_insecure_pds = true;
-                let db = socialreins_brain::connect(&config)
-                    .await
-                    .expect("database reachable");
+                let db = app::connect(&config).await.expect("database reachable");
                 let state = AppState::new(db.clone(), &config);
-                let app = socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
+                let app = app::bootstrap::front_blocking(state.clone(), &config);
                 (TestServer::new(app), db, state)
             }
 
@@ -39966,8 +39862,7 @@ mod teams {
                 tokio::spawn(async move { axum::serve(listener, app).await });
                 let mut state = state.clone();
                 state.mailer =
-                    socialreins_brain::mail::Mailer::resend_at(&url, "re_test", "b@example.com")
-                        .unwrap();
+                    app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap();
                 (state, seen)
             }
 
@@ -39998,7 +39893,7 @@ mod teams {
             /// with unanswered comments in the shared database, so one round may not reach this team.
             async fn send_all_digests(state: &AppState, db: &DatabaseConnection) {
                 for _ in 0..40 {
-                    socialreins_brain::inbox_mail::send_digests(state).await;
+                    app::inbox_mail::send_digests(state).await;
                     let row = db
                         .query_one_raw(Statement::from_string(
                             DbBackend::Postgres,
@@ -40091,7 +39986,7 @@ mod teams {
 
                 let res = assign(&s, &cookie, &id, json!({"assigned_to": member})).await;
                 assert_eq!(res.status_code(), 200, "{}", res.text());
-                socialreins_brain::inbox_mail::send_due(&state).await;
+                app::inbox_mail::send_due(&state).await;
                 let mails = mail_for(&seen.lock().unwrap(), &member_email);
                 assert_eq!(mails.len(), 1, "{mails:?}");
                 let (subject, text) = &mails[0];
@@ -40115,19 +40010,19 @@ mod teams {
                 // The same assignee again, and a second round of the queue: one mail.
                 let res = assign(&s, &cookie, &id, json!({"assigned_to": member})).await;
                 assert_eq!(res.status_code(), 200, "{}", res.text());
-                socialreins_brain::inbox_mail::send_due(&state).await;
+                app::inbox_mail::send_due(&state).await;
                 assert_eq!(mail_for(&seen.lock().unwrap(), &member_email).len(), 1);
 
                 // Unassigning mails nobody.
                 let res = assign(&s, &cookie, &id, json!({"assigned_to": null})).await;
                 assert_eq!(res.status_code(), 200, "{}", res.text());
-                socialreins_brain::inbox_mail::send_due(&state).await;
+                app::inbox_mail::send_due(&state).await;
                 assert_eq!(mail_for(&seen.lock().unwrap(), &member_email).len(), 1);
 
                 // A member hears when it is given to them again, once.
                 let res = assign(&s, &cookie, &id, json!({"assigned_to": member})).await;
                 assert_eq!(res.status_code(), 200, "{}", res.text());
-                socialreins_brain::inbox_mail::send_due(&state).await;
+                app::inbox_mail::send_due(&state).await;
                 assert_eq!(mail_for(&seen.lock().unwrap(), &member_email).len(), 2);
             }
 
@@ -40144,7 +40039,7 @@ mod teams {
                 let (id, _) = item(&db, &team, &account, "mention", "Hello there", 1).await;
                 let res = assign(&s, &cookie, &id, json!({"assigned_to": owner})).await;
                 assert_eq!(res.status_code(), 200, "{}", res.text());
-                socialreins_brain::inbox_mail::send_due(&state).await;
+                app::inbox_mail::send_due(&state).await;
                 assert!(mail_for(&seen.lock().unwrap(), &owner_email).is_empty());
                 let waiting = value_of(
                     &db,
@@ -40171,8 +40066,7 @@ mod teams {
                 tokio::spawn(async move { axum::serve(listener, app).await });
                 let mut down = state.clone();
                 down.mailer =
-                    socialreins_brain::mail::Mailer::resend_at(&url, "re_test", "b@example.com")
-                        .unwrap();
+                    app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap();
                 let (cookie, team, _code, account) = owner(&s, &db).await;
                 let (_, member) = joined(&s, &db, &team, "member").await;
                 quiet(&db).await;
@@ -40180,7 +40074,7 @@ mod teams {
                 let (id, _) = item(&db, &team, &account, "comment", "Anyone there?", 1).await;
                 let res = assign(&s, &cookie, &id, json!({"assigned_to": member})).await;
                 assert_eq!(res.status_code(), 200, "{}", res.text());
-                socialreins_brain::inbox_mail::send_due(&down).await;
+                app::inbox_mail::send_due(&down).await;
                 let waiting = value_of(
                     &db,
                     format!(
@@ -40198,7 +40092,7 @@ mod teams {
                     format!("UPDATE inbox_notices SET retry_at = now() WHERE item_id = '{id}'"),
                 )
                 .await;
-                socialreins_brain::inbox_mail::send_due(&state).await;
+                app::inbox_mail::send_due(&state).await;
                 let mails = mail_for(&seen.lock().unwrap(), &member_email);
                 assert_eq!(mails.len(), 1, "{mails:?}");
                 assert!(mails[0].1.contains("\"Anyone there?\""), "{}", mails[0].1);
@@ -40242,7 +40136,7 @@ mod teams {
                     .await;
                 }
 
-                socialreins_brain::inbox_mail::queue_digests(&state, digest_hour())
+                app::inbox_mail::queue_digests(&state, digest_hour())
                     .await
                     .unwrap();
                 // Other tests' teams queue too, and a round mails 50: keep only this team's row so
@@ -40252,7 +40146,7 @@ mod teams {
                     format!("DELETE FROM inbox_digests WHERE team_id <> '{team}'"),
                 )
                 .await;
-                socialreins_brain::inbox_mail::send_digests(&state).await;
+                app::inbox_mail::send_digests(&state).await;
                 for email in [&owner_email, &admin_email] {
                     let mails = mail_for(&seen.lock().unwrap(), email);
                     assert_eq!(mails.len(), 1, "{email}: {mails:?}");
@@ -40281,7 +40175,7 @@ mod teams {
                 assert!(mail_for(&seen.lock().unwrap(), &member_email).is_empty());
 
                 // The same day again: no second mail.
-                socialreins_brain::inbox_mail::queue_digests(&state, digest_hour())
+                app::inbox_mail::queue_digests(&state, digest_hour())
                     .await
                     .unwrap();
                 send_all_digests(&state, &db).await;
@@ -40325,7 +40219,7 @@ mod teams {
                 fresh_digests(&db).await;
                 daily(&db, &team).await;
                 let owner_email = email_of(&db, &user_of(&db, &team, "owner").await).await;
-                socialreins_brain::inbox_mail::queue_digests(&state, digest_hour())
+                app::inbox_mail::queue_digests(&state, digest_hour())
                     .await
                     .unwrap();
                 send_all_digests(&state, &db).await;
@@ -40343,7 +40237,7 @@ mod teams {
                 daily(&db, &team).await;
                 let owner_email = email_of(&db, &user_of(&db, &team, "owner").await).await;
                 let (id, _) = item(&db, &team, &account, "comment", "Answered soon", 1).await;
-                socialreins_brain::inbox_mail::queue_digests(&state, digest_hour())
+                app::inbox_mail::queue_digests(&state, digest_hour())
                     .await
                     .unwrap();
                 exec(
@@ -40375,7 +40269,7 @@ mod teams {
                 // Only a Done comment: no digest is queued and nobody is mailed.
                 fresh_digests(&db).await;
                 daily(&db, &team).await;
-                socialreins_brain::inbox_mail::queue_digests(&state, digest_hour())
+                app::inbox_mail::queue_digests(&state, digest_hour())
                     .await
                     .unwrap();
                 let queued = value_of(
@@ -40399,7 +40293,7 @@ mod teams {
                 .await;
                 fresh_digests(&db).await;
                 daily(&db, &team).await;
-                socialreins_brain::inbox_mail::queue_digests(&state, digest_hour())
+                app::inbox_mail::queue_digests(&state, digest_hour())
                     .await
                     .unwrap();
                 exec(
@@ -40448,7 +40342,7 @@ mod teams {
                     .await
                 };
 
-                socialreins_brain::inbox_mail::queue_digests(&state, digest_hour())
+                app::inbox_mail::queue_digests(&state, digest_hour())
                     .await
                     .unwrap();
                 exec(
@@ -40478,7 +40372,7 @@ mod teams {
                     "DELETE FROM rate_limit_hits WHERE bucket LIKE 'inbox-digest:%'".to_owned(),
                 )
                 .await;
-                socialreins_brain::inbox_mail::queue_digests(&state, digest_hour())
+                app::inbox_mail::queue_digests(&state, digest_hour())
                     .await
                     .unwrap();
                 assert_eq!(queued(db.clone(), team.to_string()).await, "1");
@@ -40493,7 +40387,7 @@ mod teams {
                     "DELETE FROM rate_limit_hits WHERE bucket LIKE 'inbox-digest:%'".to_owned(),
                 )
                 .await;
-                socialreins_brain::inbox_mail::queue_digests(&state, digest_hour())
+                app::inbox_mail::queue_digests(&state, digest_hour())
                     .await
                     .unwrap();
                 assert_eq!(queued(db.clone(), team.to_string()).await, "2");
@@ -40505,13 +40399,13 @@ mod teams {
                 )
                 .await;
                 fresh_digests(&db).await;
-                socialreins_brain::inbox_mail::queue_digests(&state, digest_hour())
+                app::inbox_mail::queue_digests(&state, digest_hour())
                     .await
                     .unwrap();
                 assert_eq!(queued(db.clone(), team.to_string()).await, "0");
                 daily(&db, &team).await;
                 fresh_digests(&db).await;
-                socialreins_brain::inbox_mail::queue_digests(&state, digest_hour())
+                app::inbox_mail::queue_digests(&state, digest_hour())
                     .await
                     .unwrap();
                 assert_eq!(queued(db.clone(), team.to_string()).await, "1");
@@ -40533,7 +40427,7 @@ mod teams {
         /// `/v1/api-tokens` and bearer access to `/v1/me`, sets, connections and posts.
         mod api_tokens_api {
             use super::*;
-            use socialreins_brain::{models::api_tokens, rate_limit::RateLimiter};
+            use app::{models::api_tokens, rate_limit::RateLimiter};
             use std::sync::Arc;
 
             /// A brain on the mock whose API token limit is `per_minute`.
@@ -40550,13 +40444,11 @@ mod teams {
                 config.bluesky.appview = base.clone();
                 config.bluesky.plc = base;
                 config.bluesky.allow_insecure_pds = true;
-                let db = socialreins_brain::connect(&config)
-                    .await
-                    .expect("database reachable");
+                let db = app::connect(&config).await.expect("database reachable");
                 let mut state = AppState::new(db.clone(), &config);
                 state.api_token_limiter =
                     Arc::new(RateLimiter::per_minute("api-token", per_minute));
-                let app = socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
+                let app = app::bootstrap::front_blocking(state.clone(), &config);
                 (TestServer::new(app), db, state)
             }
 
@@ -41555,7 +41447,7 @@ mod teams {
                     config.bluesky.appview = base.clone();
                     config.bluesky.plc = base;
                     config.bluesky.allow_insecure_pds = true;
-                    config.mailer = socialreins_brain::mail::Mailer::resend_at(
+                    config.mailer = app::mail::Mailer::resend_at(
                         &endpoint.unwrap_or(url),
                         "re_test",
                         "b@example.com",
@@ -41563,9 +41455,9 @@ mod teams {
                     .unwrap();
                     config.contact_to = Some("ops@example.com".into());
                     config.admin_emails = vec![PAGES_ADMIN.into()];
-                    let db = socialreins_brain::connect(&config).await.unwrap();
+                    let db = app::connect(&config).await.unwrap();
                     let state = AppState::new(db.clone(), &config);
-                    let app = socialreins_brain_laravel::app::front_blocking(state, &config);
+                    let app = app::bootstrap::front_blocking(state, &config);
                     (TestServer::new(app), db, seen)
                 }
 
@@ -42227,7 +42119,7 @@ mod teams {
 
                 mod newsletters_api {
                     use super::*;
-                    use socialreins_brain::newsletters;
+                    use app::newsletters;
                     use std::sync::atomic::{AtomicU16, Ordering};
 
                     struct Brain {
@@ -42255,13 +42147,9 @@ mod teams {
                         config.bluesky.appview = base.clone();
                         config.bluesky.plc = base;
                         config.bluesky.allow_insecure_pds = true;
-                        config.mailer = socialreins_brain::mail::Mailer::resend_at(
-                            &url,
-                            "re_test",
-                            "b@example.com",
-                        )
-                        .unwrap();
-                        let db = socialreins_brain::connect(&config).await.unwrap();
+                        config.mailer =
+                            app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap();
+                        let db = app::connect(&config).await.unwrap();
                         sql(
                             &db,
                             "DELETE FROM newsletters; DELETE FROM rate_limit_hits \
@@ -42291,8 +42179,7 @@ mod teams {
                         );
                         tokio::spawn(async move { axum::serve(listener, mock).await });
                         let state = AppState::new(db.clone(), &config);
-                        let app =
-                            socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
+                        let app = app::bootstrap::front_blocking(state.clone(), &config);
                         let s = TestServer::new(app);
                         Brain {
                             s,
@@ -43890,7 +43777,7 @@ mod teams {
                             .unwrap();
                         groups.push((group.to_string(), id));
                     }
-                    socialreins_brain::publish::tick(&state).await.unwrap();
+                    app::publish::tick(&state).await.unwrap();
                     let status = |id: String| {
                         let (s, owner) = (&s, &owner);
                         async move {
@@ -44069,10 +43956,8 @@ mod teams {
                     assert_eq!(res.status_code(), 413, "{}", res.text());
 
                     let config = Config::from_env().expect("test config");
-                    let app = socialreins_brain_laravel::app::front_blocking(
-                        AppState::new(db.clone(), &config),
-                        &config,
-                    );
+                    let app =
+                        app::bootstrap::front_blocking(AppState::new(db.clone(), &config), &config);
                     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                     let addr = listener.local_addr().unwrap();
                     tokio::spawn(async move { axum::serve(listener, app).await });
@@ -46201,10 +46086,10 @@ mod teams {
             mod feeds {
                 use super::mcp::call;
                 use super::*;
+                use app::{feeds as reader, media::Media};
                 use axum::http::{header, HeaderMap, StatusCode};
                 use chrono::DateTime;
                 use sea_orm::{ConnectionTrait, DbBackend, Statement};
-                use socialreins_brain::{feeds as reader, media::Media};
                 use std::sync::Mutex;
 
                 type Docs = Arc<Mutex<HashMap<String, String>>>;
@@ -46305,13 +46190,10 @@ mod teams {
                     let store = object_store::memory::InMemory::new();
                     config.media = Media::new(Arc::new(store), true);
                     config.media.probe_rewrite = Some((IMAGES.into(), blog.base.clone()));
-                    let db = socialreins_brain::connect(&config)
-                        .await
-                        .expect("database reachable");
+                    let db = app::connect(&config).await.expect("database reachable");
                     let mut state = AppState::new(db.clone(), &config);
                     state.feeds = reader::Fetcher::new(Some(blog.base.clone()));
-                    let app =
-                        socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
+                    let app = app::bootstrap::front_blocking(state.clone(), &config);
                     (TestServer::new(app), db, state, blog)
                 }
 
@@ -47076,12 +46958,12 @@ mod teams {
             mod analytics {
                 use super::mcp::call;
                 use super::*;
+                use app::metrics;
                 use axum::{
                     extract::RawQuery,
                     http::{HeaderMap, StatusCode},
                 };
                 use sea_orm::{ConnectionTrait, DbBackend, Statement};
-                use socialreins_brain::metrics;
                 use std::sync::{
                     atomic::{AtomicBool, Ordering},
                     Mutex,
@@ -47246,17 +47128,14 @@ mod teams {
                     config.bluesky.plc = bluesky;
                     config.youtube.api_url = base.clone();
                     config.meta.graph_url = base.clone();
-                    let db = socialreins_brain::connect(&config)
-                        .await
-                        .expect("database reachable");
+                    let db = app::connect(&config).await.expect("database reachable");
                     let quiet = "INSERT INTO post_metrics (target_id, post_id, team_id, platform, \
                         fetched_at, error) SELECT t.id, p.id, p.team_id, p.platform, now(), 'gone' \
                         FROM post_targets t JOIN posts p ON p.id = t.post_id \
                         ON CONFLICT (target_id) DO UPDATE SET error = 'gone', fetched_at = now()";
                     exec(&db, quiet.into()).await;
                     let state = AppState::new(db.clone(), &config);
-                    let app =
-                        socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
+                    let app = app::bootstrap::front_blocking(state.clone(), &config);
                     (TestServer::new(app), db, state, base)
                 }
 
@@ -48383,13 +48262,13 @@ mod teams {
 
             mod idempotency {
                 use super::*;
+                use app::controllers::idempotency;
                 use axum::{
                     http::{HeaderValue, StatusCode},
                     middleware::from_fn_with_state,
                     routing::post,
                 };
                 use sea_orm::{ConnectionTrait, DbBackend, Statement};
-                use socialreins_brain::controllers::idempotency;
                 use std::future::IntoFuture;
                 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -48755,12 +48634,9 @@ mod teams {
                 #[serial]
                 async fn server_errors_and_abandoned_runs_run_again() {
                     let config = Config::from_env().expect("test config");
-                    let db = socialreins_brain::connect(&config).await.unwrap();
+                    let db = app::connect(&config).await.unwrap();
                     let state = AppState::new(db.clone(), &config);
-                    let s = TestServer::new(socialreins_brain_laravel::app::front_blocking(
-                        state.clone(),
-                        &config,
-                    ));
+                    let s = TestServer::new(app::bootstrap::front_blocking(state.clone(), &config));
                     let (_, owner, _) = user(&s, &db).await;
                     let team_id = current(&s, &owner).await["id"].as_str().unwrap().to_owned();
                     let cm = make_token(&s, &owner, json!({"name": "cm"})).await;
@@ -49440,12 +49316,8 @@ mod teams {
                     let url = format!("http://{}/emails", listener.local_addr().unwrap());
                     tokio::spawn(async move { axum::serve(listener, app).await });
                     let mut state = state.clone();
-                    state.mailer = socialreins_brain::mail::Mailer::resend_at(
-                        &url,
-                        "re_test",
-                        "b@example.com",
-                    )
-                    .unwrap();
+                    state.mailer =
+                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap();
                     (state, seen)
                 }
 
@@ -49513,7 +49385,7 @@ mod teams {
                     .await;
                     assert_eq!(res.status_code(), 201, "{}", res.text());
                     let id = res.json::<Value>()["id"].as_str().unwrap().to_owned();
-                    socialreins_brain::task_mail::send_due(&state).await;
+                    app::task_mail::send_due(&state).await;
                     let mails = mail_for(&seen.lock().unwrap(), &member_email);
                     assert_eq!(mails.len(), 1, "{mails:?}");
                     let (subject, text) = &mails[0];
@@ -49538,7 +49410,7 @@ mod teams {
                     )
                     .await;
                     assert_eq!(res.status_code(), 200, "{}", res.text());
-                    socialreins_brain::task_mail::send_due(&state).await;
+                    app::task_mail::send_due(&state).await;
                     assert_eq!(mail_for(&seen.lock().unwrap(), &member_email).len(), 1);
 
                     // Someone new hears about it.
@@ -49554,14 +49426,14 @@ mod teams {
                     let res =
                         patched(&s, &cookie, &code, &id, json!({"assignee_id": other_id})).await;
                     assert_eq!(res.status_code(), 200, "{}", res.text());
-                    socialreins_brain::task_mail::send_due(&state).await;
+                    app::task_mail::send_due(&state).await;
                     assert_eq!(mail_for(&seen.lock().unwrap(), &other_email).len(), 1);
                     assert_eq!(mail_for(&seen.lock().unwrap(), &member_email).len(), 1);
 
                     // Completing it and deleting it mail nobody.
                     let res = patched(&s, &cookie, &code, &id, json!({"status": "done"})).await;
                     assert_eq!(res.status_code(), 200, "{}", res.text());
-                    socialreins_brain::task_mail::send_due(&state).await;
+                    app::task_mail::send_due(&state).await;
                     assert_eq!(mail_for(&seen.lock().unwrap(), &other_email).len(), 1);
                     let res = call(
                         &s,
@@ -49572,7 +49444,7 @@ mod teams {
                     )
                     .await;
                     assert_eq!(res.status_code(), 204);
-                    socialreins_brain::task_mail::send_due(&state).await;
+                    app::task_mail::send_due(&state).await;
                     assert_eq!(mail_for(&seen.lock().unwrap(), &other_email).len(), 1);
                 }
 
@@ -49617,7 +49489,7 @@ mod teams {
                         patched(&s, &member, &code, &mine, json!({"assignee_id": member_id})).await;
                     assert_eq!(res.status_code(), 200, "{}", res.text());
 
-                    socialreins_brain::task_mail::send_due(&state).await;
+                    app::task_mail::send_due(&state).await;
                     assert!(
                         seen.lock().unwrap().is_empty(),
                         "{:?}",
@@ -49628,7 +49500,7 @@ mod teams {
                     let res =
                         patched(&s, &cookie, &code, &id, json!({"assignee_id": other_id})).await;
                     assert_eq!(res.status_code(), 200, "{}", res.text());
-                    socialreins_brain::task_mail::send_due(&state).await;
+                    app::task_mail::send_due(&state).await;
                     assert!(!seen.lock().unwrap().is_empty());
                 }
 
@@ -49648,12 +49520,8 @@ mod teams {
                     let url = format!("http://{}/emails", listener.local_addr().unwrap());
                     tokio::spawn(async move { axum::serve(listener, app).await });
                     let mut state = state.clone();
-                    state.mailer = socialreins_brain::mail::Mailer::resend_at(
-                        &url,
-                        "re_test",
-                        "b@example.com",
-                    )
-                    .unwrap();
+                    state.mailer =
+                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap();
                     let (cookie, team, code) = owner(&s, &db).await;
                     let (_, member_id) = joined(&s, &db, &team, "member").await;
                     quiet(&db).await;
@@ -49670,7 +49538,7 @@ mod teams {
                     let res =
                         patched(&s, &cookie, &code, &id, json!({"assignee_id": other_id})).await;
                     assert_eq!(res.status_code(), 200, "{}", res.text());
-                    socialreins_brain::task_mail::send_due(&state).await;
+                    app::task_mail::send_due(&state).await;
                     // Given back with a longer wait, so the next round tries again.
                     let waiting = value_of(
                         &db,
@@ -49738,10 +49606,10 @@ mod teams {
                     .await;
                     assert_eq!(res.status_code(), 201, "{}", res.text());
 
-                    socialreins_brain::task_mail::queue_digests(&state, digest_hour())
+                    app::task_mail::queue_digests(&state, digest_hour())
                         .await
                         .unwrap();
-                    socialreins_brain::task_mail::send_digests(&state).await;
+                    app::task_mail::send_digests(&state).await;
                     let mails = mail_for(&seen.lock().unwrap(), &email);
                     assert_eq!(mails.len(), 1, "{mails:?}");
                     let (subject, text) = &mails[0];
@@ -49758,10 +49626,10 @@ mod teams {
                     assert!(text.contains(&format!("/t/{code}/tasks")), "{text}");
 
                     // The same day again: no second mail, whatever queued or mailed it.
-                    socialreins_brain::task_mail::queue_digests(&state, digest_hour())
+                    app::task_mail::queue_digests(&state, digest_hour())
                         .await
                         .unwrap();
-                    socialreins_brain::task_mail::send_digests(&state).await;
+                    app::task_mail::send_digests(&state).await;
                     assert_eq!(mail_for(&seen.lock().unwrap(), &email).len(), 1);
                 }
 
@@ -49786,10 +49654,10 @@ mod teams {
                     .await;
                     assert_eq!(res.status_code(), 201, "{}", res.text());
 
-                    socialreins_brain::task_mail::queue_digests(&state, digest_hour())
+                    app::task_mail::queue_digests(&state, digest_hour())
                         .await
                         .unwrap();
-                    socialreins_brain::task_mail::send_digests(&state).await;
+                    app::task_mail::send_digests(&state).await;
                     let mails = mail_for(&seen.lock().unwrap(), &email);
                     assert_eq!(mails.len(), 1, "{mails:?}");
                     let text = &mails[0].1;
@@ -49832,10 +49700,10 @@ mod teams {
                     .await;
                     assert_eq!(res.status_code(), 201, "{}", res.text());
 
-                    socialreins_brain::task_mail::queue_digests(&state, digest_hour())
+                    app::task_mail::queue_digests(&state, digest_hour())
                         .await
                         .unwrap();
-                    socialreins_brain::task_mail::send_digests(&state).await;
+                    app::task_mail::send_digests(&state).await;
                     assert!(mail_for(&seen.lock().unwrap(), &email).is_empty());
                 }
 
@@ -49904,10 +49772,10 @@ mod teams {
                         assert_eq!(res.status_code(), 201, "{}", res.text());
                     }
 
-                    socialreins_brain::task_mail::queue_digests(&state, digest_hour())
+                    app::task_mail::queue_digests(&state, digest_hour())
                         .await
                         .unwrap();
-                    socialreins_brain::task_mail::send_digests(&state).await;
+                    app::task_mail::send_digests(&state).await;
                     let mails = mail_for(&seen.lock().unwrap(), &email);
                     assert_eq!(mails.len(), 1, "{mails:?}");
                     let text = &mails[0].1;
@@ -49935,12 +49803,8 @@ mod teams {
                     let url = format!("http://{}/emails", listener.local_addr().unwrap());
                     tokio::spawn(async move { axum::serve(listener, app).await });
                     let mut state = state.clone();
-                    state.mailer = socialreins_brain::mail::Mailer::resend_at(
-                        &url,
-                        "re_test",
-                        "b@example.com",
-                    )
-                    .unwrap();
+                    state.mailer =
+                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap();
                     let (cookie, team, code) = owner(&s, &db).await;
                     let (_, member_id) = joined(&s, &db, &team, "member").await;
                     fresh_digests(&db).await;
@@ -49955,10 +49819,10 @@ mod teams {
                     .await;
                     assert_eq!(res.status_code(), 201, "{}", res.text());
 
-                    socialreins_brain::task_mail::queue_digests(&state, digest_hour())
+                    app::task_mail::queue_digests(&state, digest_hour())
                         .await
                         .unwrap();
-                    socialreins_brain::task_mail::send_digests(&state).await;
+                    app::task_mail::send_digests(&state).await;
                     // Given back with a longer wait, so a later round tries again.
                     let waiting = value_of(
                         &db,
@@ -49980,7 +49844,7 @@ mod teams {
                         ),
                     )
                     .await;
-                    socialreins_brain::task_mail::send_digests(&state).await;
+                    app::task_mail::send_digests(&state).await;
                     let mails = mail_for(&seen.lock().unwrap(), &email);
                     assert_eq!(mails.len(), 1, "{mails:?}");
                     assert!(
@@ -49994,8 +49858,8 @@ mod teams {
 
         mod chat_channels_api {
             use super::*;
+            use app::webhooks;
             use sea_orm::{ConnectionTrait, DbBackend, Statement};
-            use socialreins_brain::webhooks;
 
             /// Every request the receiver took: (path, body).
             static HITS: std::sync::Mutex<Vec<(String, String)>> =
@@ -50038,16 +49902,11 @@ mod teams {
                 config.bluesky.appview = base.clone();
                 config.bluesky.plc = base;
                 config.bluesky.allow_insecure_pds = true;
-                let db = socialreins_brain::connect(&config)
-                    .await
-                    .expect("database reachable");
+                let db = app::connect(&config).await.expect("database reachable");
                 let mut state = AppState::new(db.clone(), &config);
                 state.webhooks.allow_private = true;
-                let lax = TestServer::new(socialreins_brain_laravel::app::front_blocking(
-                    state.clone(),
-                    &config,
-                ));
-                let strict = TestServer::new(socialreins_brain_laravel::app::front_blocking(
+                let lax = TestServer::new(app::bootstrap::front_blocking(state.clone(), &config));
+                let strict = TestServer::new(app::bootstrap::front_blocking(
                     AppState::new(db.clone(), &config),
                     &config,
                 ));
@@ -50406,12 +50265,8 @@ mod teams {
                 ))
                 .await
                 .unwrap();
-                socialreins_brain::post_mail::queue_awaiting(&db, ok_id)
-                    .await
-                    .unwrap();
-                socialreins_brain::post_mail::queue_awaiting(&db, ok_id)
-                    .await
-                    .unwrap();
+                app::post_mail::queue_awaiting(&db, ok_id).await.unwrap();
+                app::post_mail::queue_awaiting(&db, ok_id).await.unwrap();
                 let author = sql_text(
                     &db,
                     format!("SELECT created_by::text AS v FROM posts WHERE id = '{ok}'"),
@@ -50420,7 +50275,7 @@ mod teams {
                 .parse::<uuid::Uuid>()
                 .unwrap();
                 for _ in 0..2 {
-                    socialreins_brain::post_mail::queue_decision(
+                    app::post_mail::queue_decision(
                         &db,
                         ok_id,
                         false,
@@ -50673,7 +50528,7 @@ mod teams {
                     sql_text(&db, format!("SELECT count(*)::text AS v FROM chat_deliveries WHERE channel_id = '{gone}'")).await,
                     "0"
                 );
-                socialreins_brain::chat::queue(
+                app::chat::queue(
                     &db,
                     team_id.parse().unwrap(),
                     "post_failed",
@@ -50791,18 +50646,13 @@ mod teams {
                     db.execute_unprepared(&format!("UPDATE posts SET approval = 'pending', approval_at = NULL WHERE id = '{id}'")).await.unwrap();
                     // Saving again while it waits posts nothing new.
                     for _ in 0..2 {
-                        let _ = socialreins_brain::post_mail::queue_awaiting(&db, post).await;
+                        let _ = app::post_mail::queue_awaiting(&db, post).await;
                     }
                     db.execute_unprepared(&format!("UPDATE posts SET approval = 'rejected', approval_at = now() WHERE id = '{id}'")).await.unwrap();
                     for _ in 0..2 {
-                        let _ = socialreins_brain::post_mail::queue_decision(
-                            &db,
-                            post,
-                            false,
-                            None,
-                            Some(author),
-                        )
-                        .await;
+                        let _ =
+                            app::post_mail::queue_decision(&db, post, false, None, Some(author))
+                                .await;
                     }
                     let n = |event: &'static str| {
                         let (db, channel) = (&db, channel.clone());
@@ -50838,7 +50688,7 @@ mod teams {
                 )
                 .await
                 .unwrap();
-                let queued = socialreins_brain::post_mail::queue_awaiting(&txn, post).await;
+                let queued = app::post_mail::queue_awaiting(&txn, post).await;
                 assert!(queued.is_ok(), "{queued:?}");
                 txn.execute_unprepared(
                     "ALTER TABLE chat_approval_rounds_off RENAME TO chat_approval_rounds",
@@ -50855,9 +50705,9 @@ mod teams {
 
         mod webhooks_api {
             use super::*;
+            use app::webhooks;
             use axum::http::HeaderMap;
             use sea_orm::{ConnectionTrait, DbBackend, Statement};
-            use socialreins_brain::webhooks;
 
             /// Every request the receiver took: (path, headers, body).
             static HITS: std::sync::Mutex<Vec<(String, HeaderMap, String)>> =
@@ -50889,12 +50739,10 @@ mod teams {
                 config.bluesky.appview = base.clone();
                 config.bluesky.plc = base;
                 config.bluesky.allow_insecure_pds = true;
-                let db = socialreins_brain::connect(&config)
-                    .await
-                    .expect("database reachable");
+                let db = app::connect(&config).await.expect("database reachable");
                 let mut state = AppState::new(db.clone(), &config);
                 state.webhooks.allow_private = true;
-                let app = socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
+                let app = app::bootstrap::front_blocking(state.clone(), &config);
                 (TestServer::new(app), db, state)
             }
 
@@ -50947,7 +50795,7 @@ mod teams {
                 let (s, db, _) = on_mock().await;
                 let mut strict = Config::from_env().expect("test config");
                 strict.trust_proxy = true;
-                let prod = TestServer::new(socialreins_brain_laravel::app::front_blocking(
+                let prod = TestServer::new(app::bootstrap::front_blocking(
                     AppState::new(db.clone(), &strict),
                     &strict,
                 ));
@@ -51383,14 +51231,14 @@ mod teams {
                 .to_owned();
             let (post, target) = seeded_post(&db, &team).await;
             let target_id: uuid::Uuid = target.parse().unwrap();
-            let kinds = socialreins_brain::post_events::KINDS;
+            let kinds = app::post_events::KINDS;
             for (i, kind) in kinds.iter().enumerate() {
                 let detail = if *kind == "failed" {
                     "see https://a.test/x?secret=1 Bearer sk-123"
                 } else {
                     "detail"
                 };
-                socialreins_brain::post_events::record(
+                app::post_events::record(
                     &db,
                     post.parse().unwrap(),
                     Some(target_id),
@@ -51471,8 +51319,8 @@ mod teams {
 
     mod billing_api {
         use super::*;
+        use app::billing::{self, Kind, Spent};
         use sea_orm::{ConnectionTrait, DbBackend, Statement};
-        use socialreins_brain::billing::{self, Kind, Spent};
 
         async fn team_of(s: &TestServer, cookie: &str) -> uuid::Uuid {
             current(s, cookie).await["id"]
@@ -51693,10 +51541,8 @@ mod teams {
             assert!(!sealed.windows(6).any(|w| w == b"sk-ant"));
 
             // The AI steps read it back in clear, and a new key replaces it.
-            let app = socialreins_brain::state::AppState::new(
-                db.clone(),
-                &Config::from_env().expect("test config"),
-            );
+            let app =
+                app::state::AppState::new(db.clone(), &Config::from_env().expect("test config"));
             let id: uuid::Uuid = team.parse().unwrap();
             let got = controllers::ai_key::key_of(&app, id).await.unwrap();
             let got = got.map(|t| (t.provider, t.key, t.base_url, t.model));
@@ -51837,7 +51683,7 @@ mod teams {
         #[tokio::test]
         #[serial]
         async fn a_plans_contact_limit_stops_new_contacts_only() {
-            use socialreins_brain::{
+            use app::{
                 connectors::bluesky::Author,
                 inbox::{self, Fresh},
             };
@@ -51852,7 +51698,7 @@ mod teams {
             .unwrap();
             subscribe(&db, &team, "tiny_contacts").await;
             let account = bluesky_account(&db, &team).await;
-            let account = socialreins_brain::models::social_accounts::Entity::find_by_id(account)
+            let account = app::models::social_accounts::Entity::find_by_id(account)
                 .one(&db)
                 .await
                 .unwrap()
@@ -52237,6 +52083,7 @@ mod teams {
 
     mod stripe_api {
         use super::*;
+        use app::stripe::Stripe;
         use axum::{
             extract::{Form, RawQuery},
             http::HeaderMap,
@@ -52244,7 +52091,6 @@ mod teams {
             Json as AxJson, Router,
         };
         use sea_orm::{ConnectionTrait, DbBackend, Statement};
-        use socialreins_brain::stripe::Stripe;
         use std::sync::Mutex;
 
         const WHSEC: &str = "whsec_testsecret";
@@ -52962,17 +52808,17 @@ mod teams {
             // A pack with 80 spent, then disputed: only the 20 left go, the balance stays at 0,
             // and a later refund of the same payment asks for nothing more.
             send(pack("evt_t5", "cs_t5", &pi("b"))).await;
-            let spent = socialreins_brain::billing::spend(
+            let spent = app::billing::spend(
                 &db,
                 team.parse().unwrap(),
-                socialreins_brain::billing::Kind::X,
+                app::billing::Kind::X,
                 80,
                 "test",
                 Some("t-spend"),
             )
             .await
             .unwrap();
-            assert_eq!(spent, socialreins_brain::billing::Spent::Taken);
+            assert_eq!(spent, app::billing::Spent::Taken);
             assert_eq!(x_credits(&s, &owner).await, 20);
             send(dispute("evt_t6", &pi("b"))).await;
             assert_eq!(x_credits(&s, &owner).await, 0);
@@ -53062,12 +52908,8 @@ mod teams {
                 st.api_url = base;
                 c.stripe = st;
                 c.admin_emails = vec!["ops@example.com".into()];
-                c.mailer = socialreins_brain::mail::Mailer::resend_at(
-                    &url,
-                    "re_test",
-                    "brain@example.com",
-                )
-                .unwrap();
+                c.mailer =
+                    app::mail::Mailer::resend_at(&url, "re_test", "brain@example.com").unwrap();
             })
             .await;
             let (_, owner, _) = user(&s, &db).await;
@@ -53156,12 +52998,8 @@ mod teams {
                 .unwrap();
                 st.api_url = base;
                 c.stripe = st;
-                c.mailer = socialreins_brain::mail::Mailer::resend_at(
-                    &url,
-                    "re_test",
-                    "brain@example.com",
-                )
-                .unwrap();
+                c.mailer =
+                    app::mail::Mailer::resend_at(&url, "re_test", "brain@example.com").unwrap();
             })
             .await;
             let (owner_email, owner, _) = user(&s, &db).await;
@@ -53999,16 +53837,16 @@ mod teams {
     /// Self-serve export and deletion (`controllers::account`, decision 0019).
     mod account_api {
         use super::*;
+        use app::{
+            controllers::account::{MEMBER, NOT_EXPORTED, OWN, TEAM_PARTS},
+            mail::Mailer,
+            stripe::Stripe,
+        };
         use axum::{
             extract::Path, http::StatusCode, routing::delete as route_delete, Json as AxJson,
             Router,
         };
         use sea_orm::{ConnectionTrait, DbBackend, Statement, Value as DbValue};
-        use socialreins_brain::{
-            controllers::account::{MEMBER, NOT_EXPORTED, OWN, TEAM_PARTS},
-            mail::Mailer,
-            stripe::Stripe,
-        };
         use std::{collections::BTreeSet, sync::Mutex};
 
         /// The subscriptions the mock Stripe was asked to cancel.
@@ -54927,9 +54765,9 @@ mod teams {
 /// passes the token `good` sent with the secret `sec`) and a fake Resend.
 mod captcha_and_contact {
     use super::*;
+    use app::{mail::Mailer, turnstile::Turnstile};
     use axum::{routing::post, Form, Json, Router};
     use sea_orm::DatabaseConnection;
-    use socialreins_brain::{mail::Mailer, turnstile::Turnstile};
     use std::{
         collections::HashMap,
         sync::{Arc, Mutex},
@@ -54990,10 +54828,7 @@ mod captcha_and_contact {
         let (url, seen) = resend().await;
         config.mailer = Mailer::resend_at(&url, "re_test", "brain@example.com").unwrap();
         let db = connect(&config).await.expect("database reachable");
-        let app = socialreins_brain_laravel::app::front_blocking(
-            AppState::new(db.clone(), &config),
-            &config,
-        );
+        let app = app::bootstrap::front_blocking(AppState::new(db.clone(), &config), &config);
         (TestServer::new(app), db, seen)
     }
 
@@ -55208,8 +55043,7 @@ mod captcha_and_contact {
         let mut config = Config::from_env().unwrap();
         config.contact_to = None;
         let db = connect(&config).await.unwrap();
-        let app =
-            socialreins_brain_laravel::app::front_blocking(AppState::new(db, &config), &config);
+        let app = app::bootstrap::front_blocking(AppState::new(db, &config), &config);
         let res = TestServer::new(app)
             .post("/v1/contact")
             .json(&contact_body(None))
@@ -55255,9 +55089,9 @@ mod captcha_and_contact {
 mod waitlist_confirm {
     use super::captcha_and_contact::{resend, Seen};
     use super::*;
+    use app::mail::Mailer;
     use chrono::{Duration, Utc};
     use sea_orm::{sea_query::Expr, ConnectionTrait, DatabaseConnection};
-    use socialreins_brain::mail::Mailer;
 
     const ADMIN: &str = "boss@example.com";
 
@@ -55282,10 +55116,7 @@ mod waitlist_confirm {
         let web = config.web_url.clone();
         let db = connect(&config).await.expect("database reachable");
         reset_cap(&db).await;
-        let app = socialreins_brain_laravel::app::front_blocking(
-            AppState::new(db.clone(), &config),
-            &config,
-        );
+        let app = app::bootstrap::front_blocking(AppState::new(db.clone(), &config), &config);
         (TestServer::new(app), db, seen, web)
     }
 
@@ -55355,8 +55186,8 @@ mod waitlist_confirm {
         let text = sent[0]["text"].as_str().unwrap();
         assert!(text.contains(&format!("{web}/signup")), "{text}");
         assert!(!text.contains("/auth/magic/"), "{text}");
-        let created = socialreins_brain::models::users::Entity::find()
-            .filter(socialreins_brain::models::users::Column::Email.eq(unknown.as_str()))
+        let created = app::models::users::Entity::find()
+            .filter(app::models::users::Column::Email.eq(unknown.as_str()))
             .one(&db)
             .await
             .unwrap();
@@ -55520,7 +55351,7 @@ mod waitlist_confirm {
             Mailer::resend_at("http://127.0.0.1:9/emails", "k", "a@example.com").unwrap();
         let db = connect(&config).await.unwrap();
         reset_cap(&db).await;
-        let s = TestServer::new(socialreins_brain_laravel::app::front_blocking(
+        let s = TestServer::new(app::bootstrap::front_blocking(
             AppState::new(db.clone(), &config),
             &config,
         ));
@@ -55551,7 +55382,7 @@ mod waitlist_confirm {
         config.mailer = Mailer::resend_at(&url, "re_test", "brain@example.com").unwrap();
         let db = connect(&config).await.unwrap();
         reset_cap(&db).await;
-        let s = TestServer::new(socialreins_brain_laravel::app::front_blocking(
+        let s = TestServer::new(app::bootstrap::front_blocking(
             AppState::new(db.clone(), &config),
             &config,
         ));
@@ -55993,11 +55824,11 @@ mod waitlist_confirm {
 mod admin_console {
     use super::captcha_and_contact::{resend, Seen};
     use super::*;
+    use app::mail::Mailer;
     use axum::http::Method;
     use axum_test::TestRequest;
     use chrono::Duration;
     use sea_orm::{ConnectionTrait, DatabaseConnection};
-    use socialreins_brain::mail::Mailer;
     use socialreins_core::token;
 
     const ADMIN: &str = "console-boss@example.com";
@@ -56033,7 +55864,7 @@ mod admin_console {
         // As the server starts: a change to the storage settings waits for the next start.
         let mut state = AppState::new(db.clone(), &config);
         state.use_saved_settings().unwrap();
-        let app = socialreins_brain_laravel::app::front_blocking(state, &config);
+        let app = app::bootstrap::front_blocking(state, &config);
         Console {
             s: TestServer::new(app),
             db,
@@ -57153,8 +56984,8 @@ mod admin_console {
             .unwrap_or_else(|| panic!("{provider} in {list}"))
     }
 
-    fn app_x(id: &str, secret: &str) -> socialreins_brain::connectors::x::X {
-        socialreins_brain::connectors::x::X::new(Some((id.into(), secret.into()))).unwrap()
+    fn app_x(id: &str, secret: &str) -> app::connectors::x::X {
+        app::connectors::x::X::new(Some((id.into(), secret.into()))).unwrap()
     }
 
     /// Where a connect redirect goes: the network's page, or back to the web app with an error.

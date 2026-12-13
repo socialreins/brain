@@ -9,7 +9,7 @@
 use std::{collections::HashMap, fs, path::PathBuf};
 
 use regex::Regex;
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 
 pub struct Golden {
     area: &'static str,

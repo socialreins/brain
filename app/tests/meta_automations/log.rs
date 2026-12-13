@@ -1,6 +1,6 @@
 //! The run log: why runs were skipped, counted, and a retry that can never send twice.
+use app::automations;
 use serde_json::{json, Value};
-use socialreins_brain::automations;
 use std::sync::atomic::Ordering;
 
 use serial_test::serial;
