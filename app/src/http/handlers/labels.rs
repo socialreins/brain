@@ -24,7 +24,7 @@ use socialreins_core::team::name_up_to;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::controllers::auth::{internal, Body};
+use crate::http::handlers::auth::{internal, Body};
 use crate::http::handlers::{
     api_tokens::{refuses_set_token, Actor},
     idempotency::IDEMPOTENCY,

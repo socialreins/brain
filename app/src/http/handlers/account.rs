@@ -24,7 +24,7 @@ use tokio::sync::mpsc;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::controllers::auth::{
+use crate::http::handlers::auth::{
     internal, named_cookie, Body as JsonBody, CurrentUser, FromWeb, SESSION_COOKIE,
 };
 use crate::http::handlers::team_slugs::RETIRE;

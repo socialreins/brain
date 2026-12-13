@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::controllers::auth::{internal, Body, FromWeb};
+use crate::http::handlers::auth::{internal, Body, FromWeb};
 use crate::http::handlers::connections::{save_account, Connection};
 use crate::http::handlers::{
     teams::InTeam,
@@ -175,7 +175,7 @@ pub async fn connect_telegram(
     ];
     match save_account(&app, (t.team.id, new_id), row, refresh).await {
         Err(e) if crate::billing::is_account_limit(&e) => {
-            crate::controllers::billing::plan_limit(crate::billing::Limit::Accounts)
+            crate::http::handlers::billing::plan_limit(crate::billing::Limit::Accounts)
         }
         Ok((true, json)) => (StatusCode::CREATED, Json(json)).into_response(),
         Ok((false, json)) => Json(json).into_response(),

@@ -24,7 +24,7 @@ use socialreins_core::{
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use crate::controllers::auth::{internal, Body, FromWeb};
+use crate::http::handlers::auth::{internal, Body, FromWeb};
 use crate::http::handlers::{
     teams::{InTeam, Team},
     waitlist::{error, Error},

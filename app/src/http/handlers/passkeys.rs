@@ -21,7 +21,7 @@ use webauthn_rs::prelude::{
     RegisterPublicKeyCredential,
 };
 
-use crate::controllers::auth::{
+use crate::http::handlers::auth::{
     end_other_sessions, internal, start_session, user_json, Body, CurrentUser, FromWeb,
 };
 use crate::http::handlers::waitlist::error;

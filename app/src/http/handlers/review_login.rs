@@ -11,7 +11,7 @@ use axum::{
 use sea_orm::{ActiveValue::Set, EntityTrait};
 use socialreins_core::token;
 
-use crate::controllers::auth::{find_user, internal, start_session};
+use crate::http::handlers::auth::{find_user, internal, start_session};
 use crate::http::handlers::waitlist::error;
 use crate::{models::users, rate_limit::ClientIp, state::AppState};
 

@@ -12,9 +12,8 @@ use chrono::{DateTime, Utc};
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde::Serialize;
 use utoipa::ToSchema;
-use utoipa_axum::{router::OpenApiRouter, routes};
 
-use super::auth::internal;
+use crate::http::handlers::auth::internal;
 use crate::http::handlers::{teams::InTeam, waitlist::Error};
 use crate::{
     billing::{self, Kind, Limit, Limits},
@@ -286,8 +285,7 @@ pub async fn credits(State(app): State<AppState>, t: InTeam) -> Response {
     }
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(show))
-        .routes(routes!(credits))
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(show, credits))]
+pub struct Doc;

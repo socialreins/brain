@@ -20,10 +20,8 @@ use sea_orm::{
 };
 use uuid::Uuid;
 
-use crate::controllers::{
-    auth::internal,
-    oauth::{self, Callback},
-};
+use crate::controllers::oauth::{self, Callback};
+use crate::http::handlers::auth::internal;
 use crate::http::handlers::connections::save_account;
 use crate::http::handlers::{
     api_tokens::Actor,

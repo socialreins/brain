@@ -18,8 +18,8 @@ use socialreins_core::team;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use crate::controllers::auth::{internal, Body, FromWeb};
 use crate::controllers::numbered::{self, AutomationId, ItemId, RunId, ID_PARAM};
+use crate::http::handlers::auth::{internal, Body, FromWeb};
 use crate::http::handlers::{
     teams::InTeam,
     waitlist::{error, Error},
@@ -608,7 +608,7 @@ pub async fn create(
     if !t.role.manages() {
         return forbidden();
     }
-    if let Some(res) = crate::controllers::billing::needs_automation(&app, t.team.id).await {
+    if let Some(res) = crate::http::handlers::billing::needs_automation(&app, t.team.id).await {
         return res;
     }
     let made = async {
@@ -710,7 +710,7 @@ pub async fn update(
         return res;
     }
     if input.active {
-        if let Some(res) = crate::controllers::billing::needs_automation(&app, t.team.id).await {
+        if let Some(res) = crate::http::handlers::billing::needs_automation(&app, t.team.id).await {
             return res;
         }
     }
@@ -782,7 +782,7 @@ async fn set_active(app: &AppState, t: &InTeam, id: Uuid, active: bool) -> Respo
         return res;
     }
     if active {
-        if let Some(res) = crate::controllers::billing::needs_automation(app, t.team.id).await {
+        if let Some(res) = crate::http::handlers::billing::needs_automation(app, t.team.id).await {
             return res;
         }
         // One saved before a rule existed is checked again before it may run.
@@ -1017,7 +1017,7 @@ pub async fn test(
     if !t.role.manages() {
         return forbidden();
     }
-    if let Some(res) = crate::controllers::billing::needs_automation(&app, t.team.id).await {
+    if let Some(res) = crate::http::handlers::billing::needs_automation(&app, t.team.id).await {
         return res;
     }
     let TestInput { automation, sample } = input;

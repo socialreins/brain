@@ -3,8 +3,6 @@
 //! the media library and snippets, inboxes, contacts, broadcasts, newsletters, testimonials,
 //! automations, public post pages), `/webhooks/meta` (Facebook and Instagram deliveries), `/mcp` (see `crate::mcp`), the Threads and Meta connect pages and
 //! `/media/{name}` (stored post files for platforms that download them).
-pub mod auth;
-pub mod billing;
 pub mod health;
 pub mod numbered;
 pub mod oauth;
@@ -91,7 +89,9 @@ fn api() -> OpenApiRouter<AppState> {
         .merge(OpenApiRouter::with_openapi(
             crate::http::handlers::api_tokens::Doc::openapi(),
         ))
-        .merge(billing::api())
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::billing::Doc::openapi(),
+        ))
         .merge(OpenApiRouter::with_openapi(
             crate::http::handlers::ai_key::Doc::openapi(),
         ))
@@ -251,7 +251,10 @@ pub(crate) fn panic_response(
 /// The `/v1` routes, the `/auth` ones, and the OpenAPI document of both.
 fn documented() -> (Router<AppState>, Router<AppState>, utoipa::openapi::OpenApi) {
     let (v1, mut doc) = api().split_for_parts();
-    let (auth_api, mut auth_doc) = auth::api().split_for_parts();
+    let (auth_api, mut auth_doc) = OpenApiRouter::<AppState>::with_openapi(
+        <crate::http::handlers::auth::Doc as utoipa::OpenApi>::openapi(),
+    )
+    .split_for_parts();
     for item in auth_doc.paths.paths.values_mut() {
         item.servers = Some(vec![Server::new("/")]);
     }
@@ -259,7 +262,9 @@ fn documented() -> (Router<AppState>, Router<AppState>, utoipa::openapi::OpenApi
     let components = doc.components.get_or_insert_default();
     components.add_security_scheme(
         "session",
-        SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::new(auth::SESSION_COOKIE))),
+        SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::new(
+            crate::http::handlers::auth::SESSION_COOKIE,
+        ))),
     );
     components.add_security_scheme(
         "api_token",

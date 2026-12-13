@@ -30,7 +30,7 @@ use socialreins_core::post;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use crate::controllers::auth::{internal, Body};
+use crate::http::handlers::auth::{internal, Body};
 use crate::http::handlers::{
     api_tokens::{validate_only, Actor, ValidateOnly},
     idempotency::IDEMPOTENCY,
@@ -2797,7 +2797,7 @@ pub async fn publish_now(
     if !app.post_limiter.hit(&app.db, a.key()).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
-    if let Some(res) = crate::controllers::billing::needs_plan(&app, a.team.id).await {
+    if let Some(res) = crate::http::handlers::billing::needs_plan(&app, a.team.id).await {
         return res;
     }
     let claimed = async {
@@ -3335,7 +3335,7 @@ pub async fn retry_post(
     if !app.post_limiter.hit(&app.db, a.key()).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
-    if let Some(res) = crate::controllers::billing::needs_plan(&app, a.team.id).await {
+    if let Some(res) = crate::http::handlers::billing::needs_plan(&app, a.team.id).await {
         return res;
     }
     let done = async {
@@ -3382,7 +3382,7 @@ pub async fn retry_group(
     if !app.post_limiter.hit(&app.db, a.key()).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
-    if let Some(res) = crate::controllers::billing::needs_plan(&app, a.team.id).await {
+    if let Some(res) = crate::http::handlers::billing::needs_plan(&app, a.team.id).await {
         return res;
     }
     let done = async {

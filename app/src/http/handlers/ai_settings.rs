@@ -23,10 +23,8 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::controllers::{
-    auth::{internal, Body, FromWeb},
-    numbered::{ItemId, ID_PARAM},
-};
+use crate::controllers::numbered::{ItemId, ID_PARAM};
+use crate::http::handlers::auth::{internal, Body, FromWeb};
 use crate::http::handlers::{
     ai_key::{self, AiKey},
     reply_learning::{self, LearningSummary},
@@ -361,7 +359,7 @@ pub async fn update(
     }
     let auto = c.mode == "auto";
     if auto {
-        if let Some(res) = crate::controllers::billing::needs_automation(&app, t.team.id).await {
+        if let Some(res) = crate::http::handlers::billing::needs_automation(&app, t.team.id).await {
             return res;
         }
     }

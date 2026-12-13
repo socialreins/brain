@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use crate::controllers::auth::internal;
+use crate::http::handlers::auth::internal;
 use crate::http::handlers::posts::{self, Post};
 use crate::http::handlers::{
     api_tokens::Actor,

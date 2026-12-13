@@ -20,7 +20,7 @@ use serde_json::json;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::controllers::auth::{internal, Body};
+use crate::http::handlers::auth::{internal, Body};
 use crate::http::handlers::posts::accounts_in;
 use crate::http::handlers::{
     api_tokens::Actor,

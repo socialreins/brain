@@ -10,11 +10,9 @@ use std::{
 
 use crate::bridge::Old;
 use crate::{
-    controllers::{
-        self,
-        auth::{self, internal, CurrentUser},
-        billing, table,
-    },
+    controllers::{self, table},
+    http::handlers::auth::{self, internal, CurrentUser},
+    http::handlers::billing,
     http::handlers::{
         api_tokens::{self, Actor},
         teams::{self, InTeam},

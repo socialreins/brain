@@ -15,7 +15,7 @@ use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::auth::internal;
+use crate::http::handlers::auth::internal;
 use crate::http::handlers::waitlist::error;
 use crate::state::AppState;
 

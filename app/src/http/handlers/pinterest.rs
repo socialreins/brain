@@ -24,10 +24,8 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::controllers::{
-    auth::{internal, Body, FromWeb},
-    oauth::{self, Callback},
-};
+use crate::controllers::oauth::{self, Callback};
+use crate::http::handlers::auth::{internal, Body, FromWeb};
 use crate::http::handlers::connections::save_account;
 use crate::http::handlers::{
     api_tokens::Actor,

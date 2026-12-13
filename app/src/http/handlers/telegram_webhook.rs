@@ -16,7 +16,7 @@ use sea_orm::EntityTrait;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::controllers::auth::internal;
+use crate::http::handlers::auth::internal;
 use crate::http::handlers::waitlist::error;
 use crate::{models::social_accounts, state::AppState, telegram_inbox};
 

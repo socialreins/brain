@@ -4,6 +4,7 @@
 //! it to `POST /auth/magic`, which uses it once and sets the session cookie, `GET /auth/me` returns the signed-in user, `PATCH /auth/me` renames them, `POST /auth/terms` records their
 //! agreement to the Terms of Service and the Privacy Policy (`TERMS_VERSION`), `POST /auth/logout` ends the session.
 //! Every sign-in gives a user without a team a personal one (see `teams::ensure_team`).
+use crate::bridge::{Old, OldBody};
 use axum::{
     extract::{Form, FromRequest, FromRequestParts, Path, Request, State},
     http::{header, request::Parts, HeaderMap, StatusCode},
@@ -19,7 +20,6 @@ use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::json;
 use socialreins_core::{email, team, token};
 use utoipa::ToSchema;
-use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::http::handlers::{
     teams,
@@ -72,9 +72,9 @@ pub fn internal(e: impl std::fmt::Display, what: &str) -> Response {
 /// `REGISTRATION_DISABLED` or `SIGNUP_DOMAINS` (which goes on the waitlist instead, see
 /// `send_link`): the lookup, insert and mail all run after the reply, so neither the body nor
 /// the timing says whether an account exists.
-async fn request_link(
-    State(app): State<AppState>,
-    ClientIp(ip): ClientIp,
+pub async fn request_link(
+    Old(State(app)): Old<State<AppState>>,
+    Old(ClientIp(ip)): Old<ClientIp>,
     req: Request,
 ) -> Response {
     if !app.magic_link_limiter.allow(&app.db, ip).await {
@@ -111,11 +111,11 @@ async fn request_link(
 /// A sign-in link to the signed-in user's own email, for confirming it is still them before an
 /// action that needs a fresh sign-in (`reauth_required`). No body and no captcha: the session
 /// names the email. The same per-IP limit and live-link cap as `POST /auth/link`.
-async fn request_own_link(
-    State(app): State<AppState>,
-    ClientIp(ip): ClientIp,
-    _: FromWeb,
-    CurrentUser(user, _): CurrentUser,
+pub async fn request_own_link(
+    Old(State(app)): Old<State<AppState>>,
+    Old(ClientIp(ip)): Old<ClientIp>,
+    Old(_): Old<FromWeb>,
+    Old(CurrentUser(user, _)): Old<CurrentUser>,
 ) -> Response {
     if !app.magic_link_limiter.allow(&app.db, ip).await {
         return error(StatusCode::TOO_MANY_REQUESTS, "rate_limited").into_response();
@@ -438,8 +438,8 @@ pub(crate) fn refused(app: &AppState, code: &str) -> Response {
 /// sign a browser in without a click. The page names the address the link signs in, and a browser
 /// already signed in as someone else gets no button: a forwarded link must not silently replace
 /// the account in use.
-async fn confirm_page(
-    State(app): State<AppState>,
+pub async fn confirm_page(
+    Old(State(app)): Old<State<AppState>>,
     headers: HeaderMap,
     Path(secret): Path<String>,
 ) -> Response {
@@ -536,7 +536,7 @@ fn magic_token(secret: &str) -> bool {
 }
 
 #[derive(Deserialize)]
-struct Redeem {
+pub struct Redeem {
     token: String,
 }
 
@@ -544,9 +544,9 @@ struct Redeem {
 /// Only the button on brain's own page may post here, so another site cannot sign a browser
 /// in to an account of its choosing (login CSRF), and a browser already signed in as a different
 /// account is refused instead of switched.
-async fn redeem(
-    State(app): State<AppState>,
-    ClientIp(ip): ClientIp,
+pub async fn redeem(
+    Old(State(app)): Old<State<AppState>>,
+    Old(ClientIp(ip)): Old<ClientIp>,
     headers: HeaderMap,
     Form(Redeem { token: secret }): Form<Redeem>,
 ) -> Response {
@@ -872,11 +872,11 @@ pub struct NewName {
     security(("session" = [])),
     responses((status = 200, body = serde_json::Value, description = "As `GET /auth/me`"),
         (status = 401, body = Error), (status = 403, body = Error), (status = 422, body = Error)))]
-async fn rename(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: teams::InTeam,
-    Body(body): Body<NewName>,
+pub async fn rename(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<teams::InTeam>,
+    OldBody(Body(body)): OldBody<Body<NewName>>,
 ) -> Response {
     let user = &t.current.0;
     let Some(name) = team::name_up_to(&body.name, MAX_USER_NAME_CHARS) else {
@@ -910,11 +910,11 @@ pub struct AcceptedTerms {
     responses((status = 200, body = serde_json::Value,
             description = "As `terms` in `GET /auth/me`"),
         (status = 401, body = Error), (status = 403, body = Error), (status = 422, body = Error)))]
-async fn accept_terms(
-    _: FromWeb,
-    State(app): State<AppState>,
-    CurrentUser(user, _): CurrentUser,
-    Body(body): Body<AcceptedTerms>,
+pub async fn accept_terms(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(CurrentUser(user, _)): Old<CurrentUser>,
+    OldBody(Body(body)): OldBody<Body<AcceptedTerms>>,
 ) -> Response {
     if body.version != TERMS_VERSION {
         return error(StatusCode::UNPROCESSABLE_ENTITY, "stale_terms").into_response();
@@ -940,13 +940,12 @@ async fn accept_terms(
     Json(terms_json(&read)).into_response()
 }
 
-/// `PATCH /auth/me`, documented in `/openapi.json` under its own `/` server (it is not in `/v1`).
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(rename, accept_terms))
-}
-
 /// `POST /auth/logout`: only the web app's origins, so another site cannot sign a user out.
-async fn logout(_: FromWeb, State(app): State<AppState>, headers: HeaderMap) -> Response {
+pub async fn logout(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    headers: HeaderMap,
+) -> Response {
     if let Some(secret) = session_token(&headers) {
         let deleted = sessions::Entity::delete_by_id(token::hash(secret))
             .exec(&app.db)
@@ -959,16 +958,7 @@ async fn logout(_: FromWeb, State(app): State<AppState>, headers: HeaderMap) -> 
     (StatusCode::NO_CONTENT, [(header::SET_COOKIE, clear)]).into_response()
 }
 
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, PLAIN};
-    vec![
-        Route::patch("/auth/me", PLAIN, rename),
-        Route::post("/auth/terms", PLAIN, accept_terms),
-        Route::post("/auth/link", PLAIN, request_link),
-        Route::post("/auth/link/me", PLAIN, request_own_link),
-        Route::post("/auth/magic", PLAIN, redeem),
-        Route::get("/auth/magic/{token}", PLAIN, confirm_page),
-        Route::post("/auth/logout", PLAIN, logout),
-    ]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(rename, accept_terms))]
+pub struct Doc;

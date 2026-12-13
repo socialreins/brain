@@ -19,8 +19,8 @@ use serde_json::json;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::controllers::auth::{internal, Body, FromWeb};
 use crate::controllers::numbered::{ItemId, ID_PARAM};
+use crate::http::handlers::auth::{internal, Body, FromWeb};
 use crate::http::handlers::{teams::InTeam, waitlist::error};
 use crate::{
     bluesky_actions::{self as actions, Action, Extra, Viewer},

@@ -139,10 +139,5 @@ impl Route {
 
 /// Every moved route, in the order the controllers list them.
 pub fn moved() -> Vec<Route> {
-    [
-        super::auth::table(),
-        crate::mcp::oauth::table(),
-        crate::mcp::table(),
-    ]
-    .concat()
+    [crate::mcp::oauth::table(), crate::mcp::table()].concat()
 }

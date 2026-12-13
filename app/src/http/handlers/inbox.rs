@@ -25,10 +25,8 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::controllers::numbered::{self, InboxId, ItemId, ID_PARAM};
-use crate::controllers::{
-    auth::{internal, Body, FromWeb},
-    billing::plan_limit,
-};
+use crate::http::handlers::auth::{internal, Body, FromWeb};
+use crate::http::handlers::billing::plan_limit;
 use crate::http::handlers::{
     teams::{present, InTeam},
     waitlist::{error, Error},

@@ -14,7 +14,7 @@ use axum::{
 };
 use serde_json::Value;
 
-use crate::controllers::auth::internal;
+use crate::http::handlers::auth::internal;
 use crate::http::handlers::waitlist::error;
 use crate::{state::AppState, threads_inbox};
 

@@ -27,7 +27,7 @@ use socialreins_core::{
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::controllers::auth::{internal, Body, CurrentUser, FromWeb};
+use crate::http::handlers::auth::{internal, Body, CurrentUser, FromWeb};
 use crate::http::handlers::team_slugs::RETIRE;
 use crate::http::handlers::waitlist::{error, Error, Reply};
 use crate::{
@@ -1301,7 +1301,7 @@ async fn send_invitation(app: &AppState, t: &InTeam, email: String, role: Role) 
             return reply(StatusCode::CONFLICT, "already_invited")
         }
         Err(e) if crate::billing::is_member_limit(&e) => {
-            return crate::controllers::billing::plan_limit(crate::billing::Limit::Members)
+            return crate::http::handlers::billing::plan_limit(crate::billing::Limit::Members)
         }
         Err(e) => return internal(e, "invitation insert"),
     };
@@ -1516,7 +1516,9 @@ pub async fn accept(
     };
     match joined.await {
         Ok(Some(Some(team))) => Json(team).into_response(),
-        Ok(Some(None)) => crate::controllers::billing::plan_limit(crate::billing::Limit::Members),
+        Ok(Some(None)) => {
+            crate::http::handlers::billing::plan_limit(crate::billing::Limit::Members)
+        }
         Ok(None) => not_found(),
         Err(e) => internal(e, "invitation accept"),
     }

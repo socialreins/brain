@@ -16,8 +16,8 @@ use socialreins_core::token;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::controllers::auth::{internal, Body, FromWeb};
 use crate::controllers::numbered::{NewsletterId, ID_PARAM};
+use crate::http::handlers::auth::{internal, Body, FromWeb};
 use crate::http::handlers::{
     teams::InTeam,
     waitlist::{error, Error},
@@ -221,7 +221,7 @@ pub async fn create(
     if !t.role.manages() {
         return forbidden();
     }
-    if let Some(res) = crate::controllers::billing::needs_automation(&app, t.team.id).await {
+    if let Some(res) = crate::http::handlers::billing::needs_automation(&app, t.team.id).await {
         return res;
     }
     let (subject, body) = match newsletters::checked(&input.subject, &input.body) {
@@ -414,7 +414,7 @@ pub async fn send(
     if !t.role.manages() {
         return forbidden();
     }
-    if let Some(res) = crate::controllers::billing::needs_automation(&app, t.team.id).await {
+    if let Some(res) = crate::http::handlers::billing::needs_automation(&app, t.team.id).await {
         return res;
     }
     let team = t.team.id;

@@ -21,7 +21,7 @@ use socialreins_core::token;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use crate::controllers::auth::{internal, CurrentUser};
+use crate::http::handlers::auth::{internal, CurrentUser};
 use crate::{
     models::waitlist_signups,
     rate_limit::{self, daily_refund, daily_reserve, ClientIp},

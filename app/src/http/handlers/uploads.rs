@@ -21,7 +21,7 @@ use serde::Serialize;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::controllers::auth::internal;
+use crate::http::handlers::auth::internal;
 use crate::http::handlers::library::lock;
 use crate::http::handlers::{
     api_tokens::{refuses_set_token, Actor},
@@ -175,7 +175,7 @@ pub async fn create(
     if let Some(res) = refuses_set_token(&a) {
         return res;
     }
-    if let Some(res) = crate::controllers::billing::needs_plan(&app, a.team.id).await {
+    if let Some(res) = crate::http::handlers::billing::needs_plan(&app, a.team.id).await {
         return res;
     }
     if !app.upload_limiter.hit(&app.db, a.team.id).await {

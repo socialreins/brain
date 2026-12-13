@@ -28,10 +28,8 @@ use tokio::{sync::Semaphore, task::JoinSet};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::controllers::{
-    auth::{internal, Body, FromWeb},
-    oauth::{self, Callback},
-};
+use crate::controllers::oauth::{self, Callback};
+use crate::http::handlers::auth::{internal, Body, FromWeb};
 use crate::http::handlers::connections::{save_account, Connection};
 use crate::http::handlers::{
     teams::InTeam,
@@ -486,7 +484,7 @@ pub async fn pick(
         Ok(Ok(saved)) => (StatusCode::CREATED, Json(saved)).into_response(),
         Ok(Err(res)) => res,
         Err(e) if crate::billing::is_account_limit(&e) => {
-            crate::controllers::billing::plan_limit(crate::billing::Limit::Accounts)
+            crate::http::handlers::billing::plan_limit(crate::billing::Limit::Accounts)
         }
         Err(e) => internal(e, "meta pick save"),
     }

@@ -27,7 +27,7 @@ use tracing::Instrument;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::controllers::auth::internal;
+use crate::http::handlers::auth::internal;
 use crate::http::handlers::{
     api_tokens::{bearer_secret, find_live, limited, read_only_token, validates_only, Actor},
     waitlist::{error, Error},

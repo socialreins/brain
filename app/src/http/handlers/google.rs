@@ -23,7 +23,7 @@ use serde::Deserialize;
 use serde_json::json;
 use socialreins_core::{email, oauth, team, token};
 
-use crate::controllers::auth::{
+use crate::http::handlers::auth::{
     cookie_value, find_user, may_sign_up, named_cookie, refused, signed_in, start_session,
     user_for_sign_in,
 };
@@ -49,7 +49,7 @@ fn not_configured() -> Response {
 /// sign-in page can say when they are not. The domain list stays private.
 pub async fn providers(Old(State(app)): Old<State<AppState>>) -> Json<serde_json::Value> {
     let turnstile_site_key = app.turnstile.as_ref().map(|t| &t.site_key);
-    let signup = crate::controllers::auth::signup_rules(&app)
+    let signup = crate::http::handlers::auth::signup_rules(&app)
         .await
         .ok()
         .map(|r| r.mode);
@@ -172,7 +172,7 @@ enum Outcome {
 async fn account_for(
     app: &AppState,
     id: &Identity,
-    current: Option<&crate::controllers::auth::CurrentUser>,
+    current: Option<&crate::http::handlers::auth::CurrentUser>,
     login_only: bool,
 ) -> Result<Outcome, DbErr> {
     let linked = users::Entity::find()

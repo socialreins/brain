@@ -23,7 +23,7 @@ use socialreins_core::{email, token};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::controllers::auth::{internal, FromWeb};
+use crate::http::handlers::auth::{internal, FromWeb};
 use crate::http::handlers::pages;
 use crate::http::handlers::{
     teams::InTeam,

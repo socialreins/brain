@@ -11,6 +11,7 @@ pub mod ai_key;
 pub mod ai_settings;
 pub mod analytics;
 pub mod api_tokens;
+pub mod auth;
 pub mod automations;
 pub mod bio;
 pub mod broadcasts;
@@ -73,6 +74,7 @@ pub fn register(route: &mut Router) {
     ai_settings::register(route);
     analytics::register(route);
     api_tokens::register(route);
+    auth::register(route);
     automations::register(route);
     bio::register(route);
     broadcasts::register(route);
@@ -137,6 +139,7 @@ pub fn all() -> Vec<(String, &'static str)> {
         ai_settings::all(),
         analytics::all(),
         api_tokens::all(),
+        auth::all(),
         automations::all(),
         bio::all(),
         broadcasts::all(),

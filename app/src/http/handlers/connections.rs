@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::controllers::auth::{internal, Body, CurrentUser, FromWeb};
+use crate::http::handlers::auth::{internal, Body, CurrentUser, FromWeb};
 use crate::http::handlers::{
     api_tokens::Actor,
     teams::InTeam,
@@ -460,7 +460,7 @@ pub async fn connect_bluesky(
     ];
     match save_account(&app, (t.team.id, new_id), row, refresh).await {
         Err(e) if crate::billing::is_account_limit(&e) => {
-            crate::controllers::billing::plan_limit(crate::billing::Limit::Accounts)
+            crate::http::handlers::billing::plan_limit(crate::billing::Limit::Accounts)
         }
         Ok((true, json)) => (StatusCode::CREATED, Json(json)).into_response(),
         Ok((false, json)) => Json(json).into_response(),

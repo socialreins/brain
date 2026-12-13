@@ -49,10 +49,8 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::controllers::{
-    auth::{internal, Body, FromWeb},
-    billing::plan_limit,
-};
+use crate::http::handlers::auth::{internal, Body, FromWeb};
+use crate::http::handlers::billing::plan_limit;
 use crate::http::handlers::{
     ai_settings::{row_of, Row},
     reply_setup::{self, RuleInput, SetupNeeded, Stored},

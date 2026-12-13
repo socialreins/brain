@@ -27,10 +27,8 @@ use uuid::Uuid;
 
 use crate::controllers::numbered::{ContactId, ID_PARAM};
 
-use crate::controllers::{
-    auth::{internal, Body, FromWeb},
-    billing::plan_limit,
-};
+use crate::http::handlers::auth::{internal, Body, FromWeb};
+use crate::http::handlers::billing::plan_limit;
 use crate::http::handlers::inbox::{items_json, tags_of, Item};
 use crate::http::handlers::{
     teams::{present, InTeam},

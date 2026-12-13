@@ -14,7 +14,7 @@ use serde::Serialize;
 use socialreins_core::{bio, short};
 use utoipa::ToSchema;
 
-use crate::controllers::auth::internal;
+use crate::http::handlers::auth::internal;
 use crate::http::handlers::posts::{self, PostId, ID_PARAM};
 use crate::http::handlers::{
     api_tokens::Actor,

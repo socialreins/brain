@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::controllers::auth::{internal, Body};
+use crate::http::handlers::auth::{internal, Body};
 use crate::http::handlers::{
     api_tokens::Actor,
     waitlist::{error, Error},
