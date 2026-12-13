@@ -1297,5 +1297,45 @@ pub fn table() -> Vec<super::table::Route> {
             v1(super::MAX_AUTOMATION_BODY_BYTES),
             linkedin,
         ),
+        Route::post(
+            "/v1/automations",
+            v1(super::MAX_AUTOMATION_BODY_BYTES),
+            create,
+        ),
+        Route::put(
+            "/v1/automations/{id}",
+            v1(super::MAX_AUTOMATION_BODY_BYTES),
+            update,
+        ),
+        Route::post(
+            "/v1/automations/{id}/enable",
+            v1(super::MAX_AUTOMATION_BODY_BYTES),
+            enable,
+        ),
+        Route::post(
+            "/v1/automations/{id}/disable",
+            v1(super::MAX_AUTOMATION_BODY_BYTES),
+            disable,
+        ),
+        Route::delete(
+            "/v1/automations/{id}",
+            v1(super::MAX_AUTOMATION_BODY_BYTES),
+            destroy,
+        ),
+        Route::post(
+            "/v1/automations/{id}/runs/{run_id}/retry",
+            v1(super::MAX_AUTOMATION_BODY_BYTES),
+            retry,
+        ),
+        Route::post(
+            "/v1/automations/test",
+            v1(super::MAX_AUTOMATION_BODY_BYTES),
+            test,
+        ),
+        Route::post(
+            "/v1/automations/estimate",
+            v1(super::MAX_AUTOMATION_BODY_BYTES),
+            estimate,
+        ),
     ]
 }

@@ -314,5 +314,8 @@ pub fn api() -> OpenApiRouter<AppState> {
 /// The routes of this file that Laravel's router answers (`table`).
 pub fn table() -> Vec<super::table::Route> {
     use super::table::{Route, V1};
-    vec![Route::get("/v1/inbox-items/{id}/actions", V1, list)]
+    vec![
+        Route::get("/v1/inbox-items/{id}/actions", V1, list),
+        Route::post("/v1/inbox-items/{id}/actions", V1, act),
+    ]
 }

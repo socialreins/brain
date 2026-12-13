@@ -652,6 +652,9 @@ pub fn table() -> Vec<super::table::Route> {
             counts,
         ),
         Route::get("/v1/tasks", v1(super::MAX_CONTACT_BODY_BYTES), index),
+        Route::post("/v1/tasks", v1(super::MAX_CONTACT_BODY_BYTES), create),
+        Route::patch("/v1/tasks/{id}", v1(super::MAX_CONTACT_BODY_BYTES), update),
+        Route::delete("/v1/tasks/{id}", v1(super::MAX_CONTACT_BODY_BYTES), destroy),
     ]
 }
 

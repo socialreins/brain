@@ -505,5 +505,40 @@ pub fn table() -> Vec<super::table::Route> {
             v1(super::MAX_NEWSLETTER_BODY_BYTES),
             show,
         ),
+        Route::post(
+            "/v1/newsletters",
+            v1(super::MAX_NEWSLETTER_BODY_BYTES),
+            create,
+        ),
+        Route::put(
+            "/v1/newsletters/{id}",
+            v1(super::MAX_NEWSLETTER_BODY_BYTES),
+            update,
+        ),
+        Route::delete(
+            "/v1/newsletters/{id}",
+            v1(super::MAX_NEWSLETTER_BODY_BYTES),
+            destroy,
+        ),
+        Route::post(
+            "/v1/newsletters/{id}/test",
+            v1(super::MAX_NEWSLETTER_BODY_BYTES),
+            test,
+        ),
+        Route::post(
+            "/v1/newsletters/{id}/send",
+            v1(super::MAX_NEWSLETTER_BODY_BYTES),
+            send,
+        ),
+        Route::post(
+            "/v1/newsletters/{id}/cancel",
+            v1(super::MAX_NEWSLETTER_BODY_BYTES),
+            cancel,
+        ),
+        Route::post(
+            "/v1/newsletters/{id}/resume",
+            v1(super::MAX_NEWSLETTER_BODY_BYTES),
+            resume,
+        ),
     ]
 }

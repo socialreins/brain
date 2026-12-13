@@ -3777,5 +3777,68 @@ pub fn table() -> Vec<super::table::Route> {
             v1(super::MAX_GROUP_BODY_BYTES),
             events,
         ),
+        Route::post("/v1/posts", v1(super::MAX_GROUP_BODY_BYTES), create),
+        Route::post(
+            "/v1/post-groups",
+            v1(super::MAX_GROUP_BODY_BYTES),
+            create_group,
+        ),
+        Route::put("/v1/posts/{id}", v1(super::MAX_GROUP_BODY_BYTES), update),
+        Route::post(
+            "/v1/posts/{id}/publish",
+            v1(super::MAX_GROUP_BODY_BYTES),
+            publish_now,
+        ),
+        Route::put(
+            "/v1/posts/{id}/repeat",
+            v1(super::MAX_GROUP_BODY_BYTES),
+            put_repeat,
+        ),
+        Route::delete(
+            "/v1/posts/{id}/repeat",
+            v1(super::MAX_GROUP_BODY_BYTES),
+            delete_repeat,
+        ),
+        Route::delete("/v1/posts/{id}", v1(super::MAX_GROUP_BODY_BYTES), destroy),
+        Route::post(
+            "/v1/post-groups/{group_id}/takedown",
+            v1(super::MAX_GROUP_BODY_BYTES),
+            takedown_group,
+        ),
+        Route::post(
+            "/v1/posts/{id}/retry",
+            v1(super::MAX_GROUP_BODY_BYTES),
+            retry_post,
+        ),
+        Route::post(
+            "/v1/post-groups/{group_id}/retry",
+            v1(super::MAX_GROUP_BODY_BYTES),
+            retry_group,
+        ),
+        Route::post(
+            "/v1/posts/{id}/approve",
+            v1(super::MAX_GROUP_BODY_BYTES),
+            approve,
+        ),
+        Route::post(
+            "/v1/posts/{id}/reject",
+            v1(super::MAX_GROUP_BODY_BYTES),
+            reject,
+        ),
+        Route::post(
+            "/v1/post-groups/{group_id}/approve",
+            v1(super::MAX_GROUP_BODY_BYTES),
+            approve_group,
+        ),
+        Route::post(
+            "/v1/post-groups/{group_id}/reject",
+            v1(super::MAX_GROUP_BODY_BYTES),
+            reject_group,
+        ),
+        Route::post(
+            "/v1/posts/{id}/metrics/refresh",
+            v1(super::MAX_GROUP_BODY_BYTES),
+            refresh_metrics,
+        ),
     ]
 }

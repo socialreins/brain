@@ -3619,6 +3619,55 @@ pub fn table() -> Vec<super::table::Route> {
             v1(super::MAX_BULK_BODY_BYTES),
             show_reply_job,
         ),
+        Route::post("/v1/inboxes", v1(super::MAX_BULK_BODY_BYTES), create),
+        Route::put("/v1/inboxes/{id}", v1(super::MAX_BULK_BODY_BYTES), update),
+        Route::delete("/v1/inboxes/{id}", v1(super::MAX_BULK_BODY_BYTES), destroy),
+        Route::patch(
+            "/v1/inbox-items/{id}",
+            v1(super::MAX_BULK_BODY_BYTES),
+            change_item,
+        ),
+        Route::patch(
+            "/v1/inbox-items/bulk",
+            v1(super::MAX_BULK_BODY_BYTES),
+            bulk_change,
+        ),
+        Route::post(
+            "/v1/inbox-items/{id}/reply",
+            v1(super::MAX_BULK_BODY_BYTES),
+            send_reply,
+        ),
+        Route::post(
+            "/v1/inbox-items/{id}/reply-jobs",
+            v1(super::MAX_BULK_BODY_BYTES),
+            queue_reply,
+        ),
+        Route::post(
+            "/v1/inbox-items/{id}/check",
+            v1(super::MAX_BULK_BODY_BYTES),
+            check_item,
+        ),
+        Route::post("/v1/inbox/refresh", v1(super::MAX_BULK_BODY_BYTES), refresh),
+        Route::post(
+            "/v1/inbox-items/{id}/gone",
+            v1(super::MAX_BULK_BODY_BYTES),
+            settle_item_gone,
+        ),
+        Route::post(
+            "/v1/inbox-items/{id}/moderate",
+            v1(super::MAX_BULK_BODY_BYTES),
+            moderate_item,
+        ),
+        Route::post(
+            "/v1/inbox-items/{id}/reaction",
+            v1(super::MAX_BULK_BODY_BYTES),
+            react_item,
+        ),
+        Route::post(
+            "/v1/inbox-items/bulk-moderate",
+            v1(super::MAX_BULK_BODY_BYTES),
+            bulk_moderate,
+        ),
     ]
 }
 

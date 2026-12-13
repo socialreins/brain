@@ -788,6 +788,21 @@ pub fn table() -> Vec<super::table::Route> {
             show,
         ),
         Route::get("/v1/contact-tags", v1(super::MAX_CONTACTS_BODY_BYTES), tags),
+        Route::patch(
+            "/v1/contacts/{id}",
+            v1(super::MAX_CONTACTS_BODY_BYTES),
+            change,
+        ),
+        Route::delete(
+            "/v1/contacts/{id}",
+            v1(super::MAX_CONTACTS_BODY_BYTES),
+            destroy,
+        ),
+        Route::post(
+            "/v1/contacts/import",
+            v1(super::MAX_CONTACTS_BODY_BYTES),
+            import,
+        ),
     ]
 }
 

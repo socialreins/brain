@@ -609,6 +609,37 @@ pub fn table() -> Vec<super::table::Route> {
             v1(super::MAX_CONTACT_BODY_BYTES),
             recipients,
         ),
+        Route::post("/v1/broadcasts", v1(super::MAX_CONTACT_BODY_BYTES), create),
+        Route::put(
+            "/v1/broadcasts/{id}",
+            v1(super::MAX_CONTACT_BODY_BYTES),
+            update,
+        ),
+        Route::delete(
+            "/v1/broadcasts/{id}",
+            v1(super::MAX_CONTACT_BODY_BYTES),
+            destroy,
+        ),
+        Route::post(
+            "/v1/broadcasts/{id}/preview",
+            v1(super::MAX_CONTACT_BODY_BYTES),
+            preview,
+        ),
+        Route::post(
+            "/v1/broadcasts/{id}/send",
+            v1(super::MAX_CONTACT_BODY_BYTES),
+            send,
+        ),
+        Route::post(
+            "/v1/broadcasts/{id}/cancel",
+            v1(super::MAX_CONTACT_BODY_BYTES),
+            cancel,
+        ),
+        Route::post(
+            "/v1/broadcasts/{id}/resume",
+            v1(super::MAX_CONTACT_BODY_BYTES),
+            resume,
+        ),
     ]
 }
 
