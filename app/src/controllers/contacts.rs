@@ -777,6 +777,20 @@ pub fn api() -> OpenApiRouter<AppState> {
         .routes(routes!(tags))
 }
 
+/// The routes of this file that Laravel's router answers (`table`).
+pub fn table() -> Vec<super::table::Route> {
+    use super::table::{v1, Route};
+    vec![
+        Route::get("/v1/contacts", v1(super::MAX_CONTACTS_BODY_BYTES), list),
+        Route::get(
+            "/v1/contacts/{id}",
+            v1(super::MAX_CONTACTS_BODY_BYTES),
+            show,
+        ),
+        Route::get("/v1/contact-tags", v1(super::MAX_CONTACTS_BODY_BYTES), tags),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

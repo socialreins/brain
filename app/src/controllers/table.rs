@@ -184,6 +184,15 @@ pub fn moved() -> Vec<Route> {
         super::library::table(),
         super::lists::table(),
         super::feeds::table(),
+        super::automations::table(),
+        super::broadcasts::table(),
+        super::contacts::table(),
+        super::inbox::table(),
+        super::inbox_actions::table(),
+        super::newsletters::table(),
+        super::subscribers::table(),
+        super::x_inbox::table(),
+        super::youtube_inbox::table(),
     ]
     .concat()
 }

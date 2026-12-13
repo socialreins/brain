@@ -1262,3 +1262,40 @@ pub fn api() -> OpenApiRouter<AppState> {
         .routes(routes!(runs))
         .routes(routes!(retry))
 }
+
+/// The routes of this file that Laravel's router answers (`table`).
+pub fn table() -> Vec<super::table::Route> {
+    use super::table::{v1, Route};
+    vec![
+        Route::get(
+            "/v1/automations",
+            v1(super::MAX_AUTOMATION_BODY_BYTES),
+            list,
+        ),
+        Route::get(
+            "/v1/automations/{id}",
+            v1(super::MAX_AUTOMATION_BODY_BYTES),
+            show,
+        ),
+        Route::get(
+            "/v1/automations/{id}/runs",
+            v1(super::MAX_AUTOMATION_BODY_BYTES),
+            runs,
+        ),
+        Route::get(
+            "/v1/automations/{id}/misses",
+            v1(super::MAX_AUTOMATION_BODY_BYTES),
+            misses,
+        ),
+        Route::get(
+            "/v1/inbox-items/{id}/automations",
+            v1(super::MAX_AUTOMATION_BODY_BYTES),
+            item_verdicts,
+        ),
+        Route::get(
+            "/v1/automations/linkedin",
+            v1(super::MAX_AUTOMATION_BODY_BYTES),
+            linkedin,
+        ),
+    ]
+}

@@ -3574,6 +3574,54 @@ pub fn api() -> OpenApiRouter<AppState> {
         .routes(routes!(react_item))
 }
 
+/// The routes of this file that Laravel's router answers (`table`).
+pub fn table() -> Vec<super::table::Route> {
+    use super::table::{v1, Route};
+    vec![
+        Route::get("/v1/inboxes", v1(super::MAX_BULK_BODY_BYTES), list),
+        Route::get(
+            "/v1/inboxes/{id}/items",
+            v1(super::MAX_BULK_BODY_BYTES),
+            items,
+        ),
+        Route::get(
+            "/v1/inboxes/{id}/count",
+            v1(super::MAX_BULK_BODY_BYTES),
+            count,
+        ),
+        Route::get(
+            "/v1/comments/counts",
+            v1(super::MAX_BULK_BODY_BYTES),
+            comment_counts,
+        ),
+        Route::get(
+            "/v1/inbox-items/{id}",
+            v1(super::MAX_BULK_BODY_BYTES),
+            show_item,
+        ),
+        Route::get(
+            "/v1/inbox-items/{id}/conversation",
+            v1(super::MAX_BULK_BODY_BYTES),
+            conversation,
+        ),
+        Route::get(
+            "/v1/inbox-items/{id}/replies",
+            v1(super::MAX_BULK_BODY_BYTES),
+            item_replies,
+        ),
+        Route::get(
+            "/v1/inbox-items/{id}/thread",
+            v1(super::MAX_BULK_BODY_BYTES),
+            thread,
+        ),
+        Route::get(
+            "/v1/reply-jobs/{id}",
+            v1(super::MAX_BULK_BODY_BYTES),
+            show_reply_job,
+        ),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

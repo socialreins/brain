@@ -87,6 +87,9 @@ fn masked(text: &str) -> String {
     // A new team's public code is random.
     let code = Regex::new(r#""code":"[a-z0-9]{6}""#).expect("regex");
     let text = code.replace_all(text, r#""code":"<code>""#);
+    // Numbers that count up across the whole database (an inbox's number).
+    let number = Regex::new(r#""number":\d+"#).expect("regex");
+    let text = number.replace_all(&text, r#""number":<n>"#);
     let text = uuid.replace_all(&text, "<uuid>");
     time.replace_all(&text, "<time>").into_owned()
 }

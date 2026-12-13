@@ -490,3 +490,20 @@ pub fn api() -> OpenApiRouter<AppState> {
         .routes(routes!(cancel))
         .routes(routes!(resume))
 }
+
+/// The routes of this file that Laravel's router answers (`table`).
+pub fn table() -> Vec<super::table::Route> {
+    use super::table::{v1, Route};
+    vec![
+        Route::get(
+            "/v1/newsletters",
+            v1(super::MAX_NEWSLETTER_BODY_BYTES),
+            list,
+        ),
+        Route::get(
+            "/v1/newsletters/{id}",
+            v1(super::MAX_NEWSLETTER_BODY_BYTES),
+            show,
+        ),
+    ]
+}
