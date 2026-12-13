@@ -25,11 +25,18 @@ pub struct Group {
     pub help: &'static str,
 }
 
-pub const GROUPS: &[Group] = &[Group {
-    key: "email",
-    label: "Email",
-    help: "SocialReins sends sign-in links and notices by email. Without a provider, sign-in links are only written to the server's log.",
-}];
+pub const GROUPS: &[Group] = &[
+    Group {
+        key: "email",
+        label: "Email",
+        help: "SocialReins sends sign-in links and notices by email. Without a provider, sign-in links are only written to the server's log.",
+    },
+    Group {
+        key: "storage",
+        label: "Media storage",
+        help: "Pictures and videos for your posts are kept here while a post publishes. By default they go on the server's own disk. If the server has no persistent disk, or you want them elsewhere, use a bucket from Cloudflare R2, Amazon S3 or any S3-compatible service.",
+    },
+];
 
 /// One setting.
 pub struct Def {
@@ -74,7 +81,81 @@ pub const DEFS: &[Def] = &[
         env: "MAIL_FROM",
         restart: false,
     },
+    Def {
+        key: "storage.s3_bucket",
+        group: "storage",
+        label: "Bucket name",
+        help: "The name of the bucket. Leave all five boxes empty to keep media on the server's own disk. Create the bucket first in your provider's dashboard (in Cloudflare R2: R2, Create bucket).",
+        secret: false,
+        env: "S3_BUCKET",
+        restart: true,
+    },
+    Def {
+        key: "storage.s3_endpoint",
+        group: "storage",
+        label: "Endpoint",
+        help: "The address of the storage service, starting with https://. In Cloudflare R2 it is on the bucket's page, like https://<account id>.r2.cloudflarestorage.com. For Amazon S3 use https://s3.<region>.amazonaws.com.",
+        secret: false,
+        env: "S3_ENDPOINT",
+        restart: true,
+    },
+    Def {
+        key: "storage.s3_access_key_id",
+        group: "storage",
+        label: "Access key ID",
+        help: "Made with the secret below: in Cloudflare R2, R2, Manage API tokens, Create API token with Object Read and Write. Copy the Access Key ID.",
+        secret: true,
+        env: "S3_ACCESS_KEY_ID",
+        restart: true,
+    },
+    Def {
+        key: "storage.s3_secret_access_key",
+        group: "storage",
+        label: "Secret access key",
+        help: "Shown only once when you create the token above. Paste the Secret Access Key.",
+        secret: true,
+        env: "S3_SECRET_ACCESS_KEY",
+        restart: true,
+    },
+    Def {
+        key: "storage.s3_region",
+        group: "storage",
+        label: "Region",
+        help: "Leave empty for Cloudflare R2 (it uses auto). For Amazon S3 enter the bucket's region, for example eu-west-1.",
+        secret: false,
+        env: "S3_REGION",
+        restart: true,
+    },
 ];
+
+/// The bucket media is kept in (`storage.*`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct S3Params {
+    pub bucket: String,
+    pub endpoint: String,
+    pub key_id: String,
+    pub secret: String,
+    /// `auto` when none is set (what Cloudflare R2 takes).
+    pub region: String,
+}
+
+impl S3Params {
+    /// From the effective values: `None` when no bucket is named (media stays on disk),
+    /// `storage_incomplete` when a bucket is named without what is needed to reach it.
+    pub fn from_values(get: impl Fn(&str) -> Option<String>) -> Result<Option<Self>, &'static str> {
+        let Some(bucket) = get("storage.s3_bucket") else {
+            return Ok(None);
+        };
+        let need = |key: &str| get(key).ok_or("storage_incomplete");
+        Ok(Some(Self {
+            bucket,
+            endpoint: need("storage.s3_endpoint")?,
+            key_id: need("storage.s3_access_key_id")?,
+            secret: need("storage.s3_secret_access_key")?,
+            region: get("storage.s3_region").unwrap_or_else(|| "auto".into()),
+        }))
+    }
+}
 
 pub fn def(key: &str) -> Option<&'static Def> {
     DEFS.iter().find(|d| d.key == key)
@@ -130,6 +211,8 @@ struct Inner {
     base: Mailer,
     mailer: Live<Arc<Mailer>>,
     resend_endpoint: String,
+    /// The storage settings in force when the server started: a change since needs a restart.
+    storage_at_start: Mutex<Option<Option<S3Params>>>,
     lock: tokio::sync::Mutex<()>,
     unreadable: Mutex<HashSet<String>>,
 }
@@ -152,6 +235,7 @@ impl AppSettings {
             base,
             mailer,
             resend_endpoint,
+            storage_at_start: Mutex::new(None),
             lock: tokio::sync::Mutex::new(()),
             unreadable: Mutex::new(HashSet::new()),
         }))
@@ -171,6 +255,37 @@ impl AppSettings {
             .get(key)
             .map(|v| (v.clone(), Source::Saved))
             .or_else(|| env.get(key).map(|v| (v.clone(), Source::Env)))
+    }
+
+    /// The bucket the values in force name, or `None` for the server's own disk.
+    pub fn storage(&self) -> Result<Option<S3Params>, &'static str> {
+        S3Params::from_values(|k| self.get(k).map(|(v, _)| v))
+    }
+
+    /// Whether any storage setting is saved here (so the bucket is not only the environment's).
+    pub fn storage_saved(&self) -> bool {
+        let saved = self.0.saved.get();
+        DEFS.iter()
+            .any(|d| d.group == "storage" && saved.contains_key(d.key))
+    }
+
+    /// Notes the storage in force as the one the server runs with, once it has been built.
+    pub fn storage_started(&self) {
+        *self
+            .0
+            .storage_at_start
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(self.storage().ok().flatten());
+    }
+
+    /// Whether the storage settings changed since the server started, so a restart is due.
+    pub fn storage_restart_pending(&self) -> bool {
+        self.0
+            .storage_at_start
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|at_start| *at_start != self.storage().ok().flatten())
     }
 
     /// The mail provider in force: `resend`, `smtp` or `log`.
@@ -366,9 +481,10 @@ impl AppSettings {
 
     /// Whether the settings `saved` (over the environment's) hold together.
     fn validate(&self, saved: &HashMap<String, String>) -> Result<(), SaveError> {
-        self.build_mail(|k| Self::get_in(saved, &self.0.env, k).map(|(v, _)| v))
-            .map(|_| ())
-            .map_err(SaveError::Invalid)
+        let get = |k: &str| Self::get_in(saved, &self.0.env, k).map(|(v, _)| v);
+        self.build_mail(get).map_err(SaveError::Invalid)?;
+        S3Params::from_values(get).map_err(SaveError::Invalid)?;
+        Ok(())
     }
 }
 
@@ -394,6 +510,15 @@ fn check(def: &Def, value: &str) -> Result<(), SaveError> {
                 && (value.starts_with("smtp://") || value.starts_with("smtps://"))
         }
         "mail.from" => crate::mail::valid_from(value),
+        "storage.s3_bucket" | "storage.s3_access_key_id" | "storage.s3_secret_access_key" => {
+            !value.contains(char::is_whitespace)
+        }
+        "storage.s3_endpoint" => {
+            !value.contains(char::is_whitespace) && value.starts_with("https://")
+        }
+        "storage.s3_region" => value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
         _ => true,
     };
     if ok {

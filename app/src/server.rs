@@ -68,7 +68,7 @@ where
         tracing::warn!("{warning}");
     }
     publish::set_drain(config.publish_drain);
-    let state = AppState::new(db, &config);
+    let mut state = AppState::new(db, &config);
     // The apps saved in the admin console replace the environment's, so a connect works from the
     // first request. A failed read leaves the environment's in force; the scheduler tries again.
     if let Err(e) = state.provider_apps.load(&state.db).await {
@@ -76,6 +76,11 @@ where
     }
     if let Err(e) = state.settings.load(&state.db).await {
         tracing::warn!(error = %e, "saved settings not read at start");
+    }
+    // A saved bucket replaces the environment's store. When it cannot be built the environment's
+    // stays, and the log says so.
+    if let Err(e) = state.use_saved_storage() {
+        tracing::warn!(error = %e, "saved media storage not used");
     }
     if let Err(e) = state.admins.load(&state.db).await {
         tracing::warn!(error = %e, "saved admins not read at start");

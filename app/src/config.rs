@@ -579,29 +579,17 @@ fn media_store(var: impl Fn(&str) -> Option<String>) -> Result<Arc<dyn ObjectSto
     ]
     .map(&var);
     match s3 {
-        [Some(bucket), Some(endpoint), Some(key_id), Some(secret)] => {
-            let s3 = AmazonS3Builder::new()
-                .with_bucket_name(bucket)
-                .with_endpoint(endpoint)
-                .with_region(var("S3_REGION").unwrap_or_else(|| "auto".into()))
-                .with_access_key_id(key_id)
-                .with_secret_access_key(secret)
-                // 0.14 deletes with the bulk `POST ?delete`; keep the plain `DELETE /key` R2 has always had.
-                .with_disable_bulk_delete(true)
-                // object_store's defaults (30 s a request, retries within 180 s) end a read
-                // of a large video early: a request, and its retries, may take what the
-                // largest file takes at the slowest speed a download may have.
-                .with_client_options(
-                    object_store::ClientOptions::new().with_timeout(crate::media::STORE_TIMEOUT),
-                )
-                .with_retry(object_store::RetryConfig {
-                    retry_timeout: crate::media::STORE_TIMEOUT,
-                    ..Default::default()
-                })
-                .build()
-                .map_err(|e| format!("S3_BUCKET: {e}"))?;
-            Ok(Arc::new(s3))
-        }
+        [Some(bucket), Some(endpoint), Some(key_id), Some(secret)] => s3_store(
+            &crate::settings::S3Params {
+                bucket,
+                endpoint,
+                key_id,
+                secret,
+                region: var("S3_REGION").unwrap_or_else(|| "auto".into()),
+            },
+            crate::media::STORE_TIMEOUT,
+            None,
+        ),
         [None, None, None, None] => {
             let dir = media_dir(&var);
             std::fs::create_dir_all(&dir).map_err(|e| format!("MEDIA_DIR: {e}"))?;
@@ -615,6 +603,38 @@ fn media_store(var: impl Fn(&str) -> Option<String>) -> Result<Arc<dyn ObjectSto
                 .into(),
         ),
     }
+}
+
+/// An S3-compatible bucket as media storage. A request, and its retries, may take `timeout`
+/// (`None` retries as many times as object_store's default, `Some(n)` stops after `n`).
+pub fn s3_store(
+    p: &crate::settings::S3Params,
+    timeout: std::time::Duration,
+    max_retries: Option<usize>,
+) -> Result<Arc<dyn ObjectStore>, String> {
+    let mut retry = object_store::RetryConfig {
+        retry_timeout: timeout,
+        ..Default::default()
+    };
+    if let Some(n) = max_retries {
+        retry.max_retries = n;
+    }
+    let s3 = AmazonS3Builder::new()
+        .with_bucket_name(&p.bucket)
+        .with_endpoint(&p.endpoint)
+        .with_region(&p.region)
+        .with_access_key_id(&p.key_id)
+        .with_secret_access_key(&p.secret)
+        // 0.14 deletes with the bulk `POST ?delete`; keep the plain `DELETE /key` R2 has always had.
+        .with_disable_bulk_delete(true)
+        // object_store's defaults (30 s a request, retries within 180 s) end a read
+        // of a large video early: a request, and its retries, may take what the
+        // largest file takes at the slowest speed a download may have.
+        .with_client_options(object_store::ClientOptions::new().with_timeout(timeout))
+        .with_retry(retry)
+        .build()
+        .map_err(|e| format!("S3_BUCKET: {e}"))?;
+    Ok(Arc::new(s3))
 }
 
 /// `ENCRYPTION_KEY`: brain does not start without a valid one.

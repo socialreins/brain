@@ -1460,9 +1460,13 @@ pub struct ServerSettingGroup {
     /// The email group only: a mail provider is set up (not the log).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub configured: Option<bool>,
-    /// The email group only: `resend`, `smtp` or `log`.
+    /// The email group: `resend`, `smtp` or `log`. The storage group: `bucket` or `disk`, what
+    /// the running server uses.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
+    /// The storage group only: the settings changed since the server started, so a restart is due.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restart_pending: Option<bool>,
     pub settings: Vec<ServerSetting>,
 }
 
@@ -1476,12 +1480,25 @@ fn server_settings(app: &AppState) -> ServerSettings {
         .iter()
         .map(|g| {
             let email = g.key == "email";
+            let storage = g.key == "storage";
             ServerSettingGroup {
                 group: g.key.to_owned(),
                 label: g.label.to_owned(),
                 help: g.help.to_owned(),
                 configured: email.then(|| app.settings.mail_provider() != "log"),
-                provider: email.then(|| app.settings.mail_provider().to_owned()),
+                provider: if email {
+                    Some(app.settings.mail_provider().to_owned())
+                } else {
+                    storage.then(|| {
+                        if app.media.dir.is_some() {
+                            "disk"
+                        } else {
+                            "bucket"
+                        }
+                        .to_owned()
+                    })
+                },
+                restart_pending: storage.then(|| app.settings.storage_restart_pending()),
                 settings: app
                     .settings
                     .statuses(g.key)
@@ -1632,6 +1649,50 @@ async fn send_test_mail(
     }
 }
 
+#[derive(Serialize, ToSchema)]
+pub struct StorageChecked {
+    pub ok: bool,
+    /// What was tried: the saved `bucket`, or the server's `disk`.
+    pub provider: String,
+}
+
+/// Tries the media storage the saved settings name (the bucket, once the server has restarted
+/// with it) or, with no bucket, the disk the server uses: writes, reads and deletes one small
+/// file. `422 invalid_value` when the saved bucket cannot be built, `502 storage_failed` when the
+/// storage refused the file or could not be reached. Needs a sign-in from the last 10 minutes.
+#[utoipa::path(post, path = "/admin/server-settings/storage/test", tag = "admin",
+    security(("session" = [])),
+    responses((status = 200, body = StorageChecked), (status = 401, body = Error),
+        (status = 403, body = Error), (status = 422, body = Error), (status = 502, body = Error),
+        (status = 500, body = Error)))]
+async fn test_storage(_: FromWeb, State(app): State<AppState>, Admin(current): Admin) -> Response {
+    if !current.recent() {
+        return reply(StatusCode::FORBIDDEN, "reauth_required");
+    }
+    let (store, provider) = match app.settings.storage() {
+        Ok(Some(params)) => {
+            // A short wait with one retry: an admin waits for this answer.
+            match crate::config::s3_store(&params, std::time::Duration::from_secs(15), Some(1)) {
+                Ok(store) => (store, "bucket"),
+                Err(_) => return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_value"),
+            }
+        }
+        Ok(None) => (app.media.store.clone(), "disk"),
+        Err(code) => return reply(StatusCode::UNPROCESSABLE_ENTITY, code),
+    };
+    match crate::media::probe_store(store.as_ref()).await {
+        Ok(()) => Json(StorageChecked {
+            ok: true,
+            provider: provider.to_owned(),
+        })
+        .into_response(),
+        Err(e) => {
+            tracing::warn!(error = %e, provider, "storage test failed");
+            reply(StatusCode::BAD_GATEWAY, "storage_failed")
+        }
+    }
+}
+
 #[derive(Deserialize, ToSchema)]
 pub struct NewStorageBudget {
     /// Bytes: 0 is unlimited for this team, and the most is 1 TiB (1099511627776). `null`
@@ -1735,6 +1796,7 @@ pub fn api() -> OpenApiRouter<AppState> {
         .routes(routes!(server_settings_list, save_server_settings))
         .routes(routes!(remove_server_setting))
         .routes(routes!(send_test_mail))
+        .routes(routes!(test_storage))
         .routes(routes!(remove_admin))
         .routes(routes!(save_social_app, remove_social_app))
 }
@@ -1860,6 +1922,11 @@ pub fn table() -> Vec<super::table::Route> {
             "/v1/admin/server-settings/email/test",
             v1(super::MAX_ADMIN_BODY_BYTES),
             send_test_mail,
+        ),
+        Route::post(
+            "/v1/admin/server-settings/storage/test",
+            v1(super::MAX_ADMIN_BODY_BYTES),
+            test_storage,
         ),
         Route::put(
             "/v1/admin/teams/{id}/storage-budget",

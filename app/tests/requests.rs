@@ -56015,10 +56015,10 @@ mod admin_console {
         config.mailer = Mailer::resend_at(&mail, "re_test", "brain@example.com").unwrap();
         edit(&mut config);
         let db = connect(&config).await.expect("database reachable");
-        let app = socialreins_brain_laravel::app::front_blocking(
-            AppState::new(db.clone(), &config),
-            &config,
-        );
+        // As the server starts: a change to the storage settings waits for the next start.
+        let mut state = AppState::new(db.clone(), &config);
+        state.use_saved_storage().unwrap();
+        let app = socialreins_brain_laravel::app::front_blocking(state, &config);
         Console {
             s: TestServer::new(app),
             db,
@@ -56142,6 +56142,10 @@ mod admin_console {
             (
                 Method::POST,
                 "/v1/admin/server-settings/email/test".to_owned(),
+            ),
+            (
+                Method::POST,
+                "/v1/admin/server-settings/storage/test".to_owned(),
             ),
             (Method::GET, "/v1/admin/admins".to_owned()),
             (Method::POST, "/v1/admin/admins".to_owned()),
@@ -57940,6 +57944,227 @@ mod admin_console {
             .json(&json!({ "values": values }))
     }
 
+    const BUCKET: [(&str, &str); 4] = [
+        ("storage.s3_bucket", "media"),
+        ("storage.s3_endpoint", "https://127.0.0.1:9"),
+        ("storage.s3_access_key_id", "AKIAEXAMPLE0000"),
+        ("storage.s3_secret_access_key", "s3-secret-0123456789"),
+    ];
+
+    fn bucket() -> Value {
+        Value::Object(
+            BUCKET
+                .iter()
+                .map(|(k, v)| ((*k).into(), json!(v)))
+                .collect(),
+        )
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn the_storage_settings_are_listed_and_a_save_waits_for_a_restart() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        let storage = group_of(&c.get(SETTINGS, &admin).await, "storage");
+        assert_eq!(storage["label"], "Media storage");
+        let keys: Vec<&str> = storage["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "storage.s3_bucket",
+                "storage.s3_endpoint",
+                "storage.s3_access_key_id",
+                "storage.s3_secret_access_key",
+                "storage.s3_region"
+            ]
+        );
+        for s in storage["settings"].as_array().unwrap() {
+            assert_eq!(s["restart"], true, "{}", s["key"]);
+        }
+        assert_eq!(
+            setting_of(&storage, "storage.s3_bucket")["env"],
+            "S3_BUCKET"
+        );
+        assert_eq!(
+            setting_of(&storage, "storage.s3_access_key_id")["secret"],
+            true
+        );
+        assert_eq!(storage["provider"], "disk");
+        assert_eq!(storage["restart_pending"], false);
+
+        let saved = save_settings(&c, &admin, bucket()).await;
+        saved.assert_status_ok();
+        let body = saved.text();
+        assert!(
+            !body.contains("s3-secret-0123456789"),
+            "a secret is never returned"
+        );
+        assert!(!body.contains("AKIAEXAMPLE0000"));
+        let storage = group_of(&saved.json::<Value>(), "storage");
+        let bucket_row = setting_of(&storage, "storage.s3_bucket");
+        assert_eq!(bucket_row["source"], "saved");
+        assert_eq!(bucket_row["value"], "media");
+        let key = setting_of(&storage, "storage.s3_secret_access_key");
+        assert_eq!(
+            (key["has_value"].clone(), key["value"].clone()),
+            (json!(true), Value::Null)
+        );
+        assert_eq!(
+            storage["provider"], "disk",
+            "the running server keeps its disk"
+        );
+        assert_eq!(storage["restart_pending"], true);
+
+        // Taking the bucket away again leaves nothing to restart for.
+        let removed = c
+            .req(
+                Method::DELETE,
+                &format!("{SETTINGS}/storage.s3_bucket"),
+                &admin,
+            )
+            .await;
+        removed.assert_status_ok();
+        let storage = group_of(&removed.json::<Value>(), "storage");
+        assert_eq!(storage["restart_pending"], false);
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn storage_settings_saves_are_checked() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        let mut no_endpoint = bucket();
+        no_endpoint
+            .as_object_mut()
+            .unwrap()
+            .remove("storage.s3_endpoint");
+        let cases = [
+            (no_endpoint, 422, "storage_incomplete"),
+            (
+                json!({"storage.s3_bucket": "media"}),
+                422,
+                "storage_incomplete",
+            ),
+            (
+                json!({"storage.s3_bucket": "has space"}),
+                422,
+                "invalid_value",
+            ),
+            (
+                json!({"storage.s3_endpoint": "http://plain.example.com"}),
+                422,
+                "invalid_value",
+            ),
+            (
+                json!({"storage.s3_endpoint": "r2.example.com"}),
+                422,
+                "invalid_value",
+            ),
+            (
+                json!({"storage.s3_region": "eu west"}),
+                422,
+                "invalid_value",
+            ),
+            (
+                json!({"storage.s3_secret_access_key": "two words"}),
+                422,
+                "invalid_value",
+            ),
+        ];
+        for (body, status, code) in cases {
+            let res = save_settings(&c, &admin, body.clone()).await;
+            assert_eq!(error_of(&res), (status, code.into()), "{body}");
+        }
+        let rows =
+            c.db.query_all_raw(sea_orm::Statement::from_string(
+                sea_orm::DbBackend::Postgres,
+                "SELECT key FROM app_settings",
+            ))
+            .await
+            .unwrap();
+        assert!(rows.is_empty(), "a refused save keeps nothing");
+        save_settings(&c, &admin, bucket()).await.assert_status_ok();
+        // Taking the secret away from a named bucket would leave it unreachable.
+        let res = c
+            .req(
+                Method::DELETE,
+                &format!("{SETTINGS}/storage.s3_secret_access_key"),
+                &admin,
+            )
+            .await;
+        assert_eq!(error_of(&res), (422, "storage_incomplete".into()));
+        // A blank secret keeps it; a blank bucket sends media back to the disk.
+        let kept = save_settings(
+            &c,
+            &admin,
+            json!({"storage.s3_secret_access_key": "", "storage.s3_bucket": ""}),
+        )
+        .await;
+        kept.assert_status_ok();
+        let storage = group_of(&kept.json::<Value>(), "storage");
+        assert_eq!(
+            setting_of(&storage, "storage.s3_bucket")["has_value"],
+            false
+        );
+        assert_eq!(
+            setting_of(&storage, "storage.s3_secret_access_key")["has_value"],
+            true
+        );
+        c.sql("UPDATE sessions SET created_at = now() - interval '11 minutes'")
+            .await;
+        let stale = save_settings(&c, &admin, bucket()).await;
+        assert_eq!(error_of(&stale), (403, "reauth_required".into()));
+        let stale = c
+            .req(Method::POST, &format!("{SETTINGS}/storage/test"), &admin)
+            .await;
+        assert_eq!(error_of(&stale), (403, "reauth_required".into()));
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn the_storage_test_tries_the_disk_or_the_bucket_and_says_when_it_fails() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        let test = || c.req(Method::POST, &format!("{SETTINGS}/storage/test"), &admin);
+        let on_disk = test().await;
+        on_disk.assert_status_ok();
+        assert_eq!(
+            on_disk.json::<Value>(),
+            json!({"ok": true, "provider": "disk"})
+        );
+        // Nothing is listening at the saved endpoint: the answer says so, and promptly.
+        save_settings(&c, &admin, bucket()).await.assert_status_ok();
+        let started = std::time::Instant::now();
+        let failed = test().await;
+        assert_eq!(error_of(&failed), (502, "storage_failed".into()));
+        assert!(started.elapsed() < std::time::Duration::from_secs(30));
+        assert!(!failed.text().contains("s3-secret-0123456789"));
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn a_saved_bucket_is_used_when_the_server_starts() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        save_settings(&c, &admin, bucket()).await.assert_status_ok();
+        let config = Config::from_env().unwrap();
+        let mut state = AppState::new(c.db.clone(), &config);
+        assert!(state.media.dir.is_some(), "the environment's disk first");
+        state.settings.load(&c.db).await.unwrap();
+        state.use_saved_storage().unwrap();
+        assert!(state.media.dir.is_none(), "the saved bucket replaces it");
+        assert!(!state.settings.storage_restart_pending());
+        c.done().await;
+    }
+
     #[tokio::test]
     #[serial]
     async fn the_email_settings_say_where_each_value_comes_from_and_never_show_a_secret() {
@@ -58272,6 +58497,7 @@ mod admin_console {
             ("/admin/server-settings", "put"),
             ("/admin/server-settings/{key}", "delete"),
             ("/admin/server-settings/email/test", "post"),
+            ("/admin/server-settings/storage/test", "post"),
             ("/admin/admins", "get"),
             ("/admin/admins", "post"),
             ("/admin/admins/{email}", "delete"),

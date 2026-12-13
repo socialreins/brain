@@ -141,6 +141,21 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// Media goes to the bucket saved in the admin console, when one is, in place of the
+    /// environment's store (`settings.rs`). Done once at start, before the state is shared: a
+    /// change takes a restart, as files already stored stay where they are.
+    pub fn use_saved_storage(&mut self) -> Result<(), String> {
+        if self.settings.storage_saved() {
+            if let Some(params) = self.settings.storage().map_err(str::to_owned)? {
+                self.media.store =
+                    crate::config::s3_store(&params, crate::media::STORE_TIMEOUT, None)?;
+                self.media.dir = None;
+            }
+        }
+        self.settings.storage_started();
+        Ok(())
+    }
+
     /// Whether a request carries the web server's own key (`WEB_SERVER_KEY`, `X-Web-Key`). Only
     /// the web server's reads of a public page send it, to be left out of the per-IP limit.
     pub fn is_web_server(&self, headers: &axum::http::HeaderMap) -> bool {

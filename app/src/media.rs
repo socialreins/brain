@@ -31,6 +31,35 @@ pub const MAX_BYTES: usize = socialreins_core::post::MAX_VIDEO_BYTES as usize;
 /// The largest file that is not a video (an image, a PDF): it is read whole to convert or
 /// upload it, so it keeps the cap every file had before videos were streamed.
 pub const MAX_STILL_BYTES: usize = socialreins_core::post::MAX_MEDIA_BYTES as usize;
+/// Writes, reads and deletes one small file in `store`, so a bucket's address and keys are
+/// proven before a post needs them. `Err` says what failed, never the keys.
+pub async fn probe_store(store: &dyn ObjectStore) -> Result<(), String> {
+    let key = Path::from(format!("healthcheck/{}", Uuid::now_v7().simple()));
+    let body = b"socialreins storage check";
+    store
+        .put(&key, PutPayload::from_static(body))
+        .await
+        .map_err(|e| format!("write: {e}"))?;
+    let got = async {
+        store
+            .get(&key)
+            .await
+            .map_err(|e| format!("read: {e}"))?
+            .bytes()
+            .await
+            .map_err(|e| format!("read: {e}"))
+    }
+    .await;
+    store
+        .delete(&key)
+        .await
+        .map_err(|e| format!("delete: {e}"))?;
+    if got?.as_ref() != body {
+        return Err("read: the file came back different".into());
+    }
+    Ok(())
+}
+
 /// Files older than this whose post no longer waits to publish are deleted by the sweep.
 pub const SWEEP_DAYS: i32 = 7;
 pub(crate) const MAX_REDIRECTS: usize = 3;
@@ -1918,6 +1947,30 @@ pub fn fit(bytes: &[u8], max: usize, side: u32) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_probe_leaves_a_working_store_empty_and_fails_on_a_broken_one() {
+        let store = object_store::memory::InMemory::new();
+        probe_store(&store).await.unwrap();
+        let left: Vec<_> = futures_util::TryStreamExt::try_collect(store.list(None))
+            .await
+            .unwrap();
+        assert!(left.is_empty(), "the probe file is deleted");
+        let dead = crate::config::s3_store(
+            &crate::settings::S3Params {
+                bucket: "b".into(),
+                endpoint: "https://127.0.0.1:9".into(),
+                key_id: "k".into(),
+                secret: "s".into(),
+                region: "auto".into(),
+            },
+            Duration::from_secs(5),
+            Some(0),
+        )
+        .unwrap();
+        let err = probe_store(dead.as_ref()).await.unwrap_err();
+        assert!(err.starts_with("write:"), "{err}");
+    }
 
     #[test]
     fn a_png_with_transparency_becomes_a_jpeg_on_white() {
