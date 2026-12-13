@@ -326,3 +326,9 @@ pub async fn foreign(
 pub fn api() -> OpenApiRouter<AppState> {
     OpenApiRouter::new().routes(routes!(create))
 }
+
+/// The routes of this file that Laravel's router answers (`table`).
+pub fn table() -> Vec<super::table::Route> {
+    use super::table::{Route, V1};
+    vec![Route::post("/v1/uploads", V1, create)]
+}

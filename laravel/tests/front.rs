@@ -78,11 +78,10 @@ async fn the_moved_routes_are_answered_by_laravel() {
             .get("x-request-id")
             .is_none()
     );
-    // A route moves per method: PATCH /auth/me is still the old router's.
-    let patch = s.patch("/auth/me").await;
-    // The old route asks for the web app's origin before it asks who is signed in.
-    assert_eq!(patch.status_code(), 403);
-    assert!(patch.headers().get("x-request-id").is_none());
+    // A route moves per method: PUT /auth/me is not a route, and the old router says so.
+    let put = s.put("/auth/me").await;
+    assert_eq!(put.status_code(), 405);
+    assert!(put.headers().get("x-request-id").is_none());
 }
 
 /// brain answers whatever name it is reached by: Railway's health check (`healthcheck.railway.app`),
@@ -367,6 +366,27 @@ const TABLE_ROUTES: &[(&str, &str)] = &[
     ("POST", "/v1/inbox-items/x/x-action"),
     ("PUT", "/v1/connections/x/youtube-inbox"),
     ("POST", "/v1/connections/x/youtube-inbox/resume"),
+    ("POST", "/v1/admin/waitlist/x/approve"),
+    ("POST", "/v1/admin/waitlist-invites"),
+    ("DELETE", "/v1/admin/waitlist/x"),
+    ("PUT", "/v1/admin/pages/x/takedown"),
+    ("PUT", "/v1/admin/short-links/x"),
+    ("PUT", "/v1/admin/walls/x/takedown"),
+    ("PUT", "/v1/admin/teams/x/plan"),
+    ("DELETE", "/v1/admin/teams/x/plan"),
+    ("POST", "/v1/admin/teams/x/credits"),
+    ("PUT", "/v1/admin/settings/signup"),
+    ("PUT", "/v1/admin/settings/apps/x"),
+    ("DELETE", "/v1/admin/settings/apps/x"),
+    ("POST", "/v1/admin/admins"),
+    ("DELETE", "/v1/admin/admins/x"),
+    ("PUT", "/v1/admin/server-settings"),
+    ("DELETE", "/v1/admin/server-settings/x"),
+    ("POST", "/v1/admin/server-settings/email/test"),
+    ("PUT", "/v1/admin/teams/x/storage-budget"),
+    ("POST", "/v1/uploads"),
+    ("PATCH", "/auth/me"),
+    ("POST", "/auth/terms"),
 ];
 
 #[tokio::test]
@@ -412,27 +432,25 @@ async fn the_table_is_what_this_file_expects() {
     assert_eq!(in_table, expected);
 }
 
-/// A route that has not moved must still be the old router's, even where a moved path with a parameter
-/// would match it (`/posts/{id}` and a static `/posts/events`): the front must not swallow it.
-/// Every operation the OpenAPI document lists is tried.
+/// Every operation the OpenAPI document lists is answered by Laravel: a documented route that
+/// is not in a controller's table (`controllers::table`) is still on the old router.
 #[tokio::test]
-async fn routes_that_have_not_moved_stay_with_the_old_router() {
-    use socialreins_brain_laravel::moved_routes;
+async fn every_documented_route_is_answered_by_laravel() {
     use utoipa::openapi::path::PathItem;
 
     let s = server().await;
-    let moved: std::collections::HashSet<(String, String)> = moved_routes()
-        .into_iter()
-        .map(|(m, p)| (m, p.to_owned()))
-        .collect();
     let doc = controllers::openapi();
-    let mut left = 0;
+    let mut checked = 0;
     for (path, item) in &doc.paths.paths {
         let base = match &item.servers {
             Some(servers) if servers.iter().any(|s| s.url == "/") => "",
             _ => "/v1",
         };
-        let full = format!("{base}{path}");
+        let url = format!("{base}{path}")
+            .split('/')
+            .map(|part| if part.starts_with('{') { "x" } else { part })
+            .collect::<Vec<_>>()
+            .join("/");
         let PathItem {
             get,
             put,
@@ -448,27 +466,21 @@ async fn routes_that_have_not_moved_stay_with_the_old_router() {
             ("DELETE", delete),
             ("PATCH", patch),
         ] {
-            if there.is_none() || moved.contains(&(method.to_owned(), full.clone())) {
+            if there.is_none() {
                 continue;
             }
-            left += 1;
-            let url = full
-                .split('/')
-                .map(|part| if part.starts_with('{') { "x" } else { part })
-                .collect::<Vec<_>>()
-                .join("/");
+            checked += 1;
             let res = s
                 .method(method.parse().expect("method"), &url)
                 .add_header("origin", "http://localhost:3000")
                 .await;
             assert!(
-                res.headers().get("x-request-id").is_none(),
-                "{method} {url} has not moved, but Laravel answered it"
+                res.headers().get("x-request-id").is_some(),
+                "{method} {url} is documented but still on the old router"
             );
         }
     }
-    // Until the last route moves, there are some to check.
-    assert!(left > 0);
+    assert!(checked > 250, "only {checked} documented operations");
 }
 
 /// The rate limit of a public route is per client address, taken from `X-Forwarded-For` behind a proxy

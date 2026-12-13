@@ -38,6 +38,16 @@ pub const V1: Flow = Flow::V1 {
     limit: super::MAX_BODY_BYTES,
 };
 
+/// Outside `/v1` (sign-in, connect pages, webhooks) with the default body limit.
+pub const PLAIN: Flow = Flow::Plain {
+    limit: super::MAX_BODY_BYTES,
+};
+
+/// Outside `/v1` with a body limit of its own.
+pub const fn plain(limit: usize) -> Flow {
+    Flow::Plain { limit }
+}
+
 /// `/v1` with a body limit of its own.
 pub const fn v1(limit: usize) -> Flow {
     Flow::V1 { limit }
@@ -205,6 +215,8 @@ pub fn moved() -> Vec<Route> {
         super::stripe::table(),
         super::ai_compose::table(),
         super::telegram::table(),
+        super::uploads::table(),
+        super::auth::table(),
     ]
     .concat()
 }
