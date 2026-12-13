@@ -130,6 +130,9 @@ fn call(
 #[serial]
 async fn every_moved_route_answers_as_the_old_router_does() {
     let Servers { old, front, db } = servers().await;
+    // The oldest account is an admin while nobody is named one (a fresh database in CI): a first user
+    // takes that, so the two below are alike.
+    signed_in(&old, &db).await;
     // One user on each server: signing in is rate limited, and a route that only reads (or fails
     // validation on the empty body) leaves them as they were.
     let (cookie_old, cookie_front) = (signed_in(&old, &db).await, signed_in(&front, &db).await);
