@@ -8,7 +8,7 @@ COPY app/Cargo.toml app/Cargo.toml
 COPY app/migration/Cargo.toml app/migration/Cargo.toml
 COPY crates/core/Cargo.toml crates/core/Cargo.toml
 COPY laravel/Cargo.toml laravel/Cargo.toml
-RUN mkdir -p app/migration/src crates/core/src laravel/src \
+RUN mkdir -p app/src app/migration/src crates/core/src laravel/src \
     && echo 'fn main() {}' > laravel/src/main.rs \
     && touch app/src/lib.rs app/migration/src/lib.rs crates/core/src/lib.rs laravel/src/lib.rs \
     && cargo build --release -p socialreins-brain-laravel --bin brain-laravel
