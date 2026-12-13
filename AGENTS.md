@@ -15,12 +15,13 @@ export MAIL_LOG=true   # sign-in links go to the log
 export ENCRYPTION_KEY=$(openssl rand -base64 32)
 cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo run -p socialreins-brain
+cargo run -p socialreins-brain-laravel
 ```
 
 ## Layout
 
-- `app/`: Axum shell. `controllers/` parse and respond, `models/` hold SeaORM entities,
+- `laravel/`: the server (`brain-laravel`, the only binary; decision 0049): the Laravel Rust router (`app.rs`), the hand-written handlers that need Laravel's types (`moved.rs`) and the bridge to brain's own extractors (`bridge.rs`). `app/` is a library the server and its tests use.
+- `app/`: brain's code as a library. `controllers/` parse and respond, `models/` hold SeaORM entities,
   `config.rs` reads every env var (defaults live there and only there), `mail.rs` sends mail.
 - `ops/backup/`: the database backup job (pg_dump, age, S3-compatible bucket; own Dockerfile, README, runs as a cron service, not part of the brain image). Its prune rule has a test: `bash ops/backup/prune_test.sh` (GNU date).
 - `app/migration/`: one file per migration, raw SQL, registered in `lib.rs`. Applied on boot. Needs Postgres's `pg_trgm` extension (contrib; the official image has it): inbox search (`ILIKE '%q%'` on `inbox_items.text`, `author_name`, `author_handle`) uses trigram GIN indexes, and `grouped_sql` makes a search prove a matching DM per conversation so those indexes are used.
@@ -689,19 +690,19 @@ cargo run -p socialreins-brain
 - Logging is `tracing` only. Clippy denies `println!`, `eprintln!`, `dbg!`, `todo!` and
   `unimplemented!` workspace-wide.
 - Every new endpoint gets a request test in `app/tests/` against a real Postgres.
-- Laravel Rust (decision 0049 in ArchBoss; the `laravel/` crate, the image runs `brain-laravel`):
-  work test-driven. A route moves from the old router to Laravel (`laravel/src/moved.rs`, `PATHS`)
-  only after its failing test is written, then the handler. The whole old request suite runs
-  unchanged through the front router (`laravel/tests/requests.rs`, CI job `front`) and must stay
-  green. Tests are judged by what they assert (status, JSON body, rows written, mail sent, the
-  error shape), not by lines run; a test that only calls a handler and checks it did not panic
-  does not count. A bug fix starts as a failing regression test. `laravel-rust` is pinned `=0.3.0`:
-  a framework upgrade is its own PR.
-  How a route moves: its controller lists it in `table()` (`Route::get("/v1/posts", V1, list)`,
-  `app/src/controllers/table.rs` collects the tables); `Route::call` puts back what the old router put
-  around it (body limit, the `/v1` prefix, idempotency, catch-panic). First add it to `TABLE_ROUTES` in
-  `laravel/tests/front.rs` and see the test fail, then add the entry. `laravel/tests/parity.rs` calls every
-  moved route on the old router and on the front (signed out, with a bad token, signed in) and the answers
-  must match; `every_documented_route_is_answered_by_laravel` fails for a documented route that is not in a
-  table yet. Until the old router is deleted, the old `routes!` entry stays too.
+- Laravel Rust (decision 0049 in ArchBoss; the `laravel/` crate is the server, the image runs `brain-laravel`):
+  every route is answered by Laravel; the old axum router is gone. Work test-driven: a failing request
+  test first (`app/tests/`, run through `socialreins_brain_laravel::app::front_blocking`, which builds the
+  router the server runs), then the handler. Tests are judged by what they assert (status, JSON body,
+  rows written, mail sent, the error shape), not by lines run; a test that only calls a handler and
+  checks it did not panic does not count. A bug fix starts as a failing regression test. `laravel-rust`
+  is pinned `=0.3.0`: a framework upgrade is its own PR.
+  How a route is added: its controller lists it in `table()` (`Route::get("/v1/posts", V1, list)`,
+  `app/src/controllers/table.rs` collects the tables); `Route::call` puts around the handler what every
+  route had (body limit, the `/v1` prefix, idempotency, catch-panic). First add it to `TABLE_ROUTES` in
+  `laravel/tests/front.rs` and see the test fail, then add the entry; `every_documented_route_is_answered_by_laravel`
+  fails for a `#[utoipa::path]` route that is not in a table. A path or method with no route answers a bare
+  `404` or `405` with `Allow` (`app::compose`). Laravel's own defaults that change a request or an answer
+  (host check, CORS, security headers, body size, timeout, trimming) are off, each with a test in
+  `laravel/tests/defaults.rs`. CI job `coverage` prints line coverage (not a gate).
 - Copy patterns from the owner's other Rust API (OpsAgentDev/opsagent-brain), not its features.

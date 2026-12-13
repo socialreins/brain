@@ -11,8 +11,8 @@ use tracing_subscriber::{
 };
 
 /// The whole life of the process, shared by every binary: error tracking, logging, the database,
-/// the scheduler, `make`'s router, graceful shutdown and the drains. Only the router differs
-/// between `socialreins-brain` (the old one) and `brain-laravel` (the Laravel front, decision 0049).
+/// the scheduler, `make`'s router, graceful shutdown and the drains. `make` is the Laravel router
+/// of `brain-laravel` (decision 0049).
 pub async fn main_with<F, Fut>(make: F) -> ExitCode
 where
     F: FnOnce(AppState, Config) -> Fut,

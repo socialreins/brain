@@ -9,8 +9,7 @@ use axum::{
     extract::{rejection::FormRejection, rejection::JsonRejection, Path, Query, State},
     http::{header, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, post},
-    Form, Json, Router,
+    Form, Json,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use reqwest::Url;
@@ -54,17 +53,6 @@ const BAD_SCHEMES: [&str; 8] = [
     "ws",
     "wss",
 ];
-
-pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/.well-known/oauth-protected-resource", get(resource))
-        .route("/.well-known/oauth-protected-resource/mcp", get(resource))
-        .route("/.well-known/oauth-authorization-server", get(server))
-        .route("/oauth/register", post(register))
-        .route("/oauth/token", post(exchange))
-        .route("/oauth/clients/{id}", get(client))
-        .route("/oauth/authorize", post(authorize))
-}
 
 /// Where a 401 of `/mcp` points (`WWW-Authenticate: Bearer resource_metadata="..."`).
 pub fn resource_metadata_url(brain_url: &str) -> String {

@@ -4,7 +4,7 @@ version = "0.0.0"
 edition = "2024"
 rust-version = "1.99"
 publish = false
-description = "Brain on Laravel Rust: the new framework layer in front of the existing brain (decision 0049). Not deployed yet."
+description = "Brain on Laravel Rust: the server, the router around the brain library (decision 0049)."
 
 [[bin]]
 name = "brain-laravel"
@@ -27,24 +27,6 @@ workspace = true
 
 [dev-dependencies]
 axum-test = "21"
-# What brain's own request tests (app/tests) use; laravel/tests/*.rs run them against the front router.
-base64 = "0.23"
-bytes = "1"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
-chrono-tz = "0.10"
-ctor = "0.4"
-futures-util = "0.3"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
-migration = { path = "../app/migration" }
-object_store = { version = "0.14", features = ["aws"] }
-regex = "1"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "multipart"] }
-sea-orm = { version = "2.0", default-features = false, features = ["macros", "with-uuid", "with-chrono", "with-json", "runtime-tokio-rustls", "sqlx-postgres"] }
-serde = { version = "1", features = ["derive"] }
-serial_test = "4"
-socialreins-core = { path = "../crates/core" }
-tower-http = { version = "0.7", features = ["catch-panic", "compression-gzip", "cors", "set-header", "trace"] }
 utoipa = "6"
 uuid = { version = "1", features = ["v5", "v7"] }
-webauthn-authenticator-rs = { version = "0.6.2", features = ["softpasskey"] }
-webauthn-rs = { version = "0.6.2", features = ["danger-allow-state-serialisation", "conditional-ui"] }
+tokio = { version = "1.45", features = ["test-util"] }

@@ -6,8 +6,6 @@ use axum::{
     extract::{Path, State},
     http::{header, StatusCode},
     response::{IntoResponse, Redirect, Response},
-    routing::get,
-    Router,
 };
 use sea_orm::{ActiveValue::Set, EntityTrait};
 use socialreins_core::token;
@@ -141,10 +139,6 @@ pub async fn close(db: &sea_orm::DatabaseConnection) -> Result<(), sea_orm::DbEr
         );
     }
     Ok(())
-}
-
-pub fn routes() -> Router<AppState> {
-    Router::new().route("/review-login/{token}", get(review_login))
 }
 
 /// The routes of this file that Laravel's router answers (`table`).

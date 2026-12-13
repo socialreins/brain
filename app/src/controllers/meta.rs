@@ -15,8 +15,7 @@ use axum::{
     extract::{Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::get,
-    Json, Router,
+    Json,
 };
 use chrono::Utc;
 use sea_orm::{
@@ -499,12 +498,6 @@ async fn cancel(_: FromWeb, State(app): State<AppState>, t: InTeam) -> Response 
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => internal(e, "meta pick delete"),
     }
-}
-
-pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/connections/meta/redirect", get(start))
-        .route("/connect/meta/callback", get(callback))
 }
 
 pub fn api() -> OpenApiRouter<AppState> {

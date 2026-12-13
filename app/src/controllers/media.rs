@@ -14,8 +14,6 @@ use axum::{
     extract::{Path, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::get,
-    Router,
 };
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 
@@ -178,12 +176,6 @@ async fn picture(State(app): State<AppState>, Path(name): Path<String>) -> Respo
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }
-}
-
-pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/media/{name}", get(serve))
-        .route("/pictures/{name}", get(picture))
 }
 
 /// The routes of this file that Laravel's router answers (`table`).

@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use serial_test::serial;
 use socialreins_brain::{
     config::Config,
-    connect, controllers,
+    connect,
     mail::{Mailer, SIGNIN_FAILED},
     rate_limit,
     state::AppState,
@@ -22,7 +22,7 @@ async fn server(mailer_at: &str) -> (TestServer, AppState) {
     let db = connect(&config).await.expect("database reachable");
     let mut state = AppState::new(db, &config);
     state.mailer = Mailer::resend_at(mailer_at, "re_test", "b@example.com").unwrap();
-    let app = controllers::router(state.clone(), &config);
+    let app = socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
     (TestServer::new(app), state)
 }
 

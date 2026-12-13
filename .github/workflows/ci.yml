@@ -59,8 +59,9 @@ jobs:
         run: echo "ENCRYPTION_KEY=$(openssl rand -base64 32)" >> "$GITHUB_ENV"
       - run: cargo test --workspace --exclude socialreins-brain-laravel
 
-  # The same request tests, run against the Laravel front router (decision 0049). A separate job so
-  # the two full suites run side by side, each on its own database.
+  # The Laravel crate's own tests (decision 0049): the router, the route tables and Laravel's defaults.
+  # A separate job so it runs beside `test` (brain's request tests, which build the same router), each
+  # on its own database.
   front:
     needs: lint
     runs-on: ubuntu-latest
@@ -85,11 +86,10 @@ jobs:
         run: echo "ENCRYPTION_KEY=$(openssl rand -base64 32)" >> "$GITHUB_ENV"
       - run: cargo test -p socialreins-brain-laravel
 
-  # Line coverage of the Laravel crate and of the controllers it moved, measured by running the same
-  # suite as `front` under instrumentation (decision 0049). A report, not a gate: it prints the
-  # numbers in the job summary and keeps the lcov file. Lines run say little by themselves, so read
-  # them with the tests: the old request suite asserts status, JSON bodies and rows; the parity test
-  # asserts the front answers like the old router.
+  # Line coverage of the Laravel crate and the controllers, measured by running the whole suite under
+  # instrumentation (decision 0049). A report, not a gate: it prints the numbers in the job summary and
+  # keeps the json. Lines run say little by themselves, so read them with the tests: the request suite
+  # asserts status, JSON bodies and rows.
   coverage:
     needs: lint
     runs-on: ubuntu-latest
@@ -117,8 +117,8 @@ jobs:
           tool: cargo-llvm-cov
       - name: Throwaway ENCRYPTION_KEY
         run: echo "ENCRYPTION_KEY=$(openssl rand -base64 32)" >> "$GITHUB_ENV"
-      - name: Run the front suite under coverage
-        run: cargo llvm-cov -p socialreins-brain-laravel --no-fail-fast --no-report
+      - name: Run the suite under coverage
+        run: cargo llvm-cov --workspace --no-fail-fast --no-report
       # The report covers the whole workspace (the controllers live in `app`), not only the package that ran.
       - name: Write the report
         run: cargo llvm-cov report --workspace --json --summary-only --output-path coverage.json
@@ -131,7 +131,7 @@ jobs:
               | "| \($name) | \($c) / \($n) | \(if $n == 0 then 0 else ($c * 1000 / $n | round / 10) end)% |"' coverage.json
           }
           {
-            echo "### Line coverage (front suite)"
+            echo "### Line coverage"
             echo "| Part | Lines run | Cover |"
             echo "|---|---|---|"
             pct "laravel crate (laravel/src)" '/laravel/src/'

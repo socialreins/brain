@@ -6,8 +6,6 @@ use axum::{
     extract::{Query, State},
     http::HeaderMap,
     response::Response,
-    routing::get,
-    Router,
 };
 use chrono::{Duration, Utc};
 use sea_orm::{ActiveValue::Set, ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
@@ -185,12 +183,6 @@ pub async fn refresh_tokens(app: &AppState) -> Result<u64, DbErr> {
     }
     lock.commit().await?;
     Ok(done)
-}
-
-pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/connections/threads/redirect", get(start))
-        .route("/connect/threads/callback", get(callback))
 }
 
 /// The routes of this file that Laravel's router answers (`table`).

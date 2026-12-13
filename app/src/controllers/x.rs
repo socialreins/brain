@@ -13,8 +13,6 @@ use axum::{
     extract::{Query, State},
     http::HeaderMap,
     response::Response,
-    routing::get,
-    Router,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{DateTime, Duration, Utc};
@@ -412,12 +410,6 @@ pub async fn refresh_tokens(app: &AppState) -> Result<u64, DbErr> {
     }
     lock.commit().await?;
     Ok(done)
-}
-
-pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/connections/x/redirect", get(start))
-        .route("/connect/x/callback", get(callback))
 }
 
 /// The routes of this file that Laravel's router answers (`table`).

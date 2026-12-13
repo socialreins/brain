@@ -19,7 +19,8 @@ async fn server_with(trust_proxy: bool) -> (TestServer, sea_orm::DatabaseConnect
     config.git_commit = "dev".into();
     config.trust_proxy = trust_proxy;
     let db = connect(&config).await.expect("database reachable");
-    let app = controllers::router(AppState::new(db.clone(), &config), &config);
+    let app =
+        socialreins_brain_laravel::app::front_blocking(AppState::new(db.clone(), &config), &config);
     (TestServer::new(app), db)
 }
 
@@ -60,7 +61,8 @@ async fn health_is_503_when_the_database_is_gone() {
     let mut config = Config::from_env().expect("DATABASE_URL must point at a test Postgres");
     config.git_commit = "dev".into();
     let db = connect(&config).await.expect("database reachable");
-    let app = controllers::router(AppState::new(db.clone(), &config), &config);
+    let app =
+        socialreins_brain_laravel::app::front_blocking(AppState::new(db.clone(), &config), &config);
     let s = TestServer::new(app);
     s.get("/health").await.assert_status_ok();
     // Closing the pool is what a dead database looks like to a handler: every query errors.
@@ -279,7 +281,10 @@ mod auth {
         let mut config = Config::from_env().expect("DATABASE_URL must point at a test Postgres");
         edit(&mut config);
         let db = connect(&config).await.expect("database reachable");
-        let app = controllers::router(AppState::new(db.clone(), &config), &config);
+        let app = socialreins_brain_laravel::app::front_blocking(
+            AppState::new(db.clone(), &config),
+            &config,
+        );
         (TestServer::new(app), db)
     }
 
@@ -2204,7 +2209,10 @@ mod teams {
         config.trust_proxy = true;
         edit(&mut config);
         let db = connect(&config).await.expect("database reachable");
-        let app = controllers::router(AppState::new(db.clone(), &config), &config);
+        let app = socialreins_brain_laravel::app::front_blocking(
+            AppState::new(db.clone(), &config),
+            &config,
+        );
         (TestServer::new(app), db)
     }
 
@@ -6059,7 +6067,7 @@ mod teams {
                 if let Some(url) = brain_url {
                     state.media = state.media.clone().linked(url, state.cipher.clone());
                 }
-                let app = controllers::router(state.clone(), &config);
+                let app = socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
                 (TestServer::new(app), db, state)
             }
 
@@ -7792,7 +7800,7 @@ mod teams {
                 let (cookie, team_id, _) = owner_with_account(&s, &db).await;
                 // A second server on the same database and media store, so both uploads run at
                 // once. The team's advisory lock is what keeps them apart, not one process.
-                let other = TestServer::new(controllers::router(
+                let other = TestServer::new(socialreins_brain_laravel::app::front_blocking(
                     state.clone(),
                     &Config::from_env().unwrap(),
                 ));
@@ -10525,7 +10533,8 @@ mod teams {
                         .await
                         .unwrap();
                     let state = AppState::new(db.clone(), &config);
-                    let app = controllers::router(state.clone(), &config);
+                    let app =
+                        socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
                     (TestServer::new(app), db, state)
                 }
 
@@ -16068,7 +16077,8 @@ mod teams {
                         .await
                         .expect("database reachable");
                     let state = AppState::new(db.clone(), &config);
-                    let app = controllers::router(state.clone(), &config);
+                    let app =
+                        socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
                     (TestServer::new(app), db, state, base)
                 }
 
@@ -17034,7 +17044,8 @@ mod teams {
                         .await
                         .expect("database reachable");
                     let state = AppState::new(db.clone(), &config);
-                    let app = controllers::router(state.clone(), &config);
+                    let app =
+                        socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
                     (TestServer::new(app), db, state, base)
                 }
 
@@ -18570,7 +18581,8 @@ mod teams {
                         .await
                         .expect("database reachable");
                     let state = AppState::new(db.clone(), &config);
-                    let app = controllers::router(state.clone(), &config);
+                    let app =
+                        socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
                     (TestServer::new(app), db, state, base)
                 }
 
@@ -19768,7 +19780,8 @@ mod teams {
                         .await
                         .expect("database reachable");
                     let state = AppState::new(db.clone(), &config);
-                    let app = controllers::router(state.clone(), &config);
+                    let app =
+                        socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
                     (TestServer::new(app), db, state, base)
                 }
 
@@ -21177,7 +21190,8 @@ mod teams {
                         .await
                         .expect("database reachable");
                     let state = AppState::new(db.clone(), &config);
-                    let app = controllers::router(state.clone(), &config);
+                    let app =
+                        socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
                     (TestServer::new(app), db, state, base)
                 }
 
@@ -22263,7 +22277,8 @@ mod teams {
                         .await
                         .expect("database reachable");
                     let state = AppState::new(db.clone(), &config);
-                    let app = controllers::router(state.clone(), &config);
+                    let app =
+                        socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
                     (TestServer::new(app), db, state, base)
                 }
 
@@ -23203,7 +23218,8 @@ mod teams {
                         .await
                         .expect("database reachable");
                     let state = AppState::new(db.clone(), &config);
-                    let app = controllers::router(state.clone(), &config);
+                    let app =
+                        socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
                     (TestServer::new(app), db, state, base, mock)
                 }
 
@@ -24928,7 +24944,8 @@ mod teams {
                         .await
                         .expect("database reachable");
                     let state = AppState::new(db.clone(), &config);
-                    let app = controllers::router(state.clone(), &config);
+                    let app =
+                        socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
                     (TestServer::new(app), db, state)
                 }
 
@@ -26224,7 +26241,8 @@ mod teams {
                             .clone()
                             .linked("https://brain.test", state.cipher.clone());
                     }
-                    let app = controllers::router(state.clone(), &config);
+                    let app =
+                        socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
                     (TestServer::new(app), db, state, base)
                 }
 
@@ -29633,7 +29651,8 @@ mod teams {
                         exec(&db, "DELETE FROM broadcasts").await;
                         clean(&db).await;
                         let state = AppState::new(db.clone(), &config);
-                        let app = controllers::router(state.clone(), &config);
+                        let app =
+                            socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
                         (TestServer::new(app), db, state)
                     }
 
@@ -32282,7 +32301,7 @@ mod teams {
                     .await
                     .expect("database reachable");
                 let state = AppState::new(db.clone(), &config);
-                let app = controllers::router(state.clone(), &config);
+                let app = socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
                 (TestServer::new(app), db, state)
             }
 
@@ -33465,7 +33484,7 @@ mod teams {
                     .media
                     .clone()
                     .linked("https://brain.test", state.cipher.clone());
-                let app = controllers::router(state.clone(), &config);
+                let app = socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
                 (TestServer::new(app), db, state)
             }
 
@@ -34139,7 +34158,8 @@ mod teams {
                         .await
                         .expect("database reachable");
                     let state = AppState::new(db.clone(), &config);
-                    let app = controllers::router(state.clone(), &config);
+                    let app =
+                        socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
                     (TestServer::new(app), db, state)
                 }
 
@@ -39450,7 +39470,10 @@ mod teams {
                 let config = Config::from_env().expect("test config");
                 let db = socialreins_brain::connect(&config).await.unwrap();
                 let state = AppState::new(db.clone(), &config);
-                let s = TestServer::new(controllers::router(state.clone(), &config));
+                let s = TestServer::new(socialreins_brain_laravel::app::front_blocking(
+                    state.clone(),
+                    &config,
+                ));
                 let (_, cookie, _) = user(&s, &db).await;
                 let res = connect(&s, &cookie, &handle, &password).await;
                 assert!(res.status_code().is_success(), "connect: {}", res.text());
@@ -39682,7 +39705,10 @@ mod teams {
                 let config = Config::from_env().expect("test config");
                 let db = socialreins_brain::connect(&config).await.unwrap();
                 let state = AppState::new(db.clone(), &config);
-                let s = TestServer::new(controllers::router(state.clone(), &config));
+                let s = TestServer::new(socialreins_brain_laravel::app::front_blocking(
+                    state.clone(),
+                    &config,
+                ));
                 let (_, cookie, _) = user(&s, &db).await;
                 let res = connect(&s, &cookie, &handle, &password).await;
                 assert!(res.status_code().is_success(), "connect: {}", res.text());
@@ -39781,7 +39807,10 @@ mod teams {
                 let config = Config::from_env().expect("test config");
                 let db = socialreins_brain::connect(&config).await.unwrap();
                 let state = AppState::new(db.clone(), &config);
-                let s = TestServer::new(controllers::router(state.clone(), &config));
+                let s = TestServer::new(socialreins_brain_laravel::app::front_blocking(
+                    state.clone(),
+                    &config,
+                ));
                 let (_, cookie, _) = user(&s, &db).await;
                 let res = connect(&s, &cookie, &handle, &password).await;
                 assert!(res.status_code().is_success(), "connect: {}", res.text());
@@ -39814,7 +39843,7 @@ mod teams {
                     .await
                     .expect("database reachable");
                 let state = AppState::new(db.clone(), &config);
-                let app = controllers::router(state.clone(), &config);
+                let app = socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
                 (TestServer::new(app), db, state)
             }
 
@@ -40512,7 +40541,7 @@ mod teams {
                 let mut state = AppState::new(db.clone(), &config);
                 state.api_token_limiter =
                     Arc::new(RateLimiter::per_minute("api-token", per_minute));
-                let app = controllers::router(state.clone(), &config);
+                let app = socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
                 (TestServer::new(app), db, state)
             }
 
@@ -41521,7 +41550,7 @@ mod teams {
                     config.admin_emails = vec![PAGES_ADMIN.into()];
                     let db = socialreins_brain::connect(&config).await.unwrap();
                     let state = AppState::new(db.clone(), &config);
-                    let app = controllers::router(state, &config);
+                    let app = socialreins_brain_laravel::app::front_blocking(state, &config);
                     (TestServer::new(app), db, seen)
                 }
 
@@ -42247,7 +42276,8 @@ mod teams {
                         );
                         tokio::spawn(async move { axum::serve(listener, mock).await });
                         let state = AppState::new(db.clone(), &config);
-                        let app = controllers::router(state.clone(), &config);
+                        let app =
+                            socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
                         let s = TestServer::new(app);
                         Brain {
                             s,
@@ -44024,7 +44054,10 @@ mod teams {
                     assert_eq!(res.status_code(), 413, "{}", res.text());
 
                     let config = Config::from_env().expect("test config");
-                    let app = controllers::router(AppState::new(db.clone(), &config), &config);
+                    let app = socialreins_brain_laravel::app::front_blocking(
+                        AppState::new(db.clone(), &config),
+                        &config,
+                    );
                     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                     let addr = listener.local_addr().unwrap();
                     tokio::spawn(async move { axum::serve(listener, app).await });
@@ -46262,7 +46295,8 @@ mod teams {
                         .expect("database reachable");
                     let mut state = AppState::new(db.clone(), &config);
                     state.feeds = reader::Fetcher::new(Some(blog.base.clone()));
-                    let app = controllers::router(state.clone(), &config);
+                    let app =
+                        socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
                     (TestServer::new(app), db, state, blog)
                 }
 
@@ -47206,7 +47240,8 @@ mod teams {
                         ON CONFLICT (target_id) DO UPDATE SET error = 'gone', fetched_at = now()";
                     exec(&db, quiet.into()).await;
                     let state = AppState::new(db.clone(), &config);
-                    let app = controllers::router(state.clone(), &config);
+                    let app =
+                        socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
                     (TestServer::new(app), db, state, base)
                 }
 
@@ -48687,7 +48722,17 @@ mod teams {
                                 async move { status }
                             }),
                         )
-                        .layer(from_fn_with_state(state.clone(), idempotency::layer));
+                        .layer(from_fn_with_state(
+                            state.clone(),
+                            |State(app): State<AppState>,
+                             req: axum::extract::Request,
+                             next: axum::middleware::Next| async move {
+                                idempotency::run(&app, req, move |req| async move {
+                                    next.run(req).await
+                                })
+                                .await
+                            },
+                        ));
                     (TestServer::new(app), runs)
                 }
 
@@ -48697,7 +48742,10 @@ mod teams {
                     let config = Config::from_env().expect("test config");
                     let db = socialreins_brain::connect(&config).await.unwrap();
                     let state = AppState::new(db.clone(), &config);
-                    let s = TestServer::new(controllers::router(state.clone(), &config));
+                    let s = TestServer::new(socialreins_brain_laravel::app::front_blocking(
+                        state.clone(),
+                        &config,
+                    ));
                     let (_, owner, _) = user(&s, &db).await;
                     let team_id = current(&s, &owner).await["id"].as_str().unwrap().to_owned();
                     let cm = make_token(&s, &owner, json!({"name": "cm"})).await;
@@ -49980,8 +50028,11 @@ mod teams {
                     .expect("database reachable");
                 let mut state = AppState::new(db.clone(), &config);
                 state.webhooks.allow_private = true;
-                let lax = TestServer::new(controllers::router(state.clone(), &config));
-                let strict = TestServer::new(controllers::router(
+                let lax = TestServer::new(socialreins_brain_laravel::app::front_blocking(
+                    state.clone(),
+                    &config,
+                ));
+                let strict = TestServer::new(socialreins_brain_laravel::app::front_blocking(
                     AppState::new(db.clone(), &config),
                     &config,
                 ));
@@ -50828,7 +50879,7 @@ mod teams {
                     .expect("database reachable");
                 let mut state = AppState::new(db.clone(), &config);
                 state.webhooks.allow_private = true;
-                let app = controllers::router(state.clone(), &config);
+                let app = socialreins_brain_laravel::app::front_blocking(state.clone(), &config);
                 (TestServer::new(app), db, state)
             }
 
@@ -50881,7 +50932,7 @@ mod teams {
                 let (s, db, _) = on_mock().await;
                 let mut strict = Config::from_env().expect("test config");
                 strict.trust_proxy = true;
-                let prod = TestServer::new(controllers::router(
+                let prod = TestServer::new(socialreins_brain_laravel::app::front_blocking(
                     AppState::new(db.clone(), &strict),
                     &strict,
                 ));
@@ -54924,7 +54975,10 @@ mod captcha_and_contact {
         let (url, seen) = resend().await;
         config.mailer = Mailer::resend_at(&url, "re_test", "brain@example.com").unwrap();
         let db = connect(&config).await.expect("database reachable");
-        let app = controllers::router(AppState::new(db.clone(), &config), &config);
+        let app = socialreins_brain_laravel::app::front_blocking(
+            AppState::new(db.clone(), &config),
+            &config,
+        );
         (TestServer::new(app), db, seen)
     }
 
@@ -55139,7 +55193,8 @@ mod captcha_and_contact {
         let mut config = Config::from_env().unwrap();
         config.contact_to = None;
         let db = connect(&config).await.unwrap();
-        let app = controllers::router(AppState::new(db, &config), &config);
+        let app =
+            socialreins_brain_laravel::app::front_blocking(AppState::new(db, &config), &config);
         let res = TestServer::new(app)
             .post("/v1/contact")
             .json(&contact_body(None))
@@ -55212,7 +55267,10 @@ mod waitlist_confirm {
         let web = config.web_url.clone();
         let db = connect(&config).await.expect("database reachable");
         reset_cap(&db).await;
-        let app = controllers::router(AppState::new(db.clone(), &config), &config);
+        let app = socialreins_brain_laravel::app::front_blocking(
+            AppState::new(db.clone(), &config),
+            &config,
+        );
         (TestServer::new(app), db, seen, web)
     }
 
@@ -55447,7 +55505,7 @@ mod waitlist_confirm {
             Mailer::resend_at("http://127.0.0.1:9/emails", "k", "a@example.com").unwrap();
         let db = connect(&config).await.unwrap();
         reset_cap(&db).await;
-        let s = TestServer::new(controllers::router(
+        let s = TestServer::new(socialreins_brain_laravel::app::front_blocking(
             AppState::new(db.clone(), &config),
             &config,
         ));
@@ -55478,7 +55536,7 @@ mod waitlist_confirm {
         config.mailer = Mailer::resend_at(&url, "re_test", "brain@example.com").unwrap();
         let db = connect(&config).await.unwrap();
         reset_cap(&db).await;
-        let s = TestServer::new(controllers::router(
+        let s = TestServer::new(socialreins_brain_laravel::app::front_blocking(
             AppState::new(db.clone(), &config),
             &config,
         ));
@@ -55957,7 +56015,10 @@ mod admin_console {
         config.mailer = Mailer::resend_at(&mail, "re_test", "brain@example.com").unwrap();
         edit(&mut config);
         let db = connect(&config).await.expect("database reachable");
-        let app = controllers::router(AppState::new(db.clone(), &config), &config);
+        let app = socialreins_brain_laravel::app::front_blocking(
+            AppState::new(db.clone(), &config),
+            &config,
+        );
         Console {
             s: TestServer::new(app),
             db,

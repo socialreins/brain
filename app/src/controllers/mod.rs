@@ -70,11 +70,8 @@ pub mod youtube;
 pub mod youtube_inbox;
 
 use axum::{
-    extract::DefaultBodyLimit,
     http::{header, HeaderValue, Method},
-    middleware::from_fn_with_state,
     response::IntoResponse,
-    routing::get,
     Json, Router,
 };
 use tower_http::{
@@ -96,7 +93,7 @@ use utoipa::{
 };
 use utoipa_axum::router::OpenApiRouter;
 
-use crate::{config::Config, mcp, state::AppState};
+use crate::{config::Config, state::AppState};
 
 /// Largest `/v1` and `/auth` request body; a waitlist signup is well under 1 KB.
 pub(crate) const MAX_BODY_BYTES: usize = 4096;
@@ -133,8 +130,8 @@ fn api() -> OpenApiRouter<AppState> {
     doc.info.license = None;
     OpenApiRouter::with_openapi(doc)
         .merge(waitlist::api())
-        .merge(admin::api().layer(DefaultBodyLimit::max(MAX_ADMIN_BODY_BYTES)))
-        .merge(contact::api().layer(DefaultBodyLimit::max(MAX_CONTACT_BODY_BYTES)))
+        .merge(admin::api())
+        .merge(contact::api())
         .merge(account::api())
         .merge(teams::api())
         .merge(team_slugs::api())
@@ -142,9 +139,8 @@ fn api() -> OpenApiRouter<AppState> {
         .merge(billing::api())
         .merge(bio::api())
         .merge(ai_key::api())
-        // A reply setup holds 2000 characters of instructions and 30 rules of 200.
-        .merge(ai_settings::api().layer(DefaultBodyLimit::max(MAX_GROUP_BODY_BYTES)))
-        .merge(ai_compose::api().layer(DefaultBodyLimit::max(MAX_CONTACT_BODY_BYTES)))
+        .merge(ai_settings::api())
+        .merge(ai_compose::api())
         .merge(stripe::api())
         .merge(webhooks::api())
         .merge(chat_channels::api())
@@ -155,10 +151,9 @@ fn api() -> OpenApiRouter<AppState> {
         .merge(telegram::api())
         .merge(social_sets::api())
         .merge(queue::api())
-        .merge(posts::api().layer(DefaultBodyLimit::max(MAX_GROUP_BODY_BYTES)))
-        .merge(posts::groups_api().layer(DefaultBodyLimit::max(MAX_GROUP_BODY_BYTES)))
-        // 5000 characters of page details can pass 4 KiB.
-        .merge(pages::api().layer(DefaultBodyLimit::max(MAX_GROUP_BODY_BYTES)))
+        .merge(posts::api())
+        .merge(posts::groups_api())
+        .merge(pages::api())
         .merge(image::api())
         .merge(subscribers::api())
         .merge(idempotency::api())
@@ -167,25 +162,21 @@ fn api() -> OpenApiRouter<AppState> {
         .merge(review::api())
         .merge(short_links::api())
         .merge(library::media_api())
-        // A raw file body, streamed and capped by `Media::put_stream`, not by a body limit.
         .merge(uploads::api())
-        .merge(library::snippets_api().layer(DefaultBodyLimit::max(MAX_CONTACT_BODY_BYTES)))
-        // A URL of 2048 characters and a template of 2000 can pass 4 KiB.
-        .merge(feeds::api().layer(DefaultBodyLimit::max(MAX_CONTACT_BODY_BYTES)))
-        .merge(inbox::api().layer(DefaultBodyLimit::max(MAX_BULK_BODY_BYTES)))
+        .merge(library::snippets_api())
+        .merge(feeds::api())
+        .merge(inbox::api())
         .merge(inbox_actions::api())
         .merge(x_inbox::api())
         .merge(youtube_inbox::api())
-        .merge(contacts::api().layer(DefaultBodyLimit::max(MAX_CONTACTS_BODY_BYTES)))
-        .merge(broadcasts::api().layer(DefaultBodyLimit::max(MAX_CONTACT_BODY_BYTES)))
-        .merge(newsletters::api().layer(DefaultBodyLimit::max(MAX_NEWSLETTER_BODY_BYTES)))
+        .merge(contacts::api())
+        .merge(broadcasts::api())
+        .merge(newsletters::api())
         .merge(analytics::api())
         .merge(views::api())
         .merge(testimonials::api())
-        // A title and a note of 5000 characters can pass 4 KiB.
-        .merge(tasks::api().layer(DefaultBodyLimit::max(MAX_CONTACT_BODY_BYTES)))
-        // Two DM texts of 1000 graphemes can pass 4 KiB.
-        .merge(automations::api().layer(DefaultBodyLimit::max(MAX_AUTOMATION_BODY_BYTES)))
+        .merge(tasks::api())
+        .merge(automations::api())
 }
 
 /// The request span. Logs the path only (no query), with the token in `/auth/magic/{token}`,
@@ -257,62 +248,9 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     documented().2
 }
 
-fn routes(state: AppState) -> Router<AppState> {
-    let (v1, auth_api, doc) = documented();
-    Router::new()
-        .merge(health::routes())
-        .merge(
-            auth::routes()
-                .merge(auth_api)
-                .merge(google::routes())
-                .merge(review_login::routes())
-                .layer(DefaultBodyLimit::max(MAX_BODY_BYTES)),
-        )
-        .merge(passkeys::routes().layer(DefaultBodyLimit::max(MAX_PASSKEY_BODY_BYTES)))
-        .merge(threads::routes())
-        .merge(linkedin::routes())
-        .merge(youtube::routes())
-        .merge(pinterest::routes())
-        .merge(mastodon::routes())
-        .merge(tiktok::routes())
-        .merge(x::routes())
-        .merge(meta::routes())
-        .merge(meta_webhook::routes())
-        .merge(telegram_webhook::routes())
-        .merge(threads_webhook::routes())
-        .merge(stripe::routes())
-        .merge(media::routes())
-        .nest(
-            "/v1",
-            // Inside the idempotency layer, which must see a 5xx (and free its key) rather than a panic.
-            v1.layer(CatchPanicLayer::custom(panic_response))
-                .layer(from_fn_with_state(state.clone(), idempotency::layer))
-                .layer(DefaultBodyLimit::max(MAX_BODY_BYTES)),
-        )
-        .route("/openapi.json", get(move || async move { Json(doc) }))
-        // brain is an API, never a page: no crawler should index any of it. The header keeps a
-        // URL that was already indexed from being read again; robots.txt is for the rest.
-        .route(
-            "/robots.txt",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-                    "User-agent: *\nDisallow: /\n",
-                )
-            }),
-        )
-        // MCP sign-in: metadata, client registration, the token endpoint and the consent answer.
-        .merge(mcp::oauth::routes().layer(DefaultBodyLimit::max(MAX_BODY_BYTES)))
-        .merge(
-            Router::new()
-                .nest_service("/mcp", mcp::service(&state))
-                .route_layer(from_fn_with_state(state.clone(), mcp::auth::layer)),
-        )
-}
-
-/// The layers every answer passes through, whoever answers: panics become a 500, CORS, the
-/// request span, HSTS, noindex and JSON compression. Outermost, so the front router
-/// (`socialreins-brain-laravel`) puts the same layers around Laravel's own routes.
+/// The layers every answer passes through: panics become a 500, CORS, the request span, HSTS,
+/// noindex and JSON compression. Outermost: the Laravel crate (`socialreins-brain-laravel`) puts
+/// them around its router.
 pub fn wrap<S: Clone + Send + Sync + 'static>(router: Router<S>, config: &Config) -> Router<S> {
     let cors = CorsLayer::new()
         .allow_origin(AllowOrigin::list(config.cors_origins.clone()))
@@ -354,30 +292,6 @@ pub fn wrap<S: Clone + Send + Sync + 'static>(router: Router<S>, config: &Config
         // JSON only: a post list is several MB and compresses 5 to 8 times, while media streams
         // (`/media`) are already compressed and are sent with a length and ranges.
         .layer(CompressionLayer::new().compress_when(SizeAbove::new(1024).and(JsonOnly)))
-}
-
-/// Every route, with the old handlers, and no outer layers (`wrap`). The front router answers the
-/// paths it has moved and sends the rest here.
-pub fn bare(state: AppState, _config: &Config) -> Router {
-    routes(state.clone()).with_state(state)
-}
-
-/// Builds the router the front installs (tests only: the `brain` binary never sets one).
-pub type Front = fn(AppState, &Config) -> Router;
-
-static FRONT: std::sync::OnceLock<Front> = std::sync::OnceLock::new();
-
-/// Makes `router` build `front` instead of the old router, so the whole request suite can run
-/// against the Laravel front router. Set once, before the first request.
-pub fn install_front(front: Front) {
-    let _ = FRONT.set(front);
-}
-
-pub fn router(state: AppState, config: &Config) -> Router {
-    match FRONT.get() {
-        Some(front) => front(state, config),
-        None => wrap(bare(state, config), config),
-    }
 }
 
 /// Compresses responses whose type is JSON (`application/json`, `application/problem+json`).

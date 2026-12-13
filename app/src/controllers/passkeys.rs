@@ -5,8 +5,7 @@ use axum::{
     extract::{Path, State},
     http::{header, StatusCode},
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
-    Json, Router,
+    Json,
 };
 use chrono::{Duration, Utc};
 use sea_orm::{
@@ -335,16 +334,6 @@ async fn remove(
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => internal(e, "session revoke"),
     }
-}
-
-pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/auth/passkeys", get(list))
-        .route("/auth/passkeys/{id}", delete(remove))
-        .route("/auth/passkeys/register/start", post(register_start))
-        .route("/auth/passkeys/register/finish", post(register_finish))
-        .route("/auth/passkeys/login/start", post(login_start))
-        .route("/auth/passkeys/login/finish", post(login_finish))
 }
 
 /// The routes of this file that Laravel's router answers (`table`).

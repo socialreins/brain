@@ -17,7 +17,8 @@ async fn app(edit: impl FnOnce(&mut Config)) -> (TestServer, DatabaseConnection)
     let mut config = Config::from_env().expect("DATABASE_URL must point at a test Postgres");
     edit(&mut config);
     let db = connect(&config).await.expect("database reachable");
-    let app = controllers::router(AppState::new(db.clone(), &config), &config);
+    let app =
+        socialreins_brain_laravel::app::front_blocking(AppState::new(db.clone(), &config), &config);
     (TestServer::new(app), db)
 }
 

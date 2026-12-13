@@ -9,8 +9,6 @@ use axum::{
     extract::{Query, State},
     http::HeaderMap,
     response::Response,
-    routing::get,
-    Router,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{Duration, Utc};
@@ -204,12 +202,6 @@ async fn callback(
         return fail("internal");
     }
     oauth::landed(&app, PROVIDER, &[("connected", PROVIDER)])
-}
-
-pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/connections/youtube/redirect", get(start))
-        .route("/connect/youtube/callback", get(callback))
 }
 
 /// The routes of this file that Laravel's router answers (`table`).

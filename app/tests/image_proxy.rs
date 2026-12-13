@@ -19,7 +19,7 @@ use object_store::memory::InMemory;
 use sea_orm::DatabaseConnection;
 use serial_test::serial;
 use socialreins_brain::{
-    config::Config, connect, controllers, media::Media, rate_limit::RateLimiter, state::AppState,
+    config::Config, connect, media::Media, rate_limit::RateLimiter, state::AppState,
 };
 
 /// A PNG signature and a few bytes: `sniff` reads the type from the first eight.
@@ -111,7 +111,7 @@ async fn server(image_limit: u32) -> (TestServer, DatabaseConnection) {
         format!("image-test-{}", uuid::Uuid::now_v7()),
         image_limit,
     ));
-    let app = controllers::router(state, &config);
+    let app = socialreins_brain_laravel::app::front_blocking(state, &config);
     (TestServer::new(app), db)
 }
 
@@ -249,7 +249,9 @@ async fn only_a_public_https_url_is_fetched() {
     config.media = Media::new(Arc::new(InMemory::new()), false);
     let db = connect(&config).await.expect("database reachable");
     let state = AppState::new(db, &config);
-    let s = TestServer::new(controllers::router(state, &config));
+    let s = TestServer::new(socialreins_brain_laravel::app::front_blocking(
+        state, &config,
+    ));
     for url in [
         "http://example.com/a.png",
         "https://127.0.0.1/a.png",

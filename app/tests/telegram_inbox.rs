@@ -22,7 +22,6 @@ use socialreins_brain::{
     config::Config,
     connect,
     connectors::telegram::Telegram,
-    controllers,
     models::{inbox_items, magic_links},
     state::AppState,
 };
@@ -91,7 +90,10 @@ async fn env(brain_url: &str) -> Env {
     config.telegram = Telegram::new(&base).unwrap();
     let db = connect(&config).await.expect("database reachable");
     let state = AppState::new(db.clone(), &config);
-    let s = TestServer::new(controllers::router(state.clone(), &config));
+    let s = TestServer::new(socialreins_brain_laravel::app::front_blocking(
+        state.clone(),
+        &config,
+    ));
     let email = format!("{}@example.com", Uuid::now_v7());
     let secret = token::new();
     let b = token::new().into_bytes();

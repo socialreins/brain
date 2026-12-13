@@ -1,10 +1,15 @@
-//! The Laravel application, and the front router that sends each path to it or to the old brain.
+//! The Laravel application and brain's router around it.
 use std::{
     collections::BTreeMap,
     sync::{Arc, OnceLock},
 };
 
-use axum::{Router, extract::Request, http::Method};
+use axum::{
+    Router,
+    extract::Request,
+    http::{Method, StatusCode, header},
+    response::{IntoResponse, Response},
+};
 use laravel::Application;
 use laravel::foundation::ApplicationBuilder;
 use laravel::http::middleware::{
@@ -56,68 +61,81 @@ pub fn configure(state: AppState, brain_url: &str) -> ApplicationBuilder {
         })
 }
 
-/// Moved routes to Laravel, everything else to `old`. A path whose methods are only partly moved
-/// sends the others to `old` too, so an unknown path or method is still the old router's answer.
+/// Brain's router: Laravel answers every route, and a path or method it has no route for gets a bare
+/// `404` or `405`, as brain has always answered.
 ///
-/// The choice is made here, by one lookup, and not by an axum `Router` of the moved paths: a router
-/// in front of Laravel's would put the path parameters on the request a second time, and a moved
-/// handler's `Path` would then see twice as many.
-pub fn compose(old: Router, laravel: Router, state: AppState) -> Router {
-    // The old extractors that moved handlers use (`bridge::Old`) read `AppState` from here.
+/// The choice is made here, by one lookup, and not by an axum `Router` of the paths: a router in front
+/// of Laravel's would put the path parameters on the request a second time, and a handler's `Path`
+/// would then see twice as many.
+pub fn compose(laravel: Router, state: AppState) -> Router {
+    // The old extractors that handlers use (`bridge::Old`) read `AppState` from here.
     let laravel = laravel.layer(axum::Extension(state));
     let mut methods: BTreeMap<&str, Vec<Method>> = BTreeMap::new();
     for (method, path) in moved::all() {
         methods
             .entry(path)
             .or_default()
-            .push(Method::from_bytes(method.as_bytes()).expect("moved route with a method"));
+            .push(Method::from_bytes(method.as_bytes()).expect("a route with a method"));
     }
     let mut paths = matchit::Router::new();
     for (path, methods) in methods {
-        paths
-            .insert(path, methods)
-            .expect("one entry per moved path");
+        paths.insert(path, methods).expect("one entry per path");
     }
     let paths = Arc::new(paths);
     Router::new().fallback_service(tower::service_fn(move |mut request: Request| {
-        let (old, laravel, paths) = (old.clone(), laravel.clone(), Arc::clone(&paths));
+        let (laravel, paths) = (laravel.clone(), Arc::clone(&paths));
         async move {
-            let moved = paths.at(request.uri().path()).is_ok_and(|found| {
-                let method = request.method();
-                found
-                    .value
-                    .iter()
-                    .any(|m| m == method || (method == Method::HEAD && m == Method::GET))
-            });
-            if moved {
-                let forwarded: Vec<_> = request
-                    .headers()
-                    .get_all("x-forwarded-for")
-                    .iter()
-                    .cloned()
-                    .collect();
-                if !forwarded.is_empty() {
-                    request.extensions_mut().insert(ForwardedFor(forwarded));
-                }
-                laravel.oneshot(request).await
-            } else {
-                old.oneshot(request).await
+            let Ok(found) = paths.at(request.uri().path()) else {
+                return Ok(StatusCode::NOT_FOUND.into_response());
+            };
+            let method = request.method();
+            let takes = found
+                .value
+                .iter()
+                .any(|m| m == method || (method == Method::HEAD && m == Method::GET));
+            if !takes {
+                return Ok(not_allowed(found.value));
             }
+            let forwarded: Vec<_> = request
+                .headers()
+                .get_all("x-forwarded-for")
+                .iter()
+                .cloned()
+                .collect();
+            if !forwarded.is_empty() {
+                request.extensions_mut().insert(ForwardedFor(forwarded));
+            }
+            laravel.oneshot(request).await
         }
     }))
 }
 
-/// The whole of brain as the Laravel front serves it: the old routes, the moved paths on Laravel,
-/// and the same outer layers around both. Must run inside a Tokio runtime that outlives the router.
+/// A bare `405` whose `Allow` names the methods of the path (`HEAD` goes with `GET`).
+fn not_allowed(methods: &[Method]) -> Response {
+    let mut allow: Vec<&str> = Vec::new();
+    for method in methods {
+        allow.push(method.as_str());
+        if method == Method::GET {
+            allow.push("HEAD");
+        }
+    }
+    (
+        StatusCode::METHOD_NOT_ALLOWED,
+        [(header::ALLOW, allow.join(","))],
+    )
+        .into_response()
+}
+
+/// The whole of brain as it is served: Laravel's routes with the outer layers every answer passes
+/// through (`controllers::wrap`). Must run inside a Tokio runtime that outlives the router.
 pub async fn front(state: AppState, config: &Config) -> Result<Router, String> {
     let laravel = configure(state.clone(), &config.brain_url).create();
     laravel
         .boot()
         .await
         .map_err(|e| format!("laravel did not boot: {e}"))?;
-    let old = controllers::bare(state.clone(), config);
     Ok(controllers::wrap(
-        compose(old, laravel.into_router(), state),
+        compose(laravel.into_router(), state),
         config,
     ))
 }

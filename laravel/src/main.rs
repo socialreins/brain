@@ -1,5 +1,5 @@
-//! `brain-laravel`: brain with the Laravel Rust front router (decision 0049). The same startup,
-//! shutdown and drains as `socialreins-brain` (`socialreins_brain::server`); only the router differs.
+//! `brain-laravel`: brain on the Laravel Rust router (decision 0049), the only server binary. Startup,
+//! shutdown and drains are `socialreins_brain::server`.
 use std::process::ExitCode;
 
 use socialreins_brain::server;

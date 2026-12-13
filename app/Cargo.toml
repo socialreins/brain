@@ -3,7 +3,6 @@ name = "socialreins-brain"
 version = "0.2.0"
 edition = "2021"
 publish = false
-default-run = "socialreins-brain"
 
 [dependencies]
 async-trait = "0.1"
@@ -46,11 +45,10 @@ webauthn-rs = { version = "0.6.2", features = ["danger-allow-state-serialisation
 feed-rs = { version = "3.0.0", default-features = false }
 whatlang = "0.18.0"
 
-[[bin]]
-name = "socialreins-brain"
-path = "src/bin/main.rs"
-
 [dev-dependencies]
+# Brain's request tests run against its router, which is built by the Laravel crate (a dev-dependency
+# cycle: that crate depends on this one).
+socialreins-brain-laravel = { path = "../laravel" }
 axum-test = "21"
 serial_test = "4"
 webauthn-authenticator-rs = { version = "0.6.2", features = ["softpasskey"] }

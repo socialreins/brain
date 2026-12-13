@@ -1,4 +1,4 @@
-//! The routes that Laravel answers. Everything not listed here goes to the old router.
+//! The routes Laravel answers: the few written by hand here, and the tables of the controllers.
 //!
 //! No session, no CSRF check and no `/api` prefix: these are brain's own paths, with brain's own
 //! JSON shapes (`routing.routes`, not `web` or `api`). The handlers use brain's own database pool
@@ -48,8 +48,8 @@ const HAND_MOVED: &[(&str, &str)] = &[
     ("GET", "/v1/api-tokens"),
 ];
 
-/// Every route Laravel answers, as (method, path), in the front router (`app::compose`): other
-/// methods of the same path, and every other path, stay with the old router.
+/// Every route, as (method, path), in brain's router (`app::compose`). Any other method of one of these
+/// paths is a `405`, and any other path a `404`.
 pub fn all() -> Vec<(String, &'static str)> {
     let hand = HAND_MOVED.iter().map(|(m, p)| ((*m).to_owned(), *p));
     let tables = table::moved()
@@ -58,7 +58,7 @@ pub fn all() -> Vec<(String, &'static str)> {
     hand.chain(tables).collect()
 }
 
-/// A moved route from a controller's table: Laravel routes it, the old handler answers it.
+/// A route from a controller's table: Laravel routes it, the controller's handler answers it.
 fn register(route: &mut Router, moved: table::Route) {
     let methods = [moved.method.clone()];
     let path = moved.path;

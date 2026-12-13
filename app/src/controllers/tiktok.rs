@@ -9,8 +9,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::get,
-    Json, Router,
+    Json,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{DateTime, Duration, Utc};
@@ -304,12 +303,6 @@ async fn creator(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>) ->
 
 pub fn api() -> OpenApiRouter<AppState> {
     OpenApiRouter::new().routes(routes!(creator))
-}
-
-pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/connections/tiktok/redirect", get(start))
-        .route("/connect/tiktok/callback", get(callback))
 }
 
 /// The routes of this file that Laravel's router answers (`table`).

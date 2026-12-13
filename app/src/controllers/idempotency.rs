@@ -15,7 +15,6 @@ use axum::{
     body::{to_bytes, Body},
     extract::{Path, Request, State},
     http::{header, HeaderValue, Method, StatusCode},
-    middleware::Next,
     response::{IntoResponse, Response},
     Json,
 };
@@ -81,11 +80,6 @@ fn stores(method: &Method, path: &str) -> bool {
     let path = path.strip_prefix("/v1").unwrap_or(path);
     !((method == Method::POST && (path == "/api-tokens" || path == "/review-links"))
         || (method == Method::PUT && path == "/team/webhook"))
-}
-
-/// The `/v1` middleware.
-pub async fn layer(State(app): State<AppState>, req: Request, next: Next) -> Response {
-    run(&app, req, move |req| async move { next.run(req).await }).await
 }
 
 /// The middleware itself, for a caller that has no `Next`: the Laravel front calls it around a

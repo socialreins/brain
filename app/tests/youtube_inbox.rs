@@ -22,8 +22,8 @@ use sea_orm::{
 use serde_json::{json, Value};
 use serial_test::serial;
 use socialreins_brain::{
-    config::Config, connect, connectors::youtube::YouTube, controllers, models::magic_links,
-    state::AppState, youtube_inbox,
+    config::Config, connect, connectors::youtube::YouTube, models::magic_links, state::AppState,
+    youtube_inbox,
 };
 use socialreins_core::token;
 use uuid::Uuid;
@@ -186,7 +186,10 @@ async fn env(billing: bool) -> Env {
     .await
     .unwrap();
     let state = AppState::new(db.clone(), &config);
-    let s = TestServer::new(controllers::router(state.clone(), &config));
+    let s = TestServer::new(socialreins_brain_laravel::app::front_blocking(
+        state.clone(),
+        &config,
+    ));
     let email = format!("{}@example.com", Uuid::now_v7());
     let secret = token::new();
     let b = token::new().into_bytes();

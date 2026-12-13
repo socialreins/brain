@@ -5,7 +5,7 @@ use chrono::{Duration, Utc};
 use sea_orm::{ActiveValue::Set, ConnectionTrait, DatabaseConnection, EntityTrait};
 use serde_json::{json, Value};
 use serial_test::serial;
-use socialreins_brain::{config::Config, connect, controllers, state::AppState};
+use socialreins_brain::{config::Config, connect, state::AppState};
 use socialreins_core::token;
 
 const WEB: &str = "http://localhost:3000";
@@ -14,7 +14,8 @@ const REDIRECT: &str = "https://claude.ai/api/mcp/auth_callback";
 async fn server() -> (TestServer, DatabaseConnection) {
     let config = Config::from_env().expect("DATABASE_URL must point at a test Postgres");
     let db = connect(&config).await.expect("database reachable");
-    let app = controllers::router(AppState::new(db.clone(), &config), &config);
+    let app =
+        socialreins_brain_laravel::app::front_blocking(AppState::new(db.clone(), &config), &config);
     (TestServer::new(app), db)
 }
 

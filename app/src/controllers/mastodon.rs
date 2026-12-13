@@ -14,8 +14,6 @@ use axum::{
     extract::{Query, State},
     http::HeaderMap,
     response::Response,
-    routing::get,
-    Router,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::Utc;
@@ -412,12 +410,6 @@ pub async fn refresh_limits(app: &AppState) -> Result<u64, DbErr> {
     }
     lock.commit().await?;
     Ok(done)
-}
-
-pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/connections/mastodon/redirect", get(start))
-        .route("/connect/mastodon/callback", get(callback))
 }
 
 /// The routes of this file that Laravel's router answers (`table`).

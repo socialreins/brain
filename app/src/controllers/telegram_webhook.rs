@@ -10,8 +10,6 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::post,
-    Router,
 };
 use sea_orm::EntityTrait;
 use serde_json::Value;
@@ -68,12 +66,6 @@ async fn receive(
         Ok(()) => StatusCode::OK.into_response(),
         Err(e) => internal(e, "telegram webhook"),
     }
-}
-
-pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/webhooks/telegram/{account_id}", post(receive))
-        .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY_BYTES))
 }
 
 /// The routes of this file that Laravel's router answers (`table`).

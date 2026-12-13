@@ -11,8 +11,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::get,
-    Json, Router,
+    Json,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{DateTime, Duration, Utc};
@@ -473,12 +472,6 @@ async fn set_default(
 
 pub fn api() -> OpenApiRouter<AppState> {
     OpenApiRouter::new().routes(routes!(boards, set_default))
-}
-
-pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/connections/pinterest/redirect", get(start))
-        .route("/connect/pinterest/callback", get(callback))
 }
 
 /// The routes of this file that Laravel's router answers (`table`).

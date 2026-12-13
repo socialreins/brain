@@ -8,8 +8,7 @@ use axum::{
     extract::{Form, FromRequest, FromRequestParts, Path, Request, State},
     http::{header, request::Parts, HeaderMap, StatusCode},
     response::{Html, IntoResponse, Redirect, Response},
-    routing::{get, post},
-    Json, Router,
+    Json,
 };
 use chrono::{Duration, Utc};
 use sea_orm::{
@@ -841,11 +840,8 @@ pub(crate) fn user_json(app: &AppState, user: &users::Model) -> Json<serde_json:
 /// it also becomes the user's current team, so the web app's old addresses lead to the team
 /// opened last. `?team=` does not switch: another site can send a browser to a link, but only
 /// the web app's origins may send the header.
-async fn me(State(app): State<AppState>, headers: HeaderMap, t: teams::InTeam) -> Response {
-    me_response(&app, &headers, &t).await
-}
-
-/// The answer of `GET /auth/me`, shared by the old route and the Laravel one.
+///
+/// The answer of `GET /auth/me`.
 pub async fn me_response(app: &AppState, headers: &HeaderMap, t: &teams::InTeam) -> Response {
     let user = &t.current.0;
     if headers.contains_key(teams::TEAM_HEADER) && user.current_team_id != Some(t.team.id) {
@@ -959,16 +955,6 @@ async fn logout(_: FromWeb, State(app): State<AppState>, headers: HeaderMap) -> 
     }
     let clear = cookie(&app, "", 0);
     (StatusCode::NO_CONTENT, [(header::SET_COOKIE, clear)]).into_response()
-}
-
-pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/auth/link", post(request_link))
-        .route("/auth/link/me", post(request_own_link))
-        .route("/auth/magic", post(redeem))
-        .route("/auth/magic/{token}", get(confirm_page))
-        .route("/auth/me", get(me))
-        .route("/auth/logout", post(logout))
 }
 
 /// The routes of this file that Laravel's router answers (`table`).

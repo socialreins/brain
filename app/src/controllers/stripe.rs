@@ -8,8 +8,7 @@ use axum::{
     extract::State,
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::post,
-    Json, Router,
+    Json,
 };
 use chrono::{DateTime, Utc};
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
@@ -1010,12 +1009,6 @@ async fn receive(State(app): State<AppState>, headers: HeaderMap, body: Bytes) -
         }
         Err(e) => internal(e, "stripe webhook"),
     }
-}
-
-pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/webhooks/stripe", post(receive))
-        .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY_BYTES))
 }
 
 /// The routes of this file that Laravel's router answers (`table`).

@@ -11,8 +11,7 @@ use axum::{
     extract::{Query, State},
     http::{header, HeaderMap, StatusCode},
     response::{AppendHeaders, IntoResponse, Redirect, Response},
-    routing::get,
-    Json, Router,
+    Json,
 };
 use chrono::{Duration, Utc};
 use sea_orm::{
@@ -327,13 +326,6 @@ async fn callback(
         Redirect::to(&to),
     )
         .into_response()
-}
-
-pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/auth/providers", get(providers))
-        .route("/auth/google/start", get(start))
-        .route("/auth/google/callback", get(callback))
 }
 
 /// The routes of this file that Laravel's router answers (`table`).

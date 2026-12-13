@@ -10,8 +10,6 @@ use axum::{
     extract::{Query, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::get,
-    Router,
 };
 use serde_json::Value;
 
@@ -66,12 +64,6 @@ async fn receive(State(app): State<AppState>, headers: HeaderMap, body: Bytes) -
         Ok(_) => StatusCode::OK.into_response(),
         Err(e) => internal(e, "threads webhook"),
     }
-}
-
-pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/webhooks/threads", get(verify).post(receive))
-        .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY_BYTES))
 }
 
 /// The routes of this file that Laravel's router answers (`table`).

@@ -1,5 +1,5 @@
-//! The front router: moved paths are answered by Laravel (through its own database layer), every
-//! other path by the old brain router, unchanged. Needs the test database (`DATABASE_URL`) and
+//! Brain's router: every route is answered by Laravel (through its own database layer), and a path or
+//! method without a route gets a bare 404 or 405. Needs the test database (`DATABASE_URL`) and
 //! `ENCRYPTION_KEY`, as brain's own tests do.
 use std::time::Duration;
 
@@ -13,7 +13,6 @@ async fn server() -> TestServer {
         .await
         .expect("database");
     let state = AppState::new(db, &config);
-    let old = controllers::router(state.clone(), &config);
     let laravel = app::configure(state.clone(), &config.brain_url)
         .with_env(
             "DB_URL",
@@ -21,11 +20,11 @@ async fn server() -> TestServer {
         )
         .create();
     laravel.boot().await.expect("laravel boots");
-    TestServer::new(app::compose(old, laravel.into_router(), state))
+    TestServer::new(app::compose(laravel.into_router(), state))
 }
 
 #[tokio::test]
-async fn moved_paths_are_answered_by_laravel_and_the_rest_by_the_old_router() {
+async fn paths_are_answered_by_laravel_and_the_rest_are_not_found() {
     let s = server().await;
     let health = s.get("/health").await;
     health.assert_status_ok();
@@ -33,14 +32,14 @@ async fn moved_paths_are_answered_by_laravel_and_the_rest_by_the_old_router() {
     let version = s.get("/version").await;
     version.assert_status_ok();
     assert!(version.json::<serde_json::Value>()["commit"].is_string());
-    // Not moved: the old router answers, with its own 401 and its own 404.
+    // Brain's own 401, and a 404 for a path that is no route.
     assert_eq!(s.get("/v1/me").await.status_code(), 401);
     assert_eq!(s.get("/nope").await.status_code(), 404);
     s.get("/robots.txt").await.assert_status_ok();
 }
 
-/// Laravel puts an `x-request-id` on every answer it gives; the old router never does. So the header
-/// says which of the two answered, and the routes moved so far must carry it.
+/// Laravel puts an `x-request-id` on every answer it gives; the bare 404 and 405 of a path without a
+/// route carry none. So the header says a route is Laravel's.
 #[tokio::test]
 async fn the_moved_routes_are_answered_by_laravel() {
     let s = server().await;
@@ -67,10 +66,10 @@ async fn the_moved_routes_are_answered_by_laravel() {
         assert_eq!(res.status_code(), status, "{path}");
         assert!(
             res.headers().get("x-request-id").is_some(),
-            "{path} was answered by the old router"
+            "{path} was not answered by a route"
         );
     }
-    // A route moves per method: PUT /auth/me is not a route, and the old router says so.
+    // A route is per method: PUT /auth/me is not one, and the answer is a bare 405.
     let put = s.put("/auth/me").await;
     assert_eq!(put.status_code(), 405);
     assert!(put.headers().get("x-request-id").is_none());
@@ -86,12 +85,11 @@ async fn laravel_paths_answer_to_any_host_in_production() {
         .await
         .expect("database");
     let state = AppState::new(db, &config);
-    let old = controllers::router(state.clone(), &config);
     let laravel = app::configure(state.clone(), "https://brain.socialreins.com")
         .with_env("APP_ENV", "production")
         .create();
     laravel.boot().await.expect("laravel boots");
-    let s = TestServer::new(app::compose(old, laravel.into_router(), state));
+    let s = TestServer::new(app::compose(laravel.into_router(), state));
     for host in [
         "brain.socialreins.com",
         "healthcheck.railway.app",
@@ -447,7 +445,7 @@ async fn the_table_routes_are_answered_by_laravel() {
             .await;
         assert!(
             res.headers().get("x-request-id").is_some(),
-            "{method} {path} was answered by the old router ({})",
+            "{method} {path} was not answered by a route ({})",
             res.status_code()
         );
     }
@@ -480,8 +478,8 @@ async fn the_table_is_what_this_file_expects() {
     assert_eq!(in_table, expected);
 }
 
-/// Every operation the OpenAPI document lists is answered by Laravel: a documented route that
-/// is not in a controller's table (`controllers::table`) is still on the old router.
+/// Every operation the OpenAPI document lists has a route: a documented route that
+/// is not in a controller's table (`controllers::table`) has no route.
 #[tokio::test]
 async fn every_documented_route_is_answered_by_laravel() {
     use utoipa::openapi::path::PathItem;
@@ -524,7 +522,7 @@ async fn every_documented_route_is_answered_by_laravel() {
                 .await;
             assert!(
                 res.headers().get("x-request-id").is_some(),
-                "{method} {url} is documented but still on the old router"
+                "{method} {url} is documented but has no route"
             );
         }
     }
@@ -552,4 +550,67 @@ async fn every_forwarded_address_has_its_own_limit_on_a_moved_route() {
             .await;
         assert_eq!(res.status_code(), 404, "caller {i}");
     }
+}
+
+/// What an unknown path and a wrong method answer, recorded from the old router before it was removed:
+/// a bare `404`, and a bare `405` that names the methods the path does take in `Allow`. (The old router
+/// answered `403` to a wrong method on an admin path, because its admin check ran before the method was
+/// matched, and listed methods of a neighbouring path in `Allow` for `/auth/me` and `/auth/terms`; both
+/// were accidents of how its routes were merged, and the exact answer here replaces them.)
+#[tokio::test]
+async fn unknown_paths_and_wrong_methods_answer_bare_404_and_405() {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let s = server().await;
+    for path in [
+        "/nope",
+        "/v1/nope",
+        "/auth/nope/x",
+        "/auth/me/",
+        "/v1/team/nope",
+    ] {
+        let res = s.get(path).await;
+        assert_eq!(res.status_code(), 404, "GET {path}");
+        assert_eq!(res.text(), "", "GET {path} has no body");
+        assert!(res.headers().get("allow").is_none(), "GET {path}");
+        assert_eq!(s.post(path).await.status_code(), 404, "POST {path}");
+    }
+
+    let mut takes: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (method, path) in socialreins_brain_laravel::moved_routes() {
+        let url = path
+            .split('/')
+            .map(|part| if part.starts_with('{') { "x" } else { part })
+            .collect::<Vec<_>>()
+            .join("/");
+        let methods = takes.entry(url).or_default();
+        if method == "GET" {
+            methods.insert("HEAD".into());
+        }
+        methods.insert(method);
+    }
+    assert!(takes.len() > 200, "{} paths", takes.len());
+    let mut checked = 0;
+    for (url, methods) in &takes {
+        // `/mcp` takes every method and says nothing else; a path with all five has no wrong one.
+        let Some(wrong) = ["PUT", "PATCH", "DELETE", "POST", "GET"]
+            .into_iter()
+            .find(|m| !methods.contains(*m))
+        else {
+            continue;
+        };
+        let res = s.method(wrong.parse().expect("method"), url).await;
+        assert_eq!(res.status_code(), 405, "{wrong} {url}");
+        assert_eq!(res.text(), "", "{wrong} {url} has no body");
+        let allow: BTreeSet<String> = res
+            .header("allow")
+            .to_str()
+            .expect("allow is text")
+            .split(',')
+            .map(|m| m.trim().to_owned())
+            .collect();
+        assert_eq!(&allow, methods, "{wrong} {url}");
+        checked += 1;
+    }
+    assert!(checked > 200, "only {checked} wrong methods checked");
 }

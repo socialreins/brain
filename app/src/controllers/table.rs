@@ -1,12 +1,10 @@
-//! The route table of the Laravel front (decision 0049): every route that has moved to Laravel's
-//! router, with the old handler it calls.
+//! The route table of brain (decision 0049): every route Laravel's router answers, with the handler it calls.
 //!
-//! Each controller lists its moved routes in a `table()` function (`Route::get("/posts", V1, list)`)
-//! and `moved()` collects them. The Laravel crate registers each one on its own router and calls
-//! [`Route::call`]. `call` puts back what the old router put around the handler, so the answer is the
-//! same byte for byte: the body limit, the `/v1` prefix the old `nest` stripped, the idempotency
-//! middleware and the catch-panic layer inside it. A route leaves the old router when its entry is here
-//! and the old router is deleted once every entry is.
+//! Each controller lists its routes in a `table()` function (`Route::get("/posts", V1, list)`) and
+//! `moved()` collects them. The Laravel crate registers each one on its own router and calls
+//! [`Route::call`], which puts around the handler what every route has: the body limit, the `/v1`
+//! prefix (a handler is written for the path without it), the idempotency middleware and the
+//! catch-panic layer inside it.
 use std::{convert::Infallible, future::Future, panic::AssertUnwindSafe, pin::Pin, sync::Arc};
 
 use axum::{
@@ -24,7 +22,7 @@ use crate::state::AppState;
 type Call =
     dyn Fn(AppState, Request) -> Pin<Box<dyn Future<Output = Response> + Send>> + Send + Sync;
 
-/// What the old router put around a route's handler.
+/// What is put around a route's handler.
 #[derive(Clone, Copy, Debug)]
 pub enum Flow {
     /// Under `/v1`: the prefix is stripped before the handler sees the path (as `nest` did), the
@@ -126,12 +124,12 @@ impl Route {
         Self::new(Method::DELETE, path, flow, handler)
     }
 
-    /// Runs the handler for `req`, with what the old router put around it.
+    /// Runs the handler for `req`, with what is put around it.
     pub async fn call(&self, state: AppState, req: Request) -> Response {
         let limit = match self.flow {
             Flow::Plain { limit } | Flow::V1 { limit } => limit,
         };
-        // The same layer the old router used, so a handler's `Json` and `Bytes` read the same limit.
+        // The layer itself (not an extension), so a handler's `Json` and `Bytes` read this limit.
         let route = self.clone();
         let service = ServiceBuilder::new()
             .layer(DefaultBodyLimit::max(limit))

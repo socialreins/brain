@@ -6,17 +6,12 @@
 //! set scope and revocation are unchanged); the header wins when both are sent. A token in an
 //! address is more likely to be kept than a header, so `logged_path` keeps it out of brain's log.
 use axum::{
-    extract::{Request, State},
+    extract::Request,
     http::{header, HeaderValue, StatusCode},
-    middleware::Next,
     response::Response,
 };
 
 use crate::{controllers::api_tokens::Actor, state::AppState};
-
-pub async fn layer(State(app): State<AppState>, req: Request, next: Next) -> Response {
-    run(&app, req, move |req| async move { next.run(req).await }).await
-}
 
 /// The layer itself, for a caller that has no `Next` (the route table, `mcp::table`).
 pub async fn run<F, Fut>(app: &AppState, mut req: Request, next: F) -> Response
