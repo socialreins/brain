@@ -335,3 +335,13 @@ pub fn routes() -> Router<AppState> {
         .route("/auth/google/start", get(start))
         .route("/auth/google/callback", get(callback))
 }
+
+/// The routes of this file that Laravel's router answers (`table`).
+pub fn table() -> Vec<super::table::Route> {
+    use super::table::{Route, PLAIN};
+    vec![
+        Route::get("/auth/providers", PLAIN, providers),
+        Route::get("/auth/google/start", PLAIN, start),
+        Route::get("/auth/google/callback", PLAIN, callback),
+    ]
+}

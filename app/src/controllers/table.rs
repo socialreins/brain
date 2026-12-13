@@ -43,6 +43,11 @@ pub const PLAIN: Flow = Flow::Plain {
     limit: super::MAX_BODY_BYTES,
 };
 
+/// Outside `/v1` on a route with no body limit layer of its own: axum'"'"'s own default of 2 MiB (webhooks, connect pages, media).
+pub const OPEN: Flow = Flow::Plain {
+    limit: 2 * 1024 * 1024,
+};
+
 /// Outside `/v1` with a body limit of its own.
 pub const fn plain(limit: usize) -> Flow {
     Flow::Plain { limit }
@@ -217,6 +222,18 @@ pub fn moved() -> Vec<Route> {
         super::telegram::table(),
         super::uploads::table(),
         super::auth::table(),
+        super::google::table(),
+        super::review_login::table(),
+        super::passkeys::table(),
+        super::threads::table(),
+        super::linkedin::table(),
+        super::youtube::table(),
+        super::mastodon::table(),
+        super::meta_webhook::table(),
+        super::threads_webhook::table(),
+        super::telegram_webhook::table(),
+        super::media::table(),
+        super::x::table(),
     ]
     .concat()
 }

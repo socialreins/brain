@@ -192,3 +192,12 @@ pub fn routes() -> Router<AppState> {
         .route("/connections/threads/redirect", get(start))
         .route("/connect/threads/callback", get(callback))
 }
+
+/// The routes of this file that Laravel's router answers (`table`).
+pub fn table() -> Vec<super::table::Route> {
+    use super::table::{Route, OPEN};
+    vec![
+        Route::get("/connections/threads/redirect", OPEN, start),
+        Route::get("/connect/threads/callback", OPEN, callback),
+    ]
+}

@@ -70,9 +70,9 @@ async fn the_moved_routes_are_answered_by_laravel() {
             "{path} was answered by the old router"
         );
     }
-    // Not moved yet: still the old router (the sign-in routes move last).
+    // Not moved yet: still the old router (the MCP sign-in routes move last).
     assert!(
-        s.post("/auth/link")
+        s.get("/oauth/clients/x")
             .await
             .headers()
             .get("x-request-id")
@@ -387,6 +387,45 @@ const TABLE_ROUTES: &[(&str, &str)] = &[
     ("POST", "/v1/uploads"),
     ("PATCH", "/auth/me"),
     ("POST", "/auth/terms"),
+    ("POST", "/auth/link"),
+    ("POST", "/auth/link/me"),
+    ("POST", "/auth/magic"),
+    ("GET", "/auth/magic/x"),
+    ("POST", "/auth/logout"),
+    ("GET", "/auth/providers"),
+    ("GET", "/auth/google/start"),
+    ("GET", "/auth/google/callback"),
+    ("GET", "/review-login/x"),
+    ("GET", "/auth/passkeys"),
+    ("DELETE", "/auth/passkeys/x"),
+    ("POST", "/auth/passkeys/register/start"),
+    ("POST", "/auth/passkeys/register/finish"),
+    ("POST", "/auth/passkeys/login/start"),
+    ("POST", "/auth/passkeys/login/finish"),
+    ("GET", "/connections/threads/redirect"),
+    ("GET", "/connect/threads/callback"),
+    ("GET", "/connections/linkedin/redirect"),
+    ("GET", "/connect/linkedin/callback"),
+    ("GET", "/connections/youtube/redirect"),
+    ("GET", "/connect/youtube/callback"),
+    ("GET", "/connections/pinterest/redirect"),
+    ("GET", "/connect/pinterest/callback"),
+    ("GET", "/connections/mastodon/redirect"),
+    ("GET", "/connect/mastodon/callback"),
+    ("GET", "/connections/tiktok/redirect"),
+    ("GET", "/connect/tiktok/callback"),
+    ("GET", "/connections/x/redirect"),
+    ("GET", "/connect/x/callback"),
+    ("GET", "/connections/meta/redirect"),
+    ("GET", "/connect/meta/callback"),
+    ("GET", "/webhooks/meta"),
+    ("POST", "/webhooks/meta"),
+    ("GET", "/webhooks/threads"),
+    ("POST", "/webhooks/threads"),
+    ("POST", "/webhooks/telegram/x"),
+    ("POST", "/webhooks/stripe"),
+    ("GET", "/media/x"),
+    ("GET", "/pictures/x"),
 ];
 
 #[tokio::test]

@@ -186,6 +186,15 @@ pub fn routes() -> Router<AppState> {
         .route("/pictures/{name}", get(picture))
 }
 
+/// The routes of this file that Laravel's router answers (`table`).
+pub fn table() -> Vec<super::table::Route> {
+    use super::table::{Route, OPEN};
+    vec![
+        Route::get("/media/{name}", OPEN, serve),
+        Route::get("/pictures/{name}", OPEN, picture),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::byte_range;

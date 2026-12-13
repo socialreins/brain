@@ -419,3 +419,12 @@ pub fn routes() -> Router<AppState> {
         .route("/connections/mastodon/redirect", get(start))
         .route("/connect/mastodon/callback", get(callback))
 }
+
+/// The routes of this file that Laravel's router answers (`table`).
+pub fn table() -> Vec<super::table::Route> {
+    use super::table::{Route, OPEN};
+    vec![
+        Route::get("/connections/mastodon/redirect", OPEN, start),
+        Route::get("/connect/mastodon/callback", OPEN, callback),
+    ]
+}

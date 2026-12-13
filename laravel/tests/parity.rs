@@ -88,6 +88,11 @@ fn masked(text: &str) -> String {
     let code = Regex::new(r#""code":"[a-z0-9]{6}""#).expect("regex");
     let text = code.replace_all(text, r#""code":"<code>""#);
     // Numbers that count up across the whole database (an inbox's number).
+    // A passkey challenge and the user handle it names are random.
+    let challenge = Regex::new(r#""challenge":"[^"]+""#).expect("regex");
+    let text = challenge.replace_all(&text, r#""challenge":"<c>""#);
+    let handle = Regex::new(r#""user":\{"id":"[^"]+""#).expect("regex");
+    let text = handle.replace_all(&text, r#""user":{"id":"<h>""#);
     let number = Regex::new(r#""number":\d+"#).expect("regex");
     let text = number.replace_all(&text, r#""number":<n>"#);
     let text = uuid.replace_all(&text, "<uuid>");
@@ -140,7 +145,10 @@ async fn every_moved_route_answers_as_the_old_router_does() {
     // validation on the empty body) leaves them as they were.
     let (cookie_old, cookie_front) = (signed_in(&old, &db).await, signed_in(&front, &db).await);
     let mut compared = 0;
-    for (method, path) in moved_routes() {
+    // Signing out ends the signed-in user's session: it goes last.
+    let mut routes = moved_routes();
+    routes.sort_by_key(|(_, path)| *path == "/auth/logout");
+    for (method, path) in routes {
         // A GET of /health or /version is the same too, but the version differs by build.
         if path == "/version" || path == "/openapi.json" {
             continue;

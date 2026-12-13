@@ -513,10 +513,12 @@ pub fn api() -> OpenApiRouter<AppState> {
 
 /// The routes of this file that Laravel's router answers (`table`).
 pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, V1};
+    use super::table::{Route, OPEN, V1};
     vec![
         Route::get("/v1/connections/meta/pick", V1, choices),
         Route::post("/v1/connections/meta/pick", V1, pick),
         Route::delete("/v1/connections/meta/pick", V1, cancel),
+        Route::get("/connections/meta/redirect", OPEN, start),
+        Route::get("/connect/meta/callback", OPEN, callback),
     ]
 }

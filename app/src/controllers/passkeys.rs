@@ -346,3 +346,36 @@ pub fn routes() -> Router<AppState> {
         .route("/auth/passkeys/login/start", post(login_start))
         .route("/auth/passkeys/login/finish", post(login_finish))
 }
+
+/// The routes of this file that Laravel's router answers (`table`).
+pub fn table() -> Vec<super::table::Route> {
+    use super::table::{plain, Route};
+    vec![
+        Route::get("/auth/passkeys", plain(super::MAX_PASSKEY_BODY_BYTES), list),
+        Route::delete(
+            "/auth/passkeys/{id}",
+            plain(super::MAX_PASSKEY_BODY_BYTES),
+            remove,
+        ),
+        Route::post(
+            "/auth/passkeys/register/start",
+            plain(super::MAX_PASSKEY_BODY_BYTES),
+            register_start,
+        ),
+        Route::post(
+            "/auth/passkeys/register/finish",
+            plain(super::MAX_PASSKEY_BODY_BYTES),
+            register_finish,
+        ),
+        Route::post(
+            "/auth/passkeys/login/start",
+            plain(super::MAX_PASSKEY_BODY_BYTES),
+            login_start,
+        ),
+        Route::post(
+            "/auth/passkeys/login/finish",
+            plain(super::MAX_PASSKEY_BODY_BYTES),
+            login_finish,
+        ),
+    ]
+}

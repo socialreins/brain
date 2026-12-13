@@ -977,5 +977,10 @@ pub fn table() -> Vec<super::table::Route> {
     vec![
         Route::patch("/auth/me", PLAIN, rename),
         Route::post("/auth/terms", PLAIN, accept_terms),
+        Route::post("/auth/link", PLAIN, request_link),
+        Route::post("/auth/link/me", PLAIN, request_own_link),
+        Route::post("/auth/magic", PLAIN, redeem),
+        Route::get("/auth/magic/{token}", PLAIN, confirm_page),
+        Route::post("/auth/logout", PLAIN, logout),
     ]
 }

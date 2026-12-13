@@ -483,9 +483,11 @@ pub fn routes() -> Router<AppState> {
 
 /// The routes of this file that Laravel's router answers (`table`).
 pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, V1};
+    use super::table::{Route, OPEN, V1};
     vec![
         Route::get("/v1/connections/{id}/pinterest/boards", V1, boards),
         Route::put("/v1/connections/{id}/pinterest", V1, set_default),
+        Route::get("/connections/pinterest/redirect", OPEN, start),
+        Route::get("/connect/pinterest/callback", OPEN, callback),
     ]
 }

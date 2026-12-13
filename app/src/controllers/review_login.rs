@@ -146,3 +146,9 @@ pub async fn close(db: &sea_orm::DatabaseConnection) -> Result<(), sea_orm::DbEr
 pub fn routes() -> Router<AppState> {
     Router::new().route("/review-login/{token}", get(review_login))
 }
+
+/// The routes of this file that Laravel's router answers (`table`).
+pub fn table() -> Vec<super::table::Route> {
+    use super::table::{Route, PLAIN};
+    vec![Route::get("/review-login/{token}", PLAIN, review_login)]
+}

@@ -230,3 +230,12 @@ pub fn routes() -> Router<AppState> {
         .route("/connections/linkedin/redirect", get(start))
         .route("/connect/linkedin/callback", get(callback))
 }
+
+/// The routes of this file that Laravel's router answers (`table`).
+pub fn table() -> Vec<super::table::Route> {
+    use super::table::{Route, OPEN};
+    vec![
+        Route::get("/connections/linkedin/redirect", OPEN, start),
+        Route::get("/connect/linkedin/callback", OPEN, callback),
+    ]
+}
