@@ -1364,6 +1364,8 @@ Port 5432 taken? Run `PG_PORT=55433 docker compose up -d postgres` and use that 
 | `INBOX_RETENTION_DAYS` | no | `365` (0 keeps every inbox item, else 1 to 3650). How long inbox items are kept: a daily job deletes items created longer ago than this, in batches of 1000, with their replies and automation runs. Contacts, their tags and notes, posts and media stay (see "Inbox retention") |
 | `TEAM_STORAGE_BYTES` | no | `5368709120` (5 GiB), `0` for unlimited, at most `1099511627776` (1 TiB). The uploads a team may keep on top of the 200-file cap: past it a new upload is refused (`413 storage_limit` with `used` and `budget`), never the stored ones. One file is still capped by `MEDIA_MAX_BYTES`; a larger video goes in as a link. An admin may set a different budget for one team in the console (`PUT /v1/admin/teams/{id}/storage-budget`, `null` back to this) |
 | `CONTACT_TO` | no | Turn on `POST /v1/contact`, which mails each message to this address (Reply-To: the sender). Off when unset |
+| `ANTHROPIC_API_KEY` | no | The server's own key for AI (reply suggestions, AI steps in automations), for teams that use "SocialReins AI" in place of their own key. Or set it in the admin panel (Admin console, AI): it works at once with no restart |
+| `AI_DAILY_CAP` | no | `200`. AI calls a team may use a day on `ANTHROPIC_API_KEY` while billing is off (0 is no cap, up to 100000). Or set it in the admin panel (AI) |
 
 ## App Review login
 
