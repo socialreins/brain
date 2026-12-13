@@ -87,9 +87,9 @@ jobs:
       - run: cargo test -p socialreins-brain-laravel
 
   # Line coverage of the Laravel crate and the controllers, measured by running the whole suite under
-  # instrumentation (decision 0049). A report, not a gate: it prints the numbers in the job summary and
-  # keeps the json. Lines run say little by themselves, so read them with the tests: the request suite
-  # asserts status, JSON bodies and rows.
+  # instrumentation (decisions 0049 and 0051). A gate: every part must stay at or above its floor in
+  # .github/coverage-floor.json. Lines run say little by themselves, so read them with the tests: the
+  # request suite asserts status, JSON bodies and rows.
   coverage:
     needs: lint
     runs-on: ubuntu-latest
@@ -122,24 +122,33 @@ jobs:
       # The report covers the whole workspace (the controllers live in `app`), not only the package that ran.
       - name: Write the report
         run: cargo llvm-cov report --workspace --json --summary-only --output-path coverage.json
-      - name: Report
+      # The floors live in .github/coverage-floor.json: one per part (the workspace, and each area once it
+      # has moved, decision 0051). The job fails when a part is below its floor and prints every part.
+      # Raise a floor in the PR that earns it; never lower one without saying why in the PR.
+      - name: Report and gate
         run: |
-          pct() { # name, path regex
-            jq -r --arg name "$1" --arg re "$2" '
-              [.data[0].files[] | select(.filename | test($re)) | .summary.lines] as $l
-              | ($l | map(.count) | add // 0) as $n | ($l | map(.covered) | add // 0) as $c
-              | "| \($name) | \($c) / \($n) | \(if $n == 0 then 0 else ($c * 1000 / $n | round / 10) end)% |"' coverage.json
-          }
+          fail=0
           {
             echo "### Line coverage"
-            echo "| Part | Lines run | Cover |"
-            echo "|---|---|---|"
-            pct "laravel crate (laravel/src)" '/laravel/src/'
-            pct "route tables (controllers/table.rs)" '/controllers/table\.rs$'
-            pct "all controllers (app/src/controllers)" '/app/src/controllers/'
-            pct "whole workspace" '/(app|laravel|crates)/'
+            echo "| Part | Lines run | Cover | Floor |"
+            echo "|---|---|---|---|"
           } | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          while IFS=$'\t' read -r name re min; do
+            row=$(jq -r --arg re "$re" '
+              [.data[0].files[] | select(.filename | test($re)) | .summary.lines] as $l
+              | ($l | map(.count) | add // 0) as $n | ($l | map(.covered) | add // 0) as $c
+              | "\($c) / \($n)\t\(if $n == 0 then 0 else ($c * 1000 / $n | round / 10) end)"' coverage.json)
+            lines=${row%%$'\t'*}; pct=${row##*$'\t'}
+            if awk -v p="$pct" -v m="$min" 'BEGIN { exit !(p + 0 < m + 0) }'; then
+              echo "| $name | $lines | **$pct%** | $min% (below the floor) |" | tee -a "$GITHUB_STEP_SUMMARY"
+              fail=1
+            else
+              echo "| $name | $lines | $pct% | $min% |" | tee -a "$GITHUB_STEP_SUMMARY"
+            fi
+          done < <(jq -r '.parts[] | [.name, .re, .min] | @tsv' .github/coverage-floor.json)
+          exit $fail
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage
           path: coverage.json

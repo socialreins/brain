@@ -5857,6 +5857,7 @@ dependencies = [
  "axum-test",
  "laravel-rust",
  "matchit",
+ "regex",
  "sea-orm",
  "serde_json",
  "socialreins-brain",

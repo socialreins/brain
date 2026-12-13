@@ -1,0 +1,1691 @@
+column account_archive_rows.archive_id uuid null=NO default=
+column account_archive_rows.rows jsonb null=NO default=
+column account_archive_rows.tbl text null=NO default=
+column account_archives.archived_at timestamptz null=NO default=now()
+column account_archives.expires_at timestamptz null=NO default=
+column account_archives.external_id text null=NO default=
+column account_archives.handle text null=YES default=
+column account_archives.id uuid null=NO default=
+column account_archives.provider text null=NO default=
+column account_archives.team_id uuid null=NO default=
+column account_deletions.deleted_at timestamptz null=NO default=now()
+column account_deletions.id int8 null=NO default=
+column account_deletions.subscriptions_cancelled int4 null=NO default=
+column account_deletions.teams_deleted int4 null=NO default=
+column account_deletions.teams_left int4 null=NO default=
+column ai_reply_examples.comment text null=NO default=
+column ai_reply_examples.created_at timestamptz null=NO default=now()
+column ai_reply_examples.edited bool null=YES default=
+column ai_reply_examples.id uuid null=NO default=
+column ai_reply_examples.inbox_item_id uuid null=NO default=
+column ai_reply_examples.platform text null=NO default=
+column ai_reply_examples.reply text null=YES default=
+column ai_reply_examples.sent_at timestamptz null=YES default=
+column ai_reply_examples.social_account_id uuid null=NO default=
+column ai_reply_examples.suggested jsonb null=NO default='[]'::jsonb
+column ai_reply_examples.team_id uuid null=NO default=
+column ai_reply_examples.via text null=NO default=
+column ai_reply_layers.created_at timestamptz null=NO default=now()
+column ai_reply_layers.extra_languages jsonb null=NO default='[]'::jsonb
+column ai_reply_layers.id uuid null=NO default=
+column ai_reply_layers.instructions text null=YES default=
+column ai_reply_layers.language text null=YES default=
+column ai_reply_layers.mode text null=YES default=
+column ai_reply_layers.rules jsonb null=NO default='[]'::jsonb
+column ai_reply_layers.rules_off jsonb null=NO default='[]'::jsonb
+column ai_reply_layers.setup_at timestamptz null=YES default=
+column ai_reply_layers.setup_by uuid null=YES default=
+column ai_reply_layers.social_set_id uuid null=YES default=
+column ai_reply_layers.team_id uuid null=NO default=
+column ai_reply_layers.updated_at timestamptz null=NO default=now()
+column ai_reply_learned_lines.created_at timestamptz null=NO default=now()
+column ai_reply_learned_lines.edited bool null=NO default=false
+column ai_reply_learned_lines.id uuid null=NO default=
+column ai_reply_learned_lines.layer_id uuid null=NO default=
+column ai_reply_learned_lines.pinned bool null=NO default=false
+column ai_reply_learned_lines.position int4 null=NO default=0
+column ai_reply_learned_lines.run_id uuid null=YES default=
+column ai_reply_learned_lines.state text null=NO default='active'::text
+column ai_reply_learned_lines.team_id uuid null=NO default=
+column ai_reply_learned_lines.text text null=NO default=
+column ai_reply_learned_lines.updated_at timestamptz null=NO default=now()
+column ai_reply_learned_lines.verdict text null=YES default=
+column ai_reply_learning_runs.batch_id uuid null=NO default=
+column ai_reply_learning_runs.changes jsonb null=NO default='{}'::jsonb
+column ai_reply_learning_runs.charged text null=YES default=
+column ai_reply_learning_runs.cost int4 null=NO default=0
+column ai_reply_learning_runs.created_by uuid null=YES default=
+column ai_reply_learning_runs.evidence jsonb null=NO default='{}'::jsonb
+column ai_reply_learning_runs.finished_at timestamptz null=YES default=
+column ai_reply_learning_runs.id uuid null=NO default=
+column ai_reply_learning_runs.input_tokens int4 null=YES default=
+column ai_reply_learning_runs.layer_id uuid null=NO default=
+column ai_reply_learning_runs.model text null=YES default=
+column ai_reply_learning_runs.output_tokens int4 null=YES default=
+column ai_reply_learning_runs.reason text null=YES default=
+column ai_reply_learning_runs.started_at timestamptz null=NO default=now()
+column ai_reply_learning_runs.status text null=NO default=
+column ai_reply_learning_runs.team_id uuid null=NO default=
+column ai_reply_learning_runs.trigger text null=NO default=
+column ai_reply_suggestion_sets.created_at timestamptz null=NO default=now()
+column ai_reply_suggestion_sets.feedback text null=YES default=
+column ai_reply_suggestion_sets.id uuid null=NO default=
+column ai_reply_suggestion_sets.inbox_item_id uuid null=NO default=
+column ai_reply_suggestion_sets.social_account_id uuid null=NO default=
+column ai_reply_suggestion_sets.suggested jsonb null=NO default=
+column ai_reply_suggestion_sets.team_id uuid null=NO default=
+column api_tokens.created_at timestamptz null=NO default=now()
+column api_tokens.created_by uuid null=YES default=
+column api_tokens.expires_at timestamptz null=YES default=
+column api_tokens.id uuid null=NO default=
+column api_tokens.last_used_at timestamptz null=YES default=
+column api_tokens.name text null=NO default=
+column api_tokens.prefix_hint text null=NO default=
+column api_tokens.read_only bool null=NO default=false
+column api_tokens.revoked_at timestamptz null=YES default=
+column api_tokens.social_set_id uuid null=YES default=
+column api_tokens.team_id uuid null=NO default=
+column api_tokens.token_hash text null=NO default=
+column app_settings.key text null=NO default=
+column app_settings.sealed bytea null=YES default=
+column app_settings.updated_at timestamptz null=NO default=now()
+column app_settings.updated_by uuid null=YES default=
+column app_settings.value text null=YES default=
+column automation_misses.automation_id uuid null=NO default=
+column automation_misses.created_at timestamptz null=NO default=now()
+column automation_misses.inbox_item_id uuid null=NO default=
+column automation_misses.reasons _text null=NO default=
+column automation_misses.team_id uuid null=NO default=
+column automation_runs.automation_id uuid null=NO default=
+column automation_runs.awaiting_reply bool null=NO default=false
+column automation_runs.created_at timestamptz null=NO default=now()
+column automation_runs.id uuid null=NO default=
+column automation_runs.inbox_item_id uuid null=NO default=
+column automation_runs.reason text null=YES default=
+column automation_runs.reply_item_id uuid null=YES default=
+column automation_runs.results jsonb null=NO default='[]'::jsonb
+column automation_runs.resume_at timestamptz null=YES default=
+column automation_runs.retries int4 null=NO default=0
+column automation_runs.retry_paid bool null=NO default=false
+column automation_runs.status text null=NO default=
+column automation_runs.step_index int4 null=YES default=
+column automation_runs.steps_hash text null=YES default=
+column automation_runs.team_id uuid null=NO default=
+column automation_runs.updated_at timestamptz null=NO default=now()
+column automations.actions jsonb null=NO default=
+column automations.activated_at timestamptz null=NO default=now()
+column automations.active bool null=NO default=true
+column automations.conditions jsonb null=NO default='{}'::jsonb
+column automations.cooldown_minutes int4 null=YES default=
+column automations.created_at timestamptz null=NO default=now()
+column automations.created_by uuid null=YES default=
+column automations.daily_cap int4 null=YES default=
+column automations.fallback_public_reply text null=YES default=
+column automations.id uuid null=NO default=
+column automations.name text null=NO default=
+column automations.number int8 null=NO default=
+column automations.steps jsonb null=YES default=
+column automations.team_id uuid null=NO default=
+column automations.trigger text null=NO default=
+column automations.updated_at timestamptz null=NO default=now()
+column bio_handle_history.handle text null=NO default=
+column bio_handle_history.moved_to text null=YES default=
+column bio_handle_history.released_at timestamptz null=NO default=now()
+column bio_handle_history.team_id uuid null=NO default=
+column bio_links.clicks int8 null=NO default=0
+column bio_links.created_at timestamptz null=NO default=now()
+column bio_links.enabled bool null=NO default=true
+column bio_links.id uuid null=NO default=
+column bio_links.image_url text null=YES default=
+column bio_links.label text null=NO default=
+column bio_links.page_id uuid null=NO default=
+column bio_links.position int4 null=NO default=
+column bio_links.updated_at timestamptz null=NO default=now()
+column bio_links.url text null=NO default=
+column bio_pages.avatar_url text null=YES default=
+column bio_pages.bio text null=NO default=''::text
+column bio_pages.created_at timestamptz null=NO default=now()
+column bio_pages.enabled bool null=NO default=false
+column bio_pages.handle text null=NO default=
+column bio_pages.id uuid null=NO default=
+column bio_pages.social_set_id uuid null=NO default=
+column bio_pages.team_id uuid null=NO default=
+column bio_pages.title text null=NO default=
+column bio_pages.updated_at timestamptz null=NO default=now()
+column broadcast_recipients.broadcast_id uuid null=NO default=
+column broadcast_recipients.contact_id uuid null=YES default=
+column broadcast_recipients.id uuid null=NO default=
+column broadcast_recipients.reason text null=YES default=
+column broadcast_recipients.status text null=NO default='pending'::text
+column broadcast_recipients.updated_at timestamptz null=NO default=now()
+column broadcasts.created_at timestamptz null=NO default=now()
+column broadcasts.created_by uuid null=YES default=
+column broadcasts.finished_at timestamptz null=YES default=
+column broadcasts.id uuid null=NO default=
+column broadcasts.name text null=NO default=
+column broadcasts.number int8 null=NO default=
+column broadcasts.pause_reason text null=YES default=
+column broadcasts.platform text null=YES default=
+column broadcasts.resumed_at timestamptz null=YES default=
+column broadcasts.started_at timestamptz null=YES default=
+column broadcasts.status text null=NO default='draft'::text
+column broadcasts.tag text null=NO default=
+column broadcasts.team_id uuid null=NO default=
+column broadcasts.text text null=NO default=
+column chat_approval_rounds.post_id uuid null=NO default=
+column chat_approval_rounds.round int4 null=NO default=
+column chat_approval_rounds.waiting bool null=NO default=
+column chat_channels.created_at timestamptz null=NO default=now()
+column chat_channels.created_by uuid null=YES default=
+column chat_channels.dead_at timestamptz null=YES default=
+column chat_channels.events _text null=NO default='{}'::text[]
+column chat_channels.host text null=NO default=
+column chat_channels.id uuid null=NO default=
+column chat_channels.kind text null=NO default=
+column chat_channels.last4 text null=NO default=
+column chat_channels.name text null=NO default=
+column chat_channels.snippets bool null=NO default=false
+column chat_channels.team_id uuid null=NO default=
+column chat_channels.updated_at timestamptz null=NO default=now()
+column chat_channels.url bytea null=NO default=
+column chat_deliveries.attempts int4 null=NO default=0
+column chat_deliveries.channel_id uuid null=NO default=
+column chat_deliveries.created_at timestamptz null=NO default=now()
+column chat_deliveries.dedupe_key text null=NO default=
+column chat_deliveries.delivered_at timestamptz null=YES default=
+column chat_deliveries.event text null=NO default=
+column chat_deliveries.id uuid null=NO default=
+column chat_deliveries.last_error text null=YES default=
+column chat_deliveries.last_status int4 null=YES default=
+column chat_deliveries.next_attempt_at timestamptz null=NO default=now()
+column chat_deliveries.payload jsonb null=NO default=
+column contact_opt_outs.created_at timestamptz null=NO default=now()
+column contact_opt_outs.external_id text null=NO default=
+column contact_opt_outs.platform text null=NO default=
+column contact_opt_outs.team_id uuid null=NO default=
+column contact_tags.contact_id uuid null=NO default=
+column contact_tags.tag text null=NO default=
+column contacts.avatar_url text null=YES default=
+column contacts.display_name text null=YES default=
+column contacts.email text null=YES default=
+column contacts.external_id text null=NO default=
+column contacts.first_seen_at timestamptz null=NO default=
+column contacts.handle text null=YES default=
+column contacts.id uuid null=NO default=
+column contacts.last_broadcast_at timestamptz null=YES default=
+column contacts.last_seen_at timestamptz null=NO default=
+column contacts.notes text null=YES default=
+column contacts.number int8 null=NO default=
+column contacts.platform text null=NO default=
+column contacts.team_id uuid null=NO default=
+column credit_ledger.amount int8 null=NO default=
+column credit_ledger.created_at timestamptz null=NO default=now()
+column credit_ledger.id uuid null=NO default=
+column credit_ledger.kind text null=NO default=
+column credit_ledger.reason text null=NO default=
+column credit_ledger.ref text null=YES default=
+column credit_ledger.team_id uuid null=NO default=
+column credit_takebacks.created_at timestamptz null=NO default=now()
+column credit_takebacks.event_id text null=NO default=
+column credit_takebacks.kind text null=NO default=
+column credit_takebacks.owed int8 null=NO default=
+column credit_takebacks.payment_intent text null=NO default=
+column credit_takebacks.taken int8 null=NO default=
+column credit_takebacks.team_id uuid null=NO default=
+column feed_items.created_at timestamptz null=NO default=now()
+column feed_items.failed int4 null=NO default=0
+column feed_items.feed_id uuid null=NO default=
+column feed_items.guid_hash text null=NO default=
+column feed_items.seen bool null=NO default=true
+column feeds.active bool null=NO default=true
+column feeds.created_at timestamptz null=NO default=now()
+column feeds.created_by uuid null=YES default=
+column feeds.etag text null=YES default=
+column feeds.failures int4 null=NO default=0
+column feeds.id uuid null=NO default=
+column feeds.items_posted int4 null=NO default=0
+column feeds.last_checked_at timestamptz null=YES default=
+column feeds.last_error text null=YES default=
+column feeds.last_modified text null=YES default=
+column feeds.mode text null=NO default=
+column feeds.platforms jsonb null=NO default=
+column feeds.social_set_id uuid null=NO default=
+column feeds.team_id uuid null=NO default=
+column feeds.template text null=NO default=
+column feeds.url text null=NO default=
+column idempotency_keys.content_type text null=YES default=
+column idempotency_keys.created_at timestamptz null=NO default=now()
+column idempotency_keys.fingerprint text null=NO default=
+column idempotency_keys.key text null=NO default=
+column idempotency_keys.method text null=NO default=
+column idempotency_keys.path text null=NO default=
+column idempotency_keys.response_body bytea null=YES default=
+column idempotency_keys.response_status int2 null=YES default=
+column idempotency_keys.social_set_id uuid null=YES default=
+column idempotency_keys.status text null=NO default='in_progress'::text
+column idempotency_keys.team_id uuid null=NO default=
+column idempotency_keys.token_id uuid null=YES default=
+column inbox_accounts.inbox_id uuid null=NO default=
+column inbox_accounts.social_account_id uuid null=NO default=
+column inbox_actions.action text null=NO default=
+column inbox_actions.created_at timestamptz null=NO default=now()
+column inbox_actions.detail jsonb null=NO default='{}'::jsonb
+column inbox_actions.done_by uuid null=YES default=
+column inbox_actions.error text null=YES default=
+column inbox_actions.id uuid null=NO default=
+column inbox_actions.inbox_item_id uuid null=YES default=
+column inbox_actions.remote_id text null=YES default=
+column inbox_actions.social_account_id uuid null=YES default=
+column inbox_actions.status text null=NO default=
+column inbox_actions.target text null=NO default=
+column inbox_actions.team_id uuid null=NO default=
+column inbox_digests.created_at timestamptz null=NO default=now()
+column inbox_digests.day date null=NO default=
+column inbox_digests.days int4 null=NO default=1
+column inbox_digests.id uuid null=NO default=gen_random_uuid()
+column inbox_digests.retry_at timestamptz null=YES default=
+column inbox_digests.sent_at timestamptz null=YES default=
+column inbox_digests.team_id uuid null=NO default=
+column inbox_digests.tries int4 null=NO default=0
+column inbox_items.ai_draft text null=YES default=
+column inbox_items.assigned_to uuid null=YES default=
+column inbox_items.attachments jsonb null=NO default='[]'::jsonb
+column inbox_items.author_avatar text null=YES default=
+column inbox_items.author_handle text null=YES default=
+column inbox_items.author_id text null=NO default=
+column inbox_items.author_name text null=YES default=
+column inbox_items.automated_at timestamptz null=YES default=
+column inbox_items.button_payload text null=YES default=
+column inbox_items.contact_id uuid null=YES default=
+column inbox_items.convo_id text null=YES default=
+column inbox_items.created_at timestamptz null=NO default=now()
+column inbox_items.id uuid null=NO default=
+column inbox_items.kind text null=NO default=
+column inbox_items.moderation jsonb null=NO default='{}'::jsonb
+column inbox_items.number int8 null=NO default=
+column inbox_items.parent_remote_id text null=YES default=
+column inbox_items.permalink text null=YES default=
+column inbox_items.platform text null=NO default=
+column inbox_items.post_id uuid null=YES default=
+column inbox_items.read_by_them_at timestamptz null=YES default=
+column inbox_items.received_at timestamptz null=NO default=
+column inbox_items.remote_cid text null=YES default=
+column inbox_items.remote_id text null=NO default=
+column inbox_items.replied_at timestamptz null=YES default=
+column inbox_items.root_remote_cid text null=YES default=
+column inbox_items.root_remote_id text null=YES default=
+column inbox_items.social_account_id uuid null=NO default=
+column inbox_items.state text null=NO default='open'::text
+column inbox_items.story_id text null=YES default=
+column inbox_items.story_reply bool null=NO default=false
+column inbox_items.story_url text null=YES default=
+column inbox_items.team_id uuid null=NO default=
+column inbox_items.text text null=NO default=''::text
+column inbox_notices.assigned_by uuid null=YES default=
+column inbox_notices.assignee_id uuid null=NO default=
+column inbox_notices.created_at timestamptz null=NO default=now()
+column inbox_notices.id uuid null=NO default=gen_random_uuid()
+column inbox_notices.item_id uuid null=NO default=
+column inbox_notices.kind text null=NO default=
+column inbox_notices.retry_at timestamptz null=YES default=
+column inbox_notices.sent_at timestamptz null=YES default=
+column inbox_notices.team_id uuid null=NO default=
+column inbox_notices.tries int4 null=NO default=0
+column inbox_posts.attempts int4 null=NO default=0
+column inbox_posts.fetched_at timestamptz null=NO default=now()
+column inbox_posts.last_error text null=YES default=
+column inbox_posts.media_url text null=YES default=
+column inbox_posts.next_try_at timestamptz null=YES default=
+column inbox_posts.posted_at timestamptz null=YES default=
+column inbox_posts.remote_id text null=NO default=
+column inbox_posts.social_account_id uuid null=NO default=
+column inbox_posts.text text null=NO default=''::text
+column inbox_posts.url text null=YES default=
+column inbox_reactions.author_handle text null=YES default=
+column inbox_reactions.author_id text null=NO default=
+column inbox_reactions.author_name text null=YES default=
+column inbox_reactions.emoji text null=NO default=''::text
+column inbox_reactions.id uuid null=NO default=
+column inbox_reactions.inbox_item_id uuid null=NO default=
+column inbox_reactions.platform text null=NO default=
+column inbox_reactions.reacted_at timestamptz null=NO default=
+column inbox_reactions.reaction text null=NO default=''::text
+column inbox_reactions.team_id uuid null=NO default=
+column inbox_replies.automation_id uuid null=YES default=
+column inbox_replies.created_at timestamptz null=NO default=now()
+column inbox_replies.edit_ratio float4 null=YES default=
+column inbox_replies.elsewhere bool null=NO default=false
+column inbox_replies.id uuid null=NO default=
+column inbox_replies.inbox_item_id uuid null=NO default=
+column inbox_replies.kind text null=NO default=
+column inbox_replies.origin text null=YES default=
+column inbox_replies.remote_id text null=YES default=
+column inbox_replies.sent_by uuid null=YES default=
+column inbox_replies.suggestion_index int2 null=YES default=
+column inbox_replies.suggestion_set_id uuid null=YES default=
+column inbox_replies.text text null=NO default=
+column inboxes.created_at timestamptz null=NO default=now()
+column inboxes.filters jsonb null=NO default='{}'::jsonb
+column inboxes.filters_before_accounts jsonb null=YES default=
+column inboxes.id uuid null=NO default=
+column inboxes.is_all bool null=NO default=false
+column inboxes.name text null=NO default=
+column inboxes.number int8 null=NO default=
+column inboxes.team_id uuid null=NO default=
+column inboxes.updated_at timestamptz null=NO default=now()
+column kept_pictures.attempts int4 null=NO default=0
+column kept_pictures.copied_at timestamptz null=YES default=
+column kept_pictures.created_at timestamptz null=NO default=now()
+column kept_pictures.kind text null=NO default=
+column kept_pictures.last_error text null=YES default=
+column kept_pictures.name text null=YES default=
+column kept_pictures.next_try_at timestamptz null=YES default=
+column kept_pictures.remote_id text null=NO default=
+column kept_pictures.social_account_id uuid null=NO default=
+column kept_pictures.url text null=YES default=
+column labels.color text null=NO default=
+column labels.created_at timestamptz null=NO default=now()
+column labels.id uuid null=NO default=
+column labels.name text null=NO default=
+column labels.team_id uuid null=NO default=
+column list_playlist_items.created_at timestamptz null=NO default=now()
+column list_playlist_items.list_id uuid null=NO default=
+column list_playlist_items.post_target_id uuid null=NO default=
+column list_playlist_items.remote_id text null=YES default=
+column list_playlist_items.social_account_id uuid null=NO default=
+column list_playlists.attempts int4 null=NO default=0
+column list_playlists.created_at timestamptz null=NO default=now()
+column list_playlists.error text null=YES default=
+column list_playlists.list_id uuid null=NO default=
+column list_playlists.made_at timestamptz null=YES default=
+column list_playlists.remote_id text null=YES default=
+column list_playlists.retry_at timestamptz null=YES default=
+column list_playlists.social_account_id uuid null=NO default=
+column list_playlists.started_at timestamptz null=YES default=
+column list_playlists.synced jsonb null=YES default=
+column list_playlists.synced_at timestamptz null=YES default=
+column list_playlists.updated_at timestamptz null=NO default=now()
+column magic_links.created_at timestamptz null=NO default=now()
+column magic_links.email text null=NO default=
+column magic_links.expires_at timestamptz null=NO default=
+column magic_links.name text null=YES default=
+column magic_links.token_hash text null=NO default=
+column mastodon_apps.client_id text null=NO default=
+column mastodon_apps.client_secret bytea null=NO default=
+column mastodon_apps.created_at timestamptz null=NO default=now()
+column mastodon_apps.host text null=NO default=
+column mastodon_apps.redirect_uri text null=NO default=
+column media_library.created_at timestamptz null=NO default=now()
+column media_library.created_by uuid null=YES default=
+column media_library.id uuid null=NO default=
+column media_library.name text null=NO default=
+column media_library.team_id uuid null=NO default=
+column media_library.url text null=NO default=
+column media_uploads.content_type text null=NO default=
+column media_uploads.created_at timestamptz null=NO default=now()
+column media_uploads.created_by uuid null=YES default=
+column media_uploads.id uuid null=NO default=
+column media_uploads.pending bool null=NO default=false
+column media_uploads.size int8 null=NO default=
+column media_uploads.storage_key text null=NO default=
+column media_uploads.team_id uuid null=NO default=
+column media_uploads.url text null=NO default=
+column meta_picks.expires_at timestamptz null=NO default=
+column meta_picks.pages bytea null=NO default=
+column meta_picks.team_id uuid null=NO default=
+column meta_picks.user_id uuid null=NO default=
+column newsletter_recipients.id uuid null=NO default=
+column newsletter_recipients.newsletter_id uuid null=NO default=
+column newsletter_recipients.reason text null=YES default=
+column newsletter_recipients.status text null=NO default='pending'::text
+column newsletter_recipients.subscriber_id uuid null=YES default=
+column newsletter_recipients.updated_at timestamptz null=NO default=now()
+column newsletters.body text null=NO default=
+column newsletters.created_at timestamptz null=NO default=now()
+column newsletters.created_by uuid null=YES default=
+column newsletters.finished_at timestamptz null=YES default=
+column newsletters.id uuid null=NO default=
+column newsletters.number int8 null=NO default=
+column newsletters.pause_reason text null=YES default=
+column newsletters.resumed_at timestamptz null=YES default=
+column newsletters.sender_address text null=YES default=
+column newsletters.sender_logo text null=YES default=
+column newsletters.sender_name text null=YES default=
+column newsletters.started_at timestamptz null=YES default=
+column newsletters.status text null=NO default='draft'::text
+column newsletters.subject text null=NO default=
+column newsletters.team_id uuid null=NO default=
+column newsletters.tested_at timestamptz null=YES default=
+column oauth_clients.created_at timestamptz null=NO default=now()
+column oauth_clients.id uuid null=NO default=
+column oauth_clients.last_used_at timestamptz null=YES default=
+column oauth_clients.name text null=NO default=
+column oauth_clients.redirect_uris jsonb null=NO default=
+column oauth_codes.client_id uuid null=NO default=
+column oauth_codes.code_challenge text null=NO default=
+column oauth_codes.code_hash text null=NO default=
+column oauth_codes.created_at timestamptz null=NO default=now()
+column oauth_codes.expires_at timestamptz null=NO default=
+column oauth_codes.read_only bool null=NO default=
+column oauth_codes.redirect_uri text null=NO default=
+column oauth_codes.team_id uuid null=NO default=
+column oauth_codes.user_id uuid null=NO default=
+column oauth_states.created_at timestamptz null=NO default=now()
+column oauth_states.expires_at timestamptz null=NO default=
+column oauth_states.login_only bool null=NO default=false
+column oauth_states.next text null=NO default=
+column oauth_states.nonce text null=NO default=
+column oauth_states.provider text null=YES default=
+column oauth_states.state_hash text null=NO default=
+column oauth_states.team_id uuid null=YES default=
+column oauth_states.user_id uuid null=YES default=
+column oauth_states.verifier text null=NO default=
+column page_reports.contact text null=YES default=
+column page_reports.created_at timestamptz null=NO default=now()
+column page_reports.id uuid null=NO default=
+column page_reports.kind text null=NO default='page'::text
+column page_reports.message text null=NO default=''::text
+column page_reports.page_id uuid null=YES default=
+column page_reports.reason text null=NO default=
+column page_reports.target text null=NO default=
+column page_reports.team_id uuid null=YES default=
+column passkey_challenges.expires_at timestamptz null=NO default=
+column passkey_challenges.id uuid null=NO default=
+column passkey_challenges.state jsonb null=NO default=
+column passkey_challenges.user_id uuid null=YES default=
+column passkeys.created_at timestamptz null=NO default=now()
+column passkeys.credential jsonb null=NO default=
+column passkeys.credential_id bytea null=NO default=
+column passkeys.id uuid null=NO default=
+column passkeys.last_used_at timestamptz null=YES default=
+column passkeys.name text null=NO default=
+column passkeys.user_id uuid null=NO default=
+column plans.ai_monthly int4 null=NO default=0
+column plans.automation bool null=NO default=
+column plans.created_at timestamptz null=NO default=now()
+column plans.id text null=NO default=
+column plans.learn_daily bool null=YES default=
+column plans.max_accounts int4 null=YES default=
+column plans.max_contacts int4 null=YES default=
+column plans.max_inboxes int4 null=YES default=
+column plans.max_members int4 null=YES default=
+column plans.name text null=NO default=
+column playlist_writes.created_at timestamptz null=NO default=now()
+column playlist_writes.id int8 null=NO default=
+column playlist_writes.team_id uuid null=NO default=
+column playlist_writes.units int4 null=NO default=
+column post_events.created_at timestamptz null=NO default=now()
+column post_events.detail text null=YES default=
+column post_events.id uuid null=NO default=gen_random_uuid()
+column post_events.kind text null=NO default=
+column post_events.post_id uuid null=NO default=
+column post_events.target_id uuid null=YES default=
+column post_events.team_id uuid null=NO default=
+column post_labels.label_id uuid null=NO default=
+column post_labels.post_id uuid null=NO default=
+column post_labels.team_id uuid null=NO default=
+column post_list_items.list_id uuid null=NO default=
+column post_list_items.position int4 null=NO default=
+column post_list_items.post_id uuid null=NO default=
+column post_lists.created_at timestamptz null=NO default=now()
+column post_lists.deleted_at timestamptz null=YES default=
+column post_lists.description text null=NO default=''::text
+column post_lists.id uuid null=NO default=
+column post_lists.name text null=NO default=
+column post_lists.number int8 null=NO default=
+column post_lists.privacy text null=NO default='public'::text
+column post_lists.remote_ids jsonb null=NO default='{}'::jsonb
+column post_lists.social_set_id uuid null=YES default=
+column post_lists.team_id uuid null=NO default=
+column post_lists.updated_at timestamptz null=NO default=now()
+column post_media.content_type text null=NO default=
+column post_media.created_at timestamptz null=NO default=now()
+column post_media.id uuid null=NO default=
+column post_media.post_id uuid null=NO default=
+column post_media.size int8 null=NO default=
+column post_media.source_url text null=NO default=
+column post_media.storage_key text null=NO default=
+column post_metrics.attempts int4 null=NO default=0
+column post_metrics.comments int8 null=YES default=
+column post_metrics.error text null=YES default=
+column post_metrics.fetched_at timestamptz null=NO default=
+column post_metrics.likes int8 null=YES default=
+column post_metrics.platform text null=NO default=
+column post_metrics.post_id uuid null=NO default=
+column post_metrics.shares int8 null=YES default=
+column post_metrics.target_id uuid null=NO default=
+column post_metrics.team_id uuid null=NO default=
+column post_metrics.views int8 null=YES default=
+column post_notices.created_at timestamptz null=NO default=now()
+column post_notices.decided_by uuid null=YES default=
+column post_notices.kind text null=NO default=
+column post_notices.note text null=YES default=
+column post_notices.post_id uuid null=NO default=
+column post_notices.retry_at timestamptz null=YES default=
+column post_notices.sent_at timestamptz null=YES default=
+column post_notices.team_id uuid null=NO default=
+column post_notices.tries int4 null=NO default=0
+column post_pages.code text null=NO default=
+column post_pages.created_at timestamptz null=NO default=now()
+column post_pages.details text null=NO default=''::text
+column post_pages.enabled bool null=NO default=false
+column post_pages.id uuid null=NO default=
+column post_pages.subject uuid null=NO default=
+column post_pages.taken_down_at timestamptz null=YES default=
+column post_pages.team_id uuid null=NO default=
+column post_pages.updated_at timestamptz null=NO default=now()
+column post_targets.alt_error text null=YES default=
+column post_targets.comment_error text null=YES default=
+column post_targets.comment_id text null=YES default=
+column post_targets.comment_status text null=YES default=
+column post_targets.cover_error text null=YES default=
+column post_targets.created_at timestamptz null=NO default=now()
+column post_targets.error text null=YES default=
+column post_targets.id uuid null=NO default=
+column post_targets.parts jsonb null=NO default='[]'::jsonb
+column post_targets.post_id uuid null=NO default=
+column post_targets.published_at timestamptz null=YES default=
+column post_targets.remote_cid text null=YES default=
+column post_targets.remote_id text null=YES default=
+column post_targets.remote_url text null=YES default=
+column post_targets.retried bool null=NO default=false
+column post_targets.retry_at timestamptz null=YES default=
+column post_targets.social_account_id uuid null=YES default=
+column post_targets.status text null=NO default=
+column post_targets.updated_at timestamptz null=NO default=now()
+column post_targets.visibility_note text null=YES default=
+column posts.account_ids jsonb null=YES default=
+column posts.approval text null=YES default=
+column posts.approval_at timestamptz null=YES default=
+column posts.approval_by uuid null=YES default=
+column posts.approval_note text null=YES default=
+column posts.body text null=NO default=''::text
+column posts.cover text null=YES default=
+column posts.created_at timestamptz null=NO default=now()
+column posts.created_by uuid null=YES default=
+column posts.error text null=YES default=
+column posts.fanned_out bool null=NO default=false
+column posts.first_comment text null=YES default=
+column posts.group_id uuid null=YES default=
+column posts.id uuid null=NO default=
+column posts.instagram jsonb null=YES default=
+column posts.lease_until timestamptz null=YES default=
+column posts.media jsonb null=NO default='[]'::jsonb
+column posts.media_alt jsonb null=YES default=
+column posts.number int8 null=NO default=
+column posts.pinterest jsonb null=YES default=
+column posts.platform text null=NO default=
+column posts.published_at timestamptz null=YES default=
+column posts.quota_reserved bool null=NO default=false
+column posts.repeat jsonb null=YES default=
+column posts.scheduled_at timestamptz null=YES default=
+column posts.short_links bool null=YES default=
+column posts.social_set_id uuid null=NO default=
+column posts.status text null=NO default=
+column posts.team_id uuid null=NO default=
+column posts.thread jsonb null=NO default='[]'::jsonb
+column posts.tiktok jsonb null=YES default=
+column posts.updated_at timestamptz null=NO default=now()
+column posts.utm jsonb null=YES default=
+column posts.youtube jsonb null=YES default=
+column provider_apps.client_id text null=NO default=
+column provider_apps.client_secret bytea null=NO default=
+column provider_apps.extra bytea null=YES default=
+column provider_apps.provider text null=NO default=
+column provider_apps.updated_at timestamptz null=NO default=now()
+column provider_apps.updated_by uuid null=YES default=
+column queue_schedules.secondary jsonb null=NO default='[]'::jsonb
+column queue_schedules.slots jsonb null=NO default='[]'::jsonb
+column queue_schedules.social_set_id uuid null=NO default=
+column queue_schedules.team_id uuid null=NO default=
+column queue_schedules.time_zone text null=NO default=
+column queue_schedules.updated_at timestamptz null=NO default=now()
+column rate_limit_hits.bucket text null=NO default=
+column rate_limit_hits.created_at timestamptz null=NO default=now()
+column rate_limit_hits.id int8 null=NO default=
+column rate_limit_windows.bucket text null=NO default=
+column rate_limit_windows.hits int8 null=NO default=
+column rate_limit_windows.window_start timestamptz null=NO default=
+column reply_jobs.created_at timestamptz null=NO default=now()
+column reply_jobs.error text null=YES default=
+column reply_jobs.finished_at timestamptz null=YES default=
+column reply_jobs.id uuid null=NO default=
+column reply_jobs.inbox_item_id uuid null=NO default=
+column reply_jobs.input jsonb null=NO default=
+column reply_jobs.message text null=YES default=
+column reply_jobs.started_at timestamptz null=YES default=
+column reply_jobs.state text null=NO default='queued'::text
+column reply_jobs.status int4 null=YES default=
+column reply_jobs.team_id uuid null=NO default=
+column reply_jobs.user_id uuid null=YES default=
+column review_decisions.comment text null=YES default=
+column review_decisions.created_at timestamptz null=NO default=now()
+column review_decisions.decision text null=NO default=
+column review_decisions.id uuid null=NO default=
+column review_decisions.item_id uuid null=NO default=
+column review_decisions.link_id uuid null=NO default=
+column review_decisions.post_id uuid null=NO default=
+column review_decisions.seen text null=NO default=
+column review_items.id uuid null=NO default=
+column review_items.link_id uuid null=NO default=
+column review_items.post_id uuid null=NO default=
+column review_links.created_at timestamptz null=NO default=now()
+column review_links.created_by uuid null=YES default=
+column review_links.expires_at timestamptz null=NO default=
+column review_links.id uuid null=NO default=
+column review_links.name text null=NO default=
+column review_links.revoked_at timestamptz null=YES default=
+column review_links.team_id uuid null=NO default=
+column review_links.token_hash text null=NO default=
+column saved_views.created_at timestamptz null=NO default=now()
+column saved_views.filters jsonb null=NO default='{}'::jsonb
+column saved_views.id uuid null=NO default=gen_random_uuid()
+column saved_views.is_default bool null=NO default=false
+column saved_views.name text null=NO default=
+column saved_views.scope text null=NO default=
+column saved_views.team_id uuid null=NO default=
+column saved_views.updated_at timestamptz null=NO default=now()
+column saved_views.user_id uuid null=NO default=
+column scheduler_ticks.at timestamptz null=NO default=
+column scheduler_ticks.down_from timestamptz null=YES default=
+column scheduler_ticks.down_to timestamptz null=YES default=
+column scheduler_ticks.name text null=NO default=
+column sessions.created_at timestamptz null=NO default=now()
+column sessions.expires_at timestamptz null=NO default=
+column sessions.token_hash text null=NO default=
+column sessions.user_id uuid null=NO default=
+column short_link_clicks.clicks int8 null=NO default=0
+column short_link_clicks.day date null=NO default=
+column short_link_clicks.link_id uuid null=NO default=
+column short_link_tombstones.code text null=NO default=
+column short_link_tombstones.deleted_at timestamptz null=NO default=now()
+column short_links.code text null=NO default=
+column short_links.created_at timestamptz null=NO default=now()
+column short_links.disabled_at timestamptz null=YES default=
+column short_links.id uuid null=NO default=
+column short_links.platform text null=NO default=
+column short_links.post_id uuid null=NO default=
+column short_links.team_id uuid null=NO default=
+column short_links.url text null=NO default=
+column signup_settings.domains jsonb null=NO default='[]'::jsonb
+column signup_settings.id bool null=NO default=true
+column signup_settings.mode text null=NO default=
+column signup_settings.updated_at timestamptz null=NO default=now()
+column site_admins.added_at timestamptz null=NO default=now()
+column site_admins.added_by uuid null=YES default=
+column site_admins.email text null=NO default=
+column snippets.body text null=NO default=
+column snippets.created_at timestamptz null=NO default=now()
+column snippets.id uuid null=NO default=
+column snippets.kind text null=NO default=
+column snippets.name text null=NO default=
+column snippets.team_id uuid null=NO default=
+column snippets.updated_at timestamptz null=NO default=now()
+column social_account_social_set.social_account_id uuid null=NO default=
+column social_account_social_set.social_set_id uuid null=NO default=
+column social_accounts.access_token bytea null=NO default=
+column social_accounts.avatar_url text null=YES default=
+column social_accounts.created_at timestamptz null=NO default=now()
+column social_accounts.created_by uuid null=YES default=
+column social_accounts.display_name text null=YES default=
+column social_accounts.dm_access bool null=NO default=false
+column social_accounts.external_id text null=NO default=
+column social_accounts.handle text null=YES default=
+column social_accounts.id uuid null=NO default=
+column social_accounts.inbox_error_at timestamptz null=YES default=
+column social_accounts.inbox_read_at timestamptz null=YES default=
+column social_accounts.inbox_retry_at timestamptz null=YES default=
+column social_accounts.messages_resume_at timestamptz null=YES default=
+column social_accounts.messages_seen_at timestamptz null=YES default=
+column social_accounts.meta jsonb null=NO default='{}'::jsonb
+column social_accounts.meta_synced_at timestamptz null=YES default=
+column social_accounts.notifications_cursor text null=YES default=
+column social_accounts.notifications_pending_at timestamptz null=YES default=
+column social_accounts.notifications_seen_at timestamptz null=YES default=
+column social_accounts.older_at timestamptz null=YES default=
+column social_accounts.older_cursor text null=YES default=
+column social_accounts.post_by_default bool null=NO default=true
+column social_accounts.provider text null=NO default=
+column social_accounts.team_id uuid null=NO default=
+column social_accounts.threads_full_at timestamptz null=YES default=
+column social_accounts.threads_synced_at timestamptz null=YES default=
+column social_accounts.token_expires_at timestamptz null=YES default=
+column social_accounts.updated_at timestamptz null=NO default=now()
+column social_sets.created_at timestamptz null=NO default=now()
+column social_sets.deleted_at timestamptz null=YES default=
+column social_sets.id uuid null=NO default=
+column social_sets.is_default bool null=NO default=false
+column social_sets.name text null=NO default=
+column social_sets.team_id uuid null=NO default=
+column social_sets.updated_at timestamptz null=NO default=now()
+column stripe_events.id text null=NO default=
+column stripe_events.received_at timestamptz null=NO default=now()
+column stripe_events.type text null=NO default=
+column subscribers.created_at timestamptz null=NO default=now()
+column subscribers.email text null=NO default=
+column subscribers.id uuid null=NO default=
+column subscribers.page_code text null=YES default=
+column subscribers.team_id uuid null=NO default=
+column subscribers.unsubscribe_token bytea null=YES default=
+column subscribers.unsubscribe_token_hash text null=YES default=
+column subscribers.unsubscribed_at timestamptz null=YES default=
+column subscribers.verified_at timestamptz null=YES default=
+column subscribers.verify_sent_at timestamptz null=YES default=
+column subscribers.verify_token_hash text null=YES default=
+column subscriptions.cancel_at_period_end bool null=NO default=false
+column subscriptions.created_at timestamptz null=NO default=now()
+column subscriptions.current_period_end timestamptz null=YES default=
+column subscriptions.plan_id text null=NO default=
+column subscriptions.provider text null=YES default=
+column subscriptions.provider_customer_id text null=YES default=
+column subscriptions.provider_event_at timestamptz null=YES default=
+column subscriptions.provider_subscription_id text null=YES default=
+column subscriptions.status text null=NO default=
+column subscriptions.team_id uuid null=NO default=
+column subscriptions.trial_ends_at timestamptz null=YES default=
+column subscriptions.updated_at timestamptz null=NO default=now()
+column task_digests.created_at timestamptz null=NO default=now()
+column task_digests.day date null=NO default=
+column task_digests.id uuid null=NO default=gen_random_uuid()
+column task_digests.retry_at timestamptz null=YES default=
+column task_digests.sent_at timestamptz null=YES default=
+column task_digests.tries int4 null=NO default=0
+column task_digests.user_id uuid null=NO default=
+column task_notices.assigned_by uuid null=YES default=
+column task_notices.assignee_id uuid null=NO default=
+column task_notices.created_at timestamptz null=NO default=now()
+column task_notices.id uuid null=NO default=gen_random_uuid()
+column task_notices.kind text null=NO default=
+column task_notices.retry_at timestamptz null=YES default=
+column task_notices.sent_at timestamptz null=YES default=
+column task_notices.task_id uuid null=NO default=
+column task_notices.team_id uuid null=NO default=
+column task_notices.tries int4 null=NO default=0
+column tasks.assignee_id uuid null=YES default=
+column tasks.completed_at timestamptz null=YES default=
+column tasks.created_at timestamptz null=NO default=now()
+column tasks.created_by uuid null=YES default=
+column tasks.due_at timestamptz null=YES default=
+column tasks.id uuid null=NO default=gen_random_uuid()
+column tasks.inbox_item_id uuid null=YES default=
+column tasks.notes text null=YES default=
+column tasks.post_id uuid null=YES default=
+column tasks.status text null=NO default='open'::text
+column tasks.team_id uuid null=NO default=
+column tasks.title text null=NO default=
+column tasks.updated_at timestamptz null=NO default=now()
+column team_ai.auto_automation_id uuid null=YES default=
+column team_ai.comment_replies text null=NO default='off'::text
+column team_ai.emojis bool null=NO default=true
+column team_ai.learn bool null=NO default=true
+column team_ai.learn_next_at timestamptz null=YES default=
+column team_ai.learn_schedule text null=YES default=
+column team_ai.skip_handled bool null=NO default=true
+column team_ai.source text null=NO default='off'::text
+column team_ai.team_id uuid null=NO default=
+column team_ai.tone text null=YES default=
+column team_ai.updated_at timestamptz null=NO default=now()
+column team_ai.voice text null=YES default=
+column team_ai_keys.base_url text null=YES default=
+column team_ai_keys.created_at timestamptz null=NO default=now()
+column team_ai_keys.key bytea null=NO default=
+column team_ai_keys.last4 text null=NO default=
+column team_ai_keys.model text null=YES default=
+column team_ai_keys.provider text null=NO default=
+column team_ai_keys.team_id uuid null=NO default=
+column team_ai_keys.updated_at timestamptz null=NO default=now()
+column team_invitations.created_at timestamptz null=NO default=now()
+column team_invitations.email text null=NO default=
+column team_invitations.expires_at timestamptz null=NO default=
+column team_invitations.id uuid null=NO default=
+column team_invitations.invited_by uuid null=YES default=
+column team_invitations.role text null=NO default=
+column team_invitations.team_id uuid null=NO default=
+column team_invitations.token_hash text null=NO default=
+column team_slug_history.id int8 null=NO default=nextval('team_slug_history_id_seq'::regclass)
+column team_slug_history.retired_at timestamptz null=NO default=now()
+column team_slug_history.slug text null=NO default=
+column team_slug_history.team_id uuid null=NO default=
+column team_user.created_at timestamptz null=NO default=now()
+column team_user.role text null=NO default=
+column team_user.team_id uuid null=NO default=
+column team_user.user_id uuid null=NO default=
+column team_webhooks.created_at timestamptz null=NO default=now()
+column team_webhooks.secret bytea null=NO default=
+column team_webhooks.team_id uuid null=NO default=
+column team_webhooks.updated_at timestamptz null=NO default=now()
+column team_webhooks.url text null=NO default=
+column teams.automations_paused bool null=NO default=false
+column teams.code text null=NO default=
+column teams.comment_digest text null=NO default='weekly'::text
+column teams.created_at timestamptz null=NO default=now()
+column teams.id uuid null=NO default=
+column teams.likes_answer bool null=NO default=false
+column teams.name text null=NO default=
+column teams.nav_counts bool null=NO default=true
+column teams.newsletter bool null=NO default=false
+column teams.newsletter_sender_address text null=YES default=
+column teams.newsletter_sender_logo text null=YES default=
+column teams.newsletter_sender_name text null=YES default=
+column teams.public_pages bool null=NO default=false
+column teams.require_approval bool null=NO default=false
+column teams.short_links bool null=NO default=false
+column teams.slug text null=YES default=
+column teams.storage_budget_bytes int8 null=YES default=
+column teams.updated_at timestamptz null=NO default=now()
+column teams.utm jsonb null=YES default=
+column teams.wall_hidden bool null=NO default=false
+column teams.wall_hidden_at timestamptz null=YES default=
+column testimonials.author_handle text null=YES default=
+column testimonials.author_name text null=YES default=
+column testimonials.contact_id uuid null=YES default=
+column testimonials.created_at timestamptz null=NO default=now()
+column testimonials.created_by uuid null=YES default=
+column testimonials.id uuid null=NO default=gen_random_uuid()
+column testimonials.inbox_item_id uuid null=YES default=
+column testimonials.note text null=YES default=
+column testimonials.permission text null=NO default='not_asked'::text
+column testimonials.platform text null=YES default=
+column testimonials.published bool null=NO default=false
+column testimonials.published_at timestamptz null=YES default=
+column testimonials.source_url text null=YES default=
+column testimonials.team_id uuid null=NO default=
+column testimonials.text text null=NO default=
+column testimonials.updated_at timestamptz null=NO default=now()
+column trial_uses.card_hash text null=YES default=
+column trial_uses.person_key text null=NO default=
+column trial_uses.team_id uuid null=YES default=
+column trial_uses.used_at timestamptz null=NO default=now()
+column users.created_at timestamptz null=NO default=now()
+column users.current_team_id uuid null=YES default=
+column users.email text null=NO default=
+column users.google_sub text null=YES default=
+column users.id uuid null=NO default=
+column users.name text null=NO default=
+column users.terms_accepted_at timestamptz null=YES default=
+column users.terms_version text null=YES default=
+column users.updated_at timestamptz null=NO default=now()
+column users.username text null=YES default=
+column waitlist_signups.approved_at timestamptz null=YES default=
+column waitlist_signups.created_at timestamptz null=NO default=now()
+column waitlist_signups.email text null=NO default=
+column waitlist_signups.id uuid null=NO default=
+column waitlist_signups.name text null=YES default=
+column waitlist_signups.name_token_hash text null=YES default=
+column waitlist_signups.source text null=YES default=
+column waitlist_signups.verified_at timestamptz null=YES default=
+column waitlist_signups.verify_sent_at timestamptz null=YES default=
+column waitlist_signups.verify_token_hash text null=YES default=
+column webhook_deliveries.attempts int4 null=NO default=0
+column webhook_deliveries.created_at timestamptz null=NO default=now()
+column webhook_deliveries.delivered_at timestamptz null=YES default=
+column webhook_deliveries.event text null=NO default=
+column webhook_deliveries.id uuid null=NO default=
+column webhook_deliveries.last_error text null=YES default=
+column webhook_deliveries.last_status int4 null=YES default=
+column webhook_deliveries.next_attempt_at timestamptz null=NO default=now()
+column webhook_deliveries.payload jsonb null=NO default=
+column webhook_deliveries.target_id uuid null=NO default=
+column webhook_deliveries.team_id uuid null=NO default=
+column x_inbox.budget_micros int8 null=NO default=2000000
+column x_inbox.dm_probe text null=YES default=
+column x_inbox.dm_since_id text null=YES default=
+column x_inbox.enabled bool null=NO default=false
+column x_inbox.errors int4 null=NO default=0
+column x_inbox.last_error text null=YES default=
+column x_inbox.last_read_at timestamptz null=YES default=
+column x_inbox.mentions_since_id text null=YES default=
+column x_inbox.next_poll_at timestamptz null=NO default=now()
+column x_inbox.paused_reason text null=YES default=
+column x_inbox.period date null=NO default=(date_trunc('month'::text, (now() AT TIME ZONE 'UTC'::text)))::date
+column x_inbox.poll_minutes int4 null=NO default=60
+column x_inbox.read_dms bool null=NO default=false
+column x_inbox.social_account_id uuid null=NO default=
+column x_inbox.spent_micros int8 null=NO default=0
+column x_inbox.units_owed int4 null=NO default=0
+column x_inbox.updated_at timestamptz null=NO default=now()
+column youtube_inbox.daily_units int4 null=NO default=300
+column youtube_inbox.enabled bool null=NO default=false
+column youtube_inbox.errors int4 null=NO default=0
+column youtube_inbox.last_error text null=YES default=
+column youtube_inbox.last_read_at timestamptz null=YES default=
+column youtube_inbox.newest_at timestamptz null=YES default=
+column youtube_inbox.next_poll_at timestamptz null=NO default=now()
+column youtube_inbox.page_token text null=YES default=
+column youtube_inbox.paused_reason text null=YES default=
+column youtube_inbox.pending_at timestamptz null=YES default=
+column youtube_inbox.period date null=NO default=((now() AT TIME ZONE 'America/Los_Angeles'::text))::date
+column youtube_inbox.poll_minutes int4 null=NO default=30
+column youtube_inbox.social_account_id uuid null=NO default=
+column youtube_inbox.units_today int4 null=NO default=0
+column youtube_inbox.updated_at timestamptz null=NO default=now()
+column youtube_inbox.write_units_today int4 null=NO default=0
+column youtube_threads.replies int4 null=NO default=
+column youtube_threads.seen_at timestamptz null=NO default=now()
+column youtube_threads.social_account_id uuid null=NO default=
+column youtube_threads.thread_id text null=NO default=
+column youtube_videos.description text null=NO default=''::text
+column youtube_videos.fetched_at timestamptz null=NO default=now()
+column youtube_videos.thumbnail text null=YES default=
+column youtube_videos.title text null=NO default=
+column youtube_videos.video_id text null=NO default=
+constraint account_archive_rows account_archive_rows_archive_id_fkey FOREIGN KEY (archive_id) REFERENCES account_archives(id) ON DELETE CASCADE
+constraint account_archive_rows account_archive_rows_pkey PRIMARY KEY (archive_id, tbl)
+constraint account_archives account_archives_pkey PRIMARY KEY (id)
+constraint account_archives account_archives_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint account_archives account_archives_team_id_provider_external_id_key UNIQUE (team_id, provider, external_id)
+constraint account_deletions account_deletions_pkey PRIMARY KEY (id)
+constraint ai_reply_examples ai_reply_examples_inbox_item_id_fkey FOREIGN KEY (inbox_item_id) REFERENCES inbox_items(id) ON DELETE CASCADE
+constraint ai_reply_examples ai_reply_examples_inbox_item_id_key UNIQUE (inbox_item_id)
+constraint ai_reply_examples ai_reply_examples_pkey PRIMARY KEY (id)
+constraint ai_reply_examples ai_reply_examples_social_account_id_fkey FOREIGN KEY (social_account_id) REFERENCES social_accounts(id) ON DELETE CASCADE
+constraint ai_reply_examples ai_reply_examples_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint ai_reply_examples ai_reply_examples_via_check CHECK ((via = ANY (ARRAY['public'::text, 'dm'::text])))
+constraint ai_reply_layers ai_reply_layers_mode_check CHECK ((mode = ANY (ARRAY['off'::text, 'suggest'::text])))
+constraint ai_reply_layers ai_reply_layers_pkey PRIMARY KEY (id)
+constraint ai_reply_layers ai_reply_layers_setup_by_fkey FOREIGN KEY (setup_by) REFERENCES users(id) ON DELETE SET NULL
+constraint ai_reply_layers ai_reply_layers_social_set_id_fkey FOREIGN KEY (social_set_id) REFERENCES social_sets(id) ON DELETE CASCADE
+constraint ai_reply_layers ai_reply_layers_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint ai_reply_learned_lines ai_reply_learned_lines_layer_id_fkey FOREIGN KEY (layer_id) REFERENCES ai_reply_layers(id) ON DELETE CASCADE
+constraint ai_reply_learned_lines ai_reply_learned_lines_pkey PRIMARY KEY (id)
+constraint ai_reply_learned_lines ai_reply_learned_lines_run_id_fkey FOREIGN KEY (run_id) REFERENCES ai_reply_learning_runs(id) ON DELETE SET NULL
+constraint ai_reply_learned_lines ai_reply_learned_lines_state_check CHECK ((state = ANY (ARRAY['active'::text, 'deleted'::text, 'removed'::text])))
+constraint ai_reply_learned_lines ai_reply_learned_lines_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint ai_reply_learned_lines ai_reply_learned_lines_verdict_check CHECK ((verdict = ANY (ARRAY['right'::text, 'wrong'::text])))
+constraint ai_reply_learning_runs ai_reply_learning_runs_created_by_fkey FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+constraint ai_reply_learning_runs ai_reply_learning_runs_layer_id_fkey FOREIGN KEY (layer_id) REFERENCES ai_reply_layers(id) ON DELETE CASCADE
+constraint ai_reply_learning_runs ai_reply_learning_runs_pkey PRIMARY KEY (id)
+constraint ai_reply_learning_runs ai_reply_learning_runs_status_check CHECK ((status = ANY (ARRAY['running'::text, 'done'::text, 'skipped_no_credits'::text, 'skipped_no_evidence'::text, 'failed'::text])))
+constraint ai_reply_learning_runs ai_reply_learning_runs_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint ai_reply_learning_runs ai_reply_learning_runs_trigger_check CHECK ((trigger = ANY (ARRAY['schedule'::text, 'manual'::text])))
+constraint ai_reply_suggestion_sets ai_reply_suggestion_sets_inbox_item_id_fkey FOREIGN KEY (inbox_item_id) REFERENCES inbox_items(id) ON DELETE CASCADE
+constraint ai_reply_suggestion_sets ai_reply_suggestion_sets_pkey PRIMARY KEY (id)
+constraint ai_reply_suggestion_sets ai_reply_suggestion_sets_social_account_id_fkey FOREIGN KEY (social_account_id) REFERENCES social_accounts(id) ON DELETE CASCADE
+constraint ai_reply_suggestion_sets ai_reply_suggestion_sets_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint api_tokens api_tokens_created_by_fkey FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+constraint api_tokens api_tokens_name_check CHECK (((char_length(name) >= 1) AND (char_length(name) <= 60)))
+constraint api_tokens api_tokens_pkey PRIMARY KEY (id)
+constraint api_tokens api_tokens_social_set_id_fkey FOREIGN KEY (social_set_id) REFERENCES social_sets(id) ON DELETE CASCADE
+constraint api_tokens api_tokens_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint api_tokens api_tokens_token_hash_key UNIQUE (token_hash)
+constraint app_settings app_settings_check CHECK (((value IS NULL) <> (sealed IS NULL)))
+constraint app_settings app_settings_pkey PRIMARY KEY (key)
+constraint app_settings app_settings_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
+constraint automation_misses automation_misses_automation_id_fkey FOREIGN KEY (automation_id) REFERENCES automations(id) ON DELETE CASCADE
+constraint automation_misses automation_misses_inbox_item_id_fkey FOREIGN KEY (inbox_item_id) REFERENCES inbox_items(id) ON DELETE CASCADE
+constraint automation_misses automation_misses_pkey PRIMARY KEY (automation_id, inbox_item_id)
+constraint automation_misses automation_misses_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint automation_runs automation_runs_automation_id_fkey FOREIGN KEY (automation_id) REFERENCES automations(id) ON DELETE CASCADE
+constraint automation_runs automation_runs_automation_id_inbox_item_id_key UNIQUE (automation_id, inbox_item_id)
+constraint automation_runs automation_runs_inbox_item_id_fkey FOREIGN KEY (inbox_item_id) REFERENCES inbox_items(id) ON DELETE CASCADE
+constraint automation_runs automation_runs_pkey PRIMARY KEY (id)
+constraint automation_runs automation_runs_status_check CHECK ((status = ANY (ARRAY['running'::text, 'waiting'::text, 'sent'::text, 'failed'::text, 'skipped'::text])))
+constraint automation_runs automation_runs_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint automations automations_actions_check CHECK ((jsonb_typeof(actions) = 'array'::text))
+constraint automations automations_conditions_check CHECK ((jsonb_typeof(conditions) = 'object'::text))
+constraint automations automations_created_by_fkey FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+constraint automations automations_pkey PRIMARY KEY (id)
+constraint automations automations_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint automations automations_trigger_check CHECK ((trigger = ANY (ARRAY['button_clicked'::text, 'comment_received'::text, 'dm_received'::text, 'like_received'::text, 'mention_received'::text, 'new_follower'::text, 'repost_received'::text, 'story_mention'::text, 'story_reply'::text])))
+constraint bio_links bio_links_page_id_fkey FOREIGN KEY (page_id) REFERENCES bio_pages(id) ON DELETE CASCADE
+constraint bio_links bio_links_pkey PRIMARY KEY (id)
+constraint bio_pages bio_pages_handle_check CHECK ((handle = lower(handle)))
+constraint bio_pages bio_pages_handle_key UNIQUE (handle)
+constraint bio_pages bio_pages_pkey PRIMARY KEY (id)
+constraint bio_pages bio_pages_social_set_id_fkey FOREIGN KEY (social_set_id) REFERENCES social_sets(id) ON DELETE CASCADE
+constraint bio_pages bio_pages_social_set_id_key UNIQUE (social_set_id)
+constraint bio_pages bio_pages_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint broadcast_recipients broadcast_recipients_broadcast_id_contact_id_key UNIQUE (broadcast_id, contact_id)
+constraint broadcast_recipients broadcast_recipients_broadcast_id_fkey FOREIGN KEY (broadcast_id) REFERENCES broadcasts(id) ON DELETE CASCADE
+constraint broadcast_recipients broadcast_recipients_contact_id_fkey FOREIGN KEY (contact_id) REFERENCES contacts(id) ON DELETE SET NULL
+constraint broadcast_recipients broadcast_recipients_pkey PRIMARY KEY (id)
+constraint broadcast_recipients broadcast_recipients_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'sending'::text, 'delivering'::text, 'sent'::text, 'skipped'::text, 'failed'::text])))
+constraint broadcasts broadcasts_created_by_fkey FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+constraint broadcasts broadcasts_pkey PRIMARY KEY (id)
+constraint broadcasts broadcasts_status_check CHECK ((status = ANY (ARRAY['draft'::text, 'sending'::text, 'paused'::text, 'sent'::text, 'cancelled'::text])))
+constraint broadcasts broadcasts_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint chat_approval_rounds chat_approval_rounds_pkey PRIMARY KEY (post_id)
+constraint chat_approval_rounds chat_approval_rounds_post_id_fkey FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE
+constraint chat_channels chat_channels_kind_check CHECK ((kind = ANY (ARRAY['slack'::text, 'discord'::text])))
+constraint chat_channels chat_channels_name_check CHECK (((char_length(name) >= 1) AND (char_length(name) <= 60)))
+constraint chat_channels chat_channels_pkey PRIMARY KEY (id)
+constraint chat_channels chat_channels_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint chat_deliveries chat_deliveries_channel_id_dedupe_key_key UNIQUE (channel_id, dedupe_key)
+constraint chat_deliveries chat_deliveries_channel_id_fkey FOREIGN KEY (channel_id) REFERENCES chat_channels(id) ON DELETE CASCADE
+constraint chat_deliveries chat_deliveries_pkey PRIMARY KEY (id)
+constraint contact_opt_outs contact_opt_outs_pkey PRIMARY KEY (team_id, platform, external_id)
+constraint contact_opt_outs contact_opt_outs_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint contact_tags contact_tags_contact_id_fkey FOREIGN KEY (contact_id) REFERENCES contacts(id) ON DELETE CASCADE
+constraint contact_tags contact_tags_pkey PRIMARY KEY (contact_id, tag)
+constraint contacts contacts_pkey PRIMARY KEY (id)
+constraint contacts contacts_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint contacts contacts_team_id_platform_external_id_key UNIQUE (team_id, platform, external_id)
+constraint credit_ledger credit_ledger_amount_check CHECK ((amount <> 0))
+constraint credit_ledger credit_ledger_kind_check CHECK ((kind = ANY (ARRAY['x'::text, 'ai'::text, 'ai_plan'::text])))
+constraint credit_ledger credit_ledger_pkey PRIMARY KEY (id)
+constraint credit_ledger credit_ledger_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint credit_takebacks credit_takebacks_check CHECK (((taken >= 0) AND (taken <= owed)))
+constraint credit_takebacks credit_takebacks_kind_check CHECK ((kind = ANY (ARRAY['refund'::text, 'dispute'::text])))
+constraint credit_takebacks credit_takebacks_owed_check CHECK ((owed > 0))
+constraint credit_takebacks credit_takebacks_pkey PRIMARY KEY (event_id)
+constraint credit_takebacks credit_takebacks_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint feed_items feed_items_feed_id_fkey FOREIGN KEY (feed_id) REFERENCES feeds(id) ON DELETE CASCADE
+constraint feed_items feed_items_pkey PRIMARY KEY (feed_id, guid_hash)
+constraint feeds feeds_created_by_fkey FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+constraint feeds feeds_mode_check CHECK ((mode = ANY (ARRAY['draft'::text, 'queue'::text, 'now'::text])))
+constraint feeds feeds_pkey PRIMARY KEY (id)
+constraint feeds feeds_social_set_id_fkey FOREIGN KEY (social_set_id) REFERENCES social_sets(id) ON DELETE CASCADE
+constraint feeds feeds_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint idempotency_keys idempotency_keys_key_check CHECK (((char_length(key) >= 1) AND (char_length(key) <= 255)))
+constraint idempotency_keys idempotency_keys_pkey PRIMARY KEY (team_id, key)
+constraint idempotency_keys idempotency_keys_status_check CHECK ((status = ANY (ARRAY['in_progress'::text, 'done'::text])))
+constraint idempotency_keys idempotency_keys_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint idempotency_keys idempotency_keys_token_id_fkey FOREIGN KEY (token_id) REFERENCES api_tokens(id) ON DELETE SET NULL
+constraint inbox_accounts inbox_accounts_inbox_id_fkey FOREIGN KEY (inbox_id) REFERENCES inboxes(id) ON DELETE CASCADE
+constraint inbox_accounts inbox_accounts_pkey PRIMARY KEY (inbox_id, social_account_id)
+constraint inbox_accounts inbox_accounts_social_account_id_fkey FOREIGN KEY (social_account_id) REFERENCES social_accounts(id) ON DELETE CASCADE
+constraint inbox_actions inbox_actions_done_by_fkey FOREIGN KEY (done_by) REFERENCES users(id) ON DELETE SET NULL
+constraint inbox_actions inbox_actions_inbox_item_id_fkey FOREIGN KEY (inbox_item_id) REFERENCES inbox_items(id) ON DELETE SET NULL
+constraint inbox_actions inbox_actions_pkey PRIMARY KEY (id)
+constraint inbox_actions inbox_actions_social_account_id_fkey FOREIGN KEY (social_account_id) REFERENCES social_accounts(id) ON DELETE SET NULL
+constraint inbox_actions inbox_actions_status_check CHECK ((status = ANY (ARRAY['done'::text, 'failed'::text])))
+constraint inbox_actions inbox_actions_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint inbox_digests inbox_digests_pkey PRIMARY KEY (id)
+constraint inbox_digests inbox_digests_team_id_day_key UNIQUE (team_id, day)
+constraint inbox_digests inbox_digests_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint inbox_items inbox_items_assigned_to_fkey FOREIGN KEY (assigned_to) REFERENCES users(id) ON DELETE SET NULL
+constraint inbox_items inbox_items_contact_id_fkey FOREIGN KEY (contact_id) REFERENCES contacts(id) ON DELETE SET NULL
+constraint inbox_items inbox_items_kind_check CHECK ((kind = ANY (ARRAY['comment'::text, 'mention'::text, 'dm'::text, 'follow'::text, 'like'::text, 'repost'::text])))
+constraint inbox_items inbox_items_pkey PRIMARY KEY (id)
+constraint inbox_items inbox_items_post_id_fkey FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE SET NULL
+constraint inbox_items inbox_items_social_account_id_fkey FOREIGN KEY (social_account_id) REFERENCES social_accounts(id) ON DELETE CASCADE
+constraint inbox_items inbox_items_social_account_id_remote_id_key UNIQUE (social_account_id, remote_id)
+constraint inbox_items inbox_items_state_check CHECK ((state = ANY (ARRAY['open'::text, 'done'::text])))
+constraint inbox_items inbox_items_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint inbox_notices inbox_notices_assigned_by_fkey FOREIGN KEY (assigned_by) REFERENCES users(id) ON DELETE SET NULL
+constraint inbox_notices inbox_notices_assignee_id_fkey FOREIGN KEY (assignee_id) REFERENCES users(id) ON DELETE CASCADE
+constraint inbox_notices inbox_notices_item_id_fkey FOREIGN KEY (item_id) REFERENCES inbox_items(id) ON DELETE CASCADE
+constraint inbox_notices inbox_notices_kind_check CHECK ((kind = 'assigned'::text))
+constraint inbox_notices inbox_notices_pkey PRIMARY KEY (id)
+constraint inbox_notices inbox_notices_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint inbox_posts inbox_posts_pkey PRIMARY KEY (social_account_id, remote_id)
+constraint inbox_posts inbox_posts_social_account_id_fkey FOREIGN KEY (social_account_id) REFERENCES social_accounts(id) ON DELETE CASCADE
+constraint inbox_reactions inbox_reactions_inbox_item_id_author_id_key UNIQUE (inbox_item_id, author_id)
+constraint inbox_reactions inbox_reactions_inbox_item_id_fkey FOREIGN KEY (inbox_item_id) REFERENCES inbox_items(id) ON DELETE CASCADE
+constraint inbox_reactions inbox_reactions_pkey PRIMARY KEY (id)
+constraint inbox_reactions inbox_reactions_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint inbox_replies inbox_replies_automation_fkey FOREIGN KEY (automation_id) REFERENCES automations(id) ON DELETE SET NULL
+constraint inbox_replies inbox_replies_inbox_item_id_fkey FOREIGN KEY (inbox_item_id) REFERENCES inbox_items(id) ON DELETE CASCADE
+constraint inbox_replies inbox_replies_kind_check CHECK ((kind = ANY (ARRAY['public'::text, 'dm'::text])))
+constraint inbox_replies inbox_replies_origin_check CHECK ((origin = ANY (ARRAY['manual'::text, 'ai'::text, 'ai_edited'::text, 'automation'::text])))
+constraint inbox_replies inbox_replies_pkey PRIMARY KEY (id)
+constraint inbox_replies inbox_replies_sent_by_fkey FOREIGN KEY (sent_by) REFERENCES users(id) ON DELETE SET NULL
+constraint inboxes inboxes_filters_check CHECK ((jsonb_typeof(filters) = 'object'::text))
+constraint inboxes inboxes_pkey PRIMARY KEY (id)
+constraint inboxes inboxes_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint kept_pictures kept_pictures_kind_check CHECK ((kind = ANY (ARRAY['post'::text, 'avatar'::text])))
+constraint kept_pictures kept_pictures_pkey PRIMARY KEY (social_account_id, kind, remote_id)
+constraint kept_pictures kept_pictures_social_account_id_fkey FOREIGN KEY (social_account_id) REFERENCES social_accounts(id) ON DELETE CASCADE
+constraint labels labels_id_team_id_key UNIQUE (id, team_id)
+constraint labels labels_pkey PRIMARY KEY (id)
+constraint labels labels_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint list_playlist_items list_playlist_items_list_id_social_account_id_fkey FOREIGN KEY (list_id, social_account_id) REFERENCES list_playlists(list_id, social_account_id) ON DELETE CASCADE
+constraint list_playlist_items list_playlist_items_pkey PRIMARY KEY (list_id, social_account_id, post_target_id)
+constraint list_playlist_items list_playlist_items_post_target_id_fkey FOREIGN KEY (post_target_id) REFERENCES post_targets(id) ON DELETE CASCADE
+constraint list_playlists list_playlists_list_id_fkey FOREIGN KEY (list_id) REFERENCES post_lists(id) ON DELETE CASCADE
+constraint list_playlists list_playlists_pkey PRIMARY KEY (list_id, social_account_id)
+constraint list_playlists list_playlists_social_account_id_fkey FOREIGN KEY (social_account_id) REFERENCES social_accounts(id) ON DELETE CASCADE
+constraint magic_links magic_links_email_check CHECK ((email = lower(email)))
+constraint magic_links magic_links_pkey PRIMARY KEY (token_hash)
+constraint mastodon_apps mastodon_apps_pkey PRIMARY KEY (host)
+constraint media_library media_library_created_by_fkey FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+constraint media_library media_library_pkey PRIMARY KEY (id)
+constraint media_library media_library_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint media_library media_library_team_id_url_key UNIQUE (team_id, url)
+constraint media_uploads media_uploads_created_by_fkey FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+constraint media_uploads media_uploads_pkey PRIMARY KEY (id)
+constraint media_uploads media_uploads_storage_key_key UNIQUE (storage_key)
+constraint media_uploads media_uploads_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint meta_picks meta_picks_pkey PRIMARY KEY (team_id, user_id)
+constraint meta_picks meta_picks_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint meta_picks meta_picks_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+constraint newsletter_recipients newsletter_recipients_newsletter_id_fkey FOREIGN KEY (newsletter_id) REFERENCES newsletters(id) ON DELETE CASCADE
+constraint newsletter_recipients newsletter_recipients_newsletter_id_subscriber_id_key UNIQUE (newsletter_id, subscriber_id)
+constraint newsletter_recipients newsletter_recipients_pkey PRIMARY KEY (id)
+constraint newsletter_recipients newsletter_recipients_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'sending'::text, 'mailing'::text, 'sent'::text, 'skipped'::text, 'failed'::text])))
+constraint newsletter_recipients newsletter_recipients_subscriber_id_fkey FOREIGN KEY (subscriber_id) REFERENCES subscribers(id) ON DELETE SET NULL
+constraint newsletters newsletters_created_by_fkey FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+constraint newsletters newsletters_pkey PRIMARY KEY (id)
+constraint newsletters newsletters_sender_check CHECK (((status = 'draft'::text) OR ((sender_name IS NOT NULL) AND (sender_address IS NOT NULL))))
+constraint newsletters newsletters_status_check CHECK ((status = ANY (ARRAY['draft'::text, 'sending'::text, 'paused'::text, 'sent'::text, 'cancelled'::text])))
+constraint newsletters newsletters_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint oauth_clients oauth_clients_pkey PRIMARY KEY (id)
+constraint oauth_codes oauth_codes_client_id_fkey FOREIGN KEY (client_id) REFERENCES oauth_clients(id) ON DELETE CASCADE
+constraint oauth_codes oauth_codes_pkey PRIMARY KEY (code_hash)
+constraint oauth_codes oauth_codes_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint oauth_codes oauth_codes_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+constraint oauth_states oauth_states_pkey PRIMARY KEY (state_hash)
+constraint oauth_states oauth_states_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint oauth_states oauth_states_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+constraint page_reports page_reports_kind_check CHECK ((kind = ANY (ARRAY['page'::text, 'wall'::text])))
+constraint page_reports page_reports_named CHECK ((((kind = 'page'::text) AND (page_id IS NOT NULL)) OR ((kind = 'wall'::text) AND (team_id IS NOT NULL))))
+constraint page_reports page_reports_page_id_fkey FOREIGN KEY (page_id) REFERENCES post_pages(id) ON DELETE CASCADE
+constraint page_reports page_reports_pkey PRIMARY KEY (id)
+constraint page_reports page_reports_reason_check CHECK ((reason = ANY (ARRAY['phishing'::text, 'spam'::text, 'illegal'::text, 'other'::text])))
+constraint page_reports page_reports_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint passkey_challenges passkey_challenges_pkey PRIMARY KEY (id)
+constraint passkey_challenges passkey_challenges_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+constraint passkeys passkeys_credential_id_key UNIQUE (credential_id)
+constraint passkeys passkeys_pkey PRIMARY KEY (id)
+constraint passkeys passkeys_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+constraint plans plans_pkey PRIMARY KEY (id)
+constraint playlist_writes playlist_writes_pkey PRIMARY KEY (id)
+constraint playlist_writes playlist_writes_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint post_events post_events_kind_check CHECK ((kind = ANY (ARRAY['target_claimed'::text, 'attempt_started'::text, 'published'::text, 'failed'::text, 'retry_scheduled'::text, 'late_to_draft'::text, 'taken_down'::text, 'comment_posted'::text, 'comment_failed'::text, 'cover_set'::text, 'cover_failed'::text])))
+constraint post_events post_events_pkey PRIMARY KEY (id)
+constraint post_events post_events_post_id_fkey FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE
+constraint post_events post_events_target_id_fkey FOREIGN KEY (target_id) REFERENCES post_targets(id) ON DELETE CASCADE
+constraint post_events post_events_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint post_labels post_labels_label_id_team_id_fkey FOREIGN KEY (label_id, team_id) REFERENCES labels(id, team_id) ON DELETE CASCADE
+constraint post_labels post_labels_pkey PRIMARY KEY (post_id, label_id)
+constraint post_labels post_labels_post_id_fkey FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE
+constraint post_list_items post_list_items_list_id_fkey FOREIGN KEY (list_id) REFERENCES post_lists(id) ON DELETE CASCADE
+constraint post_list_items post_list_items_list_id_position_key UNIQUE (list_id, "position")
+constraint post_list_items post_list_items_pkey PRIMARY KEY (list_id, post_id)
+constraint post_list_items post_list_items_position_check CHECK (("position" > 0))
+constraint post_list_items post_list_items_post_id_fkey FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE
+constraint post_lists post_lists_pkey PRIMARY KEY (id)
+constraint post_lists post_lists_privacy_check CHECK ((privacy = ANY (ARRAY['public'::text, 'unlisted'::text, 'private'::text])))
+constraint post_lists post_lists_remote_ids_check CHECK ((jsonb_typeof(remote_ids) = 'object'::text))
+constraint post_lists post_lists_social_set_id_fkey FOREIGN KEY (social_set_id) REFERENCES social_sets(id) ON DELETE CASCADE
+constraint post_lists post_lists_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint post_media post_media_pkey PRIMARY KEY (id)
+constraint post_media post_media_post_id_source_url_key UNIQUE (post_id, source_url)
+constraint post_metrics post_metrics_pkey PRIMARY KEY (target_id)
+constraint post_metrics post_metrics_post_id_fkey FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE
+constraint post_metrics post_metrics_target_id_fkey FOREIGN KEY (target_id) REFERENCES post_targets(id) ON DELETE CASCADE
+constraint post_metrics post_metrics_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint post_notices post_notices_decided_by_fkey FOREIGN KEY (decided_by) REFERENCES users(id) ON DELETE SET NULL
+constraint post_notices post_notices_kind_check CHECK ((kind = ANY (ARRAY['failed'::text, 'partial'::text, 'late'::text, 'repeat_ended'::text, 'awaiting_approval'::text, 'approved'::text, 'rejected'::text])))
+constraint post_notices post_notices_pkey PRIMARY KEY (post_id, kind)
+constraint post_notices post_notices_post_id_fkey FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE
+constraint post_notices post_notices_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint post_pages post_pages_code_check CHECK ((code ~ '^[2-9a-hjkmnp-z]{10}$'::text))
+constraint post_pages post_pages_code_key UNIQUE (code)
+constraint post_pages post_pages_pkey PRIMARY KEY (id)
+constraint post_pages post_pages_subject_key UNIQUE (subject)
+constraint post_pages post_pages_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint post_targets post_targets_comment_status_check CHECK ((comment_status = ANY (ARRAY['posting'::text, 'posted'::text, 'failed'::text])))
+constraint post_targets post_targets_parts_check CHECK ((jsonb_typeof(parts) = 'array'::text))
+constraint post_targets post_targets_pkey PRIMARY KEY (id)
+constraint post_targets post_targets_post_id_fkey FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE
+constraint post_targets post_targets_post_id_social_account_id_key UNIQUE (post_id, social_account_id)
+constraint post_targets post_targets_social_account_id_fkey FOREIGN KEY (social_account_id) REFERENCES social_accounts(id) ON DELETE SET NULL
+constraint post_targets post_targets_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'publishing'::text, 'published'::text, 'failed'::text, 'deleted'::text])))
+constraint posts posts_approval_by_fkey FOREIGN KEY (approval_by) REFERENCES users(id) ON DELETE SET NULL
+constraint posts posts_approval_check CHECK ((approval = ANY (ARRAY['pending'::text, 'approved'::text, 'rejected'::text])))
+constraint posts posts_check CHECK (((status <> 'scheduled'::text) OR (scheduled_at IS NOT NULL)))
+constraint posts posts_created_by_fkey FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+constraint posts posts_media_check CHECK ((jsonb_typeof(media) = 'array'::text))
+constraint posts posts_pkey PRIMARY KEY (id)
+constraint posts posts_platform_check CHECK ((platform = ANY (ARRAY['mastodon'::text, 'telegram'::text, 'pinterest'::text, 'facebook'::text, 'instagram'::text, 'threads'::text, 'linkedin'::text, 'bluesky'::text, 'x'::text, 'tiktok'::text, 'youtube'::text])))
+constraint posts posts_social_set_id_fkey FOREIGN KEY (social_set_id) REFERENCES social_sets(id) ON DELETE CASCADE
+constraint posts posts_status_check CHECK ((status = ANY (ARRAY['draft'::text, 'scheduled'::text, 'queued'::text, 'published'::text, 'failed'::text, 'deleted'::text])))
+constraint posts posts_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint posts posts_thread_check CHECK ((jsonb_typeof(thread) = 'array'::text))
+constraint provider_apps provider_apps_pkey PRIMARY KEY (provider)
+constraint provider_apps provider_apps_provider_check CHECK ((provider = ANY (ARRAY['meta'::text, 'threads'::text, 'linkedin'::text, 'x'::text, 'tiktok'::text, 'pinterest'::text, 'google'::text])))
+constraint provider_apps provider_apps_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
+constraint queue_schedules queue_schedules_pkey PRIMARY KEY (social_set_id)
+constraint queue_schedules queue_schedules_slots_check CHECK (((jsonb_typeof(slots) = 'array'::text) AND (jsonb_array_length(slots) <= 50)))
+constraint queue_schedules queue_schedules_social_set_id_fkey FOREIGN KEY (social_set_id) REFERENCES social_sets(id) ON DELETE CASCADE
+constraint queue_schedules queue_schedules_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint rate_limit_hits rate_limit_hits_pkey PRIMARY KEY (id)
+constraint rate_limit_windows rate_limit_windows_pkey PRIMARY KEY (bucket)
+constraint reply_jobs reply_jobs_inbox_item_id_fkey FOREIGN KEY (inbox_item_id) REFERENCES inbox_items(id) ON DELETE CASCADE
+constraint reply_jobs reply_jobs_pkey PRIMARY KEY (id)
+constraint reply_jobs reply_jobs_state_check CHECK ((state = ANY (ARRAY['queued'::text, 'sending'::text, 'sent'::text, 'failed'::text, 'unsure'::text])))
+constraint reply_jobs reply_jobs_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint reply_jobs reply_jobs_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+constraint review_decisions review_decisions_comment_check CHECK ((char_length(comment) <= 1000))
+constraint review_decisions review_decisions_decision_check CHECK ((decision = ANY (ARRAY['approved'::text, 'changes'::text])))
+constraint review_decisions review_decisions_item_id_fkey FOREIGN KEY (item_id) REFERENCES review_items(id) ON DELETE CASCADE
+constraint review_decisions review_decisions_link_id_fkey FOREIGN KEY (link_id) REFERENCES review_links(id) ON DELETE CASCADE
+constraint review_decisions review_decisions_pkey PRIMARY KEY (id)
+constraint review_decisions review_decisions_post_id_fkey FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE
+constraint review_items review_items_link_id_fkey FOREIGN KEY (link_id) REFERENCES review_links(id) ON DELETE CASCADE
+constraint review_items review_items_link_id_post_id_key UNIQUE (link_id, post_id)
+constraint review_items review_items_pkey PRIMARY KEY (id)
+constraint review_items review_items_post_id_fkey FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE
+constraint review_links review_links_created_by_fkey FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+constraint review_links review_links_pkey PRIMARY KEY (id)
+constraint review_links review_links_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint review_links review_links_token_hash_key UNIQUE (token_hash)
+constraint saved_views saved_views_name_check CHECK (((char_length(name) >= 1) AND (char_length(name) <= 60)))
+constraint saved_views saved_views_pkey PRIMARY KEY (id)
+constraint saved_views saved_views_scope_check CHECK ((scope = ANY (ARRAY['comments'::text, 'inbox'::text])))
+constraint saved_views saved_views_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint saved_views saved_views_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+constraint scheduler_ticks scheduler_ticks_pkey PRIMARY KEY (name)
+constraint sessions sessions_pkey PRIMARY KEY (token_hash)
+constraint sessions sessions_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+constraint short_link_clicks short_link_clicks_link_id_fkey FOREIGN KEY (link_id) REFERENCES short_links(id) ON DELETE CASCADE
+constraint short_link_clicks short_link_clicks_pkey PRIMARY KEY (link_id, day)
+constraint short_link_tombstones short_link_tombstones_pkey PRIMARY KEY (code)
+constraint short_links short_links_code_key UNIQUE (code)
+constraint short_links short_links_pkey PRIMARY KEY (id)
+constraint short_links short_links_post_id_fkey FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE
+constraint short_links short_links_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint signup_settings signup_settings_id_check CHECK (id)
+constraint signup_settings signup_settings_mode_check CHECK ((mode = ANY (ARRAY['open'::text, 'closed'::text, 'domains'::text])))
+constraint signup_settings signup_settings_pkey PRIMARY KEY (id)
+constraint site_admins site_admins_added_by_fkey FOREIGN KEY (added_by) REFERENCES users(id) ON DELETE SET NULL
+constraint site_admins site_admins_pkey PRIMARY KEY (email)
+constraint snippets snippets_kind_check CHECK ((kind = ANY (ARRAY['caption'::text, 'hashtags'::text, 'reply'::text])))
+constraint snippets snippets_pkey PRIMARY KEY (id)
+constraint snippets snippets_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint social_account_social_set social_account_social_set_pkey PRIMARY KEY (social_account_id, social_set_id)
+constraint social_account_social_set social_account_social_set_social_account_id_fkey FOREIGN KEY (social_account_id) REFERENCES social_accounts(id) ON DELETE CASCADE
+constraint social_account_social_set social_account_social_set_social_set_id_fkey FOREIGN KEY (social_set_id) REFERENCES social_sets(id) ON DELETE CASCADE
+constraint social_accounts social_accounts_created_by_fkey FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+constraint social_accounts social_accounts_pkey PRIMARY KEY (id)
+constraint social_accounts social_accounts_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint social_accounts social_accounts_team_id_provider_external_id_key UNIQUE (team_id, provider, external_id)
+constraint social_sets social_sets_pkey PRIMARY KEY (id)
+constraint social_sets social_sets_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint stripe_events stripe_events_pkey PRIMARY KEY (id)
+constraint subscribers subscribers_pkey PRIMARY KEY (id)
+constraint subscribers subscribers_team_id_email_key UNIQUE (team_id, email)
+constraint subscribers subscribers_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint subscribers subscribers_unsubscribe_token_hash_key UNIQUE (unsubscribe_token_hash)
+constraint subscribers subscribers_verify_token_hash_key UNIQUE (verify_token_hash)
+constraint subscriptions subscriptions_pkey PRIMARY KEY (team_id)
+constraint subscriptions subscriptions_plan_id_fkey FOREIGN KEY (plan_id) REFERENCES plans(id)
+constraint subscriptions subscriptions_status_check CHECK ((status = ANY (ARRAY['trialing'::text, 'active'::text, 'past_due'::text, 'canceled'::text])))
+constraint subscriptions subscriptions_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint task_digests task_digests_pkey PRIMARY KEY (id)
+constraint task_digests task_digests_user_id_day_key UNIQUE (user_id, day)
+constraint task_digests task_digests_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+constraint task_notices task_notices_assigned_by_fkey FOREIGN KEY (assigned_by) REFERENCES users(id) ON DELETE SET NULL
+constraint task_notices task_notices_assignee_id_fkey FOREIGN KEY (assignee_id) REFERENCES users(id) ON DELETE CASCADE
+constraint task_notices task_notices_kind_check CHECK ((kind = 'assigned'::text))
+constraint task_notices task_notices_pkey PRIMARY KEY (id)
+constraint task_notices task_notices_task_id_fkey FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+constraint task_notices task_notices_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint tasks tasks_assignee_id_fkey FOREIGN KEY (assignee_id) REFERENCES users(id) ON DELETE SET NULL
+constraint tasks tasks_created_by_fkey FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+constraint tasks tasks_inbox_item_id_fkey FOREIGN KEY (inbox_item_id) REFERENCES inbox_items(id) ON DELETE SET NULL
+constraint tasks tasks_pkey PRIMARY KEY (id)
+constraint tasks tasks_post_id_fkey FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE SET NULL
+constraint tasks tasks_status_check CHECK ((status = ANY (ARRAY['open'::text, 'done'::text])))
+constraint tasks tasks_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint tasks tasks_title_check CHECK (((char_length(title) >= 1) AND (char_length(title) <= 200)))
+constraint team_ai team_ai_auto_automation_id_fkey FOREIGN KEY (auto_automation_id) REFERENCES automations(id) ON DELETE SET NULL
+constraint team_ai team_ai_comment_replies_check CHECK ((comment_replies = ANY (ARRAY['off'::text, 'suggest'::text, 'auto'::text])))
+constraint team_ai team_ai_learn_schedule_check CHECK ((learn_schedule = ANY (ARRAY['weekly'::text, 'daily'::text])))
+constraint team_ai team_ai_pkey PRIMARY KEY (team_id)
+constraint team_ai team_ai_source_check CHECK ((source = ANY (ARRAY['off'::text, 'ours'::text, 'own'::text])))
+constraint team_ai team_ai_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint team_ai_keys team_ai_keys_pkey PRIMARY KEY (team_id)
+constraint team_ai_keys team_ai_keys_provider_check CHECK ((provider = ANY (ARRAY['anthropic'::text, 'openai'::text])))
+constraint team_ai_keys team_ai_keys_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint team_invitations team_invitations_email_check CHECK ((email = lower(email)))
+constraint team_invitations team_invitations_invited_by_fkey FOREIGN KEY (invited_by) REFERENCES users(id) ON DELETE SET NULL
+constraint team_invitations team_invitations_pkey PRIMARY KEY (id)
+constraint team_invitations team_invitations_role_check CHECK ((role = ANY (ARRAY['admin'::text, 'member'::text])))
+constraint team_invitations team_invitations_team_id_email_key UNIQUE (team_id, email)
+constraint team_invitations team_invitations_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint team_invitations team_invitations_token_hash_key UNIQUE (token_hash)
+constraint team_slug_history team_slug_history_pkey PRIMARY KEY (id)
+constraint team_user team_user_pkey PRIMARY KEY (team_id, user_id)
+constraint team_user team_user_role_check CHECK ((role = ANY (ARRAY['owner'::text, 'admin'::text, 'member'::text])))
+constraint team_user team_user_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint team_user team_user_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+constraint team_webhooks team_webhooks_pkey PRIMARY KEY (team_id)
+constraint team_webhooks team_webhooks_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint team_webhooks team_webhooks_url_check CHECK ((char_length(url) <= 2000))
+constraint teams teams_code_format CHECK ((code ~ '^[2-9a-hjkmnp-z]{6}$'::text))
+constraint teams teams_code_key UNIQUE (code)
+constraint teams teams_comment_digest_check CHECK ((comment_digest = ANY (ARRAY['off'::text, 'daily'::text, 'weekly'::text])))
+constraint teams teams_newsletter_sender_check CHECK (((newsletter_sender_name IS NULL) = (newsletter_sender_address IS NULL)))
+constraint teams teams_pkey PRIMARY KEY (id)
+constraint teams teams_storage_budget_nonnegative CHECK ((storage_budget_bytes >= 0))
+constraint testimonials testimonials_contact_id_fkey FOREIGN KEY (contact_id) REFERENCES contacts(id) ON DELETE SET NULL
+constraint testimonials testimonials_created_by_fkey FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+constraint testimonials testimonials_inbox_item_id_fkey FOREIGN KEY (inbox_item_id) REFERENCES inbox_items(id) ON DELETE SET NULL
+constraint testimonials testimonials_permission_check CHECK ((permission = ANY (ARRAY['not_asked'::text, 'granted'::text, 'declined'::text])))
+constraint testimonials testimonials_pkey PRIMARY KEY (id)
+constraint testimonials testimonials_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint trial_uses trial_uses_pkey PRIMARY KEY (person_key)
+constraint users users_current_team_id_fkey FOREIGN KEY (current_team_id) REFERENCES teams(id) ON DELETE SET NULL
+constraint users users_email_check CHECK ((email = lower(email)))
+constraint users users_email_key UNIQUE (email)
+constraint users users_google_sub_key UNIQUE (google_sub)
+constraint users users_pkey PRIMARY KEY (id)
+constraint users users_username_key UNIQUE (username)
+constraint waitlist_signups waitlist_signups_email_check CHECK ((email = lower(email)))
+constraint waitlist_signups waitlist_signups_email_key UNIQUE (email)
+constraint waitlist_signups waitlist_signups_name_token_hash_key UNIQUE (name_token_hash)
+constraint waitlist_signups waitlist_signups_pkey PRIMARY KEY (id)
+constraint waitlist_signups waitlist_signups_verify_token_hash_key UNIQUE (verify_token_hash)
+constraint webhook_deliveries webhook_deliveries_pkey PRIMARY KEY (id)
+constraint webhook_deliveries webhook_deliveries_target_id_event_key UNIQUE (target_id, event)
+constraint webhook_deliveries webhook_deliveries_team_id_fkey FOREIGN KEY (team_id) REFERENCES team_webhooks(team_id) ON DELETE CASCADE
+constraint x_inbox x_inbox_pkey PRIMARY KEY (social_account_id)
+constraint x_inbox x_inbox_social_account_id_fkey FOREIGN KEY (social_account_id) REFERENCES social_accounts(id) ON DELETE CASCADE
+constraint youtube_inbox youtube_inbox_pkey PRIMARY KEY (social_account_id)
+constraint youtube_inbox youtube_inbox_social_account_id_fkey FOREIGN KEY (social_account_id) REFERENCES social_accounts(id) ON DELETE CASCADE
+constraint youtube_threads youtube_threads_pkey PRIMARY KEY (social_account_id, thread_id)
+constraint youtube_threads youtube_threads_social_account_id_fkey FOREIGN KEY (social_account_id) REFERENCES social_accounts(id) ON DELETE CASCADE
+constraint youtube_videos youtube_videos_pkey PRIMARY KEY (video_id)
+index account_archive_rows CREATE UNIQUE INDEX account_archive_rows_pkey ON public.account_archive_rows USING btree (archive_id, tbl)
+index account_archives CREATE INDEX account_archives_expiry_idx ON public.account_archives USING btree (expires_at)
+index account_archives CREATE UNIQUE INDEX account_archives_pkey ON public.account_archives USING btree (id)
+index account_archives CREATE UNIQUE INDEX account_archives_team_id_provider_external_id_key ON public.account_archives USING btree (team_id, provider, external_id)
+index account_deletions CREATE UNIQUE INDEX account_deletions_pkey ON public.account_deletions USING btree (id)
+index ai_reply_examples CREATE INDEX ai_reply_examples_team_sent ON public.ai_reply_examples USING btree (team_id, sent_at DESC) WHERE (reply IS NOT NULL)
+index ai_reply_examples CREATE UNIQUE INDEX ai_reply_examples_inbox_item_id_key ON public.ai_reply_examples USING btree (inbox_item_id)
+index ai_reply_examples CREATE UNIQUE INDEX ai_reply_examples_pkey ON public.ai_reply_examples USING btree (id)
+index ai_reply_layers CREATE INDEX ai_reply_layers_setup_by ON public.ai_reply_layers USING btree (setup_by) WHERE (setup_by IS NOT NULL)
+index ai_reply_layers CREATE INDEX ai_reply_layers_team_sets ON public.ai_reply_layers USING btree (team_id)
+index ai_reply_layers CREATE UNIQUE INDEX ai_reply_layers_pkey ON public.ai_reply_layers USING btree (id)
+index ai_reply_layers CREATE UNIQUE INDEX ai_reply_layers_set ON public.ai_reply_layers USING btree (social_set_id) WHERE (social_set_id IS NOT NULL)
+index ai_reply_layers CREATE UNIQUE INDEX ai_reply_layers_team ON public.ai_reply_layers USING btree (team_id) WHERE (social_set_id IS NULL)
+index ai_reply_learned_lines CREATE INDEX ai_reply_learned_lines_layer ON public.ai_reply_learned_lines USING btree (layer_id, state, "position")
+index ai_reply_learned_lines CREATE INDEX ai_reply_learned_lines_run ON public.ai_reply_learned_lines USING btree (run_id) WHERE (run_id IS NOT NULL)
+index ai_reply_learned_lines CREATE INDEX ai_reply_learned_lines_team ON public.ai_reply_learned_lines USING btree (team_id)
+index ai_reply_learned_lines CREATE UNIQUE INDEX ai_reply_learned_lines_pkey ON public.ai_reply_learned_lines USING btree (id)
+index ai_reply_learning_runs CREATE INDEX ai_reply_learning_runs_created_by ON public.ai_reply_learning_runs USING btree (created_by) WHERE (created_by IS NOT NULL)
+index ai_reply_learning_runs CREATE INDEX ai_reply_learning_runs_layer ON public.ai_reply_learning_runs USING btree (layer_id, started_at DESC)
+index ai_reply_learning_runs CREATE INDEX ai_reply_learning_runs_team ON public.ai_reply_learning_runs USING btree (team_id, started_at DESC)
+index ai_reply_learning_runs CREATE UNIQUE INDEX ai_reply_learning_runs_pkey ON public.ai_reply_learning_runs USING btree (id)
+index ai_reply_learning_runs CREATE UNIQUE INDEX ai_reply_learning_runs_running ON public.ai_reply_learning_runs USING btree (layer_id) WHERE (status = 'running'::text)
+index ai_reply_suggestion_sets CREATE INDEX ai_reply_suggestion_sets_account ON public.ai_reply_suggestion_sets USING btree (social_account_id)
+index ai_reply_suggestion_sets CREATE INDEX ai_reply_suggestion_sets_item ON public.ai_reply_suggestion_sets USING btree (inbox_item_id, created_at DESC)
+index ai_reply_suggestion_sets CREATE INDEX ai_reply_suggestion_sets_team ON public.ai_reply_suggestion_sets USING btree (team_id, created_at)
+index ai_reply_suggestion_sets CREATE UNIQUE INDEX ai_reply_suggestion_sets_pkey ON public.ai_reply_suggestion_sets USING btree (id)
+index api_tokens CREATE INDEX api_tokens_set_live_idx ON public.api_tokens USING btree (social_set_id) WHERE (revoked_at IS NULL)
+index api_tokens CREATE INDEX api_tokens_team_live_idx ON public.api_tokens USING btree (team_id) WHERE (revoked_at IS NULL)
+index api_tokens CREATE UNIQUE INDEX api_tokens_pkey ON public.api_tokens USING btree (id)
+index api_tokens CREATE UNIQUE INDEX api_tokens_token_hash_key ON public.api_tokens USING btree (token_hash)
+index app_settings CREATE UNIQUE INDEX app_settings_pkey ON public.app_settings USING btree (key)
+index automation_misses CREATE INDEX automation_misses_auto_idx ON public.automation_misses USING btree (automation_id, created_at DESC)
+index automation_misses CREATE INDEX automation_misses_created_idx ON public.automation_misses USING btree (created_at)
+index automation_misses CREATE INDEX automation_misses_item_idx ON public.automation_misses USING btree (inbox_item_id)
+index automation_misses CREATE UNIQUE INDEX automation_misses_pkey ON public.automation_misses USING btree (automation_id, inbox_item_id)
+index automation_runs CREATE INDEX automation_runs_awaiting_reply ON public.automation_runs USING btree (team_id) WHERE (awaiting_reply AND (status = 'waiting'::text))
+index automation_runs CREATE INDEX automation_runs_item_idx ON public.automation_runs USING btree (inbox_item_id)
+index automation_runs CREATE INDEX automation_runs_running_idx ON public.automation_runs USING btree (updated_at) WHERE (status = 'running'::text)
+index automation_runs CREATE INDEX automation_runs_waiting_idx ON public.automation_runs USING btree (resume_at) WHERE (status = 'waiting'::text)
+index automation_runs CREATE UNIQUE INDEX automation_runs_automation_id_inbox_item_id_key ON public.automation_runs USING btree (automation_id, inbox_item_id)
+index automation_runs CREATE UNIQUE INDEX automation_runs_pkey ON public.automation_runs USING btree (id)
+index automations CREATE INDEX automations_team_idx ON public.automations USING btree (team_id)
+index automations CREATE UNIQUE INDEX automations_number_key ON public.automations USING btree (number)
+index automations CREATE UNIQUE INDEX automations_pkey ON public.automations USING btree (id)
+index bio_handle_history CREATE INDEX bio_handle_history_idx ON public.bio_handle_history USING btree (handle, released_at DESC)
+index bio_links CREATE INDEX bio_links_page_idx ON public.bio_links USING btree (page_id, "position")
+index bio_links CREATE UNIQUE INDEX bio_links_pkey ON public.bio_links USING btree (id)
+index bio_pages CREATE INDEX bio_pages_team_idx ON public.bio_pages USING btree (team_id)
+index bio_pages CREATE UNIQUE INDEX bio_pages_handle_key ON public.bio_pages USING btree (handle)
+index bio_pages CREATE UNIQUE INDEX bio_pages_pkey ON public.bio_pages USING btree (id)
+index bio_pages CREATE UNIQUE INDEX bio_pages_social_set_id_key ON public.bio_pages USING btree (social_set_id)
+index broadcast_recipients CREATE INDEX broadcast_recipients_status_idx ON public.broadcast_recipients USING btree (broadcast_id, status, id)
+index broadcast_recipients CREATE UNIQUE INDEX broadcast_recipients_broadcast_id_contact_id_key ON public.broadcast_recipients USING btree (broadcast_id, contact_id)
+index broadcast_recipients CREATE UNIQUE INDEX broadcast_recipients_pkey ON public.broadcast_recipients USING btree (id)
+index broadcasts CREATE INDEX broadcasts_team_idx ON public.broadcasts USING btree (team_id, created_at DESC, id DESC)
+index broadcasts CREATE UNIQUE INDEX broadcasts_number_key ON public.broadcasts USING btree (number)
+index broadcasts CREATE UNIQUE INDEX broadcasts_one_sending_idx ON public.broadcasts USING btree (team_id) WHERE (status = 'sending'::text)
+index broadcasts CREATE UNIQUE INDEX broadcasts_pkey ON public.broadcasts USING btree (id)
+index chat_approval_rounds CREATE UNIQUE INDEX chat_approval_rounds_pkey ON public.chat_approval_rounds USING btree (post_id)
+index chat_channels CREATE INDEX chat_channels_team_idx ON public.chat_channels USING btree (team_id)
+index chat_channels CREATE UNIQUE INDEX chat_channels_pkey ON public.chat_channels USING btree (id)
+index chat_deliveries CREATE INDEX chat_deliveries_due_idx ON public.chat_deliveries USING btree (next_attempt_at) WHERE (delivered_at IS NULL)
+index chat_deliveries CREATE UNIQUE INDEX chat_deliveries_channel_id_dedupe_key_key ON public.chat_deliveries USING btree (channel_id, dedupe_key)
+index chat_deliveries CREATE UNIQUE INDEX chat_deliveries_pkey ON public.chat_deliveries USING btree (id)
+index contact_opt_outs CREATE UNIQUE INDEX contact_opt_outs_pkey ON public.contact_opt_outs USING btree (team_id, platform, external_id)
+index contact_tags CREATE UNIQUE INDEX contact_tags_pkey ON public.contact_tags USING btree (contact_id, tag)
+index contacts CREATE INDEX contacts_display_name_trgm_idx ON public.contacts USING gin (display_name gin_trgm_ops)
+index contacts CREATE INDEX contacts_handle_trgm_idx ON public.contacts USING gin (handle gin_trgm_ops)
+index contacts CREATE INDEX contacts_team_seen_idx ON public.contacts USING btree (team_id, last_seen_at DESC, id DESC)
+index contacts CREATE UNIQUE INDEX contacts_number_key ON public.contacts USING btree (number)
+index contacts CREATE UNIQUE INDEX contacts_pkey ON public.contacts USING btree (id)
+index contacts CREATE UNIQUE INDEX contacts_team_id_platform_external_id_key ON public.contacts USING btree (team_id, platform, external_id)
+index credit_ledger CREATE INDEX credit_ledger_pack_idx ON public.credit_ledger USING btree (reason) WHERE ((kind = 'x'::text) AND (amount > 0))
+index credit_ledger CREATE INDEX credit_ledger_team_kind_idx ON public.credit_ledger USING btree (team_id, kind)
+index credit_ledger CREATE UNIQUE INDEX credit_ledger_pkey ON public.credit_ledger USING btree (id)
+index credit_ledger CREATE UNIQUE INDEX credit_ledger_ref_idx ON public.credit_ledger USING btree (team_id, kind, ref, ((amount > 0))) WHERE (ref IS NOT NULL)
+index credit_takebacks CREATE INDEX credit_takebacks_created_idx ON public.credit_takebacks USING btree (created_at)
+index credit_takebacks CREATE INDEX credit_takebacks_payment_idx ON public.credit_takebacks USING btree (payment_intent)
+index credit_takebacks CREATE UNIQUE INDEX credit_takebacks_pkey ON public.credit_takebacks USING btree (event_id)
+index feed_items CREATE UNIQUE INDEX feed_items_pkey ON public.feed_items USING btree (feed_id, guid_hash)
+index feeds CREATE INDEX feeds_team ON public.feeds USING btree (team_id, created_at, id)
+index feeds CREATE UNIQUE INDEX feeds_pkey ON public.feeds USING btree (id)
+index idempotency_keys CREATE INDEX idempotency_keys_created_idx ON public.idempotency_keys USING btree (created_at)
+index idempotency_keys CREATE UNIQUE INDEX idempotency_keys_pkey ON public.idempotency_keys USING btree (team_id, key)
+index inbox_accounts CREATE INDEX inbox_accounts_account_idx ON public.inbox_accounts USING btree (social_account_id)
+index inbox_accounts CREATE UNIQUE INDEX inbox_accounts_pkey ON public.inbox_accounts USING btree (inbox_id, social_account_id)
+index inbox_actions CREATE INDEX inbox_actions_item_idx ON public.inbox_actions USING btree (inbox_item_id, created_at DESC)
+index inbox_actions CREATE UNIQUE INDEX inbox_actions_pkey ON public.inbox_actions USING btree (id)
+index inbox_digests CREATE INDEX inbox_digests_unsent ON public.inbox_digests USING btree (created_at) WHERE (sent_at IS NULL)
+index inbox_digests CREATE UNIQUE INDEX inbox_digests_pkey ON public.inbox_digests USING btree (id)
+index inbox_digests CREATE UNIQUE INDEX inbox_digests_team_id_day_key ON public.inbox_digests USING btree (team_id, day)
+index inbox_items CREATE INDEX inbox_items_author_handle_trgm_idx ON public.inbox_items USING gin (author_handle gin_trgm_ops)
+index inbox_items CREATE INDEX inbox_items_author_name_trgm_idx ON public.inbox_items USING gin (author_name gin_trgm_ops)
+index inbox_items CREATE INDEX inbox_items_contact_idx ON public.inbox_items USING btree (contact_id)
+index inbox_items CREATE INDEX inbox_items_conversation_idx ON public.inbox_items USING btree (team_id, social_account_id, contact_id, received_at DESC, id DESC) WHERE (kind = 'dm'::text)
+index inbox_items CREATE INDEX inbox_items_created_idx ON public.inbox_items USING btree (created_at)
+index inbox_items CREATE INDEX inbox_items_older_idx ON public.inbox_items USING btree (social_account_id, root_remote_id) WHERE ((kind = 'comment'::text) AND (replied_at IS NULL))
+index inbox_items CREATE INDEX inbox_items_open_idx ON public.inbox_items USING btree (team_id) WHERE (state = 'open'::text)
+index inbox_items CREATE INDEX inbox_items_open_recent_idx ON public.inbox_items USING btree (team_id, received_at DESC, id DESC) WHERE (state = 'open'::text)
+index inbox_items CREATE INDEX inbox_items_parent_idx ON public.inbox_items USING btree (social_account_id, parent_remote_id)
+index inbox_items CREATE INDEX inbox_items_post_idx ON public.inbox_items USING btree (post_id) WHERE (post_id IS NOT NULL)
+index inbox_items CREATE INDEX inbox_items_team_received_idx ON public.inbox_items USING btree (team_id, received_at DESC, id DESC)
+index inbox_items CREATE INDEX inbox_items_text_trgm_idx ON public.inbox_items USING gin (text gin_trgm_ops)
+index inbox_items CREATE INDEX inbox_items_unautomated_idx ON public.inbox_items USING btree (created_at) WHERE (automated_at IS NULL)
+index inbox_items CREATE UNIQUE INDEX inbox_items_number_key ON public.inbox_items USING btree (number)
+index inbox_items CREATE UNIQUE INDEX inbox_items_pkey ON public.inbox_items USING btree (id)
+index inbox_items CREATE UNIQUE INDEX inbox_items_social_account_id_remote_id_key ON public.inbox_items USING btree (social_account_id, remote_id)
+index inbox_notices CREATE INDEX inbox_notices_unsent ON public.inbox_notices USING btree (created_at) WHERE (sent_at IS NULL)
+index inbox_notices CREATE UNIQUE INDEX inbox_notices_pkey ON public.inbox_notices USING btree (id)
+index inbox_posts CREATE INDEX inbox_posts_due_idx ON public.inbox_posts USING btree (social_account_id, next_try_at)
+index inbox_posts CREATE UNIQUE INDEX inbox_posts_pkey ON public.inbox_posts USING btree (social_account_id, remote_id)
+index inbox_reactions CREATE INDEX inbox_reactions_team_idx ON public.inbox_reactions USING btree (team_id)
+index inbox_reactions CREATE UNIQUE INDEX inbox_reactions_inbox_item_id_author_id_key ON public.inbox_reactions USING btree (inbox_item_id, author_id)
+index inbox_reactions CREATE UNIQUE INDEX inbox_reactions_pkey ON public.inbox_reactions USING btree (id)
+index inbox_replies CREATE INDEX inbox_replies_item_idx ON public.inbox_replies USING btree (inbox_item_id)
+index inbox_replies CREATE INDEX inbox_replies_remote_idx ON public.inbox_replies USING btree (remote_id)
+index inbox_replies CREATE UNIQUE INDEX inbox_replies_pkey ON public.inbox_replies USING btree (id)
+index inboxes CREATE INDEX inboxes_team_idx ON public.inboxes USING btree (team_id)
+index inboxes CREATE UNIQUE INDEX inboxes_number_key ON public.inboxes USING btree (number)
+index inboxes CREATE UNIQUE INDEX inboxes_one_all_idx ON public.inboxes USING btree (team_id) WHERE is_all
+index inboxes CREATE UNIQUE INDEX inboxes_pkey ON public.inboxes USING btree (id)
+index kept_pictures CREATE INDEX kept_pictures_name_idx ON public.kept_pictures USING btree (name) WHERE (name IS NOT NULL)
+index kept_pictures CREATE UNIQUE INDEX kept_pictures_pkey ON public.kept_pictures USING btree (social_account_id, kind, remote_id)
+index labels CREATE UNIQUE INDEX labels_id_team_id_key ON public.labels USING btree (id, team_id)
+index labels CREATE UNIQUE INDEX labels_pkey ON public.labels USING btree (id)
+index labels CREATE UNIQUE INDEX labels_team_name_idx ON public.labels USING btree (team_id, lower(name))
+index list_playlist_items CREATE INDEX list_playlist_items_target_idx ON public.list_playlist_items USING btree (post_target_id)
+index list_playlist_items CREATE UNIQUE INDEX list_playlist_items_pkey ON public.list_playlist_items USING btree (list_id, social_account_id, post_target_id)
+index list_playlists CREATE INDEX list_playlists_account_idx ON public.list_playlists USING btree (social_account_id)
+index list_playlists CREATE UNIQUE INDEX list_playlists_pkey ON public.list_playlists USING btree (list_id, social_account_id)
+index magic_links CREATE INDEX magic_links_email_idx ON public.magic_links USING btree (email)
+index magic_links CREATE INDEX magic_links_expires_at_idx ON public.magic_links USING btree (expires_at)
+index magic_links CREATE UNIQUE INDEX magic_links_pkey ON public.magic_links USING btree (token_hash)
+index mastodon_apps CREATE UNIQUE INDEX mastodon_apps_pkey ON public.mastodon_apps USING btree (host)
+index media_library CREATE INDEX media_library_name_trgm_idx ON public.media_library USING gin (name gin_trgm_ops)
+index media_library CREATE INDEX media_library_team_newest ON public.media_library USING btree (team_id, created_at DESC, id DESC)
+index media_library CREATE INDEX media_library_url_trgm_idx ON public.media_library USING gin (url gin_trgm_ops)
+index media_library CREATE UNIQUE INDEX media_library_pkey ON public.media_library USING btree (id)
+index media_library CREATE UNIQUE INDEX media_library_team_id_url_key ON public.media_library USING btree (team_id, url)
+index media_uploads CREATE INDEX media_uploads_team_idx ON public.media_uploads USING btree (team_id, created_at)
+index media_uploads CREATE UNIQUE INDEX media_uploads_pkey ON public.media_uploads USING btree (id)
+index media_uploads CREATE UNIQUE INDEX media_uploads_storage_key_key ON public.media_uploads USING btree (storage_key)
+index meta_picks CREATE UNIQUE INDEX meta_picks_pkey ON public.meta_picks USING btree (team_id, user_id)
+index newsletter_recipients CREATE INDEX newsletter_recipients_status_idx ON public.newsletter_recipients USING btree (newsletter_id, status, id)
+index newsletter_recipients CREATE UNIQUE INDEX newsletter_recipients_newsletter_id_subscriber_id_key ON public.newsletter_recipients USING btree (newsletter_id, subscriber_id)
+index newsletter_recipients CREATE UNIQUE INDEX newsletter_recipients_pkey ON public.newsletter_recipients USING btree (id)
+index newsletters CREATE INDEX newsletters_team_idx ON public.newsletters USING btree (team_id, created_at DESC, id DESC)
+index newsletters CREATE UNIQUE INDEX newsletters_number_key ON public.newsletters USING btree (number)
+index newsletters CREATE UNIQUE INDEX newsletters_pkey ON public.newsletters USING btree (id)
+index oauth_clients CREATE UNIQUE INDEX oauth_clients_pkey ON public.oauth_clients USING btree (id)
+index oauth_codes CREATE INDEX oauth_codes_expires ON public.oauth_codes USING btree (expires_at)
+index oauth_codes CREATE UNIQUE INDEX oauth_codes_pkey ON public.oauth_codes USING btree (code_hash)
+index oauth_states CREATE INDEX oauth_states_expires_at_idx ON public.oauth_states USING btree (expires_at)
+index oauth_states CREATE UNIQUE INDEX oauth_states_pkey ON public.oauth_states USING btree (state_hash)
+index page_reports CREATE INDEX page_reports_created_idx ON public.page_reports USING btree (created_at DESC)
+index page_reports CREATE INDEX page_reports_page_idx ON public.page_reports USING btree (page_id, created_at DESC)
+index page_reports CREATE INDEX page_reports_team_idx ON public.page_reports USING btree (team_id, created_at DESC)
+index page_reports CREATE UNIQUE INDEX page_reports_pkey ON public.page_reports USING btree (id)
+index page_reports CREATE UNIQUE INDEX page_reports_wall_reporter ON public.page_reports USING btree (target, contact) WHERE ((kind = 'wall'::text) AND (contact IS NOT NULL))
+index passkey_challenges CREATE INDEX passkey_challenges_expires_at_idx ON public.passkey_challenges USING btree (expires_at)
+index passkey_challenges CREATE UNIQUE INDEX passkey_challenges_pkey ON public.passkey_challenges USING btree (id)
+index passkeys CREATE INDEX passkeys_user_id_idx ON public.passkeys USING btree (user_id)
+index passkeys CREATE UNIQUE INDEX passkeys_credential_id_key ON public.passkeys USING btree (credential_id)
+index passkeys CREATE UNIQUE INDEX passkeys_pkey ON public.passkeys USING btree (id)
+index plans CREATE UNIQUE INDEX plans_pkey ON public.plans USING btree (id)
+index playlist_writes CREATE INDEX playlist_writes_at_idx ON public.playlist_writes USING btree (created_at)
+index playlist_writes CREATE UNIQUE INDEX playlist_writes_pkey ON public.playlist_writes USING btree (id)
+index post_events CREATE INDEX post_events_post_idx ON public.post_events USING btree (post_id, created_at DESC, id DESC)
+index post_events CREATE UNIQUE INDEX post_events_pkey ON public.post_events USING btree (id)
+index post_labels CREATE INDEX post_labels_label_idx ON public.post_labels USING btree (label_id)
+index post_labels CREATE UNIQUE INDEX post_labels_pkey ON public.post_labels USING btree (post_id, label_id)
+index post_list_items CREATE INDEX post_list_items_post_idx ON public.post_list_items USING btree (post_id)
+index post_list_items CREATE UNIQUE INDEX post_list_items_list_id_position_key ON public.post_list_items USING btree (list_id, "position")
+index post_list_items CREATE UNIQUE INDEX post_list_items_pkey ON public.post_list_items USING btree (list_id, post_id)
+index post_lists CREATE INDEX post_lists_team_idx ON public.post_lists USING btree (team_id) WHERE (deleted_at IS NULL)
+index post_lists CREATE UNIQUE INDEX post_lists_number_key ON public.post_lists USING btree (number)
+index post_lists CREATE UNIQUE INDEX post_lists_pkey ON public.post_lists USING btree (id)
+index post_media CREATE INDEX post_media_storage_key_idx ON public.post_media USING btree (storage_key)
+index post_media CREATE UNIQUE INDEX post_media_pkey ON public.post_media USING btree (id)
+index post_media CREATE UNIQUE INDEX post_media_post_id_source_url_key ON public.post_media USING btree (post_id, source_url)
+index post_metrics CREATE INDEX post_metrics_post_idx ON public.post_metrics USING btree (post_id)
+index post_metrics CREATE INDEX post_metrics_team_idx ON public.post_metrics USING btree (team_id)
+index post_metrics CREATE UNIQUE INDEX post_metrics_pkey ON public.post_metrics USING btree (target_id)
+index post_notices CREATE INDEX post_notices_unsent ON public.post_notices USING btree (created_at) WHERE (sent_at IS NULL)
+index post_notices CREATE UNIQUE INDEX post_notices_pkey ON public.post_notices USING btree (post_id, kind)
+index post_pages CREATE UNIQUE INDEX post_pages_code_key ON public.post_pages USING btree (code)
+index post_pages CREATE UNIQUE INDEX post_pages_pkey ON public.post_pages USING btree (id)
+index post_pages CREATE UNIQUE INDEX post_pages_subject_key ON public.post_pages USING btree (subject)
+index post_targets CREATE INDEX post_targets_account_idx ON public.post_targets USING btree (social_account_id)
+index post_targets CREATE INDEX post_targets_account_remote_idx ON public.post_targets USING btree (social_account_id, remote_id)
+index post_targets CREATE INDEX post_targets_published_idx ON public.post_targets USING btree (published_at) WHERE (status = 'published'::text)
+index post_targets CREATE INDEX post_targets_publishing_idx ON public.post_targets USING btree (updated_at) WHERE (status = 'publishing'::text)
+index post_targets CREATE UNIQUE INDEX post_targets_pkey ON public.post_targets USING btree (id)
+index post_targets CREATE UNIQUE INDEX post_targets_post_id_social_account_id_key ON public.post_targets USING btree (post_id, social_account_id)
+index posts CREATE INDEX posts_due_idx ON public.posts USING btree (scheduled_at) WHERE (status = 'scheduled'::text)
+index posts CREATE INDEX posts_lease_idx ON public.posts USING btree (team_id) WHERE (status = 'queued'::text)
+index posts CREATE INDEX posts_live_idx ON public.posts USING btree (team_id, COALESCE(group_id, id)) WHERE (status = ANY (ARRAY['draft'::text, 'scheduled'::text, 'queued'::text, 'failed'::text]))
+index posts CREATE INDEX posts_repeat ON public.posts USING btree (team_id) WHERE (repeat IS NOT NULL)
+index posts CREATE INDEX posts_set_idx ON public.posts USING btree (social_set_id)
+index posts CREATE INDEX posts_team_group_idx ON public.posts USING btree (team_id, group_id) WHERE (group_id IS NOT NULL)
+index posts CREATE INDEX posts_team_scheduled_idx ON public.posts USING btree (team_id, scheduled_at)
+index posts CREATE UNIQUE INDEX posts_number_key ON public.posts USING btree (number)
+index posts CREATE UNIQUE INDEX posts_pkey ON public.posts USING btree (id)
+index provider_apps CREATE UNIQUE INDEX provider_apps_pkey ON public.provider_apps USING btree (provider)
+index queue_schedules CREATE UNIQUE INDEX queue_schedules_pkey ON public.queue_schedules USING btree (social_set_id)
+index rate_limit_hits CREATE INDEX rate_limit_hits_bucket_idx ON public.rate_limit_hits USING btree (bucket, created_at)
+index rate_limit_hits CREATE INDEX rate_limit_hits_created_at_idx ON public.rate_limit_hits USING btree (created_at)
+index rate_limit_hits CREATE UNIQUE INDEX rate_limit_hits_pkey ON public.rate_limit_hits USING btree (id)
+index rate_limit_windows CREATE INDEX rate_limit_windows_start_idx ON public.rate_limit_windows USING btree (window_start)
+index rate_limit_windows CREATE UNIQUE INDEX rate_limit_windows_pkey ON public.rate_limit_windows USING btree (bucket)
+index reply_jobs CREATE INDEX reply_jobs_finished_idx ON public.reply_jobs USING btree (finished_at) WHERE (finished_at IS NOT NULL)
+index reply_jobs CREATE INDEX reply_jobs_team_idx ON public.reply_jobs USING btree (team_id, created_at DESC)
+index reply_jobs CREATE INDEX reply_jobs_user_idx ON public.reply_jobs USING btree (user_id) WHERE (user_id IS NOT NULL)
+index reply_jobs CREATE UNIQUE INDEX reply_jobs_active ON public.reply_jobs USING btree (inbox_item_id) WHERE (state = ANY (ARRAY['queued'::text, 'sending'::text]))
+index reply_jobs CREATE UNIQUE INDEX reply_jobs_pkey ON public.reply_jobs USING btree (id)
+index review_decisions CREATE INDEX review_decisions_item_idx ON public.review_decisions USING btree (item_id, created_at DESC)
+index review_decisions CREATE INDEX review_decisions_post_idx ON public.review_decisions USING btree (post_id, created_at DESC)
+index review_decisions CREATE UNIQUE INDEX review_decisions_pkey ON public.review_decisions USING btree (id)
+index review_items CREATE INDEX review_items_post_idx ON public.review_items USING btree (post_id)
+index review_items CREATE UNIQUE INDEX review_items_link_id_post_id_key ON public.review_items USING btree (link_id, post_id)
+index review_items CREATE UNIQUE INDEX review_items_pkey ON public.review_items USING btree (id)
+index review_links CREATE INDEX review_links_team_idx ON public.review_links USING btree (team_id, created_at DESC)
+index review_links CREATE UNIQUE INDEX review_links_pkey ON public.review_links USING btree (id)
+index review_links CREATE UNIQUE INDEX review_links_token_hash_key ON public.review_links USING btree (token_hash)
+index saved_views CREATE INDEX saved_views_user ON public.saved_views USING btree (user_id)
+index saved_views CREATE UNIQUE INDEX saved_views_default ON public.saved_views USING btree (team_id, user_id, scope) WHERE is_default
+index saved_views CREATE UNIQUE INDEX saved_views_name ON public.saved_views USING btree (team_id, user_id, scope, lower(name))
+index saved_views CREATE UNIQUE INDEX saved_views_pkey ON public.saved_views USING btree (id)
+index scheduler_ticks CREATE UNIQUE INDEX scheduler_ticks_pkey ON public.scheduler_ticks USING btree (name)
+index sessions CREATE INDEX sessions_expires_at_idx ON public.sessions USING btree (expires_at)
+index sessions CREATE INDEX sessions_user_id_idx ON public.sessions USING btree (user_id)
+index sessions CREATE UNIQUE INDEX sessions_pkey ON public.sessions USING btree (token_hash)
+index short_link_clicks CREATE UNIQUE INDEX short_link_clicks_pkey ON public.short_link_clicks USING btree (link_id, day)
+index short_link_tombstones CREATE UNIQUE INDEX short_link_tombstones_pkey ON public.short_link_tombstones USING btree (code)
+index short_links CREATE INDEX short_links_team_idx ON public.short_links USING btree (team_id)
+index short_links CREATE UNIQUE INDEX short_links_code_key ON public.short_links USING btree (code)
+index short_links CREATE UNIQUE INDEX short_links_pkey ON public.short_links USING btree (id)
+index short_links CREATE UNIQUE INDEX short_links_post_url_idx ON public.short_links USING btree (post_id, md5(url))
+index signup_settings CREATE UNIQUE INDEX signup_settings_pkey ON public.signup_settings USING btree (id)
+index site_admins CREATE UNIQUE INDEX site_admins_pkey ON public.site_admins USING btree (email)
+index snippets CREATE UNIQUE INDEX snippets_pkey ON public.snippets USING btree (id)
+index snippets CREATE UNIQUE INDEX snippets_team_kind_name ON public.snippets USING btree (team_id, kind, lower(name))
+index social_account_social_set CREATE INDEX social_account_social_set_set_idx ON public.social_account_social_set USING btree (social_set_id)
+index social_account_social_set CREATE UNIQUE INDEX social_account_social_set_pkey ON public.social_account_social_set USING btree (social_account_id, social_set_id)
+index social_accounts CREATE INDEX social_accounts_provider_external_idx ON public.social_accounts USING btree (provider, external_id)
+index social_accounts CREATE INDEX social_accounts_threads_handle_idx ON public.social_accounts USING btree (lower(handle))
+index social_accounts CREATE UNIQUE INDEX social_accounts_pkey ON public.social_accounts USING btree (id)
+index social_accounts CREATE UNIQUE INDEX social_accounts_team_id_provider_external_id_key ON public.social_accounts USING btree (team_id, provider, external_id)
+index social_sets CREATE INDEX social_sets_team_id_idx ON public.social_sets USING btree (team_id)
+index social_sets CREATE UNIQUE INDEX social_sets_live_name_idx ON public.social_sets USING btree (team_id, lower(name)) WHERE (deleted_at IS NULL)
+index social_sets CREATE UNIQUE INDEX social_sets_one_default_idx ON public.social_sets USING btree (team_id) WHERE is_default
+index social_sets CREATE UNIQUE INDEX social_sets_pkey ON public.social_sets USING btree (id)
+index stripe_events CREATE UNIQUE INDEX stripe_events_pkey ON public.stripe_events USING btree (id)
+index subscribers CREATE UNIQUE INDEX subscribers_pkey ON public.subscribers USING btree (id)
+index subscribers CREATE UNIQUE INDEX subscribers_team_id_email_key ON public.subscribers USING btree (team_id, email)
+index subscribers CREATE UNIQUE INDEX subscribers_unsubscribe_token_hash_key ON public.subscribers USING btree (unsubscribe_token_hash)
+index subscribers CREATE UNIQUE INDEX subscribers_verify_token_hash_key ON public.subscribers USING btree (verify_token_hash)
+index subscriptions CREATE UNIQUE INDEX subscriptions_pkey ON public.subscriptions USING btree (team_id)
+index subscriptions CREATE UNIQUE INDEX subscriptions_provider_subscription_idx ON public.subscriptions USING btree (provider, provider_subscription_id) WHERE (provider_subscription_id IS NOT NULL)
+index task_digests CREATE INDEX task_digests_unsent ON public.task_digests USING btree (created_at) WHERE (sent_at IS NULL)
+index task_digests CREATE UNIQUE INDEX task_digests_pkey ON public.task_digests USING btree (id)
+index task_digests CREATE UNIQUE INDEX task_digests_user_id_day_key ON public.task_digests USING btree (user_id, day)
+index task_notices CREATE INDEX task_notices_unsent ON public.task_notices USING btree (created_at) WHERE (sent_at IS NULL)
+index task_notices CREATE UNIQUE INDEX task_notices_pkey ON public.task_notices USING btree (id)
+index tasks CREATE INDEX tasks_assignee ON public.tasks USING btree (assignee_id)
+index tasks CREATE INDEX tasks_due ON public.tasks USING btree (due_at)
+index tasks CREATE INDEX tasks_team_status ON public.tasks USING btree (team_id, status)
+index tasks CREATE UNIQUE INDEX tasks_pkey ON public.tasks USING btree (id)
+index team_ai CREATE UNIQUE INDEX team_ai_pkey ON public.team_ai USING btree (team_id)
+index team_ai_keys CREATE UNIQUE INDEX team_ai_keys_pkey ON public.team_ai_keys USING btree (team_id)
+index team_invitations CREATE INDEX team_invitations_email_idx ON public.team_invitations USING btree (email)
+index team_invitations CREATE UNIQUE INDEX team_invitations_pkey ON public.team_invitations USING btree (id)
+index team_invitations CREATE UNIQUE INDEX team_invitations_team_id_email_key ON public.team_invitations USING btree (team_id, email)
+index team_invitations CREATE UNIQUE INDEX team_invitations_token_hash_key ON public.team_invitations USING btree (token_hash)
+index team_slug_history CREATE INDEX team_slug_history_slug ON public.team_slug_history USING btree (slug, retired_at DESC)
+index team_slug_history CREATE INDEX team_slug_history_team ON public.team_slug_history USING btree (team_id, retired_at DESC)
+index team_slug_history CREATE UNIQUE INDEX team_slug_history_pkey ON public.team_slug_history USING btree (id)
+index team_user CREATE INDEX team_user_user_id_idx ON public.team_user USING btree (user_id)
+index team_user CREATE UNIQUE INDEX team_user_pkey ON public.team_user USING btree (team_id, user_id)
+index team_webhooks CREATE UNIQUE INDEX team_webhooks_pkey ON public.team_webhooks USING btree (team_id)
+index teams CREATE INDEX teams_name_trgm_idx ON public.teams USING gin (name gin_trgm_ops)
+index teams CREATE UNIQUE INDEX teams_code_key ON public.teams USING btree (code)
+index teams CREATE UNIQUE INDEX teams_pkey ON public.teams USING btree (id)
+index teams CREATE UNIQUE INDEX teams_slug_key ON public.teams USING btree (lower(slug))
+index testimonials CREATE INDEX testimonials_team_created ON public.testimonials USING btree (team_id, created_at DESC, id DESC)
+index testimonials CREATE INDEX testimonials_wall ON public.testimonials USING btree (team_id, published_at DESC, id DESC) WHERE published
+index testimonials CREATE UNIQUE INDEX testimonials_one_per_item ON public.testimonials USING btree (team_id, inbox_item_id) WHERE (inbox_item_id IS NOT NULL)
+index testimonials CREATE UNIQUE INDEX testimonials_pkey ON public.testimonials USING btree (id)
+index trial_uses CREATE INDEX trial_uses_card_hash_idx ON public.trial_uses USING btree (card_hash)
+index trial_uses CREATE UNIQUE INDEX trial_uses_pkey ON public.trial_uses USING btree (person_key)
+index users CREATE INDEX users_email_trgm_idx ON public.users USING gin (email gin_trgm_ops)
+index users CREATE INDEX users_name_trgm_idx ON public.users USING gin (name gin_trgm_ops)
+index users CREATE UNIQUE INDEX users_email_key ON public.users USING btree (email)
+index users CREATE UNIQUE INDEX users_google_sub_key ON public.users USING btree (google_sub)
+index users CREATE UNIQUE INDEX users_pkey ON public.users USING btree (id)
+index users CREATE UNIQUE INDEX users_username_key ON public.users USING btree (username)
+index waitlist_signups CREATE UNIQUE INDEX waitlist_signups_email_key ON public.waitlist_signups USING btree (email)
+index waitlist_signups CREATE UNIQUE INDEX waitlist_signups_name_token_hash_key ON public.waitlist_signups USING btree (name_token_hash)
+index waitlist_signups CREATE UNIQUE INDEX waitlist_signups_pkey ON public.waitlist_signups USING btree (id)
+index waitlist_signups CREATE UNIQUE INDEX waitlist_signups_verify_token_hash_key ON public.waitlist_signups USING btree (verify_token_hash)
+index webhook_deliveries CREATE INDEX webhook_deliveries_due_idx ON public.webhook_deliveries USING btree (next_attempt_at) WHERE (delivered_at IS NULL)
+index webhook_deliveries CREATE INDEX webhook_deliveries_team_idx ON public.webhook_deliveries USING btree (team_id)
+index webhook_deliveries CREATE UNIQUE INDEX webhook_deliveries_pkey ON public.webhook_deliveries USING btree (id)
+index webhook_deliveries CREATE UNIQUE INDEX webhook_deliveries_target_id_event_key ON public.webhook_deliveries USING btree (target_id, event)
+index x_inbox CREATE INDEX x_inbox_due_idx ON public.x_inbox USING btree (next_poll_at) WHERE enabled
+index x_inbox CREATE UNIQUE INDEX x_inbox_pkey ON public.x_inbox USING btree (social_account_id)
+index youtube_inbox CREATE INDEX youtube_inbox_due_idx ON public.youtube_inbox USING btree (next_poll_at) WHERE enabled
+index youtube_inbox CREATE UNIQUE INDEX youtube_inbox_pkey ON public.youtube_inbox USING btree (social_account_id)
+index youtube_threads CREATE INDEX youtube_threads_seen_idx ON public.youtube_threads USING btree (seen_at)
+index youtube_threads CREATE UNIQUE INDEX youtube_threads_pkey ON public.youtube_threads USING btree (social_account_id, thread_id)
+index youtube_videos CREATE UNIQUE INDEX youtube_videos_pkey ON public.youtube_videos USING btree (video_id)

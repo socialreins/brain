@@ -27,6 +27,7 @@ workspace = true
 
 [dev-dependencies]
 axum-test = "21"
+regex = "1"
 utoipa = "6"
 uuid = { version = "1", features = ["v5", "v7"] }
 tokio = { version = "1.45", features = ["test-util"] }
