@@ -34,29 +34,14 @@ pub enum Flow {
     Plain { limit: usize },
 }
 
-/// `/v1` with the default body limit (4 KiB): every `/v1` route that has no limit of its own.
-pub const V1: Flow = Flow::V1 {
-    limit: super::MAX_BODY_BYTES,
-};
-
 /// Outside `/v1` (sign-in, connect pages, webhooks) with the default body limit.
 pub const PLAIN: Flow = Flow::Plain {
     limit: super::MAX_BODY_BYTES,
 };
 
-/// Outside `/v1` on a route with no body limit layer of its own: axum'"'"'s own default of 2 MiB (webhooks, connect pages, media).
-pub const OPEN: Flow = Flow::Plain {
-    limit: 2 * 1024 * 1024,
-};
-
 /// Outside `/v1` with a body limit of its own.
 pub const fn plain(limit: usize) -> Flow {
     Flow::Plain { limit }
-}
-
-/// `/v1` with a body limit of its own.
-pub const fn v1(limit: usize) -> Flow {
-    Flow::V1 { limit }
 }
 
 /// One method and path, answered by an old handler.
@@ -102,28 +87,12 @@ impl Route {
         Self::new(Method::POST, path, flow, handler)
     }
 
-    pub fn put<H: Handler<T, AppState>, T: 'static>(
-        path: &'static str,
-        flow: Flow,
-        handler: H,
-    ) -> Self {
-        Self::new(Method::PUT, path, flow, handler)
-    }
-
     pub fn patch<H: Handler<T, AppState>, T: 'static>(
         path: &'static str,
         flow: Flow,
         handler: H,
     ) -> Self {
         Self::new(Method::PATCH, path, flow, handler)
-    }
-
-    pub fn delete<H: Handler<T, AppState>, T: 'static>(
-        path: &'static str,
-        flow: Flow,
-        handler: H,
-    ) -> Self {
-        Self::new(Method::DELETE, path, flow, handler)
     }
 
     /// Runs the handler for `req`, with what is put around it.
