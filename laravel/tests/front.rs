@@ -70,14 +70,6 @@ async fn the_moved_routes_are_answered_by_laravel() {
             "{path} was answered by the old router"
         );
     }
-    // Not moved yet: still the old router (the MCP sign-in routes move last).
-    assert!(
-        s.get("/oauth/clients/x")
-            .await
-            .headers()
-            .get("x-request-id")
-            .is_none()
-    );
     // A route moves per method: PUT /auth/me is not a route, and the old router says so.
     let put = s.put("/auth/me").await;
     assert_eq!(put.status_code(), 405);
@@ -426,6 +418,23 @@ const TABLE_ROUTES: &[(&str, &str)] = &[
     ("POST", "/webhooks/stripe"),
     ("GET", "/media/x"),
     ("GET", "/pictures/x"),
+    ("GET", "/.well-known/oauth-protected-resource"),
+    ("GET", "/.well-known/oauth-protected-resource/mcp"),
+    ("GET", "/.well-known/oauth-authorization-server"),
+    ("POST", "/oauth/register"),
+    ("POST", "/oauth/token"),
+    ("GET", "/oauth/clients/x"),
+    ("POST", "/oauth/authorize"),
+    ("GET", "/mcp"),
+    ("POST", "/mcp"),
+    ("PUT", "/mcp"),
+    ("PATCH", "/mcp"),
+    ("DELETE", "/mcp"),
+    ("GET", "/mcp/x"),
+    ("POST", "/mcp/x"),
+    ("PUT", "/mcp/x"),
+    ("PATCH", "/mcp/x"),
+    ("DELETE", "/mcp/x"),
 ];
 
 #[tokio::test]

@@ -519,6 +519,20 @@ async fn exchange(
     }
 }
 
+/// The routes of this file that Laravel's router answers (`controllers::table`).
+pub fn table() -> Vec<crate::controllers::table::Route> {
+    use crate::controllers::table::{Route, PLAIN};
+    vec![
+        Route::get("/.well-known/oauth-protected-resource", PLAIN, resource),
+        Route::get("/.well-known/oauth-protected-resource/mcp", PLAIN, resource),
+        Route::get("/.well-known/oauth-authorization-server", PLAIN, server),
+        Route::post("/oauth/register", PLAIN, register),
+        Route::post("/oauth/token", PLAIN, exchange),
+        Route::get("/oauth/clients/{id}", PLAIN, client),
+        Route::post("/oauth/authorize", PLAIN, authorize),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

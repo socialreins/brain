@@ -462,3 +462,54 @@ impl ServerHandler for McpServer {
         }
     }
 }
+
+/// `/mcp` and everything under it, for every method (as `nest_service` answered it), on the route
+/// table of the Laravel front: the bearer layer (`auth::run`), then the MCP service with the
+/// `/mcp` prefix stripped.
+pub fn table() -> Vec<crate::controllers::table::Route> {
+    use crate::controllers::table::{plain, Route};
+    use axum::http::Method;
+    let flow = plain(MAX_GROUP_BODY_BYTES);
+    let mut routes = Vec::new();
+    for path in ["/mcp", "/mcp/{*rest}"] {
+        for method in [
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+        ] {
+            routes.push(Route::new(method, path, flow, endpoint));
+        }
+    }
+    routes
+}
+
+async fn endpoint(
+    axum::extract::State(app): axum::extract::State<AppState>,
+    req: axum::extract::Request,
+) -> Response {
+    use tower::ServiceExt as _;
+    let inner = app.clone();
+    auth::run(&app, req, move |req| async move {
+        let (mut parts, body) = req.into_parts();
+        // What `nest_service("/mcp", ..)` handed the service: the path without the prefix.
+        let rest = parts.uri.path().strip_prefix("/mcp").unwrap_or("/");
+        let rest = if rest.is_empty() { "/" } else { rest };
+        let path_and_query = match parts.uri.query() {
+            Some(q) => format!("{rest}?{q}"),
+            None => rest.to_owned(),
+        };
+        let mut uri = parts.uri.clone().into_parts();
+        uri.path_and_query = path_and_query.parse().ok();
+        if let Ok(uri) = axum::http::Uri::from_parts(uri) {
+            parts.uri = uri;
+        }
+        let req = axum::extract::Request::from_parts(parts, body);
+        match service(&inner).oneshot(req).await {
+            Ok(res) => res.into_response(),
+            Err(never) => match never {},
+        }
+    })
+    .await
+}

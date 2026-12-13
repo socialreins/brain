@@ -5865,6 +5865,7 @@ dependencies = [
  "serial_test",
  "socialreins-core",
  "tokio",
+ "tower",
  "tower-http 0.7.1",
  "tracing",
  "tracing-subscriber",

@@ -14,16 +14,25 @@ use axum::{
 
 use crate::{controllers::api_tokens::Actor, state::AppState};
 
-pub async fn layer(State(app): State<AppState>, mut req: Request, next: Next) -> Response {
+pub async fn layer(State(app): State<AppState>, req: Request, next: Next) -> Response {
+    run(&app, req, move |req| async move { next.run(req).await }).await
+}
+
+/// The layer itself, for a caller that has no `Next` (the route table, `mcp::table`).
+pub async fn run<F, Fut>(app: &AppState, mut req: Request, next: F) -> Response
+where
+    F: FnOnce(Request) -> Fut,
+    Fut: std::future::Future<Output = Response>,
+{
     let auth = req
         .headers()
         .get(header::AUTHORIZATION)
         .cloned()
         .or_else(|| in_path(req.uri().path()));
-    match Actor::from_bearer(&app, auth.as_ref()).await {
+    match Actor::from_bearer(app, auth.as_ref()).await {
         Ok(a) => {
             req.extensions_mut().insert(a);
-            next.run(req).await
+            next(req).await
         }
         Err(res) => {
             let mut res = *res;

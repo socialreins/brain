@@ -117,9 +117,9 @@ pub fn routes() -> Router<AppState> {
 
 /// The routes of this file that Laravel's router answers (`table`).
 pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, OPEN};
+    use super::table::{plain, Route};
     vec![
-        Route::get("/webhooks/meta", OPEN, verify),
-        Route::post("/webhooks/meta", OPEN, receive),
+        Route::get("/webhooks/meta", plain(MAX_BODY_BYTES), verify),
+        Route::post("/webhooks/meta", plain(MAX_BODY_BYTES), receive),
     ]
 }

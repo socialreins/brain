@@ -1020,11 +1020,11 @@ pub fn routes() -> Router<AppState> {
 
 /// The routes of this file that Laravel's router answers (`table`).
 pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, OPEN, V1};
+    use super::table::{plain, Route, V1};
     vec![
         Route::post("/v1/team/billing/checkout", V1, checkout),
         Route::post("/v1/team/billing/credits", V1, buy_credits),
         Route::post("/v1/team/billing/portal", V1, portal),
-        Route::post("/webhooks/stripe", OPEN, receive),
+        Route::post("/webhooks/stripe", plain(MAX_BODY_BYTES), receive),
     ]
 }

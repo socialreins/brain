@@ -783,16 +783,16 @@ pub fn api() -> OpenApiRouter<AppState> {
 
 /// The routes of this file that Laravel's router answers (`table`).
 pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, V1};
+    use super::table::{v1, Route};
     vec![
-        Route::get("/v1/public/review/{token}", V1, public),
-        Route::get("/v1/review-links", V1, index),
-        Route::get("/v1/review-links/{id}", V1, show),
-        Route::post("/v1/review-links", V1, create),
-        Route::delete("/v1/review-links/{id}", V1, revoke),
+        Route::get("/v1/public/review/{token}", v1(MAX_BODY_BYTES), public),
+        Route::get("/v1/review-links", v1(MAX_BODY_BYTES), index),
+        Route::get("/v1/review-links/{id}", v1(MAX_BODY_BYTES), show),
+        Route::post("/v1/review-links", v1(MAX_BODY_BYTES), create),
+        Route::delete("/v1/review-links/{id}", v1(MAX_BODY_BYTES), revoke),
         Route::post(
             "/v1/public/review/{token}/posts/{item}/decision",
-            V1,
+            v1(MAX_BODY_BYTES),
             decide,
         ),
     ]

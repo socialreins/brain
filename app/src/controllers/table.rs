@@ -7,7 +7,7 @@
 //! same byte for byte: the body limit, the `/v1` prefix the old `nest` stripped, the idempotency
 //! middleware and the catch-panic layer inside it. A route leaves the old router when its entry is here
 //! and the old router is deleted once every entry is.
-use std::{future::Future, panic::AssertUnwindSafe, pin::Pin, sync::Arc};
+use std::{convert::Infallible, future::Future, panic::AssertUnwindSafe, pin::Pin, sync::Arc};
 
 use axum::{
     extract::{DefaultBodyLimit, Request},
@@ -16,6 +16,7 @@ use axum::{
     response::Response,
 };
 use futures_util::FutureExt;
+use tower::{service_fn, ServiceBuilder, ServiceExt as _};
 
 use super::{idempotency, panic_response};
 use crate::state::AppState;
@@ -126,18 +127,32 @@ impl Route {
     }
 
     /// Runs the handler for `req`, with what the old router put around it.
-    pub async fn call(&self, state: AppState, mut req: Request) -> Response {
+    pub async fn call(&self, state: AppState, req: Request) -> Response {
+        let limit = match self.flow {
+            Flow::Plain { limit } | Flow::V1 { limit } => limit,
+        };
+        // The same layer the old router used, so a handler's `Json` and `Bytes` read the same limit.
+        let route = self.clone();
+        let service = ServiceBuilder::new()
+            .layer(DefaultBodyLimit::max(limit))
+            .service(service_fn(move |req: Request| {
+                let (route, state) = (route.clone(), state.clone());
+                async move { Ok::<_, Infallible>(route.run(state, req).await) }
+            }));
+        service
+            .oneshot(req)
+            .await
+            .unwrap_or_else(|never| match never {})
+    }
+
+    async fn run(&self, state: AppState, req: Request) -> Response {
         match self.flow {
-            Flow::Plain { limit } => {
-                req.extensions_mut().insert(DefaultBodyLimit::max(limit));
-                // A panic is brain's own 500 here, not whatever the router around the handler renders.
-                AssertUnwindSafe((self.call)(state, req))
-                    .catch_unwind()
-                    .await
-                    .unwrap_or_else(panic_response)
-            }
-            Flow::V1 { limit } => {
-                req.extensions_mut().insert(DefaultBodyLimit::max(limit));
+            // A panic is brain's own 500 here, not whatever the router around the handler renders.
+            Flow::Plain { .. } => AssertUnwindSafe((self.call)(state, req))
+                .catch_unwind()
+                .await
+                .unwrap_or_else(panic_response),
+            Flow::V1 { .. } => {
                 let req = strip_prefix(req, "/v1");
                 let call = Arc::clone(&self.call);
                 let inner = state.clone();
@@ -234,6 +249,8 @@ pub fn moved() -> Vec<Route> {
         super::telegram_webhook::table(),
         super::media::table(),
         super::x::table(),
+        crate::mcp::oauth::table(),
+        crate::mcp::table(),
     ]
     .concat()
 }
