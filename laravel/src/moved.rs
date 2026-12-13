@@ -3,10 +3,13 @@
 //! No session, no CSRF check and no `/api` prefix: these are brain's own paths, with brain's own
 //! JSON shapes (`routing.routes`, not `web` or `api`). The handlers use brain's own database pool
 //! (`AppState`), as the old ones did, so a dead database is still a 503 and the old tests apply.
-use std::{sync::OnceLock, time::Duration};
+use std::{
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use crate::bridge::Old;
-use axum::extract::State;
+use axum::extract::{Request, State};
 use laravel::http::HeaderMap;
 use laravel::prelude::*;
 use laravel::routing::Router;
@@ -17,16 +20,16 @@ use socialreins_brain::{
         self,
         api_tokens::{self, Actor},
         auth::{self, CurrentUser, internal},
-        billing,
+        billing, table,
         teams::{self, InTeam},
         waitlist,
     },
     state::AppState,
 };
 
-/// Every route Laravel answers, as (method, path), in the front router (`app::compose`): other
-/// methods of the same path, and every other path, stay with the old router. Keep it in step with `routes`.
-pub const ROUTES: &[(&str, &str)] = &[
+/// The routes written by hand as Laravel handlers below, as (method, path). The rest of the moved
+/// routes are the controllers' own tables (`controllers::table`), registered by `routes`.
+const HAND_MOVED: &[(&str, &str)] = &[
     ("GET", "/health"),
     ("GET", "/version"),
     ("GET", "/robots.txt"),
@@ -45,7 +48,35 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("GET", "/v1/api-tokens"),
 ];
 
+/// Every route Laravel answers, as (method, path), in the front router (`app::compose`): other
+/// methods of the same path, and every other path, stay with the old router.
+pub fn all() -> Vec<(String, &'static str)> {
+    let hand = HAND_MOVED.iter().map(|(m, p)| ((*m).to_owned(), *p));
+    let tables = table::moved()
+        .into_iter()
+        .map(|r| (r.method.as_str().to_owned(), r.path));
+    hand.chain(tables).collect()
+}
+
+/// A moved route from a controller's table: Laravel routes it, the old handler answers it.
+fn register(route: &mut Router, moved: table::Route) {
+    let methods = [moved.method.clone()];
+    let path = moved.path;
+    let moved = Arc::new(moved);
+    route.on(
+        &methods,
+        path,
+        move |state: Inject<AppState>, req: Request| {
+            let moved = Arc::clone(&moved);
+            async move { old(moved.call(AppState::clone(&state), req).await) }
+        },
+    );
+}
+
 pub fn routes(route: &mut Router) {
+    for moved in table::moved() {
+        register(route, moved);
+    }
     route.get("/health", health);
     route.get("/version", version);
     route.get("/robots.txt", robots);

@@ -1,0 +1,176 @@
+//! The route table of the Laravel front (decision 0049): every route that has moved to Laravel's
+//! router, with the old handler it calls.
+//!
+//! Each controller lists its moved routes in a `table()` function (`Route::get("/posts", V1, list)`)
+//! and `moved()` collects them. The Laravel crate registers each one on its own router and calls
+//! [`Route::call`]. `call` puts back what the old router put around the handler, so the answer is the
+//! same byte for byte: the body limit, the `/v1` prefix the old `nest` stripped, the idempotency
+//! middleware and the catch-panic layer inside it. A route leaves the old router when its entry is here
+//! and the old router is deleted once every entry is.
+use std::{future::Future, panic::AssertUnwindSafe, pin::Pin, sync::Arc};
+
+use axum::{
+    extract::{DefaultBodyLimit, Request},
+    handler::Handler,
+    http::{Method, Uri},
+    response::Response,
+};
+use futures_util::FutureExt;
+
+use super::{
+    bio, idempotency, image, pages, panic_response, review, short_links, team_slugs, teams,
+    testimonials,
+};
+use crate::state::AppState;
+
+type Call =
+    dyn Fn(AppState, Request) -> Pin<Box<dyn Future<Output = Response> + Send>> + Send + Sync;
+
+/// What the old router put around a route's handler.
+#[derive(Clone, Copy, Debug)]
+pub enum Flow {
+    /// Under `/v1`: the prefix is stripped before the handler sees the path (as `nest` did), the
+    /// body is limited, the idempotency middleware runs and a panic becomes a 500 inside it.
+    V1 { limit: usize },
+    /// Anywhere else: only the body limit (the outer layers are `wrap`'s, the same for every route).
+    Plain { limit: usize },
+}
+
+/// `/v1` with the default body limit (4 KiB): every `/v1` route that has no limit of its own.
+pub const V1: Flow = Flow::V1 {
+    limit: super::MAX_BODY_BYTES,
+};
+
+/// `/v1` with a body limit of its own.
+pub const fn v1(limit: usize) -> Flow {
+    Flow::V1 { limit }
+}
+
+/// One method and path, answered by an old handler.
+#[derive(Clone)]
+pub struct Route {
+    pub method: Method,
+    pub path: &'static str,
+    flow: Flow,
+    call: Arc<Call>,
+}
+
+impl Route {
+    pub fn new<H, T>(method: Method, path: &'static str, flow: Flow, handler: H) -> Self
+    where
+        H: Handler<T, AppState>,
+        T: 'static,
+    {
+        let call: Arc<Call> = Arc::new(move |state: AppState, req: Request| {
+            let handler = handler.clone();
+            Box::pin(async move { handler.call(req, state).await })
+        });
+        Self {
+            method,
+            path,
+            flow,
+            call,
+        }
+    }
+
+    pub fn get<H: Handler<T, AppState>, T: 'static>(
+        path: &'static str,
+        flow: Flow,
+        handler: H,
+    ) -> Self {
+        Self::new(Method::GET, path, flow, handler)
+    }
+
+    pub fn post<H: Handler<T, AppState>, T: 'static>(
+        path: &'static str,
+        flow: Flow,
+        handler: H,
+    ) -> Self {
+        Self::new(Method::POST, path, flow, handler)
+    }
+
+    pub fn put<H: Handler<T, AppState>, T: 'static>(
+        path: &'static str,
+        flow: Flow,
+        handler: H,
+    ) -> Self {
+        Self::new(Method::PUT, path, flow, handler)
+    }
+
+    pub fn patch<H: Handler<T, AppState>, T: 'static>(
+        path: &'static str,
+        flow: Flow,
+        handler: H,
+    ) -> Self {
+        Self::new(Method::PATCH, path, flow, handler)
+    }
+
+    pub fn delete<H: Handler<T, AppState>, T: 'static>(
+        path: &'static str,
+        flow: Flow,
+        handler: H,
+    ) -> Self {
+        Self::new(Method::DELETE, path, flow, handler)
+    }
+
+    /// Runs the handler for `req`, with what the old router put around it.
+    pub async fn call(&self, state: AppState, mut req: Request) -> Response {
+        match self.flow {
+            Flow::Plain { limit } => {
+                req.extensions_mut().insert(DefaultBodyLimit::max(limit));
+                // A panic is brain's own 500 here, not whatever the router around the handler renders.
+                AssertUnwindSafe((self.call)(state, req))
+                    .catch_unwind()
+                    .await
+                    .unwrap_or_else(panic_response)
+            }
+            Flow::V1 { limit } => {
+                req.extensions_mut().insert(DefaultBodyLimit::max(limit));
+                let req = strip_prefix(req, "/v1");
+                let call = Arc::clone(&self.call);
+                let inner = state.clone();
+                idempotency::run(&state, req, move |req| async move {
+                    AssertUnwindSafe(call(inner, req))
+                        .catch_unwind()
+                        .await
+                        .unwrap_or_else(panic_response)
+                })
+                .await
+            }
+        }
+    }
+}
+
+/// The request as a router nested under `prefix` hands it to its routes: the path without the prefix.
+fn strip_prefix(req: Request, prefix: &str) -> Request {
+    let (mut parts, body) = req.into_parts();
+    if let Some(rest) = parts.uri.path().strip_prefix(prefix) {
+        let rest = if rest.is_empty() { "/" } else { rest };
+        let path_and_query = match parts.uri.query() {
+            Some(query) => format!("{rest}?{query}"),
+            None => rest.to_owned(),
+        };
+        let mut uri = parts.uri.clone().into_parts();
+        uri.path_and_query = path_and_query.parse().ok();
+        if let Ok(uri) = Uri::from_parts(uri) {
+            parts.uri = uri;
+        }
+    }
+    Request::from_parts(parts, body)
+}
+
+/// Every moved route, in the order the controllers list them.
+pub fn moved() -> Vec<Route> {
+    [
+        bio::table(),
+        idempotency::table(),
+        image::table(),
+        pages::table(),
+        review::table(),
+        short_links::table(),
+        team_slugs::table(),
+        teams::table(),
+        testimonials::table(),
+    ]
+    .concat()
+}

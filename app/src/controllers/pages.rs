@@ -489,3 +489,9 @@ pub fn api() -> OpenApiRouter<AppState> {
         .routes(routes!(public))
         .routes(routes!(report))
 }
+
+/// The routes of this file that Laravel's router answers (`table`).
+pub fn table() -> Vec<super::table::Route> {
+    use super::table::{Route, V1};
+    vec![Route::get("/v1/public/pages/{code}", V1, public)]
+}

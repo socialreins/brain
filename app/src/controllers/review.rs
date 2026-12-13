@@ -781,6 +781,12 @@ pub fn api() -> OpenApiRouter<AppState> {
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
 }
 
+/// The routes of this file that Laravel's router answers (`table`).
+pub fn table() -> Vec<super::table::Route> {
+    use super::table::{Route, V1};
+    vec![Route::get("/v1/public/review/{token}", V1, public)]
+}
+
 #[cfg(test)]
 mod tests {
     use super::{comment_of, token_ok};

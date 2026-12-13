@@ -85,10 +85,20 @@ fn stores(method: &Method, path: &str) -> bool {
 
 /// The `/v1` middleware.
 pub async fn layer(State(app): State<AppState>, req: Request, next: Next) -> Response {
+    run(&app, req, move |req| async move { next.run(req).await }).await
+}
+
+/// The middleware itself, for a caller that has no `Next`: the Laravel front calls it around a
+/// moved handler (`table::Route::call`), the old router through `layer`.
+pub async fn run<F, Fut>(app: &AppState, req: Request, next: F) -> Response
+where
+    F: FnOnce(Request) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Response> + Send + 'static,
+{
     // A route whose answer carries a secret is never stored: the key is ignored, as for a
     // session, so neither a replay nor `GET /idempotency/{key}` can hand a secret out.
     if !stores(req.method(), req.uri().path()) {
-        return next.run(req).await;
+        return next(req).await;
     }
     // A validate-only create writes nothing, so it takes no key: nothing stored, nothing replayed.
     let writes = matches!(
@@ -104,21 +114,21 @@ pub async fn layer(State(app): State<AppState>, req: Request, next: Next) -> Res
         .and_then(bearer_secret)
         .map(str::to_owned);
     let (true, Some(key), Some(secret)) = (writes, key, secret) else {
-        return next.run(req).await;
+        return next(req).await;
     };
-    let token = match find_live(&app, &secret).await {
+    let token = match find_live(app, &secret).await {
         Ok(Some(t)) => t,
         // The route answers `401`.
-        Ok(None) => return next.run(req).await,
+        Ok(None) => return next(req).await,
         Err(e) => return internal(e, "idempotency token lookup"),
     };
     // A request answered here skips the route, so it counts against the limit here, once.
     if token.read_only {
-        return answer(&app, token.id, read_only_token()).await;
+        return answer(app, token.id, read_only_token()).await;
     }
     let Some(key) = valid_key(&key).map(str::to_owned) else {
         return answer(
-            &app,
+            app,
             token.id,
             reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_idempotency_key"),
         )
@@ -127,7 +137,7 @@ pub async fn layer(State(app): State<AppState>, req: Request, next: Next) -> Res
     let (parts, body) = req.into_parts();
     let Ok(body) = to_bytes(body, MAX_BODY).await else {
         return answer(
-            &app,
+            app,
             token.id,
             reply(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large"),
         )
@@ -137,12 +147,12 @@ pub async fn layer(State(app): State<AppState>, req: Request, next: Next) -> Res
     let path = parts.uri.path().to_owned();
     let fingerprint = token::digest(&[method.as_bytes(), path.as_bytes(), &body].join(&b'\n'));
     let team = token.team_id;
-    let claimed = match claim(&app, &token, &key, &method, &path, &fingerprint).await {
+    let claimed = match claim(app, &token, &key, &method, &path, &fingerprint).await {
         Ok(c) => c,
         Err(e) => return internal(e, "idempotency claim"),
     };
     if let Some(res) = claimed {
-        return answer(&app, token.id, res).await;
+        return answer(app, token.id, res).await;
     }
     let req = Request::from_parts(parts, Body::from(body));
     // Spawned, so a client hanging up mid-request cannot cancel the run between its effect and
@@ -151,7 +161,7 @@ pub async fn layer(State(app): State<AppState>, req: Request, next: Next) -> Res
         let (app, key) = (app.clone(), key.clone());
         tokio::spawn(
             async move {
-                let res = next.run(req).await;
+                let res = next(req).await;
                 finish(&app, team, &key, res).await
             }
             .in_current_span(),
@@ -160,7 +170,7 @@ pub async fn layer(State(app): State<AppState>, req: Request, next: Next) -> Res
     match run.await {
         Ok(res) => res,
         Err(e) => {
-            forget(&app, team, &key).await;
+            forget(app, team, &key).await;
             internal(e, "idempotent request")
         }
     }
@@ -376,6 +386,12 @@ pub fn api() -> OpenApiRouter<AppState> {
 /// The purge of keys older than `KEEP_DAYS`, run hourly by `scheduler`.
 pub fn purge_sql() -> String {
     format!("DELETE FROM idempotency_keys WHERE created_at < now() - interval '{KEEP_DAYS} days'")
+}
+
+/// The routes of this file that Laravel's router answers (`table`).
+pub fn table() -> Vec<super::table::Route> {
+    use super::table::{Route, V1};
+    vec![Route::get("/v1/idempotency/{key}", V1, lookup)]
 }
 
 #[cfg(test)]

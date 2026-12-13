@@ -697,4 +697,11 @@ cargo run -p socialreins-brain
   error shape), not by lines run; a test that only calls a handler and checks it did not panic
   does not count. A bug fix starts as a failing regression test. `laravel-rust` is pinned `=0.3.0`:
   a framework upgrade is its own PR.
+  How a route moves: its controller lists it in `table()` (`Route::get("/v1/posts", V1, list)`,
+  `app/src/controllers/table.rs` collects the tables); `Route::call` puts back what the old router put
+  around it (body limit, the `/v1` prefix, idempotency, catch-panic). First add it to `TABLE_ROUTES` in
+  `laravel/tests/front.rs` and see the test fail, then add the entry. `laravel/tests/parity.rs` calls every
+  moved route on the old router and on the front (signed out, with a bad token, signed in) and the answers
+  must match; `routes_that_have_not_moved_stay_with_the_old_router` keeps a moved `{id}` path from
+  swallowing an unmoved static one. Until the old router is deleted, the old `routes!` entry stays too.
 - Copy patterns from the owner's other Rust API (OpsAgentDev/opsagent-brain), not its features.

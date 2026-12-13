@@ -114,3 +114,147 @@ async fn laravel_paths_answer_to_any_host_in_production() {
         }
     }
 }
+
+/// Routes taken from the controllers' tables (`controllers::table`), the way they are called here:
+/// parameters filled with a word. Written before the tables were, so each slice starts red.
+const TABLE_ROUTES: &[(&str, &str)] = &[
+    ("GET", "/v1/public/bio/x"),
+    (
+        "GET",
+        "/v1/public/bio/x/go/00000000-0000-0000-0000-000000000000",
+    ),
+    ("GET", "/v1/public/pages/x"),
+    ("GET", "/v1/public/review/x"),
+    ("GET", "/v1/public/short-links/x"),
+    ("GET", "/v1/public/team-slugs/x"),
+    ("GET", "/v1/slugs/check"),
+    ("GET", "/v1/public/testimonials/x"),
+    ("GET", "/v1/public/image"),
+    ("GET", "/v1/invitations/x"),
+    ("GET", "/v1/idempotency/x"),
+];
+
+#[tokio::test]
+async fn the_table_routes_are_answered_by_laravel() {
+    let s = server().await;
+    for (method, path) in TABLE_ROUTES {
+        let res = s
+            .method(method.parse().expect("method"), path)
+            .add_header("origin", "http://localhost:3000")
+            .await;
+        assert!(
+            res.headers().get("x-request-id").is_some(),
+            "{method} {path} was answered by the old router ({})",
+            res.status_code()
+        );
+    }
+}
+
+/// The list above is the table, no more and no less: a route cannot move without a line here.
+#[tokio::test]
+async fn the_table_is_what_this_file_expects() {
+    let filled = |path: &str| {
+        path.split('/')
+            .map(|part| if part.starts_with('{') { "x" } else { part })
+            .collect::<Vec<_>>()
+            .join("/")
+    };
+    let mut in_table: Vec<String> = socialreins_brain::controllers::table::moved()
+        .iter()
+        .map(|r| format!("{} {}", r.method, filled(r.path)))
+        .collect();
+    let mut expected: Vec<String> = TABLE_ROUTES
+        .iter()
+        .map(|(m, p)| {
+            format!(
+                "{m} {}",
+                p.replace("/00000000-0000-0000-0000-000000000000", "/x")
+            )
+        })
+        .collect();
+    in_table.sort();
+    expected.sort();
+    assert_eq!(in_table, expected);
+}
+
+/// A route that has not moved must still be the old router's, even where a moved path with a parameter
+/// would match it (`/posts/{id}` and a static `/posts/events`): the front must not swallow it.
+/// Every operation the OpenAPI document lists is tried.
+#[tokio::test]
+async fn routes_that_have_not_moved_stay_with_the_old_router() {
+    use socialreins_brain_laravel::moved_routes;
+    use utoipa::openapi::path::PathItem;
+
+    let s = server().await;
+    let moved: std::collections::HashSet<(String, String)> = moved_routes()
+        .into_iter()
+        .map(|(m, p)| (m, p.to_owned()))
+        .collect();
+    let doc = controllers::openapi();
+    let mut left = 0;
+    for (path, item) in &doc.paths.paths {
+        let base = match &item.servers {
+            Some(servers) if servers.iter().any(|s| s.url == "/") => "",
+            _ => "/v1",
+        };
+        let full = format!("{base}{path}");
+        let PathItem {
+            get,
+            put,
+            post,
+            delete,
+            patch,
+            ..
+        } = item;
+        for (method, there) in [
+            ("GET", get),
+            ("PUT", put),
+            ("POST", post),
+            ("DELETE", delete),
+            ("PATCH", patch),
+        ] {
+            if there.is_none() || moved.contains(&(method.to_owned(), full.clone())) {
+                continue;
+            }
+            left += 1;
+            let url = full
+                .split('/')
+                .map(|part| if part.starts_with('{') { "x" } else { part })
+                .collect::<Vec<_>>()
+                .join("/");
+            let res = s
+                .method(method.parse().expect("method"), &url)
+                .add_header("origin", "http://localhost:3000")
+                .await;
+            assert!(
+                res.headers().get("x-request-id").is_none(),
+                "{method} {url} has not moved, but Laravel answered it"
+            );
+        }
+    }
+    // Until the last route moves, there are some to check.
+    assert!(left > 0);
+}
+
+/// The rate limit of a public route is per client address, taken from `X-Forwarded-For` behind a proxy
+/// (`TRUST_PROXY`). Laravel removes that header from a request whose socket address it does not know, so
+/// the front must give it back: 130 callers with an address each must not share one limit of 120 a minute.
+#[tokio::test]
+async fn every_forwarded_address_has_its_own_limit_on_a_moved_route() {
+    let mut config = Config::from_env().expect("test config");
+    config.trust_proxy = true;
+    let db = connect_when_ready(&config, Duration::from_secs(30), Duration::from_secs(1))
+        .await
+        .expect("database");
+    let state = AppState::new(db, &config);
+    let s = TestServer::new(app::front(state, &config).await.expect("front router"));
+    let b = uuid::Uuid::now_v7().into_bytes();
+    for i in 0..130u8 {
+        let ip = format!("10.{}.{}.{}", b[13], b[14].wrapping_add(i), b[15]);
+        let res = s
+            .get("/v1/public/short-links/abcdef0")
+            .add_header("x-forwarded-for", ip)
+            .await;
+        assert_eq!(res.status_code(), 404, "caller {i}");
+    }
+}

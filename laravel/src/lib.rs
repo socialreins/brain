@@ -7,3 +7,8 @@ mod moved;
 pub fn install_front() {
     socialreins_brain::controllers::install_front(app::front_blocking);
 }
+
+/// Every (method, path) that Laravel answers, for the tests that check the front router against the old one.
+pub fn moved_routes() -> Vec<(String, &'static str)> {
+    moved::all()
+}
