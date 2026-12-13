@@ -2,6 +2,7 @@
 //! account without email. Off unless `REVIEW_LOGIN_TOKEN` is set; unset or wrong token is the
 //! same bare 404. The demo user is never an admin, and it signs in even when
 //! `REGISTRATION_DISABLED` is on, because the operator configured it by setting the token.
+use crate::bridge::Old;
 use axum::{
     extract::{Path, State},
     http::{header, StatusCode},
@@ -10,7 +11,7 @@ use axum::{
 use sea_orm::{ActiveValue::Set, EntityTrait};
 use socialreins_core::token;
 
-use super::{
+use crate::controllers::{
     auth::{find_user, internal, start_session},
     waitlist::error,
 };
@@ -23,9 +24,9 @@ fn not_found() -> Response {
     error(StatusCode::NOT_FOUND, "not_found").into_response()
 }
 
-async fn review_login(
-    State(app): State<AppState>,
-    ClientIp(ip): ClientIp,
+pub async fn review_login(
+    Old(State(app)): Old<State<AppState>>,
+    Old(ClientIp(ip)): Old<ClientIp>,
     Path(secret): Path<String>,
 ) -> Response {
     let Some(want) = &app.review_login_token else {
@@ -139,10 +140,4 @@ pub async fn close(db: &sea_orm::DatabaseConnection) -> Result<(), sea_orm::DbEr
         );
     }
     Ok(())
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, PLAIN};
-    vec![Route::get("/review-login/{token}", PLAIN, review_login)]
 }

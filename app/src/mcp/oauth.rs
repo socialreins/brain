@@ -23,9 +23,9 @@ use crate::{
     controllers::{
         api_tokens,
         auth::{internal, Body, FromWeb},
-        review_login,
         teams::InTeam,
     },
+    http::handlers::review_login,
     rate_limit::ClientIp,
     state::AppState,
 };

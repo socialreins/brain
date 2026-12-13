@@ -43,8 +43,6 @@ pub mod queue;
 pub mod reply_learning;
 pub mod reply_setup;
 pub mod review;
-pub mod review_login;
-pub mod short_links;
 pub mod social_sets;
 pub mod stripe;
 pub mod subscribers;
@@ -159,7 +157,6 @@ fn api() -> OpenApiRouter<AppState> {
         .merge(lists::api())
         .merge(labels::api())
         .merge(review::api())
-        .merge(short_links::api())
         .merge(library::media_api())
         .merge(uploads::api())
         .merge(library::snippets_api())

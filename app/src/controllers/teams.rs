@@ -1042,7 +1042,7 @@ async fn change_member(
     // In a team it was only invited to, it is a member like any other.
     if from == Role::Owner
         && to != Some(Role::Owner)
-        && super::review_login::is_demo(&txn, target).await?
+        && crate::http::handlers::review_login::is_demo(&txn, target).await?
     {
         return Ok(Change::Forbidden);
     }
@@ -1187,7 +1187,7 @@ async fn invite(
         return forbidden();
     }
     let inviter = &t.current.0;
-    if super::review_login::is_demo_email(&inviter.email) {
+    if crate::http::handlers::review_login::is_demo_email(&inviter.email) {
         return reply(StatusCode::FORBIDDEN, "review_account");
     }
     if !app.invitation_limiter.hit(&app.db, inviter.id).await {

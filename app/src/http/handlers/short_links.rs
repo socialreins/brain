@@ -1,6 +1,7 @@
 //! Short links (`crate::short_links`): where a code goes, for the web app's `/l/<code>`
 //! redirect (no sign-in, and the one place a click is counted), and a post's own links with
 //! their clicks. The admin switch for one link is in `admin.rs`.
+use crate::bridge::Old;
 use axum::{
     extract::{Path, State},
     http::{header, HeaderMap, StatusCode},
@@ -12,9 +13,8 @@ use sea_orm::{ConnectionTrait, DbBackend, DbErr, FromQueryResult, Statement};
 use serde::Serialize;
 use socialreins_core::{bio, short};
 use utoipa::ToSchema;
-use utoipa_axum::{router::OpenApiRouter, routes};
 
-use super::{
+use crate::controllers::{
     api_tokens::Actor,
     auth::internal,
     posts::{self, PostId, ID_PARAM},
@@ -68,9 +68,9 @@ const RESOLVE: &str = "WITH l AS (SELECT id, url, disabled_at FROM short_links W
             description = "The visitor's `User-Agent`, for the click count.")),
     responses((status = 200, body = Destination), (status = 404, body = Error),
         (status = 410, body = Error), (status = 429, body = Error)))]
-async fn resolve(
-    State(app): State<AppState>,
-    ClientIp(ip): ClientIp,
+pub async fn resolve(
+    Old(State(app)): Old<State<AppState>>,
+    Old(ClientIp(ip)): Old<ClientIp>,
     headers: HeaderMap,
     Path(code): Path<String>,
 ) -> Response {
@@ -152,7 +152,11 @@ pub struct ShortLinks {
     params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 200, body = ShortLinks), (status = 401, body = Error),
         (status = 404, body = Error)))]
-async fn of_post(State(app): State<AppState>, a: Actor, PostId(id): PostId) -> Response {
+pub async fn of_post(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Old(PostId(id)): Old<PostId>,
+) -> Response {
     let read = async {
         if posts::find(&app.db, &a, id).await?.is_none() {
             return Ok::<_, DbErr>(None);
@@ -170,19 +174,4 @@ async fn of_post(State(app): State<AppState>, a: Actor, PostId(id): PostId) -> R
         Ok(None) => reply(StatusCode::NOT_FOUND, "not_found"),
         Err(e) => internal(e, "short links of post"),
     }
-}
-
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(resolve))
-        .routes(routes!(of_post))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, V1};
-    vec![
-        Route::get("/v1/public/short-links/{code}", V1, resolve),
-        Route::get("/v1/posts/{id}/short-links", V1, of_post),
-    ]
 }

@@ -3,8 +3,8 @@ use std::{process::ExitCode, time::Duration};
 use axum::Router;
 
 use crate::{
-    config::Config, connect_when_ready, controllers, error_tracking, mail, publish, reply_jobs,
-    scheduler, state::AppState,
+    config::Config, connect_when_ready, error_tracking, mail, publish, reply_jobs, scheduler,
+    state::AppState,
 };
 use tracing_subscriber::{
     filter::LevelFilter, layer::SubscriberExt, util::SubscriberInitExt, EnvFilter, Layer,
@@ -61,7 +61,7 @@ where
     // Wait for Postgres instead of dying: a restart loop on a down database only fills the logs.
     let db = connect_when_ready(&config, Duration::from_secs(300), Duration::from_secs(5)).await?;
     if config.review_login_token.is_none() {
-        controllers::review_login::close(&db).await?;
+        crate::http::handlers::review_login::close(&db).await?;
     }
     let on_railway = std::env::var_os("RAILWAY_ENVIRONMENT").is_some();
     for warning in config.warnings(on_railway) {

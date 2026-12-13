@@ -6,16 +6,26 @@ use laravel::routing::Router;
 
 pub mod contact;
 pub mod image;
+pub mod review_login;
+pub mod short_links;
 
 /// Registers the routes of every area that has moved.
 pub fn register(route: &mut Router) {
     contact::register(route);
+    review_login::register(route);
+    short_links::register(route);
     image::register(route);
 }
 
 /// (method, path) of every route of the areas that have moved.
 pub fn all() -> Vec<(String, &'static str)> {
-    [contact::all(), image::all()].concat()
+    [
+        contact::all(),
+        image::all(),
+        short_links::all(),
+        review_login::all(),
+    ]
+    .concat()
 }
 
 /// The routes of one area: `post "/v1/contact", V1, MAX_BYTES => handlers::contact::send;`.

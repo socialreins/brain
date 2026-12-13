@@ -1,7 +1,7 @@
 //! `GET /review-login/{token}` against a real Postgres at `DATABASE_URL` (see README).
 use app::{
     config::Config,
-    connect, controllers,
+    connect,
     models::{sessions, social_sets, team_invitations, team_user, users},
     state::AppState,
 };
@@ -213,7 +213,7 @@ async fn switching_the_link_off_ends_its_sessions_and_tokens() {
     };
     with_other().await.assert_status_ok();
 
-    controllers::review_login::close(&db).await.unwrap();
+    app::http::handlers::review_login::close(&db).await.unwrap();
 
     assert_eq!(second_invitations().await, 0);
     assert_eq!(with_other().await.status_code(), 401);

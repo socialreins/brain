@@ -26,11 +26,10 @@ use uuid::Uuid;
 
 use super::{
     auth::{internal, named_cookie, Body as JsonBody, CurrentUser, FromWeb, SESSION_COOKIE},
-    review_login::is_demo_email,
     team_slugs::RETIRE,
     waitlist::{error, Error},
 };
-use crate::{models::users, state::AppState};
+use crate::{http::handlers::review_login::is_demo_email, models::users, state::AppState};
 
 /// Rows read at a time: the most an export holds in memory (plus what it has queued).
 const PAGE: i64 = 200;
