@@ -21,12 +21,9 @@ use sea_orm::{ActiveValue::Set, ConnectionTrait, DbBackend, DbErr, Statement, Tr
 use socialreins_core::{oauth::pkce_challenge, token};
 use uuid::Uuid;
 
-use crate::controllers::{
-    oauth::{self, Callback},
-    teams::InTeam,
-    waitlist::Reply,
-};
+use crate::controllers::oauth::{self, Callback};
 use crate::http::handlers::connections::save_account;
+use crate::http::handlers::{teams::InTeam, waitlist::Reply};
 use crate::{
     connectors::{
         bluesky::PostError,

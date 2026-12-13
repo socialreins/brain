@@ -52,12 +52,14 @@ use uuid::Uuid;
 use crate::controllers::{
     auth::{internal, Body, FromWeb},
     billing::plan_limit,
-    teams::InTeam,
-    waitlist::{error, Error},
 };
 use crate::http::handlers::{
     ai_settings::{row_of, Row},
     reply_setup::{self, RuleInput, SetupNeeded, Stored},
+};
+use crate::http::handlers::{
+    teams::InTeam,
+    waitlist::{error, Error},
 };
 use crate::{
     automations::{ai_pay_as, ai_refund, AiAccess},

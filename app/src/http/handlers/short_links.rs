@@ -14,12 +14,12 @@ use serde::Serialize;
 use socialreins_core::{bio, short};
 use utoipa::ToSchema;
 
-use crate::controllers::{
+use crate::controllers::auth::internal;
+use crate::http::handlers::posts::{self, PostId, ID_PARAM};
+use crate::http::handlers::{
     api_tokens::Actor,
-    auth::internal,
     waitlist::{error, Error},
 };
-use crate::http::handlers::posts::{self, PostId, ID_PARAM};
 use crate::{rate_limit::ClientIp, short_links::VISITOR_AGENT, state::AppState};
 
 fn reply(status: StatusCode, code: &str) -> Response {

@@ -2,6 +2,7 @@
 //! web app, which posts its token to `POST /v1/waitlist/verify`, `POST /v1/waitlist/name` adds an
 //! optional name for the signup that just joined, `GET /v1/waitlist/count` counts every
 //! signup, verified or not, and `GET /v1/admin/waitlist` lists them for `ADMIN_EMAILS` (approve and delete: `admin.rs`).
+use crate::bridge::Old;
 use std::time::{Duration as StdDuration, Instant};
 
 use axum::{
@@ -18,10 +19,9 @@ use sea_orm::{
 use serde::{Deserialize, Serialize};
 use socialreins_core::token;
 use utoipa::{IntoParams, ToSchema};
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::auth::{internal, CurrentUser};
+use crate::controllers::auth::{internal, CurrentUser};
 use crate::{
     models::waitlist_signups,
     rate_limit::{self, daily_refund, daily_reserve, ClientIp},
@@ -92,7 +92,11 @@ pub(crate) use crate::http::reply::{error, rejected, Reply};
     responses((status = 200, body = Joined), (status = 400, body = Error),
         (status = 413, body = Error), (status = 415, body = Error), (status = 422, body = Error),
         (status = 429, body = Error), (status = 500, body = Error)))]
-async fn join(State(app): State<AppState>, ClientIp(ip): ClientIp, request: Request) -> Reply {
+pub async fn join(
+    Old(State(app)): Old<State<AppState>>,
+    Old(ClientIp(ip)): Old<ClientIp>,
+    request: Request,
+) -> Reply {
     // Counted before the body is read, so malformed requests use up the limit too.
     if !app.waitlist_limiter.allow(&app.db, ip).await {
         return error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
@@ -292,7 +296,11 @@ pub struct Verified {
     responses((status = 200, body = Verified), (status = 400, body = Error),
         (status = 413, body = Error), (status = 415, body = Error), (status = 422, body = Error),
         (status = 429, body = Error), (status = 500, body = Error)))]
-async fn verify(State(app): State<AppState>, ClientIp(ip): ClientIp, request: Request) -> Reply {
+pub async fn verify(
+    Old(State(app)): Old<State<AppState>>,
+    Old(ClientIp(ip)): Old<ClientIp>,
+    request: Request,
+) -> Reply {
     use waitlist_signups::Column;
     if !app.waitlist_limiter.allow(&app.db, ip).await {
         return error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
@@ -346,7 +354,11 @@ pub struct NameBody {
     responses((status = 200, body = Status), (status = 400, body = Error),
         (status = 413, body = Error), (status = 415, body = Error), (status = 422, body = Error),
         (status = 429, body = Error), (status = 500, body = Error)))]
-async fn set_name(State(app): State<AppState>, ClientIp(ip): ClientIp, request: Request) -> Reply {
+pub async fn set_name(
+    Old(State(app)): Old<State<AppState>>,
+    Old(ClientIp(ip)): Old<ClientIp>,
+    request: Request,
+) -> Reply {
     use waitlist_signups::Column;
     if !app.waitlist_limiter.allow(&app.db, ip).await {
         return error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
@@ -403,7 +415,7 @@ pub struct Count {
 /// The number of signups (verified or not), for the landing page. Cached in memory for 30 seconds.
 #[utoipa::path(get, path = "/waitlist/count", tag = "waitlist",
     responses((status = 200, body = Count), (status = 500, body = Error)))]
-async fn count(State(app): State<AppState>) -> Response {
+pub async fn count(State(app): State<AppState>) -> Response {
     match counted(&app).await {
         Ok(n) => Json(Count { count: n }).into_response(),
         Err(e) => internal(e, "waitlist count"),
@@ -515,10 +527,10 @@ pub(crate) async fn is_admin(app: &AppState, email: &str) -> bool {
     security(("session" = [])), params(AdminQuery),
     responses((status = 200, body = AdminWaitlist), (status = 401, body = Error),
         (status = 403, body = Error), (status = 422, body = Error), (status = 500, body = Error)))]
-async fn admin_list(
-    State(app): State<AppState>,
-    CurrentUser(user, _): CurrentUser,
-    q: Result<Query<AdminQuery>, QueryRejection>,
+pub async fn admin_list(
+    Old(State(app)): Old<State<AppState>>,
+    Old(CurrentUser(user, _)): Old<CurrentUser>,
+    Old(q): Old<Result<Query<AdminQuery>, QueryRejection>>,
 ) -> Response {
     use waitlist_signups::{Column, Entity};
     if !is_admin(&app, &user.email).await {
@@ -580,22 +592,7 @@ async fn admin_list(
     .into_response()
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(join))
-        .routes(routes!(verify))
-        .routes(routes!(set_name))
-        .routes(routes!(count))
-        .routes(routes!(admin_list))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, V1};
-    vec![
-        Route::get("/v1/admin/waitlist", V1, admin_list),
-        Route::post("/v1/waitlist", V1, join),
-        Route::post("/v1/waitlist/verify", V1, verify),
-        Route::post("/v1/waitlist/name", V1, set_name),
-    ]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(join, verify, set_name, count, admin_list))]
+pub struct Doc;

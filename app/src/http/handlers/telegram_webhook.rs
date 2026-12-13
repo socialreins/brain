@@ -16,7 +16,8 @@ use sea_orm::EntityTrait;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::controllers::{auth::internal, waitlist::error};
+use crate::controllers::auth::internal;
+use crate::http::handlers::waitlist::error;
 use crate::{models::social_accounts, state::AppState, telegram_inbox};
 
 /// Largest delivery taken: Telegram sends one update, and a message is at most 4096 characters.

@@ -25,13 +25,15 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::controllers::{
-    api_tokens::Actor,
     auth::{internal, Body, FromWeb},
     oauth::{self, Callback},
+};
+use crate::http::handlers::connections::save_account;
+use crate::http::handlers::{
+    api_tokens::Actor,
     teams::InTeam,
     waitlist::{error, Error, Reply},
 };
-use crate::http::handlers::connections::save_account;
 use crate::{
     connectors::{
         bluesky::PostError,

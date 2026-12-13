@@ -15,7 +15,8 @@ use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::{auth::internal, waitlist::error};
+use super::auth::internal;
+use crate::http::handlers::waitlist::error;
 use crate::state::AppState;
 
 pub(crate) const ID_PARAM: &str = "The `id` (UUID) or the `number` (an integer).";

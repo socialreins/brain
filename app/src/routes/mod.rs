@@ -10,6 +10,8 @@ pub mod ai_compose;
 pub mod ai_key;
 pub mod ai_settings;
 pub mod analytics;
+pub mod api_tokens;
+pub mod automations;
 pub mod bio;
 pub mod broadcasts;
 pub mod chat_channels;
@@ -18,6 +20,7 @@ pub mod contact;
 pub mod contacts;
 pub mod feeds;
 pub mod google;
+pub mod idempotency;
 pub mod image;
 pub mod inbox;
 pub mod inbox_actions;
@@ -45,6 +48,7 @@ pub mod stripe;
 pub mod subscribers;
 pub mod tasks;
 pub mod team_slugs;
+pub mod teams;
 pub mod telegram;
 pub mod telegram_webhook;
 pub mod testimonials;
@@ -53,6 +57,7 @@ pub mod threads_webhook;
 pub mod tiktok;
 pub mod uploads;
 pub mod views;
+pub mod waitlist;
 pub mod webhooks;
 pub mod x;
 pub mod x_inbox;
@@ -67,6 +72,8 @@ pub fn register(route: &mut Router) {
     ai_key::register(route);
     ai_settings::register(route);
     analytics::register(route);
+    api_tokens::register(route);
+    automations::register(route);
     bio::register(route);
     broadcasts::register(route);
     chat_channels::register(route);
@@ -75,6 +82,7 @@ pub fn register(route: &mut Router) {
     contacts::register(route);
     feeds::register(route);
     google::register(route);
+    idempotency::register(route);
     image::register(route);
     inbox::register(route);
     inbox_actions::register(route);
@@ -102,6 +110,7 @@ pub fn register(route: &mut Router) {
     subscribers::register(route);
     tasks::register(route);
     team_slugs::register(route);
+    teams::register(route);
     telegram::register(route);
     telegram_webhook::register(route);
     testimonials::register(route);
@@ -110,6 +119,7 @@ pub fn register(route: &mut Router) {
     tiktok::register(route);
     uploads::register(route);
     views::register(route);
+    waitlist::register(route);
     webhooks::register(route);
     x::register(route);
     x_inbox::register(route);
@@ -126,6 +136,8 @@ pub fn all() -> Vec<(String, &'static str)> {
         ai_key::all(),
         ai_settings::all(),
         analytics::all(),
+        api_tokens::all(),
+        automations::all(),
         bio::all(),
         broadcasts::all(),
         chat_channels::all(),
@@ -134,6 +146,7 @@ pub fn all() -> Vec<(String, &'static str)> {
         contacts::all(),
         feeds::all(),
         google::all(),
+        idempotency::all(),
         image::all(),
         inbox::all(),
         inbox_actions::all(),
@@ -161,6 +174,7 @@ pub fn all() -> Vec<(String, &'static str)> {
         subscribers::all(),
         tasks::all(),
         team_slugs::all(),
+        teams::all(),
         telegram::all(),
         telegram_webhook::all(),
         testimonials::all(),
@@ -169,6 +183,7 @@ pub fn all() -> Vec<(String, &'static str)> {
         tiktok::all(),
         uploads::all(),
         views::all(),
+        waitlist::all(),
         webhooks::all(),
         x::all(),
         x_inbox::all(),

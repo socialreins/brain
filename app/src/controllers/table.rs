@@ -16,7 +16,8 @@ use axum::{
 use futures_util::FutureExt;
 use tower::{service_fn, ServiceBuilder, ServiceExt as _};
 
-use super::{idempotency, panic_response};
+use super::panic_response;
+use crate::http::handlers::idempotency;
 use crate::http::middleware::flow::strip_prefix;
 use crate::state::AppState;
 
@@ -170,11 +171,6 @@ impl Route {
 /// Every moved route, in the order the controllers list them.
 pub fn moved() -> Vec<Route> {
     [
-        super::idempotency::table(),
-        super::teams::table(),
-        super::automations::table(),
-        super::waitlist::table(),
-        super::api_tokens::table(),
         super::auth::table(),
         crate::mcp::oauth::table(),
         crate::mcp::table(),

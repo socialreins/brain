@@ -11,7 +11,7 @@ use axum::{
     response::Response,
 };
 
-use crate::{controllers::api_tokens::Actor, state::AppState};
+use crate::{http::handlers::api_tokens::Actor, state::AppState};
 
 /// The layer itself, for a caller that has no `Next` (the route table, `mcp::table`).
 pub async fn run<F, Fut>(app: &AppState, mut req: Request, next: F) -> Response

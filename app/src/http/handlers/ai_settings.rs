@@ -26,13 +26,15 @@ use uuid::Uuid;
 use crate::controllers::{
     auth::{internal, Body, FromWeb},
     numbered::{ItemId, ID_PARAM},
-    teams::InTeam,
-    waitlist::{error, Error},
 };
 use crate::http::handlers::{
     ai_key::{self, AiKey},
     reply_learning::{self, LearningSummary},
     reply_setup::{self, Gate, SetupNeeded},
+};
+use crate::http::handlers::{
+    teams::InTeam,
+    waitlist::{error, Error},
 };
 use crate::{
     ai,

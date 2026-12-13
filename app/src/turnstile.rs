@@ -4,7 +4,7 @@ use std::{net::IpAddr, time::Duration};
 
 use axum::http::StatusCode;
 
-use crate::controllers::waitlist::{error, Reply};
+use crate::http::handlers::waitlist::{error, Reply};
 
 const SITEVERIFY: &str = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 

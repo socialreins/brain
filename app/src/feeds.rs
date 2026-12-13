@@ -24,7 +24,7 @@ use uuid::Uuid;
 
 use crate::{
     connectors::bluesky::PublicOnly,
-    controllers::api_tokens::Actor,
+    http::handlers::api_tokens::Actor,
     http::handlers::posts,
     media::{blocked, MAX_REDIRECTS},
     models::{feed_items, feeds, social_sets, teams},

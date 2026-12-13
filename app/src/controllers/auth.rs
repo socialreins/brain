@@ -21,7 +21,7 @@ use socialreins_core::{email, team, token};
 use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-use super::{
+use crate::http::handlers::{
     teams,
     waitlist::{self, error, rejected, Error, Reply},
 };
@@ -855,7 +855,9 @@ pub async fn me_response(app: &AppState, headers: &HeaderMap, t: &teams::InTeam)
 async fn me_json(app: &AppState, user: &users::Model, t: &teams::InTeam) -> Response {
     let Json(mut body) = user_json(app, user);
     body["current_team"] = json!(teams::team_json(&t.team, t.role));
-    body["is_admin"] = super::waitlist::is_admin(app, &user.email).await.into();
+    body["is_admin"] = crate::http::handlers::waitlist::is_admin(app, &user.email)
+        .await
+        .into();
     Json(body).into_response()
 }
 

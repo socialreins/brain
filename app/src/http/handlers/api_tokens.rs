@@ -4,6 +4,7 @@
 //! A token may also be read-only (alone or with a set): every write it sends is `403
 //! read_only_token` (the `Actor` extractor, the idempotency layer and the `/mcp` write tools).
 //! `Actor` is the extractor of the few routes that take a token as well as a session.
+use crate::bridge::{Old, OldBody};
 use axum::{
     extract::{FromRequestParts, Path, Query, State},
     http::{header, request::Parts, HeaderValue, Method, StatusCode, Uri},
@@ -21,11 +22,10 @@ use socialreins_core::{
     token,
 };
 use utoipa::{IntoParams, ToSchema};
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::{
-    auth::{internal, Body, FromWeb},
+use crate::controllers::auth::{internal, Body, FromWeb};
+use crate::http::handlers::{
     teams::{InTeam, Team},
     waitlist::{error, Error},
 };
@@ -341,7 +341,7 @@ pub async fn me(State(app): State<AppState>, a: Actor) -> Response {
         None => None,
     };
     Json(Me {
-        team: super::teams::team_json(&a.team, a.role),
+        team: crate::http::handlers::teams::team_json(&a.team, a.role),
         social_set: set,
         token_name: a.token.map(|t| t.name),
     })
@@ -393,7 +393,7 @@ pub(crate) async fn mint(
         .await?;
     // Read again under the lock: a demotion or removal that committed while this waited
     // revoked the member's tokens, and must not be followed by a new one.
-    let member = super::teams::membership(&txn, team_id, user_id).await?;
+    let member = crate::http::handlers::teams::membership(&txn, team_id, user_id).await?;
     if !member.is_some_and(|m| Role::parse(&m.role).is_some_and(|r| r.manages())) {
         return Ok(Err(forbidden()));
     }
@@ -441,11 +441,11 @@ pub(crate) async fn mint(
 #[utoipa::path(post, path = "/api-tokens", tag = "api-tokens", request_body = NewToken,
     responses((status = 201, body = NewTokenReply), (status = 401, body = Error),
         (status = 403, body = Error), (status = 409, body = Error), (status = 422, body = Error)))]
-async fn create(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    Body(body): Body<NewToken>,
+pub async fn create(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    OldBody(Body(body)): OldBody<Body<NewToken>>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -493,10 +493,10 @@ async fn create(
     params(("id" = Uuid, Path)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-async fn revoke(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
+pub async fn revoke(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
     Path(id): Path<Uuid>,
 ) -> Response {
     if !t.role.manages() {
@@ -519,18 +519,7 @@ async fn revoke(
     }
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(me))
-        .routes(routes!(list, create))
-        .routes(routes!(revoke))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, V1};
-    vec![
-        Route::post("/v1/api-tokens", V1, create),
-        Route::delete("/v1/api-tokens/{id}", V1, revoke),
-    ]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(me, list, create, revoke))]
+pub struct Doc;

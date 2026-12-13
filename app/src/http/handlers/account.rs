@@ -24,11 +24,11 @@ use tokio::sync::mpsc;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::controllers::{
-    auth::{internal, named_cookie, Body as JsonBody, CurrentUser, FromWeb, SESSION_COOKIE},
-    waitlist::{error, Error},
+use crate::controllers::auth::{
+    internal, named_cookie, Body as JsonBody, CurrentUser, FromWeb, SESSION_COOKIE,
 };
 use crate::http::handlers::team_slugs::RETIRE;
+use crate::http::handlers::waitlist::{error, Error};
 use crate::{http::handlers::review_login::is_demo_email, models::users, state::AppState};
 
 /// Rows read at a time: the most an export holds in memory (plus what it has queued).

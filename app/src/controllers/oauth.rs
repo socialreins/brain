@@ -15,11 +15,8 @@ use serde::Deserialize;
 use socialreins_core::token;
 use uuid::Uuid;
 
-use super::{
-    auth::{cookie_value, named_cookie, signed_in},
-    teams::InTeam,
-    waitlist::Reply,
-};
+use super::auth::{cookie_value, named_cookie, signed_in};
+use crate::http::handlers::{teams::InTeam, waitlist::Reply};
 use crate::state::AppState;
 
 const STATE_MINUTES: i64 = 10;

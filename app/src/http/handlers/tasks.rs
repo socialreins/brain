@@ -22,9 +22,9 @@ use socialreins_core::team::Role;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use crate::controllers::{
+use crate::controllers::auth::{internal, Body};
+use crate::http::handlers::{
     api_tokens::{refuses_set_token, Actor},
-    auth::{internal, Body},
     idempotency::IDEMPOTENCY,
     waitlist::{error, Error},
 };

@@ -23,12 +23,12 @@ use socialreins_core::{email, token};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::controllers::{
-    auth::{internal, FromWeb},
+use crate::controllers::auth::{internal, FromWeb};
+use crate::http::handlers::pages;
+use crate::http::handlers::{
     teams::InTeam,
     waitlist::{error, rejected, Error, Status, VerifyBody},
 };
-use crate::http::handlers::pages;
 use crate::{
     models::subscribers,
     rate_limit::{self, daily_refund, daily_reserve, ClientIp},

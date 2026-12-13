@@ -17,10 +17,10 @@ use crate::{
 
 /// `202 {}` once the message is mailed. Each client IP gets 5 an hour.
 #[utoipa::path(post, path = "/contact", tag = "contact", request_body = NewMessage,
-    responses((status = 202, body = serde_json::Value), (status = 400, body = crate::controllers::waitlist::Error),
-        (status = 413, body = crate::controllers::waitlist::Error), (status = 415, body = crate::controllers::waitlist::Error),
-        (status = 422, body = crate::controllers::waitlist::Error), (status = 429, body = crate::controllers::waitlist::Error),
-        (status = 500, body = crate::controllers::waitlist::Error), (status = 503, body = crate::controllers::waitlist::Error)))]
+    responses((status = 202, body = serde_json::Value), (status = 400, body = crate::http::handlers::waitlist::Error),
+        (status = 413, body = crate::http::handlers::waitlist::Error), (status = 415, body = crate::http::handlers::waitlist::Error),
+        (status = 422, body = crate::http::handlers::waitlist::Error), (status = 429, body = crate::http::handlers::waitlist::Error),
+        (status = 500, body = crate::http::handlers::waitlist::Error), (status = 503, body = crate::http::handlers::waitlist::Error)))]
 pub async fn send(
     app: Inject<AppState>,
     Old(ClientIp(ip)): Old<ClientIp>,

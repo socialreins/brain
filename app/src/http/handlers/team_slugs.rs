@@ -20,8 +20,8 @@ use socialreins_core::team::{self, Role, SLUG_WINDOW_DAYS};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use crate::controllers::{
-    auth::{internal, Body, CurrentUser, FromWeb},
+use crate::controllers::auth::{internal, Body, CurrentUser, FromWeb};
+use crate::http::handlers::{
     teams::{names, team_by_code, team_json, InTeam, Team},
     waitlist::{error, Error},
 };

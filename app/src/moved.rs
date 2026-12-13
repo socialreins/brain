@@ -12,9 +12,11 @@ use crate::bridge::Old;
 use crate::{
     controllers::{
         self,
-        api_tokens::{self, Actor},
         auth::{self, internal, CurrentUser},
         billing, table,
+    },
+    http::handlers::{
+        api_tokens::{self, Actor},
         teams::{self, InTeam},
         waitlist,
     },

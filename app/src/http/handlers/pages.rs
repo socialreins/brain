@@ -22,9 +22,9 @@ use socialreins_core::team;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::controllers::{
+use crate::controllers::auth::{internal, Body};
+use crate::http::handlers::{
     api_tokens::Actor,
-    auth::{internal, Body},
     waitlist::{error, Error},
 };
 use crate::http::handlers::{
@@ -412,7 +412,7 @@ pub async fn report(
     }
     let body = match Json::<NewReport>::from_request(request, &()).await {
         Ok(Json(body)) => body,
-        Err(r) => return crate::controllers::waitlist::rejected(&r).into_response(),
+        Err(r) => return crate::http::handlers::waitlist::rejected(&r).into_response(),
     };
     let (message, contact) = match checked_report(&body) {
         Ok(checked) => checked,

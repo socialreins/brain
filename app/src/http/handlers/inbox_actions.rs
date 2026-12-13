@@ -19,12 +19,9 @@ use serde_json::json;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::controllers::auth::{internal, Body, FromWeb};
 use crate::controllers::numbered::{ItemId, ID_PARAM};
-use crate::controllers::{
-    auth::{internal, Body, FromWeb},
-    teams::InTeam,
-    waitlist::error,
-};
+use crate::http::handlers::{teams::InTeam, waitlist::error};
 use crate::{
     bluesky_actions::{self as actions, Action, Extra, Viewer},
     connectors::bluesky::InboxError,
@@ -124,8 +121,8 @@ fn failed(e: &InboxError) -> Response {
 /// newest first. Every member.
 #[utoipa::path(get, path = "/inbox-items/{id}/actions", tag = "inbox",
     params(("id" = String, Path, description = ID_PARAM)),
-    responses((status = 200, body = Actions), (status = 401, body = crate::controllers::waitlist::Error),
-        (status = 404, body = crate::controllers::waitlist::Error)))]
+    responses((status = 200, body = Actions), (status = 401, body = crate::http::handlers::waitlist::Error),
+        (status = 404, body = crate::http::handlers::waitlist::Error)))]
 pub async fn list(
     Old(State(app)): Old<State<AppState>>,
     Old(t): Old<InTeam>,
@@ -191,9 +188,9 @@ pub async fn list(
 /// minute per user, shared with thread reads.
 #[utoipa::path(post, path = "/inbox-items/{id}/actions", tag = "inbox", request_body = ActionInput,
     params(("id" = String, Path, description = ID_PARAM)),
-    responses((status = 200, body = ActionDone), (status = 401, body = crate::controllers::waitlist::Error),
-        (status = 403, body = crate::controllers::waitlist::Error), (status = 404, body = crate::controllers::waitlist::Error),
-        (status = 422, body = crate::controllers::waitlist::Error), (status = 429, body = crate::controllers::waitlist::Error)))]
+    responses((status = 200, body = ActionDone), (status = 401, body = crate::http::handlers::waitlist::Error),
+        (status = 403, body = crate::http::handlers::waitlist::Error), (status = 404, body = crate::http::handlers::waitlist::Error),
+        (status = 422, body = crate::http::handlers::waitlist::Error), (status = 429, body = crate::http::handlers::waitlist::Error)))]
 pub async fn act(
     Old(_): Old<FromWeb>,
     Old(State(app)): Old<State<AppState>>,

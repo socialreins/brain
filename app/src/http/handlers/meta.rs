@@ -31,10 +31,12 @@ use uuid::Uuid;
 use crate::controllers::{
     auth::{internal, Body, FromWeb},
     oauth::{self, Callback},
+};
+use crate::http::handlers::connections::{save_account, Connection};
+use crate::http::handlers::{
     teams::InTeam,
     waitlist::{error, Error, Reply},
 };
-use crate::http::handlers::connections::{save_account, Connection};
 use crate::{
     connectors::{
         bluesky::PostError,

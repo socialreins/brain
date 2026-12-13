@@ -21,10 +21,10 @@ use webauthn_rs::prelude::{
     RegisterPublicKeyCredential,
 };
 
-use crate::controllers::{
-    auth::{end_other_sessions, internal, start_session, user_json, Body, CurrentUser, FromWeb},
-    waitlist::error,
+use crate::controllers::auth::{
+    end_other_sessions, internal, start_session, user_json, Body, CurrentUser, FromWeb,
 };
+use crate::http::handlers::waitlist::error;
 use crate::{
     models::{passkey_challenges, passkeys, users},
     rate_limit::ClientIp,

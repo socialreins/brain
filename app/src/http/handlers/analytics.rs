@@ -19,12 +19,12 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use crate::controllers::{
+use crate::controllers::auth::internal;
+use crate::http::handlers::posts::{self, Post};
+use crate::http::handlers::{
     api_tokens::Actor,
-    auth::internal,
     waitlist::{error, Error},
 };
-use crate::http::handlers::posts::{self, Post};
 use crate::{metrics::SUPPORTED, models::posts as post_rows, state::AppState};
 
 /// Most days one call covers.

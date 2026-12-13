@@ -20,13 +20,13 @@ use serde_json::json;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::controllers::{
+use crate::controllers::auth::{internal, Body};
+use crate::http::handlers::posts::accounts_in;
+use crate::http::handlers::{
     api_tokens::Actor,
-    auth::{internal, Body},
     idempotency::IDEMPOTENCY,
     waitlist::{error, Error},
 };
-use crate::http::handlers::posts::accounts_in;
 use crate::{
     feeds::{self as reader, Item},
     models::{feeds, social_sets},

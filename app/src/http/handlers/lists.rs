@@ -28,10 +28,10 @@ use socialreins_core::team;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::controllers::auth::{internal, Body};
 use crate::controllers::numbered::{AccountParam, ListId, PostParam, ID_PARAM};
-use crate::controllers::{
+use crate::http::handlers::{
     api_tokens::Actor,
-    auth::{internal, Body},
     idempotency::IDEMPOTENCY,
     waitlist::{error, Error},
 };

@@ -1,6 +1,7 @@
 //! Automations of the current team: trigger, conditions and actions (see `crate::automations`).
 //! Members read them and their runs; owners and admins create, change, switch and delete them,
 //! as with inboxes and sets.
+use crate::bridge::{Old, OldBody};
 use axum::{
     extract::{rejection::QueryRejection, Query, State},
     http::StatusCode,
@@ -15,12 +16,11 @@ use sea_orm::{
 use serde::{Deserialize, Serialize};
 use socialreins_core::team;
 use utoipa::{IntoParams, ToSchema};
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::numbered::{self, AutomationId, ItemId, RunId, ID_PARAM};
-use super::{
-    auth::{internal, Body, FromWeb},
+use crate::controllers::auth::{internal, Body, FromWeb};
+use crate::controllers::numbered::{self, AutomationId, ItemId, RunId, ID_PARAM};
+use crate::http::handlers::{
     teams::InTeam,
     waitlist::{error, Error},
 };
@@ -534,7 +534,7 @@ async fn run_stats(
 /// The team's automations, oldest first, each with its run counts by status and last run.
 #[utoipa::path(get, path = "/automations", tag = "automations",
     responses((status = 200, body = [Automation]), (status = 401, body = Error)))]
-async fn list(State(app): State<AppState>, t: InTeam) -> Response {
+pub async fn list(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) -> Response {
     let found = async {
         let rows = automations::Entity::find()
             .filter(automations::Column::TeamId.eq(t.team.id))
@@ -567,7 +567,11 @@ async fn list(State(app): State<AppState>, t: InTeam) -> Response {
 #[utoipa::path(get, path = "/automations/{id}", tag = "automations", params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 200, body = Automation), (status = 401, body = Error),
         (status = 404, body = Error)))]
-async fn show(State(app): State<AppState>, t: InTeam, AutomationId(id): AutomationId) -> Response {
+pub async fn show(
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(AutomationId(id)): Old<AutomationId>,
+) -> Response {
     let found = async {
         let Some(a) = find(&app.db, t.team.id, id).await? else {
             return Ok(None);
@@ -595,16 +599,16 @@ async fn show(State(app): State<AppState>, t: InTeam, AutomationId(id): Automati
 #[utoipa::path(post, path = "/automations", tag = "automations", request_body = AutomationInput,
     responses((status = 201, body = Automation), (status = 401, body = Error),
         (status = 403, body = Error), (status = 409, body = Error), (status = 422, body = Error)))]
-async fn create(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    Body(input): Body<AutomationInput>,
+pub async fn create(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    OldBody(Body(input)): OldBody<Body<AutomationInput>>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
     }
-    if let Some(res) = super::billing::needs_automation(&app, t.team.id).await {
+    if let Some(res) = crate::controllers::billing::needs_automation(&app, t.team.id).await {
         return res;
     }
     let made = async {
@@ -692,12 +696,12 @@ async fn switch(
     request_body = AutomationInput, params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 200, body = Automation), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
-async fn update(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    AutomationId(id): AutomationId,
-    Body(input): Body<AutomationInput>,
+pub async fn update(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(AutomationId(id)): Old<AutomationId>,
+    OldBody(Body(input)): OldBody<Body<AutomationInput>>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -706,7 +710,7 @@ async fn update(
         return res;
     }
     if input.active {
-        if let Some(res) = super::billing::needs_automation(&app, t.team.id).await {
+        if let Some(res) = crate::controllers::billing::needs_automation(&app, t.team.id).await {
             return res;
         }
     }
@@ -778,7 +782,7 @@ async fn set_active(app: &AppState, t: &InTeam, id: Uuid, active: bool) -> Respo
         return res;
     }
     if active {
-        if let Some(res) = super::billing::needs_automation(app, t.team.id).await {
+        if let Some(res) = crate::controllers::billing::needs_automation(app, t.team.id).await {
             return res;
         }
         // One saved before a rule existed is checked again before it may run.
@@ -825,11 +829,11 @@ async fn set_active(app: &AppState, t: &InTeam, id: Uuid, active: bool) -> Respo
     params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 200, body = Automation), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error)))]
-async fn enable(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    AutomationId(id): AutomationId,
+pub async fn enable(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(AutomationId(id)): Old<AutomationId>,
 ) -> Response {
     set_active(&app, &t, id, true).await
 }
@@ -840,11 +844,11 @@ async fn enable(
     params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 200, body = Automation), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error)))]
-async fn disable(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    AutomationId(id): AutomationId,
+pub async fn disable(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(AutomationId(id)): Old<AutomationId>,
 ) -> Response {
     set_active(&app, &t, id, false).await
 }
@@ -855,11 +859,11 @@ async fn disable(
     params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-async fn destroy(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    AutomationId(id): AutomationId,
+pub async fn destroy(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(AutomationId(id)): Old<AutomationId>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -885,11 +889,11 @@ async fn destroy(
     params(("id" = String, Path, description = ID_PARAM), RunQuery),
     responses((status = 200, body = RunPage), (status = 401, body = Error),
         (status = 404, body = Error), (status = 422, body = Error)))]
-async fn runs(
-    State(app): State<AppState>,
-    t: InTeam,
-    AutomationId(id): AutomationId,
-    q: Result<Query<RunQuery>, QueryRejection>,
+pub async fn runs(
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(AutomationId(id)): Old<AutomationId>,
+    Old(q): Old<Result<Query<RunQuery>, QueryRejection>>,
 ) -> Response {
     let Ok(Query(q)) = q else {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
@@ -943,12 +947,12 @@ async fn runs(
     params(("id" = String, Path, description = ID_PARAM), ("run_id" = Uuid, Path)),
     responses((status = 200, body = Run), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error)))]
-async fn retry(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    AutomationId(id): AutomationId,
-    RunId(run_id): RunId,
+pub async fn retry(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(AutomationId(id)): Old<AutomationId>,
+    Old(RunId(run_id)): Old<RunId>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -1004,16 +1008,16 @@ pub struct TestInput {
 #[utoipa::path(post, path = "/automations/test", tag = "automations", request_body = TestInput,
     responses((status = 200, body = Outcome), (status = 401, body = Error),
         (status = 403, body = Error), (status = 422, body = Error), (status = 429, body = Error)))]
-async fn test(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    Body(input): Body<TestInput>,
+pub async fn test(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    OldBody(Body(input)): OldBody<Body<TestInput>>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
     }
-    if let Some(res) = super::billing::needs_automation(&app, t.team.id).await {
+    if let Some(res) = crate::controllers::billing::needs_automation(&app, t.team.id).await {
         return res;
     }
     let TestInput { automation, sample } = input;
@@ -1104,10 +1108,10 @@ pub struct MissList {
     params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 200, body = MissList), (status = 401, body = Error),
         (status = 404, body = Error)))]
-async fn misses(
-    State(app): State<AppState>,
-    t: InTeam,
-    AutomationId(id): AutomationId,
+pub async fn misses(
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(AutomationId(id)): Old<AutomationId>,
 ) -> Response {
     let found = async {
         if find(&app.db, t.team.id, id).await?.is_none() {
@@ -1136,7 +1140,11 @@ pub struct VerdictList {
     params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 200, body = VerdictList), (status = 401, body = Error),
         (status = 404, body = Error)))]
-async fn item_verdicts(State(app): State<AppState>, t: InTeam, ItemId(id): ItemId) -> Response {
+pub async fn item_verdicts(
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    Old(ItemId(id)): Old<ItemId>,
+) -> Response {
     let found = async {
         let item = inbox_items::Entity::find_by_id(id)
             .filter(inbox_items::Column::TeamId.eq(t.team.id))
@@ -1169,11 +1177,11 @@ pub struct Estimate {
     request_body = AutomationInput,
     responses((status = 200, body = Estimate), (status = 401, body = Error),
         (status = 403, body = Error)))]
-async fn estimate(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    Body(input): Body<AutomationInput>,
+pub async fn estimate(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    OldBody(Body(input)): OldBody<Body<AutomationInput>>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -1222,7 +1230,7 @@ pub struct LinkedInStatus {
 /// an account that is not `ready`.
 #[utoipa::path(get, path = "/automations/linkedin", tag = "automations",
     responses((status = 200, body = LinkedInStatus), (status = 401, body = Error)))]
-async fn linkedin(State(app): State<AppState>, t: InTeam) -> Response {
+pub async fn linkedin(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) -> Response {
     let found = social_accounts::Entity::find()
         .filter(social_accounts::Column::TeamId.eq(t.team.id))
         .filter(social_accounts::Column::Provider.eq("linkedin"))
@@ -1249,94 +1257,22 @@ async fn linkedin(State(app): State<AppState>, t: InTeam) -> Response {
     }
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(linkedin))
-        .routes(routes!(estimate))
-        .routes(routes!(test))
-        .routes(routes!(misses))
-        .routes(routes!(item_verdicts))
-        .routes(routes!(list, create))
-        .routes(routes!(show, update, destroy))
-        .routes(routes!(enable))
-        .routes(routes!(disable))
-        .routes(routes!(runs))
-        .routes(routes!(retry))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{v1, Route};
-    vec![
-        Route::get(
-            "/v1/automations",
-            v1(super::MAX_AUTOMATION_BODY_BYTES),
-            list,
-        ),
-        Route::get(
-            "/v1/automations/{id}",
-            v1(super::MAX_AUTOMATION_BODY_BYTES),
-            show,
-        ),
-        Route::get(
-            "/v1/automations/{id}/runs",
-            v1(super::MAX_AUTOMATION_BODY_BYTES),
-            runs,
-        ),
-        Route::get(
-            "/v1/automations/{id}/misses",
-            v1(super::MAX_AUTOMATION_BODY_BYTES),
-            misses,
-        ),
-        Route::get(
-            "/v1/inbox-items/{id}/automations",
-            v1(super::MAX_AUTOMATION_BODY_BYTES),
-            item_verdicts,
-        ),
-        Route::get(
-            "/v1/automations/linkedin",
-            v1(super::MAX_AUTOMATION_BODY_BYTES),
-            linkedin,
-        ),
-        Route::post(
-            "/v1/automations",
-            v1(super::MAX_AUTOMATION_BODY_BYTES),
-            create,
-        ),
-        Route::put(
-            "/v1/automations/{id}",
-            v1(super::MAX_AUTOMATION_BODY_BYTES),
-            update,
-        ),
-        Route::post(
-            "/v1/automations/{id}/enable",
-            v1(super::MAX_AUTOMATION_BODY_BYTES),
-            enable,
-        ),
-        Route::post(
-            "/v1/automations/{id}/disable",
-            v1(super::MAX_AUTOMATION_BODY_BYTES),
-            disable,
-        ),
-        Route::delete(
-            "/v1/automations/{id}",
-            v1(super::MAX_AUTOMATION_BODY_BYTES),
-            destroy,
-        ),
-        Route::post(
-            "/v1/automations/{id}/runs/{run_id}/retry",
-            v1(super::MAX_AUTOMATION_BODY_BYTES),
-            retry,
-        ),
-        Route::post(
-            "/v1/automations/test",
-            v1(super::MAX_AUTOMATION_BODY_BYTES),
-            test,
-        ),
-        Route::post(
-            "/v1/automations/estimate",
-            v1(super::MAX_AUTOMATION_BODY_BYTES),
-            estimate,
-        ),
-    ]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(
+    linkedin,
+    estimate,
+    test,
+    misses,
+    item_verdicts,
+    list,
+    create,
+    show,
+    update,
+    destroy,
+    enable,
+    disable,
+    runs,
+    retry
+))]
+pub struct Doc;

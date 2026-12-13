@@ -15,7 +15,8 @@ use axum::{
 };
 use serde_json::Value;
 
-use crate::controllers::{auth::internal, waitlist::error};
+use crate::controllers::auth::internal;
+use crate::http::handlers::waitlist::error;
 use crate::{meta_inbox, state::AppState};
 
 /// Largest delivery taken. Meta batches events; a few hundred fit in this.

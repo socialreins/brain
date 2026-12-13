@@ -15,9 +15,9 @@ use serde_json::json;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
+use crate::controllers::auth::{internal, Body, FromWeb};
 use crate::controllers::numbered::{BroadcastId, ID_PARAM};
-use crate::controllers::{
-    auth::{internal, Body, FromWeb},
+use crate::http::handlers::{
     teams::InTeam,
     waitlist::{error, Error},
 };

@@ -40,12 +40,12 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use crate::controllers::{
-    auth::{internal, Body, FromWeb},
+use crate::controllers::auth::{internal, Body, FromWeb};
+use crate::http::handlers::ai_settings::{row_of, Row};
+use crate::http::handlers::{
     teams::InTeam,
     waitlist::{error, Error},
 };
-use crate::http::handlers::ai_settings::{row_of, Row};
 use crate::{
     ai,
     models::inbox_items,

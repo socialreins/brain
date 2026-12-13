@@ -20,12 +20,9 @@ use socialreins_core::{team, token};
 use uuid::Uuid;
 
 use crate::{
-    controllers::{
-        api_tokens,
-        auth::{internal, Body, FromWeb},
-        teams::InTeam,
-    },
+    controllers::auth::{internal, Body, FromWeb},
     http::handlers::review_login,
+    http::handlers::{api_tokens, teams::InTeam},
     rate_limit::ClientIp,
     state::AppState,
 };

@@ -18,12 +18,12 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::controllers::{
-    auth::{internal, Body, FromWeb},
+use crate::controllers::auth::{internal, Body, FromWeb};
+use crate::http::handlers::connections::{save_account, Connection};
+use crate::http::handlers::{
     teams::InTeam,
     waitlist::{error, Error},
 };
-use crate::http::handlers::connections::{save_account, Connection};
 use crate::{
     connectors::telegram::{self, Error as TelegramError},
     models::social_accounts,

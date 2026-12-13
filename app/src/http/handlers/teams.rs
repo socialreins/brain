@@ -5,6 +5,7 @@
 //! `X-Team` header or in `?team=` (see `InTeam`). Without one it acts in the current team:
 //! `users.current_team_id` when the user still belongs to it, else their oldest membership. A
 //! user with no team gets a personal one with its default set, on sign-in or on first use.
+use crate::bridge::{Old, OldBody};
 use axum::{
     extract::{FromRequestParts, Path, Query, State},
     http::{request::Parts, StatusCode},
@@ -24,14 +25,11 @@ use socialreins_core::{
     token,
 };
 use utoipa::ToSchema;
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::{
-    auth::{internal, Body, CurrentUser, FromWeb},
-    waitlist::{error, Error, Reply},
-};
+use crate::controllers::auth::{internal, Body, CurrentUser, FromWeb};
 use crate::http::handlers::team_slugs::RETIRE;
+use crate::http::handlers::waitlist::{error, Error, Reply};
 use crate::{
     models::{social_sets, team_invitations, team_user, teams, users},
     rate_limit::{daily_refund, daily_reserve, ClientIp},
@@ -568,11 +566,11 @@ pub(crate) async fn invited(db: &DatabaseConnection, email: &str) -> Result<bool
     responses((status = 201, body = Team), (status = 401, body = Error),
         (status = 403, body = Error), (status = 409, body = Error), (status = 422, body = Error),
         (status = 429, body = Error)))]
-async fn create(
-    _: FromWeb,
-    State(app): State<AppState>,
-    CurrentUser(user, _): CurrentUser,
-    Body(body): Body<TeamName>,
+pub async fn create(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(CurrentUser(user, _)): Old<CurrentUser>,
+    OldBody(Body(body)): OldBody<Body<TeamName>>,
 ) -> Response {
     let Some(name) = team::name(&body.name) else {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_name");
@@ -663,11 +661,11 @@ pub async fn list(State(app): State<AppState>, CurrentUser(user, _): CurrentUser
 #[utoipa::path(put, path = "/current-team", tag = "teams", request_body = SwitchTeam,
     responses((status = 200, body = Team), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error)))]
-async fn switch(
-    _: FromWeb,
-    State(app): State<AppState>,
-    CurrentUser(user, _): CurrentUser,
-    Body(body): Body<SwitchTeam>,
+pub async fn switch(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(CurrentUser(user, _)): Old<CurrentUser>,
+    OldBody(Body(body)): OldBody<Body<SwitchTeam>>,
 ) -> Response {
     let found = async {
         let Some(row) = membership(&app.db, body.team_id, user.id).await? else {
@@ -716,11 +714,11 @@ pub struct UtmPreview {
 #[utoipa::path(post, path = "/team/utm-preview", tag = "teams", request_body = UtmPreviewInput,
     responses((status = 200, body = UtmPreview), (status = 401, body = Error),
         (status = 422, body = Error)))]
-async fn utm_preview(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    Body(body): Body<UtmPreviewInput>,
+pub async fn utm_preview(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    OldBody(Body(body)): OldBody<Body<UtmPreviewInput>>,
 ) -> Response {
     use crate::utm::{params, tagged, Template};
     if body.text.chars().count() > 20_000 || body.platforms.len() > 12 {
@@ -774,11 +772,11 @@ async fn utm_preview(
 #[utoipa::path(patch, path = "/team", tag = "teams", request_body = TeamChange,
     responses((status = 200, body = Team), (status = 401, body = Error),
         (status = 403, body = Error), (status = 422, body = Error)))]
-async fn rename(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    Body(body): Body<TeamChange>,
+pub async fn rename(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    OldBody(Body(body)): OldBody<Body<TeamChange>>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -903,11 +901,11 @@ pub(crate) fn names(team: &teams::Model, named: &str) -> bool {
 #[utoipa::path(delete, path = "/team", tag = "teams", request_body = TeamNamed,
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 409, body = Error), (status = 422, body = Error), (status = 502, body = Error)))]
-async fn destroy(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    Body(body): Body<TeamNamed>,
+pub async fn destroy(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    OldBody(Body(body)): OldBody<Body<TeamNamed>>,
 ) -> Response {
     if t.role != Role::Owner {
         return forbidden();
@@ -1131,12 +1129,12 @@ fn change_reply(change: Result<Change, DbErr>) -> Response {
     responses((status = 200, body = Member), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error)))]
-async fn set_role(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
+pub async fn set_role(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
     Path(user_id): Path<Uuid>,
-    Body(body): Body<RoleChange>,
+    OldBody(Body(body)): OldBody<Body<RoleChange>>,
 ) -> Response {
     let Some(role) = Role::parse(&body.role) else {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_role");
@@ -1155,10 +1153,10 @@ async fn set_role(
     params(("user_id" = Uuid, Path)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error), (status = 409, body = Error)))]
-async fn remove(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
+pub async fn remove(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
     Path(user_id): Path<Uuid>,
 ) -> Response {
     // Leaving needs no fresh sign-in; removing someone else does.
@@ -1176,12 +1174,12 @@ async fn remove(
     responses((status = 201, body = Invitation), (status = 401, body = Error),
         (status = 403, body = Error), (status = 409, body = Error), (status = 422, body = Error),
         (status = 429, body = Error), (status = 502, body = Error)))]
-async fn invite(
-    _: FromWeb,
-    State(app): State<AppState>,
-    ClientIp(ip): ClientIp,
-    t: InTeam,
-    Body(body): Body<NewInvitation>,
+pub async fn invite(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(ClientIp(ip)): Old<ClientIp>,
+    Old(t): Old<InTeam>,
+    OldBody(Body(body)): OldBody<Body<NewInvitation>>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -1303,7 +1301,7 @@ async fn send_invitation(app: &AppState, t: &InTeam, email: String, role: Role) 
             return reply(StatusCode::CONFLICT, "already_invited")
         }
         Err(e) if crate::billing::is_member_limit(&e) => {
-            return super::billing::plan_limit(crate::billing::Limit::Members)
+            return crate::controllers::billing::plan_limit(crate::billing::Limit::Members)
         }
         Err(e) => return internal(e, "invitation insert"),
     };
@@ -1358,10 +1356,10 @@ pub async fn invitations(State(app): State<AppState>, t: InTeam) -> Response {
     params(("id" = Uuid, Path)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-async fn revoke(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
+pub async fn revoke(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
     Path(id): Path<Uuid>,
 ) -> Response {
     if !t.role.manages() {
@@ -1410,7 +1408,10 @@ async fn live_invitation(
 #[utoipa::path(get, path = "/invitations/{token}", tag = "teams",
     params(("token" = String, Path)),
     responses((status = 200, body = InvitationPreview), (status = 404, body = Error)))]
-async fn preview(State(app): State<AppState>, Path(secret): Path<String>) -> Response {
+pub async fn preview(
+    Old(State(app)): Old<State<AppState>>,
+    Path(secret): Path<String>,
+) -> Response {
     let found = async {
         let Some(inv) = live_invitation(&app.db, &secret).await? else {
             return Ok(None);
@@ -1443,10 +1444,10 @@ async fn preview(State(app): State<AppState>, Path(secret): Path<String>) -> Res
     params(("token" = String, Path)),
     responses((status = 200, body = Team), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error)))]
-async fn accept(
-    _: FromWeb,
-    State(app): State<AppState>,
-    CurrentUser(user, _): CurrentUser,
+pub async fn accept(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(CurrentUser(user, _)): Old<CurrentUser>,
     Path(secret): Path<String>,
 ) -> Response {
     let inv = match live_invitation(&app.db, &secret).await {
@@ -1515,39 +1516,29 @@ async fn accept(
     };
     match joined.await {
         Ok(Some(Some(team))) => Json(team).into_response(),
-        Ok(Some(None)) => super::billing::plan_limit(crate::billing::Limit::Members),
+        Ok(Some(None)) => crate::controllers::billing::plan_limit(crate::billing::Limit::Members),
         Ok(None) => not_found(),
         Err(e) => internal(e, "invitation accept"),
     }
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(create, list))
-        .routes(routes!(switch))
-        .routes(routes!(show, rename, destroy))
-        .routes(routes!(utm_preview))
-        .routes(routes!(members))
-        .routes(routes!(set_role, remove))
-        .routes(routes!(invite, invitations))
-        .routes(routes!(revoke))
-        .routes(routes!(preview, accept))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, V1};
-    vec![
-        Route::get("/v1/invitations/{token}", V1, preview),
-        Route::post("/v1/teams", V1, create),
-        Route::put("/v1/current-team", V1, switch),
-        Route::post("/v1/team/utm-preview", V1, utm_preview),
-        Route::patch("/v1/team", V1, rename),
-        Route::delete("/v1/team", V1, destroy),
-        Route::patch("/v1/team/members/{user_id}", V1, set_role),
-        Route::delete("/v1/team/members/{user_id}", V1, remove),
-        Route::post("/v1/team/invitations", V1, invite),
-        Route::delete("/v1/team/invitations/{id}", V1, revoke),
-        Route::post("/v1/invitations/{token}", V1, accept),
-    ]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(
+    create,
+    list,
+    switch,
+    show,
+    rename,
+    destroy,
+    utm_preview,
+    members,
+    set_role,
+    remove,
+    invite,
+    invitations,
+    revoke,
+    preview,
+    accept
+))]
+pub struct Doc;

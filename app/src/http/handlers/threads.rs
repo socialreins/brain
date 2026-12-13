@@ -12,12 +12,9 @@ use chrono::{Duration, Utc};
 use sea_orm::{ActiveValue::Set, ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
 use uuid::Uuid;
 
-use crate::controllers::{
-    oauth::{self, Callback},
-    teams::InTeam,
-    waitlist::Reply,
-};
+use crate::controllers::oauth::{self, Callback};
 use crate::http::handlers::connections::save_account;
+use crate::http::handlers::{teams::InTeam, waitlist::Reply};
 use crate::{connectors::bluesky::PostError, models::social_accounts, state::AppState};
 
 const PROVIDER: &str = "threads";

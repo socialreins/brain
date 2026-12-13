@@ -15,10 +15,7 @@ use laravel::{
     prelude::*,
 };
 
-use crate::{
-    controllers::{idempotency, panic_response},
-    state::AppState,
-};
+use crate::{controllers::panic_response, http::handlers::idempotency, state::AppState};
 
 /// Where a route lives: under `/v1`, or anywhere else.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

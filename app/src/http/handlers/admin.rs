@@ -21,10 +21,8 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use crate::controllers::{
-    auth::{internal, signup_rules, Body, CurrentUser, FromWeb},
-    waitlist::{error, is_admin, like, AdminSignup, Error, Reply},
-};
+use crate::controllers::auth::{internal, signup_rules, Body, CurrentUser, FromWeb};
+use crate::http::handlers::waitlist::{error, is_admin, like, AdminSignup, Error, Reply};
 use crate::{
     admins::{RemoveError, Source},
     config::signup_entry,

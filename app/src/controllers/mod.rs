@@ -3,17 +3,12 @@
 //! the media library and snippets, inboxes, contacts, broadcasts, newsletters, testimonials,
 //! automations, public post pages), `/webhooks/meta` (Facebook and Instagram deliveries), `/mcp` (see `crate::mcp`), the Threads and Meta connect pages and
 //! `/media/{name}` (stored post files for platforms that download them).
-pub mod api_tokens;
 pub mod auth;
-pub mod automations;
 pub mod billing;
 pub mod health;
-pub mod idempotency;
 pub mod numbered;
 pub mod oauth;
 pub mod table;
-pub mod teams;
-pub mod waitlist;
 
 use axum::{
     http::{header, HeaderValue, Method},
@@ -78,18 +73,24 @@ fn api() -> OpenApiRouter<AppState> {
         .merge(OpenApiRouter::with_openapi(
             crate::http::handlers::Documented::openapi(),
         ))
-        .merge(waitlist::api())
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::waitlist::Doc::openapi(),
+        ))
         .merge(OpenApiRouter::with_openapi(
             crate::http::handlers::admin::Doc::openapi(),
         ))
         .merge(OpenApiRouter::with_openapi(
             crate::http::handlers::account::Doc::openapi(),
         ))
-        .merge(teams::api())
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::teams::Doc::openapi(),
+        ))
         .merge(OpenApiRouter::with_openapi(
             crate::http::handlers::team_slugs::Doc::openapi(),
         ))
-        .merge(api_tokens::api())
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::api_tokens::Doc::openapi(),
+        ))
         .merge(billing::api())
         .merge(OpenApiRouter::with_openapi(
             crate::http::handlers::ai_key::Doc::openapi(),
@@ -145,7 +146,9 @@ fn api() -> OpenApiRouter<AppState> {
         .merge(OpenApiRouter::with_openapi(
             crate::http::handlers::subscribers::Doc::openapi(),
         ))
-        .merge(idempotency::api())
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::idempotency::Doc::openapi(),
+        ))
         .merge(OpenApiRouter::with_openapi(
             crate::http::handlers::lists::Doc::openapi(),
         ))
@@ -194,7 +197,9 @@ fn api() -> OpenApiRouter<AppState> {
         .merge(OpenApiRouter::with_openapi(
             crate::http::handlers::tasks::Doc::openapi(),
         ))
-        .merge(automations::api())
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::automations::Doc::openapi(),
+        ))
 }
 
 /// The request span. Logs the path only (no query), with the token in `/auth/magic/{token}`,
@@ -284,7 +289,7 @@ pub fn wrap<S: Clone + Send + Sync + 'static>(router: Router<S>, config: &Config
         // `X-Team`: the web app names the team of each call (`teams::InTeam`).
         .allow_headers([
             header::CONTENT_TYPE,
-            header::HeaderName::from_static(teams::TEAM_HEADER),
+            header::HeaderName::from_static(crate::http::handlers::teams::TEAM_HEADER),
         ])
         // `x-total-count`: the capped lists (broadcasts, newsletters) say in it how many rows
         // there are in all. Browsers hide response headers from cross-origin scripts unless

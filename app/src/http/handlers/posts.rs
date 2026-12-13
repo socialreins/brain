@@ -30,9 +30,9 @@ use socialreins_core::post;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use crate::controllers::{
+use crate::controllers::auth::{internal, Body};
+use crate::http::handlers::{
     api_tokens::{validate_only, Actor, ValidateOnly},
-    auth::{internal, Body},
     idempotency::IDEMPOTENCY,
     waitlist::{error, Error},
 };
@@ -347,7 +347,7 @@ pub struct PostInput {
     /// an account is `422 invalid_accounts` (`field: "account_ids"`, `social_account_id` the
     /// first bad one). An account that leaves the set or is disconnected before the post goes
     /// out gets a `failed` target saying so.
-    #[serde(default, deserialize_with = "crate::controllers::teams::present")]
+    #[serde(default, deserialize_with = "crate::http::handlers::teams::present")]
     #[schema(value_type = Option<Vec<Uuid>>)]
     #[schemars(with = "Option<Vec<Uuid>>")]
     pub account_ids: Option<Option<Vec<Uuid>>>,

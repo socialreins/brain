@@ -14,7 +14,8 @@ use serde::Serialize;
 use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-use super::{auth::internal, teams::InTeam, waitlist::Error};
+use super::auth::internal;
+use crate::http::handlers::{teams::InTeam, waitlist::Error};
 use crate::{
     billing::{self, Kind, Limit, Limits},
     state::AppState,

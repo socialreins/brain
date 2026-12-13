@@ -15,7 +15,7 @@ use serde::Deserialize;
 use utoipa::ToSchema;
 
 use crate::{
-    bridge::Old, controllers::waitlist::Error, http::reply::error, media::ImageFail,
+    bridge::Old, http::handlers::waitlist::Error, http::reply::error, media::ImageFail,
     rate_limit::ClientIp, state::AppState,
 };
 

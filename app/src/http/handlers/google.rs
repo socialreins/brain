@@ -23,13 +23,11 @@ use serde::Deserialize;
 use serde_json::json;
 use socialreins_core::{email, oauth, team, token};
 
-use crate::controllers::{
-    auth::{
-        cookie_value, find_user, may_sign_up, named_cookie, refused, signed_in, start_session,
-        user_for_sign_in,
-    },
-    waitlist::{self, error},
+use crate::controllers::auth::{
+    cookie_value, find_user, may_sign_up, named_cookie, refused, signed_in, start_session,
+    user_for_sign_in,
 };
+use crate::http::handlers::waitlist::{self, error};
 use crate::{connectors::google::Identity, models::users, rate_limit::ClientIp, state::AppState};
 
 const STATE_COOKIE: &str = "sr_google";

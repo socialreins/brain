@@ -1,6 +1,6 @@
 // Request tests against a real Postgres at `DATABASE_URL` (see README). A plain comment, not `//!`:
 // laravel/tests/requests.rs includes this file to run it against the Laravel front router.
-use app::{config::Config, connect, controllers, models::waitlist_signups, state::AppState};
+use app::{config::Config, connect, models::waitlist_signups, state::AppState};
 use axum_test::TestServer;
 use object_store::ObjectStoreExt as _;
 use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
@@ -2817,7 +2817,7 @@ mod teams {
             }
         };
         let mut draws = vec![free.clone(), taken.clone(), taken.clone()];
-        let made = controllers::teams::insert_team(&db, "Clash", || draws.pop().unwrap())
+        let made = app::http::handlers::teams::insert_team(&db, "Clash", || draws.pop().unwrap())
             .await
             .unwrap();
         assert_eq!(made.code, free);
@@ -3256,7 +3256,7 @@ mod teams {
         let (coded, free) = (team::code(), team::code());
         set_slug(&s, &second, json!(coded)).await.assert_status_ok();
         let mut draws = vec![free.clone(), coded.clone()];
-        let made = controllers::teams::insert_team(&db, "Clash", || draws.pop().unwrap())
+        let made = app::http::handlers::teams::insert_team(&db, "Clash", || draws.pop().unwrap())
             .await
             .unwrap();
         assert_eq!(made.code, free);
@@ -48262,7 +48262,7 @@ mod teams {
 
             mod idempotency {
                 use super::*;
-                use app::controllers::idempotency;
+                use app::http::handlers::idempotency;
                 use axum::{
                     http::{HeaderValue, StatusCode},
                     middleware::from_fn_with_state,

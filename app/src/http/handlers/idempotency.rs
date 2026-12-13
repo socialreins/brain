@@ -11,6 +11,7 @@
 //! hand a secret out. Sessions ignore the header. A request this layer answers itself counts once against
 //! the token's rate limit, as the route would have. `GET /idempotency/{key}` answers what a key
 //! stored, for a caller that lost the response.
+use crate::bridge::Old;
 use axum::{
     body::{to_bytes, Body},
     extract::{Path, Request, State},
@@ -24,12 +25,11 @@ use serde::Serialize;
 use socialreins_core::token;
 use tracing::Instrument;
 use utoipa::ToSchema;
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::{
+use crate::controllers::auth::internal;
+use crate::http::handlers::{
     api_tokens::{bearer_secret, find_live, limited, read_only_token, validates_only, Actor},
-    auth::internal,
     waitlist::{error, Error},
 };
 use crate::{models::api_tokens, state::AppState};
@@ -42,7 +42,7 @@ pub const KEEP_DAYS: i64 = 30;
 /// A first run older than this is taken as lost to a crash.
 const ABANDONED_MINUTES: i32 = 10;
 /// The largest `/v1` body limit; bodies are buffered to fingerprint them.
-const MAX_BODY: usize = super::MAX_GROUP_BODY_BYTES;
+const MAX_BODY: usize = crate::controllers::MAX_GROUP_BODY_BYTES;
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()
@@ -332,7 +332,11 @@ pub struct Record {
     security(("session" = []), ("api_token" = [])), params(("key" = String, Path)),
     responses((status = 200, body = Record), (status = 401, body = Error),
         (status = 404, body = Error)))]
-async fn lookup(State(app): State<AppState>, a: Actor, Path(key): Path<String>) -> Response {
+pub async fn lookup(
+    Old(State(app)): Old<State<AppState>>,
+    Old(a): Old<Actor>,
+    Path(key): Path<String>,
+) -> Response {
     let found = app
         .db
         .query_one_raw(sql(
@@ -373,20 +377,15 @@ async fn lookup(State(app): State<AppState>, a: Actor, Path(key): Path<String>) 
     }
 }
 
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(lookup))
-}
-
 /// The purge of keys older than `KEEP_DAYS`, run hourly by `scheduler`.
 pub fn purge_sql() -> String {
     format!("DELETE FROM idempotency_keys WHERE created_at < now() - interval '{KEEP_DAYS} days'")
 }
 
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, V1};
-    vec![Route::get("/v1/idempotency/{key}", V1, lookup)]
-}
+/// The documented routes of this area, merged into `/openapi.json` where the area sat before.
+#[derive(utoipa::OpenApi)]
+#[openapi(paths(lookup))]
+pub struct Doc;
 
 #[cfg(test)]
 mod tests {
