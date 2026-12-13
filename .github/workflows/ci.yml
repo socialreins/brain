@@ -118,7 +118,10 @@ jobs:
       - name: Throwaway ENCRYPTION_KEY
         run: echo "ENCRYPTION_KEY=$(openssl rand -base64 32)" >> "$GITHUB_ENV"
       - name: Run the front suite under coverage
-        run: cargo llvm-cov -p socialreins-brain-laravel --no-fail-fast --json --summary-only --output-path coverage.json
+        run: cargo llvm-cov -p socialreins-brain-laravel --no-fail-fast --no-report
+      # The report covers the whole workspace (the controllers live in `app`), not only the package that ran.
+      - name: Write the report
+        run: cargo llvm-cov report --workspace --json --summary-only --output-path coverage.json
       - name: Report
         run: |
           pct() { # name, path regex
