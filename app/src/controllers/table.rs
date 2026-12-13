@@ -199,6 +199,10 @@ pub fn moved() -> Vec<Route> {
         super::posts::table(),
         super::tiktok::table(),
         super::waitlist::table(),
+        super::account::table(),
+        super::api_tokens::table(),
+        super::contact::table(),
+        super::stripe::table(),
     ]
     .concat()
 }

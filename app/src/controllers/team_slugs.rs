@@ -309,5 +309,6 @@ pub fn table() -> Vec<super::table::Route> {
     vec![
         Route::get("/v1/public/team-slugs/{slug}", V1, address),
         Route::get("/v1/slugs/check", V1, check),
+        Route::patch("/v1/team/slug", V1, change),
     ]
 }

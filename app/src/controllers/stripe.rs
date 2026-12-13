@@ -1017,3 +1017,13 @@ pub fn routes() -> Router<AppState> {
         .route("/webhooks/stripe", post(receive))
         .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY_BYTES))
 }
+
+/// The routes of this file that Laravel's router answers (`table`).
+pub fn table() -> Vec<super::table::Route> {
+    use super::table::{Route, V1};
+    vec![
+        Route::post("/v1/team/billing/checkout", V1, checkout),
+        Route::post("/v1/team/billing/credits", V1, buy_credits),
+        Route::post("/v1/team/billing/portal", V1, portal),
+    ]
+}

@@ -609,5 +609,10 @@ pub fn api() -> OpenApiRouter<AppState> {
 /// The routes of this file that Laravel's router answers (`table`).
 pub fn table() -> Vec<super::table::Route> {
     use super::table::{Route, V1};
-    vec![Route::get("/v1/admin/waitlist", V1, admin_list)]
+    vec![
+        Route::get("/v1/admin/waitlist", V1, admin_list),
+        Route::post("/v1/waitlist", V1, join),
+        Route::post("/v1/waitlist/verify", V1, verify),
+        Route::post("/v1/waitlist/name", V1, set_name),
+    ]
 }

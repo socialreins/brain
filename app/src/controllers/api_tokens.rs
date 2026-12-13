@@ -525,3 +525,12 @@ pub fn api() -> OpenApiRouter<AppState> {
         .routes(routes!(list, create))
         .routes(routes!(revoke))
 }
+
+/// The routes of this file that Laravel's router answers (`table`).
+pub fn table() -> Vec<super::table::Route> {
+    use super::table::{Route, V1};
+    vec![
+        Route::post("/v1/api-tokens", V1, create),
+        Route::delete("/v1/api-tokens/{id}", V1, revoke),
+    ]
+}

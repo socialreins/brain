@@ -1537,5 +1537,17 @@ pub fn api() -> OpenApiRouter<AppState> {
 /// The routes of this file that Laravel's router answers (`table`).
 pub fn table() -> Vec<super::table::Route> {
     use super::table::{Route, V1};
-    vec![Route::get("/v1/invitations/{token}", V1, preview)]
+    vec![
+        Route::get("/v1/invitations/{token}", V1, preview),
+        Route::post("/v1/teams", V1, create),
+        Route::put("/v1/current-team", V1, switch),
+        Route::post("/v1/team/utm-preview", V1, utm_preview),
+        Route::patch("/v1/team", V1, rename),
+        Route::delete("/v1/team", V1, destroy),
+        Route::patch("/v1/team/members/{user_id}", V1, set_role),
+        Route::delete("/v1/team/members/{user_id}", V1, remove),
+        Route::post("/v1/team/invitations", V1, invite),
+        Route::delete("/v1/team/invitations/{id}", V1, revoke),
+        Route::post("/v1/invitations/{token}", V1, accept),
+    ]
 }

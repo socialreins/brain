@@ -232,5 +232,10 @@ pub fn api() -> OpenApiRouter<AppState> {
 /// The routes of this file that Laravel's router answers (`table`).
 pub fn table() -> Vec<super::table::Route> {
     use super::table::{Route, V1};
-    vec![Route::get("/v1/team/webhook", V1, show)]
+    vec![
+        Route::get("/v1/team/webhook", V1, show),
+        Route::put("/v1/team/webhook", V1, set),
+        Route::delete("/v1/team/webhook", V1, destroy),
+        Route::post("/v1/team/webhook/test", V1, test),
+    ]
 }

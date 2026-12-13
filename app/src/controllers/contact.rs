@@ -77,3 +77,13 @@ async fn send(State(app): State<AppState>, ClientIp(ip): ClientIp, request: Requ
 pub fn api() -> OpenApiRouter<AppState> {
     OpenApiRouter::new().routes(routes!(send))
 }
+
+/// The routes of this file that Laravel's router answers (`table`).
+pub fn table() -> Vec<super::table::Route> {
+    use super::table::{v1, Route};
+    vec![Route::post(
+        "/v1/contact",
+        v1(super::MAX_CONTACT_BODY_BYTES),
+        send,
+    )]
+}
