@@ -22,7 +22,6 @@ pub mod feeds;
 pub mod google;
 pub mod health;
 pub mod idempotency;
-pub mod image;
 pub mod inbox;
 pub mod inbox_actions;
 pub mod labels;
@@ -155,7 +154,6 @@ fn api() -> OpenApiRouter<AppState> {
         .merge(posts::api())
         .merge(posts::groups_api())
         .merge(pages::api())
-        .merge(image::api())
         .merge(subscribers::api())
         .merge(idempotency::api())
         .merge(lists::api())

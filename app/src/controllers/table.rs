@@ -172,7 +172,6 @@ pub fn moved() -> Vec<Route> {
     [
         super::bio::table(),
         super::idempotency::table(),
-        super::image::table(),
         super::pages::table(),
         super::review::table(),
         super::short_links::table(),

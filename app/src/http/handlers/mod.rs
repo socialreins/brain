@@ -2,9 +2,10 @@
 use utoipa::OpenApi;
 
 pub mod contact;
+pub mod image;
 
 /// The documented routes of the areas that have moved, merged into `/openapi.json`
 /// (`controllers::api`). Each handler keeps its `#[utoipa::path]`, so the document is the same.
 #[derive(OpenApi)]
-#[openapi(paths(contact::send))]
+#[openapi(paths(contact::send, image::image))]
 pub struct Documented;

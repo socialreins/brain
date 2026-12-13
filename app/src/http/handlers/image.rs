@@ -6,16 +6,18 @@
 //! no cookie or auth header of anyone's on the way out. It is a proxy, not a store: nothing is
 //! saved, the bytes go straight back. Limited per IP (`image_limiter`).
 use axum::{
-    extract::{Query, State},
+    extract::Query,
     http::{header, StatusCode},
     response::{IntoResponse, Response},
 };
+use laravel::prelude::*;
 use serde::Deserialize;
 use utoipa::ToSchema;
-use utoipa_axum::{router::OpenApiRouter, routes};
 
-use super::waitlist::error;
-use crate::{media::ImageFail, rate_limit::ClientIp, state::AppState};
+use crate::{
+    bridge::Old, controllers::waitlist::Error, http::reply::error, media::ImageFail,
+    rate_limit::ClientIp, state::AppState,
+};
 
 /// Longest URL served: brain's own media links and the author's share links stay under it.
 const MAX_URL_CHARS: usize = 2048;
@@ -51,15 +53,15 @@ fn refuse(fail: ImageFail) -> Response {
             body = Vec<u8>, content_type = "image/png",
             headers(("Cache-Control" = String, description = "`public, max-age=3600, immutable`"),
                 ("X-Content-Type-Options" = String, description = "`nosniff`"))),
-        (status = 400, body = super::waitlist::Error),
-        (status = 413, body = super::waitlist::Error),
-        (status = 422, body = super::waitlist::Error),
-        (status = 429, body = super::waitlist::Error),
-        (status = 502, body = super::waitlist::Error),
-        (status = 504, body = super::waitlist::Error)))]
-async fn image(
-    State(app): State<AppState>,
-    ClientIp(ip): ClientIp,
+        (status = 400, body = Error),
+        (status = 413, body = Error),
+        (status = 422, body = Error),
+        (status = 429, body = Error),
+        (status = 502, body = Error),
+        (status = 504, body = Error)))]
+pub async fn image(
+    app: Inject<AppState>,
+    Old(ClientIp(ip)): Old<ClientIp>,
     Query(q): Query<ImageQuery>,
 ) -> Response {
     if q.url.chars().count() > MAX_URL_CHARS {
@@ -83,14 +85,4 @@ async fn image(
             .into_response(),
         Err(fail) => refuse(fail),
     }
-}
-
-pub fn api() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(image))
-}
-
-/// The routes of this file that Laravel's router answers (`table`).
-pub fn table() -> Vec<super::table::Route> {
-    use super::table::{Route, V1};
-    vec![Route::get("/v1/public/image", V1, image)]
 }

@@ -5,15 +5,17 @@
 use laravel::routing::Router;
 
 pub mod contact;
+pub mod image;
 
 /// Registers the routes of every area that has moved.
 pub fn register(route: &mut Router) {
     contact::register(route);
+    image::register(route);
 }
 
 /// (method, path) of every route of the areas that have moved.
 pub fn all() -> Vec<(String, &'static str)> {
-    contact::all()
+    [contact::all(), image::all()].concat()
 }
 
 /// The routes of one area: `post "/v1/contact", V1, MAX_BYTES => handlers::contact::send;`.
