@@ -32,6 +32,11 @@ pub const GROUPS: &[Group] = &[
         help: "SocialReins sends sign-in links and notices by email. Without a provider, sign-in links are only written to the server's log.",
     },
     Group {
+        key: "ai",
+        label: "AI",
+        help: "AI writes reply suggestions and automatic replies. Teams can bring their own key; this key is for teams that use the server's.",
+    },
+    Group {
         key: "storage",
         label: "Media storage",
         help: "Pictures and videos for your posts are kept here while a post publishes. By default they go on the server's own disk. If the server has no persistent disk, or you want them elsewhere, use a bucket from Cloudflare R2, Amazon S3 or any S3-compatible service.",
@@ -79,6 +84,24 @@ pub const DEFS: &[Def] = &[
         help: "The address mail comes from, for example SocialReins <hello@example.com>. It must be on the domain you set up with your mail provider.",
         secret: false,
         env: "MAIL_FROM",
+        restart: false,
+    },
+    Def {
+        key: "ai.anthropic_api_key",
+        group: "ai",
+        label: "Anthropic API key",
+        help: "The server's own key for Claude. Make an account at console.anthropic.com, add some credit, create an API key and paste it here. Teams that use the server's key spend from it, up to the daily limit below.",
+        secret: true,
+        env: "ANTHROPIC_API_KEY",
+        restart: false,
+    },
+    Def {
+        key: "ai.daily_cap",
+        group: "ai",
+        label: "AI calls a team may use each day",
+        help: "A number from 0 to 100000. It stops one team from spending your whole key. 0 means no limit. Leave empty for the default.",
+        secret: false,
+        env: "AI_DAILY_CAP",
         restart: false,
     },
     Def {
@@ -211,6 +234,7 @@ struct Inner {
     base: Mailer,
     mailer: Live<Arc<Mailer>>,
     resend_endpoint: String,
+    ai: Live<crate::ai::AiOver>,
     /// The storage settings in force when the server started: a change since needs a restart.
     storage_at_start: Mutex<Option<Option<S3Params>>>,
     lock: tokio::sync::Mutex<()>,
@@ -227,6 +251,7 @@ impl AppSettings {
         base: Mailer,
         mailer: Live<Arc<Mailer>>,
         resend_endpoint: String,
+        ai: Live<crate::ai::AiOver>,
     ) -> Self {
         Self(Arc::new(Inner {
             cipher,
@@ -235,6 +260,7 @@ impl AppSettings {
             base,
             mailer,
             resend_endpoint,
+            ai,
             storage_at_start: Mutex::new(None),
             lock: tokio::sync::Mutex::new(()),
             unreadable: Mutex::new(HashSet::new()),
@@ -315,9 +341,10 @@ impl AppSettings {
         Ok(None)
     }
 
-    /// Puts the mailer the values in force make in place.
+    /// Puts what the values in force make in place: the mailer and the AI key.
     fn apply(&self) {
         let saved = self.0.saved.get();
+        self.apply_ai(&saved);
         if saved.is_empty() {
             self.0.mailer.set(Arc::new(self.0.base.clone()));
             return;
@@ -330,6 +357,14 @@ impl AppSettings {
                 "the saved mail settings do not make a mailer: keeping the last one"
             ),
         }
+    }
+
+    /// Only what is saved is put over the environment's values, which `Ai` keeps itself.
+    fn apply_ai(&self, saved: &HashMap<String, String>) {
+        self.0.ai.set(crate::ai::AiOver {
+            key: saved.get("ai.anthropic_api_key").cloned(),
+            cap: saved.get("ai.daily_cap").and_then(|v| v.parse().ok()),
+        });
     }
 
     async fn rows(
@@ -510,6 +545,10 @@ fn check(def: &Def, value: &str) -> Result<(), SaveError> {
                 && (value.starts_with("smtp://") || value.starts_with("smtps://"))
         }
         "mail.from" => crate::mail::valid_from(value),
+        "ai.anthropic_api_key" => !value.contains(char::is_whitespace),
+        "ai.daily_cap" => value
+            .parse::<i64>()
+            .is_ok_and(|n| (0..=100_000).contains(&n)),
         "storage.s3_bucket" | "storage.s3_access_key_id" | "storage.s3_secret_access_key" => {
             !value.contains(char::is_whitespace)
         }

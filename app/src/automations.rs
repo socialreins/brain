@@ -3180,15 +3180,15 @@ pub(crate) async fn ai_pay_as(
                 return Err(("failed", "internal"));
             }
         },
-        "ours" => match app.ai.own_key.clone() {
+        "ours" => match app.ai.key() {
             Some(k) => ai::Target::plain("anthropic", k),
             None => return Err(("skipped", "no_ai_key")),
         },
         _ => return Err(("skipped", "ai_off")),
     };
     // Billing off is a free install, but our own key is never open: a team gets so many calls a day.
-    if !app.billing_enabled && app.ai.daily_cap > 0 {
-        let cap = [(ai_cap_bucket(team), app.ai.daily_cap)];
+    if !app.billing_enabled && app.ai.cap() > 0 {
+        let cap = [(ai_cap_bucket(team), app.ai.cap())];
         match crate::rate_limit::daily_reserve(&app.db, &cap).await {
             Ok(Some(slot)) => paid.slot = slot,
             Ok(None) => return Err(("skipped", "ai_daily_cap")),

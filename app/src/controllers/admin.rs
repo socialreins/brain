@@ -1457,7 +1457,8 @@ pub struct ServerSettingGroup {
     pub group: String,
     pub label: String,
     pub help: String,
-    /// The email group only: a mail provider is set up (not the log).
+    /// The email group: a mail provider is set up (not the log). The AI group: the server has a
+    /// key of its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub configured: Option<bool>,
     /// The email group: `resend`, `smtp` or `log`. The storage group: `bucket` or `disk`, what
@@ -1485,7 +1486,11 @@ fn server_settings(app: &AppState) -> ServerSettings {
                 group: g.key.to_owned(),
                 label: g.label.to_owned(),
                 help: g.help.to_owned(),
-                configured: email.then(|| app.settings.mail_provider() != "log"),
+                configured: if email {
+                    Some(app.settings.mail_provider() != "log")
+                } else {
+                    (g.key == "ai").then(|| app.ai.key().is_some())
+                },
                 provider: if email {
                     Some(app.settings.mail_provider().to_owned())
                 } else {

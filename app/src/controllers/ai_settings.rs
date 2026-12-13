@@ -234,7 +234,7 @@ async fn answer(app: &AppState, t: &InTeam) -> Result<AiSettings, DbErr> {
             .await?;
         Some(Usage {
             used,
-            cap: app.ai.daily_cap,
+            cap: app.ai.cap(),
         })
     } else {
         None
@@ -279,7 +279,7 @@ async fn answer(app: &AppState, t: &InTeam) -> Result<AiSettings, DbErr> {
                 emojis: r.emojis,
             },
         },
-        ours_available: app.ai.own_key.is_some(),
+        ours_available: app.ai.key().is_some(),
         metered: app.billing_enabled,
         usage,
         key,
@@ -345,7 +345,7 @@ async fn update(
     if source == "off" && c.mode != "off" {
         return unprocessable("ai_off");
     }
-    if source == "ours" && app.ai.own_key.is_none() {
+    if source == "ours" && app.ai.key().is_none() {
         return unprocessable("ours_unavailable");
     }
     if source == "own" {

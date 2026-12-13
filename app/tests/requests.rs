@@ -58165,6 +58165,125 @@ mod admin_console {
         c.done().await;
     }
 
+    const AI_KEY: &str = "sk-ant-test-0123456789";
+
+    #[tokio::test]
+    #[serial]
+    async fn the_ai_key_and_daily_cap_saved_in_the_console_apply_at_once() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        let ai = group_of(&c.get(SETTINGS, &admin).await, "ai");
+        assert_eq!(ai["label"], "AI");
+        let keys: Vec<&str> = ai["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(keys, ["ai.anthropic_api_key", "ai.daily_cap"]);
+        let key = setting_of(&ai, "ai.anthropic_api_key");
+        assert_eq!(
+            (key["secret"].clone(), key["env"].clone()),
+            (json!(true), json!("ANTHROPIC_API_KEY"))
+        );
+        assert_eq!(setting_of(&ai, "ai.daily_cap")["env"], "AI_DAILY_CAP");
+        assert_eq!(ai["configured"], false);
+        assert_eq!(c.get("/v1/team/ai", &admin).await["ours_available"], false);
+
+        let saved = save_settings(
+            &c,
+            &admin,
+            json!({"ai.anthropic_api_key": AI_KEY, "ai.daily_cap": "7"}),
+        )
+        .await;
+        saved.assert_status_ok();
+        assert!(!saved.text().contains(AI_KEY), "a secret is never returned");
+        let ai = group_of(&saved.json::<Value>(), "ai");
+        assert_eq!(ai["configured"], true);
+        assert_eq!(setting_of(&ai, "ai.anthropic_api_key")["source"], "saved");
+        assert_eq!(
+            setting_of(&ai, "ai.anthropic_api_key")["value"],
+            Value::Null
+        );
+        assert_eq!(setting_of(&ai, "ai.daily_cap")["value"], "7");
+        // The key and the cap are in force without a restart.
+        assert_eq!(c.get("/v1/team/ai", &admin).await["ours_available"], true);
+        let on = c
+            .req(Method::PUT, "/v1/team/ai", &admin)
+            .json(&json!({"source": "ours", "tone": "Short",
+                "features": {"comment_replies": {"mode": "off"}}}))
+            .await;
+        on.assert_status_ok();
+        assert_eq!(c.get("/v1/team/ai", &admin).await["usage"]["cap"], 7);
+        save_settings(&c, &admin, json!({"ai.daily_cap": "0"}))
+            .await
+            .assert_status_ok();
+        assert_eq!(c.get("/v1/team/ai", &admin).await["usage"]["cap"], 0);
+
+        // Removing the key turns our key off again.
+        let removed = c
+            .req(
+                Method::DELETE,
+                &format!("{SETTINGS}/ai.anthropic_api_key"),
+                &admin,
+            )
+            .await;
+        removed.assert_status_ok();
+        assert_eq!(
+            group_of(&removed.json::<Value>(), "ai")["configured"],
+            false
+        );
+        assert_eq!(c.get("/v1/team/ai", &admin).await["ours_available"], false);
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn ai_setting_saves_are_checked_and_the_servers_own_values_show_as_env() {
+        let c = console(|c| {
+            c.settings_env
+                .insert("ai.anthropic_api_key".into(), AI_KEY.into());
+            c.settings_env.insert("ai.daily_cap".into(), "30".into());
+            c.ai.own_key = Some(AI_KEY.into());
+            c.ai.daily_cap = 30;
+        })
+        .await;
+        let admin = c.admin().await;
+        let ai = group_of(&c.get(SETTINGS, &admin).await, "ai");
+        assert_eq!(ai["configured"], true);
+        let key = setting_of(&ai, "ai.anthropic_api_key");
+        assert_eq!(
+            (key["source"].clone(), key["value"].clone()),
+            (json!("env"), Value::Null)
+        );
+        assert_eq!(setting_of(&ai, "ai.daily_cap")["value"], "30");
+        for (body, code) in [
+            (json!({"ai.daily_cap": "many"}), "invalid_value"),
+            (json!({"ai.daily_cap": "-1"}), "invalid_value"),
+            (json!({"ai.daily_cap": "100001"}), "invalid_value"),
+            (
+                json!({"ai.anthropic_api_key": "two words"}),
+                "invalid_value",
+            ),
+        ] {
+            let res = save_settings(&c, &admin, body.clone()).await;
+            assert_eq!(error_of(&res), (422, code.into()), "{body}");
+        }
+        // Nothing changed, and a blank cap clears the saved one so the server's applies.
+        save_settings(&c, &admin, json!({"ai.daily_cap": "5"}))
+            .await
+            .assert_status_ok();
+        let cleared = save_settings(&c, &admin, json!({"ai.daily_cap": ""})).await;
+        cleared.assert_status_ok();
+        let ai = group_of(&cleared.json::<Value>(), "ai");
+        assert_eq!(setting_of(&ai, "ai.daily_cap")["source"], "env");
+        c.sql("UPDATE sessions SET created_at = now() - interval '11 minutes'")
+            .await;
+        let stale = save_settings(&c, &admin, json!({"ai.daily_cap": "9"})).await;
+        assert_eq!(error_of(&stale), (403, "reauth_required".into()));
+        c.done().await;
+    }
+
     #[tokio::test]
     #[serial]
     async fn the_email_settings_say_where_each_value_comes_from_and_never_show_a_secret() {

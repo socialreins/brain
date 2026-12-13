@@ -73,13 +73,24 @@ impl Target {
 pub const MAX_BASE_URL_CHARS: usize = 300;
 pub const MAX_MODEL_CHARS: usize = 100;
 
+/// What the admin console saved for `ai.*` (`settings.rs`), in force without a restart: it wins
+/// over the environment's values in `Ai::own_key` and `Ai::daily_cap`.
+#[derive(Clone, Default)]
+pub struct AiOver {
+    pub key: Option<String>,
+    pub cap: Option<i64>,
+}
+
 #[derive(Clone)]
 pub struct Ai {
-    /// `ANTHROPIC_API_KEY`: ours, for teams without their own key.
+    /// `ANTHROPIC_API_KEY`: ours, for teams without their own key. Read it through `key()`.
     pub own_key: Option<String>,
     /// `AI_DAILY_CAP`: AI replies and judgments a team may use a day on our key when billing is
-    /// off (with billing on the plan's allowance and credits pay). 0 is no cap.
+    /// off (with billing on the plan's allowance and credits pay). 0 is no cap. Read it through
+    /// `cap()`.
     pub daily_cap: i64,
+    /// What the console saved, which wins over the two above.
+    pub over: crate::provider_apps::Live<AiOver>,
     pub anthropic_url: String,
     pub openai_url: String,
     /// Tests only, never read from the environment: a team's base URL may be plain http on a
@@ -108,12 +119,24 @@ impl Ai {
         Ok(Self {
             own_key,
             daily_cap: DEFAULT_DAILY_CAP,
+            over: crate::provider_apps::Live::new(AiOver::default()),
             anthropic_url: ANTHROPIC_URL.into(),
             openai_url: OPENAI_URL.into(),
             allow_private: false,
             client,
             custom,
         })
+    }
+
+    /// Our key: the one saved in the console, else the environment's.
+    pub fn key(&self) -> Option<String> {
+        self.over.get().key.or_else(|| self.own_key.clone())
+    }
+
+    /// Calls a team may make a day on our key: the cap saved in the console, else the
+    /// environment's.
+    pub fn cap(&self) -> i64 {
+        self.over.get().cap.unwrap_or(self.daily_cap)
     }
 
     /// A team's base URL as brain calls it: `https://`, no credentials, a public host

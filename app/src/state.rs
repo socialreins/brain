@@ -210,6 +210,7 @@ impl AppState {
             config.mailer.clone(),
             mailer_cell,
             config.resend_endpoint.clone(),
+            config.ai.over.clone(),
         );
         Self {
             db,
