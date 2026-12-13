@@ -25,7 +25,7 @@ use serde_json::json;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use crate::controllers::numbered::{ContactId, ID_PARAM};
+use crate::services::numbered::{ContactId, ID_PARAM};
 
 use crate::http::handlers::auth::{internal, Body, FromWeb};
 use crate::http::handlers::billing::plan_limit;

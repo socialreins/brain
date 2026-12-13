@@ -4,7 +4,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use crate::{config::Config, controllers, state::AppState};
+use crate::{config::Config, state::AppState};
 use axum::{
     extract::Request,
     http::{header, Method, StatusCode},
@@ -19,10 +19,7 @@ use laravel::http::middleware::{
 use laravel::Application;
 use tower::ServiceExt;
 
-use crate::{
-    bridge::{ForwardedFor, KeepForwarded},
-    moved,
-};
+use crate::bridge::{ForwardedFor, KeepForwarded};
 
 /// The Laravel application with brain's `AppState` registered as a service, so a moved handler
 /// takes `Inject<AppState>` and calls the domain code exactly as the old handler did.
@@ -57,7 +54,7 @@ pub fn configure(state: AppState, brain_url: &str) -> ApplicationBuilder {
                 .append(KeepForwarded);
         })
         .with_routing(|routing, _| {
-            routing.routes(moved::routes);
+            routing.routes(crate::routes::register);
         })
         // Brain answers a failure in its own JSON, never Laravel's error page: a panic in a handler is
         // `{"error": "internal_error"}` (what `Route::call` has always answered), any other failure of
@@ -93,7 +90,7 @@ pub fn compose(laravel: Router, state: AppState) -> Router {
     // The old extractors that handlers use (`bridge::Old`) read `AppState` from here.
     let laravel = laravel.layer(axum::Extension(state));
     let mut methods: BTreeMap<&str, Vec<Method>> = BTreeMap::new();
-    for (method, path) in moved::all() {
+    for (method, path) in crate::routes::all() {
         methods
             .entry(path)
             .or_default()
@@ -149,14 +146,14 @@ fn not_allowed(methods: &[Method]) -> Response {
 }
 
 /// The whole of brain as it is served: Laravel's routes with the outer layers every answer passes
-/// through (`controllers::wrap`). Must run inside a Tokio runtime that outlives the router.
+/// through (`http::middleware::wrap`). Must run inside a Tokio runtime that outlives the router.
 pub async fn front(state: AppState, config: &Config) -> Result<Router, String> {
     let laravel = configure(state.clone(), &config.brain_url).create();
     laravel
         .boot()
         .await
         .map_err(|e| format!("laravel did not boot: {e}"))?;
-    Ok(controllers::wrap(
+    Ok(crate::http::middleware::wrap::wrap(
         compose(laravel.into_router(), state),
         config,
     ))

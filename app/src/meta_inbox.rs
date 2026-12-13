@@ -1,4 +1,4 @@
-//! Facebook and Instagram in the inbox. `POST /webhooks/meta` (`controllers/meta_webhook.rs`)
+//! Facebook and Instagram in the inbox. `POST /webhooks/meta` (`http/handlers/meta_webhook.rs`)
 //! hands each signed delivery to `ingest`, which stores comments (Page `feed`, Instagram
 //! `comments`) and direct messages (`messaging`) of every connected account, across all teams,
 //! into `inbox_items` with the same unique key as Bluesky, so a repeated delivery adds nothing.

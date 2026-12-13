@@ -2,6 +2,7 @@
 //! plan to show Upgrade); the payment provider writes them through its webhook, which comes
 //! with the checkout. With `BILLING_ENABLED` off, `GET /team/billing` says `enabled: false` and
 //! everything is allowed.
+use crate::bridge::Old;
 use axum::{
     extract::State,
     http::StatusCode,
@@ -209,7 +210,7 @@ async fn scheduled_change(
 /// The current team's plan, what it allows and what it uses. Any member.
 #[utoipa::path(get, path = "/team/billing", tag = "billing",
     responses((status = 200, body = Billing), (status = 401, body = Error)))]
-pub async fn show(State(app): State<AppState>, t: InTeam) -> Response {
+pub async fn show(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) -> Response {
     let sub = match billing::subscription(&app.db, t.team.id).await {
         Ok(s) => s,
         Err(e) => return internal(e, "billing read"),
@@ -277,7 +278,7 @@ pub async fn show(State(app): State<AppState>, t: InTeam) -> Response {
 /// The current team's credit balances. Any member.
 #[utoipa::path(get, path = "/team/credits", tag = "billing",
     responses((status = 200, body = Credits), (status = 401, body = Error)))]
-pub async fn credits(State(app): State<AppState>, t: InTeam) -> Response {
+pub async fn credits(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) -> Response {
     let read = |kind| billing::balance(&app.db, t.team.id, kind);
     match (read(Kind::X).await, read(Kind::Ai).await) {
         (Ok(x), Ok(ai)) => Json(Credits { x, ai }).into_response(),

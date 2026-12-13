@@ -51,7 +51,7 @@ pub struct Config {
     pub inbox_retention_days: i64,
     /// `TEAM_STORAGE_BYTES` (default 5 GiB, 0 is unlimited, else up to 1 TiB): the bytes of
     /// uploads a team may keep, for a team with no `teams.storage_budget_bytes` of its own
-    /// (`controllers::uploads`). `MEDIA_MAX_BYTES` still caps one file.
+    /// (`http::handlers::uploads`). `MEDIA_MAX_BYTES` still caps one file.
     pub team_storage_bytes: i64,
     pub port: u16,
     pub cors_origins: Vec<HeaderValue>,

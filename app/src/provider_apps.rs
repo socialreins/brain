@@ -1,7 +1,7 @@
 //! The apps registered at each network. Connecting an account needs the credentials of an app
 //! its owner made at Meta, X, LinkedIn, TikTok, Pinterest or Google: a self-hosted install makes
 //! its own. They come from the environment (`config.rs`) or, replacing it, from the admin
-//! console (`controllers/admin.rs`), which saves them in `provider_apps` with the secret sealed
+//! console (`http/handlers/admin.rs`), which saves them in `provider_apps` with the secret sealed
 //! like the account tokens.
 //!
 //! Every connector holds its credentials in a `Live` cell shared with `ProviderApps`, so a save

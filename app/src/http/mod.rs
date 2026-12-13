@@ -2,7 +2,9 @@
 //! `requests` hold what each route accepts and checks, `middleware` is what runs around a route, and
 //! `reply` is the shape of brain's JSON answers. Routes are listed in `crate::routes`.
 pub mod handlers;
+pub mod limits;
 pub mod middleware;
+pub mod openapi;
 pub mod reply;
 pub mod request;
 pub mod requests;

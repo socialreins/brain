@@ -415,7 +415,7 @@ pub struct Count {
 /// The number of signups (verified or not), for the landing page. Cached in memory for 30 seconds.
 #[utoipa::path(get, path = "/waitlist/count", tag = "waitlist",
     responses((status = 200, body = Count), (status = 500, body = Error)))]
-pub async fn count(State(app): State<AppState>) -> Response {
+pub async fn count(Old(State(app)): Old<State<AppState>>) -> Response {
     match counted(&app).await {
         Ok(n) => Json(Count { count: n }).into_response(),
         Err(e) => internal(e, "waitlist count"),

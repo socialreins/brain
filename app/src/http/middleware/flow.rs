@@ -1,4 +1,4 @@
-//! What every route had around its handler since the first router (`controllers::table::Route::call`):
+//! What every route had around its handler since the first router:
 //! for a `/v1` route the prefix is stripped before the handler sees the path, the `Idempotency-Key` of
 //! an API token write is honoured, and a panic is brain's own `{"error": "internal_error"}`. The body
 //! limit is not here: it is `body_limit`, a tower layer, because a handler's `Json` and `Bytes` read
@@ -15,7 +15,7 @@ use laravel::{
     prelude::*,
 };
 
-use crate::{controllers::panic_response, http::handlers::idempotency, state::AppState};
+use crate::{http::handlers::idempotency, http::middleware::wrap::panic_response, state::AppState};
 
 /// Where a route lives: under `/v1`, or anywhere else.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

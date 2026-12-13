@@ -28,6 +28,8 @@ pub mod library;
 pub mod linkedin;
 pub mod lists;
 pub mod mastodon;
+pub mod mcp;
+pub mod mcp_oauth;
 pub mod media;
 pub mod meta;
 pub mod meta_webhook;
@@ -45,6 +47,7 @@ pub mod short_links;
 pub mod social_sets;
 pub mod stripe;
 pub mod subscribers;
+pub mod system;
 pub mod tasks;
 pub mod team_slugs;
 pub mod teams;
@@ -64,7 +67,7 @@ pub mod youtube;
 pub mod youtube_inbox;
 
 /// The documented routes of the areas that have moved, merged into `/openapi.json`
-/// (`controllers::api`). Each handler keeps its `#[utoipa::path]`, so the document is the same.
+/// (`http::handlers::api`). Each handler keeps its `#[utoipa::path]`, so the document is the same.
 #[derive(OpenApi)]
 #[openapi(paths(
     contact::send,

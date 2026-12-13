@@ -1,5 +1,5 @@
 //! Telegram in the inbox (decision 0045 in ArchBoss): what people write to the team's own bot,
-//! and answering it. Everything arrives by webhook (`controllers/telegram_webhook.rs`); there is
+//! and answering it. Everything arrives by webhook (`http/handlers/telegram_webhook.rs`); there is
 //! no polling, and Telegram has no way to read a chat's history, so an inbox starts the day it
 //! is switched on (`PUT /connections/{id}/telegram-inbox`).
 //!

@@ -2,7 +2,7 @@
 //! evidence a run reads (`Evidence`), the prompt it sends (`prompt`), how the model's answer
 //! is read (`parse`) and turned into changes to a level's learned lines (`decide`), the check
 //! every learned line passes (`line_ok`) and what a run costs (`cost`).
-//! `controllers/reply_learning.rs` has the tables, the schedule and the endpoints.
+//! `http/handlers/reply_learning.rs` has the tables, the schedule and the endpoints.
 //!
 //! A learned line is a short plain sentence about how a team writes its replies ("Replies are
 //! short and casual, and often end with a question"). A run writes them for one level (the

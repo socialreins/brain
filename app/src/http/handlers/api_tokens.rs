@@ -329,7 +329,7 @@ async fn touch(app: &AppState, row: &api_tokens::Model) {
     security(("session" = []), ("api_token" = [])),
     responses((status = 200, body = Me), (status = 401, body = Error),
         (status = 429, body = Error)))]
-pub async fn me(State(app): State<AppState>, a: Actor) -> Response {
+pub async fn me(Old(State(app)): Old<State<AppState>>, Old(a): Old<Actor>) -> Response {
     let set = match a.set_id() {
         Some(id) => match social_sets::Entity::find_by_id(id).one(&app.db).await {
             Ok(s) => s.map(|s| SetRef {
@@ -352,7 +352,7 @@ pub async fn me(State(app): State<AppState>, a: Actor) -> Response {
 #[utoipa::path(get, path = "/api-tokens", tag = "api-tokens",
     responses((status = 200, body = [ApiToken]), (status = 401, body = Error),
         (status = 403, body = Error)))]
-pub async fn list(State(app): State<AppState>, t: InTeam) -> Response {
+pub async fn list(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) -> Response {
     if !t.role.manages() {
         return forbidden();
     }

@@ -12,7 +12,6 @@ pub mod broadcasts;
 pub mod chat;
 pub mod config;
 pub mod connectors;
-pub mod controllers;
 pub mod dry_run;
 pub mod error_tracking;
 pub mod expiry;
@@ -29,7 +28,6 @@ pub mod meta_inbox;
 pub mod meta_rules;
 pub mod metrics;
 pub mod models;
-mod moved;
 pub mod newsletters;
 pub mod operator_digest;
 pub mod pictures;
@@ -46,6 +44,7 @@ pub mod reply_rules;
 pub mod routes;
 pub mod scheduler;
 pub mod server;
+pub mod services;
 pub mod settings;
 pub mod short_links;
 pub mod state;
@@ -172,5 +171,5 @@ pub async fn connect_when_ready(
 
 /// Every (method, path) that Laravel answers, for the tests of the router.
 pub fn moved_routes() -> Vec<(String, &'static str)> {
-    moved::all()
+    routes::all()
 }

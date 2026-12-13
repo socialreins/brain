@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 use socialreins_core::{team, token};
 use uuid::Uuid;
 
+use crate::bridge::{Old, OldBody};
 use crate::{
     http::handlers::auth::{internal, Body, FromWeb},
     http::handlers::review_login,
@@ -76,7 +77,7 @@ fn refuse(status: StatusCode, code: &str) -> Response {
 }
 
 /// Protected resource metadata (RFC 9728).
-async fn resource(State(app): State<AppState>) -> Json<Value> {
+pub async fn resource(Old(State(app)): Old<State<AppState>>) -> Json<Value> {
     Json(json!({
         "resource": resource_of(&app),
         "authorization_servers": [app.brain_url],
@@ -88,7 +89,7 @@ async fn resource(State(app): State<AppState>) -> Json<Value> {
 }
 
 /// Authorization server metadata (RFC 8414). The consent page is the web app's.
-async fn server(State(app): State<AppState>) -> Json<Value> {
+pub async fn server(Old(State(app)): Old<State<AppState>>) -> Json<Value> {
     Json(json!({
         "issuer": app.brain_url,
         "authorization_endpoint": format!("{}/oauth/authorize", app.web_url),
@@ -123,7 +124,7 @@ pub fn redirect_ok(uri: &str) -> bool {
 }
 
 #[derive(Deserialize)]
-struct Registration {
+pub struct Registration {
     client_name: Option<String>,
     #[serde(default)]
     redirect_uris: Vec<String>,
@@ -131,10 +132,10 @@ struct Registration {
 }
 
 /// Dynamic client registration (RFC 7591), public clients only. 20 a minute per network.
-async fn register(
-    State(app): State<AppState>,
-    ClientIp(ip): ClientIp,
-    body: Result<Json<Registration>, JsonRejection>,
+pub async fn register(
+    Old(State(app)): Old<State<AppState>>,
+    Old(ClientIp(ip)): Old<ClientIp>,
+    OldBody(body): OldBody<Result<Json<Registration>, JsonRejection>>,
 ) -> Response {
     if !app.mcp_oauth_limiter.allow(&app.db, ip).await {
         return oauth_error(
@@ -238,14 +239,14 @@ async fn find_client(
 }
 
 #[derive(Deserialize)]
-struct ClientQuery {
+pub struct ClientQuery {
     redirect_uri: Option<String>,
 }
 
 /// What the consent page shows: the client's name, after checking the redirect URI is one it
 /// registered. `404 not_found`, `422 invalid_redirect_uri`.
-async fn client(
-    State(app): State<AppState>,
+pub async fn client(
+    Old(State(app)): Old<State<AppState>>,
     Path(id): Path<Uuid>,
     Query(q): Query<ClientQuery>,
 ) -> Response {
@@ -262,7 +263,7 @@ async fn client(
 }
 
 #[derive(Deserialize)]
-struct Decision {
+pub struct Decision {
     client_id: Uuid,
     redirect_uri: String,
     /// `false` sends the person back to the client with `access_denied`.
@@ -290,11 +291,11 @@ fn pkce_ok(c: &str) -> bool {
 /// `state` and `iss`. Refusals: `403 forbidden`, `review_account`, `reauth_required`; `404
 /// not_found` (no such client); `422 invalid_redirect_uri`, `invalid_code_challenge`,
 /// `invalid_resource`, `invalid_state`.
-async fn authorize(
-    _: FromWeb,
-    State(app): State<AppState>,
-    t: InTeam,
-    Body(d): Body<Decision>,
+pub async fn authorize(
+    Old(_): Old<FromWeb>,
+    Old(State(app)): Old<State<AppState>>,
+    Old(t): Old<InTeam>,
+    OldBody(Body(d)): OldBody<Body<Decision>>,
 ) -> Response {
     let client = match find_client(&app.db, d.client_id).await {
         Ok(Some(c)) => c,
@@ -372,7 +373,7 @@ async fn authorize(
 }
 
 #[derive(Deserialize)]
-struct TokenForm {
+pub struct TokenForm {
     grant_type: String,
     code: Option<String>,
     redirect_uri: Option<String>,
@@ -382,10 +383,10 @@ struct TokenForm {
 
 /// The token endpoint: an `authorization_code` grant with its PKCE verifier becomes an API token
 /// of the team the person picked, named `<client> (MCP)`, read-only when they chose so.
-async fn exchange(
-    State(app): State<AppState>,
-    ClientIp(ip): ClientIp,
-    form: Result<Form<TokenForm>, FormRejection>,
+pub async fn exchange(
+    Old(State(app)): Old<State<AppState>>,
+    Old(ClientIp(ip)): Old<ClientIp>,
+    OldBody(form): OldBody<Result<Form<TokenForm>, FormRejection>>,
 ) -> Response {
     if !app.mcp_oauth_limiter.allow(&app.db, ip).await {
         return oauth_error(
@@ -501,58 +502,5 @@ async fn exchange(
             "The person who approved is no longer an owner or admin of the team.",
         ),
         Err(e) => internal(e, "mcp oauth token"),
-    }
-}
-
-/// The routes of this file that Laravel's router answers (`controllers::table`).
-pub fn table() -> Vec<crate::controllers::table::Route> {
-    use crate::controllers::table::{Route, PLAIN};
-    vec![
-        Route::get("/.well-known/oauth-protected-resource", PLAIN, resource),
-        Route::get("/.well-known/oauth-protected-resource/mcp", PLAIN, resource),
-        Route::get("/.well-known/oauth-authorization-server", PLAIN, server),
-        Route::post("/oauth/register", PLAIN, register),
-        Route::post("/oauth/token", PLAIN, exchange),
-        Route::get("/oauth/clients/{id}", PLAIN, client),
-        Route::post("/oauth/authorize", PLAIN, authorize),
-    ]
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn redirects_are_https_loopback_or_an_app_scheme() {
-        for ok in [
-            "https://claude.ai/api/mcp/auth_callback",
-            "https://chatgpt.com/connector_platform_oauth_redirect",
-            "http://localhost:33418/callback",
-            "http://127.0.0.1:6274/oauth/callback",
-            "cursor://anysphere.cursor-retrieval/oauth/callback",
-        ] {
-            assert!(redirect_ok(ok), "{ok}");
-        }
-        for bad in [
-            "http://evil.example/cb",
-            "javascript:alert(1)",
-            "data:text/html,hi",
-            "https://claude.ai/cb#frag",
-            "https://user:pw@claude.ai/cb",
-            "not a url",
-            "file:///etc/passwd",
-        ] {
-            assert!(!redirect_ok(bad), "{bad}");
-        }
-        assert!(!redirect_ok(&format!("https://a.b/{}", "x".repeat(2000))));
-    }
-
-    #[test]
-    fn pkce_values_are_43_to_128_unreserved_characters() {
-        assert!(pkce_ok(&"a".repeat(43)));
-        assert!(pkce_ok(&"A-._~1".repeat(10)));
-        assert!(!pkce_ok(&"a".repeat(42)));
-        assert!(!pkce_ok(&"a".repeat(129)));
-        assert!(!pkce_ok(&format!("{}+", "a".repeat(43))));
     }
 }

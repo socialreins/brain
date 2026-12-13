@@ -28,13 +28,13 @@ use tokio::{sync::Semaphore, task::JoinSet};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::controllers::oauth::{self, Callback};
 use crate::http::handlers::auth::{internal, Body, FromWeb};
 use crate::http::handlers::connections::{save_account, Connection};
 use crate::http::handlers::{
     teams::InTeam,
     waitlist::{error, Error, Reply},
 };
+use crate::services::oauth::{self, Callback};
 use crate::{
     connectors::{
         bluesky::PostError,

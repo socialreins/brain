@@ -1,5 +1,5 @@
 //! Team alerts to Slack and Discord. A team connects a channel with an incoming webhook URL
-//! (`controllers::chat_channels`) and picks the events it posts. Each source (a target's status
+//! (`http::handlers::chat_channels`) and picks the events it posts. Each source (a target's status
 //! change in `webhooks::with_event`, an approval in `post_mail`, a token in `expiry`, the daily
 //! digest in `inbox_mail`) queues a neutral row in `chat_deliveries` with `queue`; the webhook
 //! tick (`webhooks::tick`) sends due rows through the same client, public-address check and

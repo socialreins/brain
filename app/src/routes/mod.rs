@@ -22,6 +22,7 @@ pub mod contacts;
 pub mod feeds;
 pub mod google;
 pub mod idempotency;
+pub mod identity;
 pub mod image;
 pub mod inbox;
 pub mod inbox_actions;
@@ -30,6 +31,7 @@ pub mod library;
 pub mod linkedin;
 pub mod lists;
 pub mod mastodon;
+pub mod mcp;
 pub mod media;
 pub mod meta;
 pub mod meta_webhook;
@@ -47,6 +49,7 @@ pub mod short_links;
 pub mod social_sets;
 pub mod stripe;
 pub mod subscribers;
+pub mod system;
 pub mod tasks;
 pub mod team_slugs;
 pub mod teams;
@@ -85,6 +88,7 @@ pub fn register(route: &mut Router) {
     feeds::register(route);
     google::register(route);
     idempotency::register(route);
+    identity::register(route);
     image::register(route);
     inbox::register(route);
     inbox_actions::register(route);
@@ -93,6 +97,7 @@ pub fn register(route: &mut Router) {
     linkedin::register(route);
     lists::register(route);
     mastodon::register(route);
+    mcp::register(route);
     media::register(route);
     meta::register(route);
     meta_webhook::register(route);
@@ -110,6 +115,7 @@ pub fn register(route: &mut Router) {
     social_sets::register(route);
     stripe::register(route);
     subscribers::register(route);
+    system::register(route);
     tasks::register(route);
     team_slugs::register(route);
     teams::register(route);
@@ -150,6 +156,7 @@ pub fn all() -> Vec<(String, &'static str)> {
         feeds::all(),
         google::all(),
         idempotency::all(),
+        identity::all(),
         image::all(),
         inbox::all(),
         inbox_actions::all(),
@@ -158,6 +165,7 @@ pub fn all() -> Vec<(String, &'static str)> {
         linkedin::all(),
         lists::all(),
         mastodon::all(),
+        mcp::all(),
         media::all(),
         meta::all(),
         meta_webhook::all(),
@@ -175,6 +183,7 @@ pub fn all() -> Vec<(String, &'static str)> {
         social_sets::all(),
         stripe::all(),
         subscribers::all(),
+        system::all(),
         tasks::all(),
         team_slugs::all(),
         teams::all(),

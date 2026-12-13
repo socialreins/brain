@@ -46,7 +46,7 @@ pub struct AppState {
     /// Per-team limit on `POST /v1/uploads`.
     pub upload_limiter: Arc<RateLimiter>,
     /// `TEAM_STORAGE_BYTES`: the upload bytes a team with no `teams.storage_budget_bytes` may
-    /// keep, 0 for unlimited (`controllers::uploads`).
+    /// keep, 0 for unlimited (`http::handlers::uploads`).
     pub team_storage_bytes: i64,
     /// Per-token limit on every request made with an API token.
     pub api_token_limiter: Arc<RateLimiter>,
@@ -97,7 +97,7 @@ pub struct AppState {
     /// Where a short link goes (`/public/short-links/{code}`), per IP; the web server's own
     /// calls (`is_web_server`) are left out.
     pub short_link_limiter: Arc<RateLimiter>,
-    /// Client review links (`controllers/review.rs`): a visitor's reads and answers per IP, a
+    /// Client review links (`http/handlers/review.rs`): a visitor's reads and answers per IP, a
     /// link's own reads and answers per hour, and a person's new links per hour.
     pub review_read_limiter: Arc<RateLimiter>,
     pub review_decide_limiter: Arc<RateLimiter>,

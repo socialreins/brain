@@ -842,6 +842,14 @@ pub(crate) fn user_json(app: &AppState, user: &users::Model) -> Json<serde_json:
 /// the web app's origins may send the header.
 ///
 /// The answer of `GET /auth/me`.
+pub async fn me(
+    Old(State(app)): Old<State<AppState>>,
+    headers: HeaderMap,
+    Old(t): Old<teams::InTeam>,
+) -> Response {
+    me_response(&app, &headers, &t).await
+}
+
 pub async fn me_response(app: &AppState, headers: &HeaderMap, t: &teams::InTeam) -> Response {
     let user = &t.current.0;
     if headers.contains_key(teams::TEAM_HEADER) && user.current_team_id != Some(t.team.id) {

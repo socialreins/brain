@@ -16,12 +16,12 @@ use socialreins_core::token;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::controllers::numbered::{NewsletterId, ID_PARAM};
 use crate::http::handlers::auth::{internal, Body, FromWeb};
 use crate::http::handlers::{
     teams::InTeam,
     waitlist::{error, Error},
 };
+use crate::services::numbered::{NewsletterId, ID_PARAM};
 use crate::{
     newsletters::{self, Envelope, Start},
     rate_limit::{daily_refund, daily_reserve},

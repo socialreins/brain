@@ -2,7 +2,6 @@
 //! runs the same service fn as its `/v1` route and answers that route's JSON as text; a `4xx` or
 //! `5xx` is a tool result with `isError: true`. `auth` resolves the API token first.
 pub mod auth;
-pub mod oauth;
 
 use std::sync::Arc;
 
@@ -30,7 +29,6 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use crate::{
-    controllers::{numbered::Ref, MAX_GROUP_BODY_BYTES},
     http::handlers::{
         analytics,
         feeds::{self, FeedId, FeedInput},
@@ -50,6 +48,7 @@ use crate::{
         posts::{Decision, PostGroupInput, PostInput, PostQuery, PostRef},
     },
     repeat::Repeat,
+    services::numbered::Ref,
     state::AppState,
 };
 
@@ -244,7 +243,7 @@ pub fn service(app: &AppState) -> StreamableHttpService<McpServer, NeverSessionM
         .disable_allowed_hosts()
         .with_legacy_session_mode(false)
         .with_json_response(true)
-        .with_max_request_body_bytes(MAX_GROUP_BODY_BYTES);
+        .with_max_request_body_bytes(crate::http::limits::MAX_GROUP_BODY_BYTES);
     StreamableHttpService::new(
         move || Ok(server.clone()),
         Arc::new(NeverSessionManager::default()),
@@ -466,32 +465,9 @@ impl ServerHandler for McpServer {
     }
 }
 
-/// `/mcp` and everything under it, for every method (as `nest_service` answered it), on the route
-/// table of the Laravel front: the bearer layer (`auth::run`), then the MCP service with the
-/// `/mcp` prefix stripped.
-pub fn table() -> Vec<crate::controllers::table::Route> {
-    use crate::controllers::table::{plain, Route};
-    use axum::http::Method;
-    let flow = plain(MAX_GROUP_BODY_BYTES);
-    let mut routes = Vec::new();
-    for path in ["/mcp", "/mcp/{*rest}"] {
-        for method in [
-            Method::GET,
-            Method::POST,
-            Method::PUT,
-            Method::PATCH,
-            Method::DELETE,
-        ] {
-            routes.push(Route::new(method, path, flow, endpoint));
-        }
-    }
-    routes
-}
-
-async fn endpoint(
-    axum::extract::State(app): axum::extract::State<AppState>,
-    req: axum::extract::Request,
-) -> Response {
+/// Serves `/mcp` and everything under it, for every method (as `nest_service` answered it): the bearer
+/// layer (`auth::run`), then the MCP service with the `/mcp` prefix stripped.
+pub async fn serve(app: AppState, req: axum::extract::Request) -> Response {
     use tower::ServiceExt as _;
     let inner = app.clone();
     auth::run(&app, req, move |req| async move {

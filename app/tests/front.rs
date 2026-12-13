@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use app::bootstrap;
-use app::{config::Config, connect_when_ready, controllers, state::AppState};
+use app::{config::Config, connect_when_ready, http::openapi, state::AppState};
 use axum_test::TestServer;
 
 async fn server() -> TestServer {
@@ -104,9 +104,25 @@ async fn laravel_paths_answer_to_any_host_in_production() {
     }
 }
 
-/// Routes taken from the controllers' tables (`controllers::table`), the way they are called here:
+/// Routes taken from the area lists in `routes`, the way they are called here:
 /// parameters filled with a word. Written before the tables were, so each slice starts red.
 const TABLE_ROUTES: &[(&str, &str)] = &[
+    ("GET", "/health"),
+    ("GET", "/version"),
+    ("GET", "/robots.txt"),
+    ("GET", "/favicon.ico"),
+    ("GET", "/icon.svg"),
+    ("GET", "/openapi.json"),
+    ("GET", "/v1/waitlist/count"),
+    ("GET", "/auth/me"),
+    ("GET", "/v1/me"),
+    ("GET", "/v1/teams"),
+    ("GET", "/v1/team"),
+    ("GET", "/v1/team/members"),
+    ("GET", "/v1/team/invitations"),
+    ("GET", "/v1/team/billing"),
+    ("GET", "/v1/team/credits"),
+    ("GET", "/v1/api-tokens"),
     ("GET", "/v1/public/bio/x"),
     (
         "GET",
@@ -461,15 +477,9 @@ async fn the_table_is_what_this_file_expects() {
             .collect::<Vec<_>>()
             .join("/")
     };
-    let mut in_table: Vec<String> = app::controllers::table::moved()
-        .iter()
-        .map(|r| format!("{} {}", r.method, filled(r.path)))
-        // The areas that have moved to Laravel's layout list their routes in `routes` (decision 0051).
-        .chain(
-            app::routes::all()
-                .into_iter()
-                .map(|(method, path)| format!("{method} {}", filled(path))),
-        )
+    let mut in_table: Vec<String> = app::routes::all()
+        .into_iter()
+        .map(|(method, path)| format!("{method} {}", filled(path)))
         .collect();
     let mut expected: Vec<String> = TABLE_ROUTES
         .iter()
@@ -486,13 +496,13 @@ async fn the_table_is_what_this_file_expects() {
 }
 
 /// Every operation the OpenAPI document lists has a route: a documented route that
-/// is not in a controller's table (`controllers::table`) has no route.
+/// is not in the route lists (`routes`) has no route.
 #[tokio::test]
 async fn every_documented_route_is_answered_by_laravel() {
     use utoipa::openapi::path::PathItem;
 
     let s = server().await;
-    let doc = controllers::openapi();
+    let doc = openapi::openapi();
     let mut checked = 0;
     for (path, item) in &doc.paths.paths {
         let base = match &item.servers {

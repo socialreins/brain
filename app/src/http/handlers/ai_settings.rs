@@ -23,7 +23,6 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::controllers::numbered::{ItemId, ID_PARAM};
 use crate::http::handlers::auth::{internal, Body, FromWeb};
 use crate::http::handlers::{
     ai_key::{self, AiKey},
@@ -34,6 +33,7 @@ use crate::http::handlers::{
     teams::InTeam,
     waitlist::{error, Error},
 };
+use crate::services::numbered::{ItemId, ID_PARAM};
 use crate::{
     ai,
     automations::{self as rules, Action, AiAccess, Conditions},

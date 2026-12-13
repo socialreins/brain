@@ -16,9 +16,9 @@ use chrono::{Duration, Utc};
 use sea_orm::{ActiveValue::Set, ConnectionTrait, DbBackend, Statement};
 use uuid::Uuid;
 
-use crate::controllers::oauth::{self, Callback};
 use crate::http::handlers::connections::save_account;
 use crate::http::handlers::{teams::InTeam, waitlist::Reply};
+use crate::services::oauth::{self, Callback};
 use crate::{
     connectors::{bluesky::PostError, youtube::Token},
     models::social_accounts,

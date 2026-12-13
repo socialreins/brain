@@ -19,7 +19,7 @@ Rust, [Axum](https://github.com/tokio-rs/axum) 0.8, [SeaORM](https://www.sea-ql.
 on Postgres, OpenAPI docs generated with [utoipa](https://github.com/juhaku/utoipa).
 
 ```
-app/             HTTP app: config, controllers, models, the binary
+app/             HTTP app: routes, http (handlers, middleware), services, models, config, the binary
 app/migration/   SeaORM migrations, applied on every boot
 crates/core/     framework-free domain rules (email checks, tokens)
 ```
@@ -837,7 +837,7 @@ comment or cover. Saving holds a post to Mastodon's defaults: 500 characters, wh
 16 MB (a larger still image is shrunk when it publishes) and a video 99 MB. Each server's own
 limits (`configuration.statuses.max_characters`, `max_media_attachments`,
 `configuration.media_attachments.image_size_limit` and `video_size_limit`) are read at connect
-and again daily (the `tokens` job, `controllers::mastodon::refresh_limits`), and publishing holds
+and again daily (the `tokens` job, `http::handlers::mastodon::refresh_limits`), and publishing holds
 a status to them before anything is uploaded; a server that still refuses it (`422`) fails the
 target with its own reason, and a `429` as "nothing was posted". Each file is uploaded with its
 alt text (`POST /api/v2/media`, `description`), every upload first, then each one still

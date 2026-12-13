@@ -110,7 +110,7 @@ pub struct Facebook(pub Meta);
 pub struct Instagram(pub Meta);
 
 /// A Page the user granted, with its token and linked Instagram account. Held only sealed, while
-/// the user picks (`controllers/meta.rs`).
+/// the user picks (`http/handlers/meta.rs`).
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Page {
     pub id: String,

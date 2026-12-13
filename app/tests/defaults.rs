@@ -5,14 +5,9 @@
 use std::time::Duration;
 
 use app::bootstrap;
-use app::{
-    config::Config,
-    connect_when_ready,
-    controllers::table::{Flow, Route},
-    state::AppState,
-};
+use app::{config::Config, connect_when_ready, state::AppState};
 use axum::{
-    body::{to_bytes, Body},
+    body::to_bytes,
     extract::Request,
     http::{HeaderMap, StatusCode},
     response::Response,
@@ -79,7 +74,7 @@ async fn size(request: Request) -> String {
 }
 
 /// Some routes take bodies of several MB (the contacts import: 4 MB; uploads: whole videos), each
-/// with its own limit in `Route::call`. Laravel's default of 2 MB must not apply first.
+/// with its own limit (`http::middleware::flow::body_limit`). Laravel's default of 2 MB must not apply first.
 #[tokio::test]
 async fn bodies_over_2_mb_reach_the_handler() {
     let s = laravel_with(|route| {
@@ -119,7 +114,7 @@ async fn plain() -> &'static str {
 }
 
 /// The old router sent no `X-Frame-Options` or `X-Content-Type-Options`, and no CORS headers of
-/// Laravel's own: the headers are brain's (`controllers::wrap`).
+/// Laravel's own: the headers are brain's (`http::handlers::wrap`).
 #[tokio::test]
 async fn laravel_adds_no_headers_of_its_own() {
     let s = laravel_with(|route| {
@@ -141,33 +136,8 @@ async fn laravel_adds_no_headers_of_its_own() {
     }
 }
 
-async fn boom() -> &'static str {
-    panic!("boom")
-}
-
-/// A handler that panics answers brain's own 500 JSON whichever flow it is on, so neither Laravel's
-/// error page nor a dropped connection reaches the caller.
-#[tokio::test]
-async fn a_panicking_handler_answers_brains_500() {
-    let (state, _) = state().await;
-    for flow in [Flow::Plain { limit: 4096 }, Flow::V1 { limit: 4096 }] {
-        let route = Route::get("/boom", flow, boom);
-        let request = Request::get("/v1/boom")
-            .body(Body::empty())
-            .expect("request");
-        let res: Response = route.call(state.clone(), request).await;
-        assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR, "{flow:?}");
-        let body = to_bytes(res.into_body(), usize::MAX).await.expect("body");
-        assert_eq!(
-            String::from_utf8_lossy(&body),
-            r#"{"error":"internal_error"}"#,
-            "{flow:?}"
-        );
-    }
-}
-
-// The flow of a route in Laravel's layout (`http::middleware::flow`, decision 0051) must give a
-// handler what `Route::call` gave the old ones: a panic as brain's 500, the `/v1` prefix stripped, and
+// The flow of a route in Laravel's layout (`http::middleware::flow`, decision 0051) gives a
+// handler: a panic as brain's 500, the `/v1` prefix stripped, and
 // the route's own body limit for `http::request::json`.
 
 async fn boom_native() -> Response {

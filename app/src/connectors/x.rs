@@ -2,7 +2,7 @@
 //! posting with API v2 (`POST /2/tweets`, replies for thread parts), media through the v2 chunked
 //! upload (initialize, append, finalize, status) and take down. A post is text with up to four
 //! images, or one GIF, or one video. Access tokens last two hours and refresh tokens are single
-//! use, so renewing is done under a row lock (`controllers::x`). Errors carry no URL, token or
+//! use, so renewing is done under a row lock (`http::handlers::x`). Errors carry no URL, token or
 //! secret.
 use std::time::Duration;
 

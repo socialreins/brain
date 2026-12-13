@@ -1,6 +1,6 @@
 //! A team's own AI provider key (BYOK): Anthropic or OpenAI, or any Anthropic- or
 //! OpenAI-compatible endpoint (`base_url` and `model`). AI calls use it when the team's AI
-//! source is `own` (`controllers::ai_settings`); saving one makes it so. Owners and admins set,
+//! source is `own` (`http::handlers::ai_settings`); saving one makes it so. Owners and admins set,
 //! test, read and delete it; it is sealed with the app cipher and never answered again, only
 //! its last 4 characters.
 use crate::bridge::{Old, OldBody};

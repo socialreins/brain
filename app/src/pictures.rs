@@ -5,7 +5,7 @@
 //! through the image proxy's guarded client (`Media::network_image`: public https only, an image by header
 //! and by its bytes, 5 MB, 8 s), shrinks it to a JPEG (`media::fit`) and stores it under
 //! `pictures/<random name>` in the media store, a prefix no sweep of post media touches. Brain
-//! serves it at `/pictures/<name>` (`controllers::media`), and the image proxy reads that link
+//! serves it at `/pictures/<name>` (`http::handlers::media`), and the image proxy reads that link
 //! from the store.
 //!
 //! `kept_pictures` is the record: one row per account, kind and remote id.
