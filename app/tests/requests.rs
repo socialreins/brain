@@ -1601,7 +1601,7 @@ mod auth {
         async fn without_credentials_google_is_off() {
             let (s, _) = server_where(|c| c.google = None).await;
             s.get("/auth/providers").await.assert_json(
-                &json!({"google": false, "turnstile_site_key": null, "signup": "open"}),
+                &json!({"google": false, "turnstile_site_key": null, "signup": "open", "mail": false}),
             );
             assert_eq!(s.get("/auth/google/start").await.status_code(), 404);
             assert_eq!(s.get("/auth/google/callback").await.status_code(), 404);
@@ -1609,10 +1609,25 @@ mod auth {
 
         #[tokio::test]
         #[serial]
+        async fn the_providers_say_when_mail_only_goes_to_the_log() {
+            let (s, _) = server_where(|c| c.mailer = socialreins_brain::mail::Mailer::Log).await;
+            let got = s.get("/auth/providers").await.json::<serde_json::Value>();
+            assert_eq!(got["mail"], false, "{got}");
+            let (s, _) = server_where(|c| {
+                c.mailer = socialreins_brain::mail::Mailer::resend("re_test", "brain@example.com")
+                    .unwrap();
+            })
+            .await;
+            let got = s.get("/auth/providers").await.json::<serde_json::Value>();
+            assert_eq!(got["mail"], true, "{got}");
+        }
+
+        #[tokio::test]
+        #[serial]
         async fn a_new_google_account_signs_up_and_lands_on_welcome() {
             let (s, db) = google_server(|_| {}).await;
             s.get("/auth/providers").await.assert_json(
-                &json!({"google": true, "turnstile_site_key": null, "signup": "open"}),
+                &json!({"google": true, "turnstile_site_key": null, "signup": "open", "mail": false}),
             );
             let st = begin(&s, "?next=/app/team").await;
             let email = unique_email();

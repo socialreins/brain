@@ -46,7 +46,8 @@ fn not_configured() -> Response {
 
 /// `GET /auth/providers`: the optional sign-in methods this install offers, and the sign-up mode
 /// (`open`, `closed`, `domains`; `null` when it cannot be read) so the sign-up page can say when
-/// it is closed. The domain list stays private.
+/// it is closed. `mail` says sign-in links are emailed (not only written to the server's log), so the
+/// sign-in page can say when they are not. The domain list stays private.
 async fn providers(State(app): State<AppState>) -> Json<serde_json::Value> {
     let turnstile_site_key = app.turnstile.as_ref().map(|t| &t.site_key);
     let signup = crate::controllers::auth::signup_rules(&app)
@@ -57,6 +58,7 @@ async fn providers(State(app): State<AppState>) -> Json<serde_json::Value> {
         "google": app.google.get().is_some(),
         "turnstile_site_key": turnstile_site_key,
         "signup": signup,
+        "mail": app.settings.mail_provider() != "log",
     }))
 }
 
