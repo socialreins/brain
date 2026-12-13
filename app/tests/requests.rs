@@ -56017,7 +56017,7 @@ mod admin_console {
         let db = connect(&config).await.expect("database reachable");
         // As the server starts: a change to the storage settings waits for the next start.
         let mut state = AppState::new(db.clone(), &config);
-        state.use_saved_storage().unwrap();
+        state.use_saved_settings().unwrap();
         let app = socialreins_brain_laravel::app::front_blocking(state, &config);
         Console {
             s: TestServer::new(app),
@@ -58159,9 +58159,9 @@ mod admin_console {
         let mut state = AppState::new(c.db.clone(), &config);
         assert!(state.media.dir.is_some(), "the environment's disk first");
         state.settings.load(&c.db).await.unwrap();
-        state.use_saved_storage().unwrap();
+        state.use_saved_settings().unwrap();
         assert!(state.media.dir.is_none(), "the saved bucket replaces it");
-        assert!(!state.settings.storage_restart_pending());
+        assert!(!state.settings.restart_pending("storage"));
         c.done().await;
     }
 
@@ -58281,6 +58281,165 @@ mod admin_console {
             .await;
         let stale = save_settings(&c, &admin, json!({"ai.daily_cap": "9"})).await;
         assert_eq!(error_of(&stale), (403, "reauth_required".into()));
+        c.done().await;
+    }
+
+    const STRIPE: [(&str, &str); 7] = [
+        ("billing.enabled", "true"),
+        ("billing.stripe_secret_key", "sk_test_0123456789"),
+        ("billing.stripe_webhook_secret", "whsec_0123456789"),
+        ("billing.price_scheduler", "price_s1"),
+        ("billing.price_scheduler_yearly", "price_s2"),
+        ("billing.price_automation", "price_a1"),
+        ("billing.price_automation_yearly", "price_a2"),
+    ];
+
+    fn stripe() -> Value {
+        Value::Object(
+            STRIPE
+                .iter()
+                .map(|(k, v)| ((*k).into(), json!(v)))
+                .collect(),
+        )
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn the_billing_settings_are_listed_and_a_save_waits_for_a_restart() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        let billing = group_of(&c.get(SETTINGS, &admin).await, "billing");
+        assert_eq!(billing["label"], "Billing");
+        let keys: Vec<&str> = billing["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "billing.enabled",
+                "billing.stripe_secret_key",
+                "billing.stripe_webhook_secret",
+                "billing.price_scheduler",
+                "billing.price_scheduler_yearly",
+                "billing.price_automation",
+                "billing.price_automation_yearly",
+                "billing.price_agency",
+                "billing.price_agency_yearly",
+                "billing.price_x100",
+                "billing.price_x500"
+            ]
+        );
+        for s in billing["settings"].as_array().unwrap() {
+            assert_eq!(s["restart"], true, "{}", s["key"]);
+        }
+        let secrets: Vec<&str> = billing["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["secret"] == true)
+            .map(|s| s["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            secrets,
+            ["billing.stripe_secret_key", "billing.stripe_webhook_secret"]
+        );
+        assert_eq!(
+            setting_of(&billing, "billing.enabled")["env"],
+            "BILLING_ENABLED"
+        );
+        assert_eq!(billing["configured"], false);
+        assert_eq!(billing["restart_pending"], false);
+
+        let saved = save_settings(&c, &admin, stripe()).await;
+        saved.assert_status_ok();
+        assert!(!saved.text().contains("sk_test_0123456789"));
+        assert!(!saved.text().contains("whsec_0123456789"));
+        let billing = group_of(&saved.json::<Value>(), "billing");
+        assert_eq!(
+            setting_of(&billing, "billing.price_scheduler")["value"],
+            "price_s1"
+        );
+        assert_eq!(
+            setting_of(&billing, "billing.stripe_secret_key")["has_value"],
+            true
+        );
+        assert_eq!(
+            billing["configured"], false,
+            "the running server is not billing yet"
+        );
+        assert_eq!(billing["restart_pending"], true);
+
+        let removed = c
+            .req(
+                Method::DELETE,
+                &format!("{SETTINGS}/billing.enabled"),
+                &admin,
+            )
+            .await;
+        removed.assert_status_ok();
+        assert_eq!(
+            group_of(&removed.json::<Value>(), "billing")["restart_pending"],
+            true
+        );
+        save_settings(&c, &admin, json!({"billing.enabled": "true"}))
+            .await
+            .assert_status_ok();
+        let all = c.get(SETTINGS, &admin).await;
+        assert_eq!(group_of(&all, "billing")["restart_pending"], true);
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn billing_settings_saves_are_checked() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        for body in [
+            json!({"billing.enabled": "yes"}),
+            json!({"billing.stripe_secret_key": "pk_live_x"}),
+            json!({"billing.stripe_webhook_secret": "secret"}),
+            json!({"billing.price_scheduler": "prod_x"}),
+            // The Agency plan needs both prices.
+            json!({"billing.price_agency": "price_g1"}),
+            // Two prices cannot be the same.
+            json!({"billing.price_scheduler": "price_same", "billing.price_automation": "price_same"}),
+            json!({"billing.price_x100": "price has space"}),
+        ] {
+            let res = save_settings(&c, &admin, body.clone()).await;
+            assert_eq!(error_of(&res), (422, "invalid_value".into()), "{body}");
+        }
+        let rows =
+            c.db.query_all_raw(sea_orm::Statement::from_string(
+                sea_orm::DbBackend::Postgres,
+                "SELECT key FROM app_settings",
+            ))
+            .await
+            .unwrap();
+        assert!(rows.is_empty(), "a refused save keeps nothing");
+        c.sql("UPDATE sessions SET created_at = now() - interval '11 minutes'")
+            .await;
+        let stale = save_settings(&c, &admin, stripe()).await;
+        assert_eq!(error_of(&stale), (403, "reauth_required".into()));
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn saved_billing_settings_are_used_when_the_server_starts() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        save_settings(&c, &admin, stripe()).await.assert_status_ok();
+        let config = Config::from_env().unwrap();
+        let mut state = AppState::new(c.db.clone(), &config);
+        assert!(!state.billing_enabled && !state.stripe.configured());
+        state.settings.load(&c.db).await.unwrap();
+        state.use_saved_settings().unwrap();
+        assert!(state.billing_enabled);
+        assert!(state.stripe.configured());
+        assert!(!state.settings.restart_pending("billing"));
         c.done().await;
     }
 

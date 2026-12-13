@@ -141,18 +141,25 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Media goes to the bucket saved in the admin console, when one is, in place of the
-    /// environment's store (`settings.rs`). Done once at start, before the state is shared: a
-    /// change takes a restart, as files already stored stay where they are.
-    pub fn use_saved_storage(&mut self) -> Result<(), String> {
-        if self.settings.storage_saved() {
+    /// Settings that only take effect at start are applied once, before the state is shared: media
+    /// goes to the bucket saved in the admin console, when one is, in place of the environment's
+    /// store, and billing follows the saved billing settings (`settings.rs`). Files already
+    /// stored stay where they are, which is why neither changes while running.
+    pub fn use_saved_settings(&mut self) -> Result<(), String> {
+        if self.settings.group_saved("storage") {
             if let Some(params) = self.settings.storage().map_err(str::to_owned)? {
                 self.media.store =
                     crate::config::s3_store(&params, crate::media::STORE_TIMEOUT, None)?;
                 self.media.dir = None;
             }
         }
-        self.settings.storage_started();
+        if self.settings.group_saved("billing") {
+            let mut stripe = self.settings.stripe().map_err(str::to_owned)?;
+            stripe.api_url.clone_from(&self.stripe.api_url);
+            self.stripe = stripe;
+            self.billing_enabled = self.settings.billing_on();
+        }
+        self.settings.mark_started();
         Ok(())
     }
 

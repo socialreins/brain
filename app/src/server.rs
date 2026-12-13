@@ -79,8 +79,8 @@ where
     }
     // A saved bucket replaces the environment's store. When it cannot be built the environment's
     // stays, and the log says so.
-    if let Err(e) = state.use_saved_storage() {
-        tracing::warn!(error = %e, "saved media storage not used");
+    if let Err(e) = state.use_saved_settings() {
+        tracing::warn!(error = %e, "saved storage and billing settings not used");
     }
     if let Err(e) = state.admins.load(&state.db).await {
         tracing::warn!(error = %e, "saved admins not read at start");

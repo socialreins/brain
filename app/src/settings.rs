@@ -37,6 +37,11 @@ pub const GROUPS: &[Group] = &[
         help: "AI writes reply suggestions and automatic replies. Teams can bring their own key; this key is for teams that use the server's.",
     },
     Group {
+        key: "billing",
+        label: "Billing",
+        help: "Only for a server that charges for plans, as socialreins.com does. A server for your own team leaves this empty: nothing is limited or charged. Billing uses Stripe.",
+    },
+    Group {
         key: "storage",
         label: "Media storage",
         help: "Pictures and videos for your posts are kept here while a post publishes. By default they go on the server's own disk. If the server has no persistent disk, or you want them elsewhere, use a bucket from Cloudflare R2, Amazon S3 or any S3-compatible service.",
@@ -103,6 +108,105 @@ pub const DEFS: &[Def] = &[
         secret: false,
         env: "AI_DAILY_CAP",
         restart: false,
+    },
+    Def {
+        key: "billing.enabled",
+        group: "billing",
+        label: "Charge for plans",
+        help: "Type true to limit each team to the plan it pays for (Stripe is then needed). Leave empty for a server where nothing is limited or charged.",
+        secret: false,
+        env: "BILLING_ENABLED",
+        restart: true,
+    },
+    Def {
+        key: "billing.stripe_secret_key",
+        group: "billing",
+        label: "Stripe secret key",
+        help: "In the Stripe dashboard: Developers, API keys. A key that starts with sk_ or rk_.",
+        secret: true,
+        env: "STRIPE_SECRET_KEY",
+        restart: true,
+    },
+    Def {
+        key: "billing.stripe_webhook_secret",
+        group: "billing",
+        label: "Stripe webhook signing secret",
+        help: "Add a webhook endpoint in Stripe that points to your API address followed by /webhooks/stripe, then copy its signing secret (starts with whsec_).",
+        secret: true,
+        env: "STRIPE_WEBHOOK_SECRET",
+        restart: true,
+    },
+    Def {
+        key: "billing.price_scheduler",
+        group: "billing",
+        label: "Scheduler plan, monthly price",
+        help: "The price ID from Stripe's product catalog (starts with price_). Each plan and period needs its own price.",
+        secret: false,
+        env: "STRIPE_PRICE_SCHEDULER",
+        restart: true,
+    },
+    Def {
+        key: "billing.price_scheduler_yearly",
+        group: "billing",
+        label: "Scheduler plan, yearly price",
+        help: "The price ID for the yearly Scheduler price (starts with price_).",
+        secret: false,
+        env: "STRIPE_PRICE_SCHEDULER_YEARLY",
+        restart: true,
+    },
+    Def {
+        key: "billing.price_automation",
+        group: "billing",
+        label: "Automation plan, monthly price",
+        help: "The price ID for the monthly Automation price (starts with price_).",
+        secret: false,
+        env: "STRIPE_PRICE_AUTOMATION",
+        restart: true,
+    },
+    Def {
+        key: "billing.price_automation_yearly",
+        group: "billing",
+        label: "Automation plan, yearly price",
+        help: "The price ID for the yearly Automation price (starts with price_).",
+        secret: false,
+        env: "STRIPE_PRICE_AUTOMATION_YEARLY",
+        restart: true,
+    },
+    Def {
+        key: "billing.price_agency",
+        group: "billing",
+        label: "Agency plan, monthly price",
+        help: "Optional. The Agency plan is offered once both its prices are set (starts with price_).",
+        secret: false,
+        env: "STRIPE_PRICE_AGENCY",
+        restart: true,
+    },
+    Def {
+        key: "billing.price_agency_yearly",
+        group: "billing",
+        label: "Agency plan, yearly price",
+        help: "Optional. The yearly Agency price (starts with price_).",
+        secret: false,
+        env: "STRIPE_PRICE_AGENCY_YEARLY",
+        restart: true,
+    },
+    Def {
+        key: "billing.price_x100",
+        group: "billing",
+        label: "X credits, pack of 100",
+        help: "Optional. A one-time price for 100 X post credits (starts with price_).",
+        secret: false,
+        env: "STRIPE_PRICE_X100",
+        restart: true,
+    },
+    Def {
+        key: "billing.price_x500",
+        group: "billing",
+        label: "X credits, pack of 500",
+        help: "Optional. A one-time price for 500 X post credits (starts with price_).",
+        secret: false,
+        env: "STRIPE_PRICE_X500",
+        restart: true,
     },
     Def {
         key: "storage.s3_bucket",
@@ -180,6 +284,35 @@ impl S3Params {
     }
 }
 
+/// Stripe as the effective billing values make it, or `invalid_value` when they do not hold
+/// together (a key or a price of the wrong shape, an Agency plan with one price, a price used
+/// twice).
+pub fn stripe_from(
+    get: impl Fn(&str) -> Option<String>,
+) -> Result<crate::stripe::Stripe, &'static str> {
+    crate::stripe::Stripe::new(
+        get("billing.stripe_secret_key"),
+        get("billing.stripe_webhook_secret"),
+        [
+            ("scheduler", "month", get("billing.price_scheduler")),
+            ("automation", "month", get("billing.price_automation")),
+            ("scheduler", "year", get("billing.price_scheduler_yearly")),
+            ("automation", "year", get("billing.price_automation_yearly")),
+        ],
+        [
+            ("x100", get("billing.price_x100")),
+            ("x500", get("billing.price_x500")),
+        ],
+    )
+    .and_then(|s| {
+        s.with_agency(
+            get("billing.price_agency"),
+            get("billing.price_agency_yearly"),
+        )
+    })
+    .map_err(|_| "invalid_value")
+}
+
 pub fn def(key: &str) -> Option<&'static Def> {
     DEFS.iter().find(|d| d.key == key)
 }
@@ -235,8 +368,10 @@ struct Inner {
     mailer: Live<Arc<Mailer>>,
     resend_endpoint: String,
     ai: Live<crate::ai::AiOver>,
-    /// The storage settings in force when the server started: a change since needs a restart.
+    /// The storage in force when the server started: a change since needs a restart.
     storage_at_start: Mutex<Option<Option<S3Params>>>,
+    /// The values of every other group with `restart` settings, at start.
+    at_start: Mutex<HashMap<&'static str, Vec<Option<String>>>>,
     lock: tokio::sync::Mutex<()>,
     unreadable: Mutex<HashSet<String>>,
 }
@@ -262,6 +397,7 @@ impl AppSettings {
             resend_endpoint,
             ai,
             storage_at_start: Mutex::new(None),
+            at_start: Mutex::new(HashMap::new()),
             lock: tokio::sync::Mutex::new(()),
             unreadable: Mutex::new(HashSet::new()),
         }))
@@ -288,30 +424,64 @@ impl AppSettings {
         S3Params::from_values(|k| self.get(k).map(|(v, _)| v))
     }
 
-    /// Whether any storage setting is saved here (so the bucket is not only the environment's).
-    pub fn storage_saved(&self) -> bool {
-        let saved = self.0.saved.get();
+    fn group_values(&self, group: &str) -> Vec<Option<String>> {
         DEFS.iter()
-            .any(|d| d.group == "storage" && saved.contains_key(d.key))
+            .filter(|d| d.group == group)
+            .map(|d| self.get(d.key).map(|(v, _)| v))
+            .collect()
     }
 
-    /// Notes the storage in force as the one the server runs with, once it has been built.
-    pub fn storage_started(&self) {
+    /// Notes what is in force as what the server runs with, once it has been built from it.
+    pub fn mark_started(&self) {
         *self
             .0
             .storage_at_start
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(self.storage().ok().flatten());
+        let mut at_start = self.0.at_start.lock().unwrap_or_else(|e| e.into_inner());
+        for g in GROUPS.iter().filter(|g| g.key != "storage") {
+            if DEFS.iter().any(|d| d.group == g.key && d.restart) {
+                at_start.insert(g.key, self.group_values(g.key));
+            }
+        }
     }
 
-    /// Whether the storage settings changed since the server started, so a restart is due.
-    pub fn storage_restart_pending(&self) -> bool {
+    /// Whether the settings of `group` changed since the server started, so a restart is due.
+    /// Storage compares the bucket in use, not every value (a bucket taken away leaves its keys).
+    pub fn restart_pending(&self, group: &str) -> bool {
+        if group == "storage" {
+            return self
+                .0
+                .storage_at_start
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .is_some_and(|at_start| *at_start != self.storage().ok().flatten());
+        }
         self.0
-            .storage_at_start
+            .at_start
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .is_some_and(|at_start| *at_start != self.storage().ok().flatten())
+            .get(group)
+            .is_some_and(|at_start| *at_start != self.group_values(group))
+    }
+
+    /// Whether any setting of `group` is saved here.
+    pub fn group_saved(&self, group: &str) -> bool {
+        let saved = self.0.saved.get();
+        DEFS.iter()
+            .any(|d| d.group == group && saved.contains_key(d.key))
+    }
+
+    /// Whether billing is on in the values in force.
+    pub fn billing_on(&self) -> bool {
+        self.get("billing.enabled")
+            .is_some_and(|(v, _)| v == "true")
+    }
+
+    /// Stripe as the values in force make it.
+    pub fn stripe(&self) -> Result<crate::stripe::Stripe, &'static str> {
+        stripe_from(|k| self.get(k).map(|(v, _)| v))
     }
 
     /// The mail provider in force: `resend`, `smtp` or `log`.
@@ -519,6 +689,7 @@ impl AppSettings {
         let get = |k: &str| Self::get_in(saved, &self.0.env, k).map(|(v, _)| v);
         self.build_mail(get).map_err(SaveError::Invalid)?;
         S3Params::from_values(get).map_err(SaveError::Invalid)?;
+        stripe_from(get).map_err(SaveError::Invalid)?;
         Ok(())
     }
 }
@@ -545,6 +716,11 @@ fn check(def: &Def, value: &str) -> Result<(), SaveError> {
                 && (value.starts_with("smtp://") || value.starts_with("smtps://"))
         }
         "mail.from" => crate::mail::valid_from(value),
+        "billing.enabled" => value == "true" || value == "false",
+        "billing.stripe_secret_key" | "billing.stripe_webhook_secret" => {
+            !value.contains(char::is_whitespace)
+        }
+        k if k.starts_with("billing.price_") => !value.contains(char::is_whitespace),
         "ai.anthropic_api_key" => !value.contains(char::is_whitespace),
         "ai.daily_cap" => value
             .parse::<i64>()

@@ -1458,14 +1458,14 @@ pub struct ServerSettingGroup {
     pub label: String,
     pub help: String,
     /// The email group: a mail provider is set up (not the log). The AI group: the server has a
-    /// key of its own.
+    /// key of its own. The billing group: the running server charges for plans.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub configured: Option<bool>,
     /// The email group: `resend`, `smtp` or `log`. The storage group: `bucket` or `disk`, what
     /// the running server uses.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
-    /// The storage group only: the settings changed since the server started, so a restart is due.
+    /// A group with settings that need a restart: they changed since the server started.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restart_pending: Option<bool>,
     pub settings: Vec<ServerSetting>,
@@ -1489,7 +1489,11 @@ fn server_settings(app: &AppState) -> ServerSettings {
                 configured: if email {
                     Some(app.settings.mail_provider() != "log")
                 } else {
-                    (g.key == "ai").then(|| app.ai.key().is_some())
+                    match g.key {
+                        "ai" => Some(app.ai.key().is_some()),
+                        "billing" => Some(app.billing_enabled && app.stripe.configured()),
+                        _ => None,
+                    }
                 },
                 provider: if email {
                     Some(app.settings.mail_provider().to_owned())
@@ -1503,7 +1507,10 @@ fn server_settings(app: &AppState) -> ServerSettings {
                         .to_owned()
                     })
                 },
-                restart_pending: storage.then(|| app.settings.storage_restart_pending()),
+                restart_pending: settings::DEFS
+                    .iter()
+                    .any(|d| d.group == g.key && d.restart)
+                    .then(|| app.settings.restart_pending(g.key)),
                 settings: app
                     .settings
                     .statuses(g.key)
