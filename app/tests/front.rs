@@ -464,6 +464,12 @@ async fn the_table_is_what_this_file_expects() {
     let mut in_table: Vec<String> = app::controllers::table::moved()
         .iter()
         .map(|r| format!("{} {}", r.method, filled(r.path)))
+        // The areas that have moved to Laravel's layout list their routes in `routes` (decision 0051).
+        .chain(
+            app::routes::all()
+                .into_iter()
+                .map(|(method, path)| format!("{method} {}", filled(path))),
+        )
         .collect();
     let mut expected: Vec<String> = TABLE_ROUTES
         .iter()

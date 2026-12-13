@@ -59,6 +59,28 @@ pub fn configure(state: AppState, brain_url: &str) -> ApplicationBuilder {
         .with_routing(|routing, _| {
             routing.routes(moved::routes);
         })
+        // Brain answers a failure in its own JSON, never Laravel's error page: a panic in a handler is
+        // `{"error": "internal_error"}` (what `Route::call` has always answered), any other failure of
+        // the framework `{"error": "internal"}`. A route in the old table catches its panic itself.
+        .with_errors(|errors, _| {
+            errors.respond(|response, error, _request| {
+                if error.status() != StatusCode::INTERNAL_SERVER_ERROR {
+                    return response;
+                }
+                let code = if error.to_string().starts_with("panic") {
+                    "internal_error"
+                } else {
+                    "internal"
+                };
+                laravel::http::Response::from_http(
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        axum::Json(serde_json::json!({ "error": code })),
+                    )
+                        .into_response(),
+                )
+            });
+        })
 }
 
 /// Brain's router: Laravel answers every route, and a path or method it has no route for gets a bare

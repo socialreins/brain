@@ -5,10 +5,7 @@
 use std::time::{Duration as StdDuration, Instant};
 
 use axum::{
-    extract::{
-        rejection::{JsonRejection, QueryRejection},
-        FromRequest, Query, Request, State,
-    },
+    extract::{rejection::QueryRejection, FromRequest, Query, Request, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -84,22 +81,8 @@ pub struct Error {
     pub error: String,
 }
 
-pub(crate) type Reply = (StatusCode, Json<serde_json::Value>);
-
-pub(crate) fn error(status: StatusCode, code: &str) -> Reply {
-    (status, Json(serde_json::json!({"error": code})))
-}
-
-/// A body axum could not read as `NewSignup`, as a JSON error instead of axum's plain text.
-pub(crate) fn rejected(r: &JsonRejection) -> Reply {
-    let code = match r {
-        JsonRejection::JsonSyntaxError(_) => "invalid_json",
-        JsonRejection::MissingJsonContentType(_) => "unsupported_media_type",
-        _ if r.status() == StatusCode::PAYLOAD_TOO_LARGE => "payload_too_large",
-        _ => "invalid_body",
-    };
-    error(r.status(), code)
-}
+// Brain's JSON answers live in `http::reply` (decision 0051); the controllers not moved yet reach them from here.
+pub(crate) use crate::http::reply::{error, rejected, Reply};
 
 /// `200 {"status":"ok","name_token":...}` for a new email and a known one alike. A new or unverified email gets a
 /// confirmation link by email, at most once an hour, 20 a day per IP and 500 a day overall; the mail goes

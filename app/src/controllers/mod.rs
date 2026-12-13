@@ -17,7 +17,6 @@ pub mod bio;
 pub mod broadcasts;
 pub mod chat_channels;
 pub mod connections;
-pub mod contact;
 pub mod contacts;
 pub mod feeds;
 pub mod google;
@@ -103,7 +102,7 @@ const MAX_PASSKEY_BODY_BYTES: usize = 16 * 1024;
 const MAX_ADMIN_BODY_BYTES: usize = 16 * 1024;
 const MAX_AUTOMATION_BODY_BYTES: usize = 32 * 1024;
 /// A contact message, or a draft for AI writing help, of 5000 characters can pass 4 KiB.
-const MAX_CONTACT_BODY_BYTES: usize = 32 * 1024;
+pub(crate) const MAX_CONTACT_BODY_BYTES: usize = 32 * 1024;
 /// A post group carries a body and media per platform, a post a thread of up to 26 posts;
 /// `/mcp` takes the same.
 pub(crate) const MAX_GROUP_BODY_BYTES: usize = 64 * 1024;
@@ -129,9 +128,11 @@ fn api() -> OpenApiRouter<AppState> {
     doc.info.description = None;
     doc.info.license = None;
     OpenApiRouter::with_openapi(doc)
+        .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::Documented::openapi(),
+        ))
         .merge(waitlist::api())
         .merge(admin::api())
-        .merge(contact::api())
         .merge(account::api())
         .merge(teams::api())
         .merge(team_slugs::api())
@@ -209,7 +210,9 @@ fn logged_path(path: &str) -> &str {
 
 /// A handler that panicked: logged as an error and answered with a 500 (without this the
 /// connection just drops and the edge shows its own 502 page).
-fn panic_response(panic: Box<dyn std::any::Any + Send + 'static>) -> axum::response::Response {
+pub(crate) fn panic_response(
+    panic: Box<dyn std::any::Any + Send + 'static>,
+) -> axum::response::Response {
     let what = panic
         .downcast_ref::<&str>()
         .map(|s| (*s).to_owned())

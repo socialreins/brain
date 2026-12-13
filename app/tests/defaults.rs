@@ -165,3 +165,80 @@ async fn a_panicking_handler_answers_brains_500() {
         );
     }
 }
+
+// The flow of a route in Laravel's layout (`http::middleware::flow`, decision 0051) must give a
+// handler what `Route::call` gave the old ones: a panic as brain's 500, the `/v1` prefix stripped, and
+// the route's own body limit for `http::request::json`.
+
+async fn boom_native() -> Response {
+    panic!("boom")
+}
+
+async fn path_seen(uri: axum::http::Uri) -> String {
+    uri.path().to_owned()
+}
+
+async fn read_json(request: Request) -> Response {
+    use axum::response::IntoResponse;
+    match app::http::request::json::<serde_json::Value>(request).await {
+        Ok(value) => axum::Json(value).into_response(),
+        Err(reply) => reply.into_response(),
+    }
+}
+
+fn native_routes(route: &mut laravel::routing::Router) {
+    use app::http::middleware::flow::{body_limit, flow, Flow};
+    route
+        .get("/v1/boom", boom_native)
+        .middleware(flow(Flow::V1));
+    route
+        .get("/plain-boom", boom_native)
+        .middleware(flow(Flow::Plain));
+    route.get("/v1/where", path_seen).middleware(flow(Flow::V1));
+    route.get("/where", path_seen).middleware(flow(Flow::Plain));
+    route
+        .post("/v1/json", read_json)
+        .middleware(body_limit(64))
+        .middleware(flow(Flow::V1));
+}
+
+#[tokio::test]
+async fn a_native_route_that_panics_answers_brains_500() {
+    let s = laravel_with(native_routes).await;
+    for path in ["/v1/boom", "/plain-boom"] {
+        let res = s.get(path).await;
+        assert_eq!(
+            res.status_code(),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "{path}"
+        );
+        res.assert_text(r#"{"error":"internal_error"}"#);
+    }
+}
+
+#[tokio::test]
+async fn a_native_v1_route_sees_the_path_without_the_prefix() {
+    let s = laravel_with(native_routes).await;
+    s.get("/v1/where").await.assert_text("/where");
+    s.get("/where").await.assert_text("/where");
+}
+
+#[tokio::test]
+async fn a_native_route_has_its_own_body_limit() {
+    let s = laravel_with(native_routes).await;
+    let small = s
+        .post("/v1/json")
+        .content_type("application/json")
+        .bytes(br#"{"a":1}"#.to_vec().into())
+        .await;
+    small.assert_status_ok();
+    small.assert_text(r#"{"a":1}"#);
+    let big = format!(r#"{{"a":"{}"}}"#, "x".repeat(200));
+    let res = s
+        .post("/v1/json")
+        .content_type("application/json")
+        .bytes(big.into_bytes().into())
+        .await;
+    assert_eq!(res.status_code(), StatusCode::PAYLOAD_TOO_LARGE);
+    res.assert_text(r#"{"error":"payload_too_large"}"#);
+}

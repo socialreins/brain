@@ -55,7 +55,7 @@ pub fn all() -> Vec<(String, &'static str)> {
     let tables = table::moved()
         .into_iter()
         .map(|r| (r.method.as_str().to_owned(), r.path));
-    hand.chain(tables).collect()
+    hand.chain(tables).chain(crate::routes::all()).collect()
 }
 
 /// A route from a controller's table: Laravel routes it, the controller's handler answers it.
@@ -77,6 +77,7 @@ pub fn routes(route: &mut Router) {
     for moved in table::moved() {
         register(route, moved);
     }
+    crate::routes::register(route);
     route.get("/health", health);
     route.get("/version", version);
     route.get("/robots.txt", robots);

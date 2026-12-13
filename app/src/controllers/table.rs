@@ -10,13 +10,14 @@ use std::{convert::Infallible, future::Future, panic::AssertUnwindSafe, pin::Pin
 use axum::{
     extract::{DefaultBodyLimit, Request},
     handler::Handler,
-    http::{Method, Uri},
+    http::Method,
     response::Response,
 };
 use futures_util::FutureExt;
 use tower::{service_fn, ServiceBuilder, ServiceExt as _};
 
 use super::{idempotency, panic_response};
+use crate::http::middleware::flow::strip_prefix;
 use crate::state::AppState;
 
 type Call =
@@ -166,24 +167,6 @@ impl Route {
     }
 }
 
-/// The request as a router nested under `prefix` hands it to its routes: the path without the prefix.
-fn strip_prefix(req: Request, prefix: &str) -> Request {
-    let (mut parts, body) = req.into_parts();
-    if let Some(rest) = parts.uri.path().strip_prefix(prefix) {
-        let rest = if rest.is_empty() { "/" } else { rest };
-        let path_and_query = match parts.uri.query() {
-            Some(query) => format!("{rest}?{query}"),
-            None => rest.to_owned(),
-        };
-        let mut uri = parts.uri.clone().into_parts();
-        uri.path_and_query = path_and_query.parse().ok();
-        if let Ok(uri) = Uri::from_parts(uri) {
-            parts.uri = uri;
-        }
-    }
-    Request::from_parts(parts, body)
-}
-
 /// Every moved route, in the order the controllers list them.
 pub fn moved() -> Vec<Route> {
     [
@@ -229,7 +212,6 @@ pub fn moved() -> Vec<Route> {
         super::waitlist::table(),
         super::account::table(),
         super::api_tokens::table(),
-        super::contact::table(),
         super::stripe::table(),
         super::ai_compose::table(),
         super::telegram::table(),
