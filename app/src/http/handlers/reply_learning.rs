@@ -1439,7 +1439,7 @@ pub async fn make_rule(
             check: None,
             recognised: false,
         });
-        let rules = match reply_setup::rules_from(input) {
+        let rules = match crate::http::requests::reply_setup::rules_from(input) {
             Ok(r) => r,
             Err(code) => return Ok(Err(code)),
         };
