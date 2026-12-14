@@ -43,6 +43,7 @@ pub fn configure(state: AppState, config: &Config) -> ApplicationBuilder {
             config.database_idle_in_transaction_timeout.to_string(),
         )
         .with_services(move |app| {
+            crate::providers::register(app, &state);
             app.instance(state.detached());
         })
         // brain is reached by many names (Railway's health check, the private network, a self-hoster's

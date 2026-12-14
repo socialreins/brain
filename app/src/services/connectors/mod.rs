@@ -11,6 +11,87 @@ pub mod tiktok;
 pub mod x;
 pub mod youtube;
 
+use crate::config::Config;
+use crate::services::provider_apps::{Live, ProviderApps, Wiring};
+
+/// Every provider an account can be connected to, built once from the configuration and
+/// registered in the container (`providers::connectors`). The apps saved in the admin console are
+/// applied to them while the server runs (`provider_apps`).
+#[derive(Clone)]
+pub struct Connectors {
+    pub bluesky: bluesky::Bluesky,
+    /// Google sign-in: the Google app, which the admin console can swap while the server runs.
+    pub google: Live<Option<google::Google>>,
+    /// The apps saved in the admin console, applied to the connectors (`provider_apps.rs`).
+    pub provider_apps: ProviderApps,
+    pub threads: threads::Threads,
+    pub linkedin: linkedin::LinkedIn,
+    pub youtube: youtube::YouTube,
+    pub x: x::X,
+    pub tiktok: tiktok::TikTok,
+    pub telegram: telegram::Telegram,
+    pub pinterest: pinterest::Pinterest,
+    pub mastodon: mastodon::Mastodon,
+    /// The Meta app for connecting, and its two publishers.
+    pub meta: meta::Meta,
+    pub facebook: meta::Facebook,
+    pub instagram: meta::Instagram,
+}
+
+impl Connectors {
+    pub fn new(config: &Config) -> Self {
+        let google = Live::new(config.google.clone());
+        let provider_apps = ProviderApps::new(
+            config.cipher.clone(),
+            Wiring {
+                meta: (config.meta.app_cell(), config.meta.webhook_cell()),
+                threads: (config.threads.app_cell(), config.threads.webhook_cell()),
+                linkedin: config.linkedin.app_cell(),
+                x: config.x.app_cell(),
+                tiktok: config.tiktok.app_cell(),
+                pinterest: config.pinterest.app_cell(),
+                youtube: config.youtube.app_cell(),
+                google: google.clone(),
+            },
+        );
+        Self {
+            bluesky: config.bluesky.clone(),
+            google,
+            provider_apps,
+            threads: config.threads.clone(),
+            linkedin: config.linkedin.clone(),
+            youtube: config.youtube.clone(),
+            x: config.x.clone(),
+            tiktok: config.tiktok.clone(),
+            telegram: config.telegram.clone(),
+            pinterest: config.pinterest.clone(),
+            mastodon: config.mastodon.clone(),
+            meta: config.meta.clone(),
+            facebook: meta::Facebook(config.meta.clone()),
+            instagram: meta::Instagram(config.meta.clone()),
+        }
+    }
+
+    /// Every provider and whether an account of it can be connected now: Bluesky, Mastodon
+    /// (registered on each server as it is first connected) and Telegram (the team's own bot)
+    /// always, the others once their app is set up, from the environment or the admin console
+    /// (`provider_apps`), so this follows a save at once.
+    pub fn providers(&self) -> Vec<(&'static str, bool)> {
+        vec![
+            ("bluesky", true),
+            ("meta", self.meta.configured()),
+            ("threads", self.threads.configured()),
+            ("linkedin", self.linkedin.configured()),
+            ("x", self.x.configured()),
+            ("tiktok", self.tiktok.configured()),
+            ("youtube", self.youtube.configured()),
+            ("pinterest", self.pinterest.configured()),
+            ("mastodon", true),
+            ("telegram", true),
+        ]
+    }
+}
+
 tokio::task_local! {
     /// The slots the target publishing in this task holds (`publish::publish_target_held`).
     pub static SLOTS: std::sync::Arc<Slots>;

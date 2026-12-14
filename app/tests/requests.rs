@@ -7563,7 +7563,7 @@ mod teams {
                 .await;
                 // A running upload counts the most it may take, so a nearly full team waits: past
                 // the budget the answer is 413 with the numbers, and the file is not stored.
-                let budget = state.team_storage_bytes;
+                let budget = state.site.team_storage_bytes;
                 run(format!(
                     "UPDATE media_uploads SET size = {} WHERE url = '{url}'",
                     budget - 1000
@@ -12619,7 +12619,7 @@ mod teams {
                     use chrono::TimeZone;
                     let (s, db, state) = on_mock().await;
                     let (mut state, seen) = mail_to_fake(&state).await;
-                    state.admin_emails = vec!["ops@example.com".into()];
+                    state.site.admin_emails = vec!["ops@example.com".into()];
                     let (cookie, team_id, _) = owner_with_account(&s, &db).await;
                     let set = default_set(&db, &team_id).await.to_string();
                     // A clean slate for what the digest reads (08:30 in Dhaka is 02:30 UTC).
@@ -12847,7 +12847,7 @@ mod teams {
                     exec(&db, "DELETE FROM credit_takebacks".into()).await;
 
                     // No admin address: logged, nothing sent, the day is done.
-                    state.admin_emails = vec![];
+                    state.site.admin_emails = vec![];
                     assert_eq!(run(&state, sat).await.unwrap(), Outcome::NoAdmins);
                     assert_eq!(run(&state, sat).await.unwrap(), Outcome::Done);
                     assert_eq!(digests().len(), 4);
@@ -23865,7 +23865,7 @@ mod teams {
                 async fn posts_stop_when_the_plan_ends() {
                     use app::services::billing::{self, Kind};
                     let (s, db, mut state, _, mock, cookie, team_id, set) = team().await;
-                    state.billing_enabled = true;
+                    state.site.billing_enabled = true;
                     let team: uuid::Uuid = team_id.parse().unwrap();
                     billing::grant(&db, team, Kind::X, 5, "test", None)
                         .await
@@ -23917,7 +23917,7 @@ mod teams {
                 async fn x_posts_spend_credits_when_billing_is_on() {
                     use app::services::billing::{self, Kind};
                     let (s, db, mut state, _, mock, cookie, team_id, set) = team().await;
-                    state.billing_enabled = true;
+                    state.site.billing_enabled = true;
                     let team: uuid::Uuid = team_id.parse().unwrap();
                     on_plan(&db, team, "active").await;
                     let before = mock.tweets.lock().unwrap().len();
@@ -23984,7 +23984,7 @@ mod teams {
                 async fn credits_for_x_posts_that_failed_come_back() {
                     use app::services::billing::{self, Kind};
                     let (s, db, mut state, _, _, cookie, team_id, set) = team().await;
-                    state.billing_enabled = true;
+                    state.site.billing_enabled = true;
                     let team: uuid::Uuid = team_id.parse().unwrap();
                     on_plan(&db, team, "active").await;
                     billing::grant(&db, team, Kind::X, 6, "test", None)
@@ -24015,7 +24015,7 @@ mod teams {
                     use app::services::billing::{self, Kind};
                     use futures_util::FutureExt;
                     let (s, db, mut state, _, mock, cookie, team_id, set) = team().await;
-                    state.billing_enabled = true;
+                    state.site.billing_enabled = true;
                     let team: uuid::Uuid = team_id.parse().unwrap();
                     on_plan(&db, team, "active").await;
                     billing::grant(&db, team, Kind::X, 3, "test", None)
@@ -24076,7 +24076,7 @@ mod teams {
                 async fn the_last_x_credit_pays_for_one_post_even_when_posts_are_due_together() {
                     use app::services::billing::{self, Kind};
                     let (s, db, mut state, _, mock, cookie, team_id, set) = team().await;
-                    state.billing_enabled = true;
+                    state.site.billing_enabled = true;
                     let team: uuid::Uuid = team_id.parse().unwrap();
                     on_plan(&db, team, "active").await;
                     billing::grant(&db, team, Kind::X, 1, "test", None)
@@ -27647,7 +27647,7 @@ mod teams {
                         .into_iter()
                         .find(|(path, _)| path == "101/messages")
                         .unwrap();
-                    let address = format!("{}/p/{code}", state.web_url);
+                    let address = format!("{}/p/{code}", state.site.web_url);
                     assert_eq!(
                         dm.1["message"],
                         json!({"text": format!("details: {address}")}).to_string()
@@ -34143,7 +34143,7 @@ mod teams {
                 assert_eq!(got.len(), 1);
                 assert_eq!(got[0]["status"], "sent", "{got:?}");
                 let sent = SENT.lock().unwrap().clone();
-                let address = format!("{}/p/{code}", state.web_url);
+                let address = format!("{}/p/{code}", state.site.web_url);
                 let message = &sent.last().unwrap()["message"];
                 assert_eq!(message["text"], format!("Fan d1, details: {address}"));
                 // The address is a link, unlike what `{name}` fills in.
@@ -36769,7 +36769,7 @@ mod teams {
             async fn a_read_that_stops_early_carries_on_next_tick_without_loss_or_repeats() {
                 let (s, db, mut state) = on_mock().await;
                 // No time at all: one page and one conversation a tick.
-                state.bluesky.inbox_budget = std::time::Duration::ZERO;
+                state.connectors.bluesky.inbox_budget = std::time::Duration::ZERO;
                 let (_, team_id, account, me) = owner(&s, &db).await;
                 let (a, b, c) = (at(100), at(10), at(50));
                 set_inbox(
@@ -36822,7 +36822,7 @@ mod teams {
             #[serial]
             async fn a_refused_saved_page_starts_the_read_over() {
                 let (s, db, mut state) = on_mock().await;
-                state.bluesky.inbox_budget = std::time::Duration::ZERO;
+                state.connectors.bluesky.inbox_budget = std::time::Duration::ZERO;
                 let (_, team_id, account, me) = owner(&s, &db).await;
                 let notes: Vec<Value> = (1..=5)
                     .map(|i| {
@@ -37759,7 +37759,7 @@ mod teams {
             #[serial]
             async fn a_slow_account_is_read_for_its_time_and_the_rest_next_tick() {
                 let (s, db, mut state) = on_mock().await;
-                state.bluesky.inbox_budget = std::time::Duration::from_millis(800);
+                state.connectors.bluesky.inbox_budget = std::time::Duration::from_millis(800);
                 let (_, team_id, account, me) = owner(&s, &db).await;
                 let notes: Vec<Value> = (1..=12)
                     .map(|i| {
@@ -40611,7 +40611,7 @@ mod teams {
                 config.bluesky.allow_insecure_pds = true;
                 let db = app::connect(&config).await.expect("database reachable");
                 let mut state = AppState::new(db.clone(), &config);
-                state.api_token_limiter =
+                state.limiters.api_token =
                     Arc::new(RateLimiter::per_minute("api-token", per_minute));
                 let app = app::bootstrap::front_blocking(state.clone(), &config);
                 (TestServer::new(app), db, state)
@@ -42637,7 +42637,7 @@ mod teams {
                         let one_click = mail["headers"]["List-Unsubscribe"].as_str().unwrap();
                         let link = format!(
                             "<{}/v1/public/newsletter/unsubscribe?token=",
-                            b.state.brain_url
+                            b.state.site.brain_url
                         );
                         assert!(one_click.starts_with(&link) && one_click.ends_with('>'));
                         assert_eq!(
@@ -42646,7 +42646,7 @@ mod teams {
                         );
                         let page = format!(
                             "{}/newsletter/unsubscribe?token={}",
-                            b.state.web_url,
+                            b.state.site.web_url,
                             token_in(one_click)
                         );
                         let text = mail["text"].as_str().unwrap();
@@ -43176,8 +43176,10 @@ mod teams {
                             assert_eq!(mail["subject"], "News");
                             let header = mail["headers"]["List-Unsubscribe"].as_str().unwrap();
                             let token = token_in(header);
-                            let page =
-                                format!("{}/newsletter/unsubscribe?token={token}", b.state.web_url);
+                            let page = format!(
+                                "{}/newsletter/unsubscribe?token={token}",
+                                b.state.site.web_url
+                            );
                             assert!(mail["text"].as_str().unwrap().contains(&page));
                             token
                         };
@@ -57690,14 +57692,22 @@ mod admin_console {
         config.x = app_x("env-id", "env-secret");
         let other = AppState::new(c.db.clone(), &config);
         let x_id = |state: &AppState| {
-            let url = state.x.authorize_url("http://r.test/cb", "s", "c", false);
+            let url = state
+                .connectors
+                .x
+                .authorize_url("http://r.test/cb", "s", "c", false);
             reqwest::Url::parse(&url.expect("X is set up"))
                 .unwrap()
                 .query_pairs()
                 .find(|(k, _)| k == "client_id")
                 .map(|(_, v)| v.into_owned())
         };
-        other.provider_apps.load(&other.db).await.unwrap();
+        other
+            .connectors
+            .provider_apps
+            .load(&other.db)
+            .await
+            .unwrap();
         assert_eq!(
             x_id(&other).as_deref(),
             Some("env-id"),
@@ -57719,13 +57729,18 @@ mod admin_console {
         }
         // Until its refresh it still holds the old values.
         assert_eq!(x_id(&other).as_deref(), Some("env-id"));
-        assert!(!other.meta.configured() && other.google.get().is_none());
-        other.provider_apps.load(&other.db).await.unwrap();
+        assert!(!other.connectors.meta.configured() && other.connectors.google.get().is_none());
+        other
+            .connectors
+            .provider_apps
+            .load(&other.db)
+            .await
+            .unwrap();
         assert_eq!(x_id(&other).as_deref(), Some("saved-id"));
-        assert!(other.meta.configured());
-        assert_eq!(other.meta.verify_token().as_deref(), Some("tok"));
-        assert_eq!(other.google.get().unwrap().client_id, "g");
-        assert!(other.youtube.configured());
+        assert!(other.connectors.meta.configured());
+        assert_eq!(other.connectors.meta.verify_token().as_deref(), Some("tok"));
+        assert_eq!(other.connectors.google.get().unwrap().client_id, "g");
+        assert!(other.connectors.youtube.configured());
 
         // A removal elsewhere puts the environment back, and turns the rest off.
         for provider in ["x", "meta", "google"] {
@@ -57734,10 +57749,17 @@ mod admin_console {
                 .await;
             res.assert_status_ok();
         }
-        other.provider_apps.load(&other.db).await.unwrap();
+        other
+            .connectors
+            .provider_apps
+            .load(&other.db)
+            .await
+            .unwrap();
         assert_eq!(x_id(&other).as_deref(), Some("env-id"));
-        assert!(!other.meta.configured() && other.meta.verify_token().is_none());
-        assert!(other.google.get().is_none() && !other.youtube.configured());
+        assert!(
+            !other.connectors.meta.configured() && other.connectors.meta.verify_token().is_none()
+        );
+        assert!(other.connectors.google.get().is_none() && !other.connectors.youtube.configured());
 
         // A saved row this process cannot open (another ENCRYPTION_KEY) never breaks it: the
         // server's settings stay in force, and the console still lists the row as saved.
@@ -57751,7 +57773,12 @@ mod admin_console {
         .assert_status_ok();
         c.sql("UPDATE provider_apps SET client_secret = '\\x00'")
             .await;
-        other.provider_apps.load(&other.db).await.unwrap();
+        other
+            .connectors
+            .provider_apps
+            .load(&other.db)
+            .await
+            .unwrap();
         assert_eq!(x_id(&other).as_deref(), Some("env-id"));
         assert_eq!(app_of(&c.get(APPS, &admin).await, "x")["source"], "saved");
         c.done().await;
@@ -58494,10 +58521,10 @@ mod admin_console {
         save_settings(&c, &admin, stripe()).await.assert_status_ok();
         let config = Config::from_env().unwrap();
         let mut state = AppState::new(c.db.clone(), &config);
-        assert!(!state.billing_enabled && !state.stripe.configured());
+        assert!(!state.site.billing_enabled && !state.stripe.configured());
         state.settings.load(&c.db).await.unwrap();
         state.use_saved_settings().unwrap();
-        assert!(state.billing_enabled);
+        assert!(state.site.billing_enabled);
         assert!(state.stripe.configured());
         assert!(!state.settings.restart_pending("billing"));
         c.done().await;
@@ -58586,11 +58613,11 @@ mod admin_console {
         .assert_status_ok();
         let config = Config::from_env().unwrap();
         let mut state = AppState::new(c.db.clone(), &config);
-        assert!(state.turnstile.is_none() && state.contact_to.is_none());
+        assert!(state.site.turnstile.is_none() && state.site.contact_to.is_none());
         state.settings.load(&c.db).await.unwrap();
         state.use_saved_settings().unwrap();
-        assert_eq!(state.turnstile.as_ref().unwrap().site_key, "0x4AAA");
-        assert_eq!(state.contact_to.as_deref(), Some("help@example.com"));
+        assert_eq!(state.site.turnstile.as_ref().unwrap().site_key, "0x4AAA");
+        assert_eq!(state.site.contact_to.as_deref(), Some("help@example.com"));
         assert!(!state.settings.restart_pending("site"));
         c.done().await;
     }

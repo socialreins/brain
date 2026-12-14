@@ -245,7 +245,7 @@ pub async fn teams(
     let found = async {
         let count = "SELECT count(*) AS n FROM teams t WHERE t.name ILIKE $1";
         let total = total(&app, count, &pattern).await?;
-        let default = app.team_storage_bytes;
+        let default = app.site.team_storage_bytes;
         let values = [pattern.into(), limit.into(), offset.into(), default.into()];
         let rows = app.db.query_all_raw(stmt(TEAMS, values)).await?;
         let teams = rows
@@ -286,10 +286,10 @@ async fn send_invite(app: &AppState, email: &str) -> Result<(), String> {
          3. Connect a social account, then write a post and publish or schedule it.\n\n\
          Create my account:\n\n{}/signup\n\n\
          If you did not join the waitlist, ignore this email.\n",
-        app.web_url
+        app.site.web_url
     );
     app.mailer
-        .send(email, INVITE_SUBJECT, text, &app.web_url)
+        .send(email, INVITE_SUBJECT, text, &app.site.web_url)
         .await
 }
 
@@ -906,7 +906,7 @@ fn social_app(app: &AppState, s: Status) -> SocialApp {
         .network
         .callbacks
         .iter()
-        .map(|c| format!("{}{c}", app.brain_url))
+        .map(|c| format!("{}{c}", app.site.brain_url))
         .collect();
     SocialApp {
         provider: s.network.key.into(),
@@ -947,7 +947,7 @@ fn social_app_error(e: SaveError, what: &str) -> Response {
     responses((status = 200, body = [SocialApp]), (status = 401, body = Error),
         (status = 403, body = Error), (status = 500, body = Error)))]
 pub async fn social_apps(Old(State(app)): Old<State<AppState>>, Old(_): Old<Admin>) -> Response {
-    match app.provider_apps.statuses(&app.db).await {
+    match app.connectors.provider_apps.statuses(&app.db).await {
         Ok(list) => Json(
             list.into_iter()
                 .map(|s| social_app(&app, s))
@@ -985,6 +985,7 @@ pub async fn save_social_app(
         extra: body.extra,
     };
     match app
+        .connectors
         .provider_apps
         .save(&app.db, &provider, current.0.id, input)
         .await
@@ -1013,7 +1014,12 @@ pub async fn remove_social_app(
     if !current.recent() {
         return reply(StatusCode::FORBIDDEN, "reauth_required");
     }
-    match app.provider_apps.remove(&app.db, &provider).await {
+    match app
+        .connectors
+        .provider_apps
+        .remove(&app.db, &provider)
+        .await
+    {
         Ok(status) => {
             tracing::info!(admin = %current.0.email, provider, "social app removed");
             Json(social_app(&app, status)).into_response()
@@ -1125,8 +1131,8 @@ fn server_settings(app: &AppState) -> ServerSettings {
                 } else {
                     match g.key {
                         "ai" => Some(app.ai.key().is_some()),
-                        "billing" => Some(app.billing_enabled && app.stripe.configured()),
-                        "site" => Some(app.turnstile.is_some()),
+                        "billing" => Some(app.site.billing_enabled && app.stripe.configured()),
+                        "site" => Some(app.site.turnstile.is_some()),
                         _ => None,
                     }
                 },
@@ -1271,7 +1277,7 @@ pub async fn send_test_mail(
         .to_owned();
     match app
         .mailer
-        .send(&to, "SocialReins test email", text, &app.web_url)
+        .send(&to, "SocialReins test email", text, &app.site.web_url)
         .await
     {
         Ok(()) => Json(TestMailSent { ok: true }).into_response(),
@@ -1366,7 +1372,7 @@ pub async fn storage_budget(
                 "SELECT (SELECT coalesce(sum(size), 0)::bigint FROM media_uploads \
                     WHERE team_id = $1) AS used, \
                  coalesce(storage_budget_bytes, $2::bigint) AS budget FROM teams WHERE id = $1",
-                [id.into(), app.team_storage_bytes.into()],
+                [id.into(), app.site.team_storage_bytes.into()],
             ))
             .await?
             .ok_or_else(|| DbErr::Custom("team went away".into()))?;

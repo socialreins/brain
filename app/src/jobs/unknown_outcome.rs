@@ -125,6 +125,7 @@ async fn tick_in_scope(app: &AppState) -> Result<(u64, u64), DbErr> {
             continue;
         };
         let posts = match app
+            .connectors
             .threads
             .posts_between(&acc.external_id, &token, window)
             .await

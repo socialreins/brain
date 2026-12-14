@@ -166,10 +166,10 @@ async fn billing_off_keeps_the_same_limits() {
     let two = AppState::new(db.clone(), &config);
     let user = Uuid::now_v7();
     for _ in 0..10 {
-        assert!(one.invitation_limiter.hit(&db, user).await);
+        assert!(one.limiters.invitation.hit(&db, user).await);
     }
     assert!(
-        !two.invitation_limiter.hit(&db, user).await,
+        !two.limiters.invitation.hit(&db, user).await,
         "the 10 a minute invitation limit is unchanged and shared"
     );
     let stmt = Statement::from_sql_and_values(

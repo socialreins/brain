@@ -268,7 +268,7 @@ pub async fn show(
             .get()
             .await
             .map_err(db_err)?;
-        let recent = items_json(&app.db, rows, app.meta.human_agent).await?;
+        let recent = items_json(&app.db, rows, app.connectors.meta.human_agent).await?;
         Ok::<_, DbErr>(Some(ContactDetail { contact, recent }))
     };
     match found.await {
@@ -421,7 +421,7 @@ async fn import_rows(
     team: Uuid,
     rows: Vec<ImportRow>,
 ) -> Result<Result<ImportSummary, Response>, DbErr> {
-    let limits = billing::limits_of(app.billing_enabled, &app.db, team).await?;
+    let limits = billing::limits_of(app.site.billing_enabled, &app.db, team).await?;
     let txn = app.db.begin().await?;
     // One import at a time per team, so a plan's contact cap cannot be passed by two at once.
     let lock = stmt(
@@ -585,7 +585,7 @@ pub async fn import(
     if body.rows.len() > MAX_IMPORT {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "too_many_rows");
     }
-    if !app.post_limiter.hit(&app.db, t.current.0.id).await {
+    if !app.limiters.post.hit(&app.db, t.current.0.id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     match import_rows(&app, t.team.id, body.rows).await {

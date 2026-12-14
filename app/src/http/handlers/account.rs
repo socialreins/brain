@@ -783,7 +783,7 @@ pub async fn destroy(
                 &user.email,
                 "Your SocialReins account was deleted",
                 text.into(),
-                &app2.web_url,
+                &app2.site.web_url,
             )
             .await;
         if let Err(e) = sent {

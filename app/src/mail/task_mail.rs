@@ -166,7 +166,7 @@ async fn send_one(app: &AppState, team: Uuid, queued: Queued) -> Result<(), DbEr
         return Ok(());
     };
     let email: String = email.try_get("", "email")?;
-    let link = format!("{}/t/{code}/tasks", app.web_url);
+    let link = format!("{}/t/{code}/tasks", app.site.web_url);
     let assigner = if assigner_name.is_empty() {
         "A teammate"
     } else {
@@ -182,7 +182,7 @@ async fn send_one(app: &AppState, team: Uuid, queued: Queued) -> Result<(), DbEr
     let (mut sent, mut failed, mut down) = (0, 0, true);
     match app
         .mailer
-        .send(&email, &subject, text.clone(), &app.web_url)
+        .send(&email, &subject, text.clone(), &app.site.web_url)
         .await
     {
         Ok(()) => sent += 1,
@@ -365,8 +365,12 @@ async fn send_digest(app: &AppState, queued: Digest) -> Result<(), DbErr> {
         return Ok(());
     };
     let email: String = email.try_get("", "email")?;
-    let (subject, text) = compose_digest(&app.web_url, day, &teams, more);
-    match app.mailer.send(&email, &subject, text, &app.web_url).await {
+    let (subject, text) = compose_digest(&app.site.web_url, day, &teams, more);
+    match app
+        .mailer
+        .send(&email, &subject, text, &app.site.web_url)
+        .await
+    {
         Ok(()) => {}
         Err(e) => {
             tracing::warn!(error = %e, %user, "task digest mail not sent");

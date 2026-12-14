@@ -34,7 +34,8 @@ where
             if res.status() == StatusCode::UNAUTHORIZED {
                 let h = res.headers_mut();
                 // Where an MCP client finds how to sign in (the MCP authorization spec).
-                let meta = crate::http::handlers::mcp_oauth::resource_metadata_url(&app.brain_url);
+                let meta =
+                    crate::http::handlers::mcp_oauth::resource_metadata_url(&app.site.brain_url);
                 if let Ok(v) =
                     HeaderValue::from_str(&format!("Bearer resource_metadata=\"{meta}\""))
                 {

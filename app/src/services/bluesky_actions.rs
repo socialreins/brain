@@ -208,6 +208,7 @@ async fn create(
         body["rkey"] = k.into();
     }
     let made = app
+        .connectors
         .bluesky
         .xrpc(c, "com.atproto.repo.createRecord", &[], Some(&body))
         .await?;
@@ -221,6 +222,7 @@ async fn delete(app: &AppState, c: &Creds<'_>, uri: &str) -> Result<(), InboxErr
     };
     let body = json!({ "repo": repo, "collection": collection, "rkey": rkey });
     match app
+        .connectors
         .bluesky
         .xrpc(c, "com.atproto.repo.deleteRecord", &[], Some(&body))
         .await
@@ -276,7 +278,11 @@ async fn state_of(
         block: None,
     };
     if read != Read::Author && matches!(item.kind.as_str(), "comment" | "mention") {
-        let posts = app.bluesky.posts(c, &[item.remote_id.as_str()]).await?;
+        let posts = app
+            .connectors
+            .bluesky
+            .posts(c, &[item.remote_id.as_str()])
+            .await?;
         if let Some(p) = posts.first() {
             uris.like = uri(&p["viewer"]["like"]);
             uris.repost = uri(&p["viewer"]["repost"]);
@@ -288,6 +294,7 @@ async fn state_of(
     } else {
         let q = [("actor", item.author_id.as_str())];
         match app
+            .connectors
             .bluesky
             .xrpc(c, "app.bsky.actor.getProfile", &q, None)
             .await
@@ -385,7 +392,10 @@ pub async fn perform(
                 "app.bsky.graph.unmuteActor"
             };
             let body = json!({ "actor": did });
-            app.bluesky.xrpc(&c, method, &[], Some(&body)).await?;
+            app.connectors
+                .bluesky
+                .xrpc(&c, method, &[], Some(&body))
+                .await?;
             Ok(None)
         }
         Action::MuteThread | Action::UnmuteThread => {
@@ -396,7 +406,10 @@ pub async fn perform(
             };
             let root = item.root_remote_id.as_deref().unwrap_or(&item.remote_id);
             let body = json!({ "root": root });
-            app.bluesky.xrpc(&c, method, &[], Some(&body)).await?;
+            app.connectors
+                .bluesky
+                .xrpc(&c, method, &[], Some(&body))
+                .await?;
             Ok(None)
         }
         Action::HideReply | Action::UnhideReply => {
@@ -482,7 +495,8 @@ async fn dm_action(
         _ => return Err(InboxError::Invalid("not_applicable")),
     };
     let method = format!("chat.bsky.convo.{method}");
-    app.bluesky
+    app.connectors
+        .bluesky
         .xrpc(c, &method, &[], Some(&body))
         .await
         .map(|_| ())
@@ -515,6 +529,7 @@ pub async fn convo(
     };
     let c = account_creds(account, &secret);
     let got = app
+        .connectors
         .bluesky
         .xrpc(&c, "chat.bsky.convo.getConvo", &[("convoId", id)], None)
         .await?;
@@ -541,6 +556,7 @@ async fn hide(
 ) -> Result<(), InboxError> {
     let q = [("repo", repo), ("collection", THREADGATE), ("rkey", rkey)];
     let found = match app
+        .connectors
         .bluesky
         .xrpc(c, "com.atproto.repo.getRecord", &q, None)
         .await
@@ -580,7 +596,8 @@ async fn hide(
             if let Some(cid) = f["cid"].as_str() {
                 body["swapRecord"] = cid.into();
             }
-            app.bluesky
+            app.connectors
+                .bluesky
                 .xrpc(c, "com.atproto.repo.putRecord", &[], Some(&body))
                 .await
                 .map(|_| ())
@@ -616,6 +633,7 @@ async fn report(
         body["reason"] = reason.into();
     }
     let made = app
+        .connectors
         .bluesky
         .xrpc_via(
             c,

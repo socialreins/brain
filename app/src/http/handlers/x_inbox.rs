@@ -97,7 +97,7 @@ pub async fn show(
         let s = x_inbox::load(&app.db, id)
             .await?
             .unwrap_or_else(Settings::off);
-        Ok::<_, crate::database::DbErr>(Some(json(&account, &s, app.billing_enabled)))
+        Ok::<_, crate::database::DbErr>(Some(json(&account, &s, app.site.billing_enabled)))
     };
     match found.await {
         Ok(Some(j)) => Json(j).into_response(),
@@ -159,7 +159,7 @@ pub async fn update(
             .await?
             .unwrap_or_else(Settings::off);
         Ok::<_, crate::database::DbErr>(
-            Json(json(&account, &s, app.billing_enabled)).into_response(),
+            Json(json(&account, &s, app.site.billing_enabled)).into_response(),
         )
     };
     done.await.unwrap_or_else(|e| internal(e, "x inbox save"))
@@ -189,7 +189,7 @@ pub async fn resume(
         let s = x_inbox::load(&app.db, id)
             .await?
             .unwrap_or_else(Settings::off);
-        Ok::<_, crate::database::DbErr>(Some(json(&account, &s, app.billing_enabled)))
+        Ok::<_, crate::database::DbErr>(Some(json(&account, &s, app.site.billing_enabled)))
     };
     match done.await {
         Ok(Some(j)) => Json(j).into_response(),
@@ -235,7 +235,7 @@ pub async fn act(
         Ok(None) => return reply(StatusCode::NOT_FOUND, "not_found"),
         Err(e) => return internal(e, "x item read"),
     };
-    if !app.post_limiter.hit(&app.db, t.current.0.id).await {
+    if !app.limiters.post.hit(&app.db, t.current.0.id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     // One action per item at a time, so a double click cannot take two credits: the lock lives in

@@ -945,14 +945,14 @@ pub async fn invite(
     if crate::http::handlers::review_login::is_demo_email(&inviter.email) {
         return reply(StatusCode::FORBIDDEN, "review_account");
     }
-    if !app.invitation_limiter.hit(&app.db, inviter.id).await {
+    if !app.limiters.invitation.hit(&app.db, inviter.id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let Some(email) = email::normalize(&body.email) else {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_email");
     };
     let token = body.turnstile_token.as_deref();
-    if let Err(r) = turnstile::check(app.turnstile.as_ref(), token, ip).await {
+    if let Err(r) = turnstile::check(app.site.turnstile.as_ref(), token, ip).await {
         return r.into_response();
     }
     let role = match Role::parse(&body.role) {
@@ -1026,7 +1026,7 @@ async fn send_invitation(app: &AppState, t: &InTeam, email: String, role: Role) 
     );
     // Re-inviting a pending address replaces its invitation, so the old link stops working.
     let replaced = db::transaction(async |_| {
-        if app.billing_enabled {
+        if app.site.billing_enabled {
             // One invitation at a time per team, so two cannot both take the last seat.
             db::query!("SELECT 1 FROM teams WHERE id = {team_id} FOR NO KEY UPDATE")
                 .select()
@@ -1066,7 +1066,7 @@ async fn send_invitation(app: &AppState, t: &InTeam, email: String, role: Role) 
         }
         Err(e) => return internal(db_err(e), "invitation insert"),
     };
-    let url = format!("{}/invitations/{secret}", app.web_url);
+    let url = format!("{}/invitations/{secret}", app.site.web_url);
     // Names are user input: quoted and made inert so they cannot pass as links, and kept out
     // of the subject.
     let text = format!(
@@ -1078,7 +1078,11 @@ async fn send_invitation(app: &AppState, t: &InTeam, email: String, role: Role) 
         role.as_str()
     );
     let subject = "You're invited to a team on SocialReins";
-    if let Err(e) = app.mailer.send(&email, subject, text, &app.web_url).await {
+    if let Err(e) = app
+        .mailer
+        .send(&email, subject, text, &app.site.web_url)
+        .await
+    {
         tracing::error!(error = %e, "invitation not sent");
         // The link was never delivered, so it should not stay usable.
         let undo = TeamInvitation::query()
@@ -1233,7 +1237,7 @@ pub async fn accept(
         // invitation holds its own seat, so only members count; an existing member takes none.
         if membership(inv.team_id, user.id).await?.is_none()
             && crate::services::billing::members_full(
-                app.billing_enabled,
+                app.site.billing_enabled,
                 &app.db,
                 inv.team_id,
                 None,

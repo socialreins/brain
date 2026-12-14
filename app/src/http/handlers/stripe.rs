@@ -98,7 +98,7 @@ fn gate(app: &AppState, t: &InTeam) -> Option<Response> {
     if !t.current.recent() {
         return Some(reply(StatusCode::FORBIDDEN, "reauth_required"));
     }
-    if !app.billing_enabled || !app.stripe.configured() {
+    if !app.site.billing_enabled || !app.stripe.configured() {
         return Some(reply(
             StatusCode::SERVICE_UNAVAILABLE,
             "billing_unavailable",
@@ -128,10 +128,10 @@ fn alert_admins(app: &AppState, subject: &str, text: String) {
     let app = app.clone();
     let subject = subject.to_owned();
     crate::http::task::spawn(async move {
-        for to in &app.admin_emails {
+        for to in &app.site.admin_emails {
             if let Err(e) = app
                 .mailer
-                .send(to, &subject, text.clone(), &app.web_url)
+                .send(to, &subject, text.clone(), &app.site.web_url)
                 .await
             {
                 tracing::warn!(error = %e, "stripe alert mail not sent");
@@ -177,7 +177,7 @@ pub async fn checkout(
         return reply(StatusCode::CONFLICT, "already_subscribed");
     }
     let team = t.team.id.to_string();
-    let web = &app.web_url;
+    let web = &app.site.web_url;
     let mut form = vec![
         ("mode".to_owned(), "subscription".to_owned()),
         ("line_items[0][price]".to_owned(), price.to_owned()),
@@ -254,7 +254,7 @@ pub async fn buy_credits(
         Err(e) => return internal(e, "billing read"),
     };
     let team = t.team.id.to_string();
-    let web = &app.web_url;
+    let web = &app.site.web_url;
     let mut form = vec![
         ("mode".to_owned(), "payment".to_owned()),
         ("line_items[0][price]".to_owned(), price.to_owned()),
@@ -319,7 +319,7 @@ pub async fn portal(
     let Some(customer) = customer else {
         return reply(StatusCode::CONFLICT, "no_customer");
     };
-    let back = format!("{}/billing", app.web_url);
+    let back = format!("{}/billing", app.site.web_url);
     match app.stripe.portal(&customer, &back).await {
         Ok(url) => Json(Redirect { url }).into_response(),
         Err(e) => {
@@ -615,7 +615,7 @@ async fn tell_owners(app: &AppState, team: Uuid, notice: Notice) {
         Ok(f) => f,
         Err(e) => return tracing::error!(error = %e, %team, "billing mail: owners not read"),
     };
-    let billing = format!("{}/billing", app.web_url);
+    let billing = format!("{}/billing", app.site.web_url);
     let (subject, text) = match notice {
         Notice::TrialEnds(at) => (
             format!("Your SocialReins trial ends on {}", at.format("%Y-%m-%d")),
@@ -647,7 +647,7 @@ async fn tell_owners(app: &AppState, team: Uuid, notice: Notice) {
     for email in to {
         if let Err(e) = app
             .mailer
-            .send(&email, &subject, text.clone(), &app.web_url)
+            .send(&email, &subject, text.clone(), &app.site.web_url)
             .await
         {
             tracing::warn!(error = %e, %team, "billing mail not sent");

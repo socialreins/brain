@@ -185,7 +185,7 @@ pub fn spawn(app: AppState) {
     );
     // The social apps an admin saves on any replica (`provider_apps`).
     start("social apps", min, &app, |app| async move {
-        if let Err(e) = app.provider_apps.load(&app.db).await {
+        if let Err(e) = app.connectors.provider_apps.load(&app.db).await {
             tracing::warn!(error = %e, "saved social apps not read");
         }
     });
@@ -406,7 +406,7 @@ pub fn spawn(app: AppState) {
         Duration::from_secs(24 * 3600),
         &app,
         |app| async move {
-            let days = app.inbox_retention_days;
+            let days = app.site.inbox_retention_days;
             match purge_old_inbox_items(&app.db, days, INBOX_RETENTION_BATCH).await {
                 Ok(0) => {}
                 Ok(items) => tracing::info!(items, days, "purged old inbox items"),

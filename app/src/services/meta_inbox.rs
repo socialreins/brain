@@ -609,7 +609,7 @@ pub async fn ingest(app: &AppState, payload: &Value, fresh: &mut Stored) -> Resu
                     continue;
                 }
                 if let Some(item) =
-                    inbox::store(&app.db, &account, event.clone(), app.billing_enabled).await?
+                    inbox::store(&app.db, &account, event.clone(), app.site.billing_enabled).await?
                 {
                     fresh.push((account.clone(), item));
                 }
@@ -770,7 +770,12 @@ pub(crate) async fn enrich_and_run(
     let token = inbox::secret(app, account);
     if let Some(token) = &token {
         if item.kind == "dm" {
-            if let Some(p) = app.meta.profile(instagram, token, &item.author_id).await {
+            if let Some(p) = app
+                .connectors
+                .meta
+                .profile(instagram, token, &item.author_id)
+                .await
+            {
                 // The contact learns the name with the item.
                 let stmt = sql(
                     "WITH c AS (UPDATE contacts SET display_name = COALESCE($2, display_name), \
@@ -793,7 +798,7 @@ pub(crate) async fn enrich_and_run(
             }
         } else if let (true, None, Some(media)) = (instagram, &item.permalink, &item.root_remote_id)
         {
-            if let Some(link) = app.meta.permalink(token, media).await {
+            if let Some(link) = app.connectors.meta.permalink(token, media).await {
                 let stmt = sql(
                     "UPDATE inbox_items SET permalink = $2 WHERE id = $1",
                     vec![item.id.into(), link.into()],
@@ -809,7 +814,7 @@ pub(crate) async fn enrich_and_run(
             // A Reel's target keeps the video id, not the post id the comment names; only an
             // account with such a target (no `_`) pays for the lookup.
             if has_video_target(app, account.id).await? {
-                let ids = app.meta.attached(token, post).await;
+                let ids = app.connectors.meta.attached(token, post).await;
                 if !ids.is_empty() {
                     let stmt = sql(
                         "UPDATE inbox_items i SET post_id = t.post_id FROM (SELECT post_id \
@@ -993,6 +998,7 @@ pub async fn react(
         account.external_id.as_str()
     };
     let done = app
+        .connectors
         .meta
         .react(page, &token, (&item.author_id, &item.remote_id), emoji)
         .await;
@@ -1037,6 +1043,7 @@ pub async fn moderate(
     };
     let instagram = (account.provider == "instagram").then_some(account.external_id.as_str());
     let done = app
+        .connectors
         .meta
         .moderate(instagram, &token, &item.remote_id, action)
         .await;
@@ -1079,6 +1086,7 @@ pub async fn still_there(
     }
     let token = inbox::secret(app, account)?;
     match app
+        .connectors
         .meta
         .history(&token, &item.remote_id, &[("fields", "id")])
         .await
@@ -1310,7 +1318,7 @@ async fn read_pages(
         if !after.is_empty() {
             q.push(("after", &after));
         }
-        let body = app.meta.history(token, path, &q).await?;
+        let body = app.connectors.meta.history(token, path, &q).await?;
         for entry in body["data"].as_array().into_iter().flatten() {
             if !each(entry) {
                 return Ok(());
@@ -1435,7 +1443,7 @@ async fn instagram_replies(
         if !cursor.is_empty() {
             q.push(("after", &cursor));
         }
-        let body = app.meta.history(token, &path, &q).await?;
+        let body = app.connectors.meta.history(token, &path, &q).await?;
         for r in body["data"].as_array().into_iter().flatten() {
             if instagram_own(r, account, handle) {
                 out.answered.insert(comment.to_owned());
@@ -1670,9 +1678,15 @@ pub async fn backfill(
             || answered.contains(&event.remote_id);
         // A late `stop` must not undo a newer `start` the webhook already stored.
         let opt = !newer_message(app, account, &event).await?;
-        if inbox::store_with(&app.db, account, event, (opt, stale), app.billing_enabled)
-            .await?
-            .is_some()
+        if inbox::store_with(
+            &app.db,
+            account,
+            event,
+            (opt, stale),
+            app.site.billing_enabled,
+        )
+        .await?
+        .is_some()
         {
             added += 1;
         }
@@ -1763,7 +1777,11 @@ async fn caption(
     } else {
         "message,full_picture,permalink_url,created_time"
     };
-    let v = app.meta.history(token, post, &[("fields", fields)]).await?;
+    let v = app
+        .connectors
+        .meta
+        .history(token, post, &[("fields", fields)])
+        .await?;
     Ok(if instagram {
         instagram_caption(&v)
     } else {
@@ -2118,7 +2136,7 @@ pub async fn mark_seen(app: &AppState, item: &InboxItem) {
     }
     // The person, on this account: one conversation, however many of its items are opened.
     let conversation = format!("{}:{}", account.id, item.author_id);
-    if !app.meta_seen_limiter.hit(&app.db, conversation).await {
+    if !app.limiters.meta_seen.hit(&app.db, conversation).await {
         return;
     }
     let Some(token) = inbox::secret(app, &account) else {
@@ -2133,7 +2151,7 @@ pub async fn mark_seen(app: &AppState, item: &InboxItem) {
     if page.is_empty() {
         return;
     }
-    let call = app.meta.mark_seen(page, &token, &item.author_id);
+    let call = app.connectors.meta.mark_seen(page, &token, &item.author_id);
     match tokio::time::timeout(Wait::from_secs(5), call).await {
         Ok(Ok(())) => {}
         Ok(Err(e @ InboxError::MetaDenied(_))) => {
@@ -2186,7 +2204,8 @@ pub async fn send(
         (Via::Public, "comment") if images.len() > 1 => Err(InboxError::Invalid("too_many_images")),
         (Via::Public, "comment") => {
             let reply = (text, images.first().map(String::as_str));
-            app.meta
+            app.connectors
+                .meta
                 .reply_to_comment(instagram, &token, &item.remote_id, reply)
                 .await
         }
@@ -2203,7 +2222,8 @@ pub async fn send(
                 Err(InboxError::Invalid("already_replied"))
             } else {
                 let to = To::Comment(&item.remote_id);
-                app.meta
+                app.connectors
+                    .meta
                     .message(page, &token, to, text, (&quick, false))
                     .await
             }
@@ -2216,7 +2236,7 @@ pub async fn send(
                 Some(t) if t + Duration::hours(MESSAGE_HOURS) > now => Some(false),
                 Some(t)
                     if human
-                        && app.meta.human_agent
+                        && app.connectors.meta.human_agent
                         && t + Duration::days(HUMAN_AGENT_DAYS) > now =>
                 {
                     Some(true)
@@ -2229,6 +2249,7 @@ pub async fn send(
                     let mut pictures = Ok(());
                     for url in images {
                         let made = app
+                            .connectors
                             .meta
                             .image_message((page, instagram), &token, &item.author_id, (url, tag))
                             .await;
@@ -2239,7 +2260,8 @@ pub async fn send(
                     }
                     match pictures {
                         Ok(()) => {
-                            app.meta
+                            app.connectors
+                                .meta
                                 .message(page, &token, to, text, (&quick, tag))
                                 .await
                         }

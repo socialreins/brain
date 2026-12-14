@@ -48,9 +48,9 @@ pub async fn start(
     Old(State(app)): Old<State<AppState>>,
     Old(t): Old<Result<InTeam, Reply>>,
 ) -> Response {
-    let how = (PROVIDER, app.pinterest.configured());
+    let how = (PROVIDER, app.connectors.pinterest.configured());
     oauth::start(&app, t, how, |uri, state| {
-        app.pinterest.authorize_url(uri, state)
+        app.connectors.pinterest.authorize_url(uri, state)
     })
     .await
 }
@@ -113,7 +113,7 @@ async fn renew(app: &AppState, id: Uuid, within: Duration) -> Result<(String, bo
     else {
         return Err(PostError::Reconnect);
     };
-    let token = app.pinterest.refresh(&refresh).await?;
+    let token = app.connectors.pinterest.refresh(&refresh).await?;
     let next = token.refresh_token.clone().unwrap_or(refresh);
     txn.execute_raw(stmt(
         "UPDATE social_accounts SET access_token = $2, \
@@ -188,6 +188,7 @@ pub async fn refresh_tokens(app: &AppState) -> Result<u64, DbErr> {
 /// What the callback needs of Pinterest: the tokens and the account, or the error code to land with.
 async fn fetch(app: &AppState, code: &str) -> Result<(Token, String, Profile), &'static str> {
     let exchanged = app
+        .connectors
         .pinterest
         .exchange(code, &oauth::redirect_uri(app, PROVIDER))
         .await;
@@ -209,7 +210,7 @@ async fn fetch(app: &AppState, code: &str) -> Result<(Token, String, Profile), &
         tracing::warn!("pinterest sent no refresh token");
         return Err("pinterest_failed");
     };
-    match app.pinterest.profile(&token.access_token).await {
+    match app.connectors.pinterest.profile(&token.access_token).await {
         Ok(me) => Ok((token, refresh, me)),
         Err(e) => {
             log(&e, "profile");
@@ -234,7 +235,7 @@ pub async fn callback(
     headers: HeaderMap,
     Query(q): Query<Callback>,
 ) -> Response {
-    let how = (PROVIDER, app.pinterest.configured());
+    let how = (PROVIDER, app.connectors.pinterest.configured());
     let (team_id, user_id, code) = match oauth::finish(&app, &headers, q, how).await {
         Ok(found) => found,
         Err(landing) => return *landing,
@@ -348,7 +349,7 @@ pub async fn boards(
         Err(e) => return internal(e, "pinterest account read"),
     };
     let listed = match fresh_token(&app, &account).await {
-        Ok(token) => app.pinterest.boards(&token).await,
+        Ok(token) => app.connectors.pinterest.boards(&token).await,
         Err(e) => Err(e),
     };
     match listed {
@@ -387,7 +388,7 @@ pub async fn set_default(
         None | Some("") => None,
         Some(wanted) => {
             let found = match fresh_token(&app, &account).await {
-                Ok(token) => app.pinterest.board(&token, wanted).await,
+                Ok(token) => app.connectors.pinterest.board(&token, wanted).await,
                 Err(e) => Err(e),
             };
             match found {

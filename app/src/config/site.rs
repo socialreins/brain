@@ -1,0 +1,78 @@
+//! What the configuration says about the site: its addresses, its switches and its keys, read
+//! once from `Config` and shared (`providers::site`). The admin console's saved settings change a
+//! few of them before the server starts (`AppState::use_saved_settings`).
+use axum::http::HeaderValue;
+
+use super::Config;
+
+#[derive(Clone)]
+pub struct Site {
+    pub git_commit: String,
+    /// `TRUST_PROXY`: take the client IP from `X-Forwarded-For` (see `rate_limit::ClientIp`).
+    pub trust_proxy: bool,
+    /// `TERMS_REQUIRED`: whether sign-in asks for the Terms (`Config::terms_required`).
+    pub terms_required: bool,
+    /// `TEAM_STORAGE_BYTES`: the upload bytes a team with no `teams.storage_budget_bytes` may
+    /// keep, 0 for unlimited (`http::handlers::uploads`).
+    pub team_storage_bytes: i64,
+    pub brain_url: String,
+    pub web_url: String,
+    /// `SHORT_LINK_BASE`: a short link is `<this>/l/<code>` (`short_links.rs`).
+    pub short_link_base: String,
+    /// `CORS_ORIGINS`: the web app's origins, the only ones that may call its state-changing
+    /// `/auth` endpoints.
+    pub web_origins: Vec<HeaderValue>,
+    pub registration_disabled: bool,
+    pub billing_enabled: bool,
+    /// `INBOX_RETENTION_DAYS`: how long inbox items are kept, 0 keeps everything
+    /// (`console::scheduler::purge_old_inbox_items`).
+    pub inbox_retention_days: i64,
+    pub owner_email: Option<String>,
+    pub signup_domains: Vec<String>,
+    /// `WEB_SERVER_KEY`: the web server's key for `X-Web-Key` (`is_web_server`).
+    pub web_server_key: Option<String>,
+    pub contact_to: Option<String>,
+    /// `ADMIN_EMAILS`: users who may read `/v1/admin/*`.
+    pub admin_emails: Vec<String>,
+    /// `REVIEW_LOGIN_TOKEN`: `GET /review-login/{token}`.
+    pub review_login_token: Option<String>,
+    pub turnstile: Option<crate::services::turnstile::Turnstile>,
+}
+
+impl Site {
+    pub fn new(config: &Config) -> Self {
+        Self {
+            git_commit: config.git_commit.clone(),
+            trust_proxy: config.trust_proxy,
+            terms_required: config.terms_required,
+            team_storage_bytes: config.team_storage_bytes,
+            brain_url: config.brain_url.clone(),
+            web_url: config.web_url.clone(),
+            short_link_base: config.short_link_base.clone(),
+            web_origins: config.cors_origins.clone(),
+            registration_disabled: config.registration_disabled,
+            billing_enabled: config.billing_enabled,
+            inbox_retention_days: config.inbox_retention_days,
+            owner_email: config.owner_email.clone(),
+            signup_domains: config.signup_domains.clone(),
+            web_server_key: config.web_server_key.clone(),
+            contact_to: config.contact_to.clone(),
+            admin_emails: config.admin_emails.clone(),
+            review_login_token: config.review_login_token.clone(),
+            turnstile: config.turnstile.clone(),
+        }
+    }
+
+    /// Whether a request carries the web server's own key (`WEB_SERVER_KEY`, `X-Web-Key`). Only
+    /// the web server's reads of a public page send it, to be left out of the per-IP limit.
+    pub fn is_web_server(&self, headers: &axum::http::HeaderMap) -> bool {
+        use socialreins_core::token::{hash, same};
+        let (Some(want), Some(got)) = (
+            &self.web_server_key,
+            headers.get("x-web-key").and_then(|v| v.to_str().ok()),
+        ) else {
+            return false;
+        };
+        same(&hash(got), &hash(want))
+    }
+}

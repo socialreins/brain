@@ -74,8 +74,8 @@ pub async fn connect_telegram(
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
     let user_id = t.current.0.id;
-    if !app.login_limiter.allow(&app.db, ip).await
-        || !app.connect_limiter.hit(&app.db, user_id).await
+    if !app.limiters.login.allow(&app.db, ip).await
+        || !app.limiters.connect.hit(&app.db, user_id).await
     {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
@@ -93,7 +93,7 @@ pub async fn connect_telegram(
         Ok(None) => return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
         Err(e) => return internal(e, "telegram cap"),
     };
-    let found = match app.telegram.connect(token, &chat).await {
+    let found = match app.connectors.telegram.connect(token, &chat).await {
         Ok(found) => found,
         Err(e) => {
             // An outage is not the caller's attempt.

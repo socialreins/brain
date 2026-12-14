@@ -65,7 +65,7 @@ pub async fn request_link(
     Old(ClientIp(ip)): Old<ClientIp>,
     req: Request,
 ) -> Response {
-    if !app.magic_link_limiter.allow(&app.db, ip).await {
+    if !app.limiters.magic_link.allow(&app.db, ip).await {
         return error(StatusCode::TOO_MANY_REQUESTS, "rate_limited").into_response();
     }
     let body = match Json::<LinkRequest>::from_request(req, &()).await {
@@ -83,7 +83,7 @@ pub async fn request_link(
         None => None,
     };
     let token = body.turnstile_token.as_deref();
-    if let Err(r) = turnstile::check(app.turnstile.as_ref(), token, ip).await {
+    if let Err(r) = turnstile::check(app.site.turnstile.as_ref(), token, ip).await {
         return r.into_response();
     }
     let sending = crate::mail::Sending::begin();
@@ -105,7 +105,7 @@ pub async fn request_own_link(
     Old(_): Old<FromWeb>,
     Old(CurrentUser(user, _)): Old<CurrentUser>,
 ) -> Response {
-    if !app.magic_link_limiter.allow(&app.db, ip).await {
+    if !app.limiters.magic_link.allow(&app.db, ip).await {
         return error(StatusCode::TOO_MANY_REQUESTS, "rate_limited").into_response();
     }
     let sending = crate::mail::Sending::begin();
@@ -185,14 +185,14 @@ async fn send_link(
         else {
             return Ok(false);
         };
-        let url = format!("{}/auth/magic/{secret}", app.brain_url);
+        let url = format!("{}/auth/magic/{secret}", app.site.brain_url);
         let text = format!(
             "Here is your sign-in link for SocialReins.\n\nSign in to SocialReins:\n\n{url}\n\nIt works once and expires in \
              {LINK_MINUTES} minutes. If you did not ask for it, ignore this email.\n"
         );
         if let Err(e) = app
             .mailer
-            .send(&email, "Your sign-in link", text, &app.web_url)
+            .send(&email, "Your sign-in link", text, &app.site.web_url)
             .await
         {
             rate_limit::note(&app.db, crate::mail::SIGNIN_FAILED).await;
@@ -224,7 +224,7 @@ async fn send_no_account_notice(app: &AppState, email: &str) -> Result<(), Strin
     let text = format!(
         "Someone tried to log in to SocialReins with this email, but it has no account yet.\n\n\
          Create an account:\n\n{}/signup\n\nIf this was not you, ignore this email.\n",
-        app.web_url
+        app.site.web_url
     );
     let sent = app
         .mailer
@@ -232,7 +232,7 @@ async fn send_no_account_notice(app: &AppState, email: &str) -> Result<(), Strin
             email,
             "No SocialReins account for this email",
             text,
-            &app.web_url,
+            &app.site.web_url,
         )
         .await;
     if let Err(e) = sent {
@@ -312,16 +312,16 @@ pub(crate) async fn signup_rules(app: &AppState) -> Result<SignupRules, DbErr> {
             saved: true,
         });
     }
-    let mode = if app.registration_disabled {
+    let mode = if app.site.registration_disabled {
         "closed"
-    } else if app.signup_domains.is_empty() {
+    } else if app.site.signup_domains.is_empty() {
         "open"
     } else {
         "domains"
     };
     Ok(SignupRules {
         mode: mode.into(),
-        domains: app.signup_domains.clone(),
+        domains: app.site.signup_domains.clone(),
         saved: false,
     })
 }
@@ -340,14 +340,14 @@ async fn sign_up(app: &AppState, email: &str) -> Result<SignUp, DbErr> {
             .rsplit_once('@')
             .is_some_and(|(_, d)| rules.domains.iter().any(|a| a == d || a == email));
     if (domain_ok && rules.mode != "closed")
-        || app.owner_email.as_deref() == Some(email)
+        || app.site.owner_email.as_deref() == Some(email)
         || app.admins.is_saved(email)
         || teams::invited(&app.db, email).await?
         || waitlist::approved(email).await?
     {
         return Ok(SignUp::Allowed);
     }
-    Ok(match app.owner_email {
+    Ok(match app.site.owner_email {
         None if domain_ok => SignUp::FirstOnly,
         _ => SignUp::Refused,
     })
@@ -408,7 +408,7 @@ pub(crate) async fn user_for_sign_in(
 
 /// Lands on `{WEB_URL}/login?error=...` when the link cannot be used.
 pub(crate) fn refused(app: &AppState, code: &str) -> Response {
-    Redirect::to(&format!("{}/login?error={code}", app.web_url)).into_response()
+    Redirect::to(&format!("{}/login?error={code}", app.site.web_url)).into_response()
 }
 
 /// `GET /auth/magic/{token}`: a page whose button posts the token back. Opening the link does
@@ -524,7 +524,7 @@ pub async fn redeem(
     headers: HeaderMap,
     Form(Redeem { token: secret }): Form<Redeem>,
 ) -> Response {
-    if !app.magic_link_limiter.allow(&app.db, ip).await {
+    if !app.limiters.magic_link.allow(&app.db, ip).await {
         return error(StatusCode::TOO_MANY_REQUESTS, "rate_limited").into_response();
     }
     if !from_brain(&app, &headers) {
@@ -568,7 +568,7 @@ pub async fn redeem(
         // root is the marketing page, which a signed-in person does not want to land on.
         Ok(cookie) => (
             [(header::SET_COOKIE, cookie)],
-            Redirect::to(&format!("{}/t/_/home", app.web_url)),
+            Redirect::to(&format!("{}/t/_/home", app.site.web_url)),
         )
             .into_response(),
         Err(e) => internal(e, "session insert"),
@@ -620,7 +620,7 @@ fn sent_origin(headers: &HeaderMap) -> Option<&str> {
 
 /// The request came from BRAIN_URL's origin.
 fn from_brain(app: &AppState, headers: &HeaderMap) -> bool {
-    sent_origin(headers) == Some(origin(&app.brain_url))
+    sent_origin(headers) == Some(origin(&app.site.brain_url))
 }
 
 /// Guard for state-changing calls the web app makes: like the check on `POST /auth/magic`, but
@@ -633,7 +633,7 @@ impl FromRequestParts<AppState> for FromWeb {
 
     async fn from_request_parts(parts: &mut Parts, app: &AppState) -> Result<Self, Reply> {
         let sent = sent_origin(&parts.headers);
-        if sent.is_some_and(|o| app.web_origins.iter().any(|w| w == o)) {
+        if sent.is_some_and(|o| app.site.web_origins.iter().any(|w| w == o)) {
             Ok(Self)
         } else {
             Err(error(StatusCode::FORBIDDEN, "forbidden_origin"))
@@ -685,7 +685,7 @@ pub(crate) fn named_cookie(
     value: &str,
     max_age: i64,
 ) -> String {
-    let secure = if app.brain_url.starts_with("http://") {
+    let secure = if app.site.brain_url.starts_with("http://") {
         ""
     } else {
         "; Secure"
@@ -803,7 +803,7 @@ pub(crate) fn user_json(app: &AppState, user: &User) -> Json<serde_json::Value> 
         "name": user.name,
         "username": user.username,
     });
-    if app.terms_required {
+    if app.site.terms_required {
         body["terms"] = terms_json(user);
     }
     Json(body)

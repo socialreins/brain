@@ -161,7 +161,7 @@ pub async fn test(
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
-    if !app.post_limiter.hit(&app.db, t.current.0.id).await {
+    if !app.limiters.post.hit(&app.db, t.current.0.id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let found = app

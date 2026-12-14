@@ -30,9 +30,9 @@ pub async fn start(
     Old(State(app)): Old<State<AppState>>,
     Old(t): Old<Result<InTeam, Reply>>,
 ) -> Response {
-    let how = (PROVIDER, app.linkedin.configured());
+    let how = (PROVIDER, app.connectors.linkedin.configured());
     oauth::start(&app, t, how, |uri, state| {
-        app.linkedin.authorize_url(uri, state)
+        app.connectors.linkedin.authorize_url(uri, state)
     })
     .await
 }
@@ -61,7 +61,7 @@ pub async fn callback(
     headers: HeaderMap,
     Query(q): Query<Callback>,
 ) -> Response {
-    let how = (PROVIDER, app.linkedin.configured());
+    let how = (PROVIDER, app.connectors.linkedin.configured());
     let (team_id, user_id, code) = match oauth::finish(&app, &headers, q, how).await {
         Ok(found) => found,
         Err(landing) => return *landing,
@@ -75,10 +75,11 @@ pub async fn callback(
     };
     let fetched = async {
         let token = app
+            .connectors
             .linkedin
             .exchange(&code, &oauth::redirect_uri(&app, PROVIDER))
             .await?;
-        let me = app.linkedin.me(&token.access_token).await?;
+        let me = app.connectors.linkedin.me(&token.access_token).await?;
         Ok::<_, PostError>((token, me))
     };
     let (token, me) = match fetched.await {
@@ -175,7 +176,7 @@ pub async fn refresh_tokens(app: &AppState) -> Result<u64, DbErr> {
             tracing::warn!(account = %id, "linkedin refresh token unreadable");
             continue;
         };
-        let token = match app.linkedin.refresh(&old).await {
+        let token = match app.connectors.linkedin.refresh(&old).await {
             Ok(t) => t,
             Err(PostError::Failed(why)) => {
                 tracing::warn!(account = %id, why, "linkedin token refresh failed");

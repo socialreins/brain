@@ -936,7 +936,7 @@ pub async fn create(
             Err(res) => return Ok(Err(res)),
         };
         let team = t.team.id;
-        let limits = billing::limits_of(app.billing_enabled, &app.db, team).await?;
+        let limits = billing::limits_of(app.site.billing_enabled, &app.db, team).await?;
         let (id, name, filters) = (Uuid::now_v7(), c.name, serde_json::json!(c.filters));
         let account_ids = c.account_ids;
         let ids = account_ids.clone();
@@ -1639,7 +1639,7 @@ pub async fn items(
             }
             counts
         };
-        let mut items = items_json(&app.db, rows, app.meta.human_agent).await?;
+        let mut items = items_json(&app.db, rows, app.connectors.meta.human_agent).await?;
         for (item, c) in items.iter_mut().zip(conversations) {
             item.conversation = Some(c);
         }
@@ -1843,7 +1843,9 @@ pub async fn show_item(
                 crate::http::task::spawn(
                     async move { meta_inbox::mark_seen(&seen.0, &seen.1).await },
                 );
-                item_json(&app.db, i, app.meta.human_agent).await.map(Some)
+                item_json(&app.db, i, app.connectors.meta.human_agent)
+                    .await
+                    .map(Some)
             }
             None => Ok(None),
         }
@@ -1896,7 +1898,7 @@ pub async fn conversation(
         let has_more = rows.len() as u64 > limit;
         rows.truncate(limit as usize);
         rows.reverse();
-        let items = items_json(&app.db, rows, app.meta.human_agent).await?;
+        let items = items_json(&app.db, rows, app.connectors.meta.human_agent).await?;
         Ok::<_, DbErr>(Ok(ConversationPage { items, has_more }))
     };
     match found.await {
@@ -1965,7 +1967,9 @@ pub async fn item_replies(
             .get()
             .await
             .map_err(db_err)?;
-        Ok::<_, DbErr>(Some(items_json(&app.db, rows, app.meta.human_agent).await?))
+        Ok::<_, DbErr>(Some(
+            items_json(&app.db, rows, app.connectors.meta.human_agent).await?,
+        ))
     };
     match found.await {
         Ok(Some(items)) => Json(ReplyItems { items }).into_response(),
@@ -2005,7 +2009,7 @@ pub async fn thread(
     let Some(uri) = uri.filter(|_| item.platform == "bluesky") else {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "not_a_thread");
     };
-    if !app.live_limiter.hit(&app.db, t.current.0.id).await {
+    if !app.limiters.live.hit(&app.db, t.current.0.id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let account = match SocialAccount::find(item.social_account_id)
@@ -2047,7 +2051,7 @@ pub async fn thread(
 /// The thread context of a Threads reply or mention: the posts it answers, read as the account
 /// sees them (`threads_inbox::above`).
 async fn threads_thread(app: &AppState, t: &InTeam, item: &InboxItem) -> Response {
-    if !app.live_limiter.hit(&app.db, t.current.0.id).await {
+    if !app.limiters.live.hit(&app.db, t.current.0.id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let account = match SocialAccount::find(item.social_account_id)
@@ -2131,7 +2135,7 @@ pub async fn change_item(
         }
         txn.commit().await?;
         Ok::<_, DbErr>(Ok(match find_item(&app.db, t.team.id, id).await? {
-            Some(i) => Some(item_json(&app.db, i, app.meta.human_agent).await?),
+            Some(i) => Some(item_json(&app.db, i, app.connectors.meta.human_agent).await?),
             None => None,
         }))
     };
@@ -2398,7 +2402,7 @@ pub(crate) async fn reply_now(
     if item.platform != "x" && !inbox::fits_on(&item.platform, via, text) {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_text");
     }
-    if !app.post_limiter.hit(&app.db, user_id).await {
+    if !app.limiters.post.hit(&app.db, user_id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let account = match SocialAccount::find(item.social_account_id)
@@ -2481,7 +2485,7 @@ pub(crate) async fn reply_now(
         }
     }
     match find_item(&app.db, team_id, id).await {
-        Ok(Some(i)) => match item_json(&app.db, i, app.meta.human_agent).await {
+        Ok(Some(i)) => match item_json(&app.db, i, app.connectors.meta.human_agent).await {
             Ok(i) => (StatusCode::CREATED, Json(i)).into_response(),
             Err(e) => internal(e, "inbox item read"),
         },
@@ -2586,7 +2590,7 @@ pub async fn show_reply_job(
     if job.state == "sent" {
         // The item with its reply on it, as the reply route answers, so the web app needs no second read.
         match find_item(&app.db, t.team.id, job.inbox_item_id).await {
-            Ok(Some(i)) => match item_json(&app.db, i, app.meta.human_agent).await {
+            Ok(Some(i)) => match item_json(&app.db, i, app.connectors.meta.human_agent).await {
                 Ok(i) => job.item = Some(i),
                 Err(e) => return internal(e, "inbox item read"),
             },
@@ -2615,7 +2619,7 @@ pub async fn check_item(
         Ok(None) => return not_found(),
         Err(e) => return internal(e, "inbox item read"),
     };
-    if !app.moderate_limiter.hit(&app.db, t.current.0.id).await {
+    if !app.limiters.moderate.hit(&app.db, t.current.0.id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let exists = meta_inbox::still_there(&app, &account, &item).await;
@@ -2635,7 +2639,7 @@ pub async fn refresh(
     Old(State(app)): Old<State<AppState>>,
     Old(t): Old<InTeam>,
 ) -> Response {
-    if !app.live_limiter.hit(&app.db, t.current.0.id).await {
+    if !app.limiters.live.hit(&app.db, t.current.0.id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     match meta_inbox::refresh_team(&app, t.team.id).await {
@@ -2661,7 +2665,7 @@ pub async fn settle_item_gone(
         Ok(None) => return not_found(),
         Err(e) => return internal(e, "inbox item read"),
     };
-    if !app.moderate_limiter.hit(&app.db, t.current.0.id).await {
+    if !app.limiters.moderate.hit(&app.db, t.current.0.id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     match meta_inbox::still_there(&app, &account, &item).await {
@@ -2673,7 +2677,7 @@ pub async fn settle_item_gone(
         return internal(e, "inbox item gone");
     }
     match find_item(&app.db, t.team.id, id).await {
-        Ok(Some(i)) => match item_json(&app.db, i, app.meta.human_agent).await {
+        Ok(Some(i)) => match item_json(&app.db, i, app.connectors.meta.human_agent).await {
             Ok(i) => Json(i).into_response(),
             Err(e) => internal(e, "inbox item read"),
         },
@@ -2745,7 +2749,7 @@ pub async fn moderate_item(
         Ok(None) => return not_found(),
         Err(e) => return internal(e, "account read"),
     };
-    if !app.moderate_limiter.hit(&app.db, t.current.0.id).await {
+    if !app.limiters.moderate.hit(&app.db, t.current.0.id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let done = match (meta_action, yt_action, input.reply_id) {
@@ -2760,7 +2764,7 @@ pub async fn moderate_item(
         Err(e) => return internal(e, "inbox moderation"),
     }
     match find_item(&app.db, t.team.id, id).await {
-        Ok(Some(i)) => match item_json(&app.db, i, app.meta.human_agent).await {
+        Ok(Some(i)) => match item_json(&app.db, i, app.connectors.meta.human_agent).await {
             Ok(i) => Json(i).into_response(),
             Err(e) => internal(e, "inbox item read"),
         },
@@ -2806,7 +2810,7 @@ pub async fn react_item(
         Ok(None) => return not_found(),
         Err(e) => return internal(e, "account read"),
     };
-    if !app.moderate_limiter.hit(&app.db, t.current.0.id).await {
+    if !app.limiters.moderate.hit(&app.db, t.current.0.id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let done = if item.platform == "telegram" {
@@ -2820,7 +2824,7 @@ pub async fn react_item(
         Err(e) => return internal(e, "inbox reaction"),
     }
     match find_item(&app.db, t.team.id, id).await {
-        Ok(Some(i)) => match item_json(&app.db, i, app.meta.human_agent).await {
+        Ok(Some(i)) => match item_json(&app.db, i, app.connectors.meta.human_agent).await {
             Ok(i) => Json(i).into_response(),
             Err(e) => internal(e, "inbox item read"),
         },
@@ -2985,7 +2989,7 @@ pub async fn bulk_moderate(
         }
         // The budget is checked once per comment, as the single call does; once it is spent the
         // rest are told so rather than half done.
-        if out_of_budget || !app.moderate_limiter.hit(&app.db, t.current.0.id).await {
+        if out_of_budget || !app.limiters.moderate.hit(&app.db, t.current.0.id).await {
             out_of_budget = true;
             results.push(skip("failed", "rate_limited"));
             continue;

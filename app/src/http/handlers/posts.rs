@@ -595,7 +595,7 @@ async fn tiktok_offered(
             let (app, account) = (app.clone(), account.clone());
             crate::http::task::spawn(async move {
                 let token = crate::http::handlers::tiktok::fresh_token(&app, &account).await?;
-                app.tiktok.creator_info(&token).await
+                app.connectors.tiktok.creator_info(&token).await
             })
         })
         .collect();
@@ -729,7 +729,7 @@ async fn checked_fully(
     a: &Actor,
     input: &PostInput,
 ) -> Result<Result<Uuid, Response>, DbErr> {
-    let set = match checked(a, input, &app.short_link_base).await? {
+    let set = match checked(a, input, &app.site.short_link_base).await? {
         Ok(set) => set,
         Err(res) => return Ok(Err(res)),
     };
@@ -1064,7 +1064,7 @@ async fn examine(
     let mut checks: Vec<Check> = inputs
         .into_iter()
         .map(|input| Check {
-            rules: rule_problems(&input, &app.short_link_base),
+            rules: rule_problems(&input, &app.site.short_link_base),
             probes: Vec::new(),
             account: None,
             input,
@@ -1277,7 +1277,7 @@ pub async fn create_post(
             return Ok(queue_with_time());
         }
         // A post's own rules answer before its set does, as they always did.
-        let rules = rule_problems(&input, &app.short_link_base);
+        let rules = rule_problems(&input, &app.site.short_link_base);
         if let (false, Some(p)) = (validate_only, rules.first()) {
             return Ok(refusal(&input.platform, p));
         }
@@ -1337,7 +1337,7 @@ async fn insert(
     input: &PostInput,
     group_id: Option<Uuid>,
 ) -> Result<Result<PostRow, Response>, DbErr> {
-    let set = match checked(a, input, &app.short_link_base).await? {
+    let set = match checked(a, input, &app.site.short_link_base).await? {
         Ok(set) => set,
         Err(res) => return Ok(Err(res)),
     };
@@ -1940,7 +1940,7 @@ pub async fn publish_now(
     Old(a): Old<Actor>,
     Old(PostId(id)): Old<PostId>,
 ) -> Response {
-    if !app.post_limiter.hit(&app.db, a.key()).await {
+    if !app.limiters.post.hit(&app.db, a.key()).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     if let Some(res) = crate::http::handlers::billing::needs_plan(&app, a.team.id).await {
@@ -2203,7 +2203,7 @@ pub async fn takedown_post_group(app: &AppState, a: &Actor, group_id: Uuid) -> R
             return Ok(not_found());
         }
         let published = found.iter().any(|p| p.status == "published");
-        if published && !app.post_limiter.hit(&app.db, a.key()).await {
+        if published && !app.limiters.post.hit(&app.db, a.key()).await {
             return Ok(reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited"));
         }
         let mut results = Vec::new();
@@ -2264,7 +2264,7 @@ pub async fn delete_post(app: &AppState, a: &Actor, id: Uuid) -> Response {
         }
         "published" | "deleted" => {
             if found.status == "published" {
-                if !app.post_limiter.hit(&app.db, a.key()).await {
+                if !app.limiters.post.hit(&app.db, a.key()).await {
                     return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
                 }
                 match take_down(app, &found).await {
@@ -2467,7 +2467,7 @@ pub async fn retry_post(
     Old(a): Old<Actor>,
     Old(PostId(id)): Old<PostId>,
 ) -> Response {
-    if !app.post_limiter.hit(&app.db, a.key()).await {
+    if !app.limiters.post.hit(&app.db, a.key()).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     if let Some(res) = crate::http::handlers::billing::needs_plan(&app, a.team.id).await {
@@ -2514,7 +2514,7 @@ pub async fn retry_group(
     Old(a): Old<Actor>,
     Path(group_id): Path<Uuid>,
 ) -> Response {
-    if !app.post_limiter.hit(&app.db, a.key()).await {
+    if !app.limiters.post.hit(&app.db, a.key()).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     if let Some(res) = crate::http::handlers::billing::needs_plan(&app, a.team.id).await {

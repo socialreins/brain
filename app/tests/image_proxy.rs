@@ -109,7 +109,7 @@ async fn server(image_limit: u32) -> (TestServer, DatabaseConnection) {
     let db = connect(&config).await.expect("database reachable");
     let mut state = AppState::new(db.clone(), &config);
     // The real cap is 120 a minute per IP; a low one keeps the test quick and the bucket its own.
-    state.image_limiter = Arc::new(RateLimiter::per_minute(
+    state.limiters.image = Arc::new(RateLimiter::per_minute(
         format!("image-test-{}", uuid::Uuid::now_v7()),
         image_limit,
     ));

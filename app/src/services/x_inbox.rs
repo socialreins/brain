@@ -401,7 +401,7 @@ async fn keep<T>(
         }
         round
             .fresh
-            .extend(inbox::store(&app.db, account, fresh, app.billing_enabled).await?);
+            .extend(inbox::store(&app.db, account, fresh, app.site.billing_enabled).await?);
     }
     Ok(())
 }
@@ -434,6 +434,7 @@ async fn read_mentions(
         };
         let max = (left / per).clamp(5, most) as u32;
         let r: Mentions = app
+            .connectors
             .x
             .mentions(
                 token,
@@ -482,7 +483,7 @@ async fn read_dms(
     let per = DM_READ_MICROS + USER_READ_MICROS;
     round.room(s, per)?;
     // X has no `since_id` for DMs: ask for the newest event, and for more only if it is new.
-    let probe = app.x.dm_events(token, 1, None).await?;
+    let probe = app.connectors.x.dm_events(token, 1, None).await?;
     let Some(top) = probe.items.first().map(|e| e.id.clone()) else {
         round.pay(probe.cost_micros(), probe.events);
         return Ok(());
@@ -509,7 +510,11 @@ async fn read_dms(
             (false, _) => 50,
         };
         let max = (left / per).clamp(1, most) as u32;
-        let r = app.x.dm_events(token, max, page.as_deref()).await?;
+        let r = app
+            .connectors
+            .x
+            .dm_events(token, max, page.as_deref())
+            .await?;
         round.pay(r.cost_micros(), r.events);
         let old = |e: &DmEvent| seen.is_some_and(|s| !newer(&e.id, s)) || e.at < floor;
         let ends = r.items.iter().any(old);
@@ -575,7 +580,7 @@ async fn poll(app: &AppState, id: Uuid) -> Result<(), DbErr> {
     if !s.enabled || s.paused_reason.is_some() {
         return Ok(());
     }
-    if app.billing_enabled {
+    if app.site.billing_enabled {
         if !billing::has_plan(db, account.team_id).await? {
             return note(db, id, "The team's plan has ended, so X is not read.").await;
         }
@@ -601,7 +606,7 @@ async fn poll(app: &AppState, id: Uuid) -> Result<(), DbErr> {
     // Credits for what was read: whole credits for each `READS_PER_CREDIT` items, the rest
     // carried. A team that cannot pay is noted and not read again until it can (the check above).
     let mut owed = s.units_owed + round.reads;
-    if app.billing_enabled && owed >= READS_PER_CREDIT {
+    if app.site.billing_enabled && owed >= READS_PER_CREDIT {
         let due = i64::from(owed / READS_PER_CREDIT);
         let kind = billing::Kind::X;
         // Pays what the team has; what it cannot pay stays owed, and the check above keeps
@@ -620,7 +625,7 @@ async fn poll(app: &AppState, id: Uuid) -> Result<(), DbErr> {
             note(db, id, "The team has no X credits. Add some to read X.").await?;
         }
     }
-    let owed = if app.billing_enabled { owed } else { 0 };
+    let owed = if app.site.billing_enabled { owed } else { 0 };
     let ok = stop.is_none();
     db.execute_raw(sql(
         "UPDATE x_inbox SET spent_micros = (CASE WHEN period < \
@@ -776,7 +781,7 @@ async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
 /// A reply or an action costs the team one `x` credit with billing on: taken before the call,
 /// and the reference to give back with, or `None` with billing off.
 async fn hold(app: &AppState, team: Uuid, what: &str) -> Result<Option<String>, InboxError> {
-    if !app.billing_enabled {
+    if !app.site.billing_enabled {
         return Ok(None);
     }
     let reference = format!("xsend:{what}:{}", Uuid::now_v7());
@@ -846,13 +851,13 @@ pub async fn send(
     let token = token_of(app, account).await?;
     let held = hold(app, account.team_id, "x reply").await?;
     let sent = match via {
-        Via::Public => app.x.reply(&token, text, &item.remote_id).await,
+        Via::Public => app.connectors.x.reply(&token, text, &item.remote_id).await,
         Via::Dm => {
             let to = match item.convo_id.as_deref() {
                 Some(c) => DmTo::Conversation(c),
                 None => DmTo::Person(&item.author_id),
             };
-            app.x.send_dm(&token, to, text).await
+            app.connectors.x.send_dm(&token, to, text).await
         }
     };
     match sent {
@@ -908,12 +913,14 @@ pub async fn act(
     let done = match action {
         Action::Like | Action::Repost => {
             let repost = action == Action::Repost;
-            app.x
+            app.connectors
+                .x
                 .react(&token, &account.external_id, &item.remote_id, repost)
                 .await
         }
         Action::Hide | Action::Unhide => {
-            app.x
+            app.connectors
+                .x
                 .hide(&token, &item.remote_id, action == Action::Hide)
                 .await
         }

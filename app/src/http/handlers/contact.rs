@@ -28,10 +28,10 @@ pub async fn send(
     Old(ClientIp(ip)): Old<ClientIp>,
     req: Request,
 ) -> Response {
-    let Some(to) = app.contact_to.clone() else {
+    let Some(to) = app.site.contact_to.clone() else {
         return error(StatusCode::SERVICE_UNAVAILABLE, "contact_unavailable").into_response();
     };
-    if !app.contact_limiter.allow(&app.db, ip).await {
+    if !app.limiters.contact.allow(&app.db, ip).await {
         return error(StatusCode::TOO_MANY_REQUESTS, "rate_limited").into_response();
     }
     let body = match request::json::<NewMessage>(req).await {
@@ -43,7 +43,7 @@ pub async fn send(
         Err(r) => return r.into_response(),
     };
     let token = message.turnstile_token.as_deref();
-    if let Err(r) = turnstile::check(app.turnstile.as_ref(), token, ip).await {
+    if let Err(r) = turnstile::check(app.site.turnstile.as_ref(), token, ip).await {
         return r.into_response();
     }
     let text = format!(

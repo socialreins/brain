@@ -163,7 +163,7 @@ pub async fn find_live(
 
 /// Counts one request against the token's per-minute limit; the `429` once it is over.
 pub async fn limited(app: &AppState, token: Uuid) -> Option<Response> {
-    let wait = app.api_token_limiter.wait(&app.db, token).await?;
+    let wait = app.limiters.api_token.wait(&app.db, token).await?;
     let mut res = reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     let secs = HeaderValue::from(wait.as_secs().max(1));
     res.headers_mut().insert(header::RETRY_AFTER, secs);

@@ -32,9 +32,9 @@ pub async fn start(
     Old(State(app)): Old<State<AppState>>,
     Old(t): Old<Result<InTeam, Reply>>,
 ) -> Response {
-    let how = (PROVIDER, app.youtube.configured());
+    let how = (PROVIDER, app.connectors.youtube.configured());
     oauth::start(&app, t, how, |uri, state| {
-        app.youtube.authorize_url(uri, state)
+        app.connectors.youtube.authorize_url(uri, state)
     })
     .await
 }
@@ -68,7 +68,7 @@ pub async fn fresh_token(app: &AppState, account: &SocialAccount) -> Result<Stri
     let Some(refresh) = unseal(app, account) else {
         return Err(PostError::Reconnect);
     };
-    let token = app.youtube.refresh(&refresh).await?;
+    let token = app.connectors.youtube.refresh(&refresh).await?;
     let stmt = Statement::from_sql_and_values(
         DbBackend::Postgres,
         "UPDATE social_accounts SET access_token = $2, \
@@ -94,6 +94,7 @@ async fn fetch(
     code: &str,
 ) -> Result<(Token, String, crate::services::connectors::youtube::Channel), &'static str> {
     let exchanged = app
+        .connectors
         .youtube
         .exchange(code, &oauth::redirect_uri(app, PROVIDER))
         .await;
@@ -115,7 +116,7 @@ async fn fetch(
         tracing::warn!("youtube sent no refresh token");
         return Err("youtube_failed");
     };
-    match app.youtube.channel(&token.access_token).await {
+    match app.connectors.youtube.channel(&token.access_token).await {
         Ok(Some(channel)) => Ok((token, refresh, channel)),
         Ok(None) => Err("no_channel"),
         Err(e) => {
@@ -141,7 +142,7 @@ pub async fn callback(
     headers: HeaderMap,
     Query(q): Query<Callback>,
 ) -> Response {
-    let how = (PROVIDER, app.youtube.configured());
+    let how = (PROVIDER, app.connectors.youtube.configured());
     let (team_id, user_id, code) = match oauth::finish(&app, &headers, q, how).await {
         Ok(found) => found,
         Err(landing) => return *landing,

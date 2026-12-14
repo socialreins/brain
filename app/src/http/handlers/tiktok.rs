@@ -40,9 +40,9 @@ pub async fn start(
     Old(State(app)): Old<State<AppState>>,
     Old(t): Old<Result<InTeam, Reply>>,
 ) -> Response {
-    let how = (PROVIDER, app.tiktok.configured());
+    let how = (PROVIDER, app.connectors.tiktok.configured());
     oauth::start(&app, t, how, |uri, state| {
-        app.tiktok.authorize_url(uri, state)
+        app.connectors.tiktok.authorize_url(uri, state)
     })
     .await
 }
@@ -99,7 +99,7 @@ pub async fn fresh_token(app: &AppState, account: &SocialAccount) -> Result<Stri
     else {
         return Err(PostError::Reconnect);
     };
-    let token = app.tiktok.refresh(&refresh).await?;
+    let token = app.connectors.tiktok.refresh(&refresh).await?;
     let next = token.refresh_token.clone().unwrap_or(refresh);
     txn.execute_raw(stmt(
         "UPDATE social_accounts SET access_token = $2, \
@@ -122,6 +122,7 @@ pub async fn fresh_token(app: &AppState, account: &SocialAccount) -> Result<Stri
 /// What the callback needs of TikTok: the tokens and the account, or the error code to land with.
 async fn fetch(app: &AppState, code: &str) -> Result<(Token, String, Profile), &'static str> {
     let exchanged = app
+        .connectors
         .tiktok
         .exchange(code, &oauth::redirect_uri(app, PROVIDER))
         .await;
@@ -143,7 +144,7 @@ async fn fetch(app: &AppState, code: &str) -> Result<(Token, String, Profile), &
         tracing::warn!("tiktok sent no refresh token");
         return Err("tiktok_failed");
     };
-    match app.tiktok.profile(&token.access_token).await {
+    match app.connectors.tiktok.profile(&token.access_token).await {
         Ok(me) => Ok((token, refresh, me)),
         Err(e) => {
             log(&e, "profile");
@@ -168,7 +169,7 @@ pub async fn callback(
     headers: HeaderMap,
     Query(q): Query<Callback>,
 ) -> Response {
-    let how = (PROVIDER, app.tiktok.configured());
+    let how = (PROVIDER, app.connectors.tiktok.configured());
     let (team_id, user_id, code) = match oauth::finish(&app, &headers, q, how).await {
         Ok(found) => found,
         Err(landing) => return *landing,
@@ -268,7 +269,7 @@ pub async fn creator(
         Err(e) => return internal(e, "tiktok account read"),
     };
     let found = match fresh_token(&app, &account).await {
-        Ok(token) => app.tiktok.creator_info(&token).await,
+        Ok(token) => app.connectors.tiktok.creator_info(&token).await,
         Err(e) => Err(e),
     };
     match found {

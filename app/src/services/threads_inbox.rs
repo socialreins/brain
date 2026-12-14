@@ -265,12 +265,18 @@ pub async fn read(
     let floor = Utc::now() - Duration::days(days);
     let user = account.external_id.as_str();
     let mut found = Found::default();
-    let t = &app.threads;
+    let t = &app.connectors.threads;
 
     // A username can change and the loop guard finds our accounts by it, so it is read again on
     // the hourly pass (a failed read keeps the old one).
     if first || full {
-        let named = app.threads.me(&token).await.ok().and_then(|p| p.username);
+        let named = app
+            .connectors
+            .threads
+            .me(&token)
+            .await
+            .ok()
+            .and_then(|p| p.username);
         if let Some(name) = named.filter(|n| Some(n) != account.handle.as_ref()) {
             let stmt = sql(
                 "UPDATE social_accounts SET handle = $2 WHERE id = $1",
@@ -439,6 +445,7 @@ pub async fn older(
         let mut stop = false;
         for _ in 0..OLDER_PAGES {
             match app
+                .connectors
                 .threads
                 .conversation(&token, &post, after.as_deref())
                 .await
@@ -494,8 +501,14 @@ async fn store(
     let mut fresh = Vec::new();
     for f in items.into_iter().filter(|f| !held.contains(&f.remote_id)) {
         let stale = first || f.at < old || f.at < crate::models::chrono_of(account.created_at);
-        if let Some(item) =
-            inbox::store_with(&app.db, account, f, (false, stale), app.billing_enabled).await?
+        if let Some(item) = inbox::store_with(
+            &app.db,
+            account,
+            f,
+            (false, stale),
+            app.site.billing_enabled,
+        )
+        .await?
         {
             if !stale {
                 fresh.push(item);
@@ -526,7 +539,7 @@ pub async fn captions(app: &AppState, account: &SocialAccount) -> Result<usize, 
     let posts = inbox::captions_due(&app.db, account.id, true).await?;
     let mut read = 0;
     for post in posts {
-        match app.threads.post(&token, &post).await {
+        match app.connectors.threads.post(&token, &post).await {
             Ok(v) => {
                 inbox::keep_caption(&app.db, account.id, &post, &caption(&v)).await?;
                 read += 1;
@@ -544,7 +557,7 @@ pub async fn captions(app: &AppState, account: &SocialAccount) -> Result<usize, 
     // post whose link is already dead is read again for a fresh one (`pictures::posts`).
     let token = token.as_str();
     let again = |post: String| async move {
-        match app.threads.post(token, &post).await {
+        match app.connectors.threads.post(token, &post).await {
             Ok(v) => crate::services::pictures::Read::Post(caption(&v)),
             Err(InboxError::ThreadsReconnect | InboxError::RateLimited) => {
                 crate::services::pictures::Read::Stop
@@ -719,6 +732,7 @@ pub async fn send(
     // the author follows) cannot be judged from here, so Threads has the last word on them.
     if item.kind == "mention"
         && app
+            .connectors
             .threads
             .reply_audience(&token, &item.remote_id)
             .await
@@ -729,6 +743,7 @@ pub async fn send(
     }
     // A reply is a post made with `reply_to_id`, so it waits like a post does.
     let made = app
+        .connectors
         .threads
         .publish_post(
             &account.external_id,
@@ -776,6 +791,7 @@ pub async fn perform(
         return Err(InboxError::ThreadsReconnect);
     };
     let done = app
+        .connectors
         .threads
         .manage_reply(&token, &item.remote_id, hide)
         .await;
@@ -813,7 +829,7 @@ pub async fn above(
             cut = true;
             break;
         }
-        let v = match app.threads.post(&token, &post).await {
+        let v = match app.connectors.threads.post(&token, &post).await {
             Ok(v) => v,
             // The rest of the chain stays out; what was read is shown.
             Err(InboxError::Threads(_)) if !chain.is_empty() => {

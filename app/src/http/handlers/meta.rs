@@ -48,9 +48,9 @@ pub async fn start(
     Old(State(app)): Old<State<AppState>>,
     Old(t): Old<Result<InTeam, Reply>>,
 ) -> Response {
-    let how = (PROVIDER, app.meta.configured());
+    let how = (PROVIDER, app.connectors.meta.configured());
     oauth::start(&app, t, how, |uri, state| {
-        app.meta.authorize_url(uri, state)
+        app.connectors.meta.authorize_url(uri, state)
     })
     .await
 }
@@ -122,7 +122,7 @@ pub async fn unsubscribe(app: &AppState, gone: &SocialAccount) {
         Ok(_) => return,
         Err(e) => return tracing::warn!(error = %e, "meta page use check failed"),
     }
-    let call = app.meta.unsubscribe_page(page, &token);
+    let call = app.connectors.meta.unsubscribe_page(page, &token);
     match tokio::time::timeout(SUBSCRIBE_WAIT, call).await {
         Ok(Ok(())) => {}
         Ok(Err(e)) => tracing::warn!(page, error = ?e, "meta webhook unsubscribe failed"),
@@ -143,7 +143,7 @@ async fn subscribe_pages<'a>(
     let mut seen = HashSet::new();
     let mut calls = JoinSet::new();
     for page in pages.into_iter().filter(|p| seen.insert(p.id.clone())) {
-        let (meta, page, slots) = (app.meta.clone(), page.clone(), slots.clone());
+        let (meta, page, slots) = (app.connectors.meta.clone(), page.clone(), slots.clone());
         calls.spawn(async move {
             let _slot = slots.acquire().await;
             (page.id.clone(), subscribe(&meta, &page).await)
@@ -279,7 +279,7 @@ pub async fn callback(
     headers: HeaderMap,
     Query(q): Query<Callback>,
 ) -> Response {
-    let how = (PROVIDER, app.meta.configured());
+    let how = (PROVIDER, app.connectors.meta.configured());
     let (team_id, user_id, code) = match oauth::finish(&app, &headers, q, how).await {
         Ok(found) => found,
         Err(landing) => return *landing,
@@ -288,8 +288,8 @@ pub async fn callback(
     let fail = |code| land(&[("connect_error", code), ("provider", PROVIDER)]);
     let fetched = async {
         let uri = oauth::redirect_uri(&app, PROVIDER);
-        let token = app.meta.exchange(&code, &uri).await?;
-        app.meta.pages(&token).await
+        let token = app.connectors.meta.exchange(&code, &uri).await?;
+        app.connectors.meta.pages(&token).await
     };
     let pages = match fetched.await {
         Ok(pages) => pages,

@@ -50,7 +50,8 @@ async fn json(
         last_read_at: s.last_read_at,
         reconnect: account.meta["reconnect"].as_bool() == Some(true),
         reconnect_for_comments: no_comment_scope(account),
-        shared_exhausted: youtube_inbox::shared_used(&app.db).await? >= app.youtube.inbox_units,
+        shared_exhausted: youtube_inbox::shared_used(&app.db).await?
+            >= app.connectors.youtube.inbox_units,
         idle_units_per_day: 1440 / s.poll_minutes.max(1),
         write_units: youtube_inbox::WRITE_UNITS,
         limits: Limits {

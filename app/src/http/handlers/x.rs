@@ -56,13 +56,15 @@ pub async fn start(
     Query(q): Query<Start>,
     Old(t): Old<Result<InTeam, Reply>>,
 ) -> Response {
-    let how = (PROVIDER, app.x.configured());
+    let how = (PROVIDER, app.connectors.x.configured());
     let verifier = token::new();
     let challenge = pkce_challenge(&verifier);
     let sealed = seal(&app, &verifier);
     let inbox = q.inbox.as_deref() == Some("1");
     oauth::start_with(&app, t, how, &sealed, |uri, state| {
-        app.x.authorize_url(uri, state, &challenge, inbox)
+        app.connectors
+            .x
+            .authorize_url(uri, state, &challenge, inbox)
     })
     .await
 }
@@ -74,6 +76,7 @@ async fn fetch(
     verifier: &str,
 ) -> Result<(Token, String, Profile), &'static str> {
     let exchanged = app
+        .connectors
         .x
         .exchange(code, &oauth::redirect_uri(app, PROVIDER), verifier)
         .await;
@@ -95,7 +98,7 @@ async fn fetch(
         tracing::warn!("x sent no refresh token");
         return Err("x_failed");
     };
-    match app.x.me(&token.access_token).await {
+    match app.connectors.x.me(&token.access_token).await {
         Ok(me) => Ok((token, refresh, me)),
         Err(e) => {
             log(&e, "profile");
@@ -118,7 +121,7 @@ pub async fn callback(
     headers: HeaderMap,
     Query(q): Query<Callback>,
 ) -> Response {
-    let how = (PROVIDER, app.x.configured());
+    let how = (PROVIDER, app.connectors.x.configured());
     let (team_id, user_id, code, sealed) = match oauth::finish_with(&app, &headers, q, how).await {
         Ok(found) => found,
         Err(landing) => return *landing,
@@ -266,7 +269,7 @@ async fn renew(app: &AppState, id: Uuid, within: Duration) -> Result<(String, bo
         .as_str()
         .and_then(|s| unseal_str(app, s));
     let refreshed = match &current {
-        Some(old) => app.x.refresh(old).await,
+        Some(old) => app.connectors.x.refresh(old).await,
         None => Err(PostError::Reconnect),
     };
     let known = meta.get("long_posts").cloned();
@@ -331,7 +334,7 @@ async fn renew(app: &AppState, id: Uuid, within: Duration) -> Result<(String, bo
 /// Asks X whether the account has a paid plan and keeps it as `meta.long_posts`; a failure leaves
 /// it unknown, for the next renewal to ask again.
 async fn learn_long_posts(app: &AppState, id: Uuid, access_token: &str) {
-    let Ok(me) = app.x.me(access_token).await else {
+    let Ok(me) = app.connectors.x.me(access_token).await else {
         return;
     };
     let saved = app

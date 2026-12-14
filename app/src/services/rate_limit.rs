@@ -301,7 +301,7 @@ fn forwarded_for(parts: &Parts) -> Option<IpAddr> {
 impl FromRequestParts<AppState> for ClientIp {
     type Rejection = Infallible;
     async fn from_request_parts(parts: &mut Parts, app: &AppState) -> Result<Self, Infallible> {
-        let forwarded = app.trust_proxy.then(|| forwarded_for(parts)).flatten();
+        let forwarded = app.site.trust_proxy.then(|| forwarded_for(parts)).flatten();
         let peer = || {
             let info = parts.extensions.get::<ConnectInfo<SocketAddr>>();
             info.map(|c| c.0.ip())

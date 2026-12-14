@@ -66,7 +66,7 @@ pub async fn resolve(
     headers: HeaderMap,
     Path(code): Path<String>,
 ) -> Response {
-    if !app.is_web_server(&headers) && !app.short_link_limiter.allow(&app.db, ip).await {
+    if !app.site.is_web_server(&headers) && !app.limiters.short_link.allow(&app.db, ip).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let mut res = found(&app, &headers, &code).await;
@@ -136,7 +136,10 @@ pub async fn of_post(
               AS clicks, \
             l.disabled_at IS NOT NULL AS disabled, l.created_at \
             FROM short_links l WHERE l.post_id = $1 ORDER BY l.created_at, l.id";
-        let stmt = sql(list, vec![id.into(), app.short_link_base.clone().into()]);
+        let stmt = sql(
+            list,
+            vec![id.into(), app.site.short_link_base.clone().into()],
+        );
         Ok(Some(ShortLink::find_by_statement(stmt).all(&app.db).await?))
     };
     match read.await {

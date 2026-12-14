@@ -191,7 +191,7 @@ pub async fn create(
         Err(invalid) => return invalid.into_response(),
     };
     let (name, days, ids) = (link.name, link.days, link.post_ids);
-    if !app.review_make_limiter.hit(&app.db, a.key()).await {
+    if !app.limiters.review_make.hit(&app.db, a.key()).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let team = a.team.id;
@@ -422,14 +422,14 @@ pub async fn public(
     Old(ClientIp(ip)): Old<ClientIp>,
     Path(secret): Path<String>,
 ) -> Response {
-    if !app.review_read_limiter.allow(&app.db, ip).await {
+    if !app.limiters.review_read.allow(&app.db, ip).await {
         return private(reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited"));
     }
     let found = async {
         let Some((link, name, expires_at)) = open_link(&app.db, &secret).await? else {
             return Ok(Err(StatusCode::NOT_FOUND));
         };
-        if !app.review_link_read_limiter.hit(&app.db, link).await {
+        if !app.limiters.review_link_read.hit(&app.db, link).await {
             return Ok(Err(StatusCode::TOO_MANY_REQUESTS));
         }
         let sql = format!(
@@ -537,7 +537,7 @@ async fn decide_in(
     item: Uuid,
     input: DecisionInput,
 ) -> Response {
-    if !app.review_decide_limiter.allow(&app.db, ip).await {
+    if !app.limiters.review_decide.allow(&app.db, ip).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let link = match open_link(&app.db, secret).await {
@@ -545,7 +545,7 @@ async fn decide_in(
         Ok(None) => return reply(StatusCode::NOT_FOUND, "not_found"),
         Err(e) => return internal(e, "review decide"),
     };
-    if !app.review_link_decide_limiter.hit(&app.db, link).await {
+    if !app.limiters.review_link_decide.hit(&app.db, link).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let comment = match input.validated() {

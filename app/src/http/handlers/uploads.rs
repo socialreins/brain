@@ -161,7 +161,7 @@ pub async fn create(
     if let Some(res) = crate::http::handlers::billing::needs_plan(&app, a.team.id).await {
         return res;
     }
-    if !app.upload_limiter.hit(&app.db, a.team.id).await {
+    if !app.limiters.upload.hit(&app.db, a.team.id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let id = Uuid::now_v7();
@@ -190,7 +190,7 @@ pub async fn create(
         if n >= MAX_UPLOADS {
             return Ok(Err(reply(StatusCode::CONFLICT, "too_many_uploads")));
         }
-        let budget = team_budget(&txn, a.team.id, app.team_storage_bytes).await?;
+        let budget = team_budget(&txn, a.team.id, app.site.team_storage_bytes).await?;
         if budget > 0 && bytes.saturating_add(reserve) > budget {
             return Ok(Err(storage_full(bytes, budget)));
         }

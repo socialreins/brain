@@ -76,7 +76,7 @@ where
     let mut state = AppState::new(db, &config);
     // The apps saved in the admin console replace the environment's, so a connect works from the
     // first request. A failed read leaves the environment's in force; the scheduler tries again.
-    if let Err(e) = state.provider_apps.load(&state.db).await {
+    if let Err(e) = state.connectors.provider_apps.load(&state.db).await {
         tracing::warn!(error = %e, "saved social apps not read at start");
     }
     if let Err(e) = state.settings.load(&state.db).await {

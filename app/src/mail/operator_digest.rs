@@ -141,7 +141,7 @@ pub async fn run(app: &AppState, now: DateTime<Utc>) -> Result<Outcome, DbErr> {
     let Some(hit) = rate_limit::daily_reserve(&app.db, &caps).await? else {
         return Ok(Outcome::Done);
     };
-    if app.admin_emails.is_empty() {
+    if app.site.admin_emails.is_empty() {
         tracing::warn!("ADMIN_EMAILS is not set: no operator digest");
         return Ok(Outcome::NoAdmins);
     }
@@ -163,10 +163,10 @@ pub async fn run(app: &AppState, now: DateTime<Utc>) -> Result<Outcome, DbErr> {
     }
     let (subject, text) = compose(&facts, &day.to_string());
     let (mut sent, mut failed, mut down) = (0, 0, true);
-    for to in &app.admin_emails {
+    for to in &app.site.admin_emails {
         match app
             .mailer
-            .send(to, &subject, text.clone(), &app.web_url)
+            .send(to, &subject, text.clone(), &app.site.web_url)
             .await
         {
             Ok(()) => sent += 1,

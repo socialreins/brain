@@ -95,7 +95,7 @@ async fn client_id(app: &AppState, host: &str) -> Result<String, &'static str> {
             return Err("internal");
         }
     }
-    let (id, secret) = match app.mastodon.register(host, &redirect).await {
+    let (id, secret) = match app.connectors.mastodon.register(host, &redirect).await {
         Ok(found) => found,
         Err(e) => {
             log(&e, "app registration");
@@ -167,7 +167,7 @@ pub async fn start(
             return fail("internal");
         }
     }
-    let limits = match app.mastodon.instance(&host).await {
+    let limits = match app.connectors.mastodon.instance(&host).await {
         Ok(limits) => limits,
         Err(e) => return fail(e.code()),
     };
@@ -185,7 +185,8 @@ pub async fn start(
     };
     let sealed = seal(&app, &flow);
     oauth::start_with(&app, Ok(t), (PROVIDER, true), &sealed, |uri, state| {
-        app.mastodon
+        app.connectors
+            .mastodon
             .authorize_url(&host, &client, uri, state, &challenge)
     })
     .await
@@ -252,6 +253,7 @@ pub async fn callback(
     };
     let redirect = oauth::redirect_uri(&app, PROVIDER);
     let exchanged = app
+        .connectors
         .mastodon
         .exchange(&flow.h, (&flow.c, &secret), (&code, &flow.v), &redirect)
         .await;
@@ -278,7 +280,7 @@ pub async fn callback(
             return fail("mastodon_failed");
         }
     };
-    let me = match app.mastodon.verify(&flow.h, &token).await {
+    let me = match app.connectors.mastodon.verify(&flow.h, &token).await {
         Ok(me) => me,
         Err(e) => {
             log(&e, "profile");
@@ -365,7 +367,7 @@ pub async fn refresh_limits(app: &AppState) -> Result<u64, DbErr> {
     let read: Vec<(String, Result<Limits, mastodon::CheckError>)> =
         futures_util::stream::iter(hosts)
             .map(|host| async move {
-                let got = app.mastodon.instance(&host).await;
+                let got = app.connectors.mastodon.instance(&host).await;
                 (host, got)
             })
             .buffer_unordered(REFRESH_AT_ONCE)

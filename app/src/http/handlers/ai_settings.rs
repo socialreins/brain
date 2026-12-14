@@ -167,7 +167,7 @@ pub struct Features {
 
 async fn answer(app: &AppState, t: &InTeam) -> Result<AiSettings, DbErr> {
     let r = row_of(&app.db, t.team.id).await?;
-    let usage = if r.source == "ours" && !app.billing_enabled {
+    let usage = if r.source == "ours" && !app.site.billing_enabled {
         let now = Utc::now();
         let bucket = rules::ai_cap_bucket(t.team.id);
         let used = crate::services::rate_limit::count_since(
@@ -220,7 +220,7 @@ async fn answer(app: &AppState, t: &InTeam) -> Result<AiSettings, DbErr> {
             },
         },
         ours_available: app.ai.key().is_some(),
-        metered: app.billing_enabled,
+        metered: app.site.billing_enabled,
         usage,
         key,
         auto_automation,
@@ -597,7 +597,7 @@ pub async fn suggest(
         Ok(Gate::SetupNeeded { level, set }) => return reply_setup::setup_needed(level, set),
         Err(e) => return internal(e, "reply setup read"),
     };
-    if !app.live_limiter.hit(&app.db, t.current.0.id).await {
+    if !app.limiters.live.hit(&app.db, t.current.0.id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     // A DM has to be one a reply could go to: the same reasons a person's reply gives.
@@ -993,7 +993,7 @@ pub async fn write_voice(
         Ok(_) => {}
         Err(e) => return internal(e, "ai settings read"),
     }
-    if !app.live_limiter.hit(&app.db, t.current.0.id).await {
+    if !app.limiters.live.hit(&app.db, t.current.0.id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let rows = app

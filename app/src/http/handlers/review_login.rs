@@ -28,10 +28,10 @@ pub async fn review_login(
     Old(ClientIp(ip)): Old<ClientIp>,
     Path(secret): Path<String>,
 ) -> Response {
-    let Some(want) = &app.review_login_token else {
+    let Some(want) = &app.site.review_login_token else {
         return not_found();
     };
-    if !app.login_limiter.allow(&app.db, ip).await {
+    if !app.limiters.login.allow(&app.db, ip).await {
         return error(StatusCode::TOO_MANY_REQUESTS, "rate_limited").into_response();
     }
     // Hashing first makes the compared strings the same length whatever was sent.
@@ -53,7 +53,7 @@ pub async fn review_login(
                 (header::SET_COOKIE, cookie),
                 (header::CACHE_CONTROL, "no-store".into()),
             ],
-            Redirect::to(&format!("{}/app", app.web_url)),
+            Redirect::to(&format!("{}/app", app.site.web_url)),
         )
             .into_response(),
         Err(e) => internal(e, "review session"),

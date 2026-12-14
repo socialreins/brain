@@ -63,7 +63,7 @@ pub async fn list(
     Old(t): Old<InTeam>,
     Old(ItemId(id)): Old<ItemId>,
 ) -> Response {
-    if !app.live_limiter.hit(&app.db, t.current.0.id).await {
+    if !app.limiters.live.hit(&app.db, t.current.0.id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let (item, account) = match find(t.team.id, id).await {
@@ -163,7 +163,7 @@ pub async fn act(
         },
         None => None,
     };
-    if !app.live_limiter.hit(&app.db, t.current.0.id).await {
+    if !app.limiters.live.hit(&app.db, t.current.0.id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     // One attempt at a time per item and action, so a double click cannot like twice or file a

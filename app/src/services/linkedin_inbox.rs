@@ -96,7 +96,7 @@ pub fn organization(meta: &serde_json::Value) -> Option<&str> {
 }
 
 pub fn capability(app: &AppState, account: &SocialAccount) -> Capability {
-    capability_of(app.linkedin.community_api, &account.meta)
+    capability_of(app.connectors.linkedin.community_api, &account.meta)
 }
 
 /// `capability` from the server's approval flag and an account's `meta`.
@@ -184,7 +184,8 @@ pub async fn send(
     };
     let (org, token) = writable(app, account).await?;
     let parent = (org.as_str(), post, item.remote_id.as_str());
-    app.linkedin
+    app.connectors
+        .linkedin
         .reply(&token, parent, text)
         .await
         .map_err(refused)
@@ -200,7 +201,8 @@ pub async fn like(
         return Err(InboxError::Invalid("not_supported"));
     }
     let (org, token) = writable(app, account).await?;
-    app.linkedin
+    app.connectors
+        .linkedin
         .like_comment(&token, &org, &item.remote_id)
         .await
         .map_err(refused)
@@ -266,7 +268,7 @@ async fn poll(app: &AppState, id: Uuid) -> Result<(), DbErr> {
         if !reserve(&app.db, id, READ_CALLS).await? {
             return Ok(());
         }
-        let comments = match app.linkedin.comments(&token, post).await {
+        let comments = match app.connectors.linkedin.comments(&token, post).await {
             Ok(c) => c,
             Err(e) => {
                 tracing::warn!(account = %id, "linkedin comments read failed");
@@ -288,8 +290,14 @@ async fn poll(app: &AppState, id: Uuid) -> Result<(), DbErr> {
         }
         for c in comments.iter().filter(|c| c.actor != own) {
             let Some(f) = fresh_of(post, c) else { continue };
-            if let Some(item) =
-                inbox::store_with(&app.db, &account, f, (true, first), app.billing_enabled).await?
+            if let Some(item) = inbox::store_with(
+                &app.db,
+                &account,
+                f,
+                (true, first),
+                app.site.billing_enabled,
+            )
+            .await?
             {
                 fresh.push(item);
             }
@@ -334,7 +342,7 @@ pub async fn captions(app: &AppState, account: &SocialAccount) -> Result<usize, 
         if !reserve(&app.db, account.id, READ_CALLS).await? {
             break;
         }
-        match app.linkedin.post(&token, &post).await {
+        match app.connectors.linkedin.post(&token, &post).await {
             Ok(text) => {
                 let caption = inbox::Caption {
                     text,
@@ -365,7 +373,7 @@ pub async fn tick(app: &AppState) -> Result<(), DbErr> {
 }
 
 async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
-    if !app.linkedin.community_api {
+    if !app.connectors.linkedin.community_api {
         return Ok(());
     }
     let claimed = app

@@ -112,7 +112,7 @@ pub async fn create(
     if !app.webhooks.allow_private && !chat::host_ok(&body.kind, &url) {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_url");
     }
-    if !app.post_limiter.hit(&app.db, t.current.0.id).await {
+    if !app.limiters.post.hit(&app.db, t.current.0.id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let count = app
@@ -134,7 +134,7 @@ pub async fn create(
         .post_chat(
             &body.kind,
             url.as_str(),
-            chat::body(&body.kind, &chat::test_payload(), &app.web_url).to_string(),
+            chat::body(&body.kind, &chat::test_payload(), &app.site.web_url).to_string(),
         )
         .await;
     if !matches!(sent, Ok(r) if (200..300).contains(&r.status)) {
@@ -256,7 +256,7 @@ pub async fn test(
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
-    if !app.post_limiter.hit(&app.db, t.current.0.id).await {
+    if !app.limiters.post.hit(&app.db, t.current.0.id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let found = app
@@ -286,7 +286,7 @@ pub async fn test(
     else {
         return internal("url not readable", "chat channel url");
     };
-    let body = chat::body(&kind, &chat::test_payload(), &app.web_url).to_string();
+    let body = chat::body(&kind, &chat::test_payload(), &app.site.web_url).to_string();
     let (status, error) = match app.webhooks.post_chat(&kind, &url, body).await {
         Ok(r) => (Some(r.status), None),
         Err(code) => (None, Some(code.to_owned())),

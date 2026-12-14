@@ -8,6 +8,7 @@ pub mod jobs;
 pub mod mail;
 pub mod mcp;
 pub mod models;
+pub mod providers;
 pub mod routes;
 pub mod server;
 pub mod services;

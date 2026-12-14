@@ -228,7 +228,7 @@ async fn send_one(app: &AppState, post: Uuid, team: Uuid, queued: Queued) -> Res
     let team_name: String = p.try_get("", "team_name")?;
     let author: String = p.try_get("", "author")?;
     let to = recipients(app, post, team, kind, decided_by).await?;
-    let link = format!("{}/t/{code}/posts/{number}", app.web_url);
+    let link = format!("{}/t/{code}/posts/{number}", app.site.web_url);
     let (subject, text) = match kind {
         Kind::Awaiting => compose_awaiting(&team_name, &author, number, &body, &link),
         Kind::Approved | Kind::Rejected => compose_decision(
@@ -245,7 +245,7 @@ async fn send_one(app: &AppState, post: Uuid, team: Uuid, queued: Queued) -> Res
     for email in to {
         match app
             .mailer
-            .send(&email, &subject, text.clone(), &app.web_url)
+            .send(&email, &subject, text.clone(), &app.site.web_url)
             .await
         {
             Ok(()) => sent += 1,

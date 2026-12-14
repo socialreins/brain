@@ -55,7 +55,12 @@ async fn refresh_in_scope(app: &AppState) -> Result<u64, DbErr> {
             "facebook" => "picture{url}",
             _ => "profile_picture_url",
         };
-        let Ok(v) = app.meta.counts(&token, &a.external_id, fields).await else {
+        let Ok(v) = app
+            .connectors
+            .meta
+            .counts(&token, &a.external_id, fields)
+            .await
+        else {
             continue;
         };
         let Some(url) = picture(&a.provider, &v) else {
@@ -99,6 +104,7 @@ async fn authors(app: &AppState, live: &[(SocialAccount, String)]) -> Result<u64
         };
         let instagram = a.provider == "instagram";
         let Some(url) = app
+            .connectors
             .meta
             .profile(instagram, token, &author)
             .await

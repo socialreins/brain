@@ -397,7 +397,7 @@ impl Sweep<'_> {
             self.account,
             fresh_of(c),
             (true, self.first),
-            self.app.billing_enabled,
+            self.app.site.billing_enabled,
         )
         .await?;
         if let Some(item) = stored {
@@ -446,6 +446,7 @@ impl Sweep<'_> {
                 let video = t.comment.video.as_deref();
                 replies = self
                     .app
+                    .connectors
                     .youtube
                     .replies(self.token, &t.comment.id, video)
                     .await?;
@@ -490,6 +491,7 @@ impl Sweep<'_> {
             round.units += 1; // YouTube charges a refused call too
             let r = self
                 .app
+                .connectors
                 .youtube
                 .threads(self.token, &self.account.external_id, page.as_deref())
                 .await?;
@@ -541,7 +543,7 @@ async fn videos(app: &AppState, token: &str, round: &mut Round) -> Result<(), St
     for ids in need.chunks(50) {
         round.room()?;
         round.units += 1; // YouTube charges a refused call too
-        let found = app.youtube.videos(token, ids).await?;
+        let found = app.connectors.youtube.videos(token, ids).await?;
         for v in found {
             let stmt = sql(
                 "INSERT INTO youtube_videos (video_id, title, description, thumbnail) \
@@ -697,7 +699,7 @@ async fn poll(app: &AppState, id: Uuid) -> Result<(), DbErr> {
         Err(e) => return on_error(db, id, e).await,
     };
     // Every channel's reads together stay inside the shared share, whatever each one was given.
-    let shared_left = app.youtube.inbox_units - shared_used(db).await?;
+    let shared_left = app.connectors.youtube.inbox_units - shared_used(db).await?;
     if shared_left < 1 {
         return Ok(());
     }
@@ -819,7 +821,7 @@ async fn older(app: &AppState, account: &SocialAccount, skip: &[String]) -> Resu
         Ok(t) => t,
         Err(e) => return on_error(db, account.id, e).await,
     };
-    let shared_left = app.youtube.inbox_units - shared_used(db).await?;
+    let shared_left = app.connectors.youtube.inbox_units - shared_used(db).await?;
     let mut round = Round {
         limit: i64::from(s.daily_units - s.units_today)
             .min(shared_left)
@@ -846,7 +848,12 @@ async fn older(app: &AppState, account: &SocialAccount, skip: &[String]) -> Resu
             break;
         }
         round.units += 1; // YouTube charges a refused call too
-        match app.youtube.video_threads(&token, &video, None).await {
+        match app
+            .connectors
+            .youtube
+            .video_threads(&token, &video, None)
+            .await
+        {
             Ok(page) => {
                 if let Err(e) = sweep.threads(&mut round, &page.items, false).await {
                     stop = Some(e);
@@ -954,7 +961,7 @@ async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
             tracing::warn!(error = %e, "youtube data purge failed");
         }
     }
-    if shared_used(&app.db).await? >= app.youtube.inbox_units {
+    if shared_used(&app.db).await? >= app.connectors.youtube.inbox_units {
         return Ok(());
     }
     let claimed = app
@@ -1058,7 +1065,7 @@ pub async fn send(
     }
     let token = token_of(app, account).await?;
     reserve(app, account).await?;
-    let sent = app.youtube.reply(&token, top, text).await;
+    let sent = app.connectors.youtube.reply(&token, top, text).await;
     sent.map_err(refused)
 }
 
@@ -1143,6 +1150,7 @@ pub async fn moderate(
         ),
     };
     let done = app
+        .connectors
         .youtube
         .moderate(&token, &item.remote_id, status, ban)
         .await;
@@ -1196,7 +1204,7 @@ pub async fn delete_reply(
     if let Err(e) = reserve(app, account).await {
         return Ok(Err(e));
     }
-    let done = app.youtube.delete_comment(&token, &remote).await;
+    let done = app.connectors.youtube.delete_comment(&token, &remote).await;
     if let Err(e) = done {
         return Ok(Err(refused(e)));
     }

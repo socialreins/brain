@@ -27,9 +27,9 @@ pub async fn start(
     Old(State(app)): Old<State<AppState>>,
     Old(t): Old<Result<InTeam, Reply>>,
 ) -> Response {
-    let how = (PROVIDER, app.threads.configured());
+    let how = (PROVIDER, app.connectors.threads.configured());
     oauth::start(&app, t, how, |uri, state| {
-        app.threads.authorize_url(uri, state)
+        app.connectors.threads.authorize_url(uri, state)
     })
     .await
 }
@@ -41,7 +41,7 @@ pub async fn callback(
     headers: HeaderMap,
     Query(q): Query<Callback>,
 ) -> Response {
-    let how = (PROVIDER, app.threads.configured());
+    let how = (PROVIDER, app.connectors.threads.configured());
     let (team_id, user_id, code) = match oauth::finish(&app, &headers, q, how).await {
         Ok(found) => found,
         Err(landing) => return *landing,
@@ -55,10 +55,11 @@ pub async fn callback(
     };
     let fetched = async {
         let token = app
+            .connectors
             .threads
             .exchange(&code, &oauth::redirect_uri(&app, PROVIDER))
             .await?;
-        let me = app.threads.me(&token.access_token).await?;
+        let me = app.connectors.threads.me(&token.access_token).await?;
         Ok::<_, PostError>((token, me))
     };
     let (token, me) = match fetched.await {
@@ -148,7 +149,7 @@ pub async fn refresh_tokens(app: &AppState) -> Result<u64, DbErr> {
             tracing::warn!(account = %id, "threads token unreadable");
             continue;
         };
-        let token = match app.threads.refresh(&old).await {
+        let token = match app.connectors.threads.refresh(&old).await {
             Ok(t) => t,
             Err(PostError::Failed(why)) => {
                 tracing::warn!(account = %id, why, "threads token refresh failed");

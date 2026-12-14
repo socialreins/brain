@@ -291,7 +291,9 @@ pub async fn ingest(
             let Some(account) = route(app, owner, chat, private).await? else {
                 return Ok(());
             };
-            if let Some(item) = inbox::store(&app.db, &account, *item, app.billing_enabled).await? {
+            if let Some(item) =
+                inbox::store(&app.db, &account, *item, app.site.billing_enabled).await?
+            {
                 fresh.push((account, item));
             }
         }
@@ -333,7 +335,11 @@ pub async fn send(
         return Err(InboxError::TelegramReconnect);
     };
     let to = (item.kind != "dm").then_some(message);
-    let sent = app.telegram.send_message(&token, chat, text, to).await?;
+    let sent = app
+        .connectors
+        .telegram
+        .send_message(&token, chat, text, to)
+        .await?;
     Ok(remote_id(chat, sent))
 }
 
@@ -354,6 +360,7 @@ pub async fn react(
         return Ok(Err(InboxError::TelegramReconnect));
     };
     if let Err(e) = app
+        .connectors
         .telegram
         .set_reaction(&token, chat, message, emoji)
         .await
@@ -434,7 +441,7 @@ async fn on_for_bot(app: &AppState, team: Uuid, bot: i64) -> Result<Vec<SocialAc
 async fn point(app: &AppState, owner: &SocialAccount, bot: i64) -> Result<(), SwitchError> {
     let (Some(token), Some(url)) = (
         inbox::secret(app, owner),
-        webhook_url(&app.brain_url, owner.id),
+        webhook_url(&app.site.brain_url, owner.id),
     ) else {
         return Err(match inbox::secret(app, owner) {
             Some(_) => SwitchError::NeedsPublicAddress,
@@ -442,7 +449,8 @@ async fn point(app: &AppState, owner: &SocialAccount, bot: i64) -> Result<(), Sw
         });
     };
     let secret = socialreins_core::token::new();
-    app.telegram
+    app.connectors
+        .telegram
         .set_webhook(&token, &url, &secret, &ALLOWED_UPDATES)
         .await
         .map_err(SwitchError::Telegram)?;
@@ -470,11 +478,11 @@ pub async fn switch_on(app: &AppState, account: &SocialAccount) -> Result<(), Sw
     let Some(token) = inbox::secret(app, account) else {
         return Err(SwitchError::Telegram(TelegramError::InvalidToken));
     };
-    if webhook_url(&app.brain_url, account.id).is_none() {
+    if webhook_url(&app.site.brain_url, account.id).is_none() {
         return Err(SwitchError::NeedsPublicAddress);
     }
     let linked = match account.external_id.parse::<i64>() {
-        Ok(chat) => app.telegram.linked_chat(&token, chat).await,
+        Ok(chat) => app.connectors.telegram.linked_chat(&token, chat).await,
         Err(_) => None,
     };
     // Marked on first (the secret's hash comes with `point`), so `point` finds it; put back
@@ -523,6 +531,7 @@ pub async fn switch_off(app: &AppState, account: &SocialAccount) -> Result<(), S
         Some(next) => point(app, next, bot.id).await,
         None => match inbox::secret(app, account) {
             Some(token) => app
+                .connectors
                 .telegram
                 .delete_webhook(&token)
                 .await

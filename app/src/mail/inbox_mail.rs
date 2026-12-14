@@ -162,7 +162,7 @@ async fn send_one(app: &AppState, team: Uuid, queued: Queued) -> Result<(), DbEr
     let Some(email) = email else {
         return Ok(());
     };
-    let link = item_link(&app.web_url, &code, &kind, number);
+    let link = item_link(&app.site.web_url, &code, &kind, number);
     let assigner = if assigner_name.is_empty() {
         "A teammate"
     } else {
@@ -177,7 +177,11 @@ async fn send_one(app: &AppState, team: Uuid, queued: Queued) -> Result<(), DbEr
         &link,
     );
     let (mut sent, mut failed, mut down) = (0, 0, true);
-    match app.mailer.send(&email, &subject, text, &app.web_url).await {
+    match app
+        .mailer
+        .send(&email, &subject, text, &app.site.web_url)
+        .await
+    {
         Ok(()) => sent += 1,
         Err(e) => {
             failed += 1;
@@ -426,7 +430,7 @@ async fn send_digest(app: &AppState, queued: Digest) -> Result<(), DbErr> {
         tracing::warn!(error = %e, %team, "inbox digest chat alert not queued");
     }
     let (subject, text) = compose_digest(
-        &app.web_url,
+        &app.site.web_url,
         &team_name,
         &code,
         (total, unassigned),
@@ -438,7 +442,7 @@ async fn send_digest(app: &AppState, queued: Digest) -> Result<(), DbErr> {
     for email in to {
         match app
             .mailer
-            .send(&email, &subject, text.clone(), &app.web_url)
+            .send(&email, &subject, text.clone(), &app.site.web_url)
             .await
         {
             Ok(()) => sent += 1,

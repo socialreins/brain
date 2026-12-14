@@ -1214,17 +1214,17 @@ impl Publisher for Instagram {
 /// The publisher for `platform`; `None` until its connector exists.
 pub fn publisher<'a>(app: &'a AppState, platform: &str) -> Option<&'a dyn Publisher> {
     match platform {
-        "bluesky" => Some(&app.bluesky),
-        "telegram" => Some(&app.telegram),
-        "threads" => Some(&app.threads),
-        "linkedin" => Some(&app.linkedin),
-        "youtube" => Some(&app.youtube),
-        "x" => Some(&app.x),
-        "tiktok" => Some(&app.tiktok),
-        "pinterest" => Some(&app.pinterest),
-        "mastodon" => Some(&app.mastodon),
-        "facebook" => Some(&app.facebook),
-        "instagram" => Some(&app.instagram),
+        "bluesky" => Some(&app.connectors.bluesky),
+        "telegram" => Some(&app.connectors.telegram),
+        "threads" => Some(&app.connectors.threads),
+        "linkedin" => Some(&app.connectors.linkedin),
+        "youtube" => Some(&app.connectors.youtube),
+        "x" => Some(&app.connectors.x),
+        "tiktok" => Some(&app.connectors.tiktok),
+        "pinterest" => Some(&app.connectors.pinterest),
+        "mastodon" => Some(&app.connectors.mastodon),
+        "facebook" => Some(&app.connectors.facebook),
+        "instagram" => Some(&app.connectors.instagram),
         _ => None,
     }
 }
@@ -1566,7 +1566,7 @@ async fn claim_flights(app: &AppState, only: Option<Uuid>) -> Result<Vec<(Flight
     let running: Vec<Uuid> = in_flight(|flying| flying.iter().copied().collect());
     let room = (CLAIM_BATCH - running.len() as i64).max(0);
     let mut flights = Vec::new();
-    for (id, team) in claim(&app.db, room, app.billing_enabled, only).await? {
+    for (id, team) in claim(&app.db, room, app.site.billing_enabled, only).await? {
         if in_flight(|flying| flying.insert(id)) {
             flights.push((Flight(id), team));
         } else if let Err(e) = unclaim(&app.db, id, None).await {
@@ -2222,7 +2222,7 @@ async fn publish_post_in_scope(app: &AppState, id: Uuid) -> Result<(), DbErr> {
     // A team whose plan ended keeps its posts, scheduled, and the claim skips them until it pays.
     // A post already fanned out (a retry) never goes back to `scheduled`: its pending targets
     // fail with the reason and it settles as `published` or `failed` again.
-    if app.billing_enabled && !crate::services::billing::has_plan(db, post.team_id).await? {
+    if app.site.billing_enabled && !crate::services::billing::has_plan(db, post.team_id).await? {
         if !post.fanned_out {
             return unclaim(db, id, Some(PLAN_ENDED)).await;
         }
@@ -3194,7 +3194,7 @@ async fn publish_claimed(
     // Short links only for a post saved with them on (`posts.short_links`). For every other
     // post `base` is none, no code is read or made, and each text below is exactly what went
     // out before short links existed: its UTM tags when they fit, else as written.
-    let base = (post.short_links == Some(true)).then_some(app.short_link_base.as_str());
+    let base = (post.short_links == Some(true)).then_some(app.site.short_link_base.as_str());
     let plan =
         |text: &str| crate::services::short_links::body(&post.platform, text, tags.as_ref(), base);
     let planned_body = plan(&post.body);
@@ -3298,7 +3298,7 @@ async fn publish_claimed(
     // On Cloud an X post costs the team one credit each, the root and every thread part. They
     // are taken here, before anything is sent, so posts due together cannot spend the same
     // credit; `publish_target` gives back what did not go out. A crash in between keeps them.
-    if post.platform == "x" && app.billing_enabled {
+    if post.platform == "x" && app.site.billing_enabled {
         let todo = i64::from(resumed.is_none()) + thread.len().saturating_sub(saved.len()) as i64;
         if todo > 0 {
             let reference = format!("{id}:{}", Uuid::now_v7());

@@ -370,7 +370,7 @@ async fn keep_avatar(
         ("width", side.as_str()),
     ];
     let path = format!("{author}/picture");
-    let why = match app.meta.history(token, &path, &query).await {
+    let why = match app.connectors.meta.history(token, &path, &query).await {
         // A dead token or a spent budget: nobody else is asked in this pass.
         Err(InboxError::MetaReconnect | InboxError::RateLimited) => return Ok(Err(())),
         Err(e) => e.code(),
@@ -496,8 +496,8 @@ const PAST_RETENTION_DAYS: i64 = 30;
 /// row was never written). Returns how many files went.
 pub async fn sweep(app: &AppState, older: Duration) -> Result<u64, DbErr> {
     use futures_util::StreamExt;
-    if app.inbox_retention_days > 0 {
-        let days = (app.inbox_retention_days + PAST_RETENTION_DAYS).min(i64::from(i32::MAX));
+    if app.site.inbox_retention_days > 0 {
+        let days = (app.site.inbox_retention_days + PAST_RETENTION_DAYS).min(i64::from(i32::MAX));
         app.db
             .execute_raw(sql(
                 "DELETE FROM kept_pictures WHERE COALESCE(copied_at, created_at) \

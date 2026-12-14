@@ -313,9 +313,9 @@ impl Env {
     /// Brain's link to a kept picture, as a path on this server; panics on any other link.
     fn path_of(&self, link: &Value) -> String {
         let link = link.as_str().unwrap_or_else(|| panic!("no link: {link}"));
-        let prefix = format!("{}/pictures/", self.state.brain_url);
+        let prefix = format!("{}/pictures/", self.state.site.brain_url);
         assert!(link.starts_with(&prefix), "not brain's own link: {link}");
-        link[self.state.brain_url.len()..].to_owned()
+        link[self.state.site.brain_url.len()..].to_owned()
     }
 
     fn cdn(&self, file: &str) -> String {

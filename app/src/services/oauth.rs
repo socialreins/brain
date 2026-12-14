@@ -31,12 +31,12 @@ fn cookie_path(provider: &str) -> String {
 
 /// The callback registered with the platform; the path must not change.
 pub(crate) fn redirect_uri(app: &AppState, provider: &str) -> String {
-    format!("{}/connect/{provider}/callback", app.brain_url)
+    format!("{}/connect/{provider}/callback", app.site.brain_url)
 }
 
 /// Back to the web app's connections page with `params`.
 pub(crate) fn back(app: &AppState, params: &[(&str, &str)]) -> Response {
-    let page = format!("{}/app/connections", app.web_url);
+    let page = format!("{}/app/connections", app.site.web_url);
     let to = reqwest::Url::parse_with_params(&page, params).map_or(page, String::from);
     Redirect::to(&to).into_response()
 }
@@ -76,7 +76,7 @@ pub(crate) async fn start_with(
     if !t.role.manages() {
         return fail("forbidden");
     }
-    if !app.connect_limiter.hit(&app.db, t.current.0.id).await {
+    if !app.limiters.connect.hit(&app.db, t.current.0.id).await {
         return fail("rate_limited");
     }
     let state = token::new();

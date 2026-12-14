@@ -337,7 +337,7 @@ pub async fn wall(
     Old(ClientIp(ip)): Old<ClientIp>,
     Path(team): Path<String>,
 ) -> Response {
-    if !app.wall_limiter.allow(&app.db, ip).await {
+    if !app.limiters.wall.allow(&app.db, ip).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let named = team.trim().to_ascii_lowercase();
@@ -411,7 +411,7 @@ pub async fn report_wall(
     request: axum::extract::Request,
 ) -> Response {
     use axum::extract::FromRequest;
-    if !app.contact_limiter.allow(&app.db, ip).await {
+    if !app.limiters.contact.allow(&app.db, ip).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let body = match Json::<NewReport>::from_request(request, &()).await {
@@ -423,7 +423,7 @@ pub async fn report_wall(
         Err(code) => return reply(StatusCode::UNPROCESSABLE_ENTITY, code),
     };
     if let Err(r) = crate::services::turnstile::check(
-        app.turnstile.as_ref(),
+        app.site.turnstile.as_ref(),
         body.turnstile_token.as_deref(),
         ip,
     )
@@ -487,14 +487,14 @@ pub async fn report_wall(
             false
         }
     };
-    if let (true, Some(to)) = (mailed, app.contact_to.clone()) {
+    if let (true, Some(to)) = (mailed, app.site.contact_to.clone()) {
         let text = format!(
             "Wall: {}/wall/{address}\nTeam: {}\nReason: {}\nFrom: {}\n\n{message}\n\nTake it down in the admin console: {}/admin/reports\n",
-            app.web_url,
+            app.site.web_url,
             team::inert(&row.name),
             body.reason,
             contact.as_deref().unwrap_or("not given"),
-            app.web_url,
+            app.site.web_url,
         );
         let subject = format!("Wall report ({}): {address}", body.reason);
         let sent = app

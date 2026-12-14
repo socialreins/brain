@@ -167,7 +167,7 @@ pub async fn blocked(
     app: &AppState,
     account: &SocialAccount,
 ) -> Result<Option<&'static str>, DbErr> {
-    if app.billing_enabled
+    if app.site.billing_enabled
         && billing::balance(&app.db, account.team_id, billing::Kind::X).await? < 1
     {
         return Ok(Some(NO_CREDITS));

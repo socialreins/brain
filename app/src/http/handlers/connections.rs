@@ -169,7 +169,8 @@ pub async fn providers(
     Old(_): Old<CurrentUser>,
 ) -> Json<Vec<Provider>> {
     Json(
-        app.providers()
+        app.connectors
+            .providers()
             .into_iter()
             .map(|(p, configured)| Provider {
                 provider: p.into(),
@@ -200,8 +201,8 @@ pub async fn connect_bluesky(
         return forbidden();
     }
     let user_id = t.current.0.id;
-    if !app.login_limiter.allow(&app.db, ip).await
-        || !app.connect_limiter.hit(&app.db, user_id).await
+    if !app.limiters.login.allow(&app.db, ip).await
+        || !app.limiters.connect.hit(&app.db, user_id).await
     {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
@@ -219,7 +220,7 @@ pub async fn connect_bluesky(
         Err(e) => return internal(e, "bluesky cap"),
     };
     // No credentials leave brain until the handle and its DID point at each other.
-    let id = match app.bluesky.resolve(&handle).await {
+    let id = match app.connectors.bluesky.resolve(&handle).await {
         Ok(id) => id,
         Err(e) => {
             // An outage is not the caller's attempt.
@@ -276,7 +277,11 @@ pub async fn connect_bluesky(
             }
         }
     };
-    let verified = app.bluesky.connect(id, &handle, &body.app_password).await;
+    let verified = app
+        .connectors
+        .bluesky
+        .connect(id, &handle, &body.app_password)
+        .await;
     if !matches!(verified, Err(BlueskyError::InvalidCredentials)) {
         daily_refund(&app.db, &failure).await;
     }
@@ -384,7 +389,7 @@ pub(crate) async fn save_account(
     refresh: impl IntoIterator<Item = AccountColumn>,
 ) -> Result<(bool, Connection), DbErr> {
     let txn = app.db.begin().await?;
-    if app.billing_enabled {
+    if app.site.billing_enabled {
         // One connect at a time per team, so two cannot both take the last place.
         txn.execute_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
@@ -434,7 +439,7 @@ pub(crate) async fn save_account(
         // The same account disconnected within 30 days gets its history back (decision 0041).
         crate::services::account_archive::restore(&txn, &account).await;
     }
-    if created && app.billing_enabled {
+    if created && app.site.billing_enabled {
         let max = crate::services::billing::limits_of(true, &txn, team_id)
             .await?
             .accounts;

@@ -1,6 +1,7 @@
 //! `Config`: every setting is an environment variable, and its default lives here. `database` is
 //! the Laravel connection's own section (decision 0051).
 pub mod database;
+pub mod site;
 
 use std::sync::Arc;
 

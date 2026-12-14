@@ -337,7 +337,7 @@ pub async fn public(
     Path(handle): Path<String>,
 ) -> Response {
     // The web server reads from one address for every visitor: it is counted by its key, not its IP.
-    if !app.is_web_server(&headers) && !app.page_limiter.allow(&app.db, ip).await {
+    if !app.site.is_web_server(&headers) && !app.limiters.page.allow(&app.db, ip).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let Some(handle) = handle_in(&handle) else {
@@ -404,7 +404,7 @@ pub async fn go(
     headers: HeaderMap,
     Path((handle, link)): Path<(String, Uuid)>,
 ) -> Response {
-    if !app.bio_go_limiter.allow(&app.db, ip).await {
+    if !app.limiters.bio_go.allow(&app.db, ip).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let Some(handle) = handle_in(&handle) else {

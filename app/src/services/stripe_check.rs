@@ -156,7 +156,7 @@ async fn locals(app: &AppState) -> Result<Vec<Local>, DbErr> {
 /// The differences found now, or `None` when there is nothing to check (billing off, or no
 /// Stripe key). `Err` holds why Stripe or the database could not be read, in a few words.
 pub async fn check(app: &AppState) -> Option<Result<Vec<Mismatch>, String>> {
-    if !app.billing_enabled || !app.stripe.can_read() {
+    if !app.site.billing_enabled || !app.stripe.can_read() {
         return None;
     }
     Some(read(app).await)

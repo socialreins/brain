@@ -216,10 +216,10 @@ pub fn compose(e: &Envelope<'_>, page: &str) -> (String, String) {
 /// Sends one newsletter mail to `to`, whose unsubscribe links carry `secret`. Errors are the
 /// mailer's: the failure kind and status only.
 pub async fn mail(app: &AppState, to: &str, secret: &str, e: &Envelope<'_>) -> Result<(), String> {
-    let page = format!("{}/newsletter/unsubscribe?token={secret}", app.web_url);
+    let page = format!("{}/newsletter/unsubscribe?token={secret}", app.site.web_url);
     let one_click = format!(
         "{}/v1/public/newsletter/unsubscribe?token={secret}",
-        app.brain_url
+        app.site.brain_url
     );
     let (text, html) = compose(e, &page);
     let list = List {

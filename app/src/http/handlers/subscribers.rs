@@ -62,7 +62,7 @@ pub async fn subscribe(
     request: Request,
 ) -> Response {
     // Counted before the body is read, so malformed requests use up the limit too.
-    if !app.waitlist_limiter.allow(&app.db, ip).await {
+    if !app.limiters.waitlist.allow(&app.db, ip).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let body = match Json::<Subscribe>::from_request(request, &()).await {
@@ -73,7 +73,8 @@ pub async fn subscribe(
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_email");
     };
     let token = body.turnstile_token.as_deref();
-    if let Err(r) = crate::services::turnstile::check(app.turnstile.as_ref(), token, ip).await {
+    if let Err(r) = crate::services::turnstile::check(app.site.turnstile.as_ref(), token, ip).await
+    {
         return r.into_response();
     }
     let team = match pages::live(code.clone()).await {
@@ -175,7 +176,7 @@ async fn reserve(
 /// next sign-up of this email may try again; logs carry no email or token. The mail names no
 /// team: the name is the team's own text, and this is our sender.
 async fn send_confirmation(app: &AppState, reserved: &[i64], address: &str, secret: &str) {
-    let url = format!("{}/newsletter/verify?token={secret}", app.web_url);
+    let url = format!("{}/newsletter/verify?token={secret}", app.site.web_url);
     let text = format!(
         "Confirm that you want to get a newsletter from a page on SocialReins:\n{url}\n\n\
          If you did not sign up, ignore this email.\n"
@@ -186,7 +187,7 @@ async fn send_confirmation(app: &AppState, reserved: &[i64], address: &str, secr
             address,
             "Confirm your newsletter subscription",
             text,
-            &app.web_url,
+            &app.site.web_url,
         )
         .await
     {
@@ -220,7 +221,7 @@ pub async fn verify(
     Old(ClientIp(ip)): Old<ClientIp>,
     request: Request,
 ) -> Response {
-    if !app.waitlist_limiter.allow(&app.db, ip).await {
+    if !app.limiters.waitlist.allow(&app.db, ip).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let secret = match Json::<VerifyBody>::from_request(request, &()).await {
@@ -270,7 +271,7 @@ pub async fn unsubscribe(
     Old(query): Old<Result<Query<UnsubscribeQuery>, QueryRejection>>,
     request: Request,
 ) -> Response {
-    if !app.unsubscribe_limiter.allow(&app.db, ip).await {
+    if !app.limiters.unsubscribe.allow(&app.db, ip).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let secret = match query.ok().and_then(|q| q.0.token) {

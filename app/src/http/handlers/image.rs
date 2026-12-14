@@ -61,7 +61,7 @@ pub async fn image(
     if q.url.chars().count() > MAX_URL_CHARS {
         return reply(StatusCode::BAD_REQUEST, "invalid_url");
     }
-    if !app.image_limiter.allow(&app.db, ip).await {
+    if !app.limiters.image.allow(&app.db, ip).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     match app.media.public_image(&q.url).await {

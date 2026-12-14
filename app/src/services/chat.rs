@@ -442,7 +442,7 @@ async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
                 .and_then(|b| String::from_utf8(b).ok());
             let sent = match url {
                 Some(u) => {
-                    let body = body(&kind, &payload, &app.web_url).to_string();
+                    let body = body(&kind, &payload, &app.site.web_url).to_string();
                     app.webhooks.post_chat(&kind, &u, body).await
                 }
                 None => Err("secret_unreadable"),

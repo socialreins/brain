@@ -64,7 +64,7 @@ pub async fn join(
     request: Request,
 ) -> Reply {
     // Counted before the body is read, so malformed requests use up the limit too.
-    if !app.waitlist_limiter.allow(&app.db, ip).await {
+    if !app.limiters.waitlist.allow(&app.db, ip).await {
         return error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let body = match Json::<NewSignup>::from_request(request, &()).await {
@@ -209,12 +209,16 @@ pub(crate) async fn send_confirmation(
             return unclaim(secret).await;
         }
     };
-    let url = format!("{}/waitlist/verify?token={secret}", app.web_url);
+    let url = format!("{}/waitlist/verify?token={secret}", app.site.web_url);
     let text = format!(
         "{intro}\n\nConfirm my email:\n{url}\n\nIf you did not sign up, ignore this email.\n"
     );
     let subject = "Confirm your spot on the SocialReins waitlist";
-    if let Err(e) = app.mailer.send(email, subject, text, &app.web_url).await {
+    if let Err(e) = app
+        .mailer
+        .send(email, subject, text, &app.site.web_url)
+        .await
+    {
         tracing::error!(error = %e, "waitlist confirmation not sent");
         daily_refund(&app.db, &reserved).await;
         unclaim(secret).await;
@@ -247,7 +251,7 @@ pub async fn verify(
     Old(ClientIp(ip)): Old<ClientIp>,
     request: Request,
 ) -> Reply {
-    if !app.waitlist_limiter.allow(&app.db, ip).await {
+    if !app.limiters.waitlist.allow(&app.db, ip).await {
         return error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let secret = match Json::<VerifyBody>::from_request(request, &()).await {
@@ -294,7 +298,7 @@ pub async fn set_name(
     Old(ClientIp(ip)): Old<ClientIp>,
     request: Request,
 ) -> Reply {
-    if !app.waitlist_limiter.allow(&app.db, ip).await {
+    if !app.limiters.waitlist.allow(&app.db, ip).await {
         return error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let body = match Json::<NameBody>::from_request(request, &()).await {

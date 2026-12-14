@@ -180,9 +180,9 @@ async fn meta_counts(
 ) -> Result<HashMap<String, Read>, String> {
     let mut found = HashMap::new();
     for id in ids {
-        let mut got = app.meta.counts(token, id, fields).await;
+        let mut got = app.connectors.meta.counts(token, id, fields).await;
         if let (Err(Uncounted::Refused(_)), Some(video)) = (&got, video) {
-            got = app.meta.counts(token, id, video).await;
+            got = app.connectors.meta.counts(token, id, video).await;
         }
         match got {
             Ok(one) if one.is_object() => {
@@ -209,7 +209,7 @@ async fn fetch(
     match account.provider.as_str() {
         "bluesky" => {
             let creds = publish::creds(account, token);
-            let posts = app.bluesky.posts(&creds, ids).await;
+            let posts = app.connectors.bluesky.posts(&creds, ids).await;
             let posts = posts.map_err(|e| e.code().to_owned())?;
             let counts = |p: &Json| Counts {
                 likes: num(&p["likeCount"]),
@@ -225,7 +225,12 @@ async fn fetch(
                 .collect())
         }
         "youtube" => {
-            let videos = app.youtube.statistics(token, ids).await.map_err(why)?;
+            let videos = app
+                .connectors
+                .youtube
+                .statistics(token, ids)
+                .await
+                .map_err(why)?;
             let counts = |s: &Json| Counts {
                 likes: num(&s["likeCount"]),
                 comments: num(&s["commentCount"]),

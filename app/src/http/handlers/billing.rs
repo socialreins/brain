@@ -58,7 +58,7 @@ pub(crate) fn plan_limit(limit: Limit) -> Response {
 /// `Some(reply)` when the team's plan has no automation (automations, broadcasts and
 /// newsletters); `None` when it does, or billing is off.
 pub(crate) async fn needs_automation(app: &AppState, team: uuid::Uuid) -> Option<Response> {
-    match billing::limits_of(app.billing_enabled, &app.db, team).await {
+    match billing::limits_of(app.site.billing_enabled, &app.db, team).await {
         Ok(l) if l.automation => None,
         Ok(_) => Some(plan_limit(Limit::Automation)),
         Err(e) => Some(internal(e, "plan read")),
@@ -68,7 +68,7 @@ pub(crate) async fn needs_automation(app: &AppState, team: uuid::Uuid) -> Option
 /// `Some(402 plan_limit "plan")` when billing is on and the team has no live plan: publishing
 /// now or retrying waits for one. `None` otherwise.
 pub(crate) async fn needs_plan(app: &AppState, team: uuid::Uuid) -> Option<Response> {
-    if !app.billing_enabled {
+    if !app.site.billing_enabled {
         return None;
     }
     match billing::has_plan(&app.db, team).await {
@@ -158,10 +158,10 @@ pub async fn show(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) ->
         );
     let next = scheduled_change(&app, sub.as_ref()).await;
     Json(Billing {
-        enabled: app.billing_enabled,
+        enabled: app.site.billing_enabled,
         trial_available,
         offers: app.stripe.offers().into_iter().map(String::from).collect(),
-        limits: limits(billing::effective(app.billing_enabled, sub.as_ref())),
+        limits: limits(billing::effective(app.site.billing_enabled, sub.as_ref())),
         plan: sub.map(|s| Plan {
             id: s.plan_id,
             name: s.plan_name,

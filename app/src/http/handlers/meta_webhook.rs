@@ -34,7 +34,7 @@ pub async fn verify(
     Old(State(app)): Old<State<AppState>>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    let Some(token) = app.meta.verify_token() else {
+    let Some(token) = app.connectors.meta.verify_token() else {
         return reply(StatusCode::NOT_FOUND, "not_found");
     };
     let sent = q.get("hub.verify_token").map_or("", String::as_str);
@@ -63,14 +63,14 @@ pub async fn receive(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if !app.meta.configured() {
+    if !app.connectors.meta.configured() {
         return reply(StatusCode::NOT_FOUND, "not_found");
     }
     let signature = headers
         .get("x-hub-signature-256")
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default();
-    if !app.meta.signed(&body, signature) {
+    if !app.connectors.meta.signed(&body, signature) {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
     let Ok(payload) = serde_json::from_slice::<Value>(&body) else {

@@ -159,7 +159,7 @@ pub async fn check(
     let Ok(Query(q)) = q else {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
     };
-    if !app.slug_check_limiter.hit(&app.db, user.id).await {
+    if !app.limiters.slug_check.hit(&app.db, user.id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let shown = q.slug.trim().to_ascii_lowercase();
@@ -217,7 +217,7 @@ pub async fn address(
     Old(ClientIp(ip)): Old<ClientIp>,
     Path(slug): Path<String>,
 ) -> Response {
-    if !app.slug_lookup_limiter.allow(&app.db, ip).await {
+    if !app.limiters.slug_lookup.allow(&app.db, ip).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let slug = slug.to_ascii_lowercase();

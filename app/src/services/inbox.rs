@@ -480,7 +480,7 @@ async fn store_new(
     };
     let floor = (Utc::now() - Duration::days(FIRST_DAYS)).fixed_offset();
     let started = Instant::now();
-    let budget = app.bluesky.inbox_budget;
+    let budget = app.connectors.bluesky.inbox_budget;
     let Some(row) = db
         .query_one_raw(sql(
             "SELECT notifications_cursor, notifications_pending_at, messages_resume_at \
@@ -502,6 +502,7 @@ async fn store_new(
     let mut fresh = Vec::new();
     // Notifications get half the time, so DMs are read even behind a long backlog.
     let read = app
+        .connectors
         .bluesky
         .notifications(&c, since, cursor.as_deref(), started + budget / 2)
         .await;
@@ -519,7 +520,8 @@ async fn store_new(
                 if n.kind == "like" {
                     like_answers(app, &account, n).await;
                 }
-                if let Some(item) = store_notification(db, &account, n, app.billing_enabled).await?
+                if let Some(item) =
+                    store_notification(db, &account, n, app.site.billing_enabled).await?
                 {
                     fresh.push(item);
                 }
@@ -570,13 +572,15 @@ async fn store_new(
         .unwrap_or(floor)
         .max(floor);
     let dm_access = match app
+        .connectors
         .bluesky
         .messages(&c, msince, resume, started + budget)
         .await
     {
         Ok(read) => {
             for m in read.found.iter().rev() {
-                if let Some(item) = store_message(db, &account, m, app.billing_enabled).await? {
+                if let Some(item) = store_message(db, &account, m, app.site.billing_enabled).await?
+                {
                     fresh.push(item);
                 }
             }
@@ -805,7 +809,7 @@ async fn own_replies(app: &AppState, c: &Creds<'_>, account: &SocialAccount) -> 
     };
     let mut cursor: Option<String> = None;
     for _ in 0..pages {
-        let (feed, next) = match app.bluesky.own_posts(c, cursor.as_deref()).await {
+        let (feed, next) = match app.connectors.bluesky.own_posts(c, cursor.as_deref()).await {
             Ok(f) => f,
             Err(e) => {
                 tracing::warn!(code = e.code(), account = %account.id, "own replies read failed");
@@ -1009,7 +1013,7 @@ async fn remember_posts(
     roots.truncate(POSTS_A_ROUND);
     for chunk in roots.chunks(25) {
         let uris: Vec<&str> = chunk.iter().map(String::as_str).collect();
-        let posts = match app.bluesky.posts(c, &uris).await {
+        let posts = match app.connectors.bluesky.posts(c, &uris).await {
             Ok(p) => p,
             Err(e) => {
                 tracing::warn!(code = e.code(), account = %account.id, "post context read failed");
@@ -1957,7 +1961,10 @@ pub async fn thread_above(
         did: &account.external_id,
         password: &secret,
     };
-    app.bluesky.thread_above(&c, uri, with_post).await
+    app.connectors
+        .bluesky
+        .thread_above(&c, uri, with_post)
+        .await
 }
 
 /// The Bluesky half of `send`: the id of what went out.
@@ -1991,8 +1998,9 @@ async fn send_bluesky(
                 .zip(item.root_remote_cid.as_deref());
             match (item.kind.as_str(), parent, root) {
                 ("comment" | "mention", Some(parent), Some(root)) => {
-                    app.bluesky.can_reply(&c, parent.0).await?;
-                    app.bluesky
+                    app.connectors.bluesky.can_reply(&c, parent.0).await?;
+                    app.connectors
+                        .bluesky
                         .reply(&c, text, skip, (parent, root), images)
                         .await
                 }
@@ -2001,7 +2009,8 @@ async fn send_bluesky(
         }
         Via::Dm => {
             let convo = item.convo_id.as_deref();
-            app.bluesky
+            app.connectors
+                .bluesky
                 .send_dm(&c, convo, &item.author_id, text, skip)
                 .await
         }

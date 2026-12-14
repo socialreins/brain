@@ -58,7 +58,7 @@ pub fn resource_metadata_url(brain_url: &str) -> String {
 }
 
 fn resource_of(app: &AppState) -> String {
-    format!("{}/mcp", app.brain_url)
+    format!("{}/mcp", app.site.brain_url)
 }
 
 /// An OAuth error (RFC 6749 section 5.2): `{"error": code, "error_description": text}`.
@@ -80,21 +80,21 @@ fn refuse(status: StatusCode, code: &str) -> Response {
 pub async fn resource(Old(State(app)): Old<State<AppState>>) -> Json<Value> {
     Json(json!({
         "resource": resource_of(&app),
-        "authorization_servers": [app.brain_url],
+        "authorization_servers": [app.site.brain_url],
         "scopes_supported": SCOPES,
         "bearer_methods_supported": ["header"],
         "resource_name": "SocialReins",
-        "resource_documentation": format!("{}/docs/cloud/ai", app.web_url),
+        "resource_documentation": format!("{}/docs/cloud/ai", app.site.web_url),
     }))
 }
 
 /// Authorization server metadata (RFC 8414). The consent page is the web app's.
 pub async fn server(Old(State(app)): Old<State<AppState>>) -> Json<Value> {
     Json(json!({
-        "issuer": app.brain_url,
-        "authorization_endpoint": format!("{}/oauth/authorize", app.web_url),
-        "token_endpoint": format!("{}/oauth/token", app.brain_url),
-        "registration_endpoint": format!("{}/oauth/register", app.brain_url),
+        "issuer": app.site.brain_url,
+        "authorization_endpoint": format!("{}/oauth/authorize", app.site.web_url),
+        "token_endpoint": format!("{}/oauth/token", app.site.brain_url),
+        "registration_endpoint": format!("{}/oauth/register", app.site.brain_url),
         "response_types_supported": ["code"],
         "grant_types_supported": ["authorization_code"],
         "code_challenge_methods_supported": ["S256"],
@@ -129,7 +129,7 @@ pub async fn register(
     Old(ClientIp(ip)): Old<ClientIp>,
     OldBody(body): OldBody<Result<Json<Registration>, JsonRejection>>,
 ) -> Response {
-    if !app.mcp_oauth_limiter.allow(&app.db, ip).await {
+    if !app.limiters.mcp_oauth.allow(&app.db, ip).await {
         return oauth_error(
             StatusCode::TOO_MANY_REQUESTS,
             "temporarily_unavailable",
@@ -290,7 +290,7 @@ pub async fn authorize(
         if let Some(s) = &d.state {
             q.append_pair("state", s);
         }
-        q.append_pair("iss", &app.brain_url);
+        q.append_pair("iss", &app.site.brain_url);
     };
     if !d.allow {
         back(&mut to, &[("error", "access_denied")]);
@@ -311,7 +311,7 @@ pub async fn authorize(
     let resource = resource_of(&app);
     if d.resource
         .as_deref()
-        .is_some_and(|r| r.trim_end_matches('/') != resource && r != app.brain_url)
+        .is_some_and(|r| r.trim_end_matches('/') != resource && r != app.site.brain_url)
     {
         return refuse(StatusCode::UNPROCESSABLE_ENTITY, "invalid_resource");
     }
@@ -350,7 +350,7 @@ pub async fn exchange(
     Old(ClientIp(ip)): Old<ClientIp>,
     OldBody(form): OldBody<Result<Form<TokenForm>, FormRejection>>,
 ) -> Response {
-    if !app.mcp_oauth_limiter.allow(&app.db, ip).await {
+    if !app.limiters.mcp_oauth.allow(&app.db, ip).await {
         return oauth_error(
             StatusCode::TOO_MANY_REQUESTS,
             "temporarily_unavailable",
