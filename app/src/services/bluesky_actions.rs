@@ -10,7 +10,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::{
-    models::{inbox_items, social_accounts, InboxReply},
+    models::{social_accounts, InboxItem, InboxReply},
     state::AppState,
 };
 
@@ -235,7 +235,7 @@ async fn delete(app: &AppState, c: &Creds<'_>, uri: &str) -> Result<(), InboxErr
 pub async fn viewer(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
 ) -> Result<Viewer, InboxError> {
     let Some(secret) = inbox::secret(app, account) else {
         return Err(InboxError::Reconnect);
@@ -264,7 +264,7 @@ enum Read {
 async fn state_of(
     app: &AppState,
     c: &Creds<'_>,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     read: Read,
 ) -> Result<(Viewer, Uris), InboxError> {
     let uri = |v: &Value| v.as_str().map(str::to_owned);
@@ -311,7 +311,7 @@ async fn state_of(
 pub async fn perform(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     action: Action,
     extra: &Extra<'_>,
 ) -> Result<Option<String>, InboxError> {
@@ -440,7 +440,7 @@ pub async fn perform(
 async fn dm_action(
     app: &AppState,
     c: &Creds<'_>,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     action: Action,
     extra: &Extra<'_>,
 ) -> Result<(), InboxError> {
@@ -505,7 +505,7 @@ pub struct Convo {
 pub async fn convo(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
 ) -> Result<Option<Convo>, InboxError> {
     let Some(id) = item.convo_id.as_deref() else {
         return Ok(None);
@@ -592,7 +592,7 @@ async fn hide(
 async fn report(
     app: &AppState,
     c: &Creds<'_>,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     extra: &Extra<'_>,
     post: Option<(&str, &str)>,
 ) -> Result<String, InboxError> {
@@ -634,7 +634,7 @@ async fn report(
 /// Records an attempt in `inbox_actions`; `by` is the member, none for an automation.
 pub async fn log(
     app: &AppState,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     by: Option<Uuid>,
     action: Action,
     outcome: &Result<Option<String>, InboxError>,

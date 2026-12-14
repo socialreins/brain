@@ -22,10 +22,7 @@ use axum::{
 };
 use axum_test::TestServer;
 use chrono::{Duration, Utc};
-use sea_orm::{
-    ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, QueryFilter,
-    Statement,
-};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, Statement};
 use serde_json::{json, Value};
 use serial_test::serial;
 use socialreins_core::token;
@@ -984,12 +981,17 @@ impl Env {
             self.team, self.account
         ))
         .await;
-        let item = app::models::inbox_items::Entity::find()
-            .filter(app::models::inbox_items::Column::RemoteId.eq(remote))
-            .one(&self.db)
+        let row = self
+            .db
+            .query_one_raw(sea_orm::Statement::from_sql_and_values(
+                sea_orm::DbBackend::Postgres,
+                "SELECT * FROM inbox_items WHERE remote_id = $1",
+                [remote.into()],
+            ))
             .await
             .unwrap()
             .unwrap();
+        let item = app::models::InboxItem::from_result(&row).unwrap();
         let account = app::models::social_accounts::Entity::find_by_id(self.account)
             .one(&self.db)
             .await

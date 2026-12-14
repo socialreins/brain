@@ -53,7 +53,7 @@ use crate::services::reply_rules::{
     combine, recognise, Check, Kind, Languages, Layer, Learned, Level, Rule, Saved, LANGUAGE_NAMES,
     MAX_INSTRUCTIONS_CHARS, MAX_RULES, MAX_RULE_CHARS,
 };
-use crate::{models::inbox_items, state::AppState};
+use crate::{models::InboxItem, state::AppState};
 
 /// What a set may say about Comment replies for itself; null follows the team.
 pub const SET_MODES: [&str; 2] = ["off", "suggest"];
@@ -135,10 +135,7 @@ pub(super) async fn set_level(
 
 /// The saved level of the set `item` belongs to, by the rule in the module docs; `None` when
 /// no live set that holds its account has one.
-async fn set_of_item(
-    db: &impl ConnectionTrait,
-    item: &inbox_items::Model,
-) -> Result<Option<Stored>, DbErr> {
+async fn set_of_item(db: &impl ConnectionTrait, item: &InboxItem) -> Result<Option<Stored>, DbErr> {
     let sql = format!(
         "SELECT {COLS} FROM ai_reply_layers l JOIN social_sets s ON s.id = l.social_set_id \
          WHERE l.team_id = $1 AND s.team_id = $1 AND s.deleted_at IS NULL \
@@ -215,7 +212,7 @@ pub(super) fn languages_of(team: Option<&Stored>, set: Option<&Stored>) -> Langu
 /// holds the comment on top. For the automatic replies, which do not run the suggestion setup.
 pub async fn languages_for_item(
     db: &impl ConnectionTrait,
-    item: &inbox_items::Model,
+    item: &InboxItem,
 ) -> Result<Languages, DbErr> {
     let team = team_level(db, item.team_id).await?;
     let set = set_of_item(db, item).await?;
@@ -259,7 +256,7 @@ pub(super) enum Gate {
 pub(super) async fn for_item(
     db: &impl ConnectionTrait,
     settings: &Row,
-    item: &inbox_items::Model,
+    item: &InboxItem,
 ) -> Result<Gate, DbErr> {
     let mut team = team_level(db, item.team_id).await?;
     let mut set = set_of_item(db, item).await?;

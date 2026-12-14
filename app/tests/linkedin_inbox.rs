@@ -6,12 +6,7 @@
 mod sql;
 use std::sync::{Arc, Mutex};
 
-use app::{
-    config::Config,
-    connect,
-    models::{inbox_items, social_accounts},
-    state::AppState,
-};
+use app::{config::Config, connect, models::social_accounts, state::AppState};
 
 use app::services::connectors::{bluesky::InboxError, linkedin::LinkedIn};
 
@@ -25,10 +20,7 @@ use axum::{
 };
 use axum_test::TestServer;
 use chrono::{Duration, Utc};
-use sea_orm::{
-    ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, QueryFilter,
-    Statement,
-};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, Statement};
 use serde_json::{json, Value};
 use serial_test::serial;
 use socialreins_core::token;
@@ -231,12 +223,18 @@ impl Env {
         .await;
         linkedin_inbox::tick(&self.state).await.unwrap();
     }
-    async fn items(&self) -> Vec<inbox_items::Model> {
-        inbox_items::Entity::find()
-            .filter(inbox_items::Column::SocialAccountId.eq(self.account))
-            .all(&self.db)
+    async fn items(&self) -> Vec<app::models::InboxItem> {
+        self.db
+            .query_all_raw(sea_orm::Statement::from_sql_and_values(
+                sea_orm::DbBackend::Postgres,
+                "SELECT * FROM inbox_items WHERE social_account_id = $1",
+                [self.account.into()],
+            ))
             .await
             .unwrap()
+            .iter()
+            .map(|r| app::models::InboxItem::from_result(r).unwrap())
+            .collect()
     }
     async fn model(&self) -> social_accounts::Model {
         social_accounts::Entity::find_by_id(self.account)

@@ -32,7 +32,7 @@ use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use crate::{
-    models::{inbox_items, social_accounts},
+    models::{social_accounts, InboxItem},
     state::AppState,
 };
 
@@ -362,7 +362,7 @@ struct Round {
     skipped: bool,
     /// Today's DM probe, once paid for (`x_inbox.dm_probe`).
     probe: Option<String>,
-    fresh: Vec<inbox_items::Model>,
+    fresh: Vec<InboxItem>,
 }
 
 impl Round {
@@ -830,7 +830,7 @@ async fn token_of(app: &AppState, account: &social_accounts::Model) -> Result<St
 pub async fn send(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     via: Via,
     text: &str,
 ) -> Result<String, InboxError> {
@@ -889,7 +889,7 @@ impl Action {
 pub async fn act(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     action: Action,
 ) -> Result<(), InboxError> {
     let g = Granted::of(account.meta["scope"].as_str());

@@ -16,8 +16,8 @@ use axum::{
 };
 use chrono::{Duration, Utc};
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter, QueryOrder,
-    QuerySelect, Statement, TransactionTrait,
+    ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter, Statement,
+    TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -38,7 +38,7 @@ use crate::services::automations::{self as rules, Action, AiAccess, Conditions};
 use crate::services::inbox::{self, Via};
 use crate::services::numbered::{ItemId, ID_PARAM};
 use crate::{
-    models::{inbox_items, posts, social_accounts, Automation, InboxReply},
+    models::{db_err, posts, social_accounts, Automation, InboxItem, InboxReply},
     state::AppState,
 };
 
@@ -415,10 +415,7 @@ pub async fn update(
 
 /// The post a comment is under and the earlier messages of its thread, ours included; for a DM,
 /// the earlier messages of its conversation instead (a DM has no post).
-async fn context_of(
-    db: &impl ConnectionTrait,
-    item: &inbox_items::Model,
-) -> Result<ai::Context, DbErr> {
+async fn context_of(db: &impl ConnectionTrait, item: &InboxItem) -> Result<ai::Context, DbErr> {
     let mut ctx = ai::Context::default();
     let dm = item.kind == "dm";
     if let Some(post) = item.post_id {
@@ -448,29 +445,31 @@ async fn context_of(
         let Some(contact) = item.contact_id else {
             return Ok(ctx);
         };
-        inbox_items::Entity::find()
-            .filter(inbox_items::Column::SocialAccountId.eq(item.social_account_id))
-            .filter(inbox_items::Column::Kind.eq("dm"))
-            .filter(inbox_items::Column::ContactId.eq(contact))
-            .filter(inbox_items::Column::Id.ne(item.id))
-            .filter(inbox_items::Column::ReceivedAt.lte(item.received_at))
-            .order_by_desc(inbox_items::Column::ReceivedAt)
+        InboxItem::query()
+            .filter(InboxItem::social_account_id.eq(item.social_account_id))
+            .filter(InboxItem::kind.eq("dm"))
+            .filter(InboxItem::contact_id.eq(contact))
+            .filter(InboxItem::id.ne(item.id))
+            .filter(InboxItem::received_at.le(item.received_at))
+            .order_by(InboxItem::received_at.desc())
             .limit(ai::MAX_THREAD as u64)
-            .all(db)
-            .await?
+            .get()
+            .await
+            .map_err(db_err)?
     } else {
         let Some(root) = item.root_remote_id.as_deref() else {
             return Ok(ctx);
         };
-        inbox_items::Entity::find()
-            .filter(inbox_items::Column::SocialAccountId.eq(item.social_account_id))
-            .filter(inbox_items::Column::RootRemoteId.eq(root))
-            .filter(inbox_items::Column::Id.ne(item.id))
-            .filter(inbox_items::Column::ReceivedAt.lte(item.received_at))
-            .order_by_desc(inbox_items::Column::ReceivedAt)
+        InboxItem::query()
+            .filter(InboxItem::social_account_id.eq(item.social_account_id))
+            .filter(InboxItem::root_remote_id.eq(root))
+            .filter(InboxItem::id.ne(item.id))
+            .filter(InboxItem::received_at.le(item.received_at))
+            .order_by(InboxItem::received_at.desc())
             .limit(ai::MAX_THREAD as u64)
-            .all(db)
-            .await?
+            .get()
+            .await
+            .map_err(db_err)?
     };
     let mut earlier = earlier;
     earlier.reverse();
@@ -485,7 +484,7 @@ async fn context_of(
         .map_err(crate::models::db_err)?;
     let mut thread: Vec<(chrono::DateTime<chrono::FixedOffset>, bool, String)> = earlier
         .into_iter()
-        .map(|i| (i.received_at, false, i.text))
+        .map(|i| (crate::models::chrono_of(i.received_at), false, i.text))
         .chain(
             ours.into_iter()
                 .map(|r| (crate::models::chrono_of(r.created_at), true, r.text)),
@@ -501,7 +500,7 @@ async fn context_of(
 async fn dm_refusal(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
 ) -> Result<Option<&'static str>, DbErr> {
     let code = match account.provider.as_str() {
         "threads" => Some("threads_no_dm"),
@@ -572,11 +571,7 @@ pub async fn suggest(
         return unprocessable("invalid_feedback");
     }
     let found = async {
-        let Some(item) = inbox_items::Entity::find_by_id(id)
-            .filter(inbox_items::Column::TeamId.eq(t.team.id))
-            .one(&app.db)
-            .await?
-        else {
+        let Some(item) = InboxItem::of_team(t.team.id, id).await.map_err(db_err)? else {
             return Ok(None);
         };
         let account = social_accounts::Entity::find_by_id(item.social_account_id)
@@ -762,7 +757,7 @@ async fn db_count(db: &impl ConnectionTrait, sql: &str, team: Uuid) -> Result<i6
 /// account, then the same kind (public or DM), then the same network ahead. Only `item`'s team.
 async fn examples_of(
     db: &impl ConnectionTrait,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     via: Via,
 ) -> Result<Vec<ai::Example>, DbErr> {
     let rows = db
@@ -798,7 +793,7 @@ async fn examples_of(
 /// passed over; the answer is that row's id. Both writes are one transaction.
 async fn shown(
     db: &sea_orm::DatabaseConnection,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     via: Via,
     suggested: &[String],
     feedback: &str,
@@ -880,7 +875,7 @@ const ORIGIN_SETS: i64 = 50;
 /// untagged too, never the sender's problem.
 pub async fn origin_of(
     db: &impl ConnectionTrait,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     text: &str,
     claim: Option<(Option<Uuid>, u32)>,
 ) -> inbox::Origin {
@@ -895,7 +890,7 @@ pub async fn origin_of(
 
 async fn origin_read(
     db: &impl ConnectionTrait,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     text: &str,
     claim: Option<(Option<Uuid>, u32)>,
 ) -> Result<inbox::Origin, DbErr> {
@@ -966,7 +961,7 @@ fn origin_from(
 /// A person's reply to `item` went out: when suggestions were shown for it in the last day and
 /// the team learns, that reply (edited or not) is kept as an example of how the team answers.
 /// Only the first reply counts. Errors are logged, never the sender's problem.
-pub async fn learn_sent(db: &impl ConnectionTrait, item: &inbox_items::Model, text: &str) {
+pub async fn learn_sent(db: &impl ConnectionTrait, item: &InboxItem, text: &str) {
     let done = db
         .execute_raw(stmt(
             "UPDATE ai_reply_examples e SET reply = $3, sent_at = now(), \

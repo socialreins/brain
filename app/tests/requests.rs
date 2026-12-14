@@ -27088,7 +27088,7 @@ mod teams {
 
                 // The Meta webhook: handshake, signatures, ingest, replies, subscriptions.
 
-                use app::models::inbox_items;
+                use crate::entities::inbox_items;
 
                 use app::services::inbox::{self, Via};
                 use sea_orm::QueryOrder;
@@ -28034,7 +28034,7 @@ mod teams {
                         assert_eq!(w["open"], false);
                         // A broadcast or automation never uses the tag, even sent in some user's name.
                         let fb = account(&db, &team_id, "facebook", "101").await;
-                        let dm = stored(&db, &team_id).await.remove(0);
+                        let dm = item_model(&db, stored(&db, &team_id).await.remove(0).id).await;
                         let sent = inbox::send(
                             &state,
                             &fb,
@@ -29237,7 +29237,7 @@ mod teams {
 
                     // Meta takes one private reply per comment: a second never goes out.
                     let fb = account(&db, &team_id, "facebook", "101").await;
-                    let item = stored(&db, &team_id).await.remove(0);
+                    let item = item_model(&db, stored(&db, &team_id).await.remove(0).id).await;
                     let again = inbox::send(&state, &fb, &item, Via::Dm, "again", &[], None, None)
                         .await
                         .unwrap();
@@ -32269,7 +32269,7 @@ mod teams {
         /// against the mock (notifications, chat proxy, replies).
         mod inbox_api {
             use super::*;
-            use app::models::inbox_items;
+            use crate::entities::inbox_items;
             use app::services::inbox;
 
             async fn on_mock() -> (TestServer, DatabaseConnection, AppState) {
@@ -35333,8 +35333,8 @@ mod teams {
                     };
                     let team: uuid::Uuid = team.parse().unwrap();
                     let items = || {
-                        app::models::inbox_items::Entity::find()
-                            .filter(app::models::inbox_items::Column::TeamId.eq(team))
+                        crate::entities::inbox_items::Entity::find()
+                            .filter(crate::entities::inbox_items::Column::TeamId.eq(team))
                             .count(&db)
                     };
                     let runs = || {
@@ -58836,4 +58836,19 @@ fn every_async_test_is_serial() {
     let source = include_str!("requests.rs");
     let count = |attribute: &str| source.matches(&format!("#[{attribute}]\n")).count();
     assert_eq!(count("tokio::test"), count("serial"));
+}
+
+/// The stored inbox item `id`, as the model the application passes around.
+async fn item_model(db: &sea_orm::DatabaseConnection, id: uuid::Uuid) -> app::models::InboxItem {
+    use sea_orm::ConnectionTrait;
+    let row = db
+        .query_one_raw(sea_orm::Statement::from_sql_and_values(
+            sea_orm::DbBackend::Postgres,
+            "SELECT * FROM inbox_items WHERE id = $1",
+            [id.into()],
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    app::models::InboxItem::from_result(&row).unwrap()
 }

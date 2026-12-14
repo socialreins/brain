@@ -8,7 +8,7 @@ use sea_orm::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
 use serde_json::json;
 
 use crate::{
-    models::{inbox_items, social_accounts, Automation},
+    models::{social_accounts, Automation, InboxItem},
     state::AppState,
 };
 
@@ -39,7 +39,7 @@ fn result(
 pub async fn bluesky(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     a: &Automation,
     (kind, action): (&str, Action),
 ) -> ActionResult {

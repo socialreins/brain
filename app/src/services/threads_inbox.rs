@@ -34,7 +34,7 @@ use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use crate::{
-    models::{inbox_items, social_accounts},
+    models::{social_accounts, InboxItem},
     state::AppState,
 };
 
@@ -252,7 +252,7 @@ pub async fn read(
     app: &AppState,
     account: &social_accounts::Model,
     (first, full): (bool, bool),
-) -> Result<(Vec<inbox_items::Model>, Vec<String>), DbErr> {
+) -> Result<(Vec<InboxItem>, Vec<String>), DbErr> {
     let Some(token) = inbox::secret(app, account) else {
         return Ok((Vec::new(), Vec::new()));
     };
@@ -413,7 +413,7 @@ pub async fn older(
     app: &AppState,
     account: &social_accounts::Model,
     skip: &[String],
-) -> Result<Vec<inbox_items::Model>, DbErr> {
+) -> Result<Vec<InboxItem>, DbErr> {
     if denied(account, "replies_denied") {
         return Ok(Vec::new());
     }
@@ -482,7 +482,7 @@ async fn store(
     account: &social_accounts::Model,
     found: Found,
     first: bool,
-) -> Result<Vec<inbox_items::Model>, DbErr> {
+) -> Result<Vec<InboxItem>, DbErr> {
     let mut items = found.items.clone();
     // Oldest first; of one post read twice, the reply (a `comment`) goes before its mention.
     items.sort_by_key(|f| (f.at, f.kind != "comment"));
@@ -571,7 +571,7 @@ fn caption(v: &Value) -> inbox::Caption {
 
 /// Runs the automations of the items a pass found, in the background, so a reply goes out after
 /// about 30 seconds without holding up the next account (nor this slot).
-fn hand_on(app: &AppState, account: &social_accounts::Model, items: Vec<inbox_items::Model>) {
+fn hand_on(app: &AppState, account: &social_accounts::Model, items: Vec<InboxItem>) {
     let (app, account) = (app.clone(), account.clone());
     crate::http::task::spawn(async move {
         for item in items {
@@ -701,7 +701,7 @@ pub fn users_in(body: &Value) -> Vec<String> {
 pub async fn send(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     text: &str,
 ) -> Result<String, InboxError> {
     if !matches!(item.kind.as_str(), "comment" | "mention") {
@@ -755,7 +755,7 @@ fn reply_error(e: PostError) -> InboxError {
 pub async fn perform(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     hide: Option<bool>,
 ) -> Result<Option<String>, InboxError> {
     let Some(hide) = hide else {
@@ -796,7 +796,7 @@ pub struct Above {
 pub async fn above(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
 ) -> Result<(Vec<Above>, bool), InboxError> {
     let Some(token) = inbox::secret(app, account) else {
         return Err(InboxError::ThreadsReconnect);

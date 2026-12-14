@@ -32,7 +32,7 @@ use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use crate::{
-    models::{inbox_items, social_accounts},
+    models::{social_accounts, InboxItem},
     state::AppState,
 };
 
@@ -571,7 +571,7 @@ pub fn reads(entry: &Value) -> Vec<Read> {
 }
 
 /// What `ingest` stored, for `follow_up`.
-pub type Stored = Vec<(social_accounts::Model, inbox_items::Model)>;
+pub type Stored = Vec<(social_accounts::Model, InboxItem)>;
 
 /// Stores what a signed delivery holds for every connected account it names, in any team, and
 /// pushes the accounts and new items to `fresh` for `follow_up`. Unknown accounts, items already
@@ -701,15 +701,16 @@ async fn record_read(
         (Some(at), _) => at,
         (None, Some(mid)) => {
             // Instagram names the last message read instead of a time.
-            let named = inbox_items::Entity::find()
-                .filter(inbox_items::Column::SocialAccountId.eq(account.id))
-                .filter(inbox_items::Column::Kind.eq("dm"))
-                .filter(inbox_items::Column::AuthorId.eq(r.author_id.clone()))
-                .filter(inbox_items::Column::RemoteId.eq(mid))
-                .one(&app.db)
-                .await?;
+            let named = InboxItem::query()
+                .filter(InboxItem::social_account_id.eq(account.id))
+                .filter(InboxItem::kind.eq("dm"))
+                .filter(InboxItem::author_id.eq(r.author_id.clone()))
+                .filter(InboxItem::remote_id.eq(mid))
+                .first()
+                .await
+                .map_err(crate::models::db_err)?;
             match named {
-                Some(item) => item.received_at,
+                Some(item) => crate::models::chrono_of(item.received_at),
                 None => return Ok(()),
             }
         }
@@ -760,7 +761,7 @@ fn sql(sql: &str, values: Vec<sea_orm::Value>) -> Statement {
 
 /// After the webhook answered: fills in each new item, then runs automations on it.
 /// Failures are logged; nothing here sends twice.
-pub async fn follow_up(app: &AppState, fresh: Vec<(social_accounts::Model, inbox_items::Model)>) {
+pub async fn follow_up(app: &AppState, fresh: Vec<(social_accounts::Model, InboxItem)>) {
     for (account, item) in fresh {
         if let Err(e) = enrich_and_run(app, &account, item).await {
             tracing::error!(error = %e, account = %account.id, "meta inbox follow-up failed");
@@ -771,7 +772,7 @@ pub async fn follow_up(app: &AppState, fresh: Vec<(social_accounts::Model, inbox
 pub(crate) async fn enrich_and_run(
     app: &AppState,
     account: &social_accounts::Model,
-    mut item: inbox_items::Model,
+    mut item: InboxItem,
 ) -> Result<(), DbErr> {
     let instagram = account.provider == "instagram";
     let token = inbox::secret(app, account);
@@ -794,9 +795,8 @@ pub(crate) async fn enrich_and_run(
                     ],
                 );
                 // The name is what a welcome DM's `{name}` stands for.
-                let named = inbox_items::Entity::find().from_raw_sql(stmt);
-                if let Some(row) = named.one(&app.db).await? {
-                    item = row;
+                if let Some(row) = app.db.query_one_raw(stmt).await? {
+                    item = InboxItem::from_result(&row)?;
                 }
             }
         } else if let (true, None, Some(media)) = (instagram, &item.permalink, &item.root_remote_id)
@@ -879,7 +879,7 @@ async fn last_message(
 pub async fn dm_refusal(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
 ) -> Result<Option<&'static str>, DbErr> {
     let Some(last) = last_message(app, account.id, &item.author_id).await? else {
         return Ok(Some("outside_window"));
@@ -907,7 +907,7 @@ pub fn window(last: DateTime<FixedOffset>, human_agent: bool) -> Window {
 /// delete, and like or unlike (on Instagram through Meta's Like API, which needs
 /// `instagram_manage_engagement`). Nothing for a comment
 /// already deleted or an item that is not a comment of ours.
-pub fn moderations(item: &inbox_items::Model) -> Vec<&'static str> {
+pub fn moderations(item: &InboxItem) -> Vec<&'static str> {
     let flag = |k: &str| item.moderation[k].as_bool() == Some(true);
     let meta = matches!(item.platform.as_str(), "facebook" | "instagram");
     if !meta || item.kind != "comment" || flag("deleted") {
@@ -920,7 +920,7 @@ pub fn moderations(item: &inbox_items::Model) -> Vec<&'static str> {
 
 /// The link to one Instagram comment itself: the post's link (kept as `permalink`) with `/c/<id>/`.
 /// Only a comment made directly on the post gets one; a reply to a comment keeps the post's link.
-pub fn instagram_comment_link(item: &inbox_items::Model) -> Option<String> {
+pub fn instagram_comment_link(item: &InboxItem) -> Option<String> {
     comment_link(
         &item.platform,
         &item.kind,
@@ -957,7 +957,7 @@ fn comment_link(
 /// Whether a reaction can be put on this item: a person's DM on Facebook or Instagram, or a DM
 /// or comment on Telegram (where Telegram may still refuse: the bot must be allowed to react
 /// in the chat, and only some emoji exist).
-pub fn reactable(item: &inbox_items::Model) -> bool {
+pub fn reactable(item: &InboxItem) -> bool {
     match item.platform.as_str() {
         "facebook" | "instagram" => item.kind == "dm",
         "telegram" => matches!(item.kind.as_str(), "dm" | "comment"),
@@ -966,7 +966,7 @@ pub fn reactable(item: &inbox_items::Model) -> bool {
 }
 
 /// The emoji the account reacted to this message with, as kept on the item.
-pub fn my_reaction(item: &inbox_items::Model) -> Option<String> {
+pub fn my_reaction(item: &InboxItem) -> Option<String> {
     item.moderation["reacted"].as_str().map(str::to_owned)
 }
 
@@ -985,7 +985,7 @@ pub fn valid_emoji(emoji: &str) -> bool {
 pub async fn react(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     emoji: Option<&str>,
 ) -> Result<Result<(), InboxError>, DbErr> {
     if !reactable(item) {
@@ -1027,7 +1027,7 @@ pub async fn react(
 pub async fn moderate(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     action: Moderate,
 ) -> Result<Result<(), InboxError>, DbErr> {
     let wanted = match action {
@@ -1076,7 +1076,7 @@ pub async fn moderate(
 pub async fn still_there(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
 ) -> Option<bool> {
     let meta = matches!(item.platform.as_str(), "facebook" | "instagram");
     if !meta || item.kind != "comment" {
@@ -1102,7 +1102,7 @@ pub async fn still_there(
 
 /// A comment Meta no longer has: kept as deleted and `done`, as when a person deletes it here,
 /// so it leaves the open list and takes no reply.
-pub async fn settle_gone(app: &AppState, item: &inbox_items::Model) -> Result<(), DbErr> {
+pub async fn settle_gone(app: &AppState, item: &InboxItem) -> Result<(), DbErr> {
     let stmt = sql(
         "UPDATE inbox_items SET moderation = moderation || '{\"deleted\": true}'::jsonb, \
          state = 'done', ai_draft = NULL WHERE id = $1",
@@ -2103,7 +2103,7 @@ async fn seen_denied(app: &AppState, account: Uuid) -> bool {
 /// conversation, and never from a list: the item read calls it. Best effort: a refusal or a
 /// timeout is logged and dropped, so the read always answers; a permission the account lacks is
 /// recorded once and stops the tries for that account for the day.
-pub async fn mark_seen(app: &AppState, item: &inbox_items::Model) {
+pub async fn mark_seen(app: &AppState, item: &InboxItem) {
     if item.kind != "dm" || !matches!(item.platform.as_str(), "facebook" | "instagram") {
         return;
     }
@@ -2168,7 +2168,7 @@ pub async fn mark_seen(app: &AppState, item: &inbox_items::Model) {
 pub async fn send(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     via: Via,
     text: &str,
     (buttons, human, images): (&[Button], bool, &[String]),
@@ -2203,7 +2203,8 @@ pub async fn send(
             Err(InboxError::Invalid("images_not_supported"))
         }
         (Via::Dm, "comment") => {
-            let late = item.received_at < (Utc::now() - Duration::days(PRIVATE_REPLY_DAYS));
+            let late = crate::models::chrono_of(item.received_at)
+                < (Utc::now() - Duration::days(PRIVATE_REPLY_DAYS));
             if late {
                 Err(InboxError::Invalid("outside_window"))
             } else if private_reply_sent(app, item.id).await? {

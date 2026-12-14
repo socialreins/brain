@@ -38,7 +38,7 @@ use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use crate::{
-    models::{inbox_items, social_accounts},
+    models::{social_accounts, InboxItem},
     state::AppState,
 };
 
@@ -306,7 +306,7 @@ impl From<DbErr> for Stop {
 #[derive(Default)]
 struct Round {
     units: i32,
-    fresh: Vec<inbox_items::Model>,
+    fresh: Vec<InboxItem>,
     /// The newest top-level comment of this sweep, which becomes the cursor when it ends.
     pending: Option<DateTime<FixedOffset>>,
     /// Where an unfinished sweep goes on.
@@ -1006,7 +1006,7 @@ async fn token_of(app: &AppState, account: &social_accounts::Model) -> Result<St
     }
 }
 
-fn flag(item: &inbox_items::Model, key: &str) -> bool {
+fn flag(item: &InboxItem, key: &str) -> bool {
     item.moderation[key].as_bool() == Some(true)
 }
 
@@ -1030,7 +1030,7 @@ async fn reserve(app: &AppState, account: &social_accounts::Model) -> Result<(),
 pub async fn send(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     text: &str,
 ) -> Result<String, InboxError> {
     if item.kind != "comment" {
@@ -1095,7 +1095,7 @@ impl Moderate {
 
 /// The actions that work on `item` now: hold or publish again, reject, and reject with a ban.
 /// Nothing for a rejected comment (YouTube never shows it again) or an item that is no comment.
-pub fn moderations(item: &inbox_items::Model) -> Vec<&'static str> {
+pub fn moderations(item: &InboxItem) -> Vec<&'static str> {
     if item.platform != "youtube" || item.kind != "comment" || flag(item, "rejected") {
         return Vec::new();
     }
@@ -1115,7 +1115,7 @@ pub fn moderations(item: &inbox_items::Model) -> Vec<&'static str> {
 pub async fn moderate(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     action: Moderate,
 ) -> Result<Result<(), InboxError>, DbErr> {
     // Only what changes something: holding a held comment would spend 50 units for nothing.
@@ -1171,7 +1171,7 @@ pub async fn moderate(
 pub async fn delete_reply(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     reply: Uuid,
 ) -> Result<Result<(), InboxError>, DbErr> {
     let found = app

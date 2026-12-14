@@ -16,10 +16,7 @@ use axum::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{DateTime, FixedOffset, SecondsFormat};
-use sea_orm::{
-    ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter, QueryOrder,
-    QueryResult, QuerySelect, Statement, TransactionTrait, Value,
-};
+use sea_orm::{ConnectionTrait, DbBackend, DbErr, QueryResult, Statement, TransactionTrait, Value};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -37,7 +34,10 @@ use crate::http::resources::contacts::{
 use crate::http::resources::waitlist::Error;
 use crate::services::billing::{self, Limit};
 use crate::services::inbox::{self, MAX_TAGS};
-use crate::{models::inbox_items, state::AppState};
+use crate::{
+    models::{db_err, InboxItem},
+    state::AppState,
+};
 
 const PAGE: u64 = 50;
 const MAX_PAGE: u64 = 100;
@@ -264,14 +264,15 @@ pub async fn show(
         let Some(contact) = find(&app.db, t.team.id, id).await? else {
             return Ok(None);
         };
-        let rows = inbox_items::Entity::find()
-            .filter(inbox_items::Column::TeamId.eq(t.team.id))
-            .filter(inbox_items::Column::ContactId.eq(id))
-            .order_by_desc(inbox_items::Column::ReceivedAt)
-            .order_by_desc(inbox_items::Column::Id)
+        let rows = InboxItem::query()
+            .filter(InboxItem::team_id.eq(t.team.id))
+            .filter(InboxItem::contact_id.eq(id))
+            .order_by(InboxItem::received_at.desc())
+            .order_by(InboxItem::id.desc())
             .limit(RECENT)
-            .all(&app.db)
-            .await?;
+            .get()
+            .await
+            .map_err(db_err)?;
         let recent = items_json(&app.db, rows, app.meta.human_agent).await?;
         Ok::<_, DbErr>(Some(ContactDetail { contact, recent }))
     };

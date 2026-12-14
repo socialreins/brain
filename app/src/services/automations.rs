@@ -43,7 +43,7 @@
 use laravel::db;
 use sea_orm::{
     sea_query::Query, ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, DbErr,
-    EntityTrait, QueryFilter, QueryOrder, QuerySelect, Statement, TransactionTrait, Value,
+    EntityTrait, QueryFilter, QuerySelect, Statement, TransactionTrait, Value,
 };
 use std::{
     ops::Range,
@@ -59,8 +59,8 @@ use crate::{
     http::handlers::connections::live_sets,
     http::handlers::pages,
     models::{
-        db_err, inbox_items, social_account_social_set as membership, social_accounts,
-        timestamp_of, Automation, AutomationRun,
+        chrono_of, db_err, social_account_social_set as membership, social_accounts, timestamp_of,
+        Automation, AutomationRun, InboxItem,
     },
     state::AppState,
 };
@@ -560,7 +560,7 @@ fn prompt_ok(prompt: &str) -> bool {
 
 /// The trigger a new item runs: by its kind, and a button click and a story reply apart from
 /// other DMs.
-pub fn trigger_of(item: &inbox_items::Model) -> Option<&'static str> {
+pub fn trigger_of(item: &InboxItem) -> Option<&'static str> {
     match item.kind.as_str() {
         "comment" => Some("comment_received"),
         "mention" => Some("mention_received"),
@@ -578,7 +578,7 @@ pub fn trigger_of(item: &inbox_items::Model) -> Option<&'static str> {
 
 /// Whether the DM is Instagram's notice that someone mentioned the account in a story (an
 /// attachment of kind `story_mention`).
-pub fn story_mention(item: &inbox_items::Model) -> bool {
+pub fn story_mention(item: &InboxItem) -> bool {
     item.platform == "instagram"
         && item.attachments.as_array().is_some_and(|a| {
             a.iter()
@@ -1298,7 +1298,7 @@ pub async fn recover_stuck(db: &DatabaseConnection) -> Result<(), DbErr> {
 pub async fn run(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
 ) -> Result<(), DbErr> {
     app.within(run_in_scope(app, account, item)).await
 }
@@ -1306,7 +1306,7 @@ pub async fn run(
 async fn run_in_scope(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
 ) -> Result<(), DbErr> {
     // A DM a waiting flow was waiting for belongs to that flow: nothing else answers it. A comment
     // someone already answered on the network itself is answered: no automation replies to it.
@@ -1326,10 +1326,7 @@ async fn run_in_scope(
 /// Brings forward the waiting runs of flows at a `wait_for_reply` that `item` answers: a DM
 /// from the person the run was started for, on the same account, that came after the run began.
 /// `tick` then takes them up. Whether it answered any.
-async fn answers_waiting(
-    db: &DatabaseConnection,
-    item: &inbox_items::Model,
-) -> Result<bool, DbErr> {
+async fn answers_waiting(db: &DatabaseConnection, item: &InboxItem) -> Result<bool, DbErr> {
     if item.kind != "dm" {
         return Ok(false);
     }
@@ -1345,7 +1342,7 @@ async fn answers_waiting(
             item.social_account_id.into(),
             item.author_id.clone().into(),
             item.platform.clone().into(),
-            item.received_at.into(),
+            crate::models::chrono_of(item.received_at).into(),
         ],
     );
     if db.execute_raw(stmt).await?.rows_affected() > 0 {
@@ -1372,23 +1369,26 @@ const SWEEP_BATCH: u64 = 50;
 /// Runs automations again over recent items they never finished, oldest first. A run that did
 /// happen is not repeated (`claim` is unique per automation and item).
 pub async fn sweep(app: &AppState) -> Result<(), DbErr> {
+    app.within(sweep_in_scope(app)).await
+}
+
+async fn sweep_in_scope(app: &AppState) -> Result<(), DbErr> {
     // Ages count from when brain stored the item (`created_at`), not the platform's time, so a
     // round still running over late items is never raced.
     let now = chrono::Utc::now();
-    let items = inbox_items::Entity::find()
-        .filter(inbox_items::Column::AutomatedAt.is_null())
-        .filter(
-            inbox_items::Column::CreatedAt
-                .lt((now - chrono::Duration::minutes(SWEEP_AFTER_MINUTES)).fixed_offset()),
-        )
-        .filter(
-            inbox_items::Column::CreatedAt
-                .gt((now - chrono::Duration::hours(SWEEP_WITHIN_HOURS)).fixed_offset()),
-        )
-        .order_by_asc(inbox_items::Column::CreatedAt)
+    let items = InboxItem::query()
+        .filter(InboxItem::automated_at.is_null())
+        .filter(InboxItem::created_at.lt(timestamp_of(
+            now - chrono::Duration::minutes(SWEEP_AFTER_MINUTES),
+        )))
+        .filter(InboxItem::created_at.gt(timestamp_of(
+            now - chrono::Duration::hours(SWEEP_WITHIN_HOURS),
+        )))
+        .order_by(InboxItem::created_at.asc())
         .limit(SWEEP_BATCH)
-        .all(&app.db)
-        .await?;
+        .get()
+        .await
+        .map_err(db_err)?;
     for item in items {
         let Some(account) = social_accounts::Entity::find_by_id(item.social_account_id)
             .one(&app.db)
@@ -1439,7 +1439,7 @@ pub(crate) async fn live_set_ids(
 async fn run_matching(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
 ) -> Result<(), DbErr> {
     let db = &app.db;
     let Some(trigger) = trigger_of(item) else {
@@ -1447,17 +1447,24 @@ async fn run_matching(
     };
     // Comments from before the account was connected (a first read goes back 7 days) never
     // run automations.
-    if item.received_at < account.created_at {
+    if chrono_of(item.received_at) < account.created_at {
         return Ok(());
     }
     // The automations this item is not for, or that were off when it came, say why.
-    automation_misses::record_unreached(db, item.team_id, item.id, trigger, item.received_at).await;
+    automation_misses::record_unreached(
+        db,
+        item.team_id,
+        item.id,
+        trigger,
+        chrono_of(item.received_at),
+    )
+    .await;
     let mut autos = Automation::query()
         .filter(
             Automation::team_id.eq(item.team_id)
                 & Automation::active.eq(true)
                 & Automation::trigger.eq(trigger)
-                & Automation::activated_at.le(timestamp_of(item.received_at)),
+                & Automation::activated_at.le(item.received_at),
         )
         .order_by(Automation::created_at.asc())
         .get()
@@ -1724,7 +1731,7 @@ async fn handled(db: &impl ConnectionTrait, managed: Uuid, item: Uuid) -> Result
 async fn run_exists(
     db: &impl ConnectionTrait,
     a: &Automation,
-    item: &inbox_items::Model,
+    item: &InboxItem,
 ) -> Result<bool, DbErr> {
     let stmt = sql(
         "SELECT EXISTS (SELECT 1 FROM automation_runs WHERE automation_id = $1 \
@@ -1738,11 +1745,7 @@ async fn run_exists(
 }
 
 /// Whether `a` took `item`: it has a run on it that did something (`NOT_ACTED`).
-async fn ran(
-    db: &impl ConnectionTrait,
-    a: &Automation,
-    item: &inbox_items::Model,
-) -> Result<bool, DbErr> {
+async fn ran(db: &impl ConnectionTrait, a: &Automation, item: &InboxItem) -> Result<bool, DbErr> {
     let stmt = sql(
         &format!(
             "SELECT EXISTS (SELECT 1 FROM automation_runs r WHERE r.automation_id = $1 \
@@ -1760,7 +1763,7 @@ async fn ran(
 /// of the item's team, `connected_account` when it is an account of any other team.
 async fn loop_guard(
     db: &DatabaseConnection,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     account: &social_accounts::Model,
 ) -> Result<Option<&'static str>, DbErr> {
     let accounts = social_accounts::Entity::find()
@@ -1802,7 +1805,7 @@ pub(crate) async fn team_paused(db: &impl ConnectionTrait, team: Uuid) -> Result
 async fn skip_run(
     db: &DatabaseConnection,
     a: &Automation,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     reason: &str,
 ) -> Result<(), DbErr> {
     let stmt = sql(
@@ -1823,13 +1826,13 @@ async fn skip_run(
 struct Flow<'a> {
     app: &'a AppState,
     account: &'a social_accounts::Model,
-    item: &'a inbox_items::Model,
+    item: &'a InboxItem,
     a: &'a Automation,
     steps: &'a [Step],
     /// The address `{page}` stands for, when the item's post has a live page.
     page: Option<&'a str>,
     /// The DM that answered a `wait_for_reply`: DM steps after it go out in its conversation.
-    reply: Option<&'a inbox_items::Model>,
+    reply: Option<&'a InboxItem>,
 }
 
 impl Flow<'_> {
@@ -1958,7 +1961,7 @@ impl Flow<'_> {
 async fn effect(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     a: &Automation,
     action: &Action,
 ) -> ActionResult {
@@ -2080,7 +2083,7 @@ async fn effect(
 async fn x_react(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     action: &Action,
 ) -> ActionResult {
     use crate::services::x_inbox::Action as Do;
@@ -2130,7 +2133,7 @@ const NOTICES_PER_DAY: i64 = 20;
 /// `notify_cap` (the day's limit), `mail_failed`.
 async fn notify_team(
     app: &AppState,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     a: &Automation,
 ) -> Result<Option<&'static str>, DbErr> {
     let cap = [(
@@ -2195,7 +2198,7 @@ async fn notify_team(
 /// `already_assigned`, `not_a_member`.
 async fn assign(
     db: &DatabaseConnection,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     user: Uuid,
 ) -> Result<Option<&'static str>, DbErr> {
     let stmt = sql(
@@ -2233,7 +2236,7 @@ const SENTIMENT_PROMPT: &str = "Do not write a reply to the person. Read their m
 pub(crate) async fn read_sentiment(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     reference: &str,
 ) -> Result<&'static str, ActionResult> {
     let given = ("read_sentiment", Via::Dm, SENTIMENT_PROMPT);
@@ -2253,11 +2256,7 @@ pub(crate) async fn read_sentiment(
 /// Adds `tag` to the contact of the item's author, as a result: `done` when it was added,
 /// `skipped` when the contact has it already (`already_tagged`), holds 20 (`tag_limit`) or was
 /// deleted (`no_contact`).
-async fn tag_contact(
-    db: &DatabaseConnection,
-    item: &inbox_items::Model,
-    tag: &str,
-) -> ActionResult {
+async fn tag_contact(db: &DatabaseConnection, item: &InboxItem, tag: &str) -> ActionResult {
     let added = match item.contact_id {
         Some(contact) => inbox::add_tag(db, contact, tag).await,
         None => Ok(Some("no_contact")),
@@ -2473,9 +2472,7 @@ pub async fn retry(
 /// (`finish_or_retry`). A run whose item or account is gone ends `skipped`.
 async fn run_list(app: &AppState, a: &Automation, run: &AutomationRun) -> Result<(), DbErr> {
     let db = &app.db;
-    let item = inbox_items::Entity::find_by_id(run.inbox_item_id)
-        .one(db)
-        .await?;
+    let item = InboxItem::find(run.inbox_item_id).await.map_err(db_err)?;
     let account = match &item {
         Some(i) => {
             social_accounts::Entity::find_by_id(i.social_account_id)
@@ -2675,9 +2672,7 @@ async fn resume_in_scope(app: &AppState, run: &AutomationRun) -> Result<(), DbEr
     let results: Vec<ActionResult> =
         serde_json::from_value(run.results.clone()).unwrap_or_default();
     let a = Automation::find(run.automation_id).await.map_err(db_err)?;
-    let item = inbox_items::Entity::find_by_id(run.inbox_item_id)
-        .one(db)
-        .await?;
+    let item = InboxItem::find(run.inbox_item_id).await.map_err(db_err)?;
     let account = match &item {
         Some(i) => {
             social_accounts::Entity::find_by_id(i.social_account_id)
@@ -2701,7 +2696,7 @@ async fn resume_in_scope(app: &AppState, run: &AutomationRun) -> Result<(), DbEr
         (true, None) => {
             return settle(db, run.id, "skipped", Some("no_reply".into()), &results).await;
         }
-        (_, Some(id)) => match inbox_items::Entity::find_by_id(id).one(db).await? {
+        (_, Some(id)) => match InboxItem::find(id).await.map_err(db_err)? {
             Some(reply) => Some(reply),
             // The answer was deleted: a DM would go to the comment, a second private reply.
             None => {
@@ -2746,7 +2741,7 @@ async fn resume_in_scope(app: &AppState, run: &AutomationRun) -> Result<(), DbEr
 async fn claim(
     db: &DatabaseConnection,
     a: &Automation,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     flow: bool,
     sends: bool,
     first_per_author: bool,
@@ -2825,7 +2820,7 @@ async fn claim(
 async fn limited(
     txn: &impl ConnectionTrait,
     a: &Automation,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     id: Uuid,
 ) -> Result<Option<&'static str>, DbErr> {
     let exists = |sql_text: &str, values: Vec<Value>| {
@@ -2983,7 +2978,7 @@ fn no_page(kind: &str) -> ActionResult {
 async fn act(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     a: &Automation,
     actions: &[Action],
     page: Option<&str>,
@@ -3107,7 +3102,7 @@ pub(crate) struct Written {
 /// stored `skipped`: `no_ai_key`, `no_ai_credits` or `ai_failed`.
 pub(crate) async fn asks_question(
     app: &AppState,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     automation: Uuid,
 ) -> Result<bool, &'static str> {
     if item.text.contains(['?', '\u{ff1f}', '\u{61f}', '\u{bf}']) {
@@ -3324,7 +3319,7 @@ fn said(text: &str, attachments: &serde_json::Value) -> String {
 pub(crate) async fn ai_write(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     (kind, via, prompt): (&str, Via, &str),
     reference: &str,
 ) -> Result<Written, ActionResult> {
@@ -3432,7 +3427,7 @@ async fn draft_state(db: &impl ConnectionTrait, id: Uuid) -> Result<Option<(bool
 async fn ai_draft(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     prompt: &str,
     (team, run): (Uuid, Uuid),
     // What the call pays under within the run: its kind for an action, its step for a flow.
@@ -3510,7 +3505,7 @@ async fn ai_draft(
 async fn ai_send(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     automation: Uuid,
     kind: &str,
     via: Via,
@@ -3924,8 +3919,8 @@ mod tests {
 
     #[test]
     fn a_dm_runs_the_most_specific_trigger_it_is() {
-        let now = chrono::Utc::now().fixed_offset();
-        let dm = |button: Option<&str>, story_reply: bool, mention: bool| inbox_items::Model {
+        let now = laravel::time::Timestamp::now();
+        let dm = |button: Option<&str>, story_reply: bool, mention: bool| InboxItem {
             id: Uuid::now_v7(),
             number: 0,
             team_id: Uuid::nil(),
@@ -3964,6 +3959,7 @@ mod tests {
             moderation: serde_json::json!({}),
             ai_draft: None,
             created_at: now,
+            ..InboxItem::default()
         };
         assert_eq!(
             trigger_of(&dm(Some("yes"), true, true)),
@@ -3973,7 +3969,7 @@ mod tests {
         assert_eq!(trigger_of(&dm(None, false, true)), Some("story_mention"));
         assert_eq!(trigger_of(&dm(None, false, false)), Some("dm_received"));
         // Only Instagram sends a story mention.
-        let facebook = inbox_items::Model {
+        let facebook = InboxItem {
             platform: "facebook".into(),
             ..dm(None, false, true)
         };
@@ -4479,8 +4475,8 @@ mod tests {
 
     #[test]
     fn likes_and_reposts_are_triggers_with_nobody_to_message() {
-        let now = chrono::Utc::now().fixed_offset();
-        let item = |kind: &str| inbox_items::Model {
+        let now = laravel::time::Timestamp::now();
+        let item = |kind: &str| InboxItem {
             id: Uuid::now_v7(),
             number: 0,
             team_id: Uuid::nil(),
@@ -4515,6 +4511,7 @@ mod tests {
             moderation: serde_json::json!({}),
             ai_draft: None,
             created_at: now,
+            ..InboxItem::default()
         };
         assert_eq!(trigger_of(&item("like")), Some("like_received"));
         assert_eq!(trigger_of(&item("repost")), Some("repost_received"));

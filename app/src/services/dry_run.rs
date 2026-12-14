@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::{
     http::handlers::pages,
-    models::{inbox_items, social_accounts},
+    models::{social_accounts, InboxItem},
     state::AppState,
 };
 
@@ -236,7 +236,7 @@ fn item_of(
     account: &social_accounts::Model,
     s: &Sample,
     post_id: Option<Uuid>,
-) -> inbox_items::Model {
+) -> InboxItem {
     let kind = match trigger {
         "comment_received" => "comment",
         "mention_received" => "mention",
@@ -245,7 +245,7 @@ fn item_of(
         "repost_received" => "repost",
         _ => "dm",
     };
-    inbox_items::Model {
+    InboxItem {
         id: Uuid::now_v7(),
         number: 0,
         team_id: account.team_id,
@@ -269,7 +269,7 @@ fn item_of(
         } else {
             s.text.clone()
         },
-        received_at: chrono::Utc::now().fixed_offset(),
+        received_at: laravel::now().into(),
         state: "open".into(),
         replied_at: None,
         read_by_them_at: None,
@@ -291,7 +291,8 @@ fn item_of(
         },
         moderation: serde_json::json!({}),
         ai_draft: None,
-        created_at: chrono::Utc::now().fixed_offset(),
+        created_at: laravel::now().into(),
+        ..InboxItem::default()
     }
 }
 
@@ -496,7 +497,7 @@ struct Walk<'a> {
 async fn walk(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     parts: &[Part<'_>],
     Walk {
         flow,
@@ -627,7 +628,7 @@ async fn walk(
 async fn effect_step(
     kind: &str,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     app: &AppState,
 ) -> PlannedStep {
     // On X a like, repost or hide is a write X bills: the budget, the credits and the scopes stop
@@ -728,7 +729,7 @@ async fn effect_step(
 async fn plan_send(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     (kind, via, template, ai, buttons): (&str, Via, &str, bool, &[Button]),
     (page, dm_open): (Option<&str>, bool),
 ) -> PlannedStep {

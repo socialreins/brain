@@ -34,8 +34,8 @@ use crate::services::numbered::{self, AutomationId, ItemId, RunId, ID_PARAM};
 use crate::services::x_automation;
 use crate::{
     models::{
-        chrono_of, db_err, inbox_items, social_accounts, Automation as AutomationRow,
-        AutomationRun, TeamUser,
+        chrono_of, db_err, social_accounts, Automation as AutomationRow, AutomationRun, InboxItem,
+        TeamUser,
     },
     state::AppState,
 };
@@ -961,10 +961,7 @@ pub async fn item_verdicts(
     Old(ItemId(id)): Old<ItemId>,
 ) -> Response {
     let found = async {
-        let item = inbox_items::Entity::find_by_id(id)
-            .filter(inbox_items::Column::TeamId.eq(t.team.id))
-            .one(&app.db)
-            .await?;
+        let item = InboxItem::of_team(t.team.id, id).await.map_err(db_err)?;
         if item.is_none() {
             return Ok(None);
         }

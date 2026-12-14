@@ -10,8 +10,7 @@ use axum::{
     Json,
 };
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, FromQueryResult, QueryFilter, Statement,
-    TransactionTrait,
+    ConnectionTrait, DbBackend, EntityTrait, FromQueryResult, Statement, TransactionTrait,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -24,7 +23,7 @@ use crate::services::bluesky_actions::{self as actions, Action, Extra};
 use crate::services::connectors::bluesky::InboxError;
 use crate::services::numbered::{ItemId, ID_PARAM};
 use crate::{
-    models::{inbox_items, social_accounts, InboxReply},
+    models::{db_err, social_accounts, InboxItem, InboxReply},
     state::AppState,
 };
 
@@ -36,12 +35,8 @@ async fn find(
     app: &AppState,
     team: Uuid,
     id: Uuid,
-) -> Result<Option<(inbox_items::Model, social_accounts::Model)>, sea_orm::DbErr> {
-    let Some(item) = inbox_items::Entity::find_by_id(id)
-        .filter(inbox_items::Column::TeamId.eq(team))
-        .one(&app.db)
-        .await?
-    else {
+) -> Result<Option<(InboxItem, social_accounts::Model)>, sea_orm::DbErr> {
+    let Some(item) = InboxItem::of_team(team, id).await.map_err(db_err)? else {
         return Ok(None);
     };
     let account = social_accounts::Entity::find_by_id(item.social_account_id)

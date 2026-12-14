@@ -22,7 +22,7 @@ use sea_orm::{ConnectionTrait, DbBackend, DbErr, EntityTrait, Statement, Value};
 use uuid::Uuid;
 
 use crate::{
-    models::{inbox_items, social_accounts},
+    models::{social_accounts, InboxItem},
     state::AppState,
 };
 
@@ -175,7 +175,7 @@ async fn writable(
 pub async fn send(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     text: &str,
 ) -> Result<String, InboxError> {
     let Some(post) = item
@@ -197,7 +197,7 @@ pub async fn send(
 pub async fn like(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
 ) -> Result<(), InboxError> {
     if item.kind != "comment" {
         return Err(InboxError::Invalid("not_supported"));

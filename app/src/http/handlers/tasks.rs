@@ -26,7 +26,7 @@ use crate::http::requests::tasks::{CountsQuery, TaskChange, TaskInput, TaskQuery
 use crate::http::resources::tasks::{Task, TaskCounts, TaskPage};
 use crate::http::resources::waitlist::Error;
 use crate::{
-    models::{chrono_of, db_err, inbox_items, posts, timestamp_of, Task as TaskRow, TeamUser},
+    models::{chrono_of, db_err, posts, timestamp_of, InboxItem, Task as TaskRow, TeamUser},
     state::AppState,
 };
 
@@ -340,11 +340,7 @@ pub async fn create(
         }
     }
     if let Some(item) = input.inbox_item_id {
-        match inbox_items::Entity::find_by_id(item)
-            .filter(inbox_items::Column::TeamId.eq(a.team.id))
-            .one(&app.db)
-            .await
-        {
+        match InboxItem::of_team(a.team.id, item).await.map_err(db_err) {
             Ok(Some(_)) => {}
             Ok(None) => return not_found(),
             Err(e) => return internal(e, "task item"),

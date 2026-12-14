@@ -17,9 +17,9 @@ use chrono_tz::Tz;
 use laravel::db;
 use laravel::model::{create, update};
 use sea_orm::{
-    sea_query::Expr, ColumnTrait, ConnectionTrait, DatabaseTransaction, DbBackend, DbErr,
-    EntityTrait, FromQueryResult, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Statement,
-    TransactionTrait, Value,
+    sea_query::{Alias, Expr, ExprTrait, Order, Query as UpdateQuery},
+    ColumnTrait, ConnectionTrait, DatabaseTransaction, DbBackend, DbErr, EntityTrait,
+    PaginatorTrait, QueryFilter, Statement, TransactionTrait, Value,
 };
 use serde::{Deserialize, Serialize};
 use socialreins_core::team;
@@ -52,9 +52,7 @@ use crate::services::meta_inbox;
 use crate::services::numbered::{self, InboxId, ItemId, ID_PARAM};
 use crate::services::youtube_inbox;
 use crate::{
-    models::{
-        chrono_of, db_err, inbox_items, social_accounts, Inbox as InboxRow, InboxReply, User,
-    },
+    models::{chrono_of, db_err, social_accounts, Inbox as InboxRow, InboxItem, InboxReply, User},
     state::AppState,
 };
 
@@ -255,7 +253,7 @@ pub fn held_sql(items: &[Uuid], inboxes: &[(Uuid, Filters)]) -> Statement {
 /// The custom inboxes that hold each of `items`.
 async fn held_by(
     db: &impl ConnectionTrait,
-    items: &[inbox_items::Model],
+    items: &[InboxItem],
 ) -> Result<HashMap<Uuid, Vec<Uuid>>, DbErr> {
     let mut out: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
     let Some(first) = items.first() else {
@@ -280,32 +278,33 @@ async fn held_by(
 
 /// The latest message each person (of the Meta DMs in `rows`) wrote to each account.
 async fn last_messages(
-    db: &impl ConnectionTrait,
-    rows: &[inbox_items::Model],
+    rows: &[InboxItem],
 ) -> Result<HashMap<(Uuid, String), DateTime<FixedOffset>>, DbErr> {
-    let meta_dm = |i: &&inbox_items::Model| {
-        i.kind == "dm" && matches!(i.platform.as_str(), "facebook" | "instagram")
-    };
+    let meta_dm =
+        |i: &&InboxItem| i.kind == "dm" && matches!(i.platform.as_str(), "facebook" | "instagram");
     let dms: Vec<_> = rows.iter().filter(meta_dm).collect();
     if dms.is_empty() {
         return Ok(HashMap::new());
     }
-    let latest = inbox_items::Entity::find()
-        .select_only()
-        .column(inbox_items::Column::SocialAccountId)
-        .column(inbox_items::Column::AuthorId)
-        .expr_as(
-            sea_orm::sea_query::Func::max(Expr::col(inbox_items::Column::ReceivedAt)),
-            "last",
-        )
-        .filter(inbox_items::Column::Kind.eq("dm"))
-        .filter(inbox_items::Column::SocialAccountId.is_in(dms.iter().map(|i| i.social_account_id)))
-        .filter(inbox_items::Column::AuthorId.is_in(dms.iter().map(|i| i.author_id.clone())))
-        .group_by(inbox_items::Column::SocialAccountId)
-        .group_by(inbox_items::Column::AuthorId)
-        .into_tuple::<(Uuid, String, DateTime<FixedOffset>)>()
-        .all(db)
-        .await?;
+    let accounts: Vec<Uuid> = dms.iter().map(|i| i.social_account_id).collect();
+    let authors: Vec<String> = dms.iter().map(|i| i.author_id.clone()).collect();
+    let found = laravel::db::query!(
+        "SELECT social_account_id, author_id, max(received_at) AS last FROM inbox_items \
+         WHERE kind = 'dm' AND social_account_id IN ({...accounts}) AND author_id IN ({...authors}) \
+         GROUP BY social_account_id, author_id"
+    )
+    .select()
+    .await
+    .map_err(db_err)?;
+    let mut latest = Vec::new();
+    for r in found {
+        let (account, author, last): (Uuid, String, laravel::time::Timestamp) = (
+            r.try_get("social_account_id").map_err(db_err)?,
+            r.try_get("author_id").map_err(db_err)?,
+            r.try_get("last").map_err(db_err)?,
+        );
+        latest.push((account, author, chrono_of(last)));
+    }
     Ok(latest.into_iter().map(|(a, p, t)| ((a, p), t)).collect())
 }
 
@@ -313,9 +312,9 @@ async fn last_messages(
 /// replies among `rows` answer, on any network.
 async fn thread_context(
     db: &impl ConnectionTrait,
-    rows: &[inbox_items::Model],
+    rows: &[InboxItem],
 ) -> Result<(HashMap<String, Video>, HashMap<(Uuid, String), ReplyTo>), DbErr> {
-    let yt: Vec<&inbox_items::Model> = rows.iter().filter(|i| i.platform == "youtube").collect();
+    let yt: Vec<&InboxItem> = rows.iter().filter(|i| i.platform == "youtube").collect();
     let ids: Vec<String> = yt.iter().filter_map(|i| i.root_remote_id.clone()).collect();
     let videos = if yt.is_empty() {
         HashMap::new()
@@ -339,7 +338,7 @@ async fn thread_context(
         })
         .collect::<Result<_, DbErr>>()?
     };
-    let replies: Vec<&inbox_items::Model> = rows
+    let replies: Vec<&InboxItem> = rows
         .iter()
         .filter(|i| matches!(i.kind.as_str(), "comment" | "mention"))
         .filter(|i| i.parent_remote_id.is_some() && i.parent_remote_id != i.root_remote_id)
@@ -347,25 +346,25 @@ async fn thread_context(
     let parents = if replies.is_empty() {
         HashMap::new()
     } else {
-        inbox_items::Entity::find()
-            .filter(
-                inbox_items::Column::SocialAccountId
-                    .is_in(replies.iter().map(|i| i.social_account_id)),
-            )
-            .filter(
-                inbox_items::Column::RemoteId
-                    .is_in(replies.iter().filter_map(|i| i.parent_remote_id.clone())),
-            )
-            .filter(inbox_items::Column::Kind.is_in(["comment", "mention"]))
-            .all(db)
-            .await?
+        let accounts: Vec<Uuid> = replies.iter().map(|i| i.social_account_id).collect();
+        let remotes: Vec<String> = replies
+            .iter()
+            .filter_map(|i| i.parent_remote_id.clone())
+            .collect();
+        InboxItem::query()
+            .filter(InboxItem::social_account_id.is_in(accounts))
+            .filter(InboxItem::remote_id.is_in(remotes))
+            .filter(InboxItem::kind.is_in(vec!["comment".to_owned(), "mention".to_owned()]))
+            .get()
+            .await
+            .map_err(db_err)?
             .into_iter()
             .map(|p| {
                 let to = ReplyTo {
                     id: p.id,
                     author_name: p.author_name.or(p.author_handle),
                     text: p.text,
-                    replied_at: p.replied_at,
+                    replied_at: p.replied_at.map(chrono_of),
                     liked: p.moderation["liked"].as_bool() == Some(true),
                 };
                 ((p.social_account_id, p.remote_id), to)
@@ -387,7 +386,7 @@ async fn thread_context(
 /// picture to show later. One of ours the network gave no picture for has none.
 async fn post_context(
     db: &impl ConnectionTrait,
-    rows: &[inbox_items::Model],
+    rows: &[InboxItem],
 ) -> Result<
     (
         HashMap<(Uuid, Uuid), PostSummary>,
@@ -395,12 +394,12 @@ async fn post_context(
     ),
     DbErr,
 > {
-    let root = |i: &inbox_items::Model| {
+    let root = |i: &InboxItem| {
         i.root_remote_id
             .clone()
             .unwrap_or_else(|| i.remote_id.clone())
     };
-    let talk: Vec<&inbox_items::Model> = rows
+    let talk: Vec<&InboxItem> = rows
         .iter()
         .filter(|i| i.kind == "comment" || i.kind == "mention")
         .collect();
@@ -446,7 +445,7 @@ async fn post_context(
             by_root.insert((account, remote), summary);
         }
     }
-    let ours: Vec<&inbox_items::Model> = talk
+    let ours: Vec<&InboxItem> = talk
         .iter()
         .copied()
         .filter(|i| i.post_id.is_some())
@@ -492,11 +491,11 @@ async fn post_context(
 
 pub(crate) async fn items_json(
     db: &impl ConnectionTrait,
-    rows: Vec<inbox_items::Model>,
+    rows: Vec<InboxItem>,
     human_agent: bool,
 ) -> Result<Vec<Item>, DbErr> {
     let mut held = held_by(db, &rows).await?;
-    let last = last_messages(db, &rows).await?;
+    let last = last_messages(&rows).await?;
     let (videos, parents) = thread_context(db, &rows).await?;
     let (by_post, by_root) = post_context(db, &rows).await?;
     let tags = tags_of(db, rows.iter().filter_map(|i| i.contact_id)).await?;
@@ -645,10 +644,10 @@ pub(crate) async fn items_json(
                 avatar_url: i.author_avatar,
             },
             text: i.text,
-            received_at: i.received_at,
+            received_at: chrono_of(i.received_at),
             state: i.state,
-            replied_at: i.replied_at,
-            read_by_them_at: i.read_by_them_at,
+            replied_at: i.replied_at.map(chrono_of),
+            read_by_them_at: i.read_by_them_at.map(chrono_of),
             story_reply: i.story_reply,
             story_id: i.story_id,
             story_url: i.story_url,
@@ -672,7 +671,7 @@ pub(crate) async fn items_json(
 
 async fn item_json(
     db: &impl ConnectionTrait,
-    i: inbox_items::Model,
+    i: InboxItem,
     human_agent: bool,
 ) -> Result<Item, DbErr> {
     let mut list = items_json(db, vec![i], human_agent).await?;
@@ -692,24 +691,48 @@ async fn find_item(
     db: &impl ConnectionTrait,
     team_id: Uuid,
     id: Uuid,
-) -> Result<Option<inbox_items::Model>, DbErr> {
-    inbox_items::Entity::find_by_id(id)
-        .filter(inbox_items::Column::TeamId.eq(team_id))
-        .one(db)
-        .await
+) -> Result<Option<InboxItem>, DbErr> {
+    // On `db`, so a bulk change inside a transaction sees what the transaction already changed.
+    let row = db
+        .query_one_raw(sql(
+            "SELECT * FROM inbox_items WHERE id = $1 AND team_id = $2",
+            vec![id.into(), team_id.into()],
+        ))
+        .await?;
+    row.map(|r| InboxItem::from_result(&r)).transpose()
 }
 
 /// The items of `item`'s conversation: every DM of its account and contact, or `item` alone when
 /// it is no DM or has no contact.
-fn conversation_of(item: &inbox_items::Model) -> sea_orm::Condition {
-    let own = sea_orm::Condition::all().add(inbox_items::Column::TeamId.eq(item.team_id));
+fn conversation_of(item: &InboxItem) -> sea_orm::Condition {
+    let col = |name: &'static str| Expr::col(sea_orm::sea_query::Alias::new(name));
+    let own = sea_orm::Condition::all().add(col("team_id").eq(item.team_id));
     match item.contact_id {
         Some(contact) if item.kind == "dm" => own
-            .add(inbox_items::Column::Kind.eq("dm"))
-            .add(inbox_items::Column::SocialAccountId.eq(item.social_account_id))
-            .add(inbox_items::Column::ContactId.eq(contact)),
-        _ => own.add(inbox_items::Column::Id.eq(item.id)),
+            .add(col("kind").eq("dm"))
+            .add(col("social_account_id").eq(item.social_account_id))
+            .add(col("contact_id").eq(contact)),
+        _ => own.add(col("id").eq(item.id)),
     }
+}
+
+/// A read of the items that match `cond`, on `db` (a transaction as well as the pool).
+async fn items_where(
+    db: &impl ConnectionTrait,
+    cond: sea_orm::Condition,
+    tail: impl FnOnce(&mut sea_orm::sea_query::SelectStatement),
+) -> Result<Vec<InboxItem>, DbErr> {
+    let mut q = sea_orm::sea_query::Query::select();
+    q.column(sea_orm::sea_query::Asterisk)
+        .from(sea_orm::sea_query::Alias::new("inbox_items"))
+        .cond_where(cond);
+    tail(&mut q);
+    let stmt = db.get_database_backend().build(&q);
+    db.query_all_raw(stmt)
+        .await?
+        .iter()
+        .map(InboxItem::from_result)
+        .collect()
 }
 
 /// A checked inbox input.
@@ -1528,14 +1551,14 @@ pub async fn items(
         let mut rows = Vec::new();
         let mut conversations = Vec::new();
         for r in &found {
-            let row = inbox_items::Model::from_query_result(r, "")?;
+            let row = InboxItem::from_result(r)?;
             if grouped {
                 conversations.push(if row.kind == "dm" {
                     Some(Conversation {
                         count: r.try_get("", "conv_count")?,
                         open_count: r.try_get("", "conv_open")?,
                         first_at: r.try_get("", "conv_first")?,
-                        last_at: row.received_at,
+                        last_at: chrono_of(row.received_at),
                     })
                 } else {
                     None
@@ -1827,20 +1850,20 @@ pub async fn conversation(
             let code = "not_a_conversation";
             return Ok(Err(reply(StatusCode::UNPROCESSABLE_ENTITY, code)));
         }
-        let mut page = inbox_items::Entity::find().filter(conversation_of(&item));
+        let mut cond = conversation_of(&item);
         if let Some(before) = q.before {
-            page = page.filter(Expr::cust_with_values(
+            cond = cond.add(Expr::cust_with_values(
                 "(received_at, id) < (SELECT c.received_at, c.id FROM inbox_items c \
                  WHERE c.id = $1 AND c.team_id = $2)",
                 [before, t.team.id],
             ));
         }
-        let mut rows = page
-            .order_by_desc(inbox_items::Column::ReceivedAt)
-            .order_by_desc(inbox_items::Column::Id)
-            .limit(limit + 1)
-            .all(&app.db)
-            .await?;
+        let mut rows = items_where(&app.db, cond, |q| {
+            q.order_by(Alias::new("received_at"), Order::Desc)
+                .order_by(Alias::new("id"), Order::Desc)
+                .limit(limit + 1);
+        })
+        .await?;
         let has_more = rows.len() as u64 > limit;
         rows.truncate(limit as usize);
         rows.reverse();
@@ -1904,14 +1927,15 @@ pub async fn item_replies(
             .iter()
             .map(|r| r.try_get("", "id"))
             .collect::<Result<_, _>>()?;
-        let rows = inbox_items::Entity::find()
-            .filter(inbox_items::Column::TeamId.eq(t.team.id))
-            .filter(inbox_items::Column::Id.is_in(ids))
-            .order_by_asc(inbox_items::Column::ReceivedAt)
-            .order_by_asc(inbox_items::Column::Id)
+        let rows = InboxItem::query()
+            .filter(InboxItem::team_id.eq(t.team.id))
+            .filter(InboxItem::id.is_in(ids))
+            .order_by(InboxItem::received_at.asc())
+            .order_by(InboxItem::id.asc())
             .limit(MAX_REPLIES)
-            .all(&app.db)
-            .await?;
+            .get()
+            .await
+            .map_err(db_err)?;
         Ok::<_, DbErr>(Some(items_json(&app.db, rows, app.meta.human_agent).await?))
     };
     match found.await {
@@ -1993,7 +2017,7 @@ pub async fn thread(
 
 /// The thread context of a Threads reply or mention: the posts it answers, read as the account
 /// sees them (`threads_inbox::above`).
-async fn threads_thread(app: &AppState, t: &InTeam, item: &inbox_items::Model) -> Response {
+async fn threads_thread(app: &AppState, t: &InTeam, item: &InboxItem) -> Response {
     if !app.live_limiter.hit(&app.db, t.current.0.id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
@@ -2112,12 +2136,12 @@ async fn change_one(
     let notice = match input.assigned_to {
         Some(Some(user)) => {
             let candidates = if input.conversation {
-                inbox_items::Entity::find()
-                    .filter(conversation_of(&item))
-                    .filter(inbox_items::Column::Kind.is_in(["comment", "mention", "dm"]))
-                    .order_by_asc(inbox_items::Column::ReceivedAt)
-                    .all(txn)
-                    .await?
+                let cond = conversation_of(&item)
+                    .add(Expr::col(Alias::new("kind")).is_in(["comment", "mention", "dm"]));
+                items_where(txn, cond, |q| {
+                    q.order_by(Alias::new("received_at"), Order::Asc);
+                })
+                .await?
             } else if matches!(item.kind.as_str(), "comment" | "mention" | "dm") {
                 vec![item.clone()]
             } else {
@@ -2130,27 +2154,32 @@ async fn change_one(
         }
         _ => None,
     };
-    let mut change = inbox_items::Entity::update_many();
+    let mut change = UpdateQuery::update();
+    change.table(Alias::new("inbox_items"));
     if input.conversation {
-        change = change.filter(conversation_of(&item));
+        change.cond_where(conversation_of(&item));
     } else {
-        change = change
-            .filter(inbox_items::Column::Id.eq(id))
-            .filter(inbox_items::Column::TeamId.eq(team));
+        change
+            .and_where(Expr::col(Alias::new("id")).eq(id))
+            .and_where(Expr::col(Alias::new("team_id")).eq(team));
     }
+    let mut set = false;
     if let Some(state) = &input.state {
-        change = change.col_expr(inbox_items::Column::State, state.clone().into());
+        change.value(Alias::new("state"), state.clone());
+        set = true;
     }
     if let Some(user) = input.assigned_to {
-        change = change.col_expr(inbox_items::Column::AssignedTo, Expr::value(user));
+        change.value(Alias::new("assigned_to"), user);
+        set = true;
     }
     if input.discard_draft {
-        change = change.col_expr(
-            inbox_items::Column::AiDraft,
-            Expr::value(Option::<String>::None),
-        );
+        change.value(Alias::new("ai_draft"), Option::<String>::None);
+        set = true;
     }
-    change.exec(txn).await?;
+    if set {
+        txn.execute_raw(txn.get_database_backend().build(&change))
+            .await?;
+    }
     // Queued after the change, so the notice reads the new assignee; the guard above means only
     // an item that was not already theirs is mailed about.
     if let Some((item, user)) = notice {
@@ -2397,11 +2426,15 @@ pub(crate) async fn reply_now(
         Err(e) => return internal(e, "inbox reply"),
     }
     if input.conversation && item.kind == "dm" {
-        let done = inbox_items::Entity::update_many()
-            .filter(conversation_of(&item))
-            .filter(inbox_items::Column::State.eq("open"))
-            .col_expr(inbox_items::Column::State, "done".into())
-            .exec(&app.db)
+        let mut change = UpdateQuery::update();
+        change
+            .table(Alias::new("inbox_items"))
+            .value(Alias::new("state"), "done")
+            .cond_where(conversation_of(&item))
+            .and_where(Expr::col(Alias::new("state")).eq("open"));
+        let done = app
+            .db
+            .execute_raw(app.db.get_database_backend().build(&change))
             .await;
         if let Err(e) = done {
             return internal(e, "inbox conversation done");
@@ -2613,7 +2646,7 @@ async fn item_and_account(
     app: &AppState,
     team: Uuid,
     id: Uuid,
-) -> Result<Option<(inbox_items::Model, social_accounts::Model)>, DbErr> {
+) -> Result<Option<(InboxItem, social_accounts::Model)>, DbErr> {
     let Some(item) = find_item(&app.db, team, id).await? else {
         return Ok(None);
     };
@@ -2811,16 +2844,16 @@ pub async fn bulk_moderate(
     }
     // Every id has to be the team's before anything changes on a network. One query, not one a
     // comment: a 200 id batch is the point of this call.
-    let found = match inbox_items::Entity::find()
-        .filter(inbox_items::Column::TeamId.eq(t.team.id))
-        .filter(inbox_items::Column::Id.is_in(ids.clone()))
-        .all(&app.db)
+    let found = match InboxItem::query()
+        .filter(InboxItem::team_id.eq(t.team.id))
+        .filter(InboxItem::id.is_in(ids.clone()))
+        .get()
         .await
     {
         Ok(rows) => rows,
         Err(e) => return internal(e, "inbox item read"),
     };
-    let by_id: HashMap<Uuid, inbox_items::Model> = found.into_iter().map(|i| (i.id, i)).collect();
+    let by_id: HashMap<Uuid, InboxItem> = found.into_iter().map(|i| (i.id, i)).collect();
     let missing: Vec<Uuid> = ids
         .iter()
         .filter(|id| !by_id.contains_key(id))

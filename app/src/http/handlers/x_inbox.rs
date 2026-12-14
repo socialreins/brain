@@ -25,7 +25,7 @@ use crate::services::connectors::x::inbox::Granted;
 use crate::services::numbered::{ItemId, ID_PARAM};
 use crate::services::x_inbox::{self, Action, Choice, Settings};
 use crate::{
-    models::{inbox_items, social_accounts},
+    models::{db_err, social_accounts, InboxItem},
     state::AppState,
 };
 
@@ -223,11 +223,13 @@ pub async fn act(
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_action");
     };
     let found = async {
-        let item = inbox_items::Entity::find_by_id(id)
-            .filter(inbox_items::Column::TeamId.eq(t.team.id))
-            .filter(inbox_items::Column::Platform.eq("x"))
-            .one(&app.db)
-            .await?;
+        let item = InboxItem::query()
+            .filter(InboxItem::id.eq(id))
+            .filter(InboxItem::team_id.eq(t.team.id))
+            .filter(InboxItem::platform.eq("x"))
+            .first()
+            .await
+            .map_err(db_err)?;
         let Some(item) = item else { return Ok(None) };
         let account = social_accounts::Entity::find_by_id(item.social_account_id)
             .one(&app.db)

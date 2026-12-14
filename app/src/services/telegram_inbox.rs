@@ -24,7 +24,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::{
-    models::{inbox_items, social_accounts},
+    models::{social_accounts, InboxItem},
     state::AppState,
 };
 
@@ -275,7 +275,7 @@ pub async fn ingest(
     app: &AppState,
     owner: &social_accounts::Model,
     update: &Value,
-    fresh: &mut Vec<(social_accounts::Model, inbox_items::Model)>,
+    fresh: &mut Vec<(social_accounts::Model, InboxItem)>,
 ) -> Result<(), DbErr> {
     let Some(bot) = Bot::of(owner) else {
         return Ok(());
@@ -309,7 +309,7 @@ pub async fn ingest(
 
 /// Runs the automations over new items, oldest first. An item whose run fails keeps no
 /// `automated_at`, so the sweep takes it again.
-pub async fn follow_up(app: &AppState, fresh: Vec<(social_accounts::Model, inbox_items::Model)>) {
+pub async fn follow_up(app: &AppState, fresh: Vec<(social_accounts::Model, InboxItem)>) {
     for (account, item) in fresh {
         if let Err(e) = automations::run(app, &account, &item).await {
             tracing::error!(error = %e, item = %item.id, "automations failed");
@@ -322,7 +322,7 @@ pub async fn follow_up(app: &AppState, fresh: Vec<(social_accounts::Model, inbox
 pub async fn send(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     text: &str,
 ) -> Result<String, InboxError> {
     let Some((chat, message)) = split(&item.remote_id) else {
@@ -343,7 +343,7 @@ pub async fn send(
 pub async fn react(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     emoji: Option<&str>,
 ) -> Result<Result<(), InboxError>, DbErr> {
     let Some((chat, message)) = split(&item.remote_id) else {

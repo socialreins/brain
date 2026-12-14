@@ -18,7 +18,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::{
-    models::{db_err, inbox_items, social_accounts, InboxReply},
+    models::{db_err, social_accounts, InboxItem, InboxReply},
     state::AppState,
 };
 
@@ -391,7 +391,7 @@ async fn round(app: &AppState) -> Result<usize, DbErr> {
 
 /// Automations over one account's new items, oldest first. An item whose run fails keeps no
 /// `automated_at`, so the sweep tries it again; the others still run.
-async fn run_fresh(app: &AppState, account: &social_accounts::Model, fresh: &[inbox_items::Model]) {
+async fn run_fresh(app: &AppState, account: &social_accounts::Model, fresh: &[InboxItem]) {
     for item in fresh {
         if let Err(e) = automations::run(app, account, item).await {
             tracing::error!(error = %e, item = %item.id, "automations failed");
@@ -469,7 +469,7 @@ async fn like_answers(app: &AppState, account: &social_accounts::Model, n: &Noti
 async fn store_new(
     app: &AppState,
     account: social_accounts::Model,
-) -> Result<Option<(social_accounts::Model, Vec<inbox_items::Model>)>, DbErr> {
+) -> Result<Option<(social_accounts::Model, Vec<InboxItem>)>, DbErr> {
     let Ok(_slot) = ACCOUNT_SLOTS.acquire().await else {
         return Ok(None);
     };
@@ -978,7 +978,7 @@ async fn remember_posts(
     app: &AppState,
     c: &Creds<'_>,
     account: &social_accounts::Model,
-    fresh: &[inbox_items::Model],
+    fresh: &[InboxItem],
 ) -> Result<(), DbErr> {
     let mut roots: Vec<String> = fresh
         .iter()
@@ -1309,7 +1309,7 @@ pub async fn store(
     account: &social_accounts::Model,
     f: Fresh,
     billing: bool,
-) -> Result<Option<inbox_items::Model>, DbErr> {
+) -> Result<Option<InboxItem>, DbErr> {
     store_with(db, account, f, (true, false), billing).await
 }
 
@@ -1324,7 +1324,7 @@ pub async fn store_with(
     f: Fresh,
     (opt, automated): (bool, bool),
     billing: bool,
-) -> Result<Option<inbox_items::Model>, DbErr> {
+) -> Result<Option<InboxItem>, DbErr> {
     // A comment or mention written by another connected account of the team is the team
     // answering, not work: it is kept done and automated, and it answers what it is under.
     let teammate = matches!(f.kind, "comment" | "mention") && by_teammate(db, account, &f).await?;
@@ -1365,10 +1365,11 @@ pub async fn store_with(
         automated.into(),
         billing.into(),
     ];
-    let item = inbox_items::Entity::find()
-        .from_raw_sql(sql(INSERT, values))
-        .one(db)
-        .await?;
+    let item = db
+        .query_one_raw(sql(INSERT, values))
+        .await?
+        .map(|r| InboxItem::from_result(&r))
+        .transpose()?;
     if let Some(reply) = answer.filter(|_| item.is_some()) {
         answered_elsewhere(db, account.id, &reply).await?;
     }
@@ -1420,7 +1421,7 @@ pub const OPT_IN: &str =
 
 /// What a new DM says about broadcasts: its whole text is `stop` or `unsubscribe` (opt out,
 /// `true`) or `start` (back in), whatever the case. Anything else says nothing.
-fn opt_out(item: &inbox_items::Model) -> Option<bool> {
+fn opt_out(item: &InboxItem) -> Option<bool> {
     if item.kind != "dm" {
         return None;
     }
@@ -1437,7 +1438,7 @@ async fn store_notification(
     account: &social_accounts::Model,
     n: &Notification,
     billing: bool,
-) -> Result<Option<inbox_items::Model>, DbErr> {
+) -> Result<Option<InboxItem>, DbErr> {
     let fresh = Fresh {
         kind: n.kind,
         remote_id: n.uri.clone(),
@@ -1461,7 +1462,7 @@ async fn store_message(
     account: &social_accounts::Model,
     m: &Message,
     billing: bool,
-) -> Result<Option<inbox_items::Model>, DbErr> {
+) -> Result<Option<InboxItem>, DbErr> {
     let fresh = Fresh {
         kind: "dm",
         remote_id: m.id.clone(),
@@ -1553,7 +1554,7 @@ pub fn fits_for(account: &social_accounts::Model, via: Via, text: &str) -> bool 
 pub async fn send(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     via: Via,
     text: &str,
     skip: &[std::ops::Range<usize>],
@@ -1570,7 +1571,7 @@ pub async fn send(
 pub async fn send_with(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     via: Via,
     text: &str,
     skip: &[std::ops::Range<usize>],
@@ -1666,7 +1667,7 @@ pub const META_IMAGE_TYPES: [&str; 3] = ["image/jpeg", "image/png", "image/gif"]
 pub async fn send_as_person(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     via: Via,
     text: &str,
     (user, images): (Uuid, &Attached),
@@ -1690,7 +1691,7 @@ pub async fn send_as_person(
 async fn send_inner(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     via: Via,
     text: &str,
     skip: &[std::ops::Range<usize>],
@@ -1963,7 +1964,7 @@ pub async fn thread_above(
 async fn send_bluesky(
     app: &AppState,
     account: &social_accounts::Model,
-    item: &inbox_items::Model,
+    item: &InboxItem,
     (via, text, skip): (Via, &str, &[std::ops::Range<usize>]),
     images: &[Picture],
 ) -> Result<String, InboxError> {

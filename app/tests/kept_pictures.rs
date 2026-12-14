@@ -5,6 +5,8 @@
 //! refused link has its post read again and heals, a video file is never kept as a picture, a
 //! failure is tried again later, and a Facebook commenter's profile photo is kept the same way.
 //! Needs `DATABASE_URL` like the request tests.
+#[path = "support/entities.rs"]
+mod entities;
 #[path = "support/sql.rs"]
 mod sql;
 use std::{
@@ -659,22 +661,14 @@ async fn a_webhook_comment_gets_its_authors_photo_in_the_follow_up() {
     );
     let id = e.comment_by("facebook", "w1", "101_1", "7003").await;
     let account = e.account("facebook").await;
-    let item = app::models::inbox_items::Entity::find_by_id(id)
-        .one(&e.db)
-        .await
-        .unwrap()
-        .unwrap();
+    let item = stored_item(&e.db, id).await;
     meta_inbox::follow_up(&e.state, vec![(account.clone(), item.clone())]).await;
     let first = e.shown(id).await["author"]["avatar_url"].clone();
     e.path_of(&first);
     // The person is known now: their next comment asks nobody.
     let calls = e.mock.calls.lock().unwrap().len();
     let next = e.comment_by("facebook", "w2", "101_1", "7003").await;
-    let item = app::models::inbox_items::Entity::find_by_id(next)
-        .one(&e.db)
-        .await
-        .unwrap()
-        .unwrap();
+    let item = stored_item(&e.db, next).await;
     meta_inbox::follow_up(&e.state, vec![(account, item)]).await;
     assert_eq!(e.mock.calls.lock().unwrap().len(), calls);
     assert_eq!(e.shown(next).await["author"]["avatar_url"], first);
@@ -756,4 +750,19 @@ async fn a_picture_the_store_lost_is_copied_again() {
     let again = e.shown(item).await["post"]["media_url"].clone();
     assert_ne!(again, first);
     e.s.get(&e.path_of(&again)).await.assert_status_ok();
+}
+
+/// The stored item `id`, as the model the application passes around.
+async fn stored_item(db: &sea_orm::DatabaseConnection, id: Uuid) -> app::models::InboxItem {
+    use sea_orm::ConnectionTrait;
+    let row = db
+        .query_one_raw(sea_orm::Statement::from_sql_and_values(
+            sea_orm::DbBackend::Postgres,
+            "SELECT * FROM inbox_items WHERE id = $1",
+            [id.into()],
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    app::models::InboxItem::from_result(&row).unwrap()
 }

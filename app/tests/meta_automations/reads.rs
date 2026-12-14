@@ -128,5 +128,5 @@ async fn an_instagram_read_names_the_message_it_read() {
         .await;
     assert_eq!(res.status_code(), 200, "{}", res.text());
     let got = read_at(&e, item.id).await.expect("the person read it");
-    assert_eq!(got.timestamp_millis(), item.received_at.timestamp_millis());
+    assert_eq!(got.timestamp_millis(), item.received_at.as_millisecond());
 }

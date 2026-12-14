@@ -5,12 +5,7 @@ use std::sync::{
     Arc, Mutex,
 };
 
-use app::{
-    config::Config,
-    connect,
-    models::{inbox_items, social_accounts},
-    state::AppState,
-};
+use app::{config::Config, connect, models::social_accounts, state::AppState};
 
 use app::services::connectors::{bluesky::Author, meta::Meta};
 
@@ -358,7 +353,7 @@ impl Env {
         author: &str,
         text: &str,
         age_minutes: i64,
-    ) -> inbox_items::Model {
+    ) -> app::models::InboxItem {
         self.item_with(kind, author, text, age_minutes, Vec::new())
             .await
     }
@@ -370,7 +365,7 @@ impl Env {
         text: &str,
         age_minutes: i64,
         attachments: Vec<app::services::inbox::Attachment>,
-    ) -> inbox_items::Model {
+    ) -> app::models::InboxItem {
         let item = self
             .stored(
                 &self.account,
@@ -398,7 +393,7 @@ impl Env {
         author: &str,
         text: &str,
         post: &str,
-    ) -> inbox_items::Model {
+    ) -> app::models::InboxItem {
         let item = self
             .stored(
                 account,
@@ -415,7 +410,7 @@ impl Env {
     }
 
     /// Stores a comment and leaves the automations to the caller (to answer it first, say).
-    pub async fn store_item(&self, author: &str, text: &str) -> inbox_items::Model {
+    pub async fn store_item(&self, author: &str, text: &str) -> app::models::InboxItem {
         self.stored(&self.account, Sent::comment(author, text))
             .await
     }
@@ -427,7 +422,7 @@ impl Env {
         author: &str,
         text: &str,
         age_minutes: i64,
-    ) -> inbox_items::Model {
+    ) -> app::models::InboxItem {
         self.stored(
             account,
             Sent {
@@ -442,7 +437,11 @@ impl Env {
         .await
     }
 
-    async fn stored(&self, account: &social_accounts::Model, sent: Sent<'_>) -> inbox_items::Model {
+    async fn stored(
+        &self,
+        account: &social_accounts::Model,
+        sent: Sent<'_>,
+    ) -> app::models::InboxItem {
         // Graph ids are digits and underscores.
         let remote = format!("101_{}", Uuid::now_v7().as_u128() % 1_000_000_000_000);
         let fresh = Fresh {

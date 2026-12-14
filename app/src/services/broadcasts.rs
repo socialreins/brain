@@ -23,7 +23,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::{
-    models::{inbox_items, social_accounts},
+    models::{social_accounts, InboxItem},
     state::AppState,
 };
 
@@ -523,7 +523,7 @@ async fn attempt(app: &AppState, c: &Claimed) -> Result<Tried, DbErr> {
     }
     let item = route.try_get::<Option<Uuid>>("", "item_id")?;
     let item = match item {
-        Some(id) => inbox_items::Entity::find_by_id(id).one(db).await?,
+        Some(id) => InboxItem::find(id).await.map_err(crate::models::db_err)?,
         None => None,
     };
     let account = match &item {
@@ -667,6 +667,10 @@ async fn finish(db: &impl ConnectionTrait) -> Result<(), DbErr> {
 
 /// A round without the lock, with `budget` to start its sends; how many recipients it claimed.
 pub async fn round(app: &AppState, budget: Duration) -> Result<usize, DbErr> {
+    app.within(round_in_scope(app, budget)).await
+}
+
+async fn round_in_scope(app: &AppState, budget: Duration) -> Result<usize, DbErr> {
     let txn = app.db.begin().await?;
     let claimed = claim(&txn).await?;
     txn.commit().await?;
@@ -679,6 +683,10 @@ pub async fn round(app: &AppState, budget: Duration) -> Result<usize, DbErr> {
 /// One round of broadcasts. Skips while another instance is claiming. The lock and its
 /// transaction last for the recovery and the claim only, never for a send.
 pub async fn tick(app: &AppState) -> Result<(), DbErr> {
+    app.within(tick_in_scope(app)).await
+}
+
+async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
     let lock = app.db.begin().await?;
     let row = lock
         .query_one_raw(sql(

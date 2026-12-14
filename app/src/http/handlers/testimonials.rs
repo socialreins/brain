@@ -14,9 +14,7 @@ use axum::{
 use laravel::db;
 use laravel::model::{create, update};
 use laravel::time::Timestamp;
-use sea_orm::{
-    ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter, Statement,
-};
+use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
 use serde_json::json;
 use socialreins_core::team::{self, Role};
 use uuid::Uuid;
@@ -31,7 +29,7 @@ use crate::http::resources::waitlist::Error;
 use crate::services::connectors::bluesky;
 use crate::services::rate_limit::ClientIp;
 use crate::{
-    models::{chrono_of, db_err, inbox_items, Team as TeamRow, Testimonial as TestimonialRow},
+    models::{chrono_of, db_err, InboxItem, Team as TeamRow, Testimonial as TestimonialRow},
     state::AppState,
 };
 
@@ -164,7 +162,6 @@ pub async fn index(
         (status = 403, body = Error), (status = 404, body = Error),
         (status = 409, body = Error), (status = 422, body = Error)))]
 pub async fn create(
-    Old(State(app)): Old<State<AppState>>,
     Old(a): Old<Actor>,
     OldBody(Body(input)): OldBody<Body<TestimonialInput>>,
 ) -> Response {
@@ -177,10 +174,9 @@ pub async fn create(
     if input.note.as_deref().is_some_and(|n| note(n).is_none()) {
         return invalid("invalid_testimonial", "note");
     }
-    let item = match inbox_items::Entity::find_by_id(input.inbox_item_id)
-        .filter(inbox_items::Column::TeamId.eq(a.team.id))
-        .one(&app.db)
+    let item = match InboxItem::of_team(a.team.id, input.inbox_item_id)
         .await
+        .map_err(db_err)
     {
         Ok(Some(i)) => i,
         Ok(None) => return not_found(),

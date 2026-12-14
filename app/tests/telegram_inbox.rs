@@ -1,11 +1,14 @@
 //! The Telegram inbox against a mock Bot API (no real call): switching it on and off, the webhook
 //! (its secret, a duplicate delivery, routing to the right chat), a reply and a reaction. Needs
 //! `DATABASE_URL` like the request tests.
+#[path = "support/entities.rs"]
+mod entities;
 #[path = "support/sql.rs"]
 mod sql;
 use std::sync::{Arc, Mutex};
 
-use app::{config::Config, connect, models::inbox_items, state::AppState};
+use app::{config::Config, connect, state::AppState};
+use entities::inbox_items;
 
 use app::services::connectors::telegram::Telegram;
 use axum::{
