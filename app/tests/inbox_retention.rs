@@ -1,8 +1,8 @@
 //! Inbox retention: the daily purge deletes items older than the window with their replies and
 //! automation runs, in batches, and leaves contacts, their tags, posts and media alone. Needs
 //! `DATABASE_URL` like the request tests.
-use app::console::scheduler::{purge_old_inbox_items, INBOX_RETENTION_LOCK};
 use app::database::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, TransactionTrait};
+use app::jobs::purges::{purge_old_inbox_items, INBOX_RETENTION_LOCK};
 use app::{config::Config, connect};
 use serial_test::serial;
 use uuid::Uuid;

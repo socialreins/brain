@@ -25,7 +25,7 @@ pub struct Site {
     pub registration_disabled: bool,
     pub billing_enabled: bool,
     /// `INBOX_RETENTION_DAYS`: how long inbox items are kept, 0 keeps everything
-    /// (`console::scheduler::purge_old_inbox_items`).
+    /// (`jobs::purges::purge_old_inbox_items`).
     pub inbox_retention_days: i64,
     pub owner_email: Option<String>,
     pub signup_domains: Vec<String>,

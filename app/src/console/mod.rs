@@ -1,3 +1,4 @@
-//! Console: what runs without a request. `scheduler` is the in-process runner of the
-//! background loops (decision 0051).
-pub mod scheduler;
+//! Console: what runs without a request. `kernel` lists the scheduler's rounds and `schedule` runs
+//! them in process (decision 0051).
+pub mod kernel;
+pub mod schedule;

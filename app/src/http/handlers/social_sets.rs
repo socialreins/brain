@@ -20,7 +20,6 @@ use laravel::time::Timestamp;
 use socialreins_core::team;
 use uuid::Uuid;
 
-use crate::console::scheduler::RESTORE_DAYS;
 use crate::http::handlers::api_tokens::Actor;
 use crate::http::handlers::auth::{internal, Body, FromWeb};
 use crate::http::handlers::teams::InTeam;
@@ -28,6 +27,7 @@ use crate::http::handlers::waitlist::error;
 use crate::http::requests::social_sets::{ListQuery, SetName};
 use crate::http::resources::social_sets::SocialSet;
 use crate::http::resources::waitlist::Error;
+use crate::jobs::purges::RESTORE_DAYS;
 use crate::{
     models::{chrono_of, db_err, timestamp_of, Membership, SocialSet as SocialSetRow},
     state::AppState,

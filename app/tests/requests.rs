@@ -5590,8 +5590,8 @@ mod teams {
         /// `/v1/social-sets`.
         mod sets {
             use super::*;
-            use app::console::scheduler;
             use app::database::{ConnectionTrait, DbBackend, Statement};
+            use app::jobs::purges as scheduler;
 
             async fn make(s: &TestServer, cookie: &str, name: &str) -> axum_test::TestResponse {
                 req(s, Method::POST, "/v1/social-sets", cookie)

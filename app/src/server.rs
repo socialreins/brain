@@ -10,7 +10,7 @@ use crate::services::publish;
 
 use crate::jobs::reply_jobs;
 
-use crate::console::scheduler;
+use crate::console::kernel;
 use tracing_subscriber::{
     filter::LevelFilter, layer::SubscriberExt, util::SubscriberInitExt, EnvFilter, Layer,
 };
@@ -90,7 +90,7 @@ where
     if let Err(e) = state.admins.load(&state.db).await {
         tracing::warn!(error = %e, "saved admins not read at start");
     }
-    scheduler::spawn(state.clone());
+    kernel::run(state.clone());
     let app = make(state, config.clone()).await?;
     let listener = listen(config.port).await?;
     let ip_source = if config.trust_proxy {
