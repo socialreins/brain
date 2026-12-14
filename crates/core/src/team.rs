@@ -90,6 +90,7 @@ pub const RESERVED_SLUGS: &[&str] = &[
     "api",
     "api-tokens",
     "app",
+    "app-status",
     "apple",
     "assets",
     "auth",
@@ -366,5 +367,11 @@ mod reserved_tests {
         sorted.dedup();
         assert_eq!(sorted.len(), super::RESERVED_SLUGS.len());
         assert!(sorted.iter().all(|w| *w == w.to_ascii_lowercase()));
+    }
+
+    #[test]
+    fn a_public_web_page_cannot_be_a_team_address() {
+        // The web app's /app-status page (socialreins/socialreins tests/unit/team-slug.test.ts requires every web route here).
+        assert_eq!(super::slug("app-status"), Err("reserved"));
     }
 }

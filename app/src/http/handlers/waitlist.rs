@@ -42,8 +42,10 @@ const CONFIRMATIONS_PER_IP_PER_DAY: i64 = 20;
 const CONFIRMATIONS_BUCKET: &str = "waitlist:confirm";
 /// How long `GET /v1/waitlist/count` serves its cached number.
 const COUNT_TTL: StdDuration = StdDuration::from_secs(30);
-/// shortcut: the admin list stops at the newest 1000 signups, add paging once the list is longer.
+/// What the admin list shows without `?limit=`: the newest 1000 signups, as before paging.
 const ADMIN_LIST_LIMIT: u64 = 1000;
+/// The most rows one page may ask for with `?limit=`.
+const ADMIN_PAGE_MAX: u64 = 200;
 
 // Brain's JSON answers live in `http::reply` (decision 0051); the controllers not moved yet reach them from here.
 pub(crate) use crate::http::reply::{error, rejected, Reply};
@@ -413,7 +415,8 @@ pub(crate) async fn is_admin(app: &AppState, email: &str) -> bool {
 }
 
 /// Every signup with whether it is verified, for a user in `ADMIN_EMAILS` (or `OWNER_EMAIL`) signed in with the
-/// session cookie (API tokens do not reach it).
+/// session cookie (API tokens do not reach it). `?limit=` (1 to 200) and `?offset=` page the newest-first list;
+/// without `limit` it is the newest 1000.
 #[utoipa::path(get, path = "/admin/waitlist", tag = "admin",
     security(("session" = [])), params(AdminQuery),
     responses((status = 200, body = AdminWaitlist), (status = 401, body = Error),
@@ -429,6 +432,13 @@ pub async fn admin_list(
     let Ok(Query(q)) = q else {
         return error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query").into_response();
     };
+    // `limit` is 1 to 200; absent, the old cap of 1000 applies. `offset` must fit a database integer.
+    let limit = q.limit.unwrap_or(ADMIN_LIST_LIMIT);
+    let offset = q.offset.unwrap_or(0);
+    if q.limit.is_some() && !(1..=ADMIN_PAGE_MAX).contains(&limit) || i64::try_from(offset).is_err()
+    {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query").into_response();
+    }
     let found = async {
         let total = WaitlistSignup::query().count().await.map_err(db_err)?;
         let verified = WaitlistSignup::query()
@@ -467,7 +477,8 @@ pub async fn admin_list(
         let rows = listed()
             .order_by(WaitlistSignup::created_at.desc())
             .order_by(WaitlistSignup::id.desc())
-            .limit(ADMIN_LIST_LIMIT)
+            .limit(limit)
+            .offset(offset)
             .get()
             .await
             .map_err(db_err)?;

@@ -60,9 +60,10 @@ pub struct AdminWaitlist {
     pub total: u64,
     /// Verified signups, whatever the filter.
     pub verified: u64,
-    /// Signups matching the current filters and search, whether shown or not: the table holds
-    /// the newest 1000 (`ADMIN_LIST_LIMIT`), so this says what that leaves out.
+    /// Signups matching the current filters and search, whether shown or not: the page holds
+    /// `limit` of them (the newest 1000 without one), so this says what that leaves out and
+    /// how many pages there are.
     pub matched: u64,
-    /// Newest first, at most 1000.
+    /// Newest first: the page asked for with `limit` and `offset`, at most 1000.
     pub signups: Vec<AdminSignup>,
 }
