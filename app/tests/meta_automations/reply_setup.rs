@@ -209,7 +209,7 @@ async fn a_team_already_using_suggestions_keeps_working_with_its_voice() {
         team_code()
     ))
     .await;
-    e.sql(migration::m20270164_000001_reply_setup::ALREADY_USING)
+    e.sql(app::database::backfills::reply_setup::ALREADY_USING)
         .await;
     let rows = |team: Uuid| {
         format!(
@@ -221,7 +221,7 @@ async fn a_team_already_using_suggestions_keeps_working_with_its_voice() {
     assert_eq!(e.count(&rows(quiet)).await, 0);
     assert_eq!(e.count(&rows(dark)).await, 0);
     // Run again (a second boot never happens, but the statement is safe): still one row.
-    e.sql(migration::m20270164_000001_reply_setup::ALREADY_USING)
+    e.sql(app::database::backfills::reply_setup::ALREADY_USING)
         .await;
     assert_eq!(e.count(&rows(e.team)).await, 1);
 

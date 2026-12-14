@@ -5,11 +5,10 @@ WORKDIR /src
 # Dependencies first, against stub sources: this layer is reused until a manifest or the lock changes.
 COPY Cargo.toml Cargo.lock ./
 COPY app/Cargo.toml app/Cargo.toml
-COPY app/migration/Cargo.toml app/migration/Cargo.toml
 COPY crates/core/Cargo.toml crates/core/Cargo.toml
-RUN mkdir -p app/src app/migration/src crates/core/src \
+RUN mkdir -p app/src crates/core/src \
     && echo 'fn main() {}' > app/src/main.rs \
-    && touch app/src/lib.rs app/migration/src/lib.rs crates/core/src/lib.rs \
+    && touch app/src/lib.rs crates/core/src/lib.rs \
     && cargo build --release -p socialreins-brain --bin brain-laravel
 COPY . .
 # Newer mtimes than the stub build, so cargo recompiles the workspace crates.

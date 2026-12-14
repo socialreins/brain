@@ -30,7 +30,21 @@ fn database(env: &Env) -> Database {
         let connection = connection
             .acquire_timeout(5.seconds())
             .initialize(AssertSqlSafe(session(env)));
-        database.add_connection(name, connection);
+        database.add_connection(name.clone(), connection);
+    }
+    // The migrations' own connection: no statement or idle timeout, only a lock timeout (a migration
+    // that cannot take its table lock that soon fails the boot instead of queueing every writer).
+    if let Some(default) = database.connections.get(&name).cloned() {
+        let migrations = default
+            .acquire_timeout(5.seconds())
+            .initialize(AssertSqlSafe(format!(
+                "SET lock_timeout = {}",
+                crate::MIGRATION_LOCK_TIMEOUT.as_millis()
+            )));
+        database.add_connection(
+            crate::database::migrations::CONNECTION.to_owned(),
+            migrations,
+        );
     }
     database
 }

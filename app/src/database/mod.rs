@@ -11,7 +11,9 @@
 //! one JSON array, and the placeholder that takes it (`$2`, `$2::uuid[]`, `$2::text[]`) is rewritten
 //! to read the elements back (`ARRAY(SELECT jsonb_array_elements_text($2::jsonb)::uuid)`), so
 //! `= ANY($2)` and `unnest($2::uuid[])` keep working as they were written.
+pub mod backfills;
 mod error;
+pub mod migrations;
 mod row;
 mod value;
 
@@ -91,19 +93,30 @@ pub struct Settings<'a> {
 /// Connects a pool of its own to the database and proves it works. The pool opens its
 /// connections as they are needed, each with the session settings of `settings`.
 pub async fn connect(settings: Settings<'_>) -> Result<DatabaseConnection> {
-    use laravel::config::database::{ConnectionConfig, Database};
-    use laravel::db::DatabaseManager;
-    use laravel::time::ToSpan;
-
     let session = format!(
         "SET statement_timeout = {}; SET idle_in_transaction_session_timeout = {}",
         settings.statement_timeout * 1000,
         settings.idle_in_transaction_timeout * 1000
     );
-    let mut config = ConnectionConfig::new(settings.url)
+    open(settings.url, settings.max_connections, session).await
+}
+
+/// The pool the migrations run on: 3 connections of its own, with no statement or idle timeout
+/// (a migration may rightly take long on a big table), only `lock_timeout_ms` for the table
+/// locks a migration takes.
+pub async fn connect_migrating(url: &str, lock_timeout_ms: u128) -> Result<DatabaseConnection> {
+    open(url, 3, format!("SET lock_timeout = {lock_timeout_ms}")).await
+}
+
+async fn open(url: &str, max_connections: u32, session: String) -> Result<DatabaseConnection> {
+    use laravel::config::database::{ConnectionConfig, Database};
+    use laravel::db::DatabaseManager;
+    use laravel::time::ToSpan;
+
+    let mut config = ConnectionConfig::new(url)
         .acquire_timeout(5.seconds())
         .initialize(AssertSqlSafe(session));
-    config.max_connections = settings.max_connections;
+    config.max_connections = max_connections;
     let manager = DatabaseManager::new(&Database::default(), ".");
     let db = DatabaseConnection::new(manager.connect(config).map_err(DbErr::from)?);
     db.query_one_raw(Statement::from_string(DbBackend::Postgres, "SELECT 1"))

@@ -2877,7 +2877,7 @@ mod teams {
         ))
         .await
         .unwrap();
-        db.execute_unprepared(migration::m20261124_000001_team_code::BACKFILL)
+        db.execute_unprepared(app::database::backfills::team_code::BACKFILL)
             .await
             .unwrap();
         db.execute_unprepared("ALTER TABLE teams ALTER COLUMN code SET NOT NULL")
@@ -5663,7 +5663,7 @@ mod teams {
                     .assert_status_ok();
                 assert_eq!(make(&s, &clash, "all sets").await.status_code(), 201);
 
-                db.execute_unprepared(migration::m20261123_000001_all_sets_name::UP)
+                db.execute_unprepared(app::database::backfills::all_sets_name::UP)
                     .await
                     .unwrap();
 
@@ -28687,7 +28687,7 @@ mod teams {
                     app::database::ConnectionTrait::execute_raw(&db, stmt)
                         .await
                         .unwrap();
-                    let repair = migration::m20270140_000001_answered_threads::REPAIR;
+                    let repair = app::database::backfills::answered_threads::REPAIR;
                     app::database::ConnectionTrait::execute_unprepared(&db, repair)
                         .await
                         .unwrap();
@@ -30587,7 +30587,7 @@ mod teams {
                     #[tokio::test]
                     #[serial]
                     async fn the_backfill_opts_out_whoever_last_said_stop() {
-                        use migration::m20261208_000001_broadcasts::BACKFILL_OPT_OUTS;
+                        use app::database::backfills::broadcasts::BACKFILL_OPT_OUTS;
                         let (s, db, _) = on_both().await;
                         let t = team_bsky(&s, &db).await;
                         let mut ids = Vec::new();
@@ -38232,7 +38232,7 @@ mod teams {
             #[tokio::test]
             #[serial]
             async fn the_backfill_gives_old_items_their_contacts() {
-                use migration::m20261205_000001_contacts::{BACKFILL_CONTACTS, BACKFILL_ITEMS};
+                use app::database::backfills::contacts::{BACKFILL_CONTACTS, BACKFILL_ITEMS};
                 let (s, db, state) = on_mock().await;
                 let (cookie, team_id, account, me) = owner(&s, &db).await;
                 set_inbox(&me, three_people(&me));

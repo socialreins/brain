@@ -30,13 +30,11 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 laravel-rust = { version = "=0.3.0", default-features = false, features = ["database-postgres"] }
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "pool", "tokio1", "tokio1-rustls", "ring", "webpki-roots"] }
 matchit = "0.8"
-migration = { path = "migration" }
 # Local disk, S3 and R2 behind one trait; its S3 client takes a custom endpoint, path-style.
 object_store = { version = "0.14", features = ["aws"] }
 # `stream`: a stored video goes out as a streamed request body, never held whole. `multipart`: Pinterest takes a video as a form upload.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "multipart"] }
 rmcp = { version = "3.7", default-features = false, features = ["server", "transport-streamable-http-server"] }
-sea-orm = { version = "2.0", default-features = false, features = ["macros", "with-uuid", "with-chrono", "with-json", "runtime-tokio-rustls", "sqlx-postgres"] }
 schemars = { version = "1", features = ["chrono04", "uuid1"] }
 # Error tracking, off until SENTRY_DSN is set (error_tracking.rs). rustls like the rest, no default native-tls; `tracing`
 # gives the ErrorLayer that turns tracing::error! into issues.
@@ -60,6 +58,7 @@ feed-rs = { version = "3.0.0", default-features = false }
 whatlang = "0.18.0"
 
 [dev-dependencies]
+sea-orm = { version = "2.0", default-features = false, features = ["macros", "with-uuid", "with-chrono", "with-json", "runtime-tokio-rustls", "sqlx-postgres"] }
 axum-test = "21"
 tokio = { version = "1.45", features = ["test-util"] }
 regex = "1"

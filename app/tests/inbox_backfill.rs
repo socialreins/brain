@@ -1,14 +1,12 @@
-//! The `inbox_accounts` migration on old-shape inboxes, in a database of its own made from
-//! `DATABASE_URL` (the user must be able to create databases, as in CI).
+//! The `inbox_accounts` migration's statement on old-shape inboxes, in a database of its own made
+//! from `DATABASE_URL` (the user must be able to create databases, as in CI). The database is
+//! migrated, then put back into the shape the migration found: no `inbox_accounts`, and the
+//! scope in each inbox's filters.
 use std::collections::{BTreeMap, BTreeSet};
 
 use app::database::{ConnectionTrait, DatabaseConnection};
-use migration::{Migrator, MigratorTrait};
-use sea_orm::ConnectionTrait as _;
-use sea_orm::Database;
+use app::{config::Config, connect};
 use serde_json::{json, Value};
-
-const NAME: &str = "m20261217_000001_inbox_accounts";
 
 /// Each inbox, by "team/name", with its accounts (by external id).
 async fn held(db: &DatabaseConnection) -> BTreeMap<String, BTreeSet<String>> {
@@ -63,7 +61,7 @@ async fn shim(url: &str) -> DatabaseConnection {
 }
 
 #[tokio::test]
-async fn backfill_keeps_each_old_scope_and_down_restores_it() {
+async fn backfill_keeps_each_old_scope() {
     let url = std::env::var("DATABASE_URL").expect("DATABASE_URL");
     let (server, _) = url.rsplit_once('/').unwrap();
     let name = format!("backfill_{}", uuid::Uuid::now_v7().simple());
@@ -72,14 +70,16 @@ async fn backfill_keeps_each_old_scope_and_down_restores_it() {
         .execute_unprepared(&format!("CREATE DATABASE {name}"))
         .await
         .unwrap();
-    let db = Database::connect(format!("{server}/{name}")).await.unwrap();
-    let app_db = shim(&format!("{server}/{name}")).await;
-
-    let before = Migrator::migrations()
-        .iter()
-        .position(|m| m.name() == NAME)
-        .unwrap();
-    Migrator::up(&db, Some(before as u32)).await.unwrap();
+    let mut config = Config::from_env().expect("DATABASE_URL must point at a test Postgres");
+    config.database_url = format!("{server}/{name}");
+    let db = connect(&config).await.expect("migrated");
+    let app_db = db.clone();
+    // The shape before the migration.
+    db.execute_unprepared(
+        "DROP TABLE inbox_accounts CASCADE; ALTER TABLE inboxes DROP COLUMN filters_before_accounts",
+    )
+    .await
+    .unwrap();
 
     // t1: A1 bluesky, A2 facebook, A3 instagram, A4 x (no inbox). Set s holds A1 and A2; the
     // deleted set d holds A1. t2 has no custom inbox; t3 has no accounts either.
@@ -120,9 +120,10 @@ async fn backfill_keeps_each_old_scope_and_down_restores_it() {
     )
     .await
     .unwrap();
-    let old = filters(&app_db).await;
 
-    Migrator::up(&db, Some(1)).await.unwrap();
+    db.execute_unprepared(app::database::backfills::inbox_accounts::UP)
+        .await
+        .unwrap();
     let set = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
     let want: BTreeMap<String, BTreeSet<String>> = [
         ("t1/All", set(&[])),
@@ -144,24 +145,6 @@ async fn backfill_keeps_each_old_scope_and_down_restores_it() {
     assert_eq!(now["t1/set"], json!({}));
     assert_eq!(now["t1/both"], json!({}));
     assert_eq!(now["t1/platforms"], json!({"kinds": ["dm"]}));
-
-    // A later edit of the other filters survives a rollback; the old scope comes back.
-    db.execute_unprepared(
-        "UPDATE inboxes SET filters = '{\"kinds\": [\"comment\"]}' WHERE name = 'platforms'",
-    )
-    .await
-    .unwrap();
-    Migrator::down(&db, Some(1)).await.unwrap();
-    let mut back = filters(&app_db).await;
-    assert_eq!(
-        back.remove("t1/platforms").unwrap(),
-        json!({"platforms": ["instagram", "x"], "kinds": ["comment"]})
-    );
-    assert_eq!(back.remove("t2/Inbox").unwrap(), json!({}));
-    assert_eq!(back.remove("t3/Inbox").unwrap(), json!({}));
-    let mut old = old;
-    old.remove("t1/platforms");
-    assert_eq!(back, old);
 
     db.close().await.unwrap();
     admin

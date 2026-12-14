@@ -9,12 +9,19 @@ use app::services::connectors::bluesky::Author;
 use app::services::inbox::{self, Fresh};
 use app::{config::Config, connect};
 use chrono::{DateTime, Duration, FixedOffset, Utc};
-use migration::{Migrator, MigratorTrait};
-use sea_orm::Database;
 use serial_test::serial;
 use uuid::Uuid;
 
-const NAME: &str = "m20270155_000001_answered_done";
+/// A database of its own, migrated, in the server `DATABASE_URL` names; `admin` creates and
+/// drops it.
+async fn fresh(admin: &DatabaseConnection, prefix: &str) -> (DatabaseConnection, String) {
+    let mut config = Config::from_env().expect("DATABASE_URL must point at a test Postgres");
+    let (server, _) = config.database_url.rsplit_once('/').unwrap();
+    let name = format!("{prefix}_{}", Uuid::now_v7().simple());
+    exec(admin, &format!("CREATE DATABASE {name}")).await;
+    config.database_url = format!("{server}/{name}");
+    (connect(&config).await.expect("migrated"), name)
+}
 
 async fn exec(db: &DatabaseConnection, sql: &str) {
     db.execute_unprepared(sql).await.unwrap();
@@ -197,17 +204,8 @@ async fn a_comment_by_another_account_of_the_team_answers_its_parent() {
 #[tokio::test]
 async fn backfill_marks_answered_comments_done_once() {
     let url = std::env::var("DATABASE_URL").expect("DATABASE_URL");
-    let (server, _) = url.rsplit_once('/').unwrap();
-    let name = format!("answered_{}", Uuid::now_v7().simple());
     let admin = entities::admin(&url).await;
-    exec(&admin, &format!("CREATE DATABASE {name}")).await;
-    let mig = Database::connect(format!("{server}/{name}")).await.unwrap();
-    let db = entities::admin(format!("{server}/{name}")).await;
-    let before = Migrator::migrations()
-        .iter()
-        .position(|m| m.name() == NAME)
-        .unwrap();
-    Migrator::up(&mig, Some(before as u32)).await.unwrap();
+    let (db, name) = fresh(&admin, "answered").await;
 
     let (team, a, b) = team(&db).await;
     let elsewhere = |item: &str, remote: &str, mins: i64| {
@@ -236,7 +234,7 @@ async fn backfill_marks_answered_comments_done_once() {
     exec(&db, &elsewhere("c2", "r2", 20)).await;
 
     for _ in 0..2 {
-        exec(&db, migration::m20270155_000001_answered_done::BACKFILL).await;
+        exec(&db, app::database::backfills::answered_done::BACKFILL).await;
         assert_eq!(seen(&db, a, "c1").await, ("done".into(), true, 1));
         assert_eq!(seen(&db, a, "c2").await, ("open".into(), true, 1));
         assert_eq!(seen(&db, a, "c2f").await, ("open".into(), false, 0));
@@ -244,11 +242,8 @@ async fn backfill_marks_answered_comments_done_once() {
         assert_eq!(seen(&db, a, "c3").await, ("done".into(), true, 1));
         assert_eq!(seen(&db, a, "c4").await, ("open".into(), false, 0));
     }
-    // The migration itself runs the same statement.
-    Migrator::up(&mig, None).await.unwrap();
     assert_eq!(seen(&db, a, "c3").await, ("done".into(), true, 1));
     drop(db);
-    drop(mig);
     exec(&admin, &format!("DROP DATABASE {name} WITH (FORCE)")).await;
 }
 
@@ -257,17 +252,8 @@ async fn backfill_marks_answered_comments_done_once() {
 #[tokio::test]
 async fn backfill_marks_every_answered_comment_done() {
     let url = std::env::var("DATABASE_URL").expect("DATABASE_URL");
-    let (server, _) = url.rsplit_once('/').unwrap();
-    let name = format!("replied_{}", Uuid::now_v7().simple());
     let admin = entities::admin(&url).await;
-    exec(&admin, &format!("CREATE DATABASE {name}")).await;
-    let mig = Database::connect(format!("{server}/{name}")).await.unwrap();
-    let db = entities::admin(format!("{server}/{name}")).await;
-    let before = Migrator::migrations()
-        .iter()
-        .position(|m| m.name() == "m20270158_000001_replied_is_done")
-        .unwrap();
-    Migrator::up(&mig, Some(before as u32)).await.unwrap();
+    let (db, name) = fresh(&admin, "replied").await;
 
     let (team, a, _) = team(&db).await;
     // c1 answered from here; c2 answered, then an open follow-up; c3 not answered.
@@ -282,16 +268,14 @@ async fn backfill_marks_every_answered_comment_done() {
     )
     .await;
     for _ in 0..2 {
-        exec(&db, migration::m20270158_000001_replied_is_done::BACKFILL).await;
+        exec(&db, app::database::backfills::replied_is_done::BACKFILL).await;
         assert_eq!(seen(&db, a, "c1").await.0, "done");
         assert_eq!(seen(&db, a, "c2").await.0, "done");
         assert_eq!(seen(&db, a, "c2f").await.0, "open");
         assert_eq!(seen(&db, a, "c3").await.0, "open");
     }
-    Migrator::up(&mig, None).await.unwrap();
     assert_eq!(seen(&db, a, "c3").await.0, "open");
     drop(db);
-    drop(mig);
     exec(&admin, &format!("DROP DATABASE {name} WITH (FORCE)")).await;
 }
 

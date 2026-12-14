@@ -14,46 +14,22 @@ pub mod server;
 pub mod services;
 pub mod state;
 
-use database::{DatabaseConnection, DbErr};
-use migration::{Migrator, MigratorTrait};
-use sea_orm::{ConnectOptions, ConnectionTrait, Database, TransactionTrait};
+use database::{ConnectionTrait, DatabaseConnection, DbErr, TransactionTrait};
 use std::time::Duration;
 
 /// Any fixed number: every brain process asks Postgres for this same advisory lock.
 const MIGRATION_LOCK: i64 = 0x736f_6369_616c; // "social"
 
-/// Longest a request, or a tick that needs a second connection, waits for a free one.
-const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
-
 /// Longest a migration waits for a table lock. A migration that cannot take its lock this
 /// soon fails the boot instead of queueing every writer behind it for as long as it runs. A
 /// migration that wants a shorter wait says so with `SET LOCAL lock_timeout`.
-const MIGRATION_LOCK_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const MIGRATION_LOCK_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// The pool migrations run on: 3 connections of its own, closed before the app pool opens. It
 /// has no statement or idle timeout (a migration may rightly take long on a big table), only
 /// `MIGRATION_LOCK_TIMEOUT`.
-pub async fn migrating_pool(
-    config: &config::Config,
-) -> Result<sea_orm::DatabaseConnection, sea_orm::DbErr> {
-    // One short string for the life of the process, which `execute` wants to borrow for good.
-    let set: &'static str = Box::leak(
-        format!("SET lock_timeout = {}", MIGRATION_LOCK_TIMEOUT.as_millis()).into_boxed_str(),
-    );
-    let mut options = ConnectOptions::new(&config.database_url);
-    options
-        .max_connections(3)
-        .connect_timeout(Duration::from_secs(10))
-        .acquire_timeout(ACQUIRE_TIMEOUT)
-        .map_sqlx_postgres_pool_opts(move |pool| {
-            pool.after_connect(move |conn, _| {
-                Box::pin(async move {
-                    use sea_orm::sqlx::Executor;
-                    conn.execute(set).await.map(|_| ())
-                })
-            })
-        });
-    Database::connect(options).await
+pub async fn migrating_pool(config: &config::Config) -> Result<DatabaseConnection, DbErr> {
+    database::connect_migrating(&config.database_url, MIGRATION_LOCK_TIMEOUT.as_millis()).await
 }
 
 /// Connects to `DATABASE_URL` and applies pending migrations.
@@ -63,9 +39,7 @@ pub async fn migrating_pool(
 /// connection, held while the migrations run on the pool, and Postgres frees it on commit or
 /// if this process dies.
 pub async fn connect(config: &config::Config) -> Result<DatabaseConnection, DbErr> {
-    migrate(config)
-        .await
-        .map_err(|e| DbErr::Custom(e.to_string()))?;
+    migrate(config).await?;
     database::connect(database::Settings {
         url: &config.database_url,
         max_connections: config.database_max_connections,
@@ -75,7 +49,7 @@ pub async fn connect(config: &config::Config) -> Result<DatabaseConnection, DbEr
     .await
 }
 
-async fn migrate(config: &config::Config) -> Result<(), sea_orm::DbErr> {
+async fn migrate(config: &config::Config) -> Result<(), DbErr> {
     let migrating = migrating_pool(config).await?;
     let lock = migrating.begin().await?;
     // The wait for another instance's migrations is however long they take: the table lock
@@ -84,7 +58,7 @@ async fn migrate(config: &config::Config) -> Result<(), sea_orm::DbErr> {
         .await?;
     lock.execute_unprepared(&format!("SELECT pg_advisory_xact_lock({MIGRATION_LOCK})"))
         .await?;
-    Migrator::up(&migrating, None).await?;
+    database::migrations::run(&config.database_url, &migrating).await?;
     lock.commit().await?;
     migrating.close().await?;
     Ok(())

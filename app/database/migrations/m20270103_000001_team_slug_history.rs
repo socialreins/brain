@@ -1,0 +1,25 @@
+use laravel::db::Transaction;
+
+use crate::database::migrations::Unprepared as _;
+// Every slug a team gave up (changed, cleared, or its team deleted), one row per retirement.
+// The row does two jobs: no other team may take the slug while it is inside the window
+// (`team::SLUG_WINDOW_DAYS`, 400 days after `retired_at`; 90 days when this migration was
+// written), and for the same window the web app redirects `/t/<slug>/...` to the team's current
+// address. No foreign key: a deleted team's rows outlive it, so its slug stays held. It also
+// counts a team's slug changes in the last 30 days. Replaces `team_slug_holds`, whose rows move
+// over; that table stays, unused, for one release so an instance still running during the deploy
+// does not fail on it.
+
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
+    let sql = "CREATE TABLE team_slug_history (
+    id bigserial PRIMARY KEY,
+    slug text NOT NULL,
+    team_id uuid NOT NULL,
+    retired_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX team_slug_history_slug ON team_slug_history (slug, retired_at DESC);
+CREATE INDEX team_slug_history_team ON team_slug_history (team_id, retired_at DESC);
+INSERT INTO team_slug_history (slug, team_id, retired_at)
+    SELECT slug, team_id, released_at FROM team_slug_holds;";
+    tx.execute_unprepared(sql).await.map(|_| ())
+}

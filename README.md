@@ -20,7 +20,7 @@ on Postgres, OpenAPI docs generated with [utoipa](https://github.com/juhaku/utoi
 
 ```
 app/             HTTP app: routes, http (handlers, middleware), services, models, config, the binary
-app/migration/   SeaORM migrations, applied on every boot
+app/database/migrations/   one file a migration, run in name order by Laravel's migrator on every boot (forward only)
 crates/core/     framework-free domain rules (email checks, tokens)
 ```
 
