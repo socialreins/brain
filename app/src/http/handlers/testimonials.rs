@@ -23,7 +23,10 @@ use crate::http::handlers::api_tokens::{refuses_set_token, Actor};
 use crate::http::handlers::auth::{internal, Body};
 use crate::http::handlers::idempotency::IDEMPOTENCY;
 use crate::http::handlers::waitlist::error;
-use crate::http::requests::testimonials::{TestimonialChange, TestimonialInput, TestimonialQuery};
+use crate::http::requests::testimonials::{
+    note, quote, TestimonialChange, TestimonialInput, TestimonialQuery,
+};
+use crate::http::requests::Invalid;
 use crate::http::resources::testimonials::{Testimonial, TestimonialPage, Wall, WallQuote};
 use crate::http::resources::waitlist::Error;
 use crate::services::connectors::bluesky;
@@ -44,14 +47,9 @@ async fn wall_team(named: &str) -> laravel::Result<Option<TeamRow>> {
     .await
 }
 
-/// Longest quote kept, in characters.
-const MAX_TEXT: usize = 5000;
-/// Longest note kept, in characters.
-const MAX_NOTE: usize = 1000;
 const PAGE: u64 = 50;
 const MAX_PAGE: u64 = 100;
 /// The one word each permission is kept as.
-const PERMISSIONS: [&str; 3] = ["not_asked", "granted", "declined"];
 /// The kinds a testimonial can come from: comments and mentions, never a DM or quiet activity.
 const KINDS: [&str; 2] = ["comment", "mention"];
 
@@ -61,12 +59,6 @@ fn reply(status: StatusCode, code: &str) -> Response {
 
 fn not_found() -> Response {
     reply(StatusCode::NOT_FOUND, "not_found")
-}
-
-/// `422 {"error": code, "field": field}`.
-fn invalid(code: &str, field: &str) -> Response {
-    let body = json!({"error": code, "field": field});
-    (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
 }
 
 fn testimonial_json(t: TestimonialRow) -> Testimonial {
@@ -87,21 +79,6 @@ fn testimonial_json(t: TestimonialRow) -> Testimonial {
         created_at: chrono_of(t.created_at),
         updated_at: chrono_of(t.updated_at),
     }
-}
-
-/// A quote, trimmed, within the limit and not blank.
-fn quote(raw: &str) -> Option<String> {
-    let text = raw.trim();
-    if text.is_empty() || text.chars().count() > MAX_TEXT {
-        return None;
-    }
-    Some(text.to_owned())
-}
-
-/// A note, trimmed; blank is none.
-fn note(raw: &str) -> Option<String> {
-    let note = raw.trim();
-    (!note.is_empty() && note.chars().count() <= MAX_NOTE).then(|| note.to_owned())
 }
 
 /// Whether `a` may change or remove `t`: the member who added it, an owner, an admin, or a token.
@@ -168,11 +145,8 @@ pub async fn create(
     if let Some(res) = refuses_set_token(&a) {
         return res;
     }
-    if input.text.as_deref().is_some_and(|t| quote(t).is_none()) {
-        return invalid("invalid_testimonial", "text");
-    }
-    if input.note.as_deref().is_some_and(|n| note(n).is_none()) {
-        return invalid("invalid_testimonial", "note");
+    if let Err(invalid) = input.validated() {
+        return invalid.into_response();
     }
     let item = match InboxItem::of_team(a.team.id, input.inbox_item_id)
         .await
@@ -190,7 +164,7 @@ pub async fn create(
         None => quote(&item.text),
     };
     let Some(text) = text else {
-        return invalid("invalid_testimonial", "text");
+        return Invalid::field("invalid_testimonial", "text").into_response();
     };
     let saved = TestimonialRow::query()
         .filter(TestimonialRow::team_id.eq(a.team.id))
@@ -261,24 +235,18 @@ pub async fn update(
     let (was_permission, was_published) = (found.permission.clone(), found.published);
     let mut found = found;
     let mut row = found.update();
-    if let Some(text) = input.text.as_deref() {
-        let Some(text) = quote(text) else {
-            return invalid("invalid_testimonial", "text");
-        };
+    let changed = match input.validated() {
+        Ok(changed) => changed,
+        Err(invalid) => return invalid.into_response(),
+    };
+    if let Some(text) = changed.text {
         row = row.text(text);
     }
-    if let Some(raw) = input.note.as_deref() {
-        match note(raw) {
-            Some(n) => row = row.note(Some(n)),
-            None if raw.trim().is_empty() => row = row.note(None::<String>),
-            None => return invalid("invalid_testimonial", "note"),
-        }
+    if let Some(note) = changed.note {
+        row = row.note(note);
     }
-    if let Some(permission) = input.permission.as_deref() {
-        if !PERMISSIONS.contains(&permission) {
-            return invalid("invalid_testimonial", "permission");
-        }
-        row = row.permission(permission.to_owned());
+    if let Some(permission) = changed.permission {
+        row = row.permission(permission);
     }
     // Nothing goes on the wall without the person's yes: one that may not be reused cannot be
     // published, and moving the permission away from `granted` takes it off the wall.

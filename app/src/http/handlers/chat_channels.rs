@@ -17,7 +17,7 @@ use crate::http::handlers::waitlist::error;
 use crate::http::requests::chat_channels::{ChannelPatch, NewChannel};
 use crate::http::resources::chat_channels::{ChannelTest, ChatChannel};
 use crate::http::resources::waitlist::Error;
-use crate::services::chat::{self, EVENTS, MAX_CHANNELS};
+use crate::services::chat::{self, MAX_CHANNELS};
 use crate::services::webhooks::MAX_URL_CHARS;
 use crate::state::AppState;
 
@@ -44,26 +44,6 @@ fn channel_json(r: &QueryResult) -> Result<ChatChannel, sea_orm::DbErr> {
         needs_reconnect: r.try_get("", "needs_reconnect")?,
         created_at: r.try_get("", "created_at")?,
     })
-}
-
-/// The picked events, each known, once, in the API's order; `None` when one is not known.
-fn events_of(picked: &[String]) -> Option<Vec<String>> {
-    if picked.iter().any(|e| !EVENTS.contains(&e.as_str())) {
-        return None;
-    }
-    Some(
-        EVENTS
-            .iter()
-            .filter(|e| picked.iter().any(|p| p == *e))
-            .map(|e| (*e).to_owned())
-            .collect(),
-    )
-}
-
-/// A label: 1 to 60 characters, one line.
-fn name_of(raw: &str) -> Option<String> {
-    let name = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    (1..=60).contains(&name.chars().count()).then_some(name)
 }
 
 /// The current team's alert channels, oldest first. Owners and admins.
@@ -121,11 +101,9 @@ pub async fn create(
     if !t.current.recent() {
         return reply(StatusCode::FORBIDDEN, "reauth_required");
     }
-    if !chat::valid_kind(&body.kind) {
-        return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_kind");
-    }
-    let (Some(name), Some(events)) = (name_of(&body.name), events_of(&body.events)) else {
-        return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_body");
+    let (name, events) = match body.validated() {
+        Ok(v) => v,
+        Err(invalid) => return invalid.into_response(),
     };
     let raw = body.url.trim();
     let Some(url) = app.webhooks.check_url(raw) else {
@@ -207,15 +185,9 @@ pub async fn change(
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
-    let name = match body.name.as_deref().map(name_of) {
-        Some(None) => return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_body"),
-        Some(some) => some,
-        None => None,
-    };
-    let events = match body.events.as_deref().map(events_of) {
-        Some(None) => return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_body"),
-        Some(some) => some,
-        None => None,
+    let (name, events) = match body.validated() {
+        Ok(v) => v,
+        Err(invalid) => return invalid.into_response(),
     };
     let saved = app
         .db
