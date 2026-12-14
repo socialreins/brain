@@ -687,7 +687,7 @@ async fn round(app: &AppState) -> Result<(), DbErr> {
             break;
         }
         let app = app.clone();
-        running.spawn(async move {
+        running.spawn(crate::http::task::keep(async move {
             // A task of its own has no application context, which the models need.
             let done = app.within(async {
                 match claim(id, EVERY_SECS, true).await? {
@@ -698,7 +698,7 @@ async fn round(app: &AppState) -> Result<(), DbErr> {
             if let Err(e) = done.await {
                 tracing::warn!(error = %e, feed = %id, "feed check failed");
             }
-        });
+        }));
     }
     // A check that panicked ends its own task only; the others and the round go on.
     while running.join_next().await.is_some() {}

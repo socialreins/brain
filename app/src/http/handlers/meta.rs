@@ -141,10 +141,10 @@ async fn subscribe_pages<'a>(
     let mut calls = JoinSet::new();
     for page in pages.into_iter().filter(|p| seen.insert(p.id.clone())) {
         let (meta, page, slots) = (app.connectors.meta.clone(), page.clone(), slots.clone());
-        calls.spawn(async move {
+        calls.spawn(crate::http::task::keep(async move {
             let _slot = slots.acquire().await;
             (page.id.clone(), subscribe(&meta, &page).await)
-        });
+        }));
     }
     let mut failed = HashMap::new();
     while let Some(done) = calls.join_next().await {

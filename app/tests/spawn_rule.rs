@@ -5,9 +5,10 @@ use std::{fs, path::Path};
 
 /// Files that may call `tokio::spawn` themselves: the scheduler starts at boot with no request
 /// to inherit from, the connectors carry their own task-local, and the mail tests serve a mock.
-const ALLOWED: [&str; 4] = [
+const ALLOWED: [&str; 5] = [
     "src/http/task.rs",
-    "src/console/scheduler.rs",
+    "src/console/schedule.rs",
+    "src/jobs/scheduled/publish.rs",
     "src/mail/mod.rs",
     "src/services/connectors/mod.rs",
 ];

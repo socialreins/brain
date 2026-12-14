@@ -671,10 +671,10 @@ impl Media {
             while running.len() < PARALLEL {
                 let Some(url) = left.pop() else { break };
                 let media = self.clone();
-                running.spawn(async move {
+                running.spawn(crate::http::task::keep(async move {
                     let got = tokio::time::timeout_at(until, media.probe(&url)).await;
                     (url, got.ok().flatten())
-                });
+                }));
             }
             match running.join_next().await {
                 Some(Ok((url, Some(got)))) => {
@@ -745,10 +745,10 @@ impl Media {
             while running.len() < PARALLEL {
                 let Some(url) = left.pop() else { break };
                 let (media, db) = (self.clone(), db.clone());
-                running.spawn(async move {
+                running.spawn(crate::http::task::keep(async move {
                     let got = media.ingest(&db, (post, group), &url, cap, until).await;
                     (url, got)
-                });
+                }));
             }
             // Each download stops itself at `until`, so this ends then too.
             match running.join_next().await {

@@ -369,13 +369,13 @@ pub async fn read(app: &AppState, rows: Vec<Due>, until: Instant) {
             running.join_next().await;
         }
         let app = app.clone();
-        running.spawn(async move {
+        running.spawn(crate::http::task::keep(async move {
             // A task of its own has no application context, which the models need.
             let done = app.within(read_account(&app, account, rows, until));
             if let Err(e) = done.await {
                 tracing::warn!(error = %e, account = %account, "metrics not saved");
             }
-        });
+        }));
     }
     // A read that panicked ends its own task only.
     while running.join_next().await.is_some() {}
