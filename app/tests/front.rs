@@ -670,3 +670,28 @@ async fn work_outside_a_request_runs_in_the_application_scope() {
         .await;
     assert!(nested);
 }
+
+/// The application keeps a copy of the state with no way back to itself, so dropping the state
+/// and the router closes the application and its pools (no cycle, no connection left open).
+#[tokio::test]
+async fn dropping_the_state_and_the_router_frees_the_application() {
+    let config = Config::from_env().expect("test config");
+    let db = connect_when_ready(&config, Duration::from_secs(30), Duration::from_secs(1))
+        .await
+        .expect("database");
+    let state = AppState::new(db, &config);
+    let weak = std::sync::Arc::downgrade(&state.cipher);
+    let router = bootstrap::front(state.clone(), &config)
+        .await
+        .expect("front builds");
+    assert!(
+        state.laravel.get().is_some(),
+        "front hands the application to the state"
+    );
+    assert!(state.detached().laravel.get().is_none());
+    drop((router, state, config));
+    assert!(
+        weak.upgrade().is_none(),
+        "the application outlived its state"
+    );
+}

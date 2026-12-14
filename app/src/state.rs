@@ -210,6 +210,16 @@ impl AppState {
         ]
     }
 
+    /// A copy with no way back to the Laravel application. The application keeps this one as a
+    /// service; a copy that pointed at the application would make a cycle (the application holds
+    /// the state, which holds the application) and neither pool would ever close.
+    pub fn detached(&self) -> Self {
+        Self {
+            laravel: Arc::default(),
+            ..self.clone()
+        }
+    }
+
     /// Runs `work` with an application context: the caller's when it has one (a request, a job),
     /// else a fresh one of the Laravel application, which is how a scheduler round or a test
     /// that calls a service directly reaches the Laravel models. Before the application is
