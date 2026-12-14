@@ -18,11 +18,22 @@ use sea_orm::{
     QueryFilter, QueryOrder, QueryResult, QuerySelect, Statement,
 };
 use serde::{Deserialize, Serialize};
-use utoipa::{IntoParams, ToSchema};
+use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::http::handlers::auth::{internal, signup_rules, Body, CurrentUser, FromWeb};
-use crate::http::handlers::waitlist::{error, is_admin, like, AdminSignup, Error, Reply};
+use crate::http::handlers::waitlist::{error, is_admin, like, Reply};
+use crate::http::requests::admin::{
+    CompPlan, DisableShortLink, HideWall, InviteBody, InviteQuery, ListQuery, NewAdmin, NewCredits,
+    NewServerSettings, NewSignupSettings, NewSocialApp, NewStorageBudget, TakeDown, TestMail,
+};
+use crate::http::resources::admin::{
+    AccountTotals, AdminEntry, AdminList, AdminShortLink, AdminTeam, AdminTeams, AdminUser,
+    AdminUsers, AppExtra, Approval, CreditsGranted, InvitePreview, Invited, Overview,
+    PageReportRow, PageReports, ServerSetting, ServerSettingGroup, ServerSettings, SignupSettings,
+    SocialApp, StorageChecked, TeamStorage, TestMailSent, WaitlistTotals,
+};
+use crate::http::resources::waitlist::{AdminSignup, Error};
 use crate::services::admins::{RemoveError, Source};
 use crate::services::provider_apps::{Input, SaveError, Status};
 use crate::services::rate_limit::{daily_refund, daily_reserve};
@@ -63,36 +74,6 @@ fn reply(status: StatusCode, code: &str) -> Response {
 
 fn stmt(sql: &str, values: impl IntoIterator<Item = sea_orm::Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct AccountTotals {
-    pub total: i64,
-    /// Connected accounts per provider, e.g. `{"bluesky": 3}`; a provider with none is absent.
-    pub by_provider: BTreeMap<String, i64>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct WaitlistTotals {
-    pub total: i64,
-    pub verified: i64,
-    /// Invited: an admin approved the email for sign-up (`approved_at`).
-    pub approved: i64,
-    /// Approved emails that have an account.
-    pub signed_up: i64,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct Overview {
-    pub users: i64,
-    /// Accounts created in the last 7 days.
-    pub new_users_7d: i64,
-    pub teams: i64,
-    pub accounts: AccountTotals,
-    /// Posts per status. `scheduled`, `published` and `failed` are always there; `draft`,
-    /// `queued` and `deleted` only when a post has that status.
-    pub posts: BTreeMap<String, i64>,
-    pub waitlist: WaitlistTotals,
 }
 
 const OVERVIEW: &str = "SELECT (SELECT count(*) FROM users) AS users, \
@@ -153,16 +134,6 @@ pub async fn overview(Old(State(app)): Old<State<AppState>>, Old(_): Old<Admin>)
     }
 }
 
-#[derive(Deserialize, IntoParams)]
-pub struct ListQuery {
-    /// Case-insensitive substring to match, at most 200 characters.
-    pub q: Option<String>,
-    /// Rows per page, 1 to 200. 50 when absent.
-    pub limit: Option<u64>,
-    /// Rows to skip. 0 when absent.
-    pub offset: Option<u64>,
-}
-
 /// The `LIKE` pattern, limit and offset of `q`; `None` is a `422 invalid_query`.
 fn page(q: Result<Query<ListQuery>, QueryRejection>) -> Option<(String, i64, i64)> {
     let Query(q) = q.ok()?;
@@ -181,29 +152,6 @@ pub struct UserTeam {
     pub name: String,
     /// `owner`, `admin` or `member`.
     pub role: String,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct AdminUser {
-    pub id: Uuid,
-    pub email: String,
-    pub name: String,
-    /// In `ADMIN_EMAILS`.
-    pub is_admin: bool,
-    pub created_at: DateTime<FixedOffset>,
-    /// When the newest session still stored began; `null` once signed out everywhere or
-    /// expired. Sign-ins are not tracked beyond that.
-    pub last_sign_in_at: Option<DateTime<FixedOffset>>,
-    /// Oldest membership first.
-    pub teams: Vec<UserTeam>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct AdminUsers {
-    /// Users matching `q`, whatever the page.
-    pub total: i64,
-    /// Newest first.
-    pub users: Vec<AdminUser>,
 }
 
 // `u.email`, `u.name` and `t.name` are matched by trigram (`m20270117_000001_search_trigram`).
@@ -262,43 +210,6 @@ pub async fn users(
         Ok(list) => Json(list).into_response(),
         Err(e) => internal(e, "admin users"),
     }
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct AdminTeam {
-    pub id: Uuid,
-    pub name: String,
-    pub created_at: DateTime<FixedOffset>,
-    pub members: i64,
-    /// Connected social accounts.
-    pub accounts: i64,
-    /// Posts of any status but `deleted`.
-    pub posts: i64,
-    /// The owner's email (the longest-standing one when there are several).
-    pub owner_email: Option<String>,
-    /// The plan id (`scheduler`, `automation`), `null` when the team never had one.
-    pub plan: Option<String>,
-    /// `trialing`, `active`, `past_due` or `canceled`.
-    pub plan_status: Option<String>,
-    /// `stripe`, or `comp` for a free plan an admin gave.
-    pub plan_provider: Option<String>,
-    /// Bytes of uploads the team keeps now (`media_uploads`, an upload in progress counting what
-    /// it may take).
-    pub storage_used: i64,
-    /// The team's upload budget in bytes: its own `storage_budget_bytes` when set, else
-    /// `TEAM_STORAGE_BYTES`. 0 is unlimited.
-    pub storage_budget: i64,
-    /// The budget an admin set for this team alone (`storage_budget_bytes`), `null` while it
-    /// uses `TEAM_STORAGE_BYTES`.
-    pub storage_budget_override: Option<i64>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct AdminTeams {
-    /// Teams matching `q`, whatever the page.
-    pub total: i64,
-    /// Newest first.
-    pub teams: Vec<AdminTeam>,
 }
 
 const TEAMS: &str = "SELECT t.id, t.name, t.created_at, \
@@ -361,14 +272,6 @@ pub async fn teams(
         Ok(list) => Json(list).into_response(),
         Err(e) => internal(e, "admin teams"),
     }
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct Approval {
-    pub signup: AdminSignup,
-    /// `sent`: the email went out. `failed`: it did not, and the approval stands (it is not
-    /// sent again). `already_approved`: approved before, nothing was sent now.
-    pub mail: String,
 }
 
 /// The invite mail: how to start, with a link to `{WEB_URL}/signup`.
@@ -444,22 +347,6 @@ fn not_invited() -> sea_orm::Select<waitlist_signups::Entity> {
         .filter(Column::ApprovedAt.is_null())
 }
 
-#[derive(Deserialize, IntoParams)]
-pub struct InviteQuery {
-    /// How many to invite, 1 to 50.
-    pub count: Option<u64>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct InvitePreview {
-    /// Verified signups not yet invited.
-    pub eligible: i64,
-    /// How many invite emails may still go out in the next 24 hours.
-    pub left_today: i64,
-    /// The oldest `count` of them, oldest first: who `POST /admin/waitlist-invites` would invite.
-    pub selected: Vec<AdminSignup>,
-}
-
 /// Who a batch of `count` invites would reach: the oldest verified signups not yet invited.
 /// Changes nothing.
 #[utoipa::path(get, path = "/admin/waitlist-invites", tag = "admin", security(("session" = [])),
@@ -506,27 +393,6 @@ pub async fn invite_preview(
         Ok(preview) => Json(preview).into_response(),
         Err(e) => internal(e, "waitlist invite preview"),
     }
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct InviteBody {
-    /// The signups to invite, 1 to 50: the ids a preview listed.
-    pub ids: Vec<Uuid>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct Invited {
-    /// Approved and mailed now.
-    pub sent: u32,
-    /// The mail failed: not approved, so a later batch may try them again.
-    pub failed: u32,
-    /// Not mailed because the daily cap was reached: not approved either.
-    pub capped: u32,
-    /// Unknown, not verified or already invited: left alone, not mailed again.
-    pub skipped: u32,
-    /// The mail provider did not answer in time: the mail may or may not have gone out, so the
-    /// signup stays approved and is not mailed again. Tell them by hand.
-    pub unsure: u32,
 }
 
 /// Invites the listed verified signups, oldest first: each is approved (it may sign up whatever
@@ -681,33 +547,6 @@ pub async fn remove(
     }
 }
 
-#[derive(Serialize, ToSchema)]
-pub struct PageReportRow {
-    pub id: Uuid,
-    /// `page` for a public post page, `wall` for a team's public wall.
-    pub kind: String,
-    /// The target's address: the page's `code` (`/p/{code}`), or the team's address now
-    /// (`/wall/{target}`).
-    pub target: String,
-    pub team_id: Uuid,
-    pub team: String,
-    /// `phishing`, `spam`, `illegal` or `other`.
-    pub reason: String,
-    pub message: String,
-    /// The reporter's email, when given.
-    pub contact: Option<String>,
-    pub created_at: DateTime<FixedOffset>,
-    /// Reports about this target in all.
-    pub reports: i64,
-    /// Whether an admin took the page or the wall down.
-    pub taken_down: bool,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct PageReports {
-    pub reports: Vec<PageReportRow>,
-}
-
 const PAGE_REPORTS: &str = "SELECT r.id, r.kind, \
     CASE WHEN r.kind = 'wall' THEN coalesce(t.slug, t.code) ELSE r.target END AS target, \
     r.team_id, t.name AS team, r.reason, r.message, r.contact, r.created_at, \
@@ -751,12 +590,6 @@ pub async fn page_reports(Old(State(app)): Old<State<AppState>>, Old(_): Old<Adm
     }
 }
 
-#[derive(Deserialize, ToSchema)]
-pub struct TakeDown {
-    /// `true` switches the page off for everyone, `false` gives it back.
-    pub taken_down: bool,
-}
-
 /// Takes the public page with `code` down, or gives it back: the public route answers `404`
 /// whatever the team's own switch says, and the team cannot undo it. `204`; `404` for an unknown
 /// code.
@@ -782,26 +615,6 @@ pub async fn take_down(
         Ok(_) => reply(StatusCode::NOT_FOUND, "not_found"),
         Err(e) => internal(e, "page takedown"),
     }
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct DisableShortLink {
-    /// `true` switches the link off for everyone, `false` gives it back.
-    pub disabled: bool,
-}
-
-/// A short link as the console sees it after a change.
-#[derive(Serialize, ToSchema)]
-pub struct AdminShortLink {
-    pub code: String,
-    /// Where the link goes.
-    pub url: String,
-    pub disabled: bool,
-    /// The team's slug, else its code.
-    pub team: String,
-    pub platform: String,
-    /// Clicks counted so far, all days together.
-    pub clicks: i64,
 }
 
 /// Switches the short link `code` off, or back on, for a phishing report: while off,
@@ -861,12 +674,6 @@ pub async fn disable_short_link(
     }
 }
 
-#[derive(Deserialize, ToSchema)]
-pub struct HideWall {
-    /// `true` takes the wall down for everyone, `false` gives it back.
-    pub hidden: bool,
-}
-
 /// Takes the public wall of `team` (slug or code) down, or gives it back: the public route
 /// answers `404` while it is down, and the team cannot undo it. `204`; `404` for an unknown team.
 #[utoipa::path(put, path = "/admin/walls/{team}/takedown", tag = "admin",
@@ -901,26 +708,6 @@ pub async fn hide_wall(
         Ok(_) => reply(StatusCode::NOT_FOUND, "not_found"),
         Err(e) => internal(e, "wall takedown"),
     }
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct NewCredits {
-    /// `x` or `ai`.
-    pub kind: String,
-    /// 1 to 1,000,000.
-    pub amount: i64,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct CreditsGranted {
-    /// The team's balance of that kind now.
-    pub balance: i64,
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct CompPlan {
-    /// `scheduler` or `automation`.
-    pub plan: String,
 }
 
 /// Gives a team a comped plan: free, no Stripe, no end (`provider = 'comp'`, `active`). For the
@@ -1053,28 +840,6 @@ pub async fn grant_credits(
     }
 }
 
-#[derive(Serialize, ToSchema)]
-pub struct SignupSettings {
-    /// `open`: anyone may sign up. `closed`: nobody new. `domains`: only the listed domains and
-    /// addresses. `OWNER_EMAIL`, invited emails and approved waitlist emails pass in every mode.
-    pub mode: String,
-    /// Email domains and whole email addresses, lowercase. Only mode `domains` uses them (and
-    /// `closed` on a server with no account and no `OWNER_EMAIL`, for the first sign-up).
-    pub domains: Vec<String>,
-    /// `saved` once set here, else `env`: `REGISTRATION_DISABLED` and `SIGNUP_DOMAINS` apply.
-    pub source: String,
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct NewSignupSettings {
-    /// `open`, `closed` or `domains`.
-    pub mode: String,
-    /// At most 50 domains or email addresses; trimmed, lowercased and deduplicated. Mode
-    /// `domains` needs at least one.
-    #[serde(default)]
-    pub domains: Vec<String>,
-}
-
 /// The sign-up rules in force.
 #[utoipa::path(get, path = "/admin/settings/signup", tag = "admin", security(("session" = [])),
     responses((status = 200, body = SignupSettings), (status = 401, body = Error),
@@ -1141,59 +906,6 @@ pub async fn save_signup_settings(
         .into_response(),
         Err(e) => internal(e, "signup settings save"),
     }
-}
-
-/// An extra value of a social app that is kept sealed and never given back.
-#[derive(Serialize, ToSchema)]
-pub struct AppExtra {
-    /// The key to send in `extra`.
-    pub name: String,
-    pub label: String,
-    /// A value is saved here. One from the server's settings is not shown.
-    pub set: bool,
-}
-
-/// The app registered at one network, as an install uses it to connect accounts.
-#[derive(Serialize, ToSchema)]
-pub struct SocialApp {
-    /// `meta`, `threads`, `linkedin`, `x`, `tiktok`, `pinterest` or `google` (which also serves
-    /// YouTube and sign-in with Google).
-    pub provider: String,
-    pub name: String,
-    /// Accounts of this network can be connected now.
-    pub configured: bool,
-    /// `saved` (set here, replacing the server's settings), `env` (the server's environment) or
-    /// `none`.
-    pub source: String,
-    /// The app's id (shown: it is in every authorize link), when set up.
-    pub client_id: Option<String>,
-    /// A secret is in use, from either source. It is never returned.
-    pub has_secret: bool,
-    /// What the network's app form calls the id and the secret, for the page's fields.
-    pub id_label: String,
-    pub secret_label: String,
-    /// The first of `redirect_uris`: the address to paste into the network's app.
-    pub redirect_uri: String,
-    /// Every address the app must allow (Google's also lists the sign-in one).
-    pub redirect_uris: Vec<String>,
-    /// The network's developer console, where the app is made.
-    pub docs_url: String,
-    /// Optional extra values: Meta's and Threads' webhook verify token.
-    pub extra: Vec<AppExtra>,
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct NewSocialApp {
-    /// The app's id, 1 to 200 characters without spaces.
-    pub client_id: String,
-    /// The app's secret, up to 500 characters without spaces. Left out or blank, the saved secret
-    /// stays (`422 client_secret_required` when none is saved here).
-    #[serde(default)]
-    pub client_secret: Option<String>,
-    /// Only for the networks that list an `extra` field: up to 200 characters without spaces.
-    /// Left out, the saved value stays; an empty string clears it.
-    #[serde(default)]
-    pub extra: Option<String>,
 }
 
 fn social_app(app: &AppState, s: Status) -> SocialApp {
@@ -1317,31 +1029,6 @@ pub async fn remove_social_app(
     }
 }
 
-#[derive(Serialize, ToSchema)]
-pub struct AdminEntry {
-    pub email: String,
-    /// `env` (`ADMIN_EMAILS`), `owner` (`OWNER_EMAIL`), `saved` (named in the console) or
-    /// `first_user` (nobody is named, so the oldest account is the admin).
-    pub source: String,
-    /// Only the ones named in the console can be removed here.
-    pub removable: bool,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct AdminList {
-    /// Every site admin now.
-    pub admins: Vec<AdminEntry>,
-    /// `first_user` while nobody is named: the admin is only the oldest account, and the console
-    /// should say so and ask for a name. `null` otherwise.
-    pub notice: Option<String>,
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct NewAdmin {
-    /// An email address; it need not belong to a user yet.
-    pub email: String,
-}
-
 async fn admin_list(app: &AppState) -> Response {
     match app.admins.list(&app.db).await {
         Ok(list) => {
@@ -1430,50 +1117,6 @@ pub async fn remove_admin(
     }
 }
 
-#[derive(Serialize, ToSchema)]
-pub struct ServerSetting {
-    /// The key to save it under, such as `mail.from`.
-    pub key: String,
-    pub label: String,
-    /// What it is for and where to find it, in plain words.
-    pub help: String,
-    /// A secret is sealed and never returned: only `has_value` says one is in use.
-    pub secret: bool,
-    /// The environment variable this replaces.
-    pub env: String,
-    /// Only takes effect after the server restarts.
-    pub restart: bool,
-    /// `saved` here, `env` (the server's own settings) or `none`.
-    pub source: String,
-    pub has_value: bool,
-    /// The value, for a setting that is not a secret; `null` otherwise.
-    pub value: Option<String>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct ServerSettingGroup {
-    pub group: String,
-    pub label: String,
-    pub help: String,
-    /// The email group: a mail provider is set up (not the log). The AI group: the server has a
-    /// key of its own. The billing group: the running server charges for plans. The site group: Turnstile is on.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub configured: Option<bool>,
-    /// The email group: `resend`, `smtp` or `log`. The storage group: `bucket` or `disk`, what
-    /// the running server uses.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub provider: Option<String>,
-    /// A group with settings that need a restart: they changed since the server started.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub restart_pending: Option<bool>,
-    pub settings: Vec<ServerSetting>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct ServerSettings {
-    pub groups: Vec<ServerSettingGroup>,
-}
-
 fn server_settings(app: &AppState) -> ServerSettings {
     let groups = settings::GROUPS
         .iter()
@@ -1552,12 +1195,6 @@ pub async fn server_settings_list(
     Json(server_settings(&app)).into_response()
 }
 
-#[derive(Deserialize, ToSchema)]
-pub struct NewServerSettings {
-    /// Key to value. A blank value clears a setting that is not a secret and keeps a secret.
-    pub values: std::collections::BTreeMap<String, String>,
-}
-
 /// Saves settings together, all or none, and applies them at once with no restart (other replicas
 /// follow within a minute). Needs a sign-in from the last 10 minutes (else `403 reauth_required`).
 /// `404` for a key that is not a setting; `422`: `invalid_value`, `mail_from_required` (a mail
@@ -1613,17 +1250,6 @@ pub async fn remove_server_setting(
     }
 }
 
-#[derive(Serialize, ToSchema)]
-pub struct TestMailSent {
-    pub ok: bool,
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct TestMail {
-    /// Where to send the test mail, usually the admin's own address.
-    pub to: String,
-}
-
 /// Sends a test mail through the mail provider now in force, so an admin can see it works.
 /// `422 mail_not_configured` while mail only goes to the log, `422 invalid_email`, `502
 /// mail_failed` when the provider refused it or could not be reached. Needs a sign-in from the
@@ -1661,13 +1287,6 @@ pub async fn send_test_mail(
             reply(StatusCode::BAD_GATEWAY, "mail_failed")
         }
     }
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct StorageChecked {
-    pub ok: bool,
-    /// What was tried: the saved `bucket`, or the server's `disk`.
-    pub provider: String,
 }
 
 /// Tries the media storage the saved settings name (the bucket, once the server has restarted
@@ -1709,22 +1328,6 @@ pub async fn test_storage(
             reply(StatusCode::BAD_GATEWAY, "storage_failed")
         }
     }
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct NewStorageBudget {
-    /// Bytes: 0 is unlimited for this team, and the most is 1 TiB (1099511627776). `null`
-    /// clears the team's own budget, which returns it to `TEAM_STORAGE_BYTES`.
-    pub bytes: Option<i64>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct TeamStorage {
-    /// Bytes of uploads the team keeps now (an upload in progress counts what it may take).
-    pub used: i64,
-    /// The budget in force after the change: the team's own, else `TEAM_STORAGE_BYTES`.
-    /// 0 is unlimited.
-    pub budget: i64,
 }
 
 /// Sets a team's own upload storage budget, or clears it (`bytes: null`). Past the budget a new

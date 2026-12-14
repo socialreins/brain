@@ -7,15 +7,14 @@ use crate::bridge::{Old, OldBody};
 use std::{collections::BTreeMap, sync::LazyLock, time::Duration};
 
 use axum::{extract::State, http::StatusCode, response::IntoResponse, response::Response, Json};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use utoipa::ToSchema;
 
 use crate::http::handlers::auth::{Body, FromWeb};
-use crate::http::handlers::{
-    teams::InTeam,
-    waitlist::{error, Error},
-};
+use crate::http::handlers::teams::InTeam;
+use crate::http::handlers::waitlist::error;
+use crate::http::requests::ai_compose::ComposeInput;
+use crate::http::resources::ai_compose::{ComposeSuggestion, Composed};
+use crate::http::resources::waitlist::Error;
 use crate::services::ai;
 use crate::services::automations::{ai_pay, ai_refund};
 use crate::services::rate_limit::RateLimiter;
@@ -42,42 +41,6 @@ const PLATFORMS: [&str; 11] = [
 
 static PER_PERSON: LazyLock<RateLimiter> =
     LazyLock::new(|| RateLimiter::new("ai-compose", 10, Duration::from_secs(600)));
-
-#[derive(Deserialize, ToSchema)]
-pub struct ComposeInput {
-    /// `ideas` (3 captions from the draft or a topic), `rewrite` (one version per network) or
-    /// `hashtags` (up to 10 for the draft).
-    pub task: String,
-    /// The draft, or a topic for `ideas`; 1 to 5000 characters.
-    pub text: String,
-    /// The networks and the most characters each takes. `rewrite` needs 1 to 10; `ideas` keeps
-    /// to the smallest limit given.
-    #[serde(default)]
-    pub platforms: Vec<ComposeTarget>,
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct ComposeTarget {
-    pub platform: String,
-    /// The most characters, at least 1; more than 5000 counts as 5000.
-    pub limit: usize,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct ComposeSuggestion {
-    /// The network a rewrite is for; null for an idea or the hashtags.
-    pub platform: Option<String>,
-    pub text: String,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct Composed {
-    pub suggestions: Vec<ComposeSuggestion>,
-    /// Rewrites the model got wrong (over the limit, or a link the draft does not hold), left out.
-    pub dropped: Vec<String>,
-    pub provider: String,
-    pub model: String,
-}
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()

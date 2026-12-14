@@ -7,54 +7,15 @@ use crate::bridge::{Old, OldBody};
 use axum::{extract::State, http::StatusCode, response::IntoResponse, response::Response, Json};
 use chrono::{DateTime, FixedOffset};
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
-use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::http::handlers::auth::{internal, Body, FromWeb};
-use crate::http::handlers::{
-    teams::InTeam,
-    waitlist::{error, Error},
-};
+use crate::http::handlers::teams::InTeam;
+use crate::http::handlers::waitlist::error;
+use crate::http::requests::ai_key::AiKeyInput;
+use crate::http::resources::ai_key::{AiKey, AiKeyTest};
+use crate::http::resources::waitlist::Error;
 use crate::state::AppState;
-
-#[derive(Serialize, ToSchema)]
-pub struct AiKey {
-    /// `anthropic` or `openai`: the API the endpoint speaks.
-    pub provider: String,
-    /// A compatible endpoint's base URL; null for the provider's own.
-    pub base_url: Option<String>,
-    /// The model; null for ours (`ai::ANTHROPIC_MODEL`, `ai::OPENAI_MODEL`).
-    pub model: Option<String>,
-    /// The last 4 characters of the key.
-    pub last4: String,
-    pub updated_at: DateTime<FixedOffset>,
-}
-
-#[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct AiKeyInput {
-    /// `anthropic` or `openai`: the API the endpoint speaks. Without a `base_url` the key must
-    /// look like that provider's (`sk-ant-`, `sk-`).
-    pub provider: String,
-    /// The API key, 20 to 300 visible ASCII characters (8 or more with a `base_url`).
-    pub key: String,
-    /// A compatible endpoint (`https://`, public host, no query), the way its SDK takes it:
-    /// an Anthropic one gets `/v1/messages` added, an OpenAI one `/chat/completions`.
-    pub base_url: Option<String>,
-    /// The model to ask, 1 to 100 visible ASCII characters; needed with a `base_url`.
-    pub model: Option<String>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct AiKeyTest {
-    /// The endpoint answered with text.
-    pub ok: bool,
-    /// The endpoint's HTTP status when it refused (401 is a wrong key, 404 often a wrong model
-    /// or base URL); null when it never answered.
-    pub status: Option<u16>,
-    pub model: Option<String>,
-}
 
 /// Tests of a team's key a day: each is one call the team pays its provider for.
 const TESTS_PER_DAY: i64 = 50;

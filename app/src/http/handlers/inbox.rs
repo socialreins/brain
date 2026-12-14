@@ -21,15 +21,24 @@ use sea_orm::{
 };
 use serde::{Deserialize, Serialize};
 use socialreins_core::team;
-use utoipa::{IntoParams, ToSchema};
+use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::http::handlers::auth::{internal, Body, FromWeb};
 use crate::http::handlers::billing::plan_limit;
-use crate::http::handlers::{
-    teams::{present, InTeam},
-    waitlist::{error, Error},
+use crate::http::handlers::teams::InTeam;
+use crate::http::handlers::waitlist::error;
+use crate::http::requests::inbox::{
+    BulkChange, BulkModerateInput, CommentCountsQuery, ConversationQuery, CountQuery, InboxInput,
+    ItemChange, ItemQuery, ModerateInput, ReactionInput,
 };
+use crate::http::resources::inbox::{
+    Assignee, Author, BulkChanged, BulkItemResult, BulkModerated, BulkModeratedItem, CommentCounts,
+    Conversation, ConversationPage, Count, ForeignIds, Inbox, Item, ItemPage, Moderation,
+    PostCount, PostSummary, Reaction, Refreshed, Reply, ReplyItems, ReplyJob, ReplyTo, ReplyWindow,
+    StillThere, ThreadContext, ThreadPost, Video,
+};
+use crate::http::resources::waitlist::Error;
 use crate::services::billing::{self, Limit};
 use crate::services::connectors::{
     bluesky::{self, InboxError},
@@ -50,439 +59,6 @@ use crate::{
 const MAX_INBOXES: u64 = 50;
 const PAGE: u64 = 50;
 const MAX_PAGE: u64 = 100;
-
-#[derive(Serialize, ToSchema)]
-pub struct Inbox {
-    pub id: Uuid,
-    /// The inbox's number, unique over every team: the address web pages use. Every `{id}` of an
-    /// inbox route takes it as well as `id`.
-    pub number: i64,
-    pub name: String,
-    /// The team's "All" inbox: every item, cannot be changed or deleted.
-    pub is_all: bool,
-    /// The accounts whose items it holds; empty for "All", which holds every account.
-    pub account_ids: Vec<Uuid>,
-    pub filters: Filters,
-    pub created_at: DateTime<FixedOffset>,
-    pub updated_at: DateTime<FixedOffset>,
-    /// Its `open` items (follows left out); only in the list.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub open_count: Option<i64>,
-    /// Of `open_count`, the DMs; only in the list. What the Inbox page badges, since it lists DMs.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub open_dm_count: Option<i64>,
-    /// Of `open_count`, the comments and mentions; only in the list. What Comments badges.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub open_comment_count: Option<i64>,
-}
-
-#[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct InboxInput {
-    /// 1 to 60 characters after trimming.
-    pub name: String,
-    /// 1 to 100 of the team's Bluesky, Facebook and Instagram accounts.
-    #[serde(default)]
-    pub account_ids: Vec<Uuid>,
-    #[serde(default)]
-    pub filters: Filters,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct Author {
-    /// The platform's id, e.g. a Bluesky DID.
-    pub id: String,
-    pub handle: Option<String>,
-    pub name: Option<String>,
-    pub avatar_url: Option<String>,
-}
-
-/// A reply sent from SocialReins, by a person or an automation, or one the account wrote on the
-/// network itself (`elsewhere`).
-#[derive(Serialize, ToSchema)]
-pub struct Reply {
-    pub id: Uuid,
-    /// `public` (in the thread) or `dm`.
-    pub kind: String,
-    pub text: String,
-    /// The platform's id: a Bluesky post `at://` URI or a chat message id.
-    pub remote_id: Option<String>,
-    /// The public link, for public replies.
-    pub remote_url: Option<String>,
-    /// The member who sent it; `null` for automations.
-    pub sent_by: Option<Uuid>,
-    pub automation_id: Option<Uuid>,
-    pub created_at: DateTime<FixedOffset>,
-    /// Written on the network itself, outside SocialReins (found by the inbox sync).
-    pub elsewhere: bool,
-    /// Where the text came from, decided when it was sent: `manual` (a person's own words),
-    /// `ai` (an AI suggestion sent unchanged), `ai_edited` (a suggestion changed before
-    /// sending) or `automation`. `null` when it was not recorded: a reply sent before this was
-    /// kept, one written on the network, a broadcast, or a person's reply while the team's AI
-    /// learning is off.
-    pub origin: Option<String>,
-    /// For `ai` (0) and `ai_edited`: how much of the suggestion changed, 0 to 1.
-    pub edit_ratio: Option<f32>,
-}
-
-/// The member an item is assigned to.
-#[derive(Serialize, ToSchema)]
-pub struct Assignee {
-    pub id: Uuid,
-    pub name: String,
-}
-
-/// A person's reaction to a message on Messenger or Instagram: one per person and message, the
-/// latest wins. Meta sends none on a comment, so there is none there.
-#[derive(Serialize, ToSchema, Clone)]
-pub struct Reaction {
-    /// The person's name, from their contact or what the network said; `null` when unknown.
-    pub name: Option<String>,
-    /// Their handle on the network, when it gives one.
-    pub handle: Option<String>,
-    /// The emoji Meta sent, or its own name for the reaction (`love`) when it sent no emoji.
-    pub emoji: String,
-    /// When they reacted, or last changed it.
-    pub reacted_at: DateTime<FixedOffset>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct Item {
-    pub id: Uuid,
-    /// The item's number, unique over every team: the address web pages use. Every `{id}` of an
-    /// inbox item route takes it as well as `id`.
-    pub number: i64,
-    pub social_account_id: Uuid,
-    pub platform: String,
-    /// `comment` (a reply to the account), `mention` (a mention or quote), `dm`, or activity,
-    /// stored `done` and listed only when asked for: `follow` (a new Bluesky follower), `like`
-    /// and `repost` (of one of the account's posts, `parent_remote_id`; `remote_url` is that post).
-    pub kind: String,
-    pub remote_id: String,
-    /// The public link, for comments and mentions.
-    pub remote_url: Option<String>,
-    /// The post this one answers.
-    pub parent_remote_id: Option<String>,
-    /// The thread's first post.
-    pub root_remote_id: Option<String>,
-    /// The DM conversation.
-    pub convo_id: Option<String>,
-    /// Our post the thread hangs off, when it was published through SocialReins.
-    pub post_id: Option<Uuid>,
-    pub author: Author,
-    pub text: String,
-    pub received_at: DateTime<FixedOffset>,
-    /// `open` or `done`.
-    pub state: String,
-    /// When the last reply went out.
-    pub replied_at: Option<DateTime<FixedOffset>>,
-    /// A Facebook or Instagram DM: when the person last read the conversation, from Meta's read
-    /// `watermark`. `null` for a comment or when Meta never said (a Page subscribed before
-    /// `message_reads`), so the reader shows nothing.
-    pub read_by_them_at: Option<DateTime<FixedOffset>>,
-    /// Replies sent from SocialReins, oldest first.
-    pub replies: Vec<Reply>,
-    /// A DM replying to one of the account's stories (Instagram).
-    pub story_reply: bool,
-    pub story_id: Option<String>,
-    /// The story's media link, as Meta gave it (it expires).
-    pub story_url: Option<String>,
-    /// A DM that is a click on a quick reply button (Facebook, Instagram): its payload.
-    pub button_payload: Option<String>,
-    /// Photos, videos, stickers, files and links it carries, https only, at most 10. Meta's
-    /// links expire after a while; `remote_url` keeps working.
-    pub attachments: Vec<inbox::Attachment>,
-    /// Facebook and Instagram comments: what was done to it from the inbox and what may still be
-    /// (`POST /inbox-items/{id}/moderate`); `null` for any other item.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub moderation: Option<Moderation>,
-    /// YouTube comments: the video it is on, as last read (at most 7 days old); `null` for a
-    /// comment on the channel itself, a video not read yet, or any other item.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub video: Option<Video>,
-    /// Comments and mentions: the post they sit under, for grouping by post. One of ours (`id`
-    /// set) from what was published, else what the network said when the inbox first read it
-    /// (Bluesky today); `null` when neither is known (a YouTube comment has `video` instead).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub post: Option<PostSummary>,
-    /// A reply to a comment or mention of the same account: the comment it answers, while it is still kept, with whether
-    /// it was answered and liked from here, so a reply is read in its context. `null` for a comment on the post itself.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reply_to: Option<ReplyTo>,
-    /// Facebook and Instagram DMs: until when Meta takes a reply; `null` for any other item.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reply_window: Option<ReplyWindow>,
-    /// Messenger and Instagram: the reactions people put on the message, one each, oldest first;
-    /// empty elsewhere, since Meta sends none on a comment.
-    pub reactions: Vec<Reaction>,
-    /// Facebook and Instagram DMs: the emoji the account reacted to the message with, if any.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub my_reaction: Option<String>,
-    /// Whether `POST /inbox-items/{id}/reaction` applies: a person's DM on Facebook or Instagram.
-    pub can_react: bool,
-    /// The author's contact (`GET /contacts/{id}`).
-    pub contact_id: Option<Uuid>,
-    /// The contact's `number`.
-    pub contact_number: Option<i64>,
-    /// The contact's tags, by name.
-    pub contact_tags: Vec<String>,
-    /// An AI reply an automation wrote and held for review (`ai_draft_reply`), never sent by
-    /// itself; `null` for none. A reply sent from SocialReins clears it, `discard_draft` does.
-    pub ai_draft: Option<String>,
-    /// The member it is assigned to; `null` for nobody.
-    pub assigned_to: Option<Assignee>,
-    /// The custom inboxes that hold it (its account is in them and it passes their filters);
-    /// "All" is left out.
-    pub inbox_ids: Vec<Uuid>,
-    /// Only with `group=conversations`: the DM conversation this item is the latest of; `null`
-    /// for a comment or mention.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(value_type = Option<Conversation>)]
-    pub conversation: Option<Option<Conversation>>,
-}
-
-/// The YouTube video a comment is on.
-#[derive(Serialize, ToSchema, Clone)]
-pub struct Video {
-    pub id: String,
-    pub title: String,
-    pub thumbnail_url: Option<String>,
-    pub url: String,
-}
-
-/// The post a comment or mention sits under.
-#[derive(Serialize, ToSchema, Clone)]
-pub struct PostSummary {
-    /// Our post, when it was published through SocialReins.
-    pub id: Option<Uuid>,
-    pub number: Option<i64>,
-    /// The network's id of the post: the thread's first post.
-    pub remote_id: Option<String>,
-    /// Its text as published.
-    pub text: String,
-    /// A picture of the post, as a link (show it through `/v1/public/image`); null when there
-    /// is none to show. It is the picture the network gives for the post (a video's still, a
-    /// carousel's first picture), for a post published here as well: never a video file, and
-    /// never an address the post's media was read from.
-    pub media_url: Option<String>,
-    pub posted_at: Option<DateTime<FixedOffset>>,
-    /// The post on the network.
-    pub url: Option<String>,
-}
-
-/// The comment a reply answers.
-#[derive(Serialize, ToSchema, Clone)]
-pub struct ReplyTo {
-    pub id: Uuid,
-    pub author_name: Option<String>,
-    pub text: String,
-    /// When it was first answered from here; `null` while nobody has.
-    pub replied_at: Option<DateTime<FixedOffset>>,
-    /// Facebook and Instagram: whether the account liked it from the inbox.
-    pub liked: bool,
-}
-
-/// What was done to a Facebook or Instagram comment from the inbox, and what may be.
-#[derive(Serialize, ToSchema)]
-pub struct Moderation {
-    pub hidden: bool,
-    /// Liked as the Page (Facebook) or as the account (Instagram).
-    pub liked: bool,
-    /// Deleted on the platform; the item is `done` and cannot be answered.
-    pub deleted: bool,
-    /// Actions that work on it now: `hide` or `unhide`, `delete`, and on Facebook `like` or
-    /// `unlike`. Deleting needs an owner or admin.
-    pub can: Vec<String>,
-}
-
-/// How long Meta takes a reply to a DM: 24 hours after the person's last message.
-#[derive(Serialize, ToSchema)]
-pub struct ReplyWindow {
-    /// The person's last message to the account.
-    pub last_message_at: DateTime<FixedOffset>,
-    /// A message goes out until then; after it only a person's reply with Meta's Human Agent
-    /// feature does.
-    pub closes_at: DateTime<FixedOffset>,
-    /// Set only when the app holds the Human Agent feature (`META_HUMAN_AGENT`): until then a
-    /// person's reply may still go out, up to 7 days after the last message. `null`: the
-    /// feature is not granted, so nothing goes out after `closes_at`.
-    pub human_agent_until: Option<DateTime<FixedOffset>>,
-    /// Whether `closes_at` has not passed.
-    pub open: bool,
-}
-
-/// A DM conversation: every `dm` item of one account and contact that the inbox holds.
-#[derive(Serialize, ToSchema)]
-pub struct Conversation {
-    pub count: i64,
-    /// How many of them are `open`.
-    pub open_count: i64,
-    pub first_at: DateTime<FixedOffset>,
-    pub last_at: DateTime<FixedOffset>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct ItemPage {
-    /// Newest first.
-    pub items: Vec<Item>,
-    /// Pass as `cursor` for the next page; `null` on the last.
-    pub next_cursor: Option<Uuid>,
-    /// For each post the page shows, how many items the same filters leave on it, and how many of
-    /// those are unanswered. Counted over the whole post, not the page, so a group header does not
-    /// shrink to what fits in one page. Empty when nothing on the page belongs to a post.
-    #[serde(skip_serializing_if = "HashMap::is_empty")]
-    pub post_counts: HashMap<Uuid, PostCount>,
-}
-
-/// What one post holds under the filters sent.
-#[derive(Serialize, ToSchema)]
-pub struct PostCount {
-    /// Every item on the post the filters leave.
-    pub comments: i64,
-    /// How many of them nobody answered yet (`replied_at IS NULL`, as `unanswered=true` reads it).
-    pub unanswered: i64,
-}
-
-/// An inbox's count under the filters sent.
-#[derive(Serialize, ToSchema)]
-pub struct Count {
-    /// How many of the inbox's items the filters leave; `state=open` answers the open badge.
-    pub count: i64,
-}
-
-#[derive(Deserialize, IntoParams)]
-pub struct ItemQuery {
-    /// `open` or `done`; both when absent.
-    pub state: Option<String>,
-    /// `comment`, `mention`, `comments` (both), `dm`, `follow`, `like`, `repost`, or `activity` (the last three), within
-    /// the inbox's own filters; every kind but activity when absent.
-    pub kind: Option<String>,
-    /// Case-insensitive search in the text and the author's name and handle, 1 to 100
-    /// characters after trimming.
-    pub q: Option<String>,
-    /// Only items whose author's contact has this tag.
-    pub tag: Option<String>,
-    /// Only items assigned to `me`, to nobody (`none`) or to the member with this user id.
-    pub assigned: Option<String>,
-    /// Only items of this account.
-    pub account_id: Option<Uuid>,
-    /// Only items of this network, for example `bluesky`, `facebook`, `instagram`, `threads`,
-    /// `x` or `youtube`.
-    pub platform: Option<String>,
-    /// Only items of any of these accounts: up to 100 account ids, comma separated.
-    pub account_ids: Option<String>,
-    /// Only items of any of these networks, comma separated.
-    pub platforms: Option<String>,
-    /// Only comments and mentions on this post of ours (`post_id` of an item).
-    pub post_id: Option<Uuid>,
-    /// Only items received at or after this time (RFC 3339).
-    pub from: Option<DateTime<FixedOffset>>,
-    /// Only items received before this time (RFC 3339).
-    pub to: Option<DateTime<FixedOffset>>,
-    /// `true`: only Facebook and Instagram comments hidden, and YouTube comments held for review.
-    pub hidden: Option<bool>,
-    /// `true`: only items nobody has replied to from SocialReins (`replied_at` is null); `false`:
-    /// only items that have a reply.
-    pub unanswered: Option<bool>,
-    /// `next_cursor` of the previous page.
-    pub cursor: Option<Uuid>,
-    /// 1 to 100, default 50.
-    pub limit: Option<u64>,
-    /// `conversations`: the DMs of one account and contact become one row, the latest, with a
-    /// `conversation` object. `state=open` keeps a conversation with any open item, `done` one
-    /// with none; `q` and `tag` match any of its items, `assigned` its latest.
-    pub group: Option<String>,
-}
-
-/// The narrowing a count shares with the item list: the same filters, without the paging.
-#[derive(Deserialize, IntoParams)]
-pub struct CountQuery {
-    /// `open` or `done`; both when absent.
-    pub state: Option<String>,
-    /// `comment`, `mention`, `comments` (both), `dm`, `follow`, `like`, `repost`, or `activity` (the last three), within
-    /// the inbox's own filters; every kind but activity when absent.
-    pub kind: Option<String>,
-    /// Case-insensitive search in the text and the author's name and handle, 1 to 100
-    /// characters after trimming.
-    pub q: Option<String>,
-    /// Only items whose author's contact has this tag.
-    pub tag: Option<String>,
-    /// Only items assigned to `me`, to nobody (`none`) or to the member with this user id.
-    pub assigned: Option<String>,
-    /// Only items of this account.
-    pub account_id: Option<Uuid>,
-    /// Only items of this network, for example `bluesky`, `facebook`, `instagram`, `threads`,
-    /// `x` or `youtube`.
-    pub platform: Option<String>,
-    /// Only items of any of these accounts: up to 100 account ids, comma separated.
-    pub account_ids: Option<String>,
-    /// Only items of any of these networks, comma separated.
-    pub platforms: Option<String>,
-    /// Only comments and mentions on this post of ours (`post_id` of an item).
-    pub post_id: Option<Uuid>,
-    /// Only items received at or after this time (RFC 3339).
-    pub from: Option<DateTime<FixedOffset>>,
-    /// Only items received before this time (RFC 3339).
-    pub to: Option<DateTime<FixedOffset>>,
-    /// `true`: only Facebook and Instagram comments hidden, and YouTube comments held for review.
-    pub hidden: Option<bool>,
-    /// `true`: only items nobody has replied to from SocialReins (`replied_at` is null); `false`:
-    /// only items that have a reply.
-    pub unanswered: Option<bool>,
-}
-
-/// The counts beside the Comments filter chips: the same scope the Comments list reads, one
-/// statement, so no chip asks for a page of items.
-#[derive(Serialize, ToSchema)]
-pub struct CommentCounts {
-    /// Every comment and mention the filters leave, whatever its reply state.
-    pub all: i64,
-    /// The ones nobody has replied to from SocialReins.
-    pub unanswered: i64,
-    /// The ones assigned to the reader.
-    pub assigned_to_me: i64,
-    /// The ones hidden on Facebook or Instagram, or held on YouTube.
-    pub hidden: i64,
-    /// `all` per network, for example `{"bluesky": 4}`.
-    pub by_network: BTreeMap<String, i64>,
-}
-
-/// The filters the Comments counts share with the list: the ones that do not name a chip's own
-/// number (`unanswered`, `assigned`, `hidden` and the network are the counts themselves).
-#[derive(Deserialize, IntoParams)]
-pub struct CommentCountsQuery {
-    /// `open` or `done`; both when absent.
-    pub state: Option<String>,
-    /// Case-insensitive search in the text and the author's name and handle, 1 to 100
-    /// characters after trimming.
-    pub q: Option<String>,
-    /// Only comments and mentions of any of these accounts: up to 100 account ids, comma separated.
-    pub account_ids: Option<String>,
-    /// Only comments and mentions on this post of ours (`post_id` of an item).
-    pub post_id: Option<Uuid>,
-    /// Only items received on or after this day (`YYYY-MM-DD`, in `tz`).
-    pub from: Option<NaiveDate>,
-    /// Only items received on or before this day (`YYYY-MM-DD`, in `tz`).
-    pub to: Option<NaiveDate>,
-    /// The reader's IANA zone for `from` and `to`, for example `Europe/Berlin`; UTC without it.
-    pub tz: Option<String>,
-}
-
-#[derive(Deserialize, IntoParams)]
-pub struct ConversationQuery {
-    /// 1 to 100, default 50.
-    pub limit: Option<u64>,
-    /// The id of the oldest item of the previous page, for the page before it.
-    pub before: Option<Uuid>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct ConversationPage {
-    /// Oldest first, each with its `replies`.
-    pub items: Vec<Item>,
-    /// Older items are left: ask again with `before` set to the first item's id.
-    pub has_more: bool,
-}
 
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -534,24 +110,6 @@ pub struct ReplyImage {
     /// Bluesky; Facebook and Instagram have no alt text on a message or comment, so it is ignored.
     #[serde(default)]
     pub alt: String,
-}
-
-#[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ItemChange {
-    /// `open` or `done`. Absent: unchanged.
-    #[serde(default)]
-    pub state: Option<String>,
-    /// The user id of a member of the team, or `null` for nobody. Absent: unchanged.
-    #[serde(default, deserialize_with = "present")]
-    #[schema(value_type = Option<Uuid>)]
-    pub assigned_to: Option<Option<Uuid>>,
-    /// `true` drops the item's `ai_draft` (the reply an automation wrote and held).
-    #[serde(default)]
-    pub discard_draft: bool,
-    /// For a DM: the change reaches every DM item of its conversation. Ignored for other kinds.
-    #[serde(default)]
-    pub conversation: bool,
 }
 
 fn reply(status: StatusCode, code: &str) -> Response {
@@ -2287,13 +1845,6 @@ pub async fn conversation(
 const MAX_REPLIES: u64 = 200;
 const MAX_REPLY_DEPTH: i32 = 10;
 
-#[derive(Serialize, ToSchema)]
-pub struct ReplyItems {
-    /// The comment's replies stored as items of the team, at any depth, oldest first, each with
-    /// its `parent_remote_id` to nest it. At most 200.
-    pub items: Vec<Item>,
-}
-
 /// The replies under a comment or mention that are items of their own: every item of the same
 /// account whose chain of `parent_remote_id` leads to it, open or done, oldest first. Replies the
 /// team sent are the item's `replies`, not here. A DM or any other kind has none.
@@ -2355,28 +1906,6 @@ pub async fn item_replies(
         Ok(None) => not_found(),
         Err(e) => internal(e, "inbox item replies"),
     }
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct ThreadPost {
-    /// The post's `at://` URI.
-    pub uri: String,
-    /// Its page on bsky.app.
-    pub url: Option<String>,
-    pub author: Author,
-    pub text: String,
-    pub created_at: Option<DateTime<FixedOffset>>,
-    pub attachments: Vec<inbox::Attachment>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct ThreadContext {
-    /// The posts above the item in its thread, oldest first (the thread's root first, the post
-    /// the item answers last). For a like or repost, what the liked post answers and then the
-    /// liked post itself.
-    pub posts: Vec<ThreadPost>,
-    /// The chain stops at a post that was deleted or is hidden from the account.
-    pub truncated: bool,
 }
 
 /// What a comment, mention, like or repost sits under, read from Bluesky (or, for a Threads reply
@@ -2622,50 +2151,6 @@ async fn change_one(
 
 /// The most items one bulk change takes.
 const MAX_BULK: usize = 200;
-
-#[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct BulkChange {
-    /// The items to change: 1 to 200 ids, once each, all of the team's.
-    pub ids: Vec<Uuid>,
-    /// `open` or `done`. Absent: unchanged.
-    #[serde(default)]
-    pub state: Option<String>,
-    /// The user id of a member of the team, or `null` for nobody. Absent: unchanged.
-    #[serde(default, deserialize_with = "present")]
-    #[schema(value_type = Option<Uuid>)]
-    pub assigned_to: Option<Option<Uuid>>,
-    /// For a DM: the change reaches every DM item of its conversation. Ignored for other kinds.
-    #[serde(default)]
-    pub conversation: bool,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct BulkItemResult {
-    /// The item, as it was sent.
-    pub id: Uuid,
-    /// Whether this item itself changed; `false` when it already was as asked, so a retry is
-    /// safe and says so.
-    pub changed: bool,
-    /// Why it did not change, when it did not: `unchanged`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct BulkChanged {
-    /// How many of the items changed.
-    pub changed: usize,
-    /// One row per id, in the order the ids came.
-    pub results: Vec<BulkItemResult>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct ForeignIds {
-    pub error: String,
-    /// The ids that are not the team's. Nothing changed.
-    pub ids: Vec<Uuid>,
-}
 
 /// The reply the bulk change gives when one id is not the team's: the ids, so the page can name
 /// them, and nothing changed.
@@ -2913,29 +2398,6 @@ pub(crate) async fn reply_now(
     }
 }
 
-/// A queued reply, as the web app polls it.
-#[derive(Serialize, ToSchema)]
-pub struct ReplyJob {
-    pub id: Uuid,
-    /// The item the reply answers.
-    pub inbox_item_id: Uuid,
-    /// `queued`, `sending`, then `sent`, `failed` (nothing went out) or `unsure` (the send was
-    /// cut off: the reply may be up, so check the conversation before sending again).
-    pub state: String,
-    /// For `failed`: the HTTP status the reply route would have answered (`422`, `429`, ...).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub status: Option<i32>,
-    /// For `failed` or `unsure`: the code (`too_long`, `meta_failed`, `rate_limited`, ...).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    /// For `failed` or `unsure`: what to do, in words.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
-    /// For `sent`: the item as it stands with the reply on it, as the reply route answers.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub item: Option<Item>,
-}
-
 /// Queues a reply to an item: the same body as `POST /inbox-items/{id}/reply`, answered at once
 /// with `202` and the job (`queued`); a worker sends it, and `GET /reply-jobs/{id}` says how it
 /// went (`sent`, `failed` with the reason, or `unsure`). Every check of the reply route runs in
@@ -3043,14 +2505,6 @@ pub async fn show_reply_job(
     Json(job).into_response()
 }
 
-/// Whether a Facebook or Instagram comment is still on the network.
-#[derive(Serialize, ToSchema)]
-pub struct StillThere {
-    /// `false` only when Meta says the comment does not exist; `null` when it cannot be told
-    /// (not a Facebook or Instagram comment, a token Meta refused, Meta out of reach).
-    pub exists: Option<bool>,
-}
-
 /// Asks Meta whether a Facebook or Instagram comment is still there (a read, nothing changes).
 /// The web app asks when a comment is opened, so a comment gone on the network is told before a
 /// reply is written. Every member; at most 60 a minute per user, shared with moderating.
@@ -3074,15 +2528,6 @@ pub async fn check_item(
     }
     let exists = meta_inbox::still_there(&app, &account, &item).await;
     Json(StillThere { exists }).into_response()
-}
-
-/// What a refresh did.
-#[derive(Serialize, ToSchema)]
-pub struct Refreshed {
-    /// Facebook and Instagram accounts read now.
-    pub accounts: usize,
-    /// Items that were new.
-    pub added: usize,
 }
 
 /// Reads the team's Facebook and Instagram accounts now instead of at the next hourly read, so
@@ -3159,17 +2604,6 @@ async fn item_and_account(
     Ok(account.map(|a| (item, a)))
 }
 
-#[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ModerateInput {
-    /// `hide`, `unhide`, `delete`, `like` or `unlike` on Facebook and Instagram; `hold`,
-    /// `publish`, `reject`, `ban` or `delete_reply` on YouTube. The item's `moderation.can` says
-    /// which work on it.
-    pub action: String,
-    /// `delete_reply` (YouTube): the reply (`replies[].id` of the item) to delete.
-    pub reply_id: Option<Uuid>,
-}
-
 /// Moderates a Facebook or Instagram comment on the platform: hide or show it, delete it (owners
 /// and admins only; the item becomes `done` and cannot be answered), or like it as the Page
 /// (Instagram as the account). Needs `pages_manage_engagement` (Facebook) or `instagram_manage_comments`
@@ -3243,14 +2677,6 @@ pub async fn moderate_item(
     }
 }
 
-#[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReactionInput {
-    /// The emoji to react with (one to twelve characters, no letters or digits); a new one
-    /// replaces the old. `null` takes the reaction back.
-    pub emoji: Option<String>,
-}
-
 /// Reacts to a person's DM on Facebook or Instagram as the account with an emoji, or takes the
 /// reaction back (Meta's Send API `react` and `unreact`, `pages_messaging` and
 /// `instagram_manage_messages`). Every member; at most 60 a minute per user, shared with
@@ -3309,40 +2735,6 @@ pub async fn react_item(
         Ok(None) => not_found(),
         Err(e) => internal(e, "inbox item read"),
     }
-}
-
-#[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct BulkModerateInput {
-    /// The items to moderate: 1 to 200 ids, once each, all of the team's.
-    pub ids: Vec<Uuid>,
-    /// `hide`, `unhide` or `delete` on Facebook and Instagram comments, `hold` or `publish` on
-    /// YouTube comments. `delete` is for owners and admins. A comment of another network, a DM or
-    /// a like is skipped and named.
-    pub action: String,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct BulkModeratedItem {
-    /// The item, as it was sent.
-    pub id: Uuid,
-    /// `hid`, `shown`, `deleted`, `held` or `published`; `unchanged` when it already was as
-    /// asked; `skipped` when the action does not apply to it; or `failed`.
-    pub state: String,
-    /// Why it did not change: `already_hidden`, `already_visible`, `already_deleted`,
-    /// `already_held`, `already_published`, `not_supported`, `rate_limited`,
-    /// `youtube_write_budget`, `internal`, or the reason the network gave
-    /// (`meta_reconnect_required`, `meta_failed`, ...).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct BulkModerated {
-    /// The action asked for, `hide` or `unhide`.
-    pub action: String,
-    /// One row per id, in the order the ids came.
-    pub results: Vec<BulkModeratedItem>,
 }
 
 /// Moderates several comments at once, as `POST /inbox-items/{id}/moderate` does one: `hide`,

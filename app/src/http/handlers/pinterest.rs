@@ -20,20 +20,19 @@ use sea_orm::{
     sea_query, ActiveValue::Set, ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait,
     QueryFilter, Statement, TransactionTrait,
 };
-use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::http::handlers::api_tokens::Actor;
 use crate::http::handlers::auth::{internal, Body, FromWeb};
 use crate::http::handlers::connections::save_account;
-use crate::http::handlers::{
-    api_tokens::Actor,
-    teams::InTeam,
-    waitlist::{error, Error, Reply},
-};
+use crate::http::handlers::teams::InTeam;
+use crate::http::handlers::waitlist::{error, Reply};
+use crate::http::requests::pinterest::DefaultBoard;
+use crate::http::resources::pinterest::{Boards, DefaultBoardSaved};
+use crate::http::resources::waitlist::Error;
 use crate::services::connectors::{
     bluesky::PostError,
-    pinterest::{Board, Profile, Token},
+    pinterest::{Profile, Token},
 };
 use crate::services::oauth::{self, Callback};
 use crate::{
@@ -325,15 +324,6 @@ pub async fn callback(
     oauth::landed(&app, PROVIDER, &[("connected", PROVIDER)])
 }
 
-/// An account's boards, for the post editor.
-#[derive(Serialize, ToSchema)]
-pub struct Boards {
-    pub boards: Vec<Board>,
-    /// The board a pin goes to when the post names none; absent when none is set.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub default_board_id: Option<String>,
-}
-
 /// The team's Pinterest account `id`, within a set token's own set.
 async fn find(
     app: &AppState,
@@ -395,18 +385,6 @@ pub async fn boards(
         .into_response(),
         Err(e) => failure(e),
     }
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct DefaultBoard {
-    /// One of the account's boards, or `null` to have none.
-    pub default_board_id: Option<String>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct DefaultBoardSaved {
-    pub default_board_id: Option<String>,
-    pub default_board_name: Option<String>,
 }
 
 /// Sets the board a pin goes to when its post names none (`null` removes it). The board must be

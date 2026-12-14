@@ -15,16 +15,16 @@ use sea_orm::{
     ActiveValue::Set, ConnectionTrait, DbBackend, DbErr, EntityTrait, QuerySelect, SqlErr,
     Statement, TransactionTrait,
 };
-use serde::{Deserialize, Serialize};
 use socialreins_core::team::{self, Role, SLUG_WINDOW_DAYS};
-use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::http::handlers::auth::{internal, Body, CurrentUser, FromWeb};
-use crate::http::handlers::{
-    teams::{names, team_by_code, team_json, InTeam, Team},
-    waitlist::{error, Error},
-};
+use crate::http::handlers::teams::{names, team_by_code, team_json, InTeam};
+use crate::http::handlers::waitlist::error;
+use crate::http::requests::team_slugs::{CheckQuery, SlugChange};
+use crate::http::resources::team_slugs::{SlugAddress, SlugCheck};
+use crate::http::resources::teams::Team;
+use crate::http::resources::waitlist::Error;
 use crate::services::rate_limit::ClientIp;
 use crate::{models::teams, state::AppState};
 
@@ -59,17 +59,6 @@ pub(crate) async fn taken(
     let values = [slug.into(), team.into(), (SLUG_WINDOW_DAYS as i32).into()];
     let stmt = Statement::from_sql_and_values(DbBackend::Postgres, sql, values);
     Ok(db.query_one_raw(stmt).await?.is_some())
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct SlugChange {
-    /// The new slug: 3 to 32 of `a-z`, `0-9` and `-` after trimming and lowercasing, a letter
-    /// or digit at both ends, no `--`. `null` goes back to the team's code. Required.
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[schema(required = true)]
-    pub slug: Option<String>,
-    /// The code, slug (any case) or id of the team the change is meant for. Required.
-    pub team: String,
 }
 
 /// Sets or clears the current team's slug. Owner only, with a sign-in from the last 10 minutes
@@ -165,25 +154,6 @@ pub async fn change(
     }
 }
 
-#[derive(Deserialize, IntoParams)]
-pub struct CheckQuery {
-    /// The slug to check, as typed: it is trimmed and lowercased first.
-    pub slug: String,
-    /// The team (code or slug) the slug is for, one the caller belongs to, so that its own
-    /// current slug and the ones it gave up read right. Absent: a team not made yet.
-    pub for_team: Option<String>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct SlugCheck {
-    /// The slug as it would be stored.
-    pub slug: String,
-    pub available: bool,
-    /// Why not: `reserved`, `length`, `characters`, `blocked`, `taken`, or `current` (it is
-    /// already the team's slug). `null` when available.
-    pub reason: Option<String>,
-}
-
 /// Whether a slug can be taken now, for the live check beside the field. Signed in; at most 120
 /// calls a minute per user. It tells what a `PATCH /team/slug` or `POST /teams` would answer
 /// (a race still can lose, then that call says `409 slug_taken`).
@@ -235,12 +205,6 @@ pub async fn check(
         Ok(None) => reply(StatusCode::NOT_FOUND, "not_found"),
         Err(e) => internal(e, "slug check"),
     }
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct SlugAddress {
-    /// What the retired slug's team is called now: its current slug, or its code.
-    pub address: String,
 }
 
 /// Where the links of a slug a team gave up lead now, for the web app's redirect. Public, and

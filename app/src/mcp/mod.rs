@@ -28,28 +28,22 @@ use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
-use crate::{
-    http::handlers::{
-        analytics,
-        feeds::{self, FeedId, FeedInput},
-        labels,
-        lists::{self, AddPost, ListInput, Order},
-        queue::{self, QueueInput},
-        social_sets::{self, ListQuery},
-    },
-    http::handlers::{
-        api_tokens::{read_only_token, Actor},
-        waitlist::error,
-    },
-    http::handlers::{
-        connections,
-        library::{self, MediaInput, MediaQuery, SnippetInput, SnippetQuery},
-        posts,
-        posts::{Decision, PostGroupInput, PostInput, PostQuery, PostRef},
-    },
-    services::numbered::Ref,
-    state::AppState,
-};
+use crate::http::handlers::api_tokens::{read_only_token, Actor};
+use crate::http::handlers::feeds;
+use crate::http::handlers::library;
+use crate::http::handlers::lists;
+use crate::http::handlers::queue;
+use crate::http::handlers::social_sets;
+use crate::http::handlers::waitlist::error;
+use crate::http::handlers::{analytics, connections, labels, posts};
+use crate::http::requests::feeds::{FeedId, FeedInput};
+use crate::http::requests::library::{MediaInput, MediaQuery, SnippetInput, SnippetQuery};
+use crate::http::requests::lists::{AddPost, ListInput, Order};
+use crate::http::requests::posts::{Decision, PostGroupInput, PostInput, PostQuery, PostRef};
+use crate::http::requests::queue::QueueInput;
+use crate::http::requests::social_sets::ListQuery;
+use crate::services::numbered::Ref;
+use crate::state::AppState;
 
 use crate::services::repeat::Repeat;
 
@@ -185,7 +179,7 @@ fn specs() -> Vec<(&'static str, &'static str, Value, bool)> {
         ("reject-post", "Rejects a scheduled post with an optional note: it is held back until approved. Same as POST /v1/posts/{id}/reject.", schema::<Decide>(), false),
         ("set-post-repeat", "Makes a scheduled post (and the other scheduled posts of its group) repeat every interval (1 to 12) day, week or month, until an optional YYYY-MM-DD date or for remaining (1 to 100) more copies in all: each time it publishes, the next copy is scheduled. Not for TikTok. Same as PUT /v1/posts/{id}/repeat.", schema::<SetRepeat>(), false),
         ("clear-post-repeat", "Stops a scheduled post (and the other scheduled posts of its group) repeating; the post itself stays scheduled. Same as DELETE /v1/posts/{id}/repeat.", schema::<PostId>(), false),
-        ("get-analytics", "The metrics (likes, comments, shares, views) of the posts published in a range of UTC days, from and to as YYYY-MM-DD (default the last 30 days, at most 366): totals, per platform, per day and the 10 top posts. Read from Bluesky, Facebook, Instagram and YouTube only. Same as GET /v1/analytics.", schema::<analytics::AnalyticsQuery>(), true),
+        ("get-analytics", "The metrics (likes, comments, shares, views) of the posts published in a range of UTC days, from and to as YYYY-MM-DD (default the last 30 days, at most 366): totals, per platform, per day and the 10 top posts. Read from Bluesky, Facebook, Instagram and YouTube only. Same as GET /v1/analytics.", schema::<crate::http::requests::analytics::AnalyticsQuery>(), true),
         ("delete-post", "Deletes a draft, scheduled or failed post, or takes a published one down. Same as DELETE /v1/posts/{id}.", schema::<PostId>(), false),
         ("takedown-post-group", "Takes every published post of a post group down, one after another, and lists what happened to each in results (taken_down, already_gone, failed with a message, or not_published, which is left alone: a scheduled or queued post still goes out). A failure, such as TikTok having no delete call, does not stop the others, and calling it again only tries what is still up. Whole-team or set token, not read-only. Same as POST /v1/post-groups/{group_id}/takedown.", schema::<GroupId>(), false),
         ("list-lists", "The team's post lists (ordered groups of posts, such as a series), without their posts. Same as GET /v1/lists.", schema::<NoArgs>(), true),

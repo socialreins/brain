@@ -11,55 +11,26 @@ use axum::{
 };
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveTime, Timelike, Utc};
 use chrono_tz::Tz;
-use schemars::JsonSchema;
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter, Statement,
 };
-use serde::{Deserialize, Serialize};
-use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
+use crate::http::handlers::api_tokens::Actor;
 use crate::http::handlers::auth::internal;
-use crate::http::handlers::posts::{self, Post};
-use crate::http::handlers::{
-    api_tokens::Actor,
-    waitlist::{error, Error},
+use crate::http::handlers::posts;
+use crate::http::handlers::waitlist::error;
+use crate::http::requests::analytics::{AnalyticsQuery, BestTimesQuery};
+use crate::http::resources::analytics::{
+    Analytics, BestTimes, DayTotals, PlatformTotals, Slot, Totals,
 };
+use crate::http::resources::waitlist::Error;
 use crate::services::metrics::SUPPORTED;
 use crate::{models::posts as post_rows, state::AppState};
 
 /// Most days one call covers.
 const MAX_DAYS: i64 = 366;
 const TOP: usize = 10;
-
-#[derive(Deserialize, IntoParams, JsonSchema)]
-pub struct AnalyticsQuery {
-    /// The posts of one set; absent or the default set, which holds every account, gives every
-    /// set's.
-    pub social_set_id: Option<Uuid>,
-    /// The first day, `YYYY-MM-DD` in UTC, by when a post was published. Default: 29 days
-    /// before `to`.
-    pub from: Option<String>,
-    /// The last day, `YYYY-MM-DD` in UTC. Default: today. At most 366 days from `from`.
-    pub to: Option<String>,
-    /// Only the posts that carry this label (`GET /labels`).
-    pub label_id: Option<Uuid>,
-}
-
-/// Sums over posts; a number a platform does not give counts as 0.
-#[derive(Clone, Copy, Default, Serialize, ToSchema)]
-pub struct Totals {
-    /// Published posts, on every platform.
-    pub posts: i64,
-    pub likes: i64,
-    pub comments: i64,
-    pub shares: i64,
-    pub views: i64,
-    /// Clicks on the short links of those posts (`short_links` of a post), all days together;
-    /// `null` when none of them has a short link, so "no number" is not read as 0. Crawlers and
-    /// link previews are not counted.
-    pub clicks: Option<i64>,
-}
 
 impl Totals {
     fn add(&mut self, s: &Totals) {
@@ -72,37 +43,6 @@ impl Totals {
             self.clicks = Some(self.clicks.unwrap_or(0) + n);
         }
     }
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct PlatformTotals {
-    pub platform: String,
-    #[serde(flatten)]
-    pub totals: Totals,
-    /// `false`: the platform gives no metrics, so its numbers are 0.
-    pub supported: bool,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct DayTotals {
-    /// `YYYY-MM-DD` in UTC.
-    pub date: String,
-    #[serde(flatten)]
-    pub totals: Totals,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct Analytics {
-    /// The platforms metrics are read from.
-    pub supported: Vec<String>,
-    pub totals: Totals,
-    /// Every platform with a published post in the range, by name.
-    pub by_platform: Vec<PlatformTotals>,
-    /// Every day of the range, oldest first, by when the post was published.
-    pub by_day: Vec<DayTotals>,
-    /// Up to 10 posts with the most likes, comments and shares together, the most first; a
-    /// post with none is left out.
-    pub top_posts: Vec<Post>,
 }
 
 fn invalid_range() -> Response {
@@ -268,48 +208,6 @@ const READ_LIMIT: i64 = 5000;
 const WINDOW_DAYS: i64 = 180;
 /// A post younger than this still collects its likes, so it is not compared yet.
 const SETTLE_DAYS: i64 = 3;
-
-#[derive(Deserialize, IntoParams, JsonSchema)]
-pub struct BestTimesQuery {
-    /// One of the platforms metrics are read from (`supported` of `GET /analytics`).
-    pub platform: String,
-    /// An IANA time zone, such as `Europe/Berlin`: the days and hours are read in it.
-    pub tz: String,
-    /// Only this set's posts; absent or the default set gives every set's.
-    pub social_set_id: Option<Uuid>,
-    /// Only the posts of this connected account.
-    pub account_id: Option<Uuid>,
-}
-
-#[derive(Debug, PartialEq, Serialize, ToSchema)]
-pub struct Slot {
-    /// 1 is Monday, 7 is Sunday.
-    pub weekday: u32,
-    /// 0 to 23, the hour the post went out.
-    pub hour: u32,
-    /// Posts in this day and hour.
-    pub posts: usize,
-    /// The middle post's likes, comments and shares together (a viral post cannot move it).
-    pub median: f64,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct BestTimes {
-    pub platform: String,
-    pub tz: String,
-    /// Posts with numbers behind the answer.
-    pub posts: usize,
-    /// The first and last day of those posts, in `tz` (`YYYY-MM-DD`); null with none.
-    pub from: Option<String>,
-    pub to: Option<String>,
-    /// The posts needed before a time is suggested.
-    pub min_posts: usize,
-    /// Up to 3 days and hours, best first. Empty with a `reason`.
-    pub suggestions: Vec<Slot>,
-    /// `too_few_posts`: under `min_posts`. `no_clear_time`: enough posts but no day and hour
-    /// has 3 or more posts with a median above the median post's.
-    pub reason: Option<&'static str>,
-}
 
 fn median(v: &mut [f64]) -> f64 {
     v.sort_unstable_by(f64::total_cmp);

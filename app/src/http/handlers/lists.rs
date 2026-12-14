@@ -17,110 +17,30 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::{DateTime, FixedOffset, Utc};
-use schemars::JsonSchema;
+use chrono::Utc;
 use sea_orm::{
     ActiveValue::Set, ColumnTrait, Condition, ConnectionTrait, DbBackend, DbErr, EntityTrait,
     QueryFilter, QueryOrder, QuerySelect, Statement, TransactionTrait,
 };
-use serde::{Deserialize, Serialize};
 use socialreins_core::team;
-use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::http::handlers::api_tokens::Actor;
 use crate::http::handlers::auth::{internal, Body};
-use crate::http::handlers::{
-    api_tokens::Actor,
-    idempotency::IDEMPOTENCY,
-    waitlist::{error, Error},
-};
-use crate::http::handlers::{
-    connections::live_sets,
-    posts::{self, Post},
-};
+use crate::http::handlers::connections::live_sets;
+use crate::http::handlers::idempotency::IDEMPOTENCY;
+use crate::http::handlers::posts;
+use crate::http::handlers::waitlist::error;
+use crate::http::requests::lists::{AddPost, ListEdit, ListInput, Order};
+use crate::http::resources::lists::{Item, ListDetail, ListRef, PostList};
+use crate::http::resources::posts::Post;
+use crate::http::resources::waitlist::Error;
 use crate::services::numbered::{AccountParam, ListId, PostParam, ID_PARAM};
-use crate::services::playlists::{self, InPlaylist, Playlist};
+use crate::services::playlists::{self, InPlaylist};
 use crate::{
     models::{post_lists, posts as post_rows, social_sets},
     state::AppState,
 };
-
-#[derive(Serialize, ToSchema)]
-pub struct PostList {
-    pub id: Uuid,
-    /// The list's number, unique over every team: the address web pages use. Every `{id}` of a
-    /// list route takes it as well as `id`.
-    pub number: i64,
-    /// `null` for a team-wide list.
-    pub social_set_id: Option<Uuid>,
-    pub name: String,
-    /// The description of the list's playlists; may be empty.
-    pub description: String,
-    /// `public` (the default), `unlisted` or `private`: the privacy of the list's playlists.
-    pub privacy: String,
-    /// Unused, always `{}`: see `playlists` of the list.
-    #[schema(value_type = Object)]
-    pub remote_ids: serde_json::Value,
-    pub created_at: DateTime<FixedOffset>,
-    pub updated_at: DateTime<FixedOffset>,
-}
-
-/// A list with its posts in order.
-#[derive(Serialize, ToSchema)]
-pub struct ListDetail {
-    #[serde(flatten)]
-    pub list: PostList,
-    pub items: Vec<Item>,
-    /// The list's playlist on each account of its set (a team-wide list: of the team), made by
-    /// itself as soon as a post of the list is scheduled there.
-    pub playlists: Vec<Playlist>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct Item {
-    pub post_id: Uuid,
-    /// 1-based: the post is the Nth post of the list.
-    pub position: i64,
-    /// 1-based: "Part N" of the list. A list of posts for several networks holds one post per
-    /// network and part, so this counts the post among those of its own network.
-    pub part: i64,
-    pub post: Post,
-}
-
-/// A list a post is in, as every post carries it.
-#[derive(Serialize, ToSchema)]
-pub struct ListRef {
-    pub id: Uuid,
-    /// The list's `number`.
-    pub number: i64,
-    pub name: String,
-    pub position: i64,
-    /// "Part N": the post's place among the list's posts of its own network, from 1.
-    pub part: i64,
-    /// Where the post stands in the list's playlists: one entry per account it is published on
-    /// whose network has playlists.
-    pub playlists: Vec<InPlaylist>,
-}
-
-#[derive(Deserialize, ToSchema, JsonSchema)]
-pub struct ListInput {
-    /// 1 to 60 characters.
-    pub name: String,
-    /// A live set of the team; absent for a team-wide list, or a set token's own set.
-    pub social_set_id: Option<Uuid>,
-    /// The description of the list's playlists, at most 1000 characters; absent is none.
-    pub description: Option<String>,
-    /// `public` (the default), `unlisted` or `private`.
-    pub privacy: Option<String>,
-}
-
-/// Any of the three; an absent one keeps its value. Playlists that exist are updated to match.
-#[derive(Deserialize, ToSchema, JsonSchema)]
-pub struct ListEdit {
-    pub name: Option<String>,
-    pub description: Option<String>,
-    pub privacy: Option<String>,
-}
 
 /// A playlist description: trimmed, at most `MAX_DESCRIPTION_CHARS`, no `<` or `>` (YouTube
 /// refuses them) and no control character but a line break.
@@ -140,19 +60,6 @@ fn list_name(raw: &str) -> Option<String> {
 
 fn privacy(raw: &str) -> Option<String> {
     playlists::PRIVACIES.contains(&raw).then(|| raw.to_owned())
-}
-
-#[derive(Deserialize, ToSchema, JsonSchema)]
-pub struct AddPost {
-    pub post_id: Uuid,
-    /// 1-based; absent or past the end appends. A post already in the list moves.
-    pub position: Option<i32>,
-}
-
-#[derive(Deserialize, ToSchema, JsonSchema)]
-pub struct Order {
-    /// Every post of the list the caller sees, each once, in the new order.
-    pub post_ids: Vec<Uuid>,
 }
 
 fn reply(status: StatusCode, code: &str) -> Response {

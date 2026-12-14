@@ -10,17 +10,15 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::{DateTime, FixedOffset};
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait, Value};
-use serde::{Deserialize, Serialize};
-use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::http::handlers::auth::{internal, Body, FromWeb};
-use crate::http::handlers::{
-    teams::InTeam,
-    waitlist::{error, Error},
-};
+use crate::http::handlers::teams::InTeam;
+use crate::http::handlers::waitlist::error;
+use crate::http::requests::views::{ViewChange, ViewInput, ViewQuery};
+use crate::http::resources::views::View;
+use crate::http::resources::waitlist::Error;
 use crate::state::AppState;
 
 /// Most views a person keeps per team and page.
@@ -28,58 +26,6 @@ const MAX_VIEWS: i64 = 20;
 const SCOPES: [&str; 2] = ["comments", "inbox"];
 const MAX_KEYS: usize = 24;
 const MAX_VALUE: usize = 600;
-
-#[derive(Serialize, ToSchema)]
-pub struct View {
-    pub id: Uuid,
-    pub scope: String,
-    pub name: String,
-    /// The page's filters as short strings, for example `{"network": "x", "state": "open"}`.
-    #[schema(value_type = Object)]
-    pub filters: serde_json::Value,
-    /// Applied when the page opens with no filters; one at most per page.
-    pub is_default: bool,
-    pub created_at: DateTime<FixedOffset>,
-    pub updated_at: DateTime<FixedOffset>,
-}
-
-#[derive(Deserialize, IntoParams)]
-pub struct ViewQuery {
-    /// `comments` or `inbox`.
-    pub scope: String,
-}
-
-#[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ViewInput {
-    /// `comments` or `inbox`.
-    pub scope: String,
-    /// 1 to 60 characters after trimming; unique per page ignoring case.
-    pub name: String,
-    #[serde(default = "no_filters")]
-    #[schema(value_type = Object)]
-    pub filters: serde_json::Value,
-    #[serde(default)]
-    pub is_default: bool,
-}
-
-#[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ViewChange {
-    #[serde(default)]
-    pub name: Option<String>,
-    #[serde(default)]
-    #[schema(value_type = Option<Object>)]
-    pub filters: Option<serde_json::Value>,
-    /// `true` makes it the default (any other default stops being one); `false` leaves the page
-    /// with no default.
-    #[serde(default)]
-    pub is_default: Option<bool>,
-}
-
-fn no_filters() -> serde_json::Value {
-    serde_json::json!({})
-}
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()

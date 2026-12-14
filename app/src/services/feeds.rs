@@ -482,7 +482,7 @@ async fn post_item(
             "now" => v["scheduled_at"] = json!(Utc::now().to_rfc3339()),
             _ => {}
         }
-        serde_json::from_value::<posts::PostGroupInput>(v)
+        serde_json::from_value::<crate::http::requests::posts::PostGroupInput>(v)
     };
     // The mark and the feed's count, only when the mark is new: no row changes otherwise.
     let guard = format!(

@@ -16,15 +16,14 @@ use sea_orm::{
     ActiveValue::Set, ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, FromQueryResult,
     PaginatorTrait, QueryFilter, Statement, TransactionTrait,
 };
-use serde::{de::DeserializeOwned, Deserialize};
+use serde::de::DeserializeOwned;
 use serde_json::json;
 use socialreins_core::{email, team, token};
-use utoipa::ToSchema;
 
-use crate::http::handlers::{
-    teams,
-    waitlist::{self, error, rejected, Error, Reply},
-};
+use crate::http::handlers::teams;
+use crate::http::handlers::waitlist::{self, error, rejected, Reply};
+use crate::http::requests::auth::{AcceptedTerms, LinkRequest, NewName, Redeem};
+use crate::http::resources::waitlist::Error;
 use crate::services::rate_limit::{self, ClientIp};
 use crate::services::turnstile;
 use crate::{
@@ -51,17 +50,6 @@ const LOGIN_NOTICES_PER_DAY: i64 = 3;
 const SIGN_UP_LINKS_PER_IP_PER_DAY: i64 = 20;
 const SIGN_UP_LINKS_PER_DAY: i64 = 1000;
 const SIGN_UP_LINKS_BUCKET: &str = "signup:link";
-
-#[derive(Deserialize)]
-struct LinkRequest {
-    email: String,
-    /// The name for a new account, from the sign-up form. An existing account keeps its own.
-    name: Option<String>,
-    /// From the login page: an email without an account gets a pointer to sign up, not a link.
-    #[serde(default)]
-    login_only: bool,
-    turnstile_token: Option<String>,
-}
 
 pub fn internal(e: impl std::fmt::Display, what: &str) -> Response {
     tracing::error!(error = %e, what, "auth query failed");
@@ -535,11 +523,6 @@ fn magic_token(secret: &str) -> bool {
     secret.len() == 64 && secret.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-#[derive(Deserialize)]
-pub struct Redeem {
-    token: String,
-}
-
 /// `POST /auth/magic` with form field `token`: uses the link once and starts the session.
 /// Only the button on brain's own page may post here, so another site cannot sign a browser
 /// in to an account of its choosing (login CSRF), and a browser already signed in as a different
@@ -869,12 +852,6 @@ async fn me_json(app: &AppState, user: &users::Model, t: &teams::InTeam) -> Resp
     Json(body).into_response()
 }
 
-#[derive(Deserialize, ToSchema)]
-pub struct NewName {
-    /// 1 to 80 characters after trimming, no control characters.
-    pub name: String,
-}
-
 /// Changes the signed-in user's display name. Replies with the same body as `GET /auth/me`.
 #[utoipa::path(patch, path = "/auth/me", tag = "auth", request_body = NewName,
     security(("session" = [])),
@@ -900,12 +877,6 @@ pub async fn rename(
         Ok(user) => me_json(&app, &user, &t).await,
         Err(e) => internal(e, "user rename"),
     }
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct AcceptedTerms {
-    /// The version of the text the person read: only `TERMS_VERSION` is taken.
-    pub version: String,
 }
 
 /// `POST /auth/terms`: records that the signed-in person agreed to the Terms of Service and the

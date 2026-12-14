@@ -45,26 +45,28 @@ use chrono::{DateTime, FixedOffset, Utc};
 use sea_orm::{
     ConnectionTrait, DatabaseConnection, DbBackend, DbErr, QueryResult, Statement, TransactionTrait,
 };
-use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::http::handlers::ai_settings::{row_of, Row};
 use crate::http::handlers::auth::{internal, Body, FromWeb};
 use crate::http::handlers::billing::plan_limit;
-use crate::http::handlers::{
-    ai_settings::{row_of, Row},
-    reply_setup::{self, RuleInput, SetupNeeded, Stored},
+use crate::http::handlers::reply_setup::{self, Stored};
+use crate::http::handlers::teams::InTeam;
+use crate::http::handlers::waitlist::error;
+use crate::http::requests::reply_learning::{LineInput, ScheduleInput};
+use crate::http::requests::reply_setup::RuleInput;
+use crate::http::resources::reply_learning::{
+    LearnedLine, Learning, LearningRun, LearningSummary, LineLimits, MadeRule, Schedule,
+    SetLearning,
 };
-use crate::http::handlers::{
-    teams::InTeam,
-    waitlist::{error, Error},
-};
+use crate::http::resources::reply_setup::SetupNeeded;
+use crate::http::resources::waitlist::Error;
 use crate::services::automations::{ai_pay_as, ai_refund, AiAccess};
 use crate::services::billing::{self, Limit};
 use crate::services::rate_limit::RateLimiter;
 use crate::services::reply_learning::{
     cost, decide, line_ok, parse, prompt, Ask, Changes, Edited, Evidence, EvidenceCounts, Existing,
-    LearningCost, Picked, Plan, Typed, Verdict, MAX_NOTES, MAX_PICKS, MAX_REPLIES, RUN_COST_CAP,
+    Picked, Plan, Typed, Verdict, MAX_NOTES, MAX_PICKS, MAX_REPLIES, RUN_COST_CAP,
 };
 use crate::services::reply_rules::{
     combine, Layer, Learned, Level, Rule, MAX_LEARNED, MAX_LEARNED_CHARS, MAX_RULES,
@@ -922,43 +924,6 @@ pub async fn month_usage(
     }
 }
 
-/// One run of one level, as it is answered.
-#[derive(Serialize, ToSchema)]
-pub struct LearningRun {
-    pub id: Uuid,
-    /// The runs one trigger started (the team's level and each set's) share this.
-    pub batch_id: Uuid,
-    pub level: Level,
-    /// The set, when `level` is `set`.
-    pub set_id: Option<Uuid>,
-    /// `schedule` or `manual` ("Update now").
-    pub trigger: String,
-    /// `running`, `done`, `skipped_no_credits`, `skipped_no_evidence` or `failed`.
-    pub status: String,
-    /// Why it was skipped or failed: `not_enough_new_replies`, `no_ai_credits`,
-    /// `ai_daily_cap`, `ai_failed` (the model gave no answer), `bad_answer` (an answer that
-    /// could not be read), `ai_off`, `no_ai_key`, `interrupted` (a restart) or `internal`.
-    pub reason: Option<String>,
-    pub started_at: DateTime<FixedOffset>,
-    pub finished_at: Option<DateTime<FixedOffset>>,
-    /// How much evidence the level had.
-    pub evidence: EvidenceCounts,
-    /// What the run changed in the level's lines.
-    pub changes: Changes,
-    /// `changes` holds something.
-    pub changed: bool,
-    /// The tokens the provider counted for the call, when it says so.
-    pub input_tokens: Option<i32>,
-    pub output_tokens: Option<i32>,
-    /// The AI calls the run was charged: 1, or 0 on the team's own key, when it was skipped
-    /// or when it failed (a failed run is given back).
-    pub cost: i32,
-    /// What paid: `plan` (the monthly allowance), `credit`, `daily_cap` (billing off: one of
-    /// the team's daily calls on our key), `own_key` or `free`; null when nothing was asked.
-    pub charged: Option<String>,
-    pub model: Option<String>,
-}
-
 const RUN_COLS: &str = "r.id, r.batch_id, r.trigger, r.status, r.reason, r.evidence, r.changes, \
     r.input_tokens, r.output_tokens, r.cost, r.charged, r.model, r.started_at, r.finished_at, \
     l.social_set_id";
@@ -1030,23 +995,6 @@ async fn running(db: &impl ConnectionTrait, team: Uuid) -> Result<bool, DbErr> {
     Ok(row.is_some())
 }
 
-/// The team's schedule, what it may pick and what a run costs.
-#[derive(Serialize, ToSchema)]
-pub struct Schedule {
-    /// `off`, `weekly` or `daily`.
-    pub schedule: String,
-    /// The schedules this team may pick, `off` always among them. With billing on: `weekly`
-    /// on every live plan, `daily` on the top plan; a self-hosted install and a team on its
-    /// own AI key pick freely. Another one answers `402 plan_limit`.
-    pub allowed: Vec<String>,
-    /// When the next scheduled run is due; null while the schedule is off, the team's
-    /// learning or AI is off, or a run is due now.
-    pub next_run_at: Option<DateTime<FixedOffset>>,
-    /// When "Update now" may be used again; null when it may be used now.
-    pub update_now_at: Option<DateTime<FixedOffset>>,
-    pub cost: LearningCost,
-}
-
 async fn schedule_of(app: &AppState, team: Uuid, settings: &Row) -> Result<Schedule, DbErr> {
     let may = allowed(app, team, &settings.source).await?;
     let row = app
@@ -1087,19 +1035,6 @@ async fn schedule_of(app: &AppState, team: Uuid, settings: &Row) -> Result<Sched
     })
 }
 
-/// The learning run in `GET /team/ai`.
-#[derive(Serialize, ToSchema)]
-pub struct LearningSummary {
-    pub schedule: Schedule,
-    /// A run of the team is going on.
-    pub running: bool,
-    /// The team's newest run, of any level.
-    pub last_run: Option<LearningRun>,
-    /// `skipped_no_credits` or `failed` when the newest finished run ended so, to tell the
-    /// owner; null otherwise.
-    pub notice: Option<String>,
-}
-
 pub(super) async fn summary(
     app: &AppState,
     team: Uuid,
@@ -1119,83 +1054,6 @@ pub(super) async fn summary(
         last_run,
         notice,
     })
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct LearnedLine {
-    pub id: Uuid,
-    /// One plain sentence, up to 200 characters.
-    pub text: String,
-    /// The run keeps it untouched.
-    pub pinned: bool,
-    /// A person changed its text: the run keeps their wording.
-    pub edited: bool,
-    /// `right` or `wrong`, a person's word for the next run; null for none. A line marked
-    /// wrong is out of the prompt at once and removed by the next run; one marked right is
-    /// kept as it is by the next run, which uses the mark up.
-    pub verdict: Option<String>,
-    /// The line is in the prompt of this level now.
-    pub in_prompt: bool,
-    /// Why it is not: `learn_off` (the team's learning is off), `marked_wrong`,
-    /// `rule` (it goes against the checked rule in `rule`) or `repeated` (a rule or an
-    /// earlier line already says it); null when it is.
-    pub left_out: Option<String>,
-    /// The rule a line with `left_out: "rule"` goes against, in the team's words.
-    pub rule: Option<String>,
-    /// The run that wrote or last reworded it.
-    pub run_id: Option<Uuid>,
-    pub created_at: DateTime<FixedOffset>,
-    /// When it last changed: written, reworded, edited, pinned or marked.
-    pub updated_at: DateTime<FixedOffset>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct LineLimits {
-    /// Most learned lines one level holds.
-    pub lines: usize,
-    /// Longest line, in characters.
-    pub line_chars: usize,
-}
-
-/// A set with a level of its own, in the team's answer.
-#[derive(Serialize, ToSchema)]
-pub struct SetLearning {
-    pub set_id: Uuid,
-    pub name: String,
-    /// Its own learned lines.
-    pub lines: i64,
-    /// When a run last looked at it.
-    pub last_run_at: Option<DateTime<FixedOffset>>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct Learning {
-    pub level: Level,
-    /// The set, when `level` is `set`.
-    pub set_id: Option<Uuid>,
-    /// The team's learning switch (`/team/ai`). Off: no run starts and no learned line is
-    /// sent; the lines are kept and shown.
-    pub learn: bool,
-    /// The team saved its setup for AI replies: no run starts before.
-    pub setup: bool,
-    /// This level has a saved level of its own. A set without one has no learned lines of
-    /// its own and no run looks at it: it follows the team.
-    pub has_level: bool,
-    /// The level's learned lines, in the order the prompt has them.
-    pub lines: Vec<LearnedLine>,
-    pub limits: LineLimits,
-    /// A run of the team is going on (ask again in a few seconds).
-    pub running: bool,
-    /// The level's newest run.
-    pub last_run: Option<LearningRun>,
-    /// The level's newest run that changed its lines: "when they last changed and what".
-    pub last_change: Option<LearningRun>,
-    /// The level's newest runs, at most 10, newest first.
-    pub history: Vec<LearningRun>,
-    /// The team only: the schedule, the schedules it may pick and what a run costs.
-    pub schedule: Option<Schedule>,
-    /// The team only: the sets with a level of their own.
-    pub sets: Vec<SetLearning>,
 }
 
 /// The answer for the team's level, or for the live set `set`.
@@ -1386,22 +1244,6 @@ async fn find(
     .transpose()
 }
 
-#[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct LineInput {
-    /// A new text: one plain sentence of 1 to 200 characters, with no link, address or
-    /// @handle the level's instructions and rules do not hold. The line is the team's from
-    /// then on (`edited`): no run rewords it.
-    #[serde(default)]
-    pub text: Option<String>,
-    /// Pin or unpin: a pinned line is kept untouched by every run.
-    #[serde(default)]
-    pub pinned: Option<bool>,
-    /// `right`, `wrong` or `none`, for the next run.
-    #[serde(default)]
-    pub verdict: Option<String>,
-}
-
 /// Changes one learned line of the team or of one of its sets: its text, whether it is
 /// pinned, or the team's word on it for the next run. Owners and admins. Only the fields
 /// sent change. Answers the line's whole level. `404` for a line that is not an active line
@@ -1540,14 +1382,6 @@ pub async fn destroy_line(
     answer(&app, t.team.id, set).await
 }
 
-#[derive(Serialize, ToSchema)]
-pub struct MadeRule {
-    /// The level's rules after the line joined them, as `/reply-setup` answers them.
-    pub rules: Vec<Rule>,
-    /// The line's level without the line.
-    pub learning: Learning,
-}
-
 /// Turns one learned line into a rule of its level: the text joins the level's rules through
 /// the code that saves rules (so a wording that names a check gets it, and a rule already
 /// there is not said twice) and the learned line is removed. Owners and admins. `404` for a
@@ -1640,13 +1474,6 @@ pub async fn make_rule(
         Ok(learning) => Json(MadeRule { rules, learning }).into_response(),
         Err(e) => internal(e, "reply learning read"),
     }
-}
-
-#[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ScheduleInput {
-    /// `off`, `weekly` or `daily`.
-    pub schedule: String,
 }
 
 /// Sets how often the team's learning run starts by itself: `off`, `weekly` or `daily`.

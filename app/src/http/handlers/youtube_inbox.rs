@@ -9,75 +9,17 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::{DateTime, Utc};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
-use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::http::handlers::auth::{internal, Body, FromWeb};
-use crate::http::handlers::{
-    teams::InTeam,
-    waitlist::{error, Error},
-};
+use crate::http::handlers::teams::InTeam;
+use crate::http::handlers::waitlist::error;
+use crate::http::requests::youtube_inbox::YouTubeInboxInput;
+use crate::http::resources::waitlist::Error;
+use crate::http::resources::youtube_inbox::{Limits, YouTubeInbox};
 use crate::services::youtube_inbox::{self, Choice, Settings};
 use crate::{models::social_accounts, state::AppState};
-
-#[derive(Serialize, ToSchema)]
-pub struct Limits {
-    pub min_poll_minutes: i32,
-    pub max_poll_minutes: i32,
-    pub default_poll_minutes: i32,
-    pub min_daily_units: i32,
-    pub max_daily_units: i32,
-    pub default_daily_units: i32,
-}
-
-/// A YouTube channel's inbox settings and state.
-#[derive(Serialize, ToSchema)]
-pub struct YouTubeInbox {
-    /// Off until a person turns it on: nothing is read, and no quota used, before that.
-    pub enabled: bool,
-    /// Minutes between reads.
-    pub poll_minutes: i32,
-    /// Quota units this channel may spend reading in one Pacific day.
-    pub daily_units: i32,
-    /// Spent reading today (Pacific time).
-    pub units_today: i32,
-    /// Spent today on replies, moderation and deletes (50 units each): shown, not limited.
-    pub write_units_today: i32,
-    /// Why polling stopped: `budget`, `quota` or `errors`; empty when it runs.
-    pub paused: Option<String>,
-    /// What the pause means and what to do.
-    pub message: Option<String>,
-    pub last_error: Option<String>,
-    pub last_read_at: Option<DateTime<Utc>>,
-    /// YouTube refused the channel's token: connect it again.
-    pub reconnect: bool,
-    /// The channel was connected without the permission comments need (`youtube.force-ssl`):
-    /// connect it again. False when it has it, or when the grant was not recorded.
-    pub reconnect_for_comments: bool,
-    /// Every channel together has used the share of YouTube's quota the inbox may use today, so
-    /// nothing is read until midnight Pacific time.
-    pub shared_exhausted: bool,
-    /// What reading costs: about this many units a day when nothing new comes.
-    pub idle_units_per_day: i32,
-    /// What a reply, a moderation call or a delete costs.
-    pub write_units: i32,
-    pub limits: Limits,
-}
-
-/// What a person sets. Missing fields keep their value (the defaults for a channel that never
-/// had any).
-#[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct YouTubeInboxInput {
-    pub enabled: Option<bool>,
-    /// 10 to 1440.
-    pub poll_minutes: Option<i32>,
-    /// 20 to 2000.
-    pub daily_units: Option<i32>,
-}
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()

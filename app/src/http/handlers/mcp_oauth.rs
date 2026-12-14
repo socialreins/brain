@@ -14,12 +14,12 @@ use axum::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use reqwest::Url;
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
-use serde::Deserialize;
 use serde_json::{json, Value};
 use socialreins_core::{team, token};
 use uuid::Uuid;
 
 use crate::bridge::{Old, OldBody};
+use crate::http::requests::mcp_oauth::{ClientQuery, Decision, Registration, TokenForm};
 use crate::services::rate_limit::ClientIp;
 use crate::{
     http::handlers::auth::{internal, Body, FromWeb},
@@ -121,14 +121,6 @@ pub fn redirect_ok(uri: &str) -> bool {
         "http" => matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")),
         s => !BAD_SCHEMES.contains(&s),
     }
-}
-
-#[derive(Deserialize)]
-pub struct Registration {
-    client_name: Option<String>,
-    #[serde(default)]
-    redirect_uris: Vec<String>,
-    token_endpoint_auth_method: Option<String>,
 }
 
 /// Dynamic client registration (RFC 7591), public clients only. 20 a minute per network.
@@ -238,11 +230,6 @@ async fn find_client(
     }))
 }
 
-#[derive(Deserialize)]
-pub struct ClientQuery {
-    redirect_uri: Option<String>,
-}
-
 /// What the consent page shows: the client's name, after checking the redirect URI is one it
 /// registered. `404 not_found`, `422 invalid_redirect_uri`.
 pub async fn client(
@@ -260,22 +247,6 @@ pub async fn client(
         Ok(None) => refuse(StatusCode::NOT_FOUND, "not_found"),
         Err(e) => internal(e, "mcp oauth client"),
     }
-}
-
-#[derive(Deserialize)]
-pub struct Decision {
-    client_id: Uuid,
-    redirect_uri: String,
-    /// `false` sends the person back to the client with `access_denied`.
-    allow: bool,
-    #[serde(default)]
-    code_challenge: String,
-    code_challenge_method: Option<String>,
-    /// The token can only read.
-    #[serde(default)]
-    read_only: bool,
-    state: Option<String>,
-    resource: Option<String>,
 }
 
 /// Whether `c` is a PKCE challenge or verifier: 43 to 128 unreserved characters.
@@ -370,15 +341,6 @@ pub async fn authorize(
     }
     back(&mut to, &[("code", &code)]);
     Json(json!({"redirect_to": to.as_str()})).into_response()
-}
-
-#[derive(Deserialize)]
-pub struct TokenForm {
-    grant_type: String,
-    code: Option<String>,
-    redirect_uri: Option<String>,
-    client_id: Option<Uuid>,
-    code_verifier: Option<String>,
 }
 
 /// The token endpoint: an `authorization_code` grant with its PKCE verifier becomes an API token

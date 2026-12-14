@@ -13,17 +13,16 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use socialreins_core::team::Role;
-use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::http::handlers::auth::{internal, Body, FromWeb};
-use crate::http::handlers::{
-    teams::InTeam,
-    waitlist::{error, Error},
-};
+use crate::http::handlers::teams::InTeam;
+use crate::http::handlers::waitlist::error;
+use crate::http::requests::stripe::{CheckoutInput, CreditsInput};
+use crate::http::resources::stripe::Redirect;
+use crate::http::resources::waitlist::Error;
 use crate::services::billing;
 use crate::services::stripe::PACKS;
 use crate::state::AppState;
@@ -32,31 +31,6 @@ use crate::state::AppState;
 pub(crate) const MAX_BODY_BYTES: usize = 256 * 1024;
 /// The free trial of a team's first subscription.
 const TRIAL_DAYS: u32 = 7;
-
-#[derive(Deserialize, ToSchema)]
-pub struct CheckoutInput {
-    /// `scheduler` or `automation`.
-    pub plan: String,
-    /// `year` (the default, two months free) or `month`.
-    #[serde(default = "yearly")]
-    pub interval: String,
-}
-
-fn yearly() -> String {
-    "year".into()
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct CreditsInput {
-    /// `x100` (100 X posts) or `x500` (500 X posts).
-    pub pack: String,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct Redirect {
-    /// A Stripe page to send the browser to.
-    pub url: String,
-}
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()

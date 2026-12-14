@@ -23,17 +23,17 @@ use sea_orm::{
     ActiveValue::Set, ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter,
     QuerySelect, Statement,
 };
-use serde::{Deserialize, Serialize};
 use tokio::{sync::Semaphore, task::JoinSet};
-use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::http::handlers::auth::{internal, Body, FromWeb};
-use crate::http::handlers::connections::{save_account, Connection};
-use crate::http::handlers::{
-    teams::InTeam,
-    waitlist::{error, Error, Reply},
-};
+use crate::http::handlers::connections::save_account;
+use crate::http::handlers::teams::InTeam;
+use crate::http::handlers::waitlist::{error, Reply};
+use crate::http::requests::meta::Picked;
+use crate::http::resources::connections::Connection;
+use crate::http::resources::meta::{Choice, Choices};
+use crate::http::resources::waitlist::Error;
 use crate::services::connectors::{
     bluesky::PostError,
     meta::{IgAccount, Meta, Page},
@@ -42,32 +42,6 @@ use crate::services::oauth::{self, Callback};
 use crate::{models::social_accounts, state::AppState};
 
 const PROVIDER: &str = "meta";
-
-/// One Page or Instagram account to choose.
-#[derive(Serialize, ToSchema)]
-pub struct Choice {
-    /// The Page's or Instagram account's id.
-    pub id: String,
-    /// The Page's name, or the Instagram username.
-    pub name: String,
-    pub picture_url: Option<String>,
-}
-
-/// What a Meta login granted that the team does not have yet.
-#[derive(Serialize, ToSchema)]
-pub struct Choices {
-    pub facebook: Vec<Choice>,
-    pub instagram: Vec<Choice>,
-}
-
-/// The ids to connect, from `GET /connections/meta/pick`.
-#[derive(Deserialize, ToSchema)]
-pub struct Picked {
-    #[serde(default)]
-    pub facebook: Vec<String>,
-    #[serde(default)]
-    pub instagram: Vec<String>,
-}
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()

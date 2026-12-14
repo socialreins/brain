@@ -9,19 +9,18 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::{DateTime, FixedOffset};
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, FromQueryResult, QueryFilter, Statement,
     TransactionTrait,
 };
-use serde::{Deserialize, Serialize};
 use serde_json::json;
-use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::http::handlers::auth::{internal, Body, FromWeb};
 use crate::http::handlers::{teams::InTeam, waitlist::error};
-use crate::services::bluesky_actions::{self as actions, Action, Extra, Viewer};
+use crate::http::requests::inbox_actions::ActionInput;
+use crate::http::resources::inbox_actions::{ActionDone, Actions, LogEntry};
+use crate::services::bluesky_actions::{self as actions, Action, Extra};
 use crate::services::connectors::bluesky::InboxError;
 use crate::services::numbered::{ItemId, ID_PARAM};
 use crate::{
@@ -31,63 +30,6 @@ use crate::{
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()
-}
-
-#[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ActionInput {
-    pub action: Action,
-    /// Must be `true`: the person was asked first.
-    #[serde(default)]
-    pub confirm: bool,
-    /// `delete_reply`: the reply (`replies[].id` of the item) to delete.
-    pub reply_id: Option<Uuid>,
-    /// `report`: `spam`, `violation`, `misleading`, `sexual`, `rude` or `other`.
-    pub reason_type: Option<String>,
-    /// `report`: what to tell the moderators, up to 2000 characters.
-    pub reason: Option<String>,
-    /// `report`: report the author's account instead of the post.
-    #[serde(default)]
-    pub account: bool,
-    /// `react`, `unreact`: one emoji.
-    pub emoji: Option<String>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct ActionDone {
-    pub action: Action,
-    /// The record made on Bluesky (a like, repost, follow or block), or a report's id.
-    pub remote_id: Option<String>,
-}
-
-#[derive(Serialize, ToSchema, FromQueryResult)]
-pub struct LogEntry {
-    pub id: Uuid,
-    pub action: String,
-    /// `done` or `failed`.
-    pub status: String,
-    /// What it acted on: a post or an account.
-    pub target: String,
-    /// The error code of a failed one.
-    pub error: Option<String>,
-    /// `delete_reply`: the reply it took down.
-    pub reply_id: Option<Uuid>,
-    pub done_by: Option<Uuid>,
-    pub created_at: DateTime<FixedOffset>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct Actions {
-    /// The account's live state toward the item's post and author; `null` when Bluesky could
-    /// not be read (`viewer_error` says why).
-    pub viewer: Option<Viewer>,
-    pub viewer_error: Option<&'static str>,
-    /// A DM's conversation, read live; `null` for other items or when Bluesky could not be read.
-    pub convo: Option<actions::Convo>,
-    /// The reply is hidden from our thread, by the last hide or unhide made here.
-    pub hidden: bool,
-    /// Newest first.
-    pub log: Vec<LogEntry>,
 }
 
 async fn find(
@@ -121,8 +63,8 @@ fn failed(e: &InboxError) -> Response {
 /// newest first. Every member.
 #[utoipa::path(get, path = "/inbox-items/{id}/actions", tag = "inbox",
     params(("id" = String, Path, description = ID_PARAM)),
-    responses((status = 200, body = Actions), (status = 401, body = crate::http::handlers::waitlist::Error),
-        (status = 404, body = crate::http::handlers::waitlist::Error)))]
+    responses((status = 200, body = Actions), (status = 401, body = crate::http::resources::waitlist::Error),
+        (status = 404, body = crate::http::resources::waitlist::Error)))]
 pub async fn list(
     Old(State(app)): Old<State<AppState>>,
     Old(t): Old<InTeam>,
@@ -188,9 +130,9 @@ pub async fn list(
 /// minute per user, shared with thread reads.
 #[utoipa::path(post, path = "/inbox-items/{id}/actions", tag = "inbox", request_body = ActionInput,
     params(("id" = String, Path, description = ID_PARAM)),
-    responses((status = 200, body = ActionDone), (status = 401, body = crate::http::handlers::waitlist::Error),
-        (status = 403, body = crate::http::handlers::waitlist::Error), (status = 404, body = crate::http::handlers::waitlist::Error),
-        (status = 422, body = crate::http::handlers::waitlist::Error), (status = 429, body = crate::http::handlers::waitlist::Error)))]
+    responses((status = 200, body = ActionDone), (status = 401, body = crate::http::resources::waitlist::Error),
+        (status = 403, body = crate::http::resources::waitlist::Error), (status = 404, body = crate::http::resources::waitlist::Error),
+        (status = 422, body = crate::http::resources::waitlist::Error), (status = 429, body = crate::http::resources::waitlist::Error)))]
 pub async fn act(
     Old(_): Old<FromWeb>,
     Old(State(app)): Old<State<AppState>>,

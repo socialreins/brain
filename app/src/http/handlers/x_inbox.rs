@@ -9,19 +9,18 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, QueryFilter, Statement, TransactionTrait,
 };
-use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::http::handlers::auth::{internal, Body, FromWeb};
-use crate::http::handlers::{
-    teams::InTeam,
-    waitlist::{error, Error},
-};
+use crate::http::handlers::teams::InTeam;
+use crate::http::handlers::waitlist::error;
+use crate::http::requests::x_inbox::{ActionInput, XInboxInput};
+use crate::http::resources::waitlist::Error;
+use crate::http::resources::x_inbox::{Estimate, Limits, XInbox};
 use crate::services::connectors::x::inbox::Granted;
 use crate::services::numbered::{ItemId, ID_PARAM};
 use crate::services::x_inbox::{self, Action, Choice, Settings};
@@ -29,80 +28,6 @@ use crate::{
     models::{inbox_items, social_accounts},
     state::AppState,
 };
-
-#[derive(Serialize, ToSchema)]
-pub struct Limits {
-    pub min_poll_minutes: i32,
-    pub max_poll_minutes: i32,
-    pub default_poll_minutes: i32,
-    pub min_budget_usd: f64,
-    pub max_budget_usd: f64,
-    pub default_budget_usd: f64,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct Estimate {
-    /// A new mention or reply: the post and, once a day, its author.
-    pub per_mention_usd: f64,
-    /// A new DM: the event and, once a day, its sender.
-    pub per_dm_usd: f64,
-    /// A month in which nothing new comes: free for mentions, about this for DMs.
-    pub idle_month_usd: f64,
-    /// This month's spending carried to the month's end, never over the budget.
-    pub projected_month_usd: f64,
-}
-
-/// An X account's inbox settings and state.
-#[derive(Serialize, ToSchema)]
-pub struct XInbox {
-    /// Off until a person turns it on: nothing is read, and nothing spent, before that.
-    pub enabled: bool,
-    pub read_dms: bool,
-    /// Minutes between reads.
-    pub poll_minutes: i32,
-    pub budget_usd: f64,
-    /// Counted against the budget this calendar month (UTC).
-    pub spent_usd: f64,
-    /// Why polling stopped: `credits`, `usage_capped`, `budget` or `errors`; empty when it runs.
-    pub paused: Option<String>,
-    /// What the pause means and what to do.
-    pub message: Option<String>,
-    pub last_error: Option<String>,
-    pub last_read_at: Option<DateTime<Utc>>,
-    /// The token was granted DM permission: false for an account connected before the inbox
-    /// existed, which reconnects to read and send DMs.
-    pub can_read_dms: bool,
-    pub can_like: bool,
-    pub can_hide: bool,
-    /// X refused the account's token: connect it again.
-    pub reconnect: bool,
-    /// With billing on, the team's X credits pay too: 1 per reply, DM or action, and 1 for
-    /// every `reads_per_credit` items read.
-    pub credits: bool,
-    pub reads_per_credit: i32,
-    pub estimate: Estimate,
-    pub limits: Limits,
-}
-
-/// What a person sets. Missing fields keep their value (the defaults for an account that never
-/// had any).
-#[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct XInboxInput {
-    pub enabled: Option<bool>,
-    pub read_dms: Option<bool>,
-    /// 15 to 1440.
-    pub poll_minutes: Option<i32>,
-    /// $0.10 to $100 a month for this account.
-    pub budget_usd: Option<f64>,
-}
-
-#[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ActionInput {
-    /// `like`, `repost`, `hide` (a reply to our post) or `unhide`.
-    pub action: String,
-}
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()

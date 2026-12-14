@@ -12,26 +12,26 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::{DateTime, FixedOffset, Utc};
-use schemars::JsonSchema;
+use chrono::Utc;
 use sea_orm::{
     sea_query::{Expr, Func},
     ActiveValue::Set,
     ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, PaginatorTrait, QueryFilter,
     QueryOrder, Statement, TransactionTrait, Value,
 };
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 use socialreins_core::{post::https_url, team::name_up_to};
-use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
+use crate::http::handlers::api_tokens::{refuses_set_token, Actor};
 use crate::http::handlers::auth::{internal, Body};
-use crate::http::handlers::{
-    api_tokens::{refuses_set_token, Actor},
-    idempotency::IDEMPOTENCY,
-    waitlist::{error, like, Error},
+use crate::http::handlers::idempotency::IDEMPOTENCY;
+use crate::http::handlers::waitlist::{error, like};
+use crate::http::requests::library::{
+    MediaInput, MediaName, MediaQuery, SnippetInput, SnippetQuery,
 };
+use crate::http::resources::library::{MediaItem, MediaPage, Snippet, SnippetList};
+use crate::http::resources::waitlist::Error;
 use crate::{
     models::{media_library, snippets},
     state::AppState,
@@ -48,90 +48,6 @@ const MAX_SNIPPET_BODY: usize = 5000;
 const MAX_QUERY: usize = 2048;
 const PAGE: u64 = 50;
 const MAX_PAGE: u64 = 100;
-
-#[derive(Serialize, ToSchema)]
-pub struct MediaItem {
-    pub id: Uuid,
-    pub url: String,
-    pub name: String,
-    pub created_at: DateTime<FixedOffset>,
-    /// The member who added it; `null` when an API token did, or the user is gone.
-    pub created_by: Option<Uuid>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct MediaPage {
-    /// Newest first.
-    pub items: Vec<MediaItem>,
-    /// Pass as `cursor` for the next page; `null` on the last.
-    pub next_cursor: Option<Uuid>,
-}
-
-#[derive(Deserialize, IntoParams, JsonSchema)]
-#[into_params(parameter_in = Query)]
-pub struct MediaQuery {
-    /// Case-insensitive search in the name and the URL; blank means none. At most 2048
-    /// characters.
-    pub q: Option<String>,
-    /// `next_cursor` of the previous page.
-    pub cursor: Option<Uuid>,
-    /// 1 to 100, default 50.
-    pub limit: Option<u64>,
-}
-
-#[derive(Deserialize, ToSchema, JsonSchema)]
-pub struct MediaInput {
-    /// A public `https://` URL, at most 2048 bytes, with no user or password in it.
-    #[serde(default)]
-    pub url: String,
-    /// Trimmed, at most 100 characters; absent or blank: the URL's last path segment, decoded
-    /// (the host when the path is empty), cut to 100 characters.
-    pub name: Option<String>,
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct MediaName {
-    /// Trimmed, 1 to 100 characters.
-    #[serde(default)]
-    pub name: String,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct Snippet {
-    pub id: Uuid,
-    /// `caption`, `hashtags` or `reply` (a saved inbox reply).
-    pub kind: String,
-    pub name: String,
-    pub body: String,
-    pub created_at: DateTime<FixedOffset>,
-    pub updated_at: DateTime<FixedOffset>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct SnippetList {
-    /// By name, ignoring case.
-    pub items: Vec<Snippet>,
-}
-
-#[derive(Deserialize, IntoParams, JsonSchema)]
-#[into_params(parameter_in = Query)]
-pub struct SnippetQuery {
-    /// `caption`, `hashtags` or `reply`; all when absent.
-    pub kind: Option<String>,
-}
-
-#[derive(Deserialize, ToSchema, JsonSchema)]
-pub struct SnippetInput {
-    /// Required: `caption`, `hashtags` or `reply` (a saved inbox reply).
-    #[serde(default)]
-    pub kind: String,
-    /// Required: trimmed, 1 to 80 characters, unique per team and kind ignoring case.
-    #[serde(default)]
-    pub name: String,
-    /// Required: 1 to 5000 characters, not blank, kept as sent.
-    #[serde(default)]
-    pub body: String,
-}
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()

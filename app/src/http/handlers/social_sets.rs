@@ -13,23 +13,21 @@ use axum::{
     Json,
 };
 use chrono::{DateTime, Duration, FixedOffset, Utc};
-use schemars::JsonSchema;
 use sea_orm::{
     ActiveValue::Set, ColumnTrait, ConnectionTrait, DbErr, EntityTrait, PaginatorTrait,
     QueryFilter, QueryOrder, QuerySelect, SqlErr, TransactionTrait,
 };
-use serde::{Deserialize, Serialize};
 use socialreins_core::team;
-use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::console::scheduler::RESTORE_DAYS;
+use crate::http::handlers::api_tokens::Actor;
 use crate::http::handlers::auth::{internal, Body, FromWeb};
-use crate::http::handlers::{
-    api_tokens::Actor,
-    teams::InTeam,
-    waitlist::{error, Error},
-};
+use crate::http::handlers::teams::InTeam;
+use crate::http::handlers::waitlist::error;
+use crate::http::requests::social_sets::{ListQuery, SetName};
+use crate::http::resources::social_sets::SocialSet;
+use crate::http::resources::waitlist::Error;
 use crate::{
     models::{api_tokens, posts, social_account_social_set as membership, social_sets, teams},
     state::AppState,
@@ -37,33 +35,6 @@ use crate::{
 
 /// Most live sets one team holds.
 const MAX_LIVE_SETS: u64 = 50;
-
-#[derive(Serialize, ToSchema)]
-pub struct SocialSet {
-    pub id: Uuid,
-    pub name: String,
-    /// The team's pinned default set: holds every account, cannot be deleted.
-    pub is_default: bool,
-    pub account_ids: Vec<Uuid>,
-    pub account_count: usize,
-    pub created_at: DateTime<FixedOffset>,
-    /// Set on deleted sets (`?deleted=true`); restorable for 30 days from then.
-    pub deleted_at: Option<DateTime<FixedOffset>>,
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct SetName {
-    /// 1 to 60 characters after trimming, no control characters, unique among the team's live
-    /// sets in any case.
-    pub name: String,
-}
-
-#[derive(Deserialize, IntoParams, JsonSchema)]
-pub struct ListQuery {
-    /// `true`: the deleted sets that can still be restored, instead of the live ones.
-    #[serde(default)]
-    pub deleted: bool,
-}
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()

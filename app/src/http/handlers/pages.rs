@@ -12,25 +12,23 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::{DateTime, FixedOffset};
 use sea_orm::{
     ColumnTrait, Condition, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter,
     QueryOrder, Statement,
 };
-use serde::{Deserialize, Serialize};
 use socialreins_core::team;
-use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::http::handlers::api_tokens::Actor;
 use crate::http::handlers::auth::{internal, Body};
-use crate::http::handlers::{
-    api_tokens::Actor,
-    waitlist::{error, Error},
-};
+use crate::http::handlers::waitlist::error;
 use crate::http::handlers::{
     connections::live_sets,
-    posts::{self as posts_api, PostId, ThreadPart, ID_PARAM},
+    posts::{self as posts_api, PostId, ID_PARAM},
 };
+use crate::http::requests::pages::{NewReport, PageInput};
+use crate::http::resources::pages::{Page, PageLink, PublicPage};
+use crate::http::resources::waitlist::Error;
 use crate::services::rate_limit::ClientIp;
 use crate::{
     models::{post_pages, post_targets, posts, teams},
@@ -39,49 +37,6 @@ use crate::{
 
 const MAX_DETAILS: usize = 5000;
 const CODE_CHARS: usize = 10;
-
-#[derive(Serialize, ToSchema)]
-pub struct Page {
-    pub enabled: bool,
-    pub details: String,
-    /// The page's public address (`GET /public/pages/{code}`): 10 characters, made on the first
-    /// save and never changed. `null` before it.
-    pub code: Option<String>,
-    /// Whether the public route serves the page now: it is enabled, the team has public pages
-    /// on and a post of it is published.
-    pub live: bool,
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct PageInput {
-    pub enabled: bool,
-    /// Free text shown on the page (resources, links). At most 5000 characters.
-    pub details: String,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct PageLink {
-    pub platform: String,
-    pub url: String,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct PublicPage {
-    /// The team's name.
-    pub team: String,
-    pub body: String,
-    pub media: Vec<String>,
-    /// Each picture's alt text, in the same order as `media`; an empty string for one the author
-    /// did not describe. A thread part carries the same field inside `thread`.
-    pub media_alt: Vec<String>,
-    pub thread: Vec<ThreadPart>,
-    pub details: String,
-    /// Whether the page offers a newsletter sign-up (`POST /public/pages/{code}/subscribe`).
-    pub newsletter: bool,
-    pub published_at: DateTime<FixedOffset>,
-    /// Where the post is live: one per published target of the page's published posts.
-    pub links: Vec<PageLink>,
-}
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()
@@ -344,19 +299,6 @@ const MAX_REPORT_CHARS: usize = 1000;
 const REPORTS_PER_IP: i64 = 10;
 const REPORTS_PER_PAGE: i64 = 20;
 const REPORTS_PER_DAY: i64 = 200;
-
-#[derive(Deserialize, ToSchema)]
-pub struct NewReport {
-    /// `phishing`, `spam`, `illegal` or `other`.
-    pub reason: String,
-    /// What is wrong, at most 1000 characters. Optional.
-    pub message: Option<String>,
-    /// Where an answer may go. Optional.
-    pub email: Option<String>,
-    /// The Turnstile widget's token; required when `GET /auth/providers` gives a
-    /// `turnstile_site_key`, else ignored.
-    pub turnstile_token: Option<String>,
-}
 
 /// Checks a public report's reason, note and email, shared by page and wall reports: the trimmed
 /// note and the reporter's normalised address. The `Err` code is `invalid_reason`,

@@ -1,0 +1,313 @@
+//! What `admin` answers: the shapes its handlers serialise.
+use crate::http::handlers::admin::UserTeam;
+use crate::http::resources::waitlist::AdminSignup;
+use chrono::{DateTime, FixedOffset};
+use serde::Serialize;
+use std::collections::BTreeMap;
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+#[derive(Serialize, ToSchema)]
+pub struct AccountTotals {
+    pub total: i64,
+    /// Connected accounts per provider, e.g. `{"bluesky": 3}`; a provider with none is absent.
+    pub by_provider: BTreeMap<String, i64>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct WaitlistTotals {
+    pub total: i64,
+    pub verified: i64,
+    /// Invited: an admin approved the email for sign-up (`approved_at`).
+    pub approved: i64,
+    /// Approved emails that have an account.
+    pub signed_up: i64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Overview {
+    pub users: i64,
+    /// Accounts created in the last 7 days.
+    pub new_users_7d: i64,
+    pub teams: i64,
+    pub accounts: AccountTotals,
+    /// Posts per status. `scheduled`, `published` and `failed` are always there; `draft`,
+    /// `queued` and `deleted` only when a post has that status.
+    pub posts: BTreeMap<String, i64>,
+    pub waitlist: WaitlistTotals,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct AdminUser {
+    pub id: Uuid,
+    pub email: String,
+    pub name: String,
+    /// In `ADMIN_EMAILS`.
+    pub is_admin: bool,
+    pub created_at: DateTime<FixedOffset>,
+    /// When the newest session still stored began; `null` once signed out everywhere or
+    /// expired. Sign-ins are not tracked beyond that.
+    pub last_sign_in_at: Option<DateTime<FixedOffset>>,
+    /// Oldest membership first.
+    pub teams: Vec<UserTeam>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct AdminUsers {
+    /// Users matching `q`, whatever the page.
+    pub total: i64,
+    /// Newest first.
+    pub users: Vec<AdminUser>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct AdminTeam {
+    pub id: Uuid,
+    pub name: String,
+    pub created_at: DateTime<FixedOffset>,
+    pub members: i64,
+    /// Connected social accounts.
+    pub accounts: i64,
+    /// Posts of any status but `deleted`.
+    pub posts: i64,
+    /// The owner's email (the longest-standing one when there are several).
+    pub owner_email: Option<String>,
+    /// The plan id (`scheduler`, `automation`), `null` when the team never had one.
+    pub plan: Option<String>,
+    /// `trialing`, `active`, `past_due` or `canceled`.
+    pub plan_status: Option<String>,
+    /// `stripe`, or `comp` for a free plan an admin gave.
+    pub plan_provider: Option<String>,
+    /// Bytes of uploads the team keeps now (`media_uploads`, an upload in progress counting what
+    /// it may take).
+    pub storage_used: i64,
+    /// The team's upload budget in bytes: its own `storage_budget_bytes` when set, else
+    /// `TEAM_STORAGE_BYTES`. 0 is unlimited.
+    pub storage_budget: i64,
+    /// The budget an admin set for this team alone (`storage_budget_bytes`), `null` while it
+    /// uses `TEAM_STORAGE_BYTES`.
+    pub storage_budget_override: Option<i64>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct AdminTeams {
+    /// Teams matching `q`, whatever the page.
+    pub total: i64,
+    /// Newest first.
+    pub teams: Vec<AdminTeam>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Approval {
+    pub signup: AdminSignup,
+    /// `sent`: the email went out. `failed`: it did not, and the approval stands (it is not
+    /// sent again). `already_approved`: approved before, nothing was sent now.
+    pub mail: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct InvitePreview {
+    /// Verified signups not yet invited.
+    pub eligible: i64,
+    /// How many invite emails may still go out in the next 24 hours.
+    pub left_today: i64,
+    /// The oldest `count` of them, oldest first: who `POST /admin/waitlist-invites` would invite.
+    pub selected: Vec<AdminSignup>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Invited {
+    /// Approved and mailed now.
+    pub sent: u32,
+    /// The mail failed: not approved, so a later batch may try them again.
+    pub failed: u32,
+    /// Not mailed because the daily cap was reached: not approved either.
+    pub capped: u32,
+    /// Unknown, not verified or already invited: left alone, not mailed again.
+    pub skipped: u32,
+    /// The mail provider did not answer in time: the mail may or may not have gone out, so the
+    /// signup stays approved and is not mailed again. Tell them by hand.
+    pub unsure: u32,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct PageReportRow {
+    pub id: Uuid,
+    /// `page` for a public post page, `wall` for a team's public wall.
+    pub kind: String,
+    /// The target's address: the page's `code` (`/p/{code}`), or the team's address now
+    /// (`/wall/{target}`).
+    pub target: String,
+    pub team_id: Uuid,
+    pub team: String,
+    /// `phishing`, `spam`, `illegal` or `other`.
+    pub reason: String,
+    pub message: String,
+    /// The reporter's email, when given.
+    pub contact: Option<String>,
+    pub created_at: DateTime<FixedOffset>,
+    /// Reports about this target in all.
+    pub reports: i64,
+    /// Whether an admin took the page or the wall down.
+    pub taken_down: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct PageReports {
+    pub reports: Vec<PageReportRow>,
+}
+
+/// A short link as the console sees it after a change.
+#[derive(Serialize, ToSchema)]
+pub struct AdminShortLink {
+    pub code: String,
+    /// Where the link goes.
+    pub url: String,
+    pub disabled: bool,
+    /// The team's slug, else its code.
+    pub team: String,
+    pub platform: String,
+    /// Clicks counted so far, all days together.
+    pub clicks: i64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct CreditsGranted {
+    /// The team's balance of that kind now.
+    pub balance: i64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct SignupSettings {
+    /// `open`: anyone may sign up. `closed`: nobody new. `domains`: only the listed domains and
+    /// addresses. `OWNER_EMAIL`, invited emails and approved waitlist emails pass in every mode.
+    pub mode: String,
+    /// Email domains and whole email addresses, lowercase. Only mode `domains` uses them (and
+    /// `closed` on a server with no account and no `OWNER_EMAIL`, for the first sign-up).
+    pub domains: Vec<String>,
+    /// `saved` once set here, else `env`: `REGISTRATION_DISABLED` and `SIGNUP_DOMAINS` apply.
+    pub source: String,
+}
+
+/// An extra value of a social app that is kept sealed and never given back.
+#[derive(Serialize, ToSchema)]
+pub struct AppExtra {
+    /// The key to send in `extra`.
+    pub name: String,
+    pub label: String,
+    /// A value is saved here. One from the server's settings is not shown.
+    pub set: bool,
+}
+
+/// The app registered at one network, as an install uses it to connect accounts.
+#[derive(Serialize, ToSchema)]
+pub struct SocialApp {
+    /// `meta`, `threads`, `linkedin`, `x`, `tiktok`, `pinterest` or `google` (which also serves
+    /// YouTube and sign-in with Google).
+    pub provider: String,
+    pub name: String,
+    /// Accounts of this network can be connected now.
+    pub configured: bool,
+    /// `saved` (set here, replacing the server's settings), `env` (the server's environment) or
+    /// `none`.
+    pub source: String,
+    /// The app's id (shown: it is in every authorize link), when set up.
+    pub client_id: Option<String>,
+    /// A secret is in use, from either source. It is never returned.
+    pub has_secret: bool,
+    /// What the network's app form calls the id and the secret, for the page's fields.
+    pub id_label: String,
+    pub secret_label: String,
+    /// The first of `redirect_uris`: the address to paste into the network's app.
+    pub redirect_uri: String,
+    /// Every address the app must allow (Google's also lists the sign-in one).
+    pub redirect_uris: Vec<String>,
+    /// The network's developer console, where the app is made.
+    pub docs_url: String,
+    /// Optional extra values: Meta's and Threads' webhook verify token.
+    pub extra: Vec<AppExtra>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct AdminEntry {
+    pub email: String,
+    /// `env` (`ADMIN_EMAILS`), `owner` (`OWNER_EMAIL`), `saved` (named in the console) or
+    /// `first_user` (nobody is named, so the oldest account is the admin).
+    pub source: String,
+    /// Only the ones named in the console can be removed here.
+    pub removable: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct AdminList {
+    /// Every site admin now.
+    pub admins: Vec<AdminEntry>,
+    /// `first_user` while nobody is named: the admin is only the oldest account, and the console
+    /// should say so and ask for a name. `null` otherwise.
+    pub notice: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ServerSetting {
+    /// The key to save it under, such as `mail.from`.
+    pub key: String,
+    pub label: String,
+    /// What it is for and where to find it, in plain words.
+    pub help: String,
+    /// A secret is sealed and never returned: only `has_value` says one is in use.
+    pub secret: bool,
+    /// The environment variable this replaces.
+    pub env: String,
+    /// Only takes effect after the server restarts.
+    pub restart: bool,
+    /// `saved` here, `env` (the server's own settings) or `none`.
+    pub source: String,
+    pub has_value: bool,
+    /// The value, for a setting that is not a secret; `null` otherwise.
+    pub value: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ServerSettingGroup {
+    pub group: String,
+    pub label: String,
+    pub help: String,
+    /// The email group: a mail provider is set up (not the log). The AI group: the server has a
+    /// key of its own. The billing group: the running server charges for plans. The site group: Turnstile is on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub configured: Option<bool>,
+    /// The email group: `resend`, `smtp` or `log`. The storage group: `bucket` or `disk`, what
+    /// the running server uses.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// A group with settings that need a restart: they changed since the server started.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restart_pending: Option<bool>,
+    pub settings: Vec<ServerSetting>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ServerSettings {
+    pub groups: Vec<ServerSettingGroup>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct TestMailSent {
+    pub ok: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct StorageChecked {
+    pub ok: bool,
+    /// What was tried: the saved `bucket`, or the server's `disk`.
+    pub provider: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct TeamStorage {
+    /// Bytes of uploads the team keeps now (an upload in progress counts what it may take).
+    pub used: i64,
+    /// The budget in force after the change: the team's own, else `TEAM_STORAGE_BYTES`.
+    /// 0 is unlimited.
+    pub budget: i64,
+}

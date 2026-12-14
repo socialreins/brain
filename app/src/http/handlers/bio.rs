@@ -14,16 +14,15 @@ use chrono::{DateTime, FixedOffset};
 use sea_orm::{
     ConnectionTrait, DbBackend, DbErr, FromQueryResult, SqlErr, Statement, TransactionTrait,
 };
-use serde::{Deserialize, Serialize};
 use socialreins_core::{bio, team::SLUG_WINDOW_DAYS};
-use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::http::handlers::auth::{internal, Body, FromWeb};
-use crate::http::handlers::{
-    teams::InTeam,
-    waitlist::{error, Error},
-};
+use crate::http::handlers::teams::InTeam;
+use crate::http::handlers::waitlist::error;
+use crate::http::requests::bio::{BioInput, SetQuery};
+use crate::http::resources::bio::{BioLink, BioPage, PublicBio, PublicLink};
+use crate::http::resources::waitlist::Error;
 use crate::services::rate_limit::ClientIp;
 use crate::state::AppState;
 
@@ -34,36 +33,6 @@ fn reply(status: StatusCode, code: &str) -> Response {
 fn invalid(field: &str) -> Response {
     let body = serde_json::json!({"error": "invalid_bio", "field": field});
     (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
-}
-
-#[derive(Serialize, ToSchema, FromQueryResult)]
-pub struct BioLink {
-    pub id: Uuid,
-    pub label: String,
-    /// A public `https` link.
-    pub url: String,
-    /// A picture for the button (a public `https` link), or `null`.
-    pub image_url: Option<String>,
-    /// A button that is off stays in the editor and is not on the public page.
-    pub enabled: bool,
-    /// Visits through the page's redirect, all time. A count only: nothing about who.
-    pub clicks: i64,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct BioPage {
-    pub social_set_id: Uuid,
-    /// The page's address, `/l/<handle>`.
-    pub handle: String,
-    /// The brand name shown on top.
-    pub title: String,
-    pub bio: String,
-    pub avatar_url: Option<String>,
-    /// Off until the team turns it on: the public page is `404` while it is off.
-    pub enabled: bool,
-    /// In the order they show.
-    pub links: Vec<BioLink>,
-    pub updated_at: DateTime<FixedOffset>,
 }
 
 #[derive(FromQueryResult)]
@@ -129,12 +98,6 @@ async fn load(db: &impl ConnectionTrait, team: Uuid, set: Uuid) -> Result<Option
     }))
 }
 
-#[derive(Deserialize, IntoParams)]
-pub struct SetQuery {
-    /// The set whose page it is; absent: the team's default set.
-    pub social_set_id: Option<Uuid>,
-}
-
 /// The page of a set with its buttons and their click counts, or `null` before one is made.
 /// Every member.
 #[utoipa::path(get, path = "/bio", tag = "bio", params(SetQuery),
@@ -160,48 +123,6 @@ pub async fn show(
         Ok(None) => Json(Option::<BioPage>::None).into_response(),
         Err(e) => internal(e, "bio show"),
     }
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct BioLinkInput {
-    /// A button already on the page keeps its count when its `id` is sent back; any other id,
-    /// or none, makes a new one.
-    pub id: Option<Uuid>,
-    /// 1 to 80 characters on one line.
-    pub label: String,
-    /// A public `https` link of at most 2048 bytes: not `http`, not an address, not `localhost`.
-    pub url: String,
-    pub image_url: Option<String>,
-    #[serde(default = "yes")]
-    pub enabled: bool,
-}
-
-fn yes() -> bool {
-    true
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct BioInput {
-    /// A live set of the team; absent: its default set.
-    pub social_set_id: Option<Uuid>,
-    /// The address, 3 to 32 of `a-z`, `0-9` and `-`, saved in lower case. A reserved or blocked
-    /// word is `422 invalid_handle` (`reason`: `reserved`, `length`, `characters`, `blocked`);
-    /// one another page has is `409 handle_taken`.
-    pub handle: String,
-    /// The brand name, 1 to 80 characters on one line.
-    pub title: String,
-    /// A line or two about the brand, up to 300 characters.
-    #[serde(default)]
-    pub bio: String,
-    /// A public `https` picture.
-    pub avatar_url: Option<String>,
-    /// `true` puts the page on the web.
-    #[serde(default)]
-    pub enabled: bool,
-    /// At most 30, in the order they show. The whole list is replaced: a button left out is
-    /// deleted with its count.
-    #[serde(default)]
-    pub links: Vec<BioLinkInput>,
 }
 
 /// A button as saved: its id (when it has one), label, link, picture and switch.
@@ -426,26 +347,6 @@ pub async fn remove(
         Ok(false) => reply(StatusCode::NOT_FOUND, "not_found"),
         Err(e) => internal(e, "bio remove"),
     }
-}
-
-#[derive(Serialize, ToSchema, FromQueryResult)]
-pub struct PublicLink {
-    pub id: Uuid,
-    pub label: String,
-    /// Where the button goes. The page links to the redirect (`/public/bio/{handle}/go/{id}`)
-    /// so the visit is counted, and shows this only as the destination's name.
-    pub url: String,
-    pub image_url: Option<String>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct PublicBio {
-    pub handle: String,
-    pub title: String,
-    pub bio: String,
-    pub avatar_url: Option<String>,
-    /// The buttons that are on, in order.
-    pub links: Vec<PublicLink>,
 }
 
 /// A handle as the path says it: lower case, and never longer than one can be.

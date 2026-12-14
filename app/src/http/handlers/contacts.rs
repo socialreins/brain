@@ -20,20 +20,21 @@ use sea_orm::{
     ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter, QueryOrder,
     QueryResult, QuerySelect, Statement, TransactionTrait, Value,
 };
-use serde::{Deserialize, Serialize};
 use serde_json::json;
-use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::services::numbered::{ContactId, ID_PARAM};
 
 use crate::http::handlers::auth::{internal, Body, FromWeb};
 use crate::http::handlers::billing::plan_limit;
-use crate::http::handlers::inbox::{items_json, tags_of, Item};
-use crate::http::handlers::{
-    teams::{present, InTeam},
-    waitlist::{error, Error},
+use crate::http::handlers::inbox::{items_json, tags_of};
+use crate::http::handlers::teams::InTeam;
+use crate::http::handlers::waitlist::error;
+use crate::http::requests::contacts::{ContactChange, ContactImport, ContactQuery, ImportRow};
+use crate::http::resources::contacts::{
+    Contact, ContactDetail, ContactPage, ImportSummary, InvalidRow, TagCount,
 };
+use crate::http::resources::waitlist::Error;
 use crate::services::billing::{self, Limit};
 use crate::services::inbox::{self, MAX_TAGS};
 use crate::{models::inbox_items, state::AppState};
@@ -46,92 +47,6 @@ const RECENT: u64 = 20;
 /// Rows one import takes.
 const MAX_IMPORT: usize = 2000;
 const MAX_HANDLE_CHARS: usize = 100;
-
-#[derive(Serialize, ToSchema)]
-pub struct Contact {
-    pub id: Uuid,
-    /// The contact's number, unique over every team: the address web pages use. Every `{id}` of a
-    /// contact route takes it as well as `id`.
-    pub number: i64,
-    pub platform: String,
-    /// The platform's id of the person, e.g. a Bluesky DID.
-    pub external_id: String,
-    pub handle: Option<String>,
-    pub display_name: Option<String>,
-    /// Kept from an import; no inbox item sets it.
-    pub email: Option<String>,
-    pub avatar_url: Option<String>,
-    /// By name.
-    pub tags: Vec<String>,
-    pub notes: Option<String>,
-    /// Never sent a broadcast: they wrote `stop` or `unsubscribe` (`start` clears it), or a
-    /// member set it. Automations do not look at it. It is kept for the person, so it outlives
-    /// a deleted contact.
-    pub opted_out: bool,
-    /// When their oldest and newest stored inbox items came.
-    pub first_seen_at: DateTime<FixedOffset>,
-    pub last_seen_at: DateTime<FixedOffset>,
-    /// Their inbox items, of every kind.
-    pub items_count: i64,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct ContactDetail {
-    #[serde(flatten)]
-    pub contact: Contact,
-    /// Their 20 latest inbox items, newest first.
-    pub recent: Vec<Item>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct ContactPage {
-    /// Newest `last_seen_at` first.
-    pub items: Vec<Contact>,
-    /// Pass as `cursor` for the next page, as it is; `null` on the last.
-    pub next_cursor: Option<String>,
-}
-
-#[derive(Deserialize, IntoParams)]
-pub struct ContactQuery {
-    /// Case-insensitive search in the handle and display name, 1 to 100 characters after
-    /// trimming.
-    pub q: Option<String>,
-    /// Only contacts with this tag.
-    pub tag: Option<String>,
-    /// e.g. `bluesky`.
-    pub platform: Option<String>,
-    /// `next_cursor` of the previous page.
-    pub cursor: Option<String>,
-    /// Only contacts who wrote to any of these accounts (the picked set's), up to 100 account
-    /// ids, comma separated. A contact counts when it has an inbox item on one of them.
-    pub account_ids: Option<String>,
-    /// 1 to 100, default 50.
-    pub limit: Option<u64>,
-}
-
-#[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ContactChange {
-    /// At most 2000 characters; `null` or blank clears them. Absent: unchanged.
-    #[serde(default, deserialize_with = "present")]
-    #[schema(value_type = Option<String>)]
-    pub notes: Option<Option<String>>,
-    /// Replaces the set: at most 20, each 1 to 30 characters after trimming and lowercasing,
-    /// no commas or control characters. Absent: unchanged.
-    #[serde(default)]
-    pub tags: Option<Vec<String>>,
-    /// Keeps the contact out of every broadcast. Every member sets it; only owners and admins
-    /// clear it. Absent: unchanged.
-    #[serde(default)]
-    pub opted_out: Option<bool>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct TagCount {
-    pub tag: String,
-    /// Contacts of the team that have it.
-    pub count: i64,
-}
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()
@@ -499,53 +414,6 @@ pub async fn tags(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) ->
         Ok(list) => Json(list).into_response(),
         Err(e) => internal(e, "contact tags"),
     }
-}
-
-/// One row of a contacts CSV: a person without a network, so its handle is the identity.
-#[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ImportRow {
-    /// Required. Trimmed, without a leading `@`, 1 to 100 characters and no spaces: it is
-    /// matched to an existing contact's handle in any case. A row without one is `invalid`.
-    #[serde(default)]
-    pub handle: String,
-    /// Absent or blank: the contact keeps the name it has, and a new one has none.
-    pub display_name: Option<String>,
-    /// Kept on the contact; no inbox item sets it.
-    pub email: Option<String>,
-    /// Created if the team has them not: each 1 to 30 characters after trimming and
-    /// lowercasing, no commas, at most 20 with the ones the contact already has.
-    #[serde(default)]
-    pub tags: Vec<String>,
-}
-
-#[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ContactImport {
-    /// 1 to 2000 rows, in the file's order.
-    pub rows: Vec<ImportRow>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct InvalidRow {
-    /// Its place in `rows`: 1 for the first row under the header.
-    pub row: usize,
-    /// `handle_required`, `invalid_handle`, `invalid_tag` or `too_many_tags`. Nothing was
-    /// written for this row.
-    pub reason: String,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct ImportSummary {
-    /// Contacts made new.
-    pub created: usize,
-    /// Rows that matched a contact with their handle: its name took the row's, or kept its own
-    /// when the row had none, and its tags gained the row's.
-    pub updated: usize,
-    /// Rows whose handle another row of the file had already named.
-    pub skipped: usize,
-    /// Rows left out, with their numbers and why.
-    pub invalid: Vec<InvalidRow>,
 }
 
 /// `handle` trimmed and without its leading `@`, for matching; `None` when it cannot be one.

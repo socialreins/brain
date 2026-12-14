@@ -11,23 +11,16 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use laravel::prelude::*;
-use serde::Deserialize;
-use utoipa::ToSchema;
 
-use crate::{bridge::Old, http::handlers::waitlist::Error, http::reply::error, state::AppState};
+use crate::{bridge::Old, http::reply::error, http::resources::waitlist::Error, state::AppState};
 
 use crate::services::media::ImageFail;
 
+use crate::http::requests::image::ImageQuery;
 use crate::services::rate_limit::ClientIp;
 
 /// Longest URL served: brain's own media links and the author's share links stay under it.
 const MAX_URL_CHARS: usize = 2048;
-
-#[derive(Deserialize, ToSchema)]
-pub struct ImageQuery {
-    /// The image's public https URL, percent-encoded.
-    pub url: String,
-}
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()

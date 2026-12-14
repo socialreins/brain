@@ -17,16 +17,14 @@ use axum::{
 };
 use object_store::ObjectStoreExt;
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
-use serde::Serialize;
-use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::http::handlers::api_tokens::{refuses_set_token, Actor};
 use crate::http::handlers::auth::internal;
 use crate::http::handlers::library::lock;
-use crate::http::handlers::{
-    api_tokens::{refuses_set_token, Actor},
-    waitlist::{error, Error},
-};
+use crate::http::handlers::waitlist::error;
+use crate::http::resources::uploads::Upload;
+use crate::http::resources::waitlist::Error;
 use crate::services::media::{Fail, Stored, MAX_STILL_BYTES};
 use crate::state::AppState;
 
@@ -37,19 +35,6 @@ pub const MAX_UPLOADS: i64 = 200;
 pub const MAX_STORAGE_BYTES: i64 = 1 << 40;
 /// Most uploads of a team in progress at once.
 pub const MAX_IN_PROGRESS: i64 = 3;
-
-/// A stored upload.
-#[derive(Serialize, ToSchema)]
-pub struct Upload {
-    pub id: Uuid,
-    /// Brain's link to the file: put it in a post's `media` (or `cover`). It serves the file
-    /// while it is kept.
-    pub url: String,
-    /// `image/jpeg`, `image/png`, `image/webp`, `image/gif`, `video/mp4`, `video/quicktime` or
-    /// `application/pdf`, from the file's bytes.
-    pub content_type: String,
-    pub size: i64,
-}
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()

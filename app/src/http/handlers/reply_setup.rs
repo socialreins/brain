@@ -34,18 +34,20 @@ use axum::{
     Json,
 };
 use chrono::{DateTime, FixedOffset};
-use schemars::JsonSchema;
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, QueryResult, Statement};
-use serde::{Deserialize, Serialize};
-use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::http::handlers::ai_settings::{row_of, Row};
 use crate::http::handlers::auth::{internal, Body, FromWeb};
-use crate::http::handlers::{
-    teams::InTeam,
-    waitlist::{error, Error},
+use crate::http::handlers::teams::InTeam;
+use crate::http::handlers::waitlist::error;
+use crate::http::requests::reply_setup::{
+    LanguagesInput, PreviewQuery, ReplySetupInput, RuleInput,
 };
+use crate::http::resources::reply_setup::{
+    LanguageOption, LearnedOff, Limits, Preview, PreviewLine, ReplySetup, SetSummary, SetupNeeded,
+};
+use crate::http::resources::waitlist::Error;
 use crate::services::ai;
 use crate::services::reply_rules::{
     combine, recognise, Check, Kind, Languages, Layer, Learned, Level, Rule, Saved, LANGUAGE_NAMES,
@@ -288,18 +290,6 @@ pub(super) async fn team_done(db: &impl ConnectionTrait, team: Uuid) -> Result<b
         .is_some_and(|t| t.setup_at.is_some()))
 }
 
-/// The body of `409 setup_needed`.
-#[derive(Serialize, ToSchema)]
-pub struct SetupNeeded {
-    /// `setup_needed`.
-    pub error: String,
-    /// The level whose setup is missing: `team`, or `set` for a set that switched replies on
-    /// for itself.
-    pub level: Level,
-    /// The set, when `level` is `set`.
-    pub set_id: Option<Uuid>,
-}
-
 pub(super) fn setup_needed(level: Level, set: Option<Uuid>) -> Response {
     let body = SetupNeeded {
         error: "setup_needed".into(),
@@ -309,70 +299,8 @@ pub(super) fn setup_needed(level: Level, set: Option<Uuid>) -> Response {
     (StatusCode::CONFLICT, Json(body)).into_response()
 }
 
-#[derive(Serialize, ToSchema)]
-pub struct Limits {
-    /// Longest instructions one level saves, in characters.
-    pub instructions_chars: usize,
-    /// Most rules one level holds.
-    pub rules: usize,
-    /// Longest rule, in characters.
-    pub rule_chars: usize,
-    /// The languages a level may pick, with their names.
-    pub languages: Vec<LanguageOption>,
-    /// Most other languages beside the primary one.
-    pub extra_languages: usize,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct LanguageOption {
-    /// ISO 639-1 code.
-    pub code: &'static str,
-    pub name: &'static str,
-}
-
 /// The languages a level may pick and the most it may add beside its primary one.
 const MAX_EXTRA_LANGUAGES: usize = 5;
-
-/// A set with a saved level, in the team's answer.
-#[derive(Serialize, ToSchema)]
-pub struct SetSummary {
-    pub set_id: Uuid,
-    pub name: String,
-    /// `off` or `suggest` for this set alone; null follows the team.
-    pub mode: Option<String>,
-    pub setup: bool,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct ReplySetup {
-    pub level: Level,
-    /// The set, when `level` is `set`.
-    pub set_id: Option<Uuid>,
-    /// This level saved its setup. For the team: suggestions run. For a set it matters only
-    /// while the set's `mode` is `suggest`.
-    pub setup: bool,
-    pub setup_at: Option<DateTime<FixedOffset>>,
-    /// A set only: `off` or `suggest` for this set alone; null follows the team's switch.
-    pub mode: Option<String>,
-    /// Free text, up to 2000 characters; null for none.
-    pub instructions: Option<String>,
-    /// `saved`: written here. `voice` (the team only): never written, and this is the team's
-    /// voice from `/v1/team/ai` standing in, sent as before while the team learns. Null when
-    /// there are none.
-    pub instructions_from: Option<String>,
-    pub rules: Vec<Rule>,
-    /// A set only: the ids of the team rules it switched off for itself.
-    pub rules_off: Vec<Uuid>,
-    /// The primary language of replies, an ISO 639-1 code: the one a reply is written in when
-    /// the commenter's language is not one of `extra_languages`. The team: `en` until picked.
-    /// A set: null follows the team's languages.
-    pub language: Option<String>,
-    /// The other languages replies may be in, beside `language`.
-    pub extra_languages: Vec<String>,
-    /// The team only: the sets that saved a level of their own, the default set first.
-    pub sets: Vec<SetSummary>,
-    pub limits: Limits,
-}
 
 fn limits() -> Limits {
     Limits {
@@ -505,67 +433,6 @@ pub async fn show_set(
         Ok(None) => reply(StatusCode::NOT_FOUND, "not_found"),
         Err(e) => internal(e, "reply setup read"),
     }
-}
-
-fn yes() -> bool {
-    true
-}
-
-#[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RuleInput {
-    /// The id of a rule saved before, to keep it (a set switches team rules off by id);
-    /// absent for a new rule.
-    #[serde(default)]
-    pub id: Option<Uuid>,
-    /// 1 to 200 characters, one line.
-    pub text: String,
-    /// `false`: state the rule only, never check it. Absent: `true`.
-    #[serde(default = "yes")]
-    pub checked: bool,
-    /// A check set by hand, for a rule whose words name none. Leave it out to have the check
-    /// read from the words: a wording that is recognised always wins over this.
-    #[serde(default)]
-    pub check: Option<Check>,
-    /// As answered: `true` says `check` was read from the words, so it is read again and the
-    /// `check` sent along is ignored. A saved rule can be sent back as it was answered.
-    #[serde(default)]
-    pub recognised: bool,
-}
-
-#[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReplySetupInput {
-    /// Up to 2000 characters; empty or null for none.
-    #[serde(default)]
-    pub instructions: Option<String>,
-    /// Up to 30, the whole list (a rule left out is deleted).
-    #[serde(default)]
-    pub rules: Vec<RuleInput>,
-    /// "I want none": needed to save a level with no instructions and no rules.
-    #[serde(default)]
-    pub none: bool,
-    /// A set only: `off` or `suggest` for this set alone; null follows the team's switch.
-    #[serde(default)]
-    pub mode: Option<String>,
-    /// A set only: the ids of the team rules to switch off for this set. An id that is no
-    /// rule of the team is dropped.
-    #[serde(default)]
-    pub rules_off: Vec<Uuid>,
-    /// The languages replies may be in. Absent: left as they are. A set sends `primary: null`
-    /// to follow the team's languages again.
-    #[serde(default)]
-    pub languages: Option<LanguagesInput>,
-}
-
-#[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct LanguagesInput {
-    /// ISO 639-1 code of one of the listed languages. The team: null is English.
-    pub primary: Option<String>,
-    /// Up to 5 more, not the primary one.
-    #[serde(default)]
-    pub extra: Vec<String>,
 }
 
 /// The languages as they are kept: known codes only, each once, the primary one not among the
@@ -884,65 +751,6 @@ pub async fn destroy_set(
         Ok(false) => reply(StatusCode::NOT_FOUND, "not_found"),
         Err(e) => internal(e, "reply setup delete"),
     }
-}
-
-#[derive(Deserialize, IntoParams, JsonSchema)]
-pub struct PreviewQuery {
-    /// A live set of the team: the preview is the team's part with this set's on top. Absent:
-    /// the team's alone.
-    pub set: Option<Uuid>,
-}
-
-/// One part of the previewed prompt and where it comes from.
-#[derive(Serialize, ToSchema)]
-pub struct PreviewLine {
-    /// `tone`, `voice`, `instructions`, `rule` or `learned` (a learned line, the weakest
-    /// part: a set's own come before the team's).
-    pub kind: String,
-    /// `team`, `set`, or `default` for the tone of a team that wrote none.
-    pub from: String,
-    pub text: String,
-    /// A rule's id.
-    pub rule_id: Option<Uuid>,
-    /// A rule's check, when it is checked on every suggestion.
-    pub check: Option<Check>,
-    /// A learned line's id.
-    pub line_id: Option<Uuid>,
-}
-
-/// A learned line that is not in the previewed prompt because it goes against a checked rule.
-#[derive(Serialize, ToSchema)]
-pub struct LearnedOff {
-    pub line_id: Uuid,
-    /// `team` or `set`: the level the line belongs to.
-    pub from: String,
-    pub text: String,
-    /// The rule it goes against, in the team's words.
-    pub rule: String,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct Preview {
-    pub level: Level,
-    pub set_id: Option<Uuid>,
-    /// The team's part of the message a suggestion call sends, character for character: the
-    /// tone, the voice (only while it stands in for instructions) and the instructions and
-    /// rules of the team and the set.
-    pub prompt: String,
-    /// What the fixed instructions say about the team's instructions and rules, as sent;
-    /// empty when there are none.
-    pub guidance: String,
-    /// The languages replies may be in under this level, the primary one first (ISO 639-1
-    /// codes); a reply in any other is written in the first.
-    pub languages: Vec<String>,
-    /// The parts of `prompt` in order, each with the level it comes from.
-    pub lines: Vec<PreviewLine>,
-    /// The team rules this set switched off: not in the prompt.
-    pub rules_off: Vec<Rule>,
-    /// The learned lines a checked rule keeps out of the prompt. A line a person marked
-    /// wrong, and every learned line while the team's learning is off, is not sent either
-    /// and not listed here.
-    pub learned_off: Vec<LearnedOff>,
 }
 
 fn preview_of(level: Level, set: Option<Uuid>, part: &Part) -> Preview {

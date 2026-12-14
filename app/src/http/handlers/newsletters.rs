@@ -8,19 +8,17 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::{DateTime, FixedOffset};
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, QueryResult, Statement, Value};
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 use socialreins_core::token;
-use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::http::handlers::auth::{internal, Body, FromWeb};
-use crate::http::handlers::{
-    teams::InTeam,
-    waitlist::{error, Error},
-};
+use crate::http::handlers::teams::InTeam;
+use crate::http::handlers::waitlist::error;
+use crate::http::requests::newsletters::{NewsletterInput, SendInput};
+use crate::http::resources::newsletters::{Counts, Newsletter};
+use crate::http::resources::waitlist::Error;
 use crate::services::newsletters::{self, Envelope, Start};
 use crate::services::numbered::{NewsletterId, ID_PARAM};
 use crate::services::rate_limit::{daily_refund, daily_reserve};
@@ -29,59 +27,6 @@ use crate::state::AppState;
 /// Newsletters a list holds.
 // shortcut: no paging of the list; add a cursor once a team keeps more than 200.
 const LIST: i64 = 200;
-
-#[derive(Serialize, ToSchema)]
-pub struct Counts {
-    /// The recipients snapshotted at the start; 0 for a draft. What is not `sent`, `failed` or
-    /// `pending` was skipped: the person unsubscribed or was removed meanwhile, or the
-    /// newsletter was cancelled first.
-    pub total: i64,
-    pub sent: i64,
-    /// Never tried again: the mail provider refused it, or the send was cut off.
-    pub failed: i64,
-    /// Not mailed yet, the ones going out right now included.
-    pub pending: i64,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct Newsletter {
-    pub id: Uuid,
-    /// The newsletter's number, unique over every team: the address web pages use. Every `{id}` of a
-    /// newsletter route takes it as well as `id`.
-    pub number: i64,
-    pub subject: String,
-    /// Plain text: a blank line ends a paragraph, `**text**` is bold, a bare `https://`
-    /// address becomes a link. Nothing else is markup; HTML is shown as typed.
-    pub body: String,
-    /// `draft`, `sending`, `paused`, `sent` or `cancelled`.
-    pub status: String,
-    /// Only while `paused`: what the mail provider said, or that 5 sends in a row failed.
-    pub pause_reason: Option<String>,
-    /// When a test mail of this subject and body last went out; `null` after an edit.
-    pub tested_at: Option<DateTime<FixedOffset>>,
-    pub counts: Counts,
-    pub created_by: Option<Uuid>,
-    pub created_at: DateTime<FixedOffset>,
-    pub started_at: Option<DateTime<FixedOffset>>,
-    pub finished_at: Option<DateTime<FixedOffset>>,
-}
-
-#[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct NewsletterInput {
-    /// 1 to 150 characters after trimming, one line.
-    pub subject: String,
-    /// 1 to 20000 characters after trimming, at most 20 links.
-    pub body: String,
-}
-
-#[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SendInput {
-    /// How many people the sender expects to mail: the team's confirmed subscribers who did
-    /// not unsubscribe.
-    pub confirm_total: u64,
-}
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()

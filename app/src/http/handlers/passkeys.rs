@@ -13,18 +13,16 @@ use sea_orm::{
     ActiveValue::Set, ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter,
     QueryOrder, SqlErr, Statement,
 };
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Serialize};
 use serde_json::json;
 use uuid::Uuid;
-use webauthn_rs::prelude::{
-    DiscoverableAuthentication, Passkey, PasskeyRegistration, PublicKeyCredential,
-    RegisterPublicKeyCredential,
-};
+use webauthn_rs::prelude::{DiscoverableAuthentication, Passkey, PasskeyRegistration};
 
 use crate::http::handlers::auth::{
     end_other_sessions, internal, start_session, user_json, Body, CurrentUser, FromWeb,
 };
 use crate::http::handlers::waitlist::error;
+use crate::http::requests::passkeys::{LoginFinish, RegisterFinish};
 use crate::services::rate_limit::ClientIp;
 use crate::{
     models::{passkey_challenges, passkeys, users},
@@ -119,13 +117,6 @@ pub async fn register_start(
     }
 }
 
-#[derive(Deserialize)]
-pub struct RegisterFinish {
-    challenge_id: Uuid,
-    credential: RegisterPublicKeyCredential,
-    name: Option<String>,
-}
-
 /// `POST /auth/passkeys/register/finish`: verifies the new credential and stores it.
 pub async fn register_finish(
     Old(_): Old<FromWeb>,
@@ -197,12 +188,6 @@ pub async fn login_start(
         Ok(id) => Json(json!({"challenge_id": id, "options": options})).into_response(),
         Err(e) => internal(e, "passkey challenge insert"),
     }
-}
-
-#[derive(Deserialize)]
-pub struct LoginFinish {
-    challenge_id: Uuid,
-    credential: PublicKeyCredential,
 }
 
 /// `POST /auth/passkeys/login/finish`: verifies the assertion and starts a session. Every

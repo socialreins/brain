@@ -22,18 +22,20 @@ use axum::{
 };
 use chrono::{DateTime, Duration, FixedOffset, Utc};
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, QueryResult, Statement, TransactionTrait};
-use serde::{Deserialize, Serialize};
 use socialreins_core::{team::name_up_to, token};
-use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::http::handlers::api_tokens::{refuses_set_token, Actor};
 use crate::http::handlers::auth::{internal, Body};
-use crate::http::handlers::{
-    api_tokens::{refuses_set_token, Actor},
-    idempotency::IDEMPOTENCY,
-    waitlist::{error, Error},
+use crate::http::handlers::idempotency::IDEMPOTENCY;
+use crate::http::handlers::library::lock;
+use crate::http::handlers::waitlist::error;
+use crate::http::requests::review::{DecisionInput, NewLinkInput};
+use crate::http::resources::review::{
+    ClientReview, Decided, NewReviewLink, PublicReview, PublicReviewPost, ReviewLink,
+    ReviewLinkDetail, ReviewPost,
 };
-use crate::http::handlers::{library::lock, posts::ThreadPart};
+use crate::http::resources::waitlist::Error;
 use crate::services::rate_limit::ClientIp;
 use crate::state::AppState;
 
@@ -83,80 +85,6 @@ fn private(mut res: Response) -> Response {
         HeaderValue::from_static("no-referrer"),
     );
     res
-}
-
-/// The team's view of a link.
-#[derive(Serialize, ToSchema)]
-pub struct ReviewLink {
-    pub id: Uuid,
-    pub name: String,
-    pub created_by: Option<Uuid>,
-    pub created_at: DateTime<FixedOffset>,
-    pub expires_at: DateTime<FixedOffset>,
-    pub revoked_at: Option<DateTime<FixedOffset>>,
-    /// `open`, `expired` or `revoked`.
-    pub status: String,
-    /// Posts the link names.
-    pub posts: i64,
-    /// Posts the client approved as they stand now.
-    pub approved: i64,
-    /// Posts the client asked changes for, as they stand now.
-    pub changes: i64,
-}
-
-/// A link just made: the one time its token is given.
-#[derive(Serialize, ToSchema)]
-pub struct NewReviewLink {
-    pub link: ReviewLink,
-    /// 64 hex characters. The link is `<web app>/r/<token>`. Shown once; only its hash is kept.
-    pub token: String,
-}
-
-/// One post of a link, with the client's answer as the post stands now.
-#[derive(Serialize, ToSchema)]
-pub struct ReviewPost {
-    pub post_id: Uuid,
-    pub number: i64,
-    pub platform: String,
-    /// The first 200 characters of the post.
-    pub body: String,
-    pub status: String,
-    pub scheduled_at: Option<DateTime<FixedOffset>>,
-    /// `approved` or `changes`; `null` while the client has not answered, or answered an earlier
-    /// version of the post.
-    pub decision: Option<String>,
-    pub comment: Option<String>,
-    pub decided_at: Option<DateTime<FixedOffset>>,
-    /// The client answered, but the post was edited since.
-    pub stale: bool,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct ReviewLinkDetail {
-    #[serde(flatten)]
-    pub link: ReviewLink,
-    pub items: Vec<ReviewPost>,
-}
-
-/// The client's answer on a post, when it still matches the post. On every `Post`.
-#[derive(Clone, Serialize, ToSchema)]
-pub struct ClientReview {
-    /// `approved` or `changes`.
-    pub decision: String,
-    pub comment: Option<String>,
-    pub at: DateTime<FixedOffset>,
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct NewLinkInput {
-    /// What the client sees as the page's title: 1 to 60 characters.
-    #[serde(default)]
-    pub name: String,
-    /// 1 to 50 drafts or scheduled posts of the team.
-    #[serde(default)]
-    pub post_ids: Vec<Uuid>,
-    /// 1 to 90, default 14.
-    pub expires_in_days: Option<i64>,
 }
 
 fn link_of(r: &QueryResult) -> Result<ReviewLink, DbErr> {
@@ -493,37 +421,6 @@ async fn open_link(
     )))
 }
 
-/// What the client sees of one post. Nothing else of the post, its team or its accounts leaves.
-#[derive(Serialize, ToSchema)]
-pub struct PublicReviewPost {
-    /// This link's own id for the post, not the post's.
-    pub id: Uuid,
-    /// `false` once the post was published, taken down or deleted: nothing else is sent for it.
-    pub open: bool,
-    pub platform: Option<String>,
-    pub body: Option<String>,
-    pub media: Vec<String>,
-    pub media_alt: Vec<String>,
-    pub thread: Vec<ThreadPart>,
-    pub first_comment: Option<String>,
-    pub scheduled_at: Option<DateTime<FixedOffset>>,
-    /// Which version of the post this is: sent back with an answer.
-    pub version: Option<String>,
-    /// `approved` or `changes`, when the client answered this version.
-    pub decision: Option<String>,
-    pub comment: Option<String>,
-    pub decided_at: Option<DateTime<FixedOffset>>,
-    /// The client answered an earlier version, which was edited since.
-    pub changed: bool,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct PublicReview {
-    pub name: String,
-    pub expires_at: DateTime<FixedOffset>,
-    pub posts: Vec<PublicReviewPost>,
-}
-
 /// Public: the posts of a link. `404` for any token that is unknown, malformed, revoked or
 /// expired (the same answer for all). Never cached, no referrer, not indexed. `429` past 60 reads
 /// a minute for an address or 600 an hour for the link.
@@ -625,25 +522,6 @@ pub async fn public(
         ),
         Err(e) => internal(e, "review read"),
     })
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct DecisionInput {
-    /// `approved` or `changes`.
-    #[serde(default)]
-    pub decision: String,
-    /// The `version` of the post the client was looking at.
-    #[serde(default)]
-    pub version: String,
-    /// At most 1000 characters; required for `changes`.
-    pub comment: Option<String>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct Decided {
-    pub decision: String,
-    pub comment: Option<String>,
-    pub decided_at: DateTime<FixedOffset>,
 }
 
 /// A comment as saved: trimmed, empty is none, no control characters but a line break or a tab.

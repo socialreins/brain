@@ -14,16 +14,16 @@ use axum::{
 };
 use chrono::Utc;
 use sea_orm::{ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter};
-use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::http::handlers::auth::{internal, Body, FromWeb};
-use crate::http::handlers::connections::{save_account, Connection};
-use crate::http::handlers::{
-    teams::InTeam,
-    waitlist::{error, Error},
-};
+use crate::http::handlers::connections::save_account;
+use crate::http::handlers::teams::InTeam;
+use crate::http::handlers::waitlist::error;
+use crate::http::requests::telegram::{InboxSwitch, TelegramLogin};
+use crate::http::resources::connections::Connection;
+use crate::http::resources::telegram::InboxState;
+use crate::http::resources::waitlist::Error;
 use crate::services::connectors::telegram::{self, Error as TelegramError};
 use crate::services::rate_limit::{daily_refund, daily_reserve, ClientIp};
 use crate::services::telegram_inbox::{self, SwitchError};
@@ -32,17 +32,6 @@ use crate::{models::social_accounts, state::AppState};
 /// Daily cap on one user's Telegram connect attempts (`rate_limit::daily_reserve`), refused
 /// ones included: each tries a token on Telegram.
 const PER_USER: i64 = 30;
-
-/// No `Debug`: it holds the token.
-#[derive(Deserialize, ToSchema)]
-pub struct TelegramLogin {
-    /// The bot's token from @BotFather, e.g. `123456:ABC-DEF...`. Stored encrypted, never
-    /// returned.
-    pub bot_token: String,
-    /// The channel or group: its `@username` (a `t.me/username` link is fine) or its numeric
-    /// chat id, e.g. `-1001234567890`, which a private chat needs.
-    pub chat: String,
-}
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()
@@ -178,17 +167,6 @@ pub async fn connect_telegram(
         Ok((false, json)) => Json(json).into_response(),
         Err(e) => internal(e, "telegram account save"),
     }
-}
-
-#[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct InboxSwitch {
-    pub enabled: bool,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct InboxState {
-    pub enabled: bool,
 }
 
 /// Switches the Inbox on or off for a Telegram chat (decision 0045 in ArchBoss). On, Telegram is

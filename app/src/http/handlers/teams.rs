@@ -12,7 +12,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::{DateTime, Duration, FixedOffset, Utc};
+use chrono::{Duration, Utc};
 use sea_orm::{
     ActiveValue::Set, ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, DbErr,
     EntityTrait, FromQueryResult, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, SqlErr,
@@ -29,7 +29,13 @@ use uuid::Uuid;
 
 use crate::http::handlers::auth::{internal, Body, CurrentUser, FromWeb};
 use crate::http::handlers::team_slugs::RETIRE;
-use crate::http::handlers::waitlist::{error, Error, Reply};
+use crate::http::handlers::waitlist::{error, Reply};
+use crate::http::requests::teams::{
+    NamedTeam, NewInvitation, RoleChange, SwitchTeam, TeamChange, TeamName, TeamNamed,
+    UtmPreviewInput,
+};
+use crate::http::resources::teams::{Invitation, InvitationPreview, Member, Team, UtmPreview};
+use crate::http::resources::waitlist::Error;
 use crate::services::rate_limit::{daily_refund, daily_reserve, ClientIp};
 use crate::services::turnstile;
 use crate::{
@@ -49,45 +55,6 @@ const INVITES_PER_INVITER: i64 = 50;
 /// of accounts cannot reach it.
 const INVITES_PER_IP: i64 = 60;
 const INVITES_PER_DAY: i64 = 2000;
-
-#[derive(Serialize, ToSchema)]
-pub struct Team {
-    pub id: Uuid,
-    pub name: String,
-    /// The team's address in the web app (`/t/<code>/...`): 6 lowercase characters that never
-    /// change. Not a secret; it gives no access.
-    pub code: String,
-    /// An address the team chose (`PATCH /team/slug`), accepted wherever the code is; `null` when it
-    /// has none. Unlike the code it may change.
-    pub slug: Option<String>,
-    /// Posts of this team may have a public page (`PUT /posts/{id}/page`).
-    pub public_pages: bool,
-    /// Public pages offer a newsletter sign-up (`GET /subscribers`).
-    pub newsletter: bool,
-    /// Who the team's newsletters are from; `null` until set, and no newsletter is sent then.
-    pub newsletter_sender: Option<Sender>,
-    /// A member's scheduled posts wait for an owner or admin (`POST /posts/{id}/approve`).
-    pub require_approval: bool,
-    /// All of the team's automations are paused: none sends, and waiting runs end.
-    pub automations_paused: bool,
-    /// A like (or reaction) by a person on a reply this team sent answers the comment it answers.
-    /// Off by default, and a like is not a reply.
-    pub likes_answer: bool,
-    /// The web app's sidebar shows the number of waiting comments on its Comments entry. On by
-    /// default; every member reads it, owners and admins change it.
-    pub nav_counts: bool,
-    /// How often owners and admins are mailed the comments and mentions still waiting: `off`,
-    /// `daily` or `weekly` (the default for every team).
-    pub comment_digest: String,
-    /// UTM tags for the links of the team's posts; `null` until set, which is off. A post can
-    /// carry its own (`utm` of a post) over it.
-    pub utm: Option<crate::services::utm::Template>,
-    /// New posts of the team publish their links as short links with click counts
-    /// (`short_links` of a post). Off by default; a post already made keeps its own setting.
-    pub short_links: bool,
-    /// The caller's role: `owner`, `admin` or `member`.
-    pub role: String,
-}
 
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct Sender {
@@ -139,116 +106,6 @@ fn sender(input: Sender) -> Result<Sender, &'static str> {
         address: address.to_owned(),
         logo,
     })
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct Member {
-    /// The user's id.
-    pub id: Uuid,
-    pub name: String,
-    pub email: String,
-    pub role: String,
-    pub joined_at: DateTime<FixedOffset>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct Invitation {
-    pub id: Uuid,
-    pub email: String,
-    /// `admin` or `member`.
-    pub role: String,
-    /// The inviting user's id, `null` once that account is gone.
-    pub invited_by: Option<Uuid>,
-    pub expires_at: DateTime<FixedOffset>,
-    pub created_at: DateTime<FixedOffset>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct InvitationPreview {
-    pub team: String,
-    /// The invited email; only the account with this email can accept.
-    pub email: String,
-    pub role: String,
-    /// The inviting user's name, `null` once that account is gone.
-    pub invited_by: Option<String>,
-    pub expires_at: DateTime<FixedOffset>,
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct TeamName {
-    /// 1 to 60 characters after trimming, no control characters.
-    pub name: String,
-    /// The team's slug from the start, with the rules of `PATCH /team/slug`. Absent, `null` or
-    /// empty: none, and the team is at its code.
-    pub slug: Option<String>,
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct TeamChange {
-    /// 1 to 60 characters after trimming, no control characters. Absent: unchanged.
-    pub name: Option<String>,
-    /// Whether posts may have a public page. Absent: unchanged.
-    pub public_pages: Option<bool>,
-    /// Whether public pages offer a newsletter sign-up. Absent: unchanged.
-    pub newsletter: Option<bool>,
-    /// Whether a member's scheduled posts need an owner's or admin's approval before they
-    /// publish. Switching it off releases the posts still waiting. Absent: unchanged.
-    pub require_approval: Option<bool>,
-    /// Pauses (`true`) or resumes every automation of the team. Absent: unchanged.
-    pub automations_paused: Option<bool>,
-    /// Whether a like (or reaction) on a reply the team sent answers the comment it answers, as
-    /// a reply written on the network does. An answer the comment already has stays. Absent:
-    /// unchanged.
-    pub likes_answer: Option<bool>,
-    /// Whether the sidebar shows the number of waiting comments on its Comments entry. Absent:
-    /// unchanged.
-    pub nav_counts: Option<bool>,
-    /// How often owners and admins are mailed the comments and mentions still waiting: `off`,
-    /// `daily` or `weekly`. Anything else is `422 invalid_comment_digest`. Absent: unchanged.
-    pub comment_digest: Option<String>,
-    /// The team's UTM template, `on` and the defaults of `source`, `medium` and `campaign`
-    /// (saved in lower case with dashes); `null` clears it. A value no tag can carry is `422
-    /// invalid_utm` with the `field`. Absent: unchanged.
-    #[serde(default, deserialize_with = "present")]
-    #[schema(value_type = Option<crate::services::utm::Template>)]
-    pub utm: Option<Option<crate::services::utm::Template>>,
-    /// Whether new posts publish their links as short links with click counts (`short_links` of
-    /// `POST /posts`). Posts already made keep the setting they were made with. Absent:
-    /// unchanged.
-    pub short_links: Option<bool>,
-    /// Who the team's newsletters are from, with the postal address. `null` clears it. Absent:
-    /// unchanged.
-    #[serde(default, deserialize_with = "present")]
-    #[schema(value_type = Option<Sender>)]
-    pub newsletter_sender: Option<Option<Sender>>,
-}
-
-/// A field that was sent, `null` included (an absent one stays `None` through `default`).
-pub(crate) fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
-    d: D,
-) -> Result<Option<Option<T>>, D::Error> {
-    Deserialize::deserialize(d).map(Some)
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct SwitchTeam {
-    pub team_id: Uuid,
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct RoleChange {
-    /// `owner`, `admin` or `member`. Only an owner grants or takes away `owner`.
-    pub role: String,
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct NewInvitation {
-    pub email: String,
-    /// `admin` or `member`.
-    pub role: String,
-    /// The Turnstile widget's token; required when `GET /auth/providers` gives a
-    /// `turnstile_site_key`, else ignored.
-    pub turnstile_token: Option<String>,
 }
 
 fn reply(status: StatusCode, code: &str) -> Response {
@@ -467,11 +324,6 @@ pub(crate) async fn current_team(
 
 /// The header a cookie request names its team in, by code or slug.
 pub const TEAM_HEADER: &str = "x-team";
-
-#[derive(Deserialize)]
-struct NamedTeam {
-    team: Option<String>,
-}
 
 /// The team code or slug the request names: the `X-Team` header, else `?team=` (a page navigation
 /// cannot set a header). The header is only ever sent by the web app, since CORS allows it for
@@ -692,26 +544,6 @@ pub async fn show(Old(t): Old<InTeam>) -> Response {
     Json(team_json(&t.team, t.role)).into_response()
 }
 
-#[derive(Deserialize, ToSchema)]
-pub struct UtmPreviewInput {
-    /// The text to show tagged, at most 20000 characters.
-    pub text: String,
-    /// The networks to show it for (up to 12).
-    #[serde(default)]
-    pub platforms: Vec<String>,
-    /// A post's own template over the team's, as in `POST /posts`.
-    pub utm: Option<crate::services::utm::Template>,
-    /// A list of the team whose name is the campaign when no template names one.
-    pub list_id: Option<Uuid>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct UtmPreview {
-    /// The text as each network gets it when it publishes (`utm` of `PATCH /team`): tagged, or
-    /// as written where the tags are off or would not fit the network's limit.
-    pub previews: std::collections::BTreeMap<String, String>,
-}
-
 /// What a post's text looks like to each network once its links are tagged, from the team's
 /// template and the post's own, with nothing saved or sent. Every member.
 #[utoipa::path(post, path = "/team/utm-preview", tag = "teams", request_body = UtmPreviewInput,
@@ -873,13 +705,6 @@ pub async fn rename(
         Ok(team) => Json(team_json(&team, t.role)).into_response(),
         Err(e) => internal(e, "team rename"),
     }
-}
-
-/// The team a destructive call is meant for, said in the body as well as by `X-Team`.
-#[derive(Deserialize, ToSchema)]
-pub struct TeamNamed {
-    /// The code, slug (any case) or id of the team the call is meant for. Required.
-    pub team: String,
 }
 
 /// Whether `named` (a body's `team`) is the team the request landed on: its code, its slug or

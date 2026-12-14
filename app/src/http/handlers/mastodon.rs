@@ -26,6 +26,7 @@ use uuid::Uuid;
 
 use crate::http::handlers::connections::save_account;
 use crate::http::handlers::{teams::InTeam, waitlist::Reply};
+use crate::http::requests::mastodon::Start;
 use crate::services::connectors::{
     bluesky::PostError,
     mastodon::{self, Limits},
@@ -133,12 +134,6 @@ async fn client_id(app: &AppState, host: &str) -> Result<String, &'static str> {
             Err("internal")
         }
     }
-}
-
-#[derive(Deserialize)]
-pub struct Start {
-    /// The server, as the user typed it (`mastodon.social`, a link to it, or `@user@server`).
-    host: Option<String>,
 }
 
 /// `GET /connections/mastodon/redirect?host=...`: owners and admins of the current team only.

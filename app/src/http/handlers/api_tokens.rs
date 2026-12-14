@@ -11,24 +11,23 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::{DateTime, Duration, FixedOffset, Utc};
+use chrono::{Duration, Utc};
 use sea_orm::{
     ActiveValue::Set, ColumnTrait, Condition, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
     QuerySelect, TransactionTrait,
 };
-use serde::{Deserialize, Serialize};
 use socialreins_core::{
     team::{self, Role},
     token,
 };
-use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::http::handlers::auth::{internal, Body, FromWeb};
-use crate::http::handlers::{
-    teams::{InTeam, Team},
-    waitlist::{error, Error},
-};
+use crate::http::handlers::teams::InTeam;
+use crate::http::handlers::waitlist::error;
+use crate::http::requests::api_tokens::{NewToken, ValidateOnly};
+use crate::http::resources::api_tokens::{ApiToken, Me, NewTokenReply, SetRef};
+use crate::http::resources::waitlist::Error;
 use crate::{
     models::{api_tokens, social_sets, teams},
     state::AppState,
@@ -41,59 +40,6 @@ const MAX_EXPIRY_DAYS: i64 = 3650;
 const SECRET_CHARS: usize = 48;
 /// Random characters kept in `prefix_hint` after the type prefix, to tell tokens apart.
 const HINT_CHARS: usize = 4;
-
-#[derive(Serialize, ToSchema)]
-pub struct ApiToken {
-    pub id: Uuid,
-    pub name: String,
-    /// The set the token is limited to; `null` for a whole-team token.
-    pub social_set_id: Option<Uuid>,
-    /// The start of the secret, e.g. `sr_set_live_a1b2`, to tell tokens apart.
-    pub prefix_hint: String,
-    pub created_by: Option<Uuid>,
-    pub last_used_at: Option<DateTime<FixedOffset>>,
-    pub expires_at: Option<DateTime<FixedOffset>>,
-    pub created_at: DateTime<FixedOffset>,
-    /// Reads only: any `POST`, `PUT`, `PATCH` or `DELETE` (and any `/mcp` write tool) is
-    /// `403 read_only_token`.
-    pub read_only: bool,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct NewTokenReply {
-    pub token: ApiToken,
-    /// The bearer secret. Shown once, never again.
-    pub secret: String,
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct NewToken {
-    /// 1 to 60 characters after trimming.
-    pub name: String,
-    /// A live set of the current team; absent or `null` for a whole-team token.
-    pub social_set_id: Option<Uuid>,
-    /// 1 to 3650; absent or `null`: never expires.
-    pub expires_in_days: Option<i64>,
-    /// `true`: the token can only read (see `ApiToken.read_only`). Default `false`.
-    #[serde(default)]
-    pub read_only: bool,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct SetRef {
-    pub id: Uuid,
-    pub name: String,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct Me {
-    /// The team; a token acts as `admin`.
-    pub team: Team,
-    /// The set a token is limited to.
-    pub social_set: Option<SetRef>,
-    /// The token's name; `null` for a session.
-    pub token_name: Option<String>,
-}
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()
@@ -177,18 +123,6 @@ impl Actor {
             (None, None) => self.team.id,
         }
     }
-}
-
-/// `?validate_only=true` on `POST /posts` and `POST /post-groups`.
-#[derive(Deserialize, IntoParams)]
-#[into_params(parameter_in = Query)]
-pub struct ValidateOnly {
-    /// `true`: check the request and create nothing. `200` with a `Validation` listing every
-    /// problem the create would refuse (all of them, per platform), by the create's own code.
-    /// A read-only token may send it; an `Idempotency-Key` is ignored. Anything but `true` or
-    /// `false` is `422 invalid_query`.
-    #[serde(default)]
-    pub validate_only: bool,
 }
 
 /// The `validate_only` of a request's query; `None` when the query cannot be read. The routes,

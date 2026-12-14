@@ -2,32 +2,30 @@
 //! the author are copied when it is made, so a purged inbox item (`INBOX_RETENTION_DAYS`) never
 //! empties it, and `permission` records whether the person agreed to it being published again.
 //! Any member adds one; only the person who did, or an owner or admin, changes or removes it.
-use super::pages::{checked_report, NewReport};
+use super::pages::checked_report;
 use crate::bridge::{Old, OldBody};
+use crate::http::requests::pages::NewReport;
 use axum::{
     extract::{rejection::QueryRejection, Path, Query, State},
     http::{header, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::{DateTime, FixedOffset};
-use schemars::JsonSchema;
 use sea_orm::{
     ActiveValue::Set, ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter,
     QueryOrder, QuerySelect, Statement, TransactionTrait, Value,
 };
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 use socialreins_core::team::{self, Role};
-use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
+use crate::http::handlers::api_tokens::{refuses_set_token, Actor};
 use crate::http::handlers::auth::{internal, Body};
-use crate::http::handlers::{
-    api_tokens::{refuses_set_token, Actor},
-    idempotency::IDEMPOTENCY,
-    waitlist::{error, Error},
-};
+use crate::http::handlers::idempotency::IDEMPOTENCY;
+use crate::http::handlers::waitlist::error;
+use crate::http::requests::testimonials::{TestimonialChange, TestimonialInput, TestimonialQuery};
+use crate::http::resources::testimonials::{Testimonial, TestimonialPage, Wall, WallQuote};
+use crate::http::resources::waitlist::Error;
 use crate::services::connectors::bluesky;
 use crate::services::rate_limit::ClientIp;
 use crate::{
@@ -45,73 +43,6 @@ const MAX_PAGE: u64 = 100;
 const PERMISSIONS: [&str; 3] = ["not_asked", "granted", "declined"];
 /// The kinds a testimonial can come from: comments and mentions, never a DM or quiet activity.
 const KINDS: [&str; 2] = ["comment", "mention"];
-
-#[derive(Serialize, ToSchema)]
-pub struct Testimonial {
-    pub id: Uuid,
-    /// The comment or mention it was copied from; `null` once that item is gone.
-    pub inbox_item_id: Option<Uuid>,
-    pub contact_id: Option<Uuid>,
-    pub text: String,
-    pub author_name: Option<String>,
-    pub author_handle: Option<String>,
-    pub platform: Option<String>,
-    pub source_url: Option<String>,
-    /// `not_asked`, `granted` or `declined`.
-    pub permission: String,
-    /// On the team's public wall (`/wall/<team>`). Only ever true while `permission` is
-    /// `granted`.
-    pub published: bool,
-    /// When it went on the wall; `null` while it is off.
-    pub published_at: Option<DateTime<FixedOffset>>,
-    pub note: Option<String>,
-    pub created_by: Option<Uuid>,
-    pub created_at: DateTime<FixedOffset>,
-    pub updated_at: DateTime<FixedOffset>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct TestimonialPage {
-    /// Newest first.
-    pub items: Vec<Testimonial>,
-    /// Pass as `cursor` for the next page; `null` on the last.
-    pub next_cursor: Option<Uuid>,
-}
-
-#[derive(Deserialize, IntoParams, JsonSchema)]
-#[into_params(parameter_in = Query)]
-pub struct TestimonialQuery {
-    /// `next_cursor` of the previous page.
-    pub cursor: Option<Uuid>,
-    /// 1 to 100, default 50.
-    pub limit: Option<u64>,
-}
-
-#[derive(Deserialize, ToSchema, JsonSchema)]
-pub struct TestimonialInput {
-    /// The comment or mention to keep. A DM or quiet activity is `422 not_a_comment`, and one
-    /// already saved is `409 already_testimonial`.
-    pub inbox_item_id: Uuid,
-    /// The quote; absent or blank: the item's own text. Trimmed, 1 to 5000 characters.
-    pub text: Option<String>,
-    /// Trimmed, at most 1000 characters; blank is none.
-    pub note: Option<String>,
-}
-
-#[derive(Deserialize, ToSchema, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct TestimonialChange {
-    /// Trimmed, 1 to 5000 characters.
-    pub text: Option<String>,
-    /// Trimmed, at most 1000 characters; blank clears it.
-    pub note: Option<String>,
-    /// `not_asked`, `granted` or `declined`.
-    pub permission: Option<String>,
-    /// On the team's public wall. `true` needs `granted` (this request's permission or the one it
-    /// already has), else `422 not_granted`. Moving the permission away from `granted` takes it
-    /// off the wall.
-    pub published: Option<bool>,
-}
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()
@@ -419,25 +350,6 @@ pub async fn destroy(
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => internal(e, "testimonial delete"),
     }
-}
-
-/// One quote as the wall shows it: the words, who said them, the network and when it went on.
-/// Never the source link, the note, the contact or any of our ids.
-#[derive(Serialize, ToSchema)]
-pub struct WallQuote {
-    pub text: String,
-    pub author_name: Option<String>,
-    pub author_handle: Option<String>,
-    pub platform: Option<String>,
-    pub published_at: DateTime<FixedOffset>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct Wall {
-    /// The team's name.
-    pub team: String,
-    /// Newest first.
-    pub items: Vec<WallQuote>,
 }
 
 /// The most quotes one wall answers, newest first.

@@ -13,22 +13,21 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::{DateTime, FixedOffset};
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
     QuerySelect, Statement,
 };
-use serde::{Deserialize, Serialize};
 use socialreins_core::{email, token};
-use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::http::handlers::auth::{internal, FromWeb};
 use crate::http::handlers::pages;
-use crate::http::handlers::{
-    teams::InTeam,
-    waitlist::{error, rejected, Error, Status, VerifyBody},
-};
+use crate::http::handlers::teams::InTeam;
+use crate::http::handlers::waitlist::{error, rejected};
+use crate::http::requests::subscribers::{Subscribe, UnsubscribeQuery};
+use crate::http::requests::waitlist::VerifyBody;
+use crate::http::resources::subscribers::{Confirmed, Subscriber, Subscribers};
+use crate::http::resources::waitlist::{Error, Status};
 use crate::services::rate_limit::{self, daily_refund, daily_reserve, ClientIp};
 use crate::{models::subscribers, state::AppState};
 
@@ -42,43 +41,6 @@ const CONFIRMATIONS_PER_DAY: i64 = 5000;
 const CONFIRMATIONS_BUCKET: &str = "newsletter:confirm";
 /// shortcut: the list stops at the newest 5000 rows, add paging once a team has more.
 const LIST_LIMIT: u64 = 5000;
-
-#[derive(Deserialize, ToSchema)]
-pub struct Subscribe {
-    pub email: String,
-    /// The Turnstile widget's token; required when `GET /auth/providers` gives a
-    /// `turnstile_site_key`, else ignored.
-    pub turnstile_token: Option<String>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct Confirmed {
-    /// Always `verified`, also when the email already was.
-    pub status: String,
-    /// The name of the team the email is now subscribed to.
-    pub team: String,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct Subscriber {
-    pub id: Uuid,
-    pub email: String,
-    /// Whether the emailed link was confirmed. Only these should ever be mailed.
-    pub confirmed: bool,
-    pub subscribed_at: DateTime<FixedOffset>,
-    /// When the person unsubscribed, else `null`. Never mailed while set; signing up again on
-    /// a public page and confirming clears it.
-    pub unsubscribed_at: Option<DateTime<FixedOffset>>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct Subscribers {
-    /// Newest first, at most 5000.
-    pub subscribers: Vec<Subscriber>,
-    /// Every sign-up of the team, whether shown or not: the list stops at the newest 5000
-    /// (`LIST_LIMIT`), so this says what that leaves out.
-    pub total: u64,
-}
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()
@@ -288,11 +250,6 @@ pub async fn verify(
         Ok(None) => invalid(),
         Err(e) => internal(e, "newsletter verify"),
     }
-}
-
-#[derive(Deserialize)]
-pub struct UnsubscribeQuery {
-    token: Option<String>,
 }
 
 /// Unsubscribes the address a newsletter's unsubscribe link belongs to, for good until the

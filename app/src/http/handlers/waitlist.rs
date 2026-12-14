@@ -16,12 +16,14 @@ use sea_orm::{
     sea_query::Expr, ActiveValue::Set, ColumnTrait, Condition, EntityTrait, PaginatorTrait,
     QueryFilter, QueryOrder, QuerySelect,
 };
-use serde::{Deserialize, Serialize};
 use socialreins_core::token;
-use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::http::handlers::auth::{internal, CurrentUser};
+use crate::http::requests::waitlist::{AdminQuery, NameBody, NewSignup, VerifyBody};
+use crate::http::resources::waitlist::{
+    AdminSignup, AdminWaitlist, Count, Error, Joined, Status, Verified,
+};
 use crate::services::rate_limit::{self, daily_refund, daily_reserve, ClientIp};
 use crate::{models::waitlist_signups, state::AppState};
 
@@ -43,40 +45,6 @@ const CONFIRMATIONS_BUCKET: &str = "waitlist:confirm";
 const COUNT_TTL: StdDuration = StdDuration::from_secs(30);
 /// shortcut: the admin list stops at the newest 1000 signups, add paging once the list is longer.
 const ADMIN_LIST_LIMIT: u64 = 1000;
-
-#[derive(Deserialize, ToSchema)]
-pub struct NewSignup {
-    pub email: String,
-    /// Where the signup came from, e.g. `landing-hero`. At most 100 characters.
-    pub source: Option<String>,
-    /// Ignored: accepted so older clients that still send a Turnstile token keep working.
-    pub turnstile_token: Option<String>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct Status {
-    /// Always `ok`: the response never says whether the email was already on the list.
-    pub status: String,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct Joined {
-    /// Always `ok`: the response never says whether the email was already on the list.
-    pub status: String,
-    /// Lets the browser that just joined add a name with `POST /v1/waitlist/name` within an
-    /// hour. Always present and shaped the same; for an email already on the list it opens
-    /// nothing, so no one can change another person's name.
-    pub name_token: String,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct Error {
-    /// A machine-readable code. Every route may answer `invalid_json`, `invalid_body`,
-    /// `unsupported_media_type`, `payload_too_large` or `internal`; the others are per route,
-    /// e.g. `invalid_email`, `invalid_source`, `invalid_query`, `rate_limited`, `unauthorized`, `forbidden`,
-    /// `forbidden_origin`, `not_found`, and `captcha_failed` or `captcha_unavailable` on `/contact`.
-    pub error: String,
-}
 
 // Brain's JSON answers live in `http::reply` (decision 0051); the controllers not moved yet reach them from here.
 pub(crate) use crate::http::reply::{error, rejected, Reply};
@@ -273,18 +241,6 @@ async fn unclaim(app: &AppState, secret: &str) {
     }
 }
 
-#[derive(Deserialize, ToSchema)]
-pub struct VerifyBody {
-    /// The `token` query parameter of the emailed link.
-    pub token: Option<String>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct Verified {
-    /// Always `verified`, also when the email already was.
-    pub status: String,
-}
-
 /// Confirms an email with the token from its confirmation link, which opens
 /// `{WEB_URL}/waitlist/verify?token=...`; the web page posts it here, so a mail scanner that
 /// opens the link changes nothing. The first call sets `verified_at`, later ones keep it.
@@ -330,14 +286,6 @@ pub async fn verify(
             error(StatusCode::INTERNAL_SERVER_ERROR, "internal")
         }
     }
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct NameBody {
-    /// The `name_token` `POST /v1/waitlist` answered.
-    pub token: Option<String>,
-    /// 1 to 80 characters after trimming, no control, invisible or direction-changing characters.
-    pub name: Option<String>,
 }
 
 /// Adds the name of the signup that just joined, with the `name_token` its join answered, within
@@ -403,12 +351,6 @@ fn clean_name(name: &str) -> Option<String> {
     ((1..=MAX_NAME_LEN).contains(&len) && !name.chars().any(hidden)).then(|| name.to_owned())
 }
 
-#[derive(Serialize, ToSchema)]
-pub struct Count {
-    /// Every signup, verified or not. Up to 30 seconds old.
-    pub count: u64,
-}
-
 /// The number of signups (verified or not), for the landing page. Cached in memory for 30 seconds.
 #[utoipa::path(get, path = "/waitlist/count", tag = "waitlist",
     responses((status = 200, body = Count), (status = 500, body = Error)))]
@@ -434,29 +376,6 @@ pub async fn counted(app: &AppState) -> Result<u64, sea_orm::DbErr> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((Instant::now(), n));
     Ok(n)
-}
-
-#[derive(Deserialize, IntoParams)]
-pub struct AdminQuery {
-    /// Only verified (`true`) or unverified (`false`) signups; both when absent.
-    pub verified: Option<bool>,
-    /// Only signups whose email contains this, in any case.
-    pub q: Option<String>,
-    /// `true` leaves out unverified, unapproved signups older than 30 days.
-    pub hide_stale: Option<bool>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct AdminSignup {
-    pub id: Uuid,
-    pub email: String,
-    pub source: Option<String>,
-    /// What the person asked to be called, if they said.
-    pub name: Option<String>,
-    pub created_at: DateTime<FixedOffset>,
-    pub verified_at: Option<DateTime<FixedOffset>>,
-    /// When an admin approved the email for sign-up.
-    pub approved_at: Option<DateTime<FixedOffset>>,
 }
 
 impl From<waitlist_signups::Model> for AdminSignup {
@@ -491,19 +410,6 @@ pub(crate) async fn approved(app: &AppState, email: &str) -> Result<bool, sea_or
         .count(&app.db)
         .await?;
     Ok(found > 0)
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct AdminWaitlist {
-    /// Every signup, whatever the filter.
-    pub total: u64,
-    /// Verified signups, whatever the filter.
-    pub verified: u64,
-    /// Signups matching the current filters and search, whether shown or not: the table holds
-    /// the newest 1000 (`ADMIN_LIST_LIMIT`), so this says what that leaves out.
-    pub matched: u64,
-    /// Newest first, at most 1000.
-    pub signups: Vec<AdminSignup>,
 }
 
 /// Whether `email` is a site admin (`admins.rs`): in `ADMIN_EMAILS`, `OWNER_EMAIL` or named in the

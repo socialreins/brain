@@ -8,18 +8,15 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::{DateTime, FixedOffset};
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, FromQueryResult, Statement};
-use serde::Serialize;
 use socialreins_core::{bio, short};
-use utoipa::ToSchema;
 
+use crate::http::handlers::api_tokens::Actor;
 use crate::http::handlers::auth::internal;
 use crate::http::handlers::posts::{self, PostId, ID_PARAM};
-use crate::http::handlers::{
-    api_tokens::Actor,
-    waitlist::{error, Error},
-};
+use crate::http::handlers::waitlist::error;
+use crate::http::resources::short_links::{Destination, ShortLink, ShortLinks};
+use crate::http::resources::waitlist::Error;
 use crate::services::rate_limit::ClientIp;
 use crate::services::short_links::VISITOR_AGENT;
 use crate::state::AppState;
@@ -30,14 +27,6 @@ fn reply(status: StatusCode, code: &str) -> Response {
 
 fn sql(text: &str, values: Vec<sea_orm::Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, text, values)
-}
-
-/// Where a short link goes.
-#[derive(Serialize, ToSchema)]
-pub struct Destination {
-    /// The link the post was written with (with its UTM tags when the post has them): an
-    /// `http://` or `https://` address to redirect the visitor to.
-    pub url: String,
 }
 
 /// The destination and, when `$2`, the day's count, in one statement: a link switched off a
@@ -122,28 +111,6 @@ async fn found(app: &AppState, headers: &HeaderMap, code: &str) -> Response {
         return reply(StatusCode::GONE, "gone");
     }
     Json(Destination { url }).into_response()
-}
-
-/// One short link of a post.
-#[derive(Serialize, ToSchema, FromQueryResult)]
-pub struct ShortLink {
-    /// The 7 characters after `/l/`.
-    pub code: String,
-    /// The short link as it went out, `<site>/l/<code>`.
-    pub short_url: String,
-    /// Where it goes.
-    pub url: String,
-    /// Clicks, all days together; crawlers and link previews are not counted.
-    pub clicks: i64,
-    /// An admin switched the link off: it answers "gone" and counts nothing.
-    pub disabled: bool,
-    pub created_at: DateTime<FixedOffset>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct ShortLinks {
-    /// The post's short links, in the order they were made; empty for a post without any.
-    pub links: Vec<ShortLink>,
 }
 
 /// A post's short links with their clicks. They are made when the post publishes, so a draft

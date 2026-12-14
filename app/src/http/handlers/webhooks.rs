@@ -2,48 +2,19 @@
 //! delete and test it with a session. The signing secret is answered once, when it is made.
 use crate::bridge::{Old, OldBody};
 use axum::{extract::State, http::StatusCode, response::IntoResponse, response::Response, Json};
-use chrono::{DateTime, FixedOffset, Utc};
+use chrono::Utc;
 use sea_orm::{ConnectionTrait, DbBackend, QueryResult, Statement};
-use serde::{Deserialize, Serialize};
 use serde_json::json;
-use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::http::handlers::auth::{internal, Body, FromWeb};
-use crate::http::handlers::{
-    teams::InTeam,
-    waitlist::{error, Error},
-};
+use crate::http::handlers::teams::InTeam;
+use crate::http::handlers::waitlist::error;
+use crate::http::requests::webhooks::WebhookInput;
+use crate::http::resources::waitlist::Error;
+use crate::http::resources::webhooks::{NewWebhookReply, PingReply, Webhook};
 use crate::services::webhooks::new_secret;
 use crate::state::AppState;
-
-#[derive(Serialize, ToSchema)]
-pub struct Webhook {
-    pub url: String,
-    pub created_at: DateTime<FixedOffset>,
-    pub updated_at: DateTime<FixedOffset>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct NewWebhookReply {
-    pub webhook: Webhook,
-    /// The signing secret. Shown once, never again.
-    pub secret: String,
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct WebhookInput {
-    /// A public `https://` URL, at most 2000 characters, without credentials.
-    pub url: String,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct PingReply {
-    /// The receiver's HTTP status; `null` when it was not reached.
-    pub status: Option<u16>,
-    /// `blocked_address`, `timeout` or `unreachable` when it was not reached.
-    pub error: Option<String>,
-}
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()

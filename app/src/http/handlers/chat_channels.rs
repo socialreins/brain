@@ -8,70 +8,18 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::{DateTime, FixedOffset};
 use sea_orm::{ConnectionTrait, DbBackend, QueryResult, Statement};
-use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::http::handlers::auth::{internal, Body, FromWeb};
-use crate::http::handlers::{
-    teams::InTeam,
-    waitlist::{error, Error},
-};
+use crate::http::handlers::teams::InTeam;
+use crate::http::handlers::waitlist::error;
+use crate::http::requests::chat_channels::{ChannelPatch, NewChannel};
+use crate::http::resources::chat_channels::{ChannelTest, ChatChannel};
+use crate::http::resources::waitlist::Error;
 use crate::services::chat::{self, EVENTS, MAX_CHANNELS};
 use crate::services::webhooks::MAX_URL_CHARS;
 use crate::state::AppState;
-
-#[derive(Serialize, ToSchema)]
-pub struct ChatChannel {
-    pub id: Uuid,
-    /// `slack` or `discord`.
-    pub kind: String,
-    pub name: String,
-    /// The webhook URL's host, e.g. `hooks.slack.com`. The URL itself is never answered.
-    pub host: String,
-    /// The last 4 characters of the URL.
-    pub last4: String,
-    /// What it posts: `post_failed`, `post_published`, `account_reconnect`,
-    /// `approval_requested`, `approval_decided`, `inbox_digest`.
-    pub events: Vec<String>,
-    /// Whether a comment digest and an approval note carry a short snippet.
-    pub snippets: bool,
-    /// The platform said the webhook no longer exists (`404` or `410`): nothing is sent until a
-    /// test message works again, or the channel is removed and added anew.
-    pub needs_reconnect: bool,
-    pub created_at: DateTime<FixedOffset>,
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct NewChannel {
-    /// `slack` (a `https://hooks.slack.com/services/...` URL) or `discord` (a
-    /// `https://discord.com/api/webhooks/...` URL).
-    pub kind: String,
-    /// A label for the list, 1 to 60 characters.
-    pub name: String,
-    /// The channel's incoming webhook URL, at most 2000 characters.
-    pub url: String,
-    pub events: Vec<String>,
-    #[serde(default)]
-    pub snippets: bool,
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct ChannelPatch {
-    pub name: Option<String>,
-    pub events: Option<Vec<String>>,
-    pub snippets: Option<bool>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct ChannelTest {
-    /// The platform's HTTP status; `null` when it was not reached.
-    pub status: Option<u16>,
-    /// `blocked_address`, `timeout` or `unreachable` when it was not reached.
-    pub error: Option<String>,
-}
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()

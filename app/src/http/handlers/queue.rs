@@ -21,11 +21,12 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::http::handlers::api_tokens::Actor;
 use crate::http::handlers::auth::{internal, Body};
-use crate::http::handlers::{
-    api_tokens::Actor,
-    waitlist::{error, Error},
-};
+use crate::http::handlers::waitlist::error;
+use crate::http::requests::queue::QueueInput;
+use crate::http::resources::queue::Queue;
+use crate::http::resources::waitlist::Error;
 use crate::{
     models::{posts, queue_schedules, social_sets},
     state::AppState,
@@ -57,29 +58,6 @@ pub struct Slot {
     /// `primary` when absent.
     #[serde(default)]
     pub kind: SlotKind,
-}
-
-#[derive(Deserialize, ToSchema, JsonSchema)]
-pub struct QueueInput {
-    /// An IANA zone such as `Asia/Dhaka`; absent means `UTC`.
-    pub time_zone: Option<String>,
-    /// At most 50, each weekday and time once.
-    #[serde(default)]
-    pub slots: Vec<Slot>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct Queue {
-    pub time_zone: String,
-    /// By weekday, then time.
-    pub slots: Vec<Slot>,
-    /// The next 10 slot times, of either kind, that are in the future and hold no scheduled post
-    /// of the set.
-    pub next: Vec<DateTime<Utc>>,
-    /// Like `next`, for the primary slots only.
-    pub next_primary: Vec<DateTime<Utc>>,
-    /// Like `next`, for the secondary slots only.
-    pub next_secondary: Vec<DateTime<Utc>>,
 }
 
 fn reply(status: StatusCode, code: &str) -> Response {

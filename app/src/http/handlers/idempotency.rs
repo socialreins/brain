@@ -19,19 +19,18 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::{DateTime, FixedOffset};
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
-use serde::Serialize;
 use socialreins_core::token;
 use tracing::Instrument;
-use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::http::handlers::auth::internal;
-use crate::http::handlers::{
-    api_tokens::{bearer_secret, find_live, limited, read_only_token, validates_only, Actor},
-    waitlist::{error, Error},
+use crate::http::handlers::api_tokens::{
+    bearer_secret, find_live, limited, read_only_token, validates_only, Actor,
 };
+use crate::http::handlers::auth::internal;
+use crate::http::handlers::waitlist::error;
+use crate::http::resources::idempotency::Record;
+use crate::http::resources::waitlist::Error;
 use crate::{models::api_tokens, state::AppState};
 
 /// The `Idempotency-Key` header, as every `/v1` write documents it.
@@ -298,27 +297,6 @@ async fn forget(app: &AppState, team: Uuid, key: &str) {
     if let Err(e) = app.db.execute_raw(gone).await {
         tracing::warn!(error = %e, "idempotency key not dropped");
     }
-}
-
-/// What an `Idempotency-Key` stored.
-#[derive(Serialize, ToSchema)]
-pub struct Record {
-    pub key: String,
-    pub method: String,
-    /// Relative to the `/v1` server URL, e.g. `/posts`.
-    pub path: String,
-    /// `done` once the answer is stored; `in_progress` while the first request runs (or was lost
-    /// to a crash, which a retry with the same key then runs again after 10 minutes).
-    pub status: String,
-    /// The stored HTTP status; `null` while `in_progress`.
-    pub response_status: Option<u16>,
-    /// The stored JSON body, e.g. the created post or post group with its ids; `null` while
-    /// `in_progress`, or when the answer had no JSON body (a `204`).
-    #[schema(value_type = Option<Object>)]
-    pub response_body: Option<serde_json::Value>,
-    pub created_at: DateTime<FixedOffset>,
-    /// When the key is forgotten, 30 days after `created_at`.
-    pub expires_at: DateTime<FixedOffset>,
 }
 
 /// What `Idempotency-Key` `key` made, for a caller that lost the response (even days later,

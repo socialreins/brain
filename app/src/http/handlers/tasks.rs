@@ -9,25 +9,23 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::{DateTime, Duration, FixedOffset, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
 use chrono_tz::Tz;
-use schemars::JsonSchema;
 use sea_orm::{
     ActiveValue::Set, ColumnTrait, Condition, ConnectionTrait, DbBackend, EntityTrait, QueryFilter,
     QueryOrder, QuerySelect, Statement, TransactionTrait,
 };
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 use socialreins_core::team::Role;
-use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
+use crate::http::handlers::api_tokens::{refuses_set_token, Actor};
 use crate::http::handlers::auth::{internal, Body};
-use crate::http::handlers::{
-    api_tokens::{refuses_set_token, Actor},
-    idempotency::IDEMPOTENCY,
-    waitlist::{error, Error},
-};
+use crate::http::handlers::idempotency::IDEMPOTENCY;
+use crate::http::handlers::waitlist::error;
+use crate::http::requests::tasks::{CountsQuery, TaskChange, TaskInput, TaskQuery};
+use crate::http::resources::tasks::{Task, TaskCounts, TaskPage};
+use crate::http::resources::waitlist::Error;
 use crate::{
     models::{inbox_items, posts, tasks, team_user},
     state::AppState,
@@ -44,109 +42,6 @@ const STATUSES: [&str; 2] = ["open", "done"];
 /// The due filters, as the web page's chips and the API's own words.
 const DUES: [&str; 4] = ["overdue", "today", "week", "none"];
 const ORDERS: [&str; 2] = ["due", "newest"];
-
-#[derive(Serialize, ToSchema)]
-pub struct Task {
-    pub id: Uuid,
-    pub title: String,
-    pub notes: Option<String>,
-    /// `open` or `done`.
-    pub status: String,
-    /// A member of the team; `null` for nobody, or one who has since left.
-    pub assignee_id: Option<Uuid>,
-    pub due_at: Option<DateTime<FixedOffset>>,
-    /// The comment or message it came from; `null` once that item is gone.
-    pub inbox_item_id: Option<Uuid>,
-    /// The post it came from; `null` once that post is gone.
-    pub post_id: Option<Uuid>,
-    pub created_by: Option<Uuid>,
-    pub created_at: DateTime<FixedOffset>,
-    pub updated_at: DateTime<FixedOffset>,
-    /// When it was completed; `null` while it is open.
-    pub completed_at: Option<DateTime<FixedOffset>>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct TaskPage {
-    /// Due first, unless `order=newest`.
-    pub items: Vec<Task>,
-    /// Pass as `cursor` for the next page; `null` on the last.
-    pub next_cursor: Option<Uuid>,
-}
-
-/// What the Tasks chips count, in one answer. Each number is the length of the list its chip
-/// opens: the same filters, the same day boundaries, the same reader's zone.
-#[derive(Serialize, ToSchema)]
-pub struct TaskCounts {
-    /// Open tasks, the chip's own list.
-    pub open: i64,
-    pub done: i64,
-    /// Open and past its due time.
-    pub overdue: i64,
-    /// Open, due on the reader's today; counted in `tz`, UTC without it.
-    pub due_today: i64,
-    /// Open and given to the reader; `0` for a token, which is no person.
-    pub mine_open: i64,
-}
-
-#[derive(Deserialize, IntoParams, JsonSchema)]
-#[into_params(parameter_in = Query)]
-pub struct CountsQuery {
-    /// The IANA zone today is counted in, for example `Europe/Berlin`. UTC without it.
-    pub tz: Option<String>,
-}
-
-#[derive(Deserialize, IntoParams, JsonSchema)]
-#[into_params(parameter_in = Query)]
-pub struct TaskQuery {
-    /// `open` (default), `done` or `all`.
-    pub status: Option<String>,
-    /// A member's id, or `me`.
-    pub assignee: Option<String>,
-    /// `overdue` (past its due time), `today`, `week` (the next 7 days) or `none` (no due date).
-    /// Today and week are the days of `tz`, UTC without it.
-    pub due: Option<String>,
-    /// `due` (default: due first, the undated last) or `newest`.
-    pub order: Option<String>,
-    /// The IANA zone the due filters count days in, for example `Europe/Berlin`.
-    pub tz: Option<String>,
-    /// `next_cursor` of the previous page.
-    pub cursor: Option<Uuid>,
-    /// 1 to 100, default 50.
-    pub limit: Option<u64>,
-}
-
-#[derive(Deserialize, ToSchema, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct TaskInput {
-    /// Trimmed, 1 to 200 characters.
-    pub title: String,
-    /// Trimmed, at most 5000 characters; blank is none.
-    pub notes: Option<String>,
-    /// A member of the team, else `422 invalid_assignee`.
-    pub assignee_id: Option<Uuid>,
-    /// When it is due, an RFC 3339 time. Sent by the web app as the end of the chosen day.
-    pub due_at: Option<DateTime<FixedOffset>>,
-    /// The comment or message it came from; one of another team's is `404 not_found`.
-    pub inbox_item_id: Option<Uuid>,
-    /// The post it came from; one of another team's is `404 not_found`.
-    pub post_id: Option<Uuid>,
-}
-
-#[derive(Deserialize, ToSchema, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct TaskChange {
-    /// Trimmed, 1 to 200 characters.
-    pub title: Option<String>,
-    /// Trimmed, at most 5000 characters; blank or `null` clears it.
-    pub notes: Option<Option<String>>,
-    /// A member of the team, else `422 invalid_assignee`; `null` unassigns it.
-    pub assignee_id: Option<Option<Uuid>>,
-    /// An RFC 3339 time, or `null` to take the due date away.
-    pub due_at: Option<Option<DateTime<FixedOffset>>>,
-    /// `open` or `done`. `done` sets `completed_at`; `open` clears it.
-    pub status: Option<String>,
-}
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()

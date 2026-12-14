@@ -9,24 +9,22 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::{DateTime, FixedOffset, Utc};
-use schemars::JsonSchema;
+use chrono::Utc;
 use sea_orm::{
     ActiveValue::Set, ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, PaginatorTrait,
     QueryFilter, QueryOrder, Statement, TransactionTrait,
 };
-use serde::{Deserialize, Serialize};
 use serde_json::json;
-use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::http::handlers::api_tokens::Actor;
 use crate::http::handlers::auth::{internal, Body};
+use crate::http::handlers::idempotency::IDEMPOTENCY;
 use crate::http::handlers::posts::accounts_in;
-use crate::http::handlers::{
-    api_tokens::Actor,
-    idempotency::IDEMPOTENCY,
-    waitlist::{error, Error},
-};
+use crate::http::handlers::waitlist::error;
+use crate::http::requests::feeds::FeedInput;
+use crate::http::resources::feeds::Feed;
+use crate::http::resources::waitlist::Error;
 use crate::services::feeds::{self as reader, Item};
 use crate::services::publish;
 use crate::{
@@ -39,56 +37,6 @@ pub const MAX_FEEDS: u64 = 20;
 const MAX_URL: usize = 2048;
 const MAX_TEMPLATE: usize = 2000;
 const DEFAULT_TEMPLATE: &str = "{title}\n{link}";
-
-#[derive(Serialize, ToSchema)]
-pub struct Feed {
-    pub id: Uuid,
-    pub url: String,
-    pub social_set_id: Uuid,
-    /// The platforms each new item is posted to.
-    pub platforms: Vec<String>,
-    pub template: String,
-    /// `draft`, `queue` or `now`.
-    pub mode: String,
-    /// `false`: not checked. Set by `PUT`, and by brain after 10 failed checks in a row.
-    pub active: bool,
-    pub last_checked_at: Option<DateTime<FixedOffset>>,
-    /// Why the last check failed, or what it could not post; `null` when all went well.
-    pub last_error: Option<String>,
-    /// Items the feed has made posts of.
-    pub items_posted: i32,
-    pub created_at: DateTime<FixedOffset>,
-}
-
-#[derive(Deserialize, ToSchema, JsonSchema)]
-pub struct FeedInput {
-    /// Required: a public `https://` URL of an RSS 2.0 or Atom feed, at most 2048 characters,
-    /// with no user or password in it.
-    #[serde(default)]
-    pub url: String,
-    /// Required: a live set of the team; a set token's own.
-    pub social_set_id: Option<Uuid>,
-    /// Required, not empty: platforms the set has an account for. `tiktok`, `youtube` and `pinterest` are
-    /// `422 platform_not_supported` (an item has no video or image).
-    #[serde(default)]
-    pub platforms: Vec<String>,
-    /// Each post's text, 1 to 2000 characters, default `{title}\n{link}`. `{title}`, `{link}`
-    /// and `{summary}` (the item's description as plain text, at most 300 characters) are
-    /// filled in per item; over a platform's limit the summary is cut first, then the title,
-    /// never the link.
-    pub template: Option<String>,
-    /// Required: `draft` (posts wait as drafts), `queue` (the set's next free queue slot, a
-    /// draft when the queue has none) or `now` (published by the next scheduler round).
-    #[serde(default)]
-    pub mode: String,
-    /// `PUT` only, default unchanged: `false` stops the checks, `true` starts them again.
-    pub active: Option<bool>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-pub struct FeedId {
-    pub id: Uuid,
-}
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()

@@ -20,13 +20,12 @@ use sea_orm::{
 };
 use uuid::Uuid;
 
+use crate::http::handlers::api_tokens::Actor;
 use crate::http::handlers::auth::internal;
 use crate::http::handlers::connections::save_account;
-use crate::http::handlers::{
-    api_tokens::Actor,
-    teams::InTeam,
-    waitlist::{error, Error, Reply},
-};
+use crate::http::handlers::teams::InTeam;
+use crate::http::handlers::waitlist::{error, Reply};
+use crate::http::resources::waitlist::Error;
 use crate::services::connectors::{
     bluesky::PostError,
     tiktok::{Creator, Profile, Token},

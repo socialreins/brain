@@ -23,6 +23,7 @@ use uuid::Uuid;
 
 use crate::http::handlers::connections::save_account;
 use crate::http::handlers::{teams::InTeam, waitlist::Reply};
+use crate::http::requests::x::Start;
 use crate::services::connectors::{
     bluesky::PostError,
     x::{Profile, Token},
@@ -46,12 +47,6 @@ fn seal(app: &AppState, secret: &str) -> String {
 fn unseal_str(app: &AppState, sealed: &str) -> Option<String> {
     let bytes = URL_SAFE_NO_PAD.decode(sealed).ok()?;
     String::from_utf8(app.cipher.decrypt(&bytes)?).ok()
-}
-
-#[derive(serde::Deserialize)]
-pub struct Start {
-    /// `1`: also ask for the inbox's DM, like and hide permissions.
-    inbox: Option<String>,
 }
 
 /// `GET /connections/x/redirect`: owners and admins of the current team only. `?inbox=1` also

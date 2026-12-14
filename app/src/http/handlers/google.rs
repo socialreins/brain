@@ -19,7 +19,6 @@ use sea_orm::{
     ActiveValue::Set, ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter,
     SqlErr, Statement,
 };
-use serde::Deserialize;
 use serde_json::json;
 use socialreins_core::{email, oauth, team, token};
 
@@ -28,6 +27,7 @@ use crate::http::handlers::auth::{
     user_for_sign_in,
 };
 use crate::http::handlers::waitlist::{self, error};
+use crate::http::requests::google::{Callback, Start};
 use crate::services::connectors::google::Identity;
 use crate::services::rate_limit::ClientIp;
 use crate::{models::users, state::AppState};
@@ -61,13 +61,6 @@ pub async fn providers(Old(State(app)): Old<State<AppState>>) -> Json<serde_json
         "signup": signup,
         "mail": app.settings.mail_provider() != "log",
     }))
-}
-
-#[derive(Deserialize)]
-pub struct Start {
-    next: Option<String>,
-    /// `login`: only sign in to an existing account, never create one.
-    mode: Option<String>,
 }
 
 /// `GET /auth/google/start?next=/path`: `next` must be a path on the web app, else `/app`.
@@ -118,12 +111,6 @@ pub async fn start(
     let max_age = Duration::minutes(STATE_MINUTES).num_seconds();
     let cookie = named_cookie(&app, STATE_COOKIE, COOKIE_PATH, &state, max_age);
     ([(header::SET_COOKIE, cookie)], Redirect::to(&url)).into_response()
-}
-
-#[derive(Deserialize)]
-pub struct Callback {
-    code: Option<String>,
-    state: Option<String>,
 }
 
 /// The attempt stored for `state`, deleted as it is read, so it works once.

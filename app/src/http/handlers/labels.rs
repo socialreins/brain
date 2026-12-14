@@ -16,24 +16,22 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use schemars::JsonSchema;
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, QueryResult, Statement, TransactionTrait};
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 use socialreins_core::team::name_up_to;
-use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::http::handlers::api_tokens::{refuses_set_token, Actor};
 use crate::http::handlers::auth::{internal, Body};
-use crate::http::handlers::{
-    api_tokens::{refuses_set_token, Actor},
-    idempotency::IDEMPOTENCY,
-    waitlist::{error, Error},
-};
+use crate::http::handlers::idempotency::IDEMPOTENCY;
+use crate::http::handlers::waitlist::error;
 use crate::http::handlers::{
     library::lock,
     posts::{find, one_json, PostId, ID_PARAM},
 };
+use crate::http::requests::labels::{LabelInput, PostLabels};
+use crate::http::resources::labels::Label;
+use crate::http::resources::waitlist::Error;
 use crate::state::AppState;
 
 /// Most labels a team keeps.
@@ -45,34 +43,6 @@ const MAX_NAME: usize = 30;
 const COLORS: [&str; 8] = [
     "gray", "red", "orange", "yellow", "green", "teal", "blue", "purple",
 ];
-
-/// A label, as the team's list and every post carry it.
-#[derive(Clone, Serialize, ToSchema)]
-pub struct Label {
-    pub id: Uuid,
-    /// 1 to 30 characters, unique in the team ignoring case.
-    pub name: String,
-    /// `gray`, `red`, `orange`, `yellow`, `green`, `teal`, `blue` or `purple`.
-    pub color: String,
-}
-
-#[derive(Deserialize, ToSchema, JsonSchema)]
-pub struct LabelInput {
-    /// Required: trimmed, 1 to 30 characters, no control characters.
-    #[serde(default)]
-    pub name: String,
-    /// One of `gray` (the default), `red`, `orange`, `yellow`, `green`, `teal`, `blue` or
-    /// `purple`.
-    pub color: Option<String>,
-}
-
-#[derive(Deserialize, ToSchema, JsonSchema)]
-pub struct PostLabels {
-    /// Every label the post carries from now on: up to 10 labels of the team, each once. `[]`
-    /// takes them all off.
-    #[serde(default)]
-    pub label_ids: Vec<Uuid>,
-}
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()
@@ -371,7 +341,7 @@ pub async fn destroy(
 #[utoipa::path(put, path = "/posts/{id}/labels", tag = "labels",
     security(("session" = []), ("api_token" = [])), request_body = PostLabels,
     params(("id" = String, Path, description = ID_PARAM), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
-    responses((status = 200, body = crate::http::handlers::posts::Post), (status = 401, body = Error),
+    responses((status = 200, body = crate::http::resources::posts::Post), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
 pub async fn put_post_labels(
     Old(State(app)): Old<State<AppState>>,
