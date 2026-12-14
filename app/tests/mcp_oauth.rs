@@ -1,9 +1,10 @@
 //! MCP sign-in with OAuth (`mcp::oauth`) against a real Postgres at `DATABASE_URL` (see README).
+#[path = "support/sql.rs"]
+mod sql;
 use app::{config::Config, connect, state::AppState};
 use axum_test::TestServer;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::{Duration, Utc};
-use sea_orm::{ActiveValue::Set, ConnectionTrait, DatabaseConnection, EntityTrait};
+use sea_orm::{ConnectionTrait, DatabaseConnection};
 use serde_json::{json, Value};
 use serial_test::serial;
 use socialreins_core::token;
@@ -22,16 +23,7 @@ async fn server() -> (TestServer, DatabaseConnection) {
 async fn signed_in(s: &TestServer, db: &DatabaseConnection) -> String {
     let email = format!("{}@example.com", uuid::Uuid::now_v7().simple());
     let secret = token::new();
-    let row = app::models::magic_links::ActiveModel {
-        token_hash: Set(token::hash(&secret)),
-        email: Set(email),
-        expires_at: Set((Utc::now() + Duration::minutes(15)).fixed_offset()),
-        ..Default::default()
-    };
-    app::models::magic_links::Entity::insert(row)
-        .exec_without_returning(db)
-        .await
-        .unwrap();
+    sql::magic_link(db, &secret, &email, None, 15 * 60).await;
     let b = token::new().into_bytes();
     let res = s
         .post("/auth/magic")

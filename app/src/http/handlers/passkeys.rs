@@ -324,7 +324,7 @@ pub async fn remove(
         Ok(_) => return reply(StatusCode::NOT_FOUND, "not_found"),
         Err(e) => return internal(e, "passkey delete"),
     }
-    match end_other_sessions(&app, user.id, &session.token_hash).await {
+    match end_other_sessions(user.id, &session.token_hash).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => internal(e, "session revoke"),
     }

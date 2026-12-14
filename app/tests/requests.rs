@@ -1,6 +1,8 @@
 // Request tests against a real Postgres at `DATABASE_URL` (see README). A plain comment, not `//!`:
 // laravel/tests/requests.rs includes this file to run it against the Laravel front router.
-use app::{config::Config, connect, models::waitlist_signups, state::AppState};
+#[path = "support/sql.rs"]
+mod sql;
+use app::{config::Config, connect, state::AppState};
 use axum_test::TestServer;
 use object_store::ObjectStoreExt as _;
 use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
@@ -25,12 +27,51 @@ fn unique_email() -> String {
     format!("{}@example.com", uuid::Uuid::now_v7())
 }
 
-async fn rows(db: &sea_orm::DatabaseConnection, email: &str) -> u64 {
-    waitlist_signups::Entity::find()
-        .filter(waitlist_signups::Column::Email.eq(email))
-        .count(db)
+/// A waitlist row, read with plain SQL (the table is a Laravel model in the app).
+#[allow(dead_code)]
+#[derive(Debug, sea_orm::FromQueryResult)]
+struct Signup {
+    id: uuid::Uuid,
+    email: String,
+    source: Option<String>,
+    created_at: chrono::DateTime<chrono::FixedOffset>,
+    verified_at: Option<chrono::DateTime<chrono::FixedOffset>>,
+    verify_token_hash: Option<String>,
+    verify_sent_at: Option<chrono::DateTime<chrono::FixedOffset>>,
+    approved_at: Option<chrono::DateTime<chrono::FixedOffset>>,
+    name: Option<String>,
+    name_token_hash: Option<String>,
+}
+
+/// The signup of `email`, if there is one.
+async fn signup(db: &sea_orm::DatabaseConnection, email: &str) -> Option<Signup> {
+    use sea_orm::FromQueryResult;
+    Signup::find_by_statement(sea_orm::Statement::from_sql_and_values(
+        sea_orm::DbBackend::Postgres,
+        "SELECT * FROM waitlist_signups WHERE email = $1",
+        [email.into()],
+    ))
+    .one(db)
+    .await
+    .unwrap()
+}
+
+/// How many waitlist rows `condition` (SQL, `true` for all) matches.
+async fn signups(db: &sea_orm::DatabaseConnection, condition: &str) -> u64 {
+    use sea_orm::ConnectionTrait;
+    let row = db
+        .query_one_raw(sea_orm::Statement::from_string(
+            sea_orm::DbBackend::Postgres,
+            format!("SELECT count(*) AS n FROM waitlist_signups WHERE {condition}"),
+        ))
         .await
         .unwrap()
+        .unwrap();
+    u64::try_from(row.try_get::<i64>("", "n").unwrap()).unwrap()
+}
+
+async fn rows(db: &sea_orm::DatabaseConnection, email: &str) -> u64 {
+    signups(db, &format!("email = '{email}'")).await
 }
 
 #[tokio::test]
@@ -96,12 +137,7 @@ async fn waitlist_signup_is_stored_lowercased() {
     let body = res.json::<Value>();
     assert_eq!(body["status"], "ok");
     assert_eq!(body["name_token"].as_str().map(str::len), Some(64));
-    let row = waitlist_signups::Entity::find()
-        .filter(waitlist_signups::Column::Email.eq(&email))
-        .one(&db)
-        .await
-        .unwrap()
-        .expect("row stored");
+    let row = signup(&db, &email).await.expect("row stored");
     assert_eq!(row.source.as_deref(), Some("landing"));
     assert!(row.verified_at.is_none(), "a new entry starts unverified");
 }
@@ -268,9 +304,9 @@ async fn openapi_documents_the_waitlist() {
 
 mod auth {
     use super::*;
-    use app::models::{magic_links, sessions, users};
+    use app::models::users;
     use chrono::{Duration, Utc};
-    use sea_orm::{ActiveValue::Set, DatabaseConnection};
+    use sea_orm::{ActiveValue::Set, ConnectionTrait, DatabaseConnection};
     use socialreins_core::token;
 
     async fn server_where(edit: impl FnOnce(&mut Config)) -> (TestServer, DatabaseConnection) {
@@ -320,25 +356,22 @@ mod auth {
     /// Stores a link for `email` the way `POST /auth/link` does and returns its token.
     pub(super) async fn link(db: &DatabaseConnection, email: &str, valid_for: Duration) -> String {
         let secret = token::new();
-        let row = magic_links::ActiveModel {
-            token_hash: Set(token::hash(&secret)),
-            email: Set(email.into()),
-            expires_at: Set((Utc::now() + valid_for).fixed_offset()),
-            ..Default::default()
-        };
-        magic_links::Entity::insert(row)
-            .exec_without_returning(db)
-            .await
-            .unwrap();
+        sql::magic_link(db, &secret, email, None, valid_for.num_seconds()).await;
         secret
     }
 
     async fn links(db: &DatabaseConnection, email: &str) -> u64 {
-        magic_links::Entity::find()
-            .filter(magic_links::Column::Email.eq(email))
-            .count(db)
+        use sea_orm::ConnectionTrait;
+        let row = db
+            .query_one_raw(sea_orm::Statement::from_sql_and_values(
+                sea_orm::DbBackend::Postgres,
+                "SELECT count(*) AS n FROM magic_links WHERE email = $1",
+                [email.into()],
+            ))
             .await
             .unwrap()
+            .unwrap();
+        u64::try_from(row.try_get::<i64>("", "n").unwrap()).unwrap()
     }
 
     async fn user(db: &DatabaseConnection, email: &str) -> Option<users::Model> {
@@ -486,38 +519,36 @@ mod auth {
         let body = json!({"email": email, "name": "  Ann Lee "});
         assert_eq!(s.post("/auth/link").json(&body).await.status_code(), 202);
         assert_eq!(links_eventually(&db, &email, 1).await, 1);
-        let row = magic_links::Entity::find()
-            .filter(magic_links::Column::Email.eq(email.as_str()))
-            .one(&db)
+        let row = db
+            .query_one_raw(sea_orm::Statement::from_sql_and_values(
+                sea_orm::DbBackend::Postgres,
+                "SELECT name FROM magic_links WHERE email = $1",
+                [email.as_str().into()],
+            ))
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(row.name.as_deref(), Some("Ann Lee"));
+        let row_name: Option<String> = row.try_get("", "name").unwrap();
+        assert_eq!(row_name.as_deref(), Some("Ann Lee"));
 
         // A link can only be redeemed by its secret, so store one carrying the name.
         let secret = link(&db, &email, Duration::minutes(15)).await;
-        magic_links::Entity::update_many()
-            .col_expr(
-                magic_links::Column::Name,
-                sea_orm::sea_query::Expr::value("Ann Lee"),
-            )
-            .filter(magic_links::Column::TokenHash.eq(token::hash(&secret)))
-            .exec(&db)
-            .await
-            .unwrap();
+        db.execute_unprepared(&format!(
+            "UPDATE magic_links SET name = 'Ann Lee' WHERE token_hash = '{}'",
+            token::hash(&secret)
+        ))
+        .await
+        .unwrap();
         open(&s, &secret).await;
         assert_eq!(user(&db, &email).await.unwrap().name, "Ann Lee");
 
         let again = link(&db, &email, Duration::minutes(15)).await;
-        magic_links::Entity::update_many()
-            .col_expr(
-                magic_links::Column::Name,
-                sea_orm::sea_query::Expr::value("Someone Else"),
-            )
-            .filter(magic_links::Column::TokenHash.eq(token::hash(&again)))
-            .exec(&db)
-            .await
-            .unwrap();
+        db.execute_unprepared(&format!(
+            "UPDATE magic_links SET name = 'Someone Else' WHERE token_hash = '{}'",
+            token::hash(&again)
+        ))
+        .await
+        .unwrap();
         open(&s, &again).await;
         assert_eq!(user(&db, &email).await.unwrap().name, "Ann Lee", "kept");
 
@@ -984,12 +1015,8 @@ mod auth {
     /// Backdates the session behind `cookie`, so it no longer counts as a recent sign-in.
     async fn age(db: &DatabaseConnection, cookie: &str, by: Duration) {
         let hash = token::hash(cookie.trim_start_matches("sr_session="));
-        let row = sessions::ActiveModel {
-            token_hash: Set(hash),
-            created_at: Set((Utc::now() - by).fixed_offset()),
-            ..Default::default()
-        };
-        sessions::Entity::update(row).exec(db).await.unwrap();
+        let row = (hash, by);
+        sql::age_session(db, row).await;
     }
 
     #[tokio::test]
@@ -1127,7 +1154,7 @@ mod auth {
             .await
             .unwrap();
         admin
-            .execute_unprepared(&format!("DROP DATABASE {name}"))
+            .execute_unprepared(&format!("DROP DATABASE {name} WITH (FORCE)"))
             .await
             .unwrap();
     }
@@ -1239,16 +1266,7 @@ mod auth {
         };
         let named = unique_email();
         let secret = token::new();
-        magic_links::Entity::insert(magic_links::ActiveModel {
-            token_hash: Set(token::hash(&secret)),
-            email: Set(named.clone()),
-            name: Set(Some("Harun R. Rayhan".into())),
-            expires_at: Set((Utc::now() + Duration::minutes(15)).fixed_offset()),
-            ..Default::default()
-        })
-        .exec_without_returning(&db)
-        .await
-        .unwrap();
+        sql::magic_link(&db, &secret, &named, Some("Harun R. Rayhan"), 15 * 60).await;
         assert!(open(&s, &secret).await.1.is_some());
         assert_eq!(team_of(named).await, "Harun");
 
@@ -1882,13 +1900,8 @@ mod auth {
         #[tokio::test]
         #[serial]
         async fn closed_registration_puts_new_google_accounts_on_the_waitlist() {
-            let waitlisted = |db: DatabaseConnection, email: String| async move {
-                waitlist_signups::Entity::find()
-                    .filter(waitlist_signups::Column::Email.eq(email))
-                    .one(&db)
-                    .await
-                    .unwrap()
-            };
+            let waitlisted =
+                |db: DatabaseConnection, email: String| async move { signup(&db, &email).await };
             let (s, db) = google_server(|c| {
                 c.registration_disabled = true;
                 // Not the first-account rule, even on an empty test database.
@@ -2198,7 +2211,7 @@ mod auth {
 
 mod teams {
     use super::*;
-    use app::models::{sessions, social_sets, team_invitations, team_user, users};
+    use app::models::{social_sets, team_invitations, team_user, users};
     use axum::http::Method;
     use axum_test::TestRequest;
     use chrono::{Duration, Utc};
@@ -2224,16 +2237,7 @@ mod teams {
     async fn sign_in(s: &TestServer, db: &DatabaseConnection, email: &str) -> Option<String> {
         let secret = token::new();
         let b = token::new().into_bytes();
-        let row = app::models::magic_links::ActiveModel {
-            token_hash: Set(token::hash(&secret)),
-            email: Set(email.into()),
-            expires_at: Set((Utc::now() + Duration::minutes(15)).fixed_offset()),
-            ..Default::default()
-        };
-        app::models::magic_links::Entity::insert(row)
-            .exec_without_returning(db)
-            .await
-            .unwrap();
+        sql::magic_link(db, &secret, email, None, 15 * 60).await;
         let res = s
             .post("/auth/magic")
             .add_header("origin", "http://localhost:8080")
@@ -2498,22 +2502,14 @@ mod teams {
 
         // Deleting needs a recent sign-in.
         let hash = token::hash(cookie.trim_start_matches("sr_session="));
-        let aged = sessions::ActiveModel {
-            token_hash: Set(hash.clone()),
-            created_at: Set((Utc::now() - Duration::minutes(11)).fixed_offset()),
-            ..Default::default()
-        };
-        sessions::Entity::update(aged).exec(&db).await.unwrap();
+        let aged = (hash.clone(), Duration::minutes(11));
+        sql::age_session(&db, aged).await;
         let delete = || delete_team(&s, &cookie);
         let res = delete().await;
         assert_eq!(res.status_code(), 403);
         res.assert_json(&json!({"error": "reauth_required"}));
-        let fresh = sessions::ActiveModel {
-            token_hash: Set(hash),
-            created_at: Set(Utc::now().fixed_offset()),
-            ..Default::default()
-        };
-        sessions::Entity::update(fresh).exec(&db).await.unwrap();
+        let fresh = (hash, Duration::zero());
+        sql::age_session(&db, fresh).await;
         assert_eq!(delete().await.status_code(), 204);
         assert_eq!(memberships(&db, id).await, 1);
         assert_eq!(current(&s, &cookie).await["id"], personal["id"]);
@@ -3121,13 +3117,12 @@ mod teams {
         assert_eq!(res.status_code(), 403);
         let slug = fresh_slug();
         let aged = |cookie: &str, minutes: i64| {
-            let row = sessions::ActiveModel {
-                token_hash: Set(token::hash(cookie.trim_start_matches("sr_session="))),
-                created_at: Set((Utc::now() - Duration::minutes(minutes)).fixed_offset()),
-                ..Default::default()
-            };
+            let row = (
+                token::hash(cookie.trim_start_matches("sr_session=")),
+                Duration::minutes(minutes),
+            );
             let db = db.clone();
-            async move { sessions::Entity::update(row).exec(&db).await.unwrap() }
+            async move { sql::age_session(&db, row).await }
         };
         aged(&owner, 11).await;
         let res = set_slug(&s, &owner, json!(slug)).await;
@@ -3646,12 +3641,11 @@ mod teams {
         let stale = |cookie: String| {
             let db = db.clone();
             async move {
-                let row = sessions::ActiveModel {
-                    token_hash: Set(token::hash(cookie.trim_start_matches("sr_session="))),
-                    created_at: Set((Utc::now() - Duration::minutes(11)).fixed_offset()),
-                    ..Default::default()
-                };
-                sessions::Entity::update(row).exec(&db).await.unwrap();
+                let row = (
+                    token::hash(cookie.trim_start_matches("sr_session=")),
+                    Duration::minutes(11),
+                );
+                sql::age_session(&db, row).await;
             }
         };
         stale(owner.clone()).await;
@@ -5367,12 +5361,11 @@ mod teams {
             assert_eq!(list(&s, &member).await.len(), 1);
             let (admin, _) = joined(&s, &db, &team_id, "admin").await;
             // Disconnecting needs a fresh sign-in.
-            let row = sessions::ActiveModel {
-                token_hash: Set(token::hash(owner.trim_start_matches("sr_session="))),
-                created_at: Set((Utc::now() - Duration::minutes(11)).fixed_offset()),
-                ..Default::default()
-            };
-            sessions::Entity::update(row).exec(&db).await.unwrap();
+            let row = (
+                token::hash(owner.trim_start_matches("sr_session=")),
+                Duration::minutes(11),
+            );
+            sql::age_session(&db, row).await;
             let res = req(&s, Method::DELETE, &format!("/v1/connections/{id}"), &owner).await;
             assert_eq!(res.status_code(), 403);
             res.assert_json(&json!({"error": "reauth_required"}));
@@ -5556,7 +5549,6 @@ mod teams {
         mod sets {
             use super::*;
             use app::console::scheduler;
-            use app::models::sessions;
             use sea_orm::{ConnectionTrait, DbBackend, Statement};
 
             async fn make(s: &TestServer, cookie: &str, name: &str) -> axum_test::TestResponse {
@@ -5580,12 +5572,11 @@ mod teams {
 
             /// Makes the session older than the 10-minute fresh sign-in window.
             async fn stale(db: &DatabaseConnection, cookie: &str) {
-                let row = sessions::ActiveModel {
-                    token_hash: Set(token::hash(cookie.trim_start_matches("sr_session="))),
-                    created_at: Set((Utc::now() - Duration::minutes(11)).fixed_offset()),
-                    ..Default::default()
-                };
-                sessions::Entity::update(row).exec(db).await.unwrap();
+                let row = (
+                    token::hash(cookie.trim_start_matches("sr_session=")),
+                    Duration::minutes(11),
+                );
+                sql::age_session(db, row).await;
             }
 
             async fn deleted_days_ago(db: &DatabaseConnection, id: &str, days: i64) {
@@ -40600,12 +40591,11 @@ mod teams {
                     .await;
                 res.assert_json(&json!({"error": "forbidden_origin"}));
                 let (admin, _) = joined(&s, &db, &team_id, "admin").await;
-                let row = sessions::ActiveModel {
-                    token_hash: Set(token::hash(admin.trim_start_matches("sr_session="))),
-                    created_at: Set((Utc::now() - Duration::minutes(11)).fixed_offset()),
-                    ..Default::default()
-                };
-                sessions::Entity::update(row).exec(&db).await.unwrap();
+                let row = (
+                    token::hash(admin.trim_start_matches("sr_session=")),
+                    Duration::minutes(11),
+                );
+                sql::age_session(&db, row).await;
                 let res = req(&s, Method::POST, "/v1/api-tokens", &admin)
                     .json(&json!({"name": "x"}))
                     .await;
@@ -50918,12 +50908,11 @@ mod teams {
 
                 // Setting it needs a fresh sign-in.
                 let (admin, _) = joined(&s, &db, &team_id, "admin").await;
-                let row = sessions::ActiveModel {
-                    token_hash: Set(token::hash(admin.trim_start_matches("sr_session="))),
-                    created_at: Set((Utc::now() - Duration::minutes(11)).fixed_offset()),
-                    ..Default::default()
-                };
-                sessions::Entity::update(row).exec(&db).await.unwrap();
+                let row = (
+                    token::hash(admin.trim_start_matches("sr_session=")),
+                    Duration::minutes(11),
+                );
+                sql::age_session(&db, row).await;
                 let res = put(&s, &admin, "https://example.com/c").await;
                 assert_eq!(res.status_code(), 403);
                 res.assert_json(&json!({"error": "reauth_required"}));
@@ -51657,12 +51646,11 @@ mod teams {
             res.assert_json(&json!({"error": "forbidden_origin"}));
 
             // Setting it needs a sign-in from the last 10 minutes.
-            let aged = sessions::ActiveModel {
-                token_hash: Set(token::hash(owner.trim_start_matches("sr_session="))),
-                created_at: Set((Utc::now() - Duration::minutes(11)).fixed_offset()),
-                ..Default::default()
-            };
-            sessions::Entity::update(aged).exec(&db).await.unwrap();
+            let aged = (
+                token::hash(owner.trim_start_matches("sr_session=")),
+                Duration::minutes(11),
+            );
+            sql::age_session(&db, aged).await;
             let res = put(&s, &owner, "anthropic", KEY).await;
             assert_eq!(res.status_code(), 403);
             res.assert_json(&json!({"error": "reauth_required"}));
@@ -52500,12 +52488,11 @@ mod teams {
                 let res = req(&s, Method::POST, "/v1/team/billing/portal", who).await;
                 assert_eq!(res.status_code(), 403);
             }
-            let aged = sessions::ActiveModel {
-                token_hash: Set(token::hash(owner.trim_start_matches("sr_session="))),
-                created_at: Set((Utc::now() - Duration::minutes(11)).fixed_offset()),
-                ..Default::default()
-            };
-            sessions::Entity::update(aged).exec(&db).await.unwrap();
+            let aged = (
+                token::hash(owner.trim_start_matches("sr_session=")),
+                Duration::minutes(11),
+            );
+            sql::age_session(&db, aged).await;
             let res = checkout(&s, &owner, "scheduler").await;
             res.assert_json(&json!({"error": "reauth_required"}));
             assert_eq!(count("/checkout") + count("/portal"), before);
@@ -54381,18 +54368,14 @@ mod teams {
             let (email, a, a_id) = user(&s, &db).await;
             let hash = token::hash(a.trim_start_matches("sr_session="));
             let age = |minutes: i64| {
-                let row = sessions::ActiveModel {
-                    token_hash: Set(hash.clone()),
-                    created_at: Set((Utc::now() - Duration::minutes(minutes)).fixed_offset()),
-                    ..Default::default()
-                };
-                sessions::Entity::update(row).exec(&db)
+                let row = (hash.clone(), Duration::minutes(minutes));
+                sql::age_session(&db, row)
             };
-            age(11).await.unwrap();
+            age(11).await;
             let old = delete(&s, &a, &email).await;
             assert_eq!(old.status_code(), 403);
             old.assert_json(&json!({"error": "reauth_required"}));
-            age(0).await.unwrap();
+            age(0).await;
             for wrong in ["", "someone@example.com", &format!("x{email}")] {
                 let res = delete(&s, &a, wrong).await;
                 assert_eq!(res.status_code(), 422, "{wrong}");
@@ -55113,7 +55096,7 @@ mod waitlist_confirm {
     use super::*;
     use app::mail::Mailer;
     use chrono::{Duration, Utc};
-    use sea_orm::{sea_query::Expr, ConnectionTrait, DatabaseConnection};
+    use sea_orm::{ConnectionTrait, DatabaseConnection};
 
     const ADMIN: &str = "boss@example.com";
 
@@ -55168,26 +55151,18 @@ mod waitlist_confirm {
         rest.split_whitespace().next().unwrap().to_owned()
     }
 
-    async fn row(db: &DatabaseConnection, email: &str) -> waitlist_signups::Model {
-        waitlist_signups::Entity::find()
-            .filter(waitlist_signups::Column::Email.eq(email))
-            .one(db)
-            .await
-            .unwrap()
-            .unwrap()
+    async fn row(db: &DatabaseConnection, email: &str) -> Signup {
+        signup(db, email).await.unwrap()
     }
 
     /// Moves the last confirmation email of `email` back by `by`.
     async fn backdate_sent(db: &DatabaseConnection, email: &str, by: Duration) {
-        waitlist_signups::Entity::update_many()
-            .col_expr(
-                waitlist_signups::Column::VerifySentAt,
-                Expr::value((Utc::now() - by).fixed_offset()),
-            )
-            .filter(waitlist_signups::Column::Email.eq(email))
-            .exec(db)
-            .await
-            .unwrap();
+        db.execute_unprepared(&format!(
+            "UPDATE waitlist_signups SET verify_sent_at = '{}' WHERE email = '{email}'",
+            (Utc::now() - by).to_rfc3339()
+        ))
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
@@ -55285,12 +55260,7 @@ mod waitlist_confirm {
             .await
             .assert_status(axum::http::StatusCode::ACCEPTED);
         assert!(mails(&seen, &login).await.is_empty());
-        let none = waitlist_signups::Entity::find()
-            .filter(waitlist_signups::Column::Email.eq(login.as_str()))
-            .one(&db)
-            .await
-            .unwrap();
-        assert!(none.is_none());
+        assert!(signup(&db, &login).await.is_none());
     }
 
     /// Joins and returns the `name_token` the answer carries.
@@ -55502,7 +55472,7 @@ mod waitlist_confirm {
         let (s, db, seen, _) = app().await;
         let res = s.get("/v1/waitlist/count").await;
         res.assert_status_ok();
-        let total = || async { waitlist_signups::Entity::find().count(&db).await.unwrap() };
+        let total = || async { signups(&db, "true").await };
         let before = total().await;
         res.assert_json(&json!({"count": before}));
         let email = unique_email();
@@ -55553,15 +55523,12 @@ mod waitlist_confirm {
             .assert_status_ok();
 
         // The token stops working an hour after the join.
-        waitlist_signups::Entity::update_many()
-            .col_expr(
-                waitlist_signups::Column::CreatedAt,
-                Expr::value((Utc::now() - Duration::minutes(61)).fixed_offset()),
-            )
-            .filter(waitlist_signups::Column::Email.eq(&email))
-            .exec(&db)
-            .await
-            .unwrap();
+        db.execute_unprepared(&format!(
+            "UPDATE waitlist_signups SET created_at = '{}' WHERE email = '{email}'",
+            (Utc::now() - Duration::minutes(61)).to_rfc3339()
+        ))
+        .await
+        .unwrap();
         set_name(&s, &token, "Late").await.assert_status_ok();
         assert_eq!(row(&db, &email).await.name.as_deref(), Some("Anna"));
     }
@@ -55633,24 +55600,18 @@ mod waitlist_confirm {
         join(&s, &old_verified).await;
         join(&s, &old_approved).await;
         verify(&s, &token_of(&mails(&seen, &old_verified).await[0])).await;
-        waitlist_signups::Entity::update_many()
-            .col_expr(
-                waitlist_signups::Column::CreatedAt,
-                Expr::value((Utc::now() - Duration::days(31)).fixed_offset()),
-            )
-            .filter(waitlist_signups::Column::Email.is_in([&stale, &old_verified, &old_approved]))
-            .exec(&db)
-            .await
-            .unwrap();
-        waitlist_signups::Entity::update_many()
-            .col_expr(
-                waitlist_signups::Column::ApprovedAt,
-                Expr::value(Utc::now().fixed_offset()),
-            )
-            .filter(waitlist_signups::Column::Email.eq(&old_approved))
-            .exec(&db)
-            .await
-            .unwrap();
+        db.execute_unprepared(&format!(
+            "UPDATE waitlist_signups SET created_at = '{}' \
+             WHERE email IN ('{stale}', '{old_verified}', '{old_approved}')",
+            (Utc::now() - Duration::days(31)).to_rfc3339()
+        ))
+        .await
+        .unwrap();
+        db.execute_unprepared(&format!(
+            "UPDATE waitlist_signups SET approved_at = now() WHERE email = '{old_approved}'"
+        ))
+        .await
+        .unwrap();
         let admin = signed_in(&s, &db, ADMIN).await;
         let (sr, ad) = (&s, &admin);
         let list = move |q: &'static str| async move {
@@ -55732,12 +55693,8 @@ mod waitlist_confirm {
         let all = list("").await;
         all.assert_status_ok();
         let all = all.json::<Value>();
-        let total = waitlist_signups::Entity::find().count(&db).await.unwrap();
-        let verified = waitlist_signups::Entity::find()
-            .filter(waitlist_signups::Column::VerifiedAt.is_not_null())
-            .count(&db)
-            .await
-            .unwrap();
+        let total = signups(&db, "true").await;
+        let verified = signups(&db, "verified_at IS NOT NULL").await;
         assert_eq!(
             (all["total"].as_u64(), all["verified"].as_u64()),
             (Some(total), Some(verified))
@@ -55774,12 +55731,8 @@ mod waitlist_confirm {
              now() - g * interval '1 minute' FROM generate_series(1, 1002) g"
         );
         db.execute_unprepared(&insert).await.unwrap();
-        let in_all = waitlist_signups::Entity::find().count(&db).await.unwrap();
-        let unverified = waitlist_signups::Entity::find()
-            .filter(waitlist_signups::Column::VerifiedAt.is_null())
-            .count(&db)
-            .await
-            .unwrap();
+        let in_all = signups(&db, "true").await;
+        let unverified = signups(&db, "verified_at IS NULL").await;
         assert!(in_all >= 1002 && unverified >= 1002, "the rows are there");
         let admin = signed_in(&s, &db, ADMIN).await;
         let res = s
@@ -55943,13 +55896,7 @@ mod admin_console {
                 .json(&json!({"email": email}))
                 .await;
             res.assert_status_ok();
-            let row = waitlist_signups::Entity::find()
-                .filter(waitlist_signups::Column::Email.eq(email))
-                .one(&self.db)
-                .await
-                .unwrap()
-                .unwrap();
-            row.id.to_string()
+            signup(&self.db, email).await.unwrap().id.to_string()
         }
 
         /// The approval emails sent to `email` so far.
@@ -56773,11 +56720,7 @@ mod admin_console {
             .assert_status(axum::http::StatusCode::ACCEPTED);
         let mut source = None;
         for _ in 0..50 {
-            let row = waitlist_signups::Entity::find()
-                .filter(waitlist_signups::Column::Email.eq(refused.as_str()))
-                .one(&c.db)
-                .await
-                .unwrap();
+            let row = signup(&c.db, refused.as_str()).await;
             if let Some(row) = row {
                 source = row.source;
                 break;

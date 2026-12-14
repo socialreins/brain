@@ -3,12 +3,14 @@
 //! answer), a failure kept on the list without touching the post and tried again later, a
 //! renamed list, a playlist deleted on YouTube, a network without playlists, and a deleted list.
 //! Needs `DATABASE_URL` like the request tests.
+#[path = "support/sql.rs"]
+mod sql;
 use std::sync::{
     atomic::{AtomicU8, Ordering},
     Arc, Mutex,
 };
 
-use app::{config::Config, connect, models::magic_links, state::AppState};
+use app::{config::Config, connect, state::AppState};
 
 use app::services::connectors::youtube::YouTube;
 
@@ -21,8 +23,8 @@ use axum::{
     Json, Router,
 };
 use axum_test::TestServer;
-use chrono::{Duration, Utc};
-use sea_orm::{ActiveValue::Set, ConnectionTrait, DatabaseConnection, EntityTrait};
+use chrono::Utc;
+use sea_orm::{ConnectionTrait, DatabaseConnection};
 use serde_json::{json, Value};
 use serial_test::serial;
 use socialreins_core::token;
@@ -207,16 +209,14 @@ async fn env() -> Env {
     let s = TestServer::new(app::bootstrap::front_blocking(state.clone(), &config));
     let secret = token::new();
     let b = token::new().into_bytes();
-    let row = magic_links::ActiveModel {
-        token_hash: Set(token::hash(&secret)),
-        email: Set(format!("{}@example.com", Uuid::now_v7())),
-        expires_at: Set((Utc::now() + Duration::minutes(15)).fixed_offset()),
-        ..Default::default()
-    };
-    magic_links::Entity::insert(row)
-        .exec_without_returning(&db)
-        .await
-        .unwrap();
+    sql::magic_link(
+        &db,
+        &secret,
+        &format!("{}@example.com", Uuid::now_v7()),
+        None,
+        15 * 60,
+    )
+    .await;
     let res = s
         .post("/auth/magic")
         .add_header("origin", "http://localhost:8080")

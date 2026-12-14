@@ -5,17 +5,14 @@
 //! refused link has its post read again and heals, a video file is never kept as a picture, a
 //! failure is tried again later, and a Facebook commenter's profile photo is kept the same way.
 //! Needs `DATABASE_URL` like the request tests.
+#[path = "support/sql.rs"]
+mod sql;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
 };
 
-use app::{
-    config::Config,
-    connect,
-    models::{magic_links, social_accounts},
-    state::AppState,
-};
+use app::{config::Config, connect, models::social_accounts, state::AppState};
 
 use app::services::inbox;
 
@@ -34,11 +31,9 @@ use axum::{
     Json, Router,
 };
 use axum_test::TestServer;
-use chrono::{Duration, Utc};
+use chrono::Utc;
 use object_store::{memory::InMemory, path::Path, ObjectStoreExt};
-use sea_orm::{
-    ActiveValue::Set, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, Statement,
-};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, Statement};
 use serde_json::{json, Value};
 use serial_test::serial;
 use socialreins_core::token;
@@ -157,16 +152,7 @@ async fn env() -> Env {
     let email = format!("{}@example.com", Uuid::now_v7());
     let secret = token::new();
     let b = token::new().into_bytes();
-    let row = magic_links::ActiveModel {
-        token_hash: Set(token::hash(&secret)),
-        email: Set(email),
-        expires_at: Set((Utc::now() + Duration::minutes(15)).fixed_offset()),
-        ..Default::default()
-    };
-    magic_links::Entity::insert(row)
-        .exec_without_returning(&db)
-        .await
-        .unwrap();
+    sql::magic_link(&db, &secret, &email, None, 15 * 60).await;
     let res = s
         .post("/auth/magic")
         .add_header("origin", WEB)

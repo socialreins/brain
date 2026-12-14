@@ -11,11 +11,9 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::{DateTime, Duration, FixedOffset, Utc};
-use sea_orm::{
-    sea_query::Expr, ActiveValue::Set, ColumnTrait, Condition, EntityTrait, PaginatorTrait,
-    QueryFilter, QueryOrder, QuerySelect,
-};
+use laravel::db;
+use laravel::model::{create, update};
+use laravel::time::{Timestamp, ToSpan};
 use socialreins_core::token;
 use uuid::Uuid;
 
@@ -24,8 +22,9 @@ use crate::http::requests::waitlist::{AdminQuery, NameBody, NewSignup, VerifyBod
 use crate::http::resources::waitlist::{
     AdminSignup, AdminWaitlist, Count, Error, Joined, Status, Verified,
 };
+use crate::models::{chrono_of, db_err, WaitlistSignup};
 use crate::services::rate_limit::{self, daily_refund, daily_reserve, ClientIp};
-use crate::{models::waitlist_signups, state::AppState};
+use crate::state::AppState;
 
 const MAX_SOURCE_LEN: usize = 100;
 const MAX_NAME_LEN: usize = 80;
@@ -84,7 +83,7 @@ pub async fn join(
         return error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_source");
     }
     let name_token = token::new();
-    let secret = match join_row(&app, &email, source, Some(token::hash(&name_token))).await {
+    let secret = match join_row(&email, source, Some(token::hash(&name_token))).await {
         Ok(secret) => secret,
         Err(e) => {
             tracing::error!(error = %e, "waitlist join failed");
@@ -114,73 +113,68 @@ pub(crate) const SIGN_UP_CLOSED: &str = "Sign-ups are closed for now. We've adde
 /// Puts `email` on the list (a known email keeps its first row and source) and claims a
 /// confirmation for it (`claim_confirmation`). Returns the token to mail, if any.
 pub(crate) async fn add(
-    app: &AppState,
     email: &str,
     source: Option<String>,
 ) -> Result<Option<String>, sea_orm::DbErr> {
-    join_row(app, email, source, None).await
+    join_row(email, source, None).await
 }
 
 /// `add`, storing `name_token_hash` on a new row only.
 async fn join_row(
-    app: &AppState,
     email: &str,
     source: Option<String>,
     name_token_hash: Option<String>,
 ) -> Result<Option<String>, sea_orm::DbErr> {
-    let row = waitlist_signups::ActiveModel {
-        id: Set(Uuid::now_v7()),
-        email: Set(email.to_owned()),
-        source: Set(source),
-        name_token_hash: Set(name_token_hash),
-        ..Default::default()
-    };
-    // DO NOTHING on a known email: the first signup (and its source) wins, and the reply is the same.
-    waitlist_signups::Entity::insert(row)
-        .on_conflict_do_nothing_on([waitlist_signups::Column::Email])
-        .exec_without_returning(&app.db)
-        .await?;
-    claim_confirmation(app, email).await
+    // A known email keeps its first row (and its source): the reply is the same.
+    WaitlistSignup::first_or_create(
+        WaitlistSignup::email.eq(email),
+        create!(WaitlistSignup {
+            id: Uuid::now_v7(),
+            source,
+            name_token_hash,
+            ..
+        }),
+    )
+    .await
+    .map_err(db_err)?;
+    claim_confirmation(email).await
 }
 
 /// Puts `email` on the list as verified, for a mailbox Google vouches for. A known email keeps
 /// its row and source and becomes verified if it was not.
-pub(crate) async fn add_verified(
-    app: &AppState,
-    email: &str,
-    source: &str,
-) -> Result<(), sea_orm::DbErr> {
-    use sea_orm::{ConnectionTrait, DbBackend, Statement};
-    let stmt = Statement::from_sql_and_values(
-        DbBackend::Postgres,
-        "INSERT INTO waitlist_signups (id, email, source, verified_at) VALUES ($1, $2, $3, now()) \
+pub(crate) async fn add_verified(email: &str, source: &str) -> Result<(), sea_orm::DbErr> {
+    let id = Uuid::now_v7();
+    db::query!(
+        "INSERT INTO waitlist_signups (id, email, source, verified_at) VALUES ({id}, {email}, {source}, now()) \
          ON CONFLICT (email) DO UPDATE \
-         SET verified_at = COALESCE(waitlist_signups.verified_at, now())",
-        [Uuid::now_v7().into(), email.into(), source.into()],
-    );
-    app.db.execute_raw(stmt).await.map(|_| ())
+         SET verified_at = COALESCE(waitlist_signups.verified_at, now())"
+    )
+    .insert()
+    .await
+    .map(|_| ())
+    .map_err(db_err)
 }
 
 /// Gives the unverified `email` a new link token unless one went out in the last hour, and
 /// returns it. One UPDATE checks and stamps, so concurrent signups cannot both send. A resend
 /// replaces the token, so only the newest email's link works.
-async fn claim_confirmation(app: &AppState, email: &str) -> Result<Option<String>, sea_orm::DbErr> {
-    use waitlist_signups::Column;
-    let now = Utc::now().fixed_offset();
+async fn claim_confirmation(email: &str) -> Result<Option<String>, sea_orm::DbErr> {
+    let now = laravel::now().timestamp();
     let secret = token::new();
-    let claimed = waitlist_signups::Entity::update_many()
-        .col_expr(Column::VerifyTokenHash, Expr::value(token::hash(&secret)))
-        .col_expr(Column::VerifySentAt, Expr::value(now))
-        .filter(Column::Email.eq(email))
-        .filter(Column::VerifiedAt.is_null())
-        .filter(
-            Condition::any()
-                .add(Column::VerifySentAt.is_null())
-                .add(Column::VerifySentAt.lt(now - Duration::hours(RESEND_AFTER_HOURS))),
-        )
-        .exec(&app.db)
-        .await?;
-    Ok((claimed.rows_affected == 1).then_some(secret))
+    let hash = token::hash(&secret);
+    let resendable = WaitlistSignup::verify_sent_at.is_null()
+        | WaitlistSignup::verify_sent_at
+            .lt((laravel::now() - RESEND_AFTER_HOURS.hours()).timestamp());
+    let claimed = update!(WaitlistSignup::query()
+        .filter(WaitlistSignup::email.eq(email))
+        .filter(WaitlistSignup::verified_at.is_null())
+        .filter(resendable) {
+        verify_token_hash: hash,
+        verify_sent_at: now,
+    })
+    .await
+    .map_err(db_err)?;
+    Ok((claimed == 1).then_some(secret))
 }
 
 /// Mails the link within the daily caps, per IP and global; both are checked before either is
@@ -206,11 +200,11 @@ pub(crate) async fn send_confirmation(
         Ok(Some(ids)) => ids,
         Ok(None) => {
             tracing::warn!("waitlist confirmation not sent: daily cap reached");
-            return unclaim(app, secret).await;
+            return unclaim(secret).await;
         }
         Err(e) => {
             tracing::error!(error = %e, "waitlist confirmation cap check failed");
-            return unclaim(app, secret).await;
+            return unclaim(secret).await;
         }
     };
     let url = format!("{}/waitlist/verify?token={secret}", app.web_url);
@@ -221,20 +215,17 @@ pub(crate) async fn send_confirmation(
     if let Err(e) = app.mailer.send(email, subject, text, &app.web_url).await {
         tracing::error!(error = %e, "waitlist confirmation not sent");
         daily_refund(&app.db, &reserved).await;
-        unclaim(app, secret).await;
+        unclaim(secret).await;
     }
 }
 
 /// Clears `verify_sent_at` of the claim holding `secret`, so it does not hold back a resend.
-async fn unclaim(app: &AppState, secret: &str) {
-    use waitlist_signups::Column;
-    let cleared = waitlist_signups::Entity::update_many()
-        .col_expr(
-            Column::VerifySentAt,
-            Expr::value(None::<DateTime<FixedOffset>>),
-        )
-        .filter(Column::VerifyTokenHash.eq(token::hash(secret)))
-        .exec(&app.db)
+async fn unclaim(secret: &str) {
+    let hash = token::hash(secret);
+    let cleared =
+        update!(WaitlistSignup::query().filter(WaitlistSignup::verify_token_hash.eq(hash)) {
+            verify_sent_at: None::<Timestamp>,
+        })
         .await;
     if let Err(e) = cleared {
         tracing::warn!(error = %e, "waitlist confirmation unclaim failed");
@@ -254,7 +245,6 @@ pub async fn verify(
     Old(ClientIp(ip)): Old<ClientIp>,
     request: Request,
 ) -> Reply {
-    use waitlist_signups::Column;
     if !app.waitlist_limiter.allow(&app.db, ip).await {
         return error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
@@ -266,17 +256,15 @@ pub async fn verify(
     if secret.len() != 64 || !secret.bytes().all(|b| b.is_ascii_hexdigit()) {
         return invalid();
     }
-    let marked = waitlist_signups::Entity::update_many()
-        .col_expr(
-            Column::VerifiedAt,
-            Expr::cust("COALESCE(verified_at, now())"),
-        )
-        .col_expr(Column::NameTokenHash, Expr::value(None::<String>))
-        .filter(Column::VerifyTokenHash.eq(token::hash(&secret)))
-        .exec(&app.db)
-        .await;
+    let hash = token::hash(&secret);
+    let marked = db::query!(
+        "UPDATE waitlist_signups SET verified_at = COALESCE(verified_at, now()), name_token_hash = NULL \
+         WHERE verify_token_hash = {hash}"
+    )
+    .update()
+    .await;
     match marked {
-        Ok(r) if r.rows_affected == 1 => (
+        Ok(1) => (
             StatusCode::OK,
             Json(serde_json::json!({"status": "verified"})),
         ),
@@ -304,7 +292,6 @@ pub async fn set_name(
     Old(ClientIp(ip)): Old<ClientIp>,
     request: Request,
 ) -> Reply {
-    use waitlist_signups::Column;
     if !app.waitlist_limiter.allow(&app.db, ip).await {
         return error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
@@ -319,15 +306,16 @@ pub async fn set_name(
     let Some(name) = body.name.as_deref().and_then(clean_name) else {
         return error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_name");
     };
-    let window = Utc::now() - Duration::hours(NAME_WINDOW_HOURS);
-    let saved = waitlist_signups::Entity::update_many()
-        .col_expr(Column::Name, Expr::value(name))
-        .filter(Column::NameTokenHash.eq(token::hash(&secret)))
-        .filter(Column::CreatedAt.gt(window.fixed_offset()))
-        // Once the mailbox owner confirms, the name is frozen.
-        .filter(Column::VerifiedAt.is_null())
-        .exec(&app.db)
-        .await;
+    let window = (laravel::now() - NAME_WINDOW_HOURS.hours()).timestamp();
+    let hash = token::hash(&secret);
+    // Once the mailbox owner confirms, the name is frozen.
+    let saved = update!(WaitlistSignup::query()
+        .filter(WaitlistSignup::name_token_hash.eq(hash))
+        .filter(WaitlistSignup::created_at.gt(window))
+        .filter(WaitlistSignup::verified_at.is_null()) {
+        name,
+    })
+    .await;
     match saved {
         Ok(_) => (StatusCode::OK, Json(serde_json::json!({"status": "ok"}))),
         Err(e) => {
@@ -371,23 +359,23 @@ pub async fn counted(app: &AppState) -> Result<u64, sea_orm::DbErr> {
     if let Some((_, n)) = cached.filter(|(at, _)| at.elapsed() < COUNT_TTL) {
         return Ok(n);
     }
-    let n = waitlist_signups::Entity::find().count(&app.db).await?;
+    let n = WaitlistSignup::query().count().await.map_err(db_err)?;
     *app.waitlist_count
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((Instant::now(), n));
     Ok(n)
 }
 
-impl From<waitlist_signups::Model> for AdminSignup {
-    fn from(r: waitlist_signups::Model) -> Self {
+impl From<WaitlistSignup> for AdminSignup {
+    fn from(r: WaitlistSignup) -> Self {
         Self {
             id: r.id,
             email: r.email,
             source: r.source,
             name: r.name,
-            created_at: r.created_at,
-            verified_at: r.verified_at,
-            approved_at: r.approved_at,
+            created_at: chrono_of(r.created_at),
+            verified_at: r.verified_at.map(chrono_of),
+            approved_at: r.approved_at.map(chrono_of),
         }
     }
 }
@@ -402,13 +390,13 @@ pub(crate) fn like(q: &str) -> String {
 }
 
 /// An admin approved `email` on the waitlist, so it may sign up whatever the sign-up rules say.
-pub(crate) async fn approved(app: &AppState, email: &str) -> Result<bool, sea_orm::DbErr> {
-    use waitlist_signups::Column;
-    let found = waitlist_signups::Entity::find()
-        .filter(Column::Email.eq(email))
-        .filter(Column::ApprovedAt.is_not_null())
-        .count(&app.db)
-        .await?;
+pub(crate) async fn approved(email: &str) -> Result<bool, sea_orm::DbErr> {
+    let found = WaitlistSignup::query()
+        .filter(WaitlistSignup::email.eq(email))
+        .filter(WaitlistSignup::approved_at.is_not_null())
+        .count()
+        .await
+        .map_err(db_err)?;
     Ok(found > 0)
 }
 
@@ -435,7 +423,6 @@ pub async fn admin_list(
     Old(CurrentUser(user, _)): Old<CurrentUser>,
     Old(q): Old<Result<Query<AdminQuery>, QueryRejection>>,
 ) -> Response {
-    use waitlist_signups::{Column, Entity};
     if !is_admin(&app, &user.email).await {
         return error(StatusCode::FORBIDDEN, "forbidden").into_response();
     }
@@ -443,42 +430,47 @@ pub async fn admin_list(
         return error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query").into_response();
     };
     let found = async {
-        let total = Entity::find().count(&app.db).await?;
-        let verified = Entity::find()
-            .filter(Column::VerifiedAt.is_not_null())
-            .count(&app.db)
-            .await?;
-        let mut list = Entity::find();
-        if let Some(v) = q.verified {
-            list = list.filter(if v {
-                Column::VerifiedAt.is_not_null()
-            } else {
-                Column::VerifiedAt.is_null()
-            });
-        }
-        if q.hide_stale == Some(true) {
-            let cutoff = (Utc::now() - Duration::days(STALE_DAYS)).fixed_offset();
-            list = list.filter(
-                Condition::any()
-                    .add(Column::VerifiedAt.is_not_null())
-                    .add(Column::ApprovedAt.is_not_null())
-                    .add(Column::CreatedAt.gte(cutoff)),
-            );
-        }
-        if let Some(q) = q.q.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
-            // Stored emails are lowercase, so lowercasing `q` makes the match case-insensitive.
-            // Cut at 200 characters, the cap the other admin lists put on `q`.
-            let q: String = q.to_lowercase().chars().take(200).collect();
-            list = list.filter(Column::Email.like(like(&q)));
-        }
+        let total = WaitlistSignup::query().count().await.map_err(db_err)?;
+        let verified = WaitlistSignup::query()
+            .filter(WaitlistSignup::verified_at.is_not_null())
+            .count()
+            .await
+            .map_err(db_err)?;
+        // The filters of the list, built for the count and again for the page.
+        let listed = || {
+            let mut list = WaitlistSignup::query();
+            if let Some(v) = q.verified {
+                list = list.filter(if v {
+                    WaitlistSignup::verified_at.is_not_null()
+                } else {
+                    WaitlistSignup::verified_at.is_null()
+                });
+            }
+            if q.hide_stale == Some(true) {
+                let cutoff = (laravel::now() - (STALE_DAYS * 24).hours()).timestamp();
+                list = list.filter(
+                    WaitlistSignup::verified_at.is_not_null()
+                        | WaitlistSignup::approved_at.is_not_null()
+                        | WaitlistSignup::created_at.ge(cutoff),
+                );
+            }
+            if let Some(q) = q.q.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
+                // Stored emails are lowercase, so lowercasing `q` makes the match case-insensitive.
+                // Cut at 200 characters, the cap the other admin lists put on `q`.
+                let q: String = q.to_lowercase().chars().take(200).collect();
+                list = list.filter(WaitlistSignup::email.like(like(&q)));
+            }
+            list
+        };
         // What the filters match, before the cap takes its rows: the page says what it leaves out.
-        let matched = list.clone().count(&app.db).await?;
-        let rows = list
-            .order_by_desc(Column::CreatedAt)
-            .order_by_desc(Column::Id)
+        let matched = listed().count().await.map_err(db_err)?;
+        let rows = listed()
+            .order_by(WaitlistSignup::created_at.desc())
+            .order_by(WaitlistSignup::id.desc())
             .limit(ADMIN_LIST_LIMIT)
-            .all(&app.db)
-            .await?;
+            .get()
+            .await
+            .map_err(db_err)?;
         Ok::<_, sea_orm::DbErr>((total, verified, matched, rows))
     };
     let (total, verified, matched, rows) = match found.await {

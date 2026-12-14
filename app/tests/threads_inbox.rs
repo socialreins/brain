@@ -1,6 +1,8 @@
 //! The Threads inbox against a mock Threads (no real Threads call): what the poll stores and
 //! skips, the first read and old items never being answered, replying, hiding, the errors and
 //! the webhook hint. Needs `DATABASE_URL` like the request tests.
+#[path = "support/sql.rs"]
+mod sql;
 use std::{
     collections::HashMap,
     sync::{
@@ -10,7 +12,7 @@ use std::{
     time::Duration as Wait,
 };
 
-use app::{config::Config, connect, models::magic_links, state::AppState};
+use app::{config::Config, connect, state::AppState};
 
 use app::services::connectors::threads::Threads;
 
@@ -24,9 +26,7 @@ use axum::{
 };
 use axum_test::TestServer;
 use chrono::{Duration, Utc};
-use sea_orm::{
-    ActiveValue::Set, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, Statement,
-};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use serde_json::{json, Value};
 use serial_test::serial;
 use socialreins_core::token;
@@ -188,16 +188,7 @@ async fn env() -> Env {
     let email = format!("{}@example.com", Uuid::now_v7());
     let secret = token::new();
     let b = token::new().into_bytes();
-    let row = magic_links::ActiveModel {
-        token_hash: Set(token::hash(&secret)),
-        email: Set(email),
-        expires_at: Set((Utc::now() + Duration::minutes(15)).fixed_offset()),
-        ..Default::default()
-    };
-    magic_links::Entity::insert(row)
-        .exec_without_returning(&db)
-        .await
-        .unwrap();
+    sql::magic_link(&db, &secret, &email, None, 15 * 60).await;
     let res = s
         .post("/auth/magic")
         .add_header("origin", "http://localhost:8080")

@@ -151,7 +151,7 @@ async fn backfill_keeps_each_old_scope_and_down_restores_it() {
 
     db.close().await.unwrap();
     admin
-        .execute_unprepared(&format!("DROP DATABASE {name}"))
+        .execute_unprepared(&format!("DROP DATABASE {name} WITH (FORCE)"))
         .await
         .unwrap();
 }

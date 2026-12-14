@@ -48,7 +48,7 @@ async fn boot_waits_for_a_database_that_comes_up_late() {
         .unwrap();
     db.close().await.unwrap();
     admin
-        .execute_unprepared(&format!("DROP DATABASE {name}"))
+        .execute_unprepared(&format!("DROP DATABASE {name} WITH (FORCE)"))
         .await
         .unwrap();
 }

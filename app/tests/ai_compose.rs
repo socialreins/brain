@@ -1,13 +1,13 @@
 //! `POST /v1/ai/compose` against a mock model: the team key goes first, our key keeps to the
 //! daily cap, a person gets 10 calls in 10 minutes, and only a failed call is given back.
 //! Needs `DATABASE_URL` like the request tests.
+#[path = "support/sql.rs"]
+mod sql;
 use std::sync::{Arc, Mutex};
 
-use app::{config::Config, connect, models::magic_links, state::AppState};
+use app::{config::Config, connect, state::AppState};
 use axum::{extract::State, http::HeaderMap, routing::post, Json, Router};
 use axum_test::TestServer;
-use chrono::{Duration, Utc};
-use sea_orm::{ActiveValue::Set, EntityTrait};
 use serde_json::{json, Value};
 use serial_test::serial;
 use socialreins_core::token;
@@ -71,16 +71,14 @@ async fn env(own_key: Option<&str>, daily_cap: i64) -> Env {
     let s = TestServer::new(app::bootstrap::front_blocking(state, &config));
     let secret = token::new();
     let b = token::new().into_bytes();
-    let row = magic_links::ActiveModel {
-        token_hash: Set(token::hash(&secret)),
-        email: Set(format!("{}@example.com", Uuid::now_v7())),
-        expires_at: Set((Utc::now() + Duration::minutes(15)).fixed_offset()),
-        ..Default::default()
-    };
-    magic_links::Entity::insert(row)
-        .exec_without_returning(&db)
-        .await
-        .unwrap();
+    sql::magic_link(
+        &db,
+        &secret,
+        &format!("{}@example.com", Uuid::now_v7()),
+        None,
+        15 * 60,
+    )
+    .await;
     let res = s
         .post("/auth/magic")
         .add_header("origin", "http://localhost:8080")

@@ -11,10 +11,13 @@ use axum::{
     response::{Html, IntoResponse, Redirect, Response},
     Json,
 };
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, FixedOffset, Utc};
+use laravel::db;
+use laravel::model::create;
+use laravel::time::ToSpan;
 use sea_orm::{
     ActiveValue::Set, ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, FromQueryResult,
-    PaginatorTrait, QueryFilter, Statement, TransactionTrait,
+    QueryFilter, Statement, TransactionTrait,
 };
 use serde::de::DeserializeOwned;
 use serde_json::json;
@@ -29,7 +32,7 @@ use crate::services::turnstile;
 use crate::{
     config::origin,
     mail::escape,
-    models::{magic_links, sessions, users},
+    models::{db_err, users, MagicLink, Session},
     state::AppState,
 };
 
@@ -141,7 +144,7 @@ async fn send_link(
         if login_only {
             return Ok(());
         }
-        let secret = waitlist::add(app, &email, Some("signup".into()))
+        let secret = waitlist::add(&email, Some("signup".into()))
             .await
             .map_err(|e| format!("waitlist add: {e}"))?;
         if let Some(secret) = secret {
@@ -174,13 +177,12 @@ async fn send_link(
         reserved = ids;
     }
     let sent: Result<bool, String> = async {
-        let now = Utc::now().fixed_offset();
-        magic_links::Entity::delete_many()
-            .filter(magic_links::Column::ExpiresAt.lt(now))
-            .exec(&app.db)
+        MagicLink::query()
+            .filter(MagicLink::expires_at.is_past())
+            .delete()
             .await
             .map_err(|e| format!("magic link cleanup: {e}"))?;
-        let Some(secret) = insert_capped_link(app, &email, name)
+        let Some(secret) = insert_capped_link(&email, name)
             .await
             .map_err(|e| format!("magic link insert: {e}"))?
         else {
@@ -246,41 +248,31 @@ async fn send_no_account_notice(app: &AppState, email: &str) -> Result<(), Strin
 /// Stores a new link unless `email` already holds `MAX_LIVE_LINKS` unexpired ones, which caps
 /// mail to one inbox no matter how many IPs ask. The count and insert run under a per-email
 /// advisory lock, so concurrent requests cannot both pass the check. Returns the new token.
-async fn insert_capped_link(
-    app: &AppState,
-    email: &str,
-    name: Option<String>,
-) -> Result<Option<String>, DbErr> {
-    let txn = app.db.begin().await?;
-    let lock = "SELECT pg_advisory_xact_lock(hashtext($1))";
-    txn.execute_raw(Statement::from_sql_and_values(
-        DbBackend::Postgres,
-        lock,
-        [email.into()],
-    ))
-    .await?;
-    let now = Utc::now().fixed_offset();
-    let live = magic_links::Entity::find()
-        .filter(magic_links::Column::Email.eq(email))
-        .filter(magic_links::Column::ExpiresAt.gt(now))
-        .count(&txn)
+async fn insert_capped_link(email: &str, name: Option<String>) -> Result<Option<String>, DbErr> {
+    db::transaction(async |_| {
+        db::query!("SELECT pg_advisory_xact_lock(hashtext({email}))")
+            .select()
+            .await?;
+        let live = MagicLink::query()
+            .filter(MagicLink::email.eq(email))
+            .filter(MagicLink::expires_at.is_future())
+            .count()
+            .await?;
+        if live >= MAX_LIVE_LINKS {
+            return Ok(None);
+        }
+        let secret = token::new();
+        create!(MagicLink {
+            token_hash: token::hash(&secret),
+            email,
+            name,
+            expires_at: (laravel::now() + LINK_MINUTES.minutes()).timestamp(),
+        })
         .await?;
-    if live >= MAX_LIVE_LINKS {
-        return Ok(None);
-    }
-    let secret = token::new();
-    let link = magic_links::ActiveModel {
-        token_hash: Set(token::hash(&secret)),
-        email: Set(email.to_owned()),
-        name: Set(name),
-        expires_at: Set(now + Duration::minutes(LINK_MINUTES)),
-        ..Default::default()
-    };
-    magic_links::Entity::insert(link)
-        .exec_without_returning(&txn)
-        .await?;
-    txn.commit().await?;
-    Ok(Some(secret))
+        Ok(Some(secret))
+    })
+    .await
+    .map_err(db_err)
 }
 
 pub(crate) async fn find_user(
@@ -355,7 +347,7 @@ async fn sign_up(app: &AppState, email: &str) -> Result<SignUp, DbErr> {
         || app.owner_email.as_deref() == Some(email)
         || app.admins.is_saved(email)
         || teams::invited(&app.db, email).await?
-        || waitlist::approved(app, email).await?
+        || waitlist::approved(email).await?
     {
         return Ok(SignUp::Allowed);
     }
@@ -434,9 +426,10 @@ pub async fn confirm_page(
     if !magic_token(&secret) {
         return refused(&app, "invalid_link");
     }
-    let link = match magic_links::Entity::find_by_id(token::hash(&secret))
-        .filter(magic_links::Column::ExpiresAt.gt(Utc::now().fixed_offset()))
-        .one(&app.db)
+    let link = match MagicLink::query()
+        .filter(MagicLink::token_hash.eq(token::hash(&secret)))
+        .filter(MagicLink::expires_at.is_future())
+        .first()
         .await
     {
         Ok(Some(link)) => link,
@@ -540,10 +533,7 @@ pub async fn redeem(
         return error(StatusCode::FORBIDDEN, "forbidden_origin").into_response();
     }
     let hash = token::hash(&secret);
-    let link = match magic_links::Entity::find_by_id(hash.clone())
-        .one(&app.db)
-        .await
-    {
+    let link = match MagicLink::find(hash.clone()).await {
         Ok(Some(link)) => link,
         Ok(None) => return refused(&app, "invalid_link"),
         Err(e) => return internal(e, "magic link lookup"),
@@ -558,12 +548,16 @@ pub async fn redeem(
         Err(e) => return internal(e, "session lookup"),
     }
     // Whoever deletes the row owns the link, so two concurrent opens cannot both sign in.
-    match magic_links::Entity::delete_by_id(hash).exec(&app.db).await {
-        Ok(r) if r.rows_affected == 1 => {}
+    match MagicLink::query()
+        .filter(MagicLink::token_hash.eq(hash))
+        .delete()
+        .await
+    {
+        Ok(1) => {}
         Ok(_) => return refused(&app, "invalid_link"),
         Err(e) => return internal(e, "magic link delete"),
     }
-    if link.expires_at < Utc::now() {
+    if link.expires_at < laravel::now().timestamp() {
         return refused(&app, "invalid_link");
     }
     let user = match user_for_sign_in(&app, &link.email, link.name.as_deref()).await {
@@ -588,23 +582,20 @@ pub async fn redeem(
 pub(crate) async fn start_session(app: &AppState, user_id: uuid::Uuid) -> Result<String, DbErr> {
     teams::ensure_team(&app.db, user_id).await?;
     let secret = token::new();
-    let now = Utc::now().fixed_offset();
-    let expired = sessions::Entity::delete_many()
-        .filter(sessions::Column::ExpiresAt.lt(now))
-        .exec(&app.db)
+    let expired = Session::query()
+        .filter(Session::expires_at.is_past())
+        .delete()
         .await;
     if let Err(e) = expired {
         tracing::warn!(error = %e, "expired session cleanup failed");
     }
-    let session = sessions::ActiveModel {
-        token_hash: Set(token::hash(&secret)),
-        user_id: Set(user_id),
-        expires_at: Set(now + Duration::days(SESSION_DAYS)),
-        ..Default::default()
-    };
-    sessions::Entity::insert(session)
-        .exec_without_returning(&app.db)
-        .await?;
+    create!(Session {
+        token_hash: token::hash(&secret),
+        user_id,
+        expires_at: (laravel::now() + SESSION_DAYS.days()).timestamp(),
+    })
+    .await
+    .map_err(db_err)?;
     Ok(cookie(
         app,
         &secret,
@@ -613,17 +604,14 @@ pub(crate) async fn start_session(app: &AppState, user_id: uuid::Uuid) -> Result
 }
 
 /// Deletes every session of `user_id` except the one hashed `keep`, after a credential change.
-pub(crate) async fn end_other_sessions(
-    app: &AppState,
-    user_id: uuid::Uuid,
-    keep: &str,
-) -> Result<(), DbErr> {
-    sessions::Entity::delete_many()
-        .filter(sessions::Column::UserId.eq(user_id))
-        .filter(sessions::Column::TokenHash.ne(keep))
-        .exec(&app.db)
+pub(crate) async fn end_other_sessions(user_id: uuid::Uuid, keep: &str) -> Result<(), DbErr> {
+    Session::query()
+        .filter(Session::user_id.eq(user_id))
+        .filter(Session::token_hash.ne(keep))
+        .delete()
         .await
         .map(|_| ())
+        .map_err(db_err)
 }
 
 /// `Origin`, or the origin of `Referer` when a browser sent no `Origin`.
@@ -731,7 +719,13 @@ fn session_token(headers: &HeaderMap) -> Option<&str> {
 
 /// The signed-in user and their session, from an unexpired session cookie;
 /// `401 {"error":"unauthorized"}` otherwise.
-pub struct CurrentUser(pub users::Model, pub sessions::Model);
+pub struct CurrentUser(pub users::Model, pub SignedSession);
+
+/// The session behind a request: its token's hash and when it started.
+pub struct SignedSession {
+    pub token_hash: String,
+    pub created_at: DateTime<FixedOffset>,
+}
 
 /// How long a session counts as a fresh sign-in, for changes a stolen old cookie must not make.
 const RECENT_AUTH_MINUTES: i64 = 10;
@@ -779,10 +773,8 @@ pub(crate) async fn signed_in(
         return Ok(None);
     };
     let user = users::Model::from_query_result(&row, "")?;
-    let session = sessions::Model {
+    let session = SignedSession {
         token_hash: row.try_get("", "s_token_hash")?,
-        user_id: row.try_get("", "s_user_id")?,
-        expires_at: row.try_get("", "s_expires_at")?,
         created_at: row.try_get("", "s_created_at")?,
     };
     Ok(Some(CurrentUser(user, session)))
@@ -926,8 +918,9 @@ pub async fn logout(
     headers: HeaderMap,
 ) -> Response {
     if let Some(secret) = session_token(&headers) {
-        let deleted = sessions::Entity::delete_by_id(token::hash(secret))
-            .exec(&app.db)
+        let deleted = Session::query()
+            .filter(Session::token_hash.eq(token::hash(secret)))
+            .delete()
             .await;
         if let Err(e) = deleted {
             return internal(e, "session delete");

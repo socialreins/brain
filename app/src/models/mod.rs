@@ -1,4 +1,4 @@
-//! Tables as models. `inbox_reaction`, `passkey_challenge` and `post_metric` are Laravel models
+//! Tables as models. `inbox_reaction`, `magic_link`, `passkey_challenge`, `post_metric`, `session` and `waitlist_signup` are Laravel models
 //! (`#[model]`, on the connection of `config::database`); the other modules are SeaORM entities that
 //! move one table at a time (decision 0051). A Laravel model is used from a handler, which runs in
 //! the application's context.
@@ -6,12 +6,23 @@ use chrono::{DateTime, FixedOffset};
 use laravel::time::Timestamp;
 
 mod inbox_reaction;
+mod magic_link;
 mod passkey_challenge;
 mod post_metric;
+mod session;
+mod waitlist_signup;
 
 pub use inbox_reaction::InboxReaction;
+pub use magic_link::MagicLink;
 pub use passkey_challenge::PasskeyChallenge;
 pub use post_metric::PostMetric;
+pub use session::Session;
+pub use waitlist_signup::WaitlistSignup;
+
+/// A framework error as the `DbErr` the handlers still answer with while SeaORM goes.
+pub fn db_err(e: laravel::Error) -> sea_orm::DbErr {
+    sea_orm::DbErr::Custom(e.to_string())
+}
 
 /// A model's `Timestamp` as the `chrono` time the rest of brain uses.
 pub fn chrono_of(at: Timestamp) -> DateTime<FixedOffset> {
@@ -28,7 +39,6 @@ pub mod feeds;
 pub mod inbox_items;
 pub mod inbox_replies;
 pub mod inboxes;
-pub mod magic_links;
 pub mod media_library;
 pub mod passkeys;
 pub mod post_lists;
@@ -36,7 +46,6 @@ pub mod post_pages;
 pub mod post_targets;
 pub mod posts;
 pub mod queue_schedules;
-pub mod sessions;
 pub mod snippets;
 pub mod social_account_social_set;
 pub mod social_accounts;
@@ -48,7 +57,6 @@ pub mod team_user;
 pub mod teams;
 pub mod testimonials;
 pub mod users;
-pub mod waitlist_signups;
 
 #[cfg(test)]
 mod tests {

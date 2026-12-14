@@ -1,12 +1,14 @@
 //! The X inbox against a mock X (no real X call): opt-in settings, the cost-aware poll (cursors,
 //! budget, credits, no retry), what is stored, replies, DMs, actions and team credits. Needs
 //! `DATABASE_URL` like the request tests.
+#[path = "support/sql.rs"]
+mod sql;
 use std::sync::{
     atomic::{AtomicU8, Ordering},
     Arc, Mutex,
 };
 
-use app::{config::Config, connect, models::magic_links, state::AppState};
+use app::{config::Config, connect, state::AppState};
 
 use app::services::connectors::x::X;
 
@@ -21,8 +23,8 @@ use axum::{
 use axum_test::TestServer;
 use chrono::{Duration, Utc};
 use sea_orm::{
-    ActiveValue::Set, ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait,
-    QueryFilter, Statement,
+    ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, QueryFilter,
+    Statement,
 };
 use serde_json::{json, Value};
 use serial_test::serial;
@@ -205,16 +207,7 @@ async fn env(scope: &str, billing: bool) -> Env {
     let email = format!("{}@example.com", Uuid::now_v7());
     let secret = token::new();
     let b = token::new().into_bytes();
-    let row = magic_links::ActiveModel {
-        token_hash: Set(token::hash(&secret)),
-        email: Set(email),
-        expires_at: Set((Utc::now() + Duration::minutes(15)).fixed_offset()),
-        ..Default::default()
-    };
-    magic_links::Entity::insert(row)
-        .exec_without_returning(&db)
-        .await
-        .unwrap();
+    sql::magic_link(&db, &secret, &email, None, 15 * 60).await;
     let res = s
         .post("/auth/magic")
         .add_header("origin", "http://localhost:8080")

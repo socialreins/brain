@@ -2,7 +2,7 @@
 use app::{
     config::Config,
     connect,
-    models::{sessions, social_sets, team_invitations, team_user, users},
+    models::{social_sets, team_invitations, team_user, users},
     state::AppState,
 };
 use axum_test::TestServer;
@@ -65,11 +65,17 @@ async fn demo_sessions(db: &DatabaseConnection) -> u64 {
     let Some(user) = demo(db).await else {
         return 0;
     };
-    sessions::Entity::find()
-        .filter(sessions::Column::UserId.eq(user.id))
-        .count(db)
+    use sea_orm::ConnectionTrait;
+    let row = db
+        .query_one_raw(sea_orm::Statement::from_sql_and_values(
+            sea_orm::DbBackend::Postgres,
+            "SELECT count(*) AS n FROM sessions WHERE user_id = $1",
+            [user.id.into()],
+        ))
         .await
         .unwrap()
+        .unwrap();
+    u64::try_from(row.try_get::<i64>("", "n").unwrap()).unwrap()
 }
 
 #[tokio::test]

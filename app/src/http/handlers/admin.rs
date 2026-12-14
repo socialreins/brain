@@ -12,11 +12,9 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::{DateTime, FixedOffset, Utc};
-use sea_orm::{
-    sea_query::Expr, ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, PaginatorTrait,
-    QueryFilter, QueryOrder, QueryResult, QuerySelect, Statement,
-};
+use laravel::model::update;
+use laravel::time::Timestamp;
+use sea_orm::{ConnectionTrait, DbBackend, DbErr, QueryResult, Statement};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -38,7 +36,11 @@ use crate::services::admins::{RemoveError, Source};
 use crate::services::provider_apps::{Input, SaveError, Status};
 use crate::services::rate_limit::{daily_refund, daily_reserve};
 use crate::services::settings::{self, SaveError as SettingsError};
-use crate::{config::signup_entry, models::waitlist_signups, state::AppState};
+use crate::{
+    config::signup_entry,
+    models::{db_err, WaitlistSignup},
+    state::AppState,
+};
 
 const DEFAULT_LIMIT: u64 = 50;
 const MAX_LIMIT: u64 = 200;
@@ -304,17 +306,17 @@ pub async fn approve(
     Old(_): Old<Admin>,
     Path(id): Path<Uuid>,
 ) -> Response {
-    use waitlist_signups::{Column, Entity};
     let found = async {
         // One UPDATE claims the approval, so two calls at once send one email.
-        let claimed = Entity::update_many()
-            .col_expr(Column::ApprovedAt, Expr::value(Utc::now().fixed_offset()))
-            .filter(Column::Id.eq(id))
-            .filter(Column::ApprovedAt.is_null())
-            .exec(&app.db)
-            .await?;
-        let row = Entity::find_by_id(id).one(&app.db).await?;
-        Ok::<_, DbErr>((claimed.rows_affected == 1, row))
+        let claimed = update!(WaitlistSignup::query()
+            .filter(WaitlistSignup::id.eq(id))
+            .filter(WaitlistSignup::approved_at.is_null()) {
+            approved_at: laravel::now().timestamp(),
+        })
+        .await
+        .map_err(db_err)?;
+        let row = WaitlistSignup::find(id).await.map_err(db_err)?;
+        Ok::<_, DbErr>((claimed == 1, row))
     };
     let (new, row) = match found.await {
         Ok((new, Some(row))) => (new, row),
@@ -340,11 +342,10 @@ pub async fn approve(
 }
 
 /// Verified signups an admin has not approved yet.
-fn not_invited() -> sea_orm::Select<waitlist_signups::Entity> {
-    use waitlist_signups::Column;
-    waitlist_signups::Entity::find()
-        .filter(Column::VerifiedAt.is_not_null())
-        .filter(Column::ApprovedAt.is_null())
+fn not_invited() -> laravel::db::Builder<WaitlistSignup> {
+    WaitlistSignup::query()
+        .filter(WaitlistSignup::verified_at.is_not_null())
+        .filter(WaitlistSignup::approved_at.is_null())
 }
 
 /// Who a batch of `count` invites would reach: the oldest verified signups not yet invited.
@@ -358,7 +359,6 @@ pub async fn invite_preview(
     Old(_): Old<Admin>,
     Old(q): Old<Result<Query<InviteQuery>, QueryRejection>>,
 ) -> Response {
-    use waitlist_signups::Column;
     let count = match q {
         Ok(Query(InviteQuery { count: Some(n) })) if (1..=MAX_INVITE_BATCH as u64).contains(&n) => {
             n
@@ -366,13 +366,14 @@ pub async fn invite_preview(
         _ => return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_count"),
     };
     let found = async {
-        let eligible = not_invited().count(&app.db).await?;
+        let eligible = not_invited().count().await.map_err(db_err)?;
         let selected = not_invited()
-            .order_by_asc(Column::CreatedAt)
-            .order_by_asc(Column::Id)
+            .order_by(WaitlistSignup::created_at.asc())
+            .order_by(WaitlistSignup::id.asc())
             .limit(count)
-            .all(&app.db)
-            .await?;
+            .get()
+            .await
+            .map_err(db_err)?;
         let sql = "SELECT count(*) AS n FROM rate_limit_hits \
                    WHERE bucket = $1 AND created_at > now() - interval '1 day'";
         let used: i64 = match app
@@ -411,7 +412,6 @@ pub async fn invite(
     Old(Admin(current)): Old<Admin>,
     OldBody(Body(body)): OldBody<Body<InviteBody>>,
 ) -> Response {
-    use waitlist_signups::Column;
     if !current.recent() {
         return reply(StatusCode::FORBIDDEN, "reauth_required");
     }
@@ -422,10 +422,10 @@ pub async fn invite(
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_ids");
     }
     let rows = not_invited()
-        .filter(Column::Id.is_in(ids.clone()))
-        .order_by_asc(Column::CreatedAt)
-        .order_by_asc(Column::Id)
-        .all(&app.db)
+        .filter(WaitlistSignup::id.is_in(ids.clone()))
+        .order_by(WaitlistSignup::created_at.asc())
+        .order_by(WaitlistSignup::id.asc())
+        .get()
         .await;
     let rows = match rows {
         Ok(rows) => rows,
@@ -462,15 +462,15 @@ pub async fn invite(
                     continue;
                 }
             };
-            let claimed = waitlist_signups::Entity::update_many()
-                .col_expr(Column::ApprovedAt, Expr::value(Utc::now().fixed_offset()))
-                .filter(Column::Id.eq(row.id))
-                .filter(Column::ApprovedAt.is_null())
-                .filter(Column::VerifiedAt.is_not_null())
-                .exec(&app.db)
-                .await;
+            let claimed = update!(WaitlistSignup::query()
+                .filter(WaitlistSignup::id.eq(row.id))
+                .filter(WaitlistSignup::approved_at.is_null())
+                .filter(WaitlistSignup::verified_at.is_not_null()) {
+                approved_at: laravel::now().timestamp(),
+            })
+            .await;
             match claimed {
-                Ok(r) if r.rows_affected == 1 => {}
+                Ok(1) => {}
                 other => {
                     daily_refund(&app.db, &reserved).await;
                     match other {
@@ -494,13 +494,10 @@ pub async fn invite(
                 Err(e) => {
                     tracing::error!(error = %e, "waitlist invite mail not sent");
                     daily_refund(&app.db, &reserved).await;
-                    let undone = waitlist_signups::Entity::update_many()
-                        .col_expr(
-                            Column::ApprovedAt,
-                            Expr::value(None::<DateTime<FixedOffset>>),
-                        )
-                        .filter(Column::Id.eq(row.id))
-                        .exec(&app.db)
+                    let undone =
+                        update!(WaitlistSignup::query().filter(WaitlistSignup::id.eq(row.id)) {
+                            approved_at: None::<Timestamp>,
+                        })
                         .await;
                     if let Err(e) = undone {
                         tracing::error!(error = %e, "waitlist invite unclaim failed");
@@ -531,17 +528,13 @@ pub async fn invite(
     security(("session" = [])), params(("id" = Uuid, Path,)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error), (status = 500, body = Error)))]
-pub async fn remove(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(_): Old<Admin>,
-    Path(id): Path<Uuid>,
-) -> Response {
-    let deleted = waitlist_signups::Entity::delete_by_id(id)
-        .exec(&app.db)
+pub async fn remove(Old(_): Old<FromWeb>, Old(_): Old<Admin>, Path(id): Path<Uuid>) -> Response {
+    let deleted = WaitlistSignup::query()
+        .filter(WaitlistSignup::id.eq(id))
+        .delete()
         .await;
     match deleted {
-        Ok(r) if r.rows_affected == 1 => StatusCode::NO_CONTENT.into_response(),
+        Ok(1) => StatusCode::NO_CONTENT.into_response(),
         Ok(_) => reply(StatusCode::NOT_FOUND, "not_found"),
         Err(e) => internal(e, "waitlist delete"),
     }

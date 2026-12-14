@@ -2,12 +2,14 @@
 //! (cursor, budget, shared budget, quota, no retry, resuming a long sweep), what is stored and
 //! shown, replies and moderation, and the 30-day purge. Needs `DATABASE_URL` like the request
 //! tests.
+#[path = "support/sql.rs"]
+mod sql;
 use std::sync::{
     atomic::{AtomicU8, Ordering},
     Arc, Mutex,
 };
 
-use app::{config::Config, connect, models::magic_links, state::AppState};
+use app::{config::Config, connect, state::AppState};
 
 use app::services::connectors::youtube::YouTube;
 
@@ -21,9 +23,7 @@ use axum::{
 };
 use axum_test::TestServer;
 use chrono::{Duration, Utc};
-use sea_orm::{
-    ActiveValue::Set, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, Statement,
-};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use serde_json::{json, Value};
 use serial_test::serial;
 use socialreins_core::token;
@@ -191,16 +191,7 @@ async fn env(billing: bool) -> Env {
     let email = format!("{}@example.com", Uuid::now_v7());
     let secret = token::new();
     let b = token::new().into_bytes();
-    let row = magic_links::ActiveModel {
-        token_hash: Set(token::hash(&secret)),
-        email: Set(email),
-        expires_at: Set((Utc::now() + Duration::minutes(15)).fixed_offset()),
-        ..Default::default()
-    };
-    magic_links::Entity::insert(row)
-        .exec_without_returning(&db)
-        .await
-        .unwrap();
+    sql::magic_link(&db, &secret, &email, None, 15 * 60).await;
     let res = s
         .post("/auth/magic")
         .add_header("origin", "http://localhost:8080")

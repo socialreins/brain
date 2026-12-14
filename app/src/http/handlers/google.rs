@@ -186,7 +186,7 @@ async fn account_for(
         match user_for_sign_in(app, &email, None).await? {
             Some(found) => found,
             None => {
-                waitlist::add_verified(app, &email, "google").await?;
+                waitlist::add_verified(&email, "google").await?;
                 return Ok(Outcome::Waitlisted);
             }
         }

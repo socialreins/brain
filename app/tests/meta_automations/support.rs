@@ -8,7 +8,7 @@ use std::sync::{
 use app::{
     config::Config,
     connect,
-    models::{inbox_items, magic_links, social_accounts},
+    models::{inbox_items, social_accounts},
     state::AppState,
 };
 
@@ -24,9 +24,7 @@ use axum::{
 };
 use axum_test::TestServer;
 use chrono::{Duration, Utc};
-use sea_orm::{
-    ActiveValue::Set, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, Statement,
-};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, Statement};
 use serde_json::{json, Value};
 use socialreins_core::token;
 use uuid::Uuid;
@@ -188,16 +186,7 @@ pub async fn env_with(opts: Opts) -> Env {
     let email = format!("{}@example.com", Uuid::now_v7());
     let secret = token::new();
     let b = token::new().into_bytes();
-    let row = magic_links::ActiveModel {
-        token_hash: Set(token::hash(&secret)),
-        email: Set(email),
-        expires_at: Set((Utc::now() + Duration::minutes(15)).fixed_offset()),
-        ..Default::default()
-    };
-    magic_links::Entity::insert(row)
-        .exec_without_returning(&db)
-        .await
-        .unwrap();
+    crate::sql::magic_link(&db, &secret, &email, None, 15 * 60).await;
     let res = s
         .post("/auth/magic")
         .add_header("origin", "http://localhost:8080")

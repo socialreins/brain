@@ -4,6 +4,8 @@
 //! post, a read that fails leaves the comment as it arrived and is tried again, and the reader
 //! shows the caption. X gives no caption (see `x_inbox::read_mentions`), so nothing is read for it.
 //! Needs `DATABASE_URL` like the request tests.
+#[path = "support/sql.rs"]
+mod sql;
 use std::{
     collections::HashMap,
     sync::{
@@ -12,12 +14,7 @@ use std::{
     },
 };
 
-use app::{
-    config::Config,
-    connect,
-    models::{magic_links, social_accounts},
-    state::AppState,
-};
+use app::{config::Config, connect, models::social_accounts, state::AppState};
 
 use app::services::inbox;
 
@@ -37,9 +34,7 @@ use axum::{
 };
 use axum_test::TestServer;
 use chrono::{Duration, Utc};
-use sea_orm::{
-    ActiveValue::Set, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, Statement,
-};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, Statement};
 use serde_json::{json, Value};
 use serial_test::serial;
 use socialreins_core::token;
@@ -123,16 +118,7 @@ async fn env() -> Env {
     let email = format!("{}@example.com", Uuid::now_v7());
     let secret = token::new();
     let b = token::new().into_bytes();
-    let row = magic_links::ActiveModel {
-        token_hash: Set(token::hash(&secret)),
-        email: Set(email),
-        expires_at: Set((Utc::now() + Duration::minutes(15)).fixed_offset()),
-        ..Default::default()
-    };
-    magic_links::Entity::insert(row)
-        .exec_without_returning(&db)
-        .await
-        .unwrap();
+    sql::magic_link(&db, &secret, &email, None, 15 * 60).await;
     let res = s
         .post("/auth/magic")
         .add_header("origin", WEB)

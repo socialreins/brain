@@ -16,4 +16,6 @@ mod reply_learning;
 mod reply_origin;
 mod reply_setup;
 mod rules;
+#[path = "../support/sql.rs"]
+mod sql;
 mod support;
