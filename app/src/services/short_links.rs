@@ -16,7 +16,7 @@ use socialreins_core::{
 };
 use uuid::Uuid;
 
-use crate::models::posts;
+use crate::models::Post;
 
 /// The request header in which the web app hands on the `User-Agent` of the visitor it is
 /// redirecting, so a click can be told from a crawler or a link preview. Never stored.
@@ -153,7 +153,7 @@ pub fn measured_comment<'a>(platform: &str, text: &'a str, base: Option<&str>) -
 /// Nothing is asked of the database when no text has a link to shorten.
 pub async fn codes(
     db: &impl ConnectionTrait,
-    post: &posts::Model,
+    post: &Post,
     base: &str,
     texts: &[&Planned],
 ) -> Result<HashMap<String, String>, DbErr> {
@@ -189,7 +189,7 @@ pub async fn codes(
 
 /// The code of `url` for `post`, made now unless another target of the post made it a moment
 /// ago. A code that is taken, or was a deleted link's (`short_link_tombstones`), is drawn again.
-async fn mint(db: &impl ConnectionTrait, post: &posts::Model, url: &str) -> Result<String, DbErr> {
+async fn mint(db: &impl ConnectionTrait, post: &Post, url: &str) -> Result<String, DbErr> {
     // Either unique index may refuse the row: the code's, or the post and link's.
     let insert = "INSERT INTO short_links (id, code, team_id, post_id, platform, url) \
         SELECT $1, $2, $3, $4, $5, $6 \

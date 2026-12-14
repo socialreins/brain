@@ -5,7 +5,7 @@ use crate::bridge::{Old, OldBody};
 use std::collections::HashSet;
 
 use axum::{
-    extract::{Path, State},
+    extract::Path,
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -14,10 +14,7 @@ use chrono::{DateTime, Datelike, Duration, NaiveTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use laravel::db;
 use schemars::JsonSchema;
-use sea_orm::{
-    ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter, QuerySelect,
-    Statement,
-};
+use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -28,10 +25,7 @@ use crate::http::handlers::waitlist::error;
 use crate::http::requests::queue::QueueInput;
 use crate::http::resources::queue::Queue;
 use crate::http::resources::waitlist::Error;
-use crate::{
-    models::{db_err, posts, QueueSchedule},
-    state::AppState,
-};
+use crate::models::{chrono_of, db_err, timestamp_of, Post, QueueSchedule};
 
 /// Most slots one set's schedule holds.
 const MAX_SLOTS: usize = 50;
@@ -109,21 +103,20 @@ fn upcoming(
 }
 
 /// The set's scheduled posts' times after `now`.
-async fn taken(
-    db: &impl ConnectionTrait,
-    set: Uuid,
-    now: DateTime<Utc>,
-) -> Result<HashSet<DateTime<Utc>>, DbErr> {
-    let times: Vec<Option<DateTime<chrono::FixedOffset>>> = posts::Entity::find()
-        .select_only()
-        .column(posts::Column::ScheduledAt)
-        .filter(posts::Column::SocialSetId.eq(set))
-        .filter(posts::Column::Status.eq("scheduled"))
-        .filter(posts::Column::ScheduledAt.gt(now.fixed_offset()))
-        .into_tuple()
-        .all(db)
-        .await?;
-    Ok(times.into_iter().flatten().map(|t| t.to_utc()).collect())
+async fn taken(set: Uuid, now: DateTime<Utc>) -> Result<HashSet<DateTime<Utc>>, DbErr> {
+    let after = timestamp_of(now);
+    let rows = Post::query()
+        .filter(Post::social_set_id.eq(set))
+        .filter(Post::status.eq("scheduled"))
+        .filter(Post::scheduled_at.gt(after))
+        .get()
+        .await
+        .map_err(db_err)?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|p| p.scheduled_at)
+        .map(|t| chrono_of(t).to_utc())
+        .collect())
 }
 
 fn stored_slots(row: &QueueSchedule) -> Vec<i32> {
@@ -187,7 +180,7 @@ pub(crate) async fn pick(
         return Ok(None);
     };
     let now = Utc::now();
-    let taken = taken(txn, set, now).await?;
+    let taken = taken(set, now).await?;
     let slots = of_kind(&slots, &secondary, kind);
     Ok(upcoming(tz, &slots, now, &taken, 1).first().copied())
 }
@@ -203,7 +196,7 @@ async fn set_of(a: &Actor, id: Uuid) -> Result<bool, DbErr> {
     Ok(set.is_some())
 }
 
-async fn queue_json(db: &impl ConnectionTrait, set: Uuid) -> Result<Queue, DbErr> {
+async fn queue_json(set: Uuid) -> Result<Queue, DbErr> {
     let row = QueueSchedule::find(set).await.map_err(db_err)?;
     let (zone, slots, secondary) = match &row {
         Some(r) => (r.time_zone.clone(), stored_slots(r), stored_secondary(r)),
@@ -211,7 +204,7 @@ async fn queue_json(db: &impl ConnectionTrait, set: Uuid) -> Result<Queue, DbErr
     };
     let tz: Tz = zone.parse().unwrap_or(Tz::UTC);
     let now = Utc::now();
-    let taken = taken(db, set, now).await?;
+    let taken = taken(set, now).await?;
     let next_of = |kind| upcoming(tz, &of_kind(&slots, &secondary, kind), now, &taken, NEXT);
     let next = next_of(None);
     let next_primary = next_of(Some(SlotKind::Primary));
@@ -254,21 +247,17 @@ fn minute_of_day(time: &str) -> Option<i32> {
     params(("id" = Uuid, Path)), security(("session" = []), ("api_token" = [])),
     responses((status = 200, body = Queue), (status = 401, body = Error),
         (status = 404, body = Error)))]
-pub async fn show(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Path(id): Path<Uuid>,
-) -> Response {
-    get_queue(&app, &a, id).await
+pub async fn show(Old(a): Old<Actor>, Path(id): Path<Uuid>) -> Response {
+    get_queue(&a, id).await
 }
 
 /// The body of `GET /social-sets/{id}/queue`, shared with the MCP `get-queue` tool.
-pub async fn get_queue(app: &AppState, a: &Actor, id: Uuid) -> Response {
+pub async fn get_queue(a: &Actor, id: Uuid) -> Response {
     let found = async {
         if !set_of(a, id).await? {
             return Ok(reply(StatusCode::NOT_FOUND, "not_found"));
         }
-        Ok::<_, DbErr>(Json(queue_json(&app.db, id).await?).into_response())
+        Ok::<_, DbErr>(Json(queue_json(id).await?).into_response())
     };
     found.await.unwrap_or_else(|e| internal(e, "queue read"))
 }
@@ -282,16 +271,15 @@ pub async fn get_queue(app: &AppState, a: &Actor, id: Uuid) -> Response {
     responses((status = 200, body = Queue), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
 pub async fn replace(
-    Old(State(app)): Old<State<AppState>>,
     Old(a): Old<Actor>,
     Path(id): Path<Uuid>,
     OldBody(Body(body)): OldBody<Body<QueueInput>>,
 ) -> Response {
-    set_queue(&app, &a, id, body).await
+    set_queue(&a, id, body).await
 }
 
 /// The body of `PUT /social-sets/{id}/queue`, shared with the MCP `set-queue` tool.
-pub async fn set_queue(app: &AppState, a: &Actor, id: Uuid, input: QueueInput) -> Response {
+pub async fn set_queue(a: &Actor, id: Uuid, input: QueueInput) -> Response {
     let zone = input.time_zone.unwrap_or_else(|| "UTC".into());
     if zone.parse::<Tz>().is_err() {
         return invalid("invalid_time_zone");
@@ -335,7 +323,7 @@ pub async fn set_queue(app: &AppState, a: &Actor, id: Uuid, input: QueueInput) -
         .insert()
         .await
         .map_err(db_err)?;
-        Ok::<_, DbErr>(Json(queue_json(&app.db, id).await?).into_response())
+        Ok::<_, DbErr>(Json(queue_json(id).await?).into_response())
     };
     saved.await.unwrap_or_else(|e| internal(e, "queue save"))
 }

@@ -21,9 +21,8 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{DateTime, FixedOffset, SecondsFormat, Utc};
 use schemars::JsonSchema;
 use sea_orm::{
-    ActiveValue::Set, ColumnTrait, Condition, ConnectionTrait, DatabaseConnection,
-    DatabaseTransaction, DbBackend, DbErr, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
-    QuerySelect, Statement, TransactionTrait,
+    ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, DbErr,
+    EntityTrait, QueryFilter, Statement, TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
 use socialreins_core::post;
@@ -34,10 +33,10 @@ use crate::http::handlers::api_tokens::{validate_only, Actor};
 use crate::http::handlers::auth::{internal, Body};
 use crate::http::handlers::idempotency::IDEMPOTENCY;
 use crate::http::handlers::labels::{self, labels_of};
+use crate::http::handlers::library;
 use crate::http::handlers::lists::{self, lists_of};
 use crate::http::handlers::queue;
 use crate::http::handlers::waitlist::error;
-use crate::http::handlers::{connections::live_sets, library};
 use crate::http::requests::api_tokens::ValidateOnly;
 use crate::http::requests::posts::{
     Creating, Decision, EventQuery, OnInvalid, PostGroupInput, PostInput, PostQuery, PostRef,
@@ -50,9 +49,9 @@ use crate::http::resources::posts::{
     Target, Validation,
 };
 use crate::http::resources::waitlist::Error;
-use crate::models::{db_err, PostMetric};
+use crate::models::{chrono_of, db_err, timestamp_of, PostMetric};
 use crate::models::{
-    post_targets, posts, social_account_social_set as membership, SocialAccount, SocialSet,
+    social_account_social_set as membership, Post as PostRow, PostTarget, SocialAccount, SocialSet,
 };
 use crate::services::connectors::{pinterest, tiktok};
 use crate::services::media::Probed;
@@ -96,13 +95,16 @@ impl PostRef {
             Self::Number(n) => n,
             Self::Text(t) => t.trim().parse().unwrap_or(0),
         };
-        Ok(posts::Entity::find()
-            .select_only()
-            .column(posts::Column::Id)
-            .filter(posts::Column::Number.eq(n))
-            .into_tuple::<Uuid>()
-            .one(db)
-            .await?
+        let row = db
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT id FROM posts WHERE number = $1",
+                [n.into()],
+            ))
+            .await?;
+        Ok(row
+            .map(|r| r.try_get("", "id"))
+            .transpose()?
             .unwrap_or_default())
     }
 }
@@ -243,12 +245,16 @@ async fn targets_of(
     db: &impl ConnectionTrait,
     posts: &[Uuid],
 ) -> Result<HashMap<Uuid, Vec<Target>>, DbErr> {
-    let rows = post_targets::Entity::find()
-        .filter(post_targets::Column::PostId.is_in(posts.iter().copied()))
-        .order_by_asc(post_targets::Column::CreatedAt)
-        .order_by_asc(post_targets::Column::Id)
-        .all(db)
-        .await?;
+    let rows = db
+        .query_all_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT * FROM post_targets WHERE post_id = ANY($1) ORDER BY created_at, id",
+            [posts.to_vec().into()],
+        ))
+        .await?
+        .iter()
+        .map(PostTarget::from_result)
+        .collect::<Result<Vec<_>, _>>()?;
     let mut metrics: HashMap<Uuid, PostMetric> = PostMetric::query()
         .filter(PostMetric::post_id.is_in(posts.to_vec()))
         .get()
@@ -267,12 +273,12 @@ async fn targets_of(
         map.entry(t.post_id).or_default().push(Target {
             id: t.id,
             social_account_id: t.social_account_id,
-            retry_at: t.retry_at.filter(|_| t.status == "pending"),
+            retry_at: t.retry_at.filter(|_| t.status == "pending").map(chrono_of),
             status: t.status,
             remote_id: t.remote_id,
             remote_url: t.remote_url,
             error: t.error,
-            published_at: t.published_at,
+            published_at: t.published_at.map(chrono_of),
             parts: serde_json::from_value(t.parts).unwrap_or_default(),
             comment_status: t.comment_status,
             comment_id: t.comment_id,
@@ -294,7 +300,7 @@ async fn targets_of(
 }
 
 fn post_json(
-    p: posts::Model,
+    p: PostRow,
     targets: Vec<Target>,
     accounts: Vec<PostAccount>,
     lists: Vec<ListRef>,
@@ -324,19 +330,19 @@ fn post_json(
         short_links: p.short_links.unwrap_or(false),
         clicks,
         status: p.status,
-        scheduled_at: p.scheduled_at,
-        published_at: p.published_at,
+        scheduled_at: p.scheduled_at.map(chrono_of),
+        published_at: p.published_at.map(chrono_of),
         error: p.error,
         created_by: p.created_by,
         group_id: p.group_id,
         approval: p.approval,
         approval_note: p.approval_note,
         approval_by: p.approval_by,
-        approval_at: p.approval_at,
+        approval_at: p.approval_at.map(chrono_of),
         repeat: p.repeat.and_then(|v| serde_json::from_value(v).ok()),
         account_ids: p.account_ids.and_then(|v| serde_json::from_value(v).ok()),
-        created_at: p.created_at,
-        updated_at: p.updated_at,
+        created_at: chrono_of(p.created_at),
+        updated_at: chrono_of(p.updated_at),
         targets,
         accounts,
         lists,
@@ -350,10 +356,10 @@ fn post_json(
 async fn accounts_of(
     db: &impl ConnectionTrait,
     team: Uuid,
-    rows: &[posts::Model],
+    rows: &[PostRow],
     targets: &HashMap<Uuid, Vec<Target>>,
 ) -> Result<HashMap<Uuid, Vec<PostAccount>>, DbErr> {
-    let planned = |p: &posts::Model| {
+    let planned = |p: &PostRow| {
         !p.fanned_out && matches!(p.status.as_str(), "draft" | "scheduled" | "queued")
     };
     let sets: HashSet<Uuid> = rows
@@ -443,7 +449,7 @@ async fn accounts_of(
 pub(crate) async fn posts_json(
     db: &impl ConnectionTrait,
     a: &Actor,
-    rows: Vec<posts::Model>,
+    rows: Vec<PostRow>,
 ) -> Result<Vec<Post>, DbErr> {
     let ids: Vec<Uuid> = rows.iter().map(|p| p.id).collect();
     let mut targets = targets_of(db, &ids).await?;
@@ -469,19 +475,17 @@ pub(crate) async fn posts_json(
 pub(crate) async fn one_json(
     db: &impl ConnectionTrait,
     a: &Actor,
-    p: posts::Model,
+    p: PostRow,
 ) -> Result<Post, DbErr> {
     let mut one = posts_json(db, a, vec![p]).await?;
     Ok(one.remove(0))
 }
 
 /// Posts a set token may touch: its set's. Re-checked in writes, so a concurrent move of the
-/// post to another set cannot widen the token's reach.
-fn in_scope(a: &Actor) -> Condition {
-    match a.set_id() {
-        Some(set) => Condition::all().add(posts::Column::SocialSetId.eq(set)),
-        None => Condition::all(),
-    }
+/// post to another set cannot widen the token's reach. `NULL` for no limit, so a statement binds
+/// it as `$n::uuid IS NULL OR social_set_id = $n`.
+fn scope_of(a: &Actor) -> sea_orm::Value {
+    a.set_id().into()
 }
 
 /// The caller's post `id`, unless its set is deleted or outside a set token's set.
@@ -489,11 +493,17 @@ pub(crate) async fn find(
     db: &impl ConnectionTrait,
     a: &Actor,
     id: Uuid,
-) -> Result<Option<posts::Model>, DbErr> {
-    let sel = posts::Entity::find_by_id(id)
-        .filter(posts::Column::TeamId.eq(a.team.id))
-        .filter(posts::Column::SocialSetId.in_subquery(live_sets()));
-    sel.filter(in_scope(a)).one(db).await
+) -> Result<Option<PostRow>, DbErr> {
+    db.query_one_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "SELECT * FROM posts WHERE id = $1 AND team_id = $2 \
+         AND social_set_id IN (SELECT id FROM social_sets WHERE deleted_at IS NULL) \
+         AND ($3::uuid IS NULL OR social_set_id = $3)",
+        [id.into(), a.team.id.into(), scope_of(a)],
+    ))
+    .await?
+    .map(|r| PostRow::from_result(&r))
+    .transpose()
 }
 
 /// The `422` of a problem: `{"error", "platform"}` and what the check knew of `field`, `part`,
@@ -1017,7 +1027,7 @@ fn stored_thread(input: &PostInput) -> serde_json::Value {
 /// An edit that sends no alt texts keeps those stored for the same links: the post's, then each
 /// thread part's that sent none, by link, so adding, removing or reordering images keeps each
 /// text with its image.
-fn keep_alts(input: &mut PostInput, found: &posts::Model) {
+fn keep_alts(input: &mut PostInput, found: &PostRow) {
     let stored =
         |media: &serde_json::Value, alt: &Option<serde_json::Value>| -> Vec<(String, String)> {
             let media: Vec<String> = serde_json::from_value(media.clone()).unwrap_or_default();
@@ -1194,60 +1204,59 @@ pub async fn list_posts(app: &AppState, a: &Actor, q: PostQuery) -> Response {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
     }
     let found = async {
-        let mut sel = posts::Entity::find()
-            .filter(posts::Column::TeamId.eq(a.team.id))
-            .filter(posts::Column::SocialSetId.in_subquery(live_sets()))
-            .filter(in_scope(a));
+        let mut sel = PostRow::query()
+            .filter(PostRow::team_id.eq(a.team.id))
+            .filter(PostRow::in_live_set());
+        if let Some(set) = a.set_id() {
+            sel = sel.filter(PostRow::social_set_id.eq(set));
+        }
         // The default set holds every account, so it lists every set's posts.
         if let Some(set) = narrowed(a, q.social_set_id).await? {
-            sel = sel.filter(posts::Column::SocialSetId.eq(set));
+            sel = sel.filter(PostRow::social_set_id.eq(set));
         }
         if let Some(status) = &q.status {
-            sel = sel.filter(posts::Column::Status.eq(status));
+            sel = sel.filter(PostRow::status.eq(status.as_str()));
         }
         if let Some(from) = q.from {
-            sel = sel.filter(posts::Column::ScheduledAt.gte(from));
+            sel = sel.filter(PostRow::scheduled_at.ge(timestamp_of(from)));
         }
         if let Some(to) = q.to {
-            sel = sel.filter(posts::Column::ScheduledAt.lt(to));
+            sel = sel.filter(PostRow::scheduled_at.lt(timestamp_of(to)));
         }
         if let Some(group) = q.group_id {
-            sel = sel.filter(posts::Column::GroupId.eq(group));
+            sel = sel.filter(PostRow::group_id.eq(group));
         }
         if let Some(approval) = &q.approval {
-            sel = sel.filter(posts::Column::Approval.eq(approval));
+            sel = sel.filter(PostRow::approval.eq(approval.as_str()));
         }
         if let Some(label) = q.label_id {
-            sel = sel.filter(sea_orm::sea_query::Expr::cust_with_values(
-                "EXISTS (SELECT 1 FROM post_labels pl WHERE pl.post_id = posts.id AND pl.label_id = $1)",
-                [label],
+            sel = sel.filter(laravel::db::raw!(
+                "EXISTS (SELECT 1 FROM post_labels pl WHERE pl.post_id = posts.id AND pl.label_id = {label})"
             ));
         }
         if let Some(repeats) = q.repeat {
-            let rule = posts::Column::Repeat;
             sel = sel.filter(if repeats {
-                rule.is_not_null()
+                PostRow::repeat.is_not_null()
             } else {
-                rule.is_null()
+                PostRow::repeat.is_null()
             });
         }
-        let rows = if q.order.as_deref() == Some("desc") {
+        let sel = if q.order.as_deref() == Some("desc") {
             // `desc` puts the unscheduled first in Postgres; the newest are wanted first.
-            sel.order_by_with_nulls(
-                posts::Column::ScheduledAt,
-                sea_orm::Order::Desc,
-                sea_orm::sea_query::NullOrdering::Last,
-            )
-            .order_by_desc(posts::Column::CreatedAt)
-            .order_by_desc(posts::Column::Id)
+            sel.order_by(laravel::db::raw!("posts.scheduled_at IS NULL").asc())
+                .order_by(PostRow::scheduled_at.desc())
+                .order_by(PostRow::created_at.desc())
+                .order_by(PostRow::id.desc())
         } else {
-            sel.order_by_asc(posts::Column::ScheduledAt)
-                .order_by_asc(posts::Column::CreatedAt)
-                .order_by_asc(posts::Column::Id)
-        }
-        .limit(q.limit.unwrap_or(MAX_POSTS))
-        .all(&app.db)
-        .await?;
+            sel.order_by(PostRow::scheduled_at.asc())
+                .order_by(PostRow::created_at.asc())
+                .order_by(PostRow::id.asc())
+        };
+        let rows = sel
+            .limit(q.limit.unwrap_or(MAX_POSTS))
+            .get()
+            .await
+            .map_err(db_err)?;
         posts_json(&app.db, a, rows).await
     };
     match found.await {
@@ -1436,7 +1445,7 @@ async fn insert_all(
     a: &Actor,
     inputs: &[&PostInput],
     group: Option<Uuid>,
-) -> Result<Result<Vec<posts::Model>, Response>, DbErr> {
+) -> Result<Result<Vec<PostRow>, Response>, DbErr> {
     let mut rows = Vec::with_capacity(inputs.len());
     for one in inputs {
         match insert(app, txn, a, one, group).await? {
@@ -1611,7 +1620,7 @@ async fn insert(
     a: &Actor,
     input: &PostInput,
     group_id: Option<Uuid>,
-) -> Result<Result<posts::Model, Response>, DbErr> {
+) -> Result<Result<PostRow, Response>, DbErr> {
     let set = match checked(a, input, &app.short_link_base).await? {
         Ok(set) => set,
         Err(res) => return Ok(Err(res)),
@@ -1665,39 +1674,42 @@ async fn store(
     set: Uuid,
     input: &PostInput,
     group_id: Option<Uuid>,
-) -> Result<Result<posts::Model, Response>, DbErr> {
+) -> Result<Result<PostRow, Response>, DbErr> {
     if live_posts(txn, a.team.id, group_id).await? >= MAX_POSTS {
         return Ok(Err(reply(StatusCode::CONFLICT, "too_many_posts")));
     }
     let (approval, approval_by, approval_at) = approval_for(a, input.scheduled_at.is_some());
-    let row = posts::ActiveModel {
-        id: Set(Uuid::now_v7()),
-        team_id: Set(a.team.id),
-        social_set_id: Set(set),
-        platform: Set(input.platform.clone()),
-        body: Set(input.body.clone()),
-        media: Set(serde_json::json!(input.media)),
-        media_alt: Set(stored_alt(input)),
-        thread: Set(stored_thread(input)),
-        first_comment: Set(stored_comment(input)),
-        cover: Set(stored_cover(input)),
-        tiktok: Set(stored_tiktok(input)),
-        youtube: Set(stored_youtube(input)),
-        pinterest: Set(stored_pinterest(input)),
-        instagram: Set(stored_instagram(input)),
-        utm: Set(stored_utm(input, a.team.utm.as_ref(), None)),
-        short_links: Set(Some(input.short_links.unwrap_or(a.team.short_links))),
-        account_ids: Set(stored_accounts(input)),
-        status: Set(status_for(input).into()),
-        scheduled_at: Set(when(input)),
-        created_by: Set(a.user_id),
-        group_id: Set(group_id),
-        approval: Set(approval.map(Into::into)),
-        approval_by: Set(approval_by),
-        approval_at: Set(approval_at),
-        ..Default::default()
+    let now = timestamp_of(Utc::now());
+    let row = PostRow {
+        id: Uuid::now_v7(),
+        team_id: a.team.id,
+        social_set_id: set,
+        platform: input.platform.clone(),
+        body: input.body.clone(),
+        media: serde_json::json!(input.media),
+        media_alt: stored_alt(input),
+        thread: stored_thread(input),
+        first_comment: stored_comment(input),
+        cover: stored_cover(input),
+        tiktok: stored_tiktok(input),
+        youtube: stored_youtube(input),
+        pinterest: stored_pinterest(input),
+        instagram: stored_instagram(input),
+        utm: stored_utm(input, a.team.utm.as_ref(), None),
+        short_links: Some(input.short_links.unwrap_or(a.team.short_links)),
+        account_ids: stored_accounts(input),
+        status: status_for(input).into(),
+        scheduled_at: when(input).map(timestamp_of),
+        created_by: a.user_id,
+        group_id,
+        approval: approval.map(Into::into),
+        approval_by,
+        approval_at: approval_at.map(timestamp_of),
+        created_at: now,
+        updated_at: now,
+        ..PostRow::default()
     };
-    let p = posts::Entity::insert(row).exec_with_returning(txn).await?;
+    let p = row.insert_on(txn).await?;
     // A member's scheduled post waits for an owner or admin: tell them once (post_mail).
     if p.approval.as_deref() == Some("pending") {
         crate::mail::post_mail::queue_awaiting(txn, p.id).await?;
@@ -1952,7 +1964,7 @@ async fn group_json(
     db: &impl ConnectionTrait,
     a: &Actor,
     group_id: Uuid,
-    rows: Vec<posts::Model>,
+    rows: Vec<PostRow>,
 ) -> Result<PostGroup, DbErr> {
     let posts = posts_json(db, a, rows).await?;
     let mut expected_targets = 0;
@@ -1982,16 +1994,15 @@ async fn group_rows(
     db: &impl ConnectionTrait,
     a: &Actor,
     group_id: Uuid,
-) -> Result<Vec<posts::Model>, DbErr> {
-    posts::Entity::find()
-        .filter(posts::Column::GroupId.eq(group_id))
-        .filter(posts::Column::TeamId.eq(a.team.id))
-        .filter(posts::Column::SocialSetId.in_subquery(live_sets()))
-        .filter(in_scope(a))
-        .order_by_asc(posts::Column::CreatedAt)
-        .order_by_asc(posts::Column::Id)
-        .all(db)
-        .await
+) -> Result<Vec<PostRow>, DbErr> {
+    PostRow::select_on(
+        db,
+        "SELECT * FROM posts WHERE group_id = $1 AND team_id = $2 \
+         AND social_set_id IN (SELECT id FROM social_sets WHERE deleted_at IS NULL) \
+         AND ($3::uuid IS NULL OR social_set_id = $3) ORDER BY created_at, id",
+        vec![group_id.into(), a.team.id.into(), scope_of(a)],
+    )
+    .await
 }
 
 /// One post group: its posts with their targets, and `expected_targets`, so a client can tell
@@ -2111,46 +2122,50 @@ pub async fn update_post(app: &AppState, a: &Actor, id: Uuid, mut input: PostInp
             return Ok(Err(refusal(&input.platform, &p)));
         }
         // One conditional statement, so a tick claiming the post cannot interleave.
-        let mut change = posts::Entity::update_many();
         // Only a scheduled post that is not TikTok's repeats.
-        if input.scheduled_at.is_none() || input.platform == "tiktok" {
-            change = change.col_expr(posts::Column::Repeat, None::<serde_json::Value>.into());
-        }
-        let done = change
-            .col_expr(posts::Column::SocialSetId, set.into())
-            .col_expr(posts::Column::Platform, input.platform.clone().into())
-            .col_expr(posts::Column::Body, input.body.clone().into())
-            .col_expr(posts::Column::Media, serde_json::json!(input.media).into())
-            .col_expr(posts::Column::MediaAlt, stored_alt(&input).into())
-            .col_expr(posts::Column::Thread, stored_thread(&input).into())
-            .col_expr(posts::Column::FirstComment, stored_comment(&input).into())
-            .col_expr(posts::Column::Cover, stored_cover(&input).into())
-            .col_expr(posts::Column::Tiktok, stored_tiktok(&input).into())
-            .col_expr(posts::Column::Youtube, stored_youtube(&input).into())
-            .col_expr(posts::Column::Pinterest, stored_pinterest(&input).into())
-            .col_expr(posts::Column::Instagram, stored_instagram(&input).into())
-            .col_expr(
-                posts::Column::Utm,
-                stored_utm(&input, a.team.utm.as_ref(), found.utm.as_ref()).into(),
-            )
-            .col_expr(posts::Column::ShortLinks, input.short_links.into())
-            .col_expr(
-                posts::Column::AccountIds,
-                kept.unwrap_or_else(|| stored_accounts(&input)).into(),
-            )
-            .col_expr(posts::Column::Status, status_for(&input).into())
-            .col_expr(posts::Column::ScheduledAt, when(&input).into())
-            .col_expr(posts::Column::Approval, approval.into())
-            .col_expr(posts::Column::ApprovalNote, None::<String>.into())
-            .col_expr(posts::Column::ApprovalBy, approval_by.into())
-            .col_expr(posts::Column::ApprovalAt, approval_at.into())
-            .col_expr(posts::Column::UpdatedAt, Utc::now().fixed_offset().into())
-            .filter(posts::Column::Id.eq(id))
-            .filter(posts::Column::Status.is_in(["draft", "scheduled"]))
-            .filter(in_scope(a))
-            .exec(&txn)
+        let drop_rule = input.scheduled_at.is_none() || input.platform == "tiktok";
+        let update = format!(
+            "UPDATE posts SET {}social_set_id = $1, platform = $2, body = $3, media = $4, \
+             media_alt = $5, thread = $6, first_comment = $7, cover = $8, tiktok = $9, \
+             youtube = $10, pinterest = $11, instagram = $12, utm = $13, short_links = $14, \
+             account_ids = $15, status = $16, scheduled_at = $17, approval = $18, \
+             approval_note = NULL, approval_by = $19, approval_at = $20, updated_at = $21 \
+             WHERE id = $22 AND status IN ('draft', 'scheduled') \
+             AND ($23::uuid IS NULL OR social_set_id = $23)",
+            if drop_rule { "repeat = NULL, " } else { "" }
+        );
+        let done = txn
+            .execute_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                update,
+                [
+                    set.into(),
+                    input.platform.clone().into(),
+                    input.body.clone().into(),
+                    serde_json::json!(input.media).into(),
+                    stored_alt(&input).into(),
+                    stored_thread(&input).into(),
+                    stored_comment(&input).into(),
+                    stored_cover(&input).into(),
+                    stored_tiktok(&input).into(),
+                    stored_youtube(&input).into(),
+                    stored_pinterest(&input).into(),
+                    stored_instagram(&input).into(),
+                    stored_utm(&input, a.team.utm.as_ref(), found.utm.as_ref()).into(),
+                    input.short_links.into(),
+                    kept.unwrap_or_else(|| stored_accounts(&input)).into(),
+                    status_for(&input).into(),
+                    when(&input).into(),
+                    approval.into(),
+                    approval_by.into(),
+                    approval_at.into(),
+                    Utc::now().fixed_offset().into(),
+                    id.into(),
+                    scope_of(a),
+                ],
+            ))
             .await?;
-        if done.rows_affected == 0 {
+        if done.rows_affected() == 0 {
             return Ok(Err(reply(StatusCode::CONFLICT, "not_editable")));
         }
         // An edit that leaves it waiting for approval tells the owners and admins once.
@@ -2255,7 +2270,7 @@ pub async fn publish_now(
             ],
         );
         // The claim sets `scheduled_at` to now; a repeat rule counts from the time it had.
-        let repeats = post.scheduled_at.map(|at| (id, at));
+        let repeats = post.scheduled_at.map(|at| (id, chrono_of(at)));
         let reserved =
             publish::reserve_and(&app.db, a.team.id, post.quota_reserved, claim, repeats).await?;
         match reserved {
@@ -2310,40 +2325,52 @@ pub async fn set_repeat(app: &AppState, a: &Actor, id: Uuid, rule: Option<Repeat
             return Ok(reply(unprocessable, "repeat_not_supported"));
         }
         // The post and the other scheduled posts of its group: one edit, by this actor.
-        let mut which = Condition::any().add(posts::Column::Id.eq(id));
-        if let Some(group) = found.group_id {
-            which = which.add(posts::Column::GroupId.eq(group));
-        }
         let (approval, approval_by, approval_at) = approval_for(a, true);
-        let mut change = posts::Entity::update_many();
-        if rule.is_some() {
-            change = change.filter(posts::Column::Platform.ne("tiktok"));
-        }
         let txn = app.db.begin().await?;
         library::lock(&txn, "repeats", a.team.id).await?;
-        let done = change
-            .col_expr(posts::Column::Repeat, rule.map(|r| r.stored()).into())
-            .col_expr(posts::Column::Approval, approval.into())
-            .col_expr(posts::Column::ApprovalNote, None::<String>.into())
-            .col_expr(posts::Column::ApprovalBy, approval_by.into())
-            .col_expr(posts::Column::ApprovalAt, approval_at.into())
-            .col_expr(posts::Column::UpdatedAt, Utc::now().fixed_offset().into())
-            .filter(which)
-            .filter(posts::Column::TeamId.eq(a.team.id))
-            .filter(posts::Column::SocialSetId.in_subquery(live_sets()))
-            .filter(posts::Column::Status.eq("scheduled"))
-            .filter(in_scope(a))
-            .exec(&txn)
+        let done = txn
+            .execute_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                format!(
+                    "UPDATE posts SET repeat = $1, approval = $2, approval_note = NULL, \
+                     approval_by = $3, approval_at = $4, updated_at = $5 \
+                     WHERE (id = $6 OR group_id = $7) AND team_id = $8 \
+                     AND social_set_id IN (SELECT id FROM social_sets WHERE deleted_at IS NULL) \
+                     AND status = 'scheduled' AND ($9::uuid IS NULL OR social_set_id = $9){}",
+                    if rule.is_some() {
+                        " AND platform <> 'tiktok'"
+                    } else {
+                        ""
+                    }
+                ),
+                [
+                    rule.map(|r| r.stored()).into(),
+                    approval.into(),
+                    approval_by.into(),
+                    approval_at.into(),
+                    Utc::now().fixed_offset().into(),
+                    id.into(),
+                    found.group_id.into(),
+                    a.team.id.into(),
+                    scope_of(a),
+                ],
+            ))
             .await?;
         // Zero: a tick took the post meanwhile.
-        if done.rows_affected == 0 {
+        if done.rows_affected() == 0 {
             return Ok(reply(StatusCode::CONFLICT, "not_scheduled"));
         }
-        let repeating = posts::Entity::find()
-            .filter(posts::Column::TeamId.eq(a.team.id))
-            .filter(posts::Column::Repeat.is_not_null())
-            .count(&txn)
-            .await?;
+        let repeating: i64 = txn
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT count(*) AS n FROM posts WHERE team_id = $1 AND repeat IS NOT NULL",
+                [a.team.id.into()],
+            ))
+            .await?
+            .map(|r| r.try_get("", "n"))
+            .transpose()?
+            .unwrap_or(0);
+        let repeating = repeating as u64;
         // Dropping the transaction undoes the change.
         if repeating > MAX_REPEATS {
             return Ok(reply(unprocessable, "too_many_repeats"));
@@ -2423,7 +2450,7 @@ pub async fn destroy(
 
 /// Takes a `published` post down and frees its media once it is gone. `Ok(Err(message))` says
 /// what stayed up and what to do about it; a retry only tries what is still up.
-async fn take_down(app: &AppState, post: &posts::Model) -> Result<Result<(), String>, DbErr> {
+async fn take_down(app: &AppState, post: &PostRow) -> Result<Result<(), String>, DbErr> {
     let problems = publish::takedown(app, post).await?;
     if !problems.is_empty() {
         return Ok(Err(problems.join(" ")));
@@ -2497,20 +2524,21 @@ pub async fn delete_post(app: &AppState, a: &Actor, id: Uuid) -> Response {
     };
     match found.status.as_str() {
         "draft" | "scheduled" | "failed" => {
-            let gone = posts::Entity::delete_many()
-                .filter(posts::Column::Id.eq(id))
-                .filter(posts::Column::Status.is_in(["draft", "scheduled", "failed"]))
-                // A failed post some of whose targets are up (a retry after a partial send) stays:
-                // deleting it would lose what to take down.
-                .filter(sea_orm::sea_query::Expr::cust(
-                    "(posts.status <> 'failed' OR NOT EXISTS (SELECT 1 FROM post_targets t \
-                     WHERE t.post_id = posts.id AND t.remote_id IS NOT NULL))",
+            // A failed post some of whose targets are up (a retry after a partial send) stays:
+            // deleting it would lose what to take down.
+            let gone = app
+                .db
+                .execute_raw(Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "DELETE FROM posts WHERE id = $1 AND status IN ('draft', 'scheduled', 'failed') \
+                     AND (posts.status <> 'failed' OR NOT EXISTS (SELECT 1 FROM post_targets t \
+                     WHERE t.post_id = posts.id AND t.remote_id IS NOT NULL)) \
+                     AND ($2::uuid IS NULL OR social_set_id = $2)",
+                    [id.into(), scope_of(a)],
                 ))
-                .filter(in_scope(a))
-                .exec(&app.db)
                 .await;
             match gone {
-                Ok(r) if r.rows_affected == 1 => {
+                Ok(r) if r.rows_affected() == 1 => {
                     app.media.release_post(&app.db, id).await;
                     StatusCode::NO_CONTENT.into_response()
                 }
@@ -2554,14 +2582,15 @@ pub async fn delete_post(app: &AppState, a: &Actor, id: Uuid) -> Response {
 async fn preflight_saved(
     app: &AppState,
     a: &Actor,
-    p: &posts::Model,
+    p: &PostRow,
 ) -> Result<Option<Response>, DbErr> {
     // Only a settled post with retryable targets goes out again, to those targets' accounts; the
     // rest answer as `requeue` says (`publish_in_progress`, `nothing_to_retry`), unchanged.
-    let targets = post_targets::Entity::find()
-        .filter(post_targets::Column::PostId.eq(p.id))
-        .all(&app.db)
-        .await?;
+    let targets = PostTarget::query()
+        .filter(PostTarget::post_id.eq(p.id))
+        .get()
+        .await
+        .map_err(db_err)?;
     let busy = targets
         .iter()
         .any(|t| t.status == "pending" || t.status == "publishing");
@@ -2608,22 +2637,23 @@ async fn requeue(
 ) -> Result<Result<(Vec<Uuid>, Vec<SkippedTarget>), Response>, DbErr> {
     let txn = app.db.begin().await?;
     // The rows are locked, so two retries (or a retry and a settle) cannot interleave.
-    let rows = posts::Entity::find()
-        .filter(posts::Column::Id.is_in(ids.iter().copied()))
-        .filter(posts::Column::TeamId.eq(a.team.id))
-        .filter(posts::Column::SocialSetId.in_subquery(live_sets()))
-        .filter(in_scope(a))
-        .order_by_asc(posts::Column::Id)
-        .lock_exclusive()
-        .all(&txn)
-        .await?;
+    let rows = PostRow::select_on(
+        &txn,
+        "SELECT * FROM posts WHERE id = ANY($1) AND team_id = $2 \
+         AND social_set_id IN (SELECT id FROM social_sets WHERE deleted_at IS NULL) \
+         AND ($3::uuid IS NULL OR social_set_id = $3) ORDER BY id FOR UPDATE",
+        vec![ids.to_vec().into(), a.team.id.into(), scope_of(a)],
+    )
+    .await?;
     if rows.len() != ids.len() {
         return Ok(Err(not_found()));
     }
-    let targets = post_targets::Entity::find()
-        .filter(post_targets::Column::PostId.is_in(ids.iter().copied()))
-        .all(&txn)
-        .await?;
+    let targets = PostTarget::select_on(
+        &txn,
+        "SELECT * FROM post_targets WHERE post_id = ANY($1)",
+        vec![ids.to_vec().into()],
+    )
+    .await?;
     let busy = rows.iter().any(|p| p.status == "queued")
         || targets
             .iter()
@@ -2666,25 +2696,21 @@ async fn requeue(
         return Ok(Err((StatusCode::CONFLICT, Json(body)).into_response()));
     }
     let now = Utc::now().fixed_offset();
-    post_targets::Entity::update_many()
-        .col_expr(post_targets::Column::Status, "pending".into())
-        .col_expr(post_targets::Column::Error, Option::<String>::None.into())
-        // A stale time of the automatic retry would show "Retrying at" for a time gone, and
-        // make `begin` start a second run of the post at once.
-        .col_expr(
-            post_targets::Column::RetryAt,
-            Option::<chrono::DateTime<chrono::FixedOffset>>::None.into(),
-        )
-        .col_expr(post_targets::Column::UpdatedAt, now.into())
-        .filter(post_targets::Column::Id.is_in(again))
-        .exec(&txn)
-        .await?;
-    posts::Entity::update_many()
-        .col_expr(posts::Column::Status, "queued".into())
-        .col_expr(posts::Column::UpdatedAt, now.into())
-        .filter(posts::Column::Id.is_in(posts.iter().copied()))
-        .exec(&txn)
-        .await?;
+    // A stale time of the automatic retry would show "Retrying at" for a time gone, and make
+    // `begin` start a second run of the post at once.
+    txn.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "UPDATE post_targets SET status = 'pending', error = NULL, retry_at = NULL, \
+         updated_at = $1 WHERE id = ANY($2)",
+        [now.into(), again.into()],
+    ))
+    .await?;
+    txn.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "UPDATE posts SET status = 'queued', updated_at = $1 WHERE id = ANY($2)",
+        [now.into(), posts.clone().into()],
+    ))
+    .await?;
     txn.commit().await?;
     Ok(Ok((posts, skipped)))
 }
@@ -2829,31 +2855,47 @@ fn stored_note(note: Option<String>) -> Result<Option<String>, &'static str> {
 /// Approves or rejects the caller's posts matching `which` that are `scheduled` and have an
 /// approval, in one statement, and returns them in creation order. The notice to each post's
 /// author is queued in the same transaction, once per decision.
+/// The posts a decision is about: one post, or every post of a group.
+enum Which {
+    Post(Uuid),
+    Group(Uuid),
+}
+
 async fn decide(
     db: &DatabaseConnection,
     a: &Actor,
-    which: Condition,
+    which: Which,
     approve: bool,
     note: Option<String>,
-) -> Result<Vec<posts::Model>, DbErr> {
+) -> Result<Vec<PostRow>, DbErr> {
     let now = Utc::now().fixed_offset();
     let to = if approve { "approved" } else { "rejected" };
     let txn = db.begin().await?;
-    let mut rows = posts::Entity::update_many()
-        .col_expr(posts::Column::Approval, to.into())
-        .col_expr(posts::Column::ApprovalNote, note.into())
-        .col_expr(posts::Column::ApprovalBy, a.user_id.into())
-        .col_expr(posts::Column::ApprovalAt, now.into())
-        .col_expr(posts::Column::UpdatedAt, now.into())
-        .filter(which)
-        .filter(posts::Column::TeamId.eq(a.team.id))
-        .filter(posts::Column::SocialSetId.in_subquery(live_sets()))
-        .filter(in_scope(a))
-        .filter(posts::Column::Status.eq("scheduled"))
-        .filter(posts::Column::Approval.is_not_null())
-        .exec_with_returning(&txn)
-        .await?;
-    rows.sort_by_key(|p| (p.created_at, p.id));
+    let (column, id) = match which {
+        Which::Post(id) => ("id", id),
+        Which::Group(id) => ("group_id", id),
+    };
+    let mut rows = PostRow::select_on(
+        &txn,
+        &format!(
+            "UPDATE posts SET approval = $1, approval_note = $2, approval_by = $3, \
+             approval_at = $4, updated_at = $4 WHERE {column} = $5 AND team_id = $6 \
+             AND social_set_id IN (SELECT id FROM social_sets WHERE deleted_at IS NULL) \
+             AND ($7::uuid IS NULL OR social_set_id = $7) AND status = 'scheduled' \
+             AND approval IS NOT NULL RETURNING *"
+        ),
+        vec![
+            to.into(),
+            note.into(),
+            a.user_id.into(),
+            now.into(),
+            id.into(),
+            a.team.id.into(),
+            scope_of(a),
+        ],
+    )
+    .await?;
+    rows.sort_by_key(|p| (chrono_of(p.created_at), p.id));
     for p in &rows {
         crate::mail::post_mail::queue_decision(
             &txn,
@@ -2888,8 +2930,7 @@ pub async fn decide_post(
         if find(&app.db, a, id).await?.is_none() {
             return Ok(not_found());
         }
-        let which = Condition::all().add(posts::Column::Id.eq(id));
-        let mut rows = decide(&app.db, a, which, approve, note).await?;
+        let mut rows = decide(&app.db, a, Which::Post(id), approve, note).await?;
         let Some(p) = rows.pop() else {
             return Ok(reply(StatusCode::CONFLICT, "not_awaiting_approval"));
         };
@@ -2916,8 +2957,7 @@ async fn decide_group(
         if group_rows(&app.db, a, group_id).await?.is_empty() {
             return Ok(not_found());
         }
-        let which = Condition::all().add(posts::Column::GroupId.eq(group_id));
-        let rows = decide(&app.db, a, which, approve, note).await?;
+        let rows = decide(&app.db, a, Which::Group(group_id), approve, note).await?;
         if rows.is_empty() {
             return Ok(reply(StatusCode::CONFLICT, "not_awaiting_approval"));
         }

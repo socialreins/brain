@@ -281,11 +281,11 @@ async fn run(app: &AppState, a: &Actor, name: &str, v: Value) -> Option<Response
         },
         "list-social-accounts" => connections::list_connections(app, a).await,
         "get-queue" => match args::<SetId>(v) {
-            Some(q) => queue::get_queue(app, a, q.id).await,
+            Some(q) => queue::get_queue(a, q.id).await,
             None => invalid("invalid_body"),
         },
         "set-queue" => match args::<SetQueue>(v) {
-            Some(q) => queue::set_queue(app, a, q.id, q.queue).await,
+            Some(q) => queue::set_queue(a, q.id, q.queue).await,
             None => invalid("invalid_body"),
         },
         "list-posts" => match args(v) {

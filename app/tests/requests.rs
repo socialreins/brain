@@ -6018,7 +6018,7 @@ mod teams {
         /// `/v1/posts` and the publish pipeline, against the mock PDS.
         mod posts_api {
             use super::*;
-            use app::models::{post_targets, posts};
+            use crate::entities::{post_targets, posts};
             use app::services::media::{self, Media};
             use app::services::publish;
 
@@ -17473,7 +17473,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn recovery_fails_a_cut_off_first_comment_and_never_sends_it() {
-                    use app::models::post_targets;
+                    use crate::entities::post_targets;
                     let (s, db, state, _, cookie, _, set) = team().await;
                     let mut body = linkedin_post(&set, "Hello");
                     body["first_comment"] = json!("Sources");
@@ -19215,7 +19215,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn recovery_marks_a_cut_off_cover_as_not_set_and_never_sets_it() {
-                    use app::models::post_targets;
+                    use crate::entities::post_targets;
                     let (s, db, state, base, cookie, _, set) = team().await;
                     let ctx = (&s, &db, &state, base.as_str());
                     let p = publish_covered(ctx, (&cookie, &set), "/cover.jpg").await;

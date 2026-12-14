@@ -1,4 +1,4 @@
-//! Tables as models. `api_token`, `automation`, `automation_run`, `feed`, `feed_item`, `inbox`, `inbox_item`, `inbox_reaction`, `inbox_reply`, `magic_link`, `media_library_item`, `newsletter_subscriber`, `passkey_challenge`, `post_metric`, `post_page`, `queue_schedule`, `session`, `snippet`, `social_account`, `social_set`, `stored_passkey`, `task`, `team`, `team_invitation`, `team_user`, `testimonial`, `user` and `waitlist_signup` are Laravel models
+//! Tables as models. `api_token`, `automation`, `automation_run`, `feed`, `feed_item`, `inbox`, `inbox_item`, `inbox_reaction`, `inbox_reply`, `magic_link`, `media_library_item`, `newsletter_subscriber`, `passkey_challenge`, `post`, `post_list`, `post_metric`, `post_page`, `post_target`, `queue_schedule`, `session`, `snippet`, `social_account`, `social_set`, `stored_passkey`, `task`, `team`, `team_invitation`, `team_user`, `testimonial`, `user` and `waitlist_signup` are Laravel models
 //! (`#[model]`, on the connection of `config::database`); the other modules are SeaORM entities that
 //! move one table at a time (decision 0051). A Laravel model is used from a handler (which runs in the
 //! application's context) or from work run with `AppState::within`, such as a scheduler round.
@@ -18,8 +18,11 @@ mod magic_link;
 mod media_library_item;
 mod newsletter_subscriber;
 mod passkey_challenge;
+mod post;
+mod post_list;
 mod post_metric;
 mod post_page;
+mod post_target;
 mod queue_schedule;
 mod session;
 mod snippet;
@@ -47,8 +50,11 @@ pub use magic_link::MagicLink;
 pub use media_library_item::MediaLibraryItem;
 pub use newsletter_subscriber::NewsletterSubscriber;
 pub use passkey_challenge::PasskeyChallenge;
+pub use post::Post;
+pub use post_list::PostList;
 pub use post_metric::PostMetric;
 pub use post_page::PostPage;
+pub use post_target::PostTarget;
 pub use queue_schedule::QueueSchedule;
 pub use session::Session;
 pub use snippet::Snippet;
@@ -81,9 +87,6 @@ pub fn timestamp_of<Z: chrono::TimeZone>(at: DateTime<Z>) -> Timestamp {
         .unwrap_or(Timestamp::UNIX_EPOCH)
 }
 
-pub mod post_lists;
-pub mod post_targets;
-pub mod posts;
 pub mod social_account_social_set;
 
 #[cfg(test)]

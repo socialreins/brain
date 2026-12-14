@@ -12,9 +12,7 @@ use chrono::{
 use chrono_tz::Tz;
 use schemars::JsonSchema;
 use sea_orm::{
-    sea_query::Expr, ActiveModelTrait, ActiveValue::Set, ColumnTrait, ConnectionTrait,
-    DatabaseTransaction, DbBackend, DbErr, EntityTrait, IntoActiveModel, QueryFilter, Statement,
-    TransactionTrait,
+    ConnectionTrait, DatabaseTransaction, DbBackend, DbErr, Statement, TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -22,7 +20,7 @@ use uuid::Uuid;
 
 use crate::{
     http::handlers::posts::{live_posts, MAX_POSTS},
-    models::posts,
+    models::{chrono_of, timestamp_of, Post},
 };
 
 use crate::mail::post_mail;
@@ -180,22 +178,26 @@ pub async fn spawn(
     ids: &[Uuid],
     from: Option<DateTime<FixedOffset>>,
 ) -> Result<(), DbErr> {
-    let rows = posts::Entity::find()
-        .filter(posts::Column::Id.is_in(ids.iter().copied()))
-        .filter(posts::Column::Repeat.is_not_null())
-        .all(txn)
+    let found = txn
+        .query_all_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT * FROM posts WHERE id = ANY($1) AND repeat IS NOT NULL",
+            [ids.to_vec().into()],
+        ))
         .await?;
+    let rows = found
+        .iter()
+        .map(Post::from_result)
+        .collect::<Result<Vec<_>, _>>()?;
     if rows.is_empty() {
         return Ok(());
     }
-    posts::Entity::update_many()
-        .col_expr(
-            posts::Column::Repeat,
-            Expr::value(None::<serde_json::Value>),
-        )
-        .filter(posts::Column::Id.is_in(rows.iter().map(|p| p.id)))
-        .exec(txn)
-        .await?;
+    txn.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "UPDATE posts SET repeat = NULL WHERE id = ANY($1)",
+        [rows.iter().map(|p| p.id).collect::<Vec<_>>().into()],
+    ))
+    .await?;
     let now = Utc::now();
     for p in rows {
         // A savepoint: a copy that fails is undone alone, and the claim goes on without it.
@@ -216,14 +218,16 @@ pub async fn spawn(
 /// The next copy of `p` by its rule, if the rule yields one.
 async fn copy(
     txn: &DatabaseTransaction,
-    p: posts::Model,
+    p: Post,
     from: Option<DateTime<FixedOffset>>,
     now: DateTime<Utc>,
 ) -> Result<(), DbErr> {
     let rule: Repeat = serde_json::from_value(p.repeat.clone().unwrap_or_default())
         .map_err(|e| DbErr::Custom(format!("stored repeat rule: {e}")))?;
     // TikTok wants a person to confirm every post.
-    let next = from.or(p.scheduled_at).filter(|_| p.platform != "tiktok");
+    let next = from
+        .or(p.scheduled_at.map(chrono_of))
+        .filter(|_| p.platform != "tiktok");
     let zone = zone(txn, p.social_set_id).await?;
     let Some((at, rule)) = next.and_then(|at| rule.next(at.to_utc(), now, zone)) else {
         return Ok(());
@@ -233,23 +237,22 @@ async fn copy(
         return post_mail::queue(txn, p.id, post_mail::Kind::RepeatEnded).await;
     }
     let from = p.id;
-    let copy = posts::ActiveModel {
-        id: Set(Uuid::now_v7()),
-        // The column's identity gives the copy its own; `reset_all` would copy the original's.
-        number: sea_orm::NotSet,
-        status: Set("scheduled".into()),
-        scheduled_at: Set(Some(at.fixed_offset())),
-        published_at: Set(None),
-        error: Set(None),
-        quota_reserved: Set(false),
-        fanned_out: Set(false),
-        group_id: Set(p.group_id.map(|g| Uuid::new_v5(&g, b"repeat"))),
-        repeat: Set(rule.map(|r| r.stored())),
-        created_at: Set(now.fixed_offset()),
-        updated_at: Set(now.fixed_offset()),
-        ..p.into_active_model().reset_all()
+    let copy = Post {
+        id: Uuid::now_v7(),
+        status: "scheduled".into(),
+        scheduled_at: Some(timestamp_of(at)),
+        published_at: None,
+        error: None,
+        quota_reserved: false,
+        fanned_out: false,
+        group_id: p.group_id.map(|g| Uuid::new_v5(&g, b"repeat")),
+        repeat: rule.map(|r| r.stored()),
+        created_at: timestamp_of(now),
+        updated_at: timestamp_of(now),
+        // The table's identity gives the copy its own number.
+        ..p
     };
-    let made = posts::Entity::insert(copy).exec_with_returning(txn).await?;
+    let made = copy.insert_on(txn).await?;
     // The series keeps its labels: the copy is made by the scheduler, not by a person's edit.
     crate::http::handlers::labels::copy(txn, from, made.id).await
 }

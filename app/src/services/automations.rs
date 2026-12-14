@@ -1591,7 +1591,7 @@ async fn run_matching(
         };
         let wanted = needed || a.fallback_public_reply.as_deref().is_some_and(holds);
         let page = match item.post_id {
-            Some(post) if wanted => pages::address(app, db, item.team_id, post).await?,
+            Some(post) if wanted => pages::address(app, item.team_id, post).await?,
             _ => None,
         };
         if needed && page.is_none() {
@@ -2487,7 +2487,7 @@ async fn run_list(app: &AppState, a: &Automation, run: &AutomationRun) -> Result
         .any(|x| holds(x.1))
         || a.fallback_public_reply.as_deref().is_some_and(holds);
     let page = match item.post_id {
-        Some(post) if wanted => pages::address(app, db, item.team_id, post).await?,
+        Some(post) if wanted => pages::address(app, item.team_id, post).await?,
         _ => None,
     };
     let results = act(app, &account, &item, a, &actions, page.as_deref(), run.id).await;
@@ -2706,7 +2706,7 @@ async fn resume_in_scope(app: &AppState, run: &AutomationRun) -> Result<(), DbEr
         .iter()
         .any(|s| s.sends().is_some_and(|s| s.1.contains("{page}")));
     let page = match item.post_id {
-        Some(post) if holds => pages::address(app, db, item.team_id, post).await?,
+        Some(post) if holds => pages::address(app, item.team_id, post).await?,
         _ => None,
     };
     // A paused team's waiting runs end here: nothing goes out while it is paused. They sent

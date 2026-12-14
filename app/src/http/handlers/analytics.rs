@@ -11,9 +11,7 @@ use axum::{
 };
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveTime, Timelike, Utc};
 use chrono_tz::Tz;
-use sea_orm::{
-    ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter, Statement,
-};
+use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
 use uuid::Uuid;
 
 use crate::http::handlers::api_tokens::Actor;
@@ -26,7 +24,7 @@ use crate::http::resources::analytics::{
 };
 use crate::http::resources::waitlist::Error;
 use crate::services::metrics::SUPPORTED;
-use crate::{models::posts as post_rows, state::AppState};
+use crate::{models::Post as PostRow, state::AppState};
 
 /// Most days one call covers.
 const MAX_DAYS: i64 = 366;
@@ -165,10 +163,12 @@ pub async fn get_analytics(app: &AppState, a: &Actor, q: AnalyticsQuery) -> Resp
         for r in app.db.query_all_raw(query(&top)).await? {
             ids.push(r.try_get::<Uuid>("", "id")?);
         }
-        let mut top = post_rows::Entity::find()
-            .filter(post_rows::Column::Id.is_in(ids.iter().copied()))
-            .all(&app.db)
-            .await?;
+        let mut top = PostRow::select_on(
+            &app.db,
+            "SELECT * FROM posts WHERE id = ANY($1)",
+            vec![ids.clone().into()],
+        )
+        .await?;
         top.sort_by_key(|p| ids.iter().position(|id| *id == p.id));
         Ok::<_, DbErr>(Analytics {
             supported: SUPPORTED.map(str::to_owned).to_vec(),

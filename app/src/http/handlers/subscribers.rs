@@ -76,7 +76,7 @@ pub async fn subscribe(
     if let Err(r) = crate::services::turnstile::check(app.turnstile.as_ref(), token, ip).await {
         return r.into_response();
     }
-    let team = match pages::live(&app.db, code.clone()).await {
+    let team = match pages::live(code.clone()).await {
         Ok(Some((_, team, _))) if team.newsletter => team,
         Ok(_) => return reply(StatusCode::NOT_FOUND, "not_found"),
         Err(e) => return internal(e, "newsletter page read"),

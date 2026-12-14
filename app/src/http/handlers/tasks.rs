@@ -13,7 +13,7 @@ use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
 use chrono_tz::Tz;
 use laravel::db;
 use laravel::model::create;
-use sea_orm::{ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, QueryFilter, Statement};
+use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde_json::json;
 use socialreins_core::team::Role;
 use uuid::Uuid;
@@ -26,7 +26,7 @@ use crate::http::requests::tasks::{CountsQuery, TaskChange, TaskInput, TaskQuery
 use crate::http::resources::tasks::{Task, TaskCounts, TaskPage};
 use crate::http::resources::waitlist::Error;
 use crate::{
-    models::{chrono_of, db_err, posts, timestamp_of, InboxItem, Task as TaskRow, TeamUser},
+    models::{chrono_of, db_err, timestamp_of, InboxItem, Post, Task as TaskRow, TeamUser},
     state::AppState,
 };
 
@@ -321,7 +321,6 @@ pub async fn index(
         (status = 403, body = Error), (status = 404, body = Error),
         (status = 422, body = Error)))]
 pub async fn create(
-    Old(State(app)): Old<State<AppState>>,
     Old(a): Old<Actor>,
     OldBody(Body(input)): OldBody<Body<TaskInput>>,
 ) -> Response {
@@ -347,11 +346,7 @@ pub async fn create(
         }
     }
     if let Some(post) = input.post_id {
-        match posts::Entity::find_by_id(post)
-            .filter(posts::Column::TeamId.eq(a.team.id))
-            .one(&app.db)
-            .await
-        {
+        match Post::of_team(a.team.id, post).await.map_err(db_err) {
             Ok(Some(_)) => {}
             Ok(None) => return not_found(),
             Err(e) => return internal(e, "task post"),

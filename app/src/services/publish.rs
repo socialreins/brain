@@ -15,8 +15,7 @@ use tokio::sync::Semaphore;
 
 use async_trait::async_trait;
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, DbErr, EntityTrait, QueryFilter,
-    QuerySelect, Statement, TransactionTrait, Value,
+    ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, TransactionTrait, Value,
 };
 use uuid::Uuid;
 
@@ -40,7 +39,7 @@ use crate::services::rate_limit::reserve_in;
 use crate::services::webhooks::with_event;
 use crate::{
     http::handlers::posts::ThreadPart,
-    models::{db_err, post_targets, posts, SocialAccount, SocialSet},
+    models::{chrono_of, db_err, Post, PostTarget, SocialAccount, SocialSet},
     state::AppState,
 };
 
@@ -1606,14 +1605,12 @@ fn run(
         };
         drop(flight);
         if let Some(team) = team {
-            let status = posts::Entity::find_by_id(id)
-                .select_only()
-                .column(posts::Column::Status)
-                .into_tuple::<String>()
-                .one(&app.db)
+            let status = app
+                .within(Post::find(id))
                 .await
                 .ok()
                 .flatten()
+                .map(|p| p.status)
                 .unwrap_or_default();
             if frees_a_place(published, &status) {
                 refill(&app, team).await;
@@ -1942,11 +1939,11 @@ pub async fn draft_late(db: &DatabaseConnection, running: &[Uuid]) -> Result<Vec
         txn.commit().await?;
         return Ok(late);
     }
-    post_targets::Entity::delete_many()
-        .filter(post_targets::Column::PostId.is_in(late.iter().copied()))
-        .filter(post_targets::Column::Status.eq("pending"))
-        .exec(&txn)
-        .await?;
+    txn.execute_raw(sql(
+        "DELETE FROM post_targets WHERE post_id = ANY($1) AND status = 'pending'",
+        vec![late.clone().into()],
+    ))
+    .await?;
     crate::services::repeat::spawn(&txn, &late, None).await?;
     for id in &late {
         crate::mail::post_mail::queue(&txn, *id, crate::mail::post_mail::Kind::Late).await?;
@@ -2195,12 +2192,10 @@ async fn publish_post_in_scope(app: &AppState, id: Uuid) -> Result<(), DbErr> {
     // is in flight until this returns, for `drain` (a no-op for a post a round already marked).
     let _flight = in_flight(|flying| flying.insert(id)).then(|| Flight(id));
     // The team's own slot first, so posts waiting on it never hold a shared one.
-    let team = posts::Entity::find_by_id(id)
-        .select_only()
-        .column(posts::Column::TeamId)
-        .into_tuple::<Uuid>()
-        .one(db)
-        .await?;
+    let team = Post::find(id)
+        .await
+        .map_err(crate::models::db_err)?
+        .map(|p| p.team_id);
     let Some(team) = team else {
         return Ok(());
     };
@@ -2218,7 +2213,7 @@ async fn publish_post_in_scope(app: &AppState, id: Uuid) -> Result<(), DbErr> {
         release(db, id).await?;
         return hand_back_reserved(db, id).await;
     };
-    let Some(post) = posts::Entity::find_by_id(id).one(db).await? else {
+    let Some(post) = Post::find(id).await.map_err(crate::models::db_err)? else {
         return Ok(());
     };
     if post.status != "queued" {
@@ -2319,11 +2314,13 @@ async fn publish_post_in_scope(app: &AppState, id: Uuid) -> Result<(), DbErr> {
         };
         // One transaction, so a crash before `fanned_out` leaves no target behind. A gone
         // account that was disconnected has no id to conflict on: count those already there.
-        // Under a shared lock on the post, which must still be `queued`: `draft_late` takes the
-        // same lock, so it never drafts a post whose targets are being made.
+        // Under a lock on the post, which must still be `queued`: `draft_late` takes a lock that
+        // conflicts, so it never drafts a post whose targets are being made. The lock is the one
+        // the `fanned_out` update below needs anyway (`FOR NO KEY UPDATE`): a shared lock first
+        // let two runs of one post both hold it and then wait for each other (a deadlock).
         let txn = db.begin().await?;
         let live = sql(
-            "SELECT 1 AS n FROM posts WHERE id = $1 AND status = 'queued' FOR SHARE",
+            "SELECT 1 AS n FROM posts WHERE id = $1 AND status = 'queued' FOR NO KEY UPDATE",
             vec![id.into()],
         );
         if txn.query_one_raw(live).await?.is_none() {
@@ -2376,10 +2373,11 @@ async fn publish_post_in_scope(app: &AppState, id: Uuid) -> Result<(), DbErr> {
         txn.execute_raw(mark).await?;
         txn.commit().await?;
     }
-    let targets = post_targets::Entity::find()
-        .filter(post_targets::Column::PostId.eq(id))
-        .all(db)
-        .await?;
+    let targets = PostTarget::query()
+        .filter(PostTarget::post_id.eq(id))
+        .get()
+        .await
+        .map_err(crate::models::db_err)?;
     if targets.is_empty() {
         let msg = format!("No {} account is in this post's set.", post.platform);
         return fail_post(db, id, &msg).await;
@@ -2388,7 +2386,7 @@ async fn publish_post_in_scope(app: &AppState, id: Uuid) -> Result<(), DbErr> {
     let now = chrono::Utc::now();
     let pending: Vec<Uuid> = targets
         .into_iter()
-        .filter(|t| t.status == "pending" && t.retry_at.is_none_or(|r| r <= now))
+        .filter(|t| t.status == "pending" && t.retry_at.is_none_or(|r| chrono_of(r) <= now))
         .map(|t| t.id)
         .collect();
     let stored = if pending.is_empty() {
@@ -2424,9 +2422,9 @@ async fn publish_post_in_scope(app: &AppState, id: Uuid) -> Result<(), DbErr> {
     // The retry reads the same stored media; whatever is left goes once the post settles. A run
     // that lost the claim of every target (another run has them) never settles the post, so it
     // never releases the media the other is using.
-    let done = posts::Entity::find_by_id(id)
-        .one(db)
-        .await?
+    let done = Post::find(id)
+        .await
+        .map_err(crate::models::db_err)?
         .is_some_and(|p| p.status != "queued");
     if done {
         app.media.release_post(db, id).await;
@@ -2453,7 +2451,7 @@ async fn clear_lease(db: &DatabaseConnection, id: Uuid) -> Result<(), DbErr> {
 /// Each media URL of a post and its thread, downloaded once into storage, or why not.
 type Media = HashMap<String, Result<Stored, Fail>>;
 
-async fn ingest(app: &AppState, post: &posts::Model) -> Media {
+async fn ingest(app: &AppState, post: &Post) -> Media {
     // No cap of the post's own: `Media` holds a video to `max_bytes`, anything else to 100 MB.
     let cap = crate::services::media::MAX_BYTES;
     let thread: Vec<ThreadPart> = serde_json::from_value(post.thread.clone()).unwrap_or_default();
@@ -2534,7 +2532,7 @@ fn cover_error(fail: Fail, platform: &str, name: &str) -> String {
 async fn load_cover(
     app: &AppState,
     publisher: &dyn Publisher,
-    post: &posts::Model,
+    post: &Post,
     (stored, media): (&Media, &[String]),
 ) -> Result<Option<Attachment>, String> {
     let Some(url) = post.cover.as_deref() else {
@@ -2794,7 +2792,7 @@ pub fn credit_kept(msg: &str) -> bool {
 
 /// Gives back the credits held for X posts that did not go out. A failure here is logged; the
 /// team is then charged for posts that never went out, which is the safe side for us.
-async fn release_x(app: &AppState, post: &posts::Model, id: Uuid, hold: XHold) {
+async fn release_x(app: &AppState, post: &Post, id: Uuid, hold: XHold) {
     let back = hold.amount - hold.sent;
     if back <= 0 {
         // Settled with nothing to give back: say so on the spend, so the sweep
@@ -2911,14 +2909,14 @@ pub const MAY_HAVE_POSTED: [&str; 3] = ["may have posted", "may still post", "ma
 /// Whether a failed `target` of `post` could be sent again: it failed before anything went out,
 /// or midway through a thread (the parts saved stay up and the rest follow them). A failed
 /// target whose thread is all out is done.
-pub fn resendable(target: &post_targets::Model, post: &posts::Model) -> bool {
+pub fn resendable(target: &PostTarget, post: &Post) -> bool {
     let len = |v: &serde_json::Value| v.as_array().map_or(0, Vec::len);
     target.status == "failed"
         && (target.remote_id.is_none() || len(&target.parts) < len(&post.thread))
 }
 
 /// Whether a retry re-queues `target`: `resendable`, and not an `outcome_unknown` failure.
-pub fn retryable(target: &post_targets::Model, post: &posts::Model) -> bool {
+pub fn retryable(target: &PostTarget, post: &Post) -> bool {
     resendable(target, post) && !outcome_unknown(target.error.as_deref())
 }
 
@@ -3088,7 +3086,7 @@ fn patience(base: Duration, media: &[Attachment]) -> (Duration, u32) {
 
 async fn publish_target(
     app: &AppState,
-    post: &posts::Model,
+    post: &Post,
     id: Uuid,
     stored: &Media,
     post_hold: Arc<crate::services::connectors::PostHold>,
@@ -3103,7 +3101,7 @@ async fn publish_target(
 
 async fn publish_target_held(
     app: &AppState,
-    post: &posts::Model,
+    post: &Post,
     id: Uuid,
     stored: &Media,
     hold: &mut Option<XHold>,
@@ -3154,14 +3152,14 @@ async fn publish_target_held(
 /// first call to the platform, so the caller knows an error came before anything was sent.
 async fn publish_claimed(
     app: &AppState,
-    post: &posts::Model,
+    post: &Post,
     id: Uuid,
     stored: &Media,
     hold: &mut Option<XHold>,
     sending: &mut bool,
 ) -> Result<(), DbErr> {
     let db = &app.db;
-    let target = post_targets::Entity::find_by_id(id).one(db).await?;
+    let target = PostTarget::find(id).await.map_err(crate::models::db_err)?;
     let account = match target.as_ref().and_then(|t| t.social_account_id) {
         Some(a) => SocialAccount::find(a)
             .await
@@ -3506,7 +3504,7 @@ async fn publish_claimed(
 /// list's name is read only when the tags are on and no template names a campaign.
 async fn utm_tags(
     app: &AppState,
-    post: &posts::Model,
+    post: &Post,
 ) -> Result<Option<socialreins_core::utm::Params>, DbErr> {
     use crate::services::utm::{params, Template};
     let team = app
@@ -3675,10 +3673,14 @@ pub async fn resettle(db: &DatabaseConnection, id: Uuid) -> Result<(), DbErr> {
 
 async fn settle_from(db: &DatabaseConnection, id: Uuid, again: bool) -> Result<(), DbErr> {
     let txn = db.begin().await?;
-    let post = posts::Entity::find_by_id(id)
-        .lock_exclusive()
-        .one(&txn)
-        .await?;
+    let post = txn
+        .query_one_raw(sql(
+            "SELECT * FROM posts WHERE id = $1 FOR UPDATE",
+            vec![id.into()],
+        ))
+        .await?
+        .map(|r| Post::from_result(&r))
+        .transpose()?;
     let from = if again {
         ["failed", "published"]
     } else {
@@ -3690,18 +3692,22 @@ async fn settle_from(db: &DatabaseConnection, id: Uuid, again: bool) -> Result<(
     else {
         return txn.commit().await;
     };
-    let targets = post_targets::Entity::find()
-        .filter(post_targets::Column::PostId.eq(id))
-        .all(&txn)
-        .await?;
+    let targets = txn
+        .query_all_raw(sql(
+            "SELECT * FROM post_targets WHERE post_id = $1",
+            vec![id.into()],
+        ))
+        .await?
+        .iter()
+        .map(PostTarget::from_result)
+        .collect::<Result<Vec<_>, _>>()?;
     let open = targets
         .iter()
         .any(|t| t.status == "pending" || t.status == "publishing");
     if targets.is_empty() || open {
         return txn.commit().await;
     }
-    let failed: Vec<&post_targets::Model> =
-        targets.iter().filter(|t| t.status == "failed").collect();
+    let failed: Vec<&PostTarget> = targets.iter().filter(|t| t.status == "failed").collect();
     let mut errors = Vec::new();
     for t in &failed {
         let account = match t.social_account_id {
@@ -3745,15 +3751,16 @@ async fn settle_from(db: &DatabaseConnection, id: Uuid, again: bool) -> Result<(
 /// first, then its root. Each part that comes down leaves the target's `parts` and each target
 /// whose root comes down is marked `deleted`, so a retry only tries the rest; the post becomes
 /// `deleted` once none is left. Returns what to tell the user about each target that stayed up.
-pub async fn takedown(app: &AppState, post: &posts::Model) -> Result<Vec<String>, DbErr> {
+pub async fn takedown(app: &AppState, post: &Post) -> Result<Vec<String>, DbErr> {
     let db = &app.db;
     // A target that failed midway through a thread is up too.
-    let up = post_targets::Entity::find()
-        .filter(post_targets::Column::PostId.eq(post.id))
-        .filter(post_targets::Column::Status.is_in(["published", "failed"]))
-        .filter(post_targets::Column::RemoteId.is_not_null())
-        .all(db)
-        .await?;
+    let up = PostTarget::query()
+        .filter(PostTarget::post_id.eq(post.id))
+        .filter(PostTarget::status.is_in(vec!["published".to_owned(), "failed".to_owned()]))
+        .filter(PostTarget::remote_id.is_not_null())
+        .get()
+        .await
+        .map_err(crate::models::db_err)?;
     let mut problems = Vec::new();
     for t in up {
         let account = match t.social_account_id {

@@ -15,10 +15,7 @@ use axum::{
     Json,
 };
 use chrono::{Duration, Utc};
-use sea_orm::{
-    ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter, Statement,
-    TransactionTrait,
-};
+use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -38,7 +35,7 @@ use crate::services::automations::{self as rules, Action, AiAccess, Conditions};
 use crate::services::inbox::{self, Via};
 use crate::services::numbered::{ItemId, ID_PARAM};
 use crate::{
-    models::{db_err, posts, Automation, InboxItem, InboxReply, SocialAccount},
+    models::{db_err, Automation, InboxItem, InboxReply, Post, SocialAccount},
     state::AppState,
 };
 
@@ -415,14 +412,11 @@ pub async fn update(
 
 /// The post a comment is under and the earlier messages of its thread, ours included; for a DM,
 /// the earlier messages of its conversation instead (a DM has no post).
-async fn context_of(db: &impl ConnectionTrait, item: &InboxItem) -> Result<ai::Context, DbErr> {
+async fn context_of(item: &InboxItem) -> Result<ai::Context, DbErr> {
     let mut ctx = ai::Context::default();
     let dm = item.kind == "dm";
     if let Some(post) = item.post_id {
-        let found = posts::Entity::find_by_id(post)
-            .filter(posts::Column::TeamId.eq(item.team_id))
-            .one(db)
-            .await?;
+        let found = Post::of_team(item.team_id, post).await.map_err(db_err)?;
         if let Some(p) = found {
             let count = p.media.as_array().map_or(0, Vec::len);
             let alts: Vec<String> = p
@@ -614,7 +608,7 @@ pub async fn suggest(
             Err(e) => return internal(e, "suggestion dm check"),
         }
     }
-    let ctx = match context_of(&app.db, &item).await {
+    let ctx = match context_of(&item).await {
         Ok(c) => c,
         Err(e) => return internal(e, "suggestion context"),
     };

@@ -18,16 +18,12 @@ use axum::{
     Json,
 };
 use chrono::Utc;
-use sea_orm::{
-    ActiveValue::Set, ColumnTrait, Condition, ConnectionTrait, DbBackend, DbErr, EntityTrait,
-    QueryFilter, QueryOrder, QuerySelect, Statement, TransactionTrait,
-};
+use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
 use socialreins_core::team;
 use uuid::Uuid;
 
 use crate::http::handlers::api_tokens::Actor;
 use crate::http::handlers::auth::{internal, Body};
-use crate::http::handlers::connections::live_sets;
 use crate::http::handlers::idempotency::IDEMPOTENCY;
 use crate::http::handlers::posts;
 use crate::http::handlers::waitlist::error;
@@ -38,7 +34,7 @@ use crate::http::resources::waitlist::Error;
 use crate::services::numbered::{AccountParam, ListId, PostParam, ID_PARAM};
 use crate::services::playlists::{self, InPlaylist};
 use crate::{
-    models::{db_err, post_lists, posts as post_rows},
+    models::{chrono_of, db_err, Post as PostRow, PostList as ListRow},
     state::AppState,
 };
 
@@ -74,7 +70,7 @@ fn invalid(code: &str) -> Response {
     reply(StatusCode::UNPROCESSABLE_ENTITY, code)
 }
 
-fn list_json(l: post_lists::Model) -> PostList {
+fn list_json(l: ListRow) -> PostList {
     PostList {
         id: l.id,
         number: l.number,
@@ -83,31 +79,23 @@ fn list_json(l: post_lists::Model) -> PostList {
         description: l.description,
         privacy: l.privacy,
         remote_ids: l.remote_ids,
-        created_at: l.created_at,
-        updated_at: l.updated_at,
+        created_at: chrono_of(l.created_at),
+        updated_at: chrono_of(l.updated_at),
     }
 }
 
-/// Lists the caller sees: live, of a live set (or team-wide), and for a set token team-wide or
-/// its set's.
-fn visible(a: &Actor) -> Condition {
-    let team_wide = post_lists::Column::SocialSetId.is_null();
-    let mut c = Condition::all()
-        .add(post_lists::Column::TeamId.eq(a.team.id))
-        .add(post_lists::Column::DeletedAt.is_null())
-        .add(
-            Condition::any()
-                .add(team_wide.clone())
-                .add(post_lists::Column::SocialSetId.in_subquery(live_sets())),
-        );
-    if let Some(set) = a.set_id() {
-        c = c.add(
-            Condition::any()
-                .add(team_wide)
-                .add(post_lists::Column::SocialSetId.eq(set)),
-        );
-    }
-    c
+/// Lists the caller sees (alias `l`): live, of a live set (or team-wide), and for a set token
+/// team-wide or its set's. `$1` is the team and `$2` the set token's set (or `NULL`).
+const VISIBLE: &str = "l.team_id = $1 AND l.deleted_at IS NULL \
+    AND (l.social_set_id IS NULL OR l.social_set_id IN \
+        (SELECT id FROM social_sets WHERE deleted_at IS NULL)) \
+    AND ($2::uuid IS NULL OR l.social_set_id IS NULL OR l.social_set_id = $2)";
+
+/// The values of `VISIBLE`, then those a statement adds.
+fn visible(a: &Actor, more: Vec<sea_orm::Value>) -> Vec<sea_orm::Value> {
+    let mut values: Vec<sea_orm::Value> = vec![a.team.id.into(), a.set_id().into()];
+    values.extend(more);
+    values
 }
 
 async fn find(
@@ -115,13 +103,14 @@ async fn find(
     a: &Actor,
     id: Uuid,
     lock: bool,
-) -> Result<Option<post_lists::Model>, DbErr> {
-    let sel = post_lists::Entity::find_by_id(id).filter(visible(a));
-    if lock {
-        sel.lock_exclusive().one(db).await
-    } else {
-        sel.one(db).await
-    }
+) -> Result<Option<ListRow>, DbErr> {
+    let sql = format!(
+        "SELECT l.* FROM post_lists l WHERE l.id = $3 AND {VISIBLE}{}",
+        if lock { " FOR UPDATE OF l" } else { "" }
+    );
+    Ok(ListRow::select_on(db, &sql, visible(a, vec![id.into()]))
+        .await?
+        .pop())
 }
 
 /// Whether an item's post is seen: its set is live, it is not `deleted`, it matches a set-tied
@@ -272,7 +261,7 @@ pub(crate) async fn place(
     db: &impl ConnectionTrait,
     a: &Actor,
     list_id: Uuid,
-    post: &post_rows::Model,
+    post: &PostRow,
     position: Option<i32>,
 ) -> Result<Result<(), Response>, DbErr> {
     if position.is_some_and(|p| p < 1) {
@@ -306,17 +295,15 @@ pub(crate) async fn place(
 }
 
 /// The list with its seen posts in order.
-async fn detail(
-    db: &impl ConnectionTrait,
-    a: &Actor,
-    list: post_lists::Model,
-) -> Result<ListDetail, DbErr> {
+async fn detail(db: &impl ConnectionTrait, a: &Actor, list: ListRow) -> Result<ListDetail, DbErr> {
     let placed = placed(db, a, Some(list.id), None).await?;
     let ids: Vec<Uuid> = placed.iter().map(|p| p.post_id).collect();
-    let rows = post_rows::Entity::find()
-        .filter(post_rows::Column::Id.is_in(ids))
-        .all(db)
-        .await?;
+    let rows = PostRow::select_on(
+        db,
+        "SELECT * FROM posts WHERE id = ANY($1)",
+        vec![ids.into()],
+    )
+    .await?;
     let mut by_id: HashMap<Uuid, Post> = posts::posts_json(db, a, rows)
         .await?
         .into_iter()
@@ -367,12 +354,12 @@ pub async fn list(Old(State(app)): Old<State<AppState>>, Old(a): Old<Actor>) -> 
 
 /// The body of `GET /lists`, shared with the MCP `list-lists` tool.
 pub async fn list_lists(app: &AppState, a: &Actor) -> Response {
-    let found = post_lists::Entity::find()
-        .filter(visible(a))
-        .order_by_asc(post_lists::Column::CreatedAt)
-        .order_by_asc(post_lists::Column::Id)
-        .all(&app.db)
-        .await;
+    let found = ListRow::select_on(
+        &app.db,
+        &format!("SELECT l.* FROM post_lists l WHERE {VISIBLE} ORDER BY l.created_at, l.id"),
+        visible(a, vec![]),
+    )
+    .await;
     match found {
         Ok(rows) => Json(rows.into_iter().map(list_json).collect::<Vec<_>>()).into_response(),
         Err(e) => internal(e, "list list"),
@@ -420,19 +407,21 @@ pub async fn create_list(app: &AppState, a: &Actor, input: ListInput) -> Respons
                 return Ok(None);
             }
         }
-        let row = post_lists::ActiveModel {
-            id: Set(Uuid::now_v7()),
-            team_id: Set(a.team.id),
-            social_set_id: Set(set),
-            name: Set(name),
-            description: Set(about),
-            privacy: Set(privacy),
-            remote_ids: Set(serde_json::json!({})),
-            ..Default::default()
-        };
-        let l = post_lists::Entity::insert(row)
-            .exec_with_returning(&app.db)
-            .await?;
+        let l = ListRow::select_on(
+            &app.db,
+            "INSERT INTO post_lists (id, team_id, social_set_id, name, description, privacy, \
+             remote_ids) VALUES ($1, $2, $3, $4, $5, $6, '{}'::jsonb) RETURNING *",
+            vec![
+                Uuid::now_v7().into(),
+                a.team.id.into(),
+                set.into(),
+                name.into(),
+                about.into(),
+                privacy.into(),
+            ],
+        )
+        .await?
+        .remove(0);
         Ok::<_, DbErr>(Some(detail(&app.db, a, l).await?))
     };
     match made.await {
@@ -461,7 +450,7 @@ pub async fn get_list(app: &AppState, a: &Actor, id: Uuid) -> Response {
 }
 
 /// A set token may change a team-wide list's items but not the list itself.
-fn may_edit(a: &Actor, l: &post_lists::Model) -> bool {
+fn may_edit(a: &Actor, l: &ListRow) -> bool {
     a.set_id().is_none() || l.social_set_id.is_some()
 }
 
@@ -497,17 +486,24 @@ pub async fn rename(
         let Some(privacy) = input.privacy.map_or(Some(l.privacy), |p| privacy(&p)) else {
             return Ok(Err(invalid("invalid_privacy")));
         };
-        post_lists::Entity::update_many()
-            .col_expr(post_lists::Column::Name, name.into())
-            .col_expr(post_lists::Column::Description, about.into())
-            .col_expr(post_lists::Column::Privacy, privacy.into())
-            .col_expr(
-                post_lists::Column::UpdatedAt,
-                Utc::now().fixed_offset().into(),
-            )
-            .filter(post_lists::Column::Id.eq(id))
-            .filter(visible(&a))
-            .exec(&app.db)
+        app.db
+            .execute_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                format!(
+                    "UPDATE post_lists l SET name = $3, description = $4, privacy = $5, \
+                     updated_at = $6 WHERE l.id = $7 AND {VISIBLE}"
+                ),
+                visible(
+                    &a,
+                    vec![
+                        name.into(),
+                        about.into(),
+                        privacy.into(),
+                        Utc::now().fixed_offset().into(),
+                        id.into(),
+                    ],
+                ),
+            ))
             .await?;
         Ok::<_, DbErr>(Ok(()))
     };
@@ -580,12 +576,15 @@ pub async fn destroy(
             return Ok(Err(reply(StatusCode::FORBIDDEN, "forbidden")));
         }
         let now = Utc::now().fixed_offset();
-        post_lists::Entity::update_many()
-            .col_expr(post_lists::Column::DeletedAt, Some(now).into())
-            .col_expr(post_lists::Column::UpdatedAt, now.into())
-            .filter(post_lists::Column::Id.eq(id))
-            .filter(visible(&a))
-            .exec(&app.db)
+        app.db
+            .execute_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                format!(
+                    "UPDATE post_lists l SET deleted_at = $3, updated_at = $3 \
+                     WHERE l.id = $4 AND {VISIBLE}"
+                ),
+                visible(&a, vec![now.into(), id.into()]),
+            ))
             .await?;
         Ok::<_, DbErr>(Ok(()))
     };

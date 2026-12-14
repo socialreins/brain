@@ -418,7 +418,7 @@ pub async fn test(
         .any(|p| matches!(p, Part::Send { template, .. } if holds(template)));
     let wants_page = needs_page || fallback.is_some_and(holds);
     let page = match item.post_id {
-        Some(post) if wants_page => pages::address(app, db, item.team_id, post).await?,
+        Some(post) if wants_page => pages::address(app, item.team_id, post).await?,
         _ => None,
     };
     if needs_page && page.is_none() {

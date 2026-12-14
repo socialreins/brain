@@ -13,26 +13,20 @@ use axum::{
     Json,
 };
 use laravel::db;
-use sea_orm::{
-    ColumnTrait, Condition, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter,
-    QueryOrder, Statement,
-};
+use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
 use socialreins_core::team;
 use uuid::Uuid;
 
 use crate::http::handlers::api_tokens::Actor;
 use crate::http::handlers::auth::{internal, Body};
+use crate::http::handlers::posts::{self as posts_api, PostId, ID_PARAM};
 use crate::http::handlers::waitlist::error;
-use crate::http::handlers::{
-    connections::live_sets,
-    posts::{self as posts_api, PostId, ID_PARAM},
-};
 use crate::http::requests::pages::{NewReport, PageInput};
 use crate::http::resources::pages::{Page, PageLink, PublicPage};
 use crate::http::resources::waitlist::Error;
 use crate::services::rate_limit::ClientIp;
 use crate::{
-    models::{db_err, post_targets, posts, PostPage, Team as TeamRow},
+    models::{chrono_of, db_err, Post, PostPage, PostTarget, Team as TeamRow},
     state::AppState,
 };
 
@@ -44,38 +38,28 @@ fn reply(status: StatusCode, code: &str) -> Response {
 }
 
 /// What a post's page hangs on: its group, else the post itself.
-fn subject(p: &posts::Model) -> Uuid {
+fn subject(p: &Post) -> Uuid {
     p.group_id.unwrap_or(p.id)
 }
 
 /// The published posts of `subject` in live sets, in the order of the posts list.
-async fn published(
-    db: &impl ConnectionTrait,
-    team_id: Uuid,
-    subject: Uuid,
-) -> Result<Vec<posts::Model>, DbErr> {
-    posts::Entity::find()
-        .filter(posts::Column::TeamId.eq(team_id))
-        .filter(posts::Column::Status.eq("published"))
-        .filter(
-            Condition::any()
-                .add(posts::Column::GroupId.eq(subject))
-                .add(posts::Column::Id.eq(subject)),
-        )
-        .filter(posts::Column::SocialSetId.in_subquery(live_sets()))
-        .order_by_asc(posts::Column::ScheduledAt)
-        .order_by_asc(posts::Column::CreatedAt)
-        .order_by_asc(posts::Column::Id)
-        .all(db)
+async fn published(team_id: Uuid, subject: Uuid) -> Result<Vec<Post>, DbErr> {
+    Post::query()
+        .filter(Post::team_id.eq(team_id))
+        .filter(Post::status.eq("published"))
+        .filter(Post::group_id.eq(subject) | Post::id.eq(subject))
+        .filter(Post::in_live_set())
+        .order_by(Post::scheduled_at.asc())
+        .order_by(Post::created_at.asc())
+        .order_by(Post::id.asc())
+        .get()
         .await
+        .map_err(db_err)
 }
 
 /// The page with `code`, its team and its published posts, when the public route serves it:
 /// the page is enabled, the team has public pages on and a post of it is published.
-pub(crate) async fn live(
-    db: &impl ConnectionTrait,
-    code: String,
-) -> Result<Option<(PostPage, TeamRow, Vec<posts::Model>)>, DbErr> {
+pub(crate) async fn live(code: String) -> Result<Option<(PostPage, TeamRow, Vec<Post>)>, DbErr> {
     let page = PostPage::query()
         .filter(
             PostPage::code.eq(code)
@@ -92,21 +76,16 @@ pub(crate) async fn live(
         .await
         .map_err(db_err)?;
     let Some(team) = team else { return Ok(None) };
-    let rows = published(db, team.id, page.subject).await?;
+    let rows = published(team.id, page.subject).await?;
     Ok((!rows.is_empty()).then_some((page, team, rows)))
 }
 
-async fn page_json(
-    db: &impl ConnectionTrait,
-    team: &TeamRow,
-    subject: Uuid,
-    row: Option<PostPage>,
-) -> Result<Page, DbErr> {
+async fn page_json(team: &TeamRow, subject: Uuid, row: Option<PostPage>) -> Result<Page, DbErr> {
     let on = team.public_pages
         && row
             .as_ref()
             .is_some_and(|r| r.enabled && r.taken_down_at.is_none());
-    let live = on && !published(db, team.id, subject).await?.is_empty();
+    let live = on && !published(team.id, subject).await?.is_empty();
     let (enabled, details, code) = match row {
         Some(r) => (r.enabled, r.details, Some(r.code)),
         None => (false, String::new(), None),
@@ -124,16 +103,12 @@ async fn page_json(
 /// published in a live set.
 pub async fn address(
     app: &AppState,
-    db: &impl ConnectionTrait,
     team_id: Uuid,
     post_id: Uuid,
 ) -> Result<Option<String>, DbErr> {
     // Called from the scheduler and the automations, which are not a request.
     app.within(async {
-        let post = posts::Entity::find_by_id(post_id)
-            .filter(posts::Column::TeamId.eq(team_id))
-            .one(db)
-            .await?;
+        let post = Post::of_team(team_id, post_id).await.map_err(db_err)?;
         let Some(post) = post else { return Ok(None) };
         let subject = subject(&post);
         let page = PostPage::query()
@@ -152,7 +127,7 @@ pub async fn address(
             .await
             .map_err(db_err)?
             .is_some();
-        if !on || published(db, team_id, subject).await?.is_empty() {
+        if !on || published(team_id, subject).await?.is_empty() {
             return Ok(None);
         }
         let base = app.web_url.trim_end_matches('/');
@@ -190,7 +165,7 @@ pub async fn show(
             .first()
             .await
             .map_err(db_err)?;
-        page_json(&app.db, &a.team, subject, row).await.map(Some)
+        page_json(&a.team, subject, row).await.map(Some)
     };
     answer(found.await, "post page read")
 }
@@ -242,7 +217,7 @@ pub async fn save(
             .first()
             .await
             .map_err(db_err)?;
-        page_json(&app.db, &a.team, subject, row).await.map(Some)
+        page_json(&a.team, subject, row).await.map(Some)
     };
     answer(saved.await, "post page save")
 }
@@ -262,18 +237,18 @@ pub async fn public(
     if !app.page_limiter.allow(&app.db, ip).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
-    let db = &app.db;
     let found = async {
-        let Some((page, team, mut rows)) = live(db, code).await? else {
+        let Some((page, team, mut rows)) = live(code).await? else {
             return Ok(None);
         };
-        let targets = post_targets::Entity::find()
-            .filter(post_targets::Column::PostId.is_in(rows.iter().map(|p| p.id)))
-            .filter(post_targets::Column::Status.eq("published"))
-            .order_by_asc(post_targets::Column::CreatedAt)
-            .order_by_asc(post_targets::Column::Id)
-            .all(db)
-            .await?;
+        let targets = PostTarget::query()
+            .filter(PostTarget::post_id.is_in(rows.iter().map(|p| p.id).collect::<Vec<_>>()))
+            .filter(PostTarget::status.eq("published"))
+            .order_by(PostTarget::created_at.asc())
+            .order_by(PostTarget::id.asc())
+            .get()
+            .await
+            .map_err(db_err)?;
         let platforms: HashMap<Uuid, &str> =
             rows.iter().map(|p| (p.id, p.platform.as_str())).collect();
         let links = targets
@@ -297,7 +272,7 @@ pub async fn public(
             thread: serde_json::from_value(first.thread).unwrap_or_default(),
             details: page.details,
             newsletter: team.newsletter,
-            published_at: first.published_at.unwrap_or(first.updated_at),
+            published_at: chrono_of(first.published_at.unwrap_or(first.updated_at)),
             links,
         }))
     };
@@ -384,7 +359,7 @@ pub async fn report(
     {
         return r.into_response();
     }
-    let (page, team) = match live(&app.db, code.clone()).await {
+    let (page, team) = match live(code.clone()).await {
         Ok(Some((page, team, _))) => (page, team),
         Ok(None) => return reply(StatusCode::NOT_FOUND, "not_found"),
         Err(e) => return internal(e, "report page read"),
