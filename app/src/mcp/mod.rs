@@ -375,21 +375,19 @@ async fn run(app: &AppState, a: &Actor, name: &str, v: Value) -> Option<Response
             None => invalid("invalid_body"),
         },
         "list-snippets" => match args(v) {
-            Some(q) => library::list_snippets(app, a, q).await,
+            Some(q) => library::list_snippets(a, q).await,
             None => invalid("invalid_query"),
         },
         "save-snippet" => match args::<SaveSnippet>(v) {
             Some(SaveSnippet {
                 id: Some(id),
                 snippet,
-            }) => library::update_snippet(app, a, id, snippet).await,
-            Some(SaveSnippet { id: None, snippet }) => {
-                library::create_snippet(app, a, snippet).await
-            }
+            }) => library::update_snippet(a, id, snippet).await,
+            Some(SaveSnippet { id: None, snippet }) => library::create_snippet(a, snippet).await,
             None => invalid("invalid_body"),
         },
         "delete-snippet" => match args::<SnippetId>(v) {
-            Some(s) => library::delete_snippet(app, a, s.id).await,
+            Some(s) => library::delete_snippet(a, s.id).await,
             None => invalid("invalid_body"),
         },
         _ => return None,

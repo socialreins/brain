@@ -12,12 +12,11 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::Utc;
+use laravel::db;
+use laravel::model::{create, update};
 use sea_orm::{
-    sea_query::{Expr, Func},
-    ActiveValue::Set,
-    ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, PaginatorTrait, QueryFilter,
-    QueryOrder, Statement, TransactionTrait, Value,
+    ActiveValue::Set, ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, PaginatorTrait,
+    QueryFilter, Statement, TransactionTrait, Value,
 };
 use serde_json::json;
 use socialreins_core::{post::https_url, team::name_up_to};
@@ -33,7 +32,7 @@ use crate::http::requests::library::{
 use crate::http::resources::library::{MediaItem, MediaPage, Snippet, SnippetList};
 use crate::http::resources::waitlist::Error;
 use crate::{
-    models::{media_library, snippets},
+    models::{chrono_of, media_library, Snippet as SnippetRow},
     state::AppState,
 };
 
@@ -73,15 +72,24 @@ fn media_json(m: media_library::Model) -> MediaItem {
     }
 }
 
-fn snippet_json(s: snippets::Model) -> Snippet {
+fn snippet_json(s: SnippetRow) -> Snippet {
     Snippet {
         id: s.id,
         kind: s.kind,
         name: s.name,
         body: s.body,
-        created_at: s.created_at,
-        updated_at: s.updated_at,
+        created_at: chrono_of(s.created_at),
+        updated_at: chrono_of(s.updated_at),
     }
+}
+
+/// Holds the team's `what` lock until the framework transaction it runs in ends.
+async fn lock_team(what: &str, team: Uuid) -> laravel::Result<()> {
+    let key = format!("{what}:{team}");
+    db::query!("SELECT pg_advisory_xact_lock(hashtextextended({key}, 0))")
+        .select()
+        .await?;
+    Ok(())
 }
 
 /// Holds the team's `what` lock until `txn` ends.
@@ -344,12 +352,11 @@ pub async fn media_destroy(
     responses((status = 200, body = SnippetList), (status = 401, body = Error),
         (status = 403, body = Error), (status = 422, body = Error)))]
 pub async fn snippet_index(
-    Old(State(app)): Old<State<AppState>>,
     Old(a): Old<Actor>,
     Old(q): Old<Result<Query<SnippetQuery>, QueryRejection>>,
 ) -> Response {
     match q {
-        Ok(Query(q)) => list_snippets(&app, &a, q).await,
+        Ok(Query(q)) => list_snippets(&a, q).await,
         Err(_) => reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query"),
     }
 }
@@ -359,23 +366,22 @@ fn kind_ok(kind: &str) -> bool {
 }
 
 /// The body of `GET /snippets`, shared with the MCP `list-snippets` tool.
-pub async fn list_snippets(app: &AppState, a: &Actor, q: SnippetQuery) -> Response {
+pub async fn list_snippets(a: &Actor, q: SnippetQuery) -> Response {
     if let Some(res) = refuses_set_token(a) {
         return res;
     }
     if q.kind.as_deref().is_some_and(|k| !kind_ok(k)) {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
     }
-    let mut find = snippets::Entity::find().filter(snippets::Column::TeamId.eq(a.team.id));
+    let mut find = SnippetRow::query().filter(SnippetRow::team_id.eq(a.team.id));
     if let Some(k) = q.kind {
-        find = find.filter(snippets::Column::Kind.eq(k));
+        find = find.filter(SnippetRow::kind.eq(k));
     }
-    let lower = Func::lower(Expr::col(snippets::Column::Name));
     let found = find
-        .order_by_asc(Expr::expr(lower))
-        .order_by_asc(snippets::Column::Name)
-        .order_by_asc(snippets::Column::Id)
-        .all(&app.db)
+        .order_by(db::raw!("lower(name)"))
+        .order_by(SnippetRow::name.asc())
+        .order_by(SnippetRow::id.asc())
+        .get()
         .await;
     match found {
         Ok(rows) => {
@@ -402,22 +408,19 @@ fn checked(input: SnippetInput) -> Result<(String, String, String), &'static str
 
 /// Whether another snippet of the team (not `except`) has this kind and name, ignoring case.
 async fn name_taken(
-    db: &impl ConnectionTrait,
     team: Uuid,
     kind: &str,
     name: &str,
     except: Option<Uuid>,
-) -> Result<bool, DbErr> {
-    use sea_orm::sea_query::ExprTrait;
-    let lower = Expr::expr(Func::lower(Expr::col(snippets::Column::Name)));
-    let mut find = snippets::Entity::find()
-        .filter(snippets::Column::TeamId.eq(team))
-        .filter(snippets::Column::Kind.eq(kind))
-        .filter(lower.eq(Func::lower(Expr::val(name))));
+) -> laravel::Result<bool> {
+    let mut find = SnippetRow::query()
+        .filter(SnippetRow::team_id.eq(team))
+        .filter(SnippetRow::kind.eq(kind))
+        .filter(db::raw!("lower(name) = lower({name})"));
     if let Some(id) = except {
-        find = find.filter(snippets::Column::Id.ne(id));
+        find = find.filter(SnippetRow::id.ne(id));
     }
-    Ok(find.count(db).await? > 0)
+    Ok(find.count().await? > 0)
 }
 
 fn name_taken_reply() -> Response {
@@ -432,15 +435,14 @@ fn name_taken_reply() -> Response {
     responses((status = 201, body = Snippet), (status = 401, body = Error),
         (status = 403, body = Error), (status = 409, body = Error), (status = 422, body = Error)))]
 pub async fn snippet_create(
-    Old(State(app)): Old<State<AppState>>,
     Old(a): Old<Actor>,
     OldBody(Body(input)): OldBody<Body<SnippetInput>>,
 ) -> Response {
-    create_snippet(&app, &a, input).await
+    create_snippet(&a, input).await
 }
 
 /// The body of `POST /snippets`, shared with the MCP `save-snippet` tool.
-pub async fn create_snippet(app: &AppState, a: &Actor, input: SnippetInput) -> Response {
+pub async fn create_snippet(a: &Actor, input: SnippetInput) -> Response {
     if let Some(res) = refuses_set_token(a) {
         return res;
     }
@@ -449,15 +451,14 @@ pub async fn create_snippet(app: &AppState, a: &Actor, input: SnippetInput) -> R
         Err(field) => return invalid("invalid_snippet", field),
     };
     let team = a.team.id;
-    let done = async {
-        let txn = app.db.begin().await?;
-        lock(&txn, "snippets", team).await?;
-        if name_taken(&txn, team, &kind, &name, None).await? {
+    let done = db::transaction(async |_| {
+        lock_team("snippets", team).await?;
+        if name_taken(team, &kind, &name, None).await? {
             return Ok(Err(name_taken_reply()));
         }
-        let count = snippets::Entity::find()
-            .filter(snippets::Column::TeamId.eq(team))
-            .count(&txn)
+        let count = SnippetRow::query()
+            .filter(SnippetRow::team_id.eq(team))
+            .count()
             .await?;
         if count >= MAX_SNIPPETS {
             return Ok(Err(reply(
@@ -465,20 +466,16 @@ pub async fn create_snippet(app: &AppState, a: &Actor, input: SnippetInput) -> R
                 "too_many_snippets",
             )));
         }
-        let row = snippets::ActiveModel {
-            id: Set(Uuid::now_v7()),
-            team_id: Set(team),
-            kind: Set(kind),
-            name: Set(name),
-            body: Set(body),
-            ..Default::default()
-        };
-        let s = snippets::Entity::insert(row)
-            .exec_with_returning(&txn)
-            .await?;
-        txn.commit().await?;
-        Ok::<_, DbErr>(Ok(s))
-    };
+        let s = create!(SnippetRow {
+            id: Uuid::now_v7(),
+            team_id: team,
+            kind,
+            name,
+            body,
+        })
+        .await?;
+        Ok(Ok(s))
+    });
     match done.await {
         Ok(Ok(s)) => (StatusCode::CREATED, Json(snippet_json(s))).into_response(),
         Ok(Err(res)) => res,
@@ -494,16 +491,15 @@ pub async fn create_snippet(app: &AppState, a: &Actor, input: SnippetInput) -> R
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error)))]
 pub async fn snippet_update(
-    Old(State(app)): Old<State<AppState>>,
     Old(a): Old<Actor>,
     Path(id): Path<Uuid>,
     OldBody(Body(input)): OldBody<Body<SnippetInput>>,
 ) -> Response {
-    update_snippet(&app, &a, id, input).await
+    update_snippet(&a, id, input).await
 }
 
 /// The body of `PUT /snippets/{id}`, shared with the MCP `save-snippet` tool.
-pub async fn update_snippet(app: &AppState, a: &Actor, id: Uuid, input: SnippetInput) -> Response {
+pub async fn update_snippet(a: &Actor, id: Uuid, input: SnippetInput) -> Response {
     if let Some(res) = refuses_set_token(a) {
         return res;
     }
@@ -512,30 +508,27 @@ pub async fn update_snippet(app: &AppState, a: &Actor, id: Uuid, input: SnippetI
         Err(field) => return invalid("invalid_snippet", field),
     };
     let team = a.team.id;
-    let done = async {
-        let txn = app.db.begin().await?;
-        lock(&txn, "snippets", team).await?;
-        if name_taken(&txn, team, &kind, &name, Some(id)).await? {
+    let done = db::transaction(async |_| {
+        lock_team("snippets", team).await?;
+        if name_taken(team, &kind, &name, Some(id)).await? {
             return Ok(Err(name_taken_reply()));
         }
-        let rows = snippets::Entity::update_many()
-            .col_expr(snippets::Column::Kind, kind.into())
-            .col_expr(snippets::Column::Name, name.into())
-            .col_expr(snippets::Column::Body, body.into())
-            .col_expr(
-                snippets::Column::UpdatedAt,
-                Utc::now().fixed_offset().into(),
-            )
-            .filter(snippets::Column::Id.eq(id))
-            .filter(snippets::Column::TeamId.eq(team))
-            .exec_with_returning(&txn)
-            .await?;
-        let Some(s) = rows.into_iter().next() else {
+        let changed = update!(SnippetRow::query()
+            .filter(SnippetRow::id.eq(id))
+            .filter(SnippetRow::team_id.eq(team)) {
+            kind,
+            name,
+            body,
+        })
+        .await?;
+        if changed == 0 {
             return Ok(Err(not_found()));
-        };
-        txn.commit().await?;
-        Ok::<_, DbErr>(Ok(s))
-    };
+        }
+        match SnippetRow::find(id).await? {
+            Some(s) => Ok(Ok(s)),
+            None => Ok(Err(not_found())),
+        }
+    });
     match done.await {
         Ok(Ok(s)) => Json(snippet_json(s)).into_response(),
         Ok(Err(res)) => res,
@@ -549,26 +542,22 @@ pub async fn update_snippet(app: &AppState, a: &Actor, id: Uuid, input: SnippetI
     params(("id" = Uuid, Path), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-pub async fn snippet_destroy(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Path(id): Path<Uuid>,
-) -> Response {
-    delete_snippet(&app, &a, id).await
+pub async fn snippet_destroy(Old(a): Old<Actor>, Path(id): Path<Uuid>) -> Response {
+    delete_snippet(&a, id).await
 }
 
 /// The body of `DELETE /snippets/{id}`, shared with the MCP `delete-snippet` tool.
-pub async fn delete_snippet(app: &AppState, a: &Actor, id: Uuid) -> Response {
+pub async fn delete_snippet(a: &Actor, id: Uuid) -> Response {
     if let Some(res) = refuses_set_token(a) {
         return res;
     }
-    let done = snippets::Entity::delete_many()
-        .filter(snippets::Column::Id.eq(id))
-        .filter(snippets::Column::TeamId.eq(a.team.id))
-        .exec(&app.db)
+    let done = SnippetRow::query()
+        .filter(SnippetRow::id.eq(id))
+        .filter(SnippetRow::team_id.eq(a.team.id))
+        .delete()
         .await;
     match done {
-        Ok(r) if r.rows_affected > 0 => StatusCode::NO_CONTENT.into_response(),
+        Ok(n) if n > 0 => StatusCode::NO_CONTENT.into_response(),
         Ok(_) => not_found(),
         Err(e) => internal(e, "snippet delete"),
     }

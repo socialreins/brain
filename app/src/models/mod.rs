@@ -1,4 +1,4 @@
-//! Tables as models. `inbox_reaction`, `magic_link`, `newsletter_subscriber`, `passkey_challenge`, `post_metric`, `session`, `stored_passkey`, `testimonial` and `waitlist_signup` are Laravel models
+//! Tables as models. `inbox_reaction`, `magic_link`, `newsletter_subscriber`, `passkey_challenge`, `post_metric`, `session`, `snippet`, `stored_passkey`, `testimonial` and `waitlist_signup` are Laravel models
 //! (`#[model]`, on the connection of `config::database`); the other modules are SeaORM entities that
 //! move one table at a time (decision 0051). A Laravel model is used from a handler, which runs in
 //! the application's context.
@@ -11,6 +11,7 @@ mod newsletter_subscriber;
 mod passkey_challenge;
 mod post_metric;
 mod session;
+mod snippet;
 mod stored_passkey;
 mod testimonial;
 mod waitlist_signup;
@@ -21,6 +22,7 @@ pub use newsletter_subscriber::NewsletterSubscriber;
 pub use passkey_challenge::PasskeyChallenge;
 pub use post_metric::PostMetric;
 pub use session::Session;
+pub use snippet::Snippet;
 pub use stored_passkey::StoredPasskey;
 pub use testimonial::Testimonial;
 pub use waitlist_signup::WaitlistSignup;
@@ -51,7 +53,6 @@ pub mod post_pages;
 pub mod post_targets;
 pub mod posts;
 pub mod queue_schedules;
-pub mod snippets;
 pub mod social_account_social_set;
 pub mod social_accounts;
 pub mod social_sets;
