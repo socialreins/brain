@@ -30,7 +30,7 @@ use crate::http::handlers::auth::internal;
 use crate::http::handlers::waitlist::error;
 use crate::http::resources::idempotency::Record;
 use crate::http::resources::waitlist::Error;
-use crate::{models::api_tokens, state::AppState};
+use crate::{models::ApiToken as ApiTokenRow, state::AppState};
 
 /// The `Idempotency-Key` header, as every `/v1` write documents it.
 pub const IDEMPOTENCY: &str = "With an API token: 1 to 255 printable ASCII characters. Sent again for 30 days, the same key replays the first answer (`Idempotent-Replayed: true`) when the method, path and request body are byte for byte the same (the raw bytes, not the parsed JSON: another key order or whitespace is a different body), else `422 idempotency_key_reused`; `409 idempotency_in_progress` while the first request still runs. The token's team shares keys, a set token's keys are its own set's. 5xx and 429 answers are not stored, so a retry runs again. A route whose answer carries a secret (`POST /api-tokens`, `PUT /team/webhook`) ignores the header and is never stored. Lost the response? `GET /idempotency/{key}` says what the key made";
@@ -170,7 +170,7 @@ where
 /// `409` or `422`).
 async fn claim(
     app: &AppState,
-    token: &api_tokens::Model,
+    token: &ApiTokenRow,
     key: &str,
     method: &str,
     path: &str,

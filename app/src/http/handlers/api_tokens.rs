@@ -12,10 +12,9 @@ use axum::{
     Json,
 };
 use chrono::{Duration, Utc};
-use sea_orm::{
-    ActiveValue::Set, ColumnTrait, Condition, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
-    QuerySelect, TransactionTrait,
-};
+use laravel::db;
+use laravel::model::{create, update};
+use sea_orm::EntityTrait;
 use socialreins_core::{
     team::{self, Role},
     token,
@@ -29,7 +28,7 @@ use crate::http::requests::api_tokens::{NewToken, ValidateOnly};
 use crate::http::resources::api_tokens::{ApiToken, Me, NewTokenReply, SetRef};
 use crate::http::resources::waitlist::Error;
 use crate::{
-    models::{api_tokens, social_sets, teams},
+    models::{chrono_of, db_err, social_sets, teams, timestamp_of, ApiToken as ApiTokenRow},
     state::AppState,
 };
 
@@ -66,29 +65,18 @@ fn invalid_token() -> Response {
     reply(StatusCode::UNAUTHORIZED, "invalid_token")
 }
 
-fn token_json(t: api_tokens::Model) -> ApiToken {
+fn token_json(t: ApiTokenRow) -> ApiToken {
     ApiToken {
         id: t.id,
         name: t.name,
         social_set_id: t.social_set_id,
         prefix_hint: t.prefix_hint,
         created_by: t.created_by,
-        last_used_at: t.last_used_at,
-        expires_at: t.expires_at,
-        created_at: t.created_at,
+        last_used_at: t.last_used_at.map(chrono_of),
+        expires_at: t.expires_at.map(chrono_of),
+        created_at: chrono_of(t.created_at),
         read_only: t.read_only,
     }
-}
-
-/// Not revoked and not expired.
-fn live() -> Condition {
-    Condition::all()
-        .add(api_tokens::Column::RevokedAt.is_null())
-        .add(
-            Condition::any()
-                .add(api_tokens::Column::ExpiresAt.is_null())
-                .add(api_tokens::Column::ExpiresAt.gt(Utc::now().fixed_offset())),
-        )
 }
 
 /// Who calls a token-capable route: a signed-in user in their current team (as `InTeam`), or an
@@ -101,7 +89,7 @@ pub struct Actor {
     pub role: Role,
     /// The signed-in user; `None` for a token.
     pub user_id: Option<Uuid>,
-    pub token: Option<api_tokens::Model>,
+    pub token: Option<ApiTokenRow>,
 }
 
 impl Actor {
@@ -156,12 +144,20 @@ pub fn bearer_secret(auth: &HeaderValue) -> Option<&str> {
 pub async fn find_live(
     app: &AppState,
     secret: &str,
-) -> Result<Option<api_tokens::Model>, sea_orm::DbErr> {
-    api_tokens::Entity::find()
-        .filter(api_tokens::Column::TokenHash.eq(token::hash(secret)))
-        .filter(live())
-        .one(&app.db)
-        .await
+) -> Result<Option<ApiTokenRow>, sea_orm::DbErr> {
+    app.within(async {
+        ApiTokenRow::query()
+            .filter(ApiTokenRow::token_hash.eq(token::hash(secret)))
+            .filter(ApiTokenRow::revoked_at.is_null())
+            .filter(
+                ApiTokenRow::expires_at.is_null()
+                    | ApiTokenRow::expires_at.gt(timestamp_of(Utc::now())),
+            )
+            .first()
+            .await
+    })
+    .await
+    .map_err(db_err)
 }
 
 /// Counts one request against the token's per-minute limit; the `429` once it is over.
@@ -237,21 +233,22 @@ impl FromRequestParts<AppState> for Actor {
 
 /// Records a token's use, at most once a minute; the filter keeps concurrent requests to one
 /// write. A failure is logged, not answered: it only costs a stale `last_used_at`.
-async fn touch(app: &AppState, row: &api_tokens::Model) {
-    let now = Utc::now().fixed_offset();
-    let stale = now - Duration::minutes(1);
+async fn touch(app: &AppState, row: &ApiTokenRow) {
+    let now = timestamp_of(Utc::now());
+    let stale = timestamp_of(Utc::now() - Duration::minutes(1));
     if row.last_used_at.is_some_and(|t| t >= stale) {
         return;
     }
-    let touched = api_tokens::Entity::update_many()
-        .col_expr(api_tokens::Column::LastUsedAt, now.into())
-        .filter(api_tokens::Column::Id.eq(row.id))
-        .filter(
-            Condition::any()
-                .add(api_tokens::Column::LastUsedAt.is_null())
-                .add(api_tokens::Column::LastUsedAt.lt(stale)),
-        )
-        .exec(&app.db)
+    let touched = app
+        .within(async {
+            update!(ApiTokenRow::query().filter(
+                ApiTokenRow::id.eq(row.id)
+                    & (ApiTokenRow::last_used_at.is_null() | ApiTokenRow::last_used_at.lt(stale))
+            ) {
+                last_used_at: Some(now),
+            })
+            .await
+        })
         .await;
     if let Err(e) = touched {
         tracing::warn!(error = %e, token = %row.id, "api token last_used_at not saved");
@@ -286,16 +283,20 @@ pub async fn me(Old(State(app)): Old<State<AppState>>, Old(a): Old<Actor>) -> Re
 #[utoipa::path(get, path = "/api-tokens", tag = "api-tokens",
     responses((status = 200, body = [ApiToken]), (status = 401, body = Error),
         (status = 403, body = Error)))]
-pub async fn list(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) -> Response {
+pub async fn list(Old(t): Old<InTeam>) -> Response {
     if !t.role.manages() {
         return forbidden();
     }
-    let rows = api_tokens::Entity::find()
-        .filter(api_tokens::Column::TeamId.eq(t.team.id))
-        .filter(live())
-        .order_by_desc(api_tokens::Column::CreatedAt)
-        .order_by_desc(api_tokens::Column::Id)
-        .all(&app.db)
+    let rows = ApiTokenRow::query()
+        .filter(ApiTokenRow::team_id.eq(t.team.id))
+        .filter(ApiTokenRow::revoked_at.is_null())
+        .filter(
+            ApiTokenRow::expires_at.is_null()
+                | ApiTokenRow::expires_at.gt(timestamp_of(Utc::now())),
+        )
+        .order_by(ApiTokenRow::created_at.desc())
+        .order_by(ApiTokenRow::id.desc())
+        .get()
         .await;
     match rows {
         Ok(rows) => Json(rows.into_iter().map(token_json).collect::<Vec<_>>()).into_response(),
@@ -308,66 +309,81 @@ pub async fn list(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) ->
 /// is the team's (else `422 invalid_set`) and the cap of live tokens (else `409
 /// too_many_tokens`). `POST /api-tokens` and the MCP OAuth token exchange both make tokens here.
 pub(crate) async fn mint(
-    db: &sea_orm::DatabaseConnection,
     team_id: Uuid,
     user_id: Uuid,
     name: String,
     set: Option<Uuid>,
     read_only: bool,
-    expires_at: Option<sea_orm::prelude::DateTimeWithTimeZone>,
-) -> Result<Result<(api_tokens::Model, String), Response>, sea_orm::DbErr> {
+    expires_at: Option<chrono::DateTime<chrono::FixedOffset>>,
+) -> Result<Result<(ApiTokenRow, String), Response>, sea_orm::DbErr> {
     let kind = if set.is_some() { "set" } else { "team" };
     let prefix = format!("sr_{kind}_live_");
     let secret = format!("{prefix}{}", &token::new()[..SECRET_CHARS]);
-    let txn = db.begin().await?;
-    // The team row lock keeps concurrent creates under the cap.
-    teams::Entity::find_by_id(team_id)
-        .lock_exclusive()
-        .one(&txn)
-        .await?;
-    // Read again under the lock: a demotion or removal that committed while this waited
-    // revoked the member's tokens, and must not be followed by a new one.
-    let member = crate::http::handlers::teams::membership(&txn, team_id, user_id).await?;
-    if !member.is_some_and(|m| Role::parse(&m.role).is_some_and(|r| r.manages())) {
-        return Ok(Err(forbidden()));
-    }
-    if let Some(set) = set {
-        // Shared lock: a concurrent set delete waits, then revokes this token too.
-        let found = social_sets::Entity::find_by_id(set)
-            .filter(social_sets::Column::TeamId.eq(team_id))
-            .filter(social_sets::Column::DeletedAt.is_null())
-            .lock_shared()
-            .one(&txn)
+    let (hash, hint) = (
+        token::hash(&secret),
+        secret[..prefix.len() + HINT_CHARS].to_owned(),
+    );
+    let expires_at = expires_at.map(timestamp_of);
+    let id = Uuid::now_v7();
+    let made = db::transaction(async |_| {
+        // The team row lock keeps concurrent creates under the cap.
+        db::query!("SELECT 1 FROM teams WHERE id = {team_id} FOR UPDATE")
+            .select()
             .await?;
-        if found.is_none() {
-            return Ok(Err(reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_set")));
+        // Read again under the lock: a demotion or removal that committed while this waited
+        // revoked the member's tokens, and must not be followed by a new one.
+        let role = db::query!(
+            "SELECT role FROM team_user WHERE team_id = {team_id} AND user_id = {user_id}"
+        )
+        .scalar::<String>()
+        .await?;
+        if !role.is_some_and(|r| Role::parse(&r).is_some_and(|r| r.manages())) {
+            return Ok(Err(forbidden()));
         }
-    }
-    let count = api_tokens::Entity::find()
-        .filter(api_tokens::Column::TeamId.eq(team_id))
-        .filter(live())
-        .count(&txn)
+        if let Some(set) = set {
+            // Shared lock: a concurrent set delete waits, then revokes this token too.
+            let found = db::query!(
+                "SELECT 1 FROM social_sets WHERE id = {set} AND team_id = {team_id} \
+                 AND deleted_at IS NULL FOR SHARE"
+            )
+            .scalar::<i32>()
+            .await?;
+            if found.is_none() {
+                return Ok(Err(reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_set")));
+            }
+        }
+        let count = ApiTokenRow::query()
+            .filter(ApiTokenRow::team_id.eq(team_id))
+            .filter(ApiTokenRow::revoked_at.is_null())
+            .filter(
+                ApiTokenRow::expires_at.is_null()
+                    | ApiTokenRow::expires_at.gt(timestamp_of(Utc::now())),
+            )
+            .count()
+            .await?;
+        if count >= MAX_LIVE_TOKENS {
+            return Ok(Err(reply(StatusCode::CONFLICT, "too_many_tokens")));
+        }
+        create!(ApiTokenRow {
+            id,
+            team_id,
+            social_set_id: set,
+            name,
+            token_hash: hash,
+            prefix_hint: hint,
+            created_by: Some(user_id),
+            expires_at,
+            read_only,
+        })
         .await?;
-    if count >= MAX_LIVE_TOKENS {
-        return Ok(Err(reply(StatusCode::CONFLICT, "too_many_tokens")));
-    }
-    let row = api_tokens::ActiveModel {
-        id: Set(Uuid::now_v7()),
-        team_id: Set(team_id),
-        social_set_id: Set(set),
-        name: Set(name),
-        token_hash: Set(token::hash(&secret)),
-        prefix_hint: Set(secret[..prefix.len() + HINT_CHARS].to_owned()),
-        created_by: Set(Some(user_id)),
-        expires_at: Set(expires_at),
-        read_only: Set(read_only),
-        ..Default::default()
-    };
-    let row = api_tokens::Entity::insert(row)
-        .exec_with_returning(&txn)
-        .await?;
-    txn.commit().await?;
-    Ok(Ok((row, secret)))
+        let row = ApiTokenRow::find(id)
+            .await?
+            .ok_or_else(|| laravel::Error::msg("api token vanished"))?;
+        Ok(Ok(row))
+    })
+    .await
+    .map_err(db_err)?;
+    Ok(made.map(|row| (row, secret)))
 }
 
 /// Creates a token and answers its secret, once. Owners and admins, with a sign-in from the
@@ -377,7 +393,6 @@ pub(crate) async fn mint(
         (status = 403, body = Error), (status = 409, body = Error), (status = 422, body = Error)))]
 pub async fn create(
     Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
     Old(t): Old<InTeam>,
     OldBody(Body(body)): OldBody<Body<NewToken>>,
 ) -> Response {
@@ -401,7 +416,6 @@ pub async fn create(
         Some(_) => return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_expiry"),
     };
     let made = mint(
-        &app.db,
         t.team.id,
         t.current.0.id,
         name,
@@ -427,27 +441,20 @@ pub async fn create(
     params(("id" = Uuid, Path)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-pub async fn revoke(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Path(id): Path<Uuid>,
-) -> Response {
+pub async fn revoke(Old(_): Old<FromWeb>, Old(t): Old<InTeam>, Path(id): Path<Uuid>) -> Response {
     if !t.role.manages() {
         return forbidden();
     }
-    let done = api_tokens::Entity::update_many()
-        .col_expr(
-            api_tokens::Column::RevokedAt,
-            Utc::now().fixed_offset().into(),
-        )
-        .filter(api_tokens::Column::Id.eq(id))
-        .filter(api_tokens::Column::TeamId.eq(t.team.id))
-        .filter(api_tokens::Column::RevokedAt.is_null())
-        .exec(&app.db)
-        .await;
+    let done = update!(ApiTokenRow::query().filter(
+        ApiTokenRow::id.eq(id)
+            & ApiTokenRow::team_id.eq(t.team.id)
+            & ApiTokenRow::revoked_at.is_null()
+    ) {
+        revoked_at: Some(timestamp_of(Utc::now())),
+    })
+    .await;
     match done {
-        Ok(r) if r.rows_affected == 1 => StatusCode::NO_CONTENT.into_response(),
+        Ok(1) => StatusCode::NO_CONTENT.into_response(),
         Ok(_) => reply(StatusCode::NOT_FOUND, "not_found"),
         Err(e) => internal(e, "api token revoke"),
     }

@@ -40441,7 +40441,6 @@ mod teams {
         /// `/v1/api-tokens` and bearer access to `/v1/me`, sets, connections and posts.
         mod api_tokens_api {
             use super::*;
-            use app::models::api_tokens;
             use app::services::rate_limit::RateLimiter;
             use std::sync::Arc;
 
@@ -40628,12 +40627,15 @@ mod teams {
                     .add_header("origin", WEB)
                     .await;
                 assert_eq!(named.json::<Value>()["team"]["id"], team_id.as_str());
-                let used = api_tokens::Entity::find_by_id(id.parse::<uuid::Uuid>().unwrap())
-                    .one(&db)
+                let used = db
+                    .query_one_raw(Statement::from_string(
+                        DbBackend::Postgres,
+                        format!("SELECT last_used_at IS NOT NULL AS used FROM api_tokens WHERE id = '{id}'"),
+                    ))
                     .await
                     .unwrap()
                     .unwrap();
-                assert!(used.last_used_at.is_some());
+                assert!(used.try_get::<bool>("", "used").unwrap());
                 for bad in ["sr_team_live_nope", "nope", ""] {
                     let res = bearer(&s, Method::GET, "/v1/me", bad)
                         .add_header("cookie", &owner)
@@ -40662,12 +40664,12 @@ mod teams {
                 bearer(&s, Method::GET, "/v1/me", later_secret)
                     .await
                     .assert_status_ok();
-                let row = api_tokens::ActiveModel {
-                    id: Set(later["token"]["id"].as_str().unwrap().parse().unwrap()),
-                    expires_at: Set(Some((Utc::now() - Duration::seconds(1)).fixed_offset())),
-                    ..Default::default()
-                };
-                api_tokens::Entity::update(row).exec(&db).await.unwrap();
+                db.execute_unprepared(&format!(
+                    "UPDATE api_tokens SET expires_at = now() - interval '1 second' WHERE id = '{}'",
+                    later["token"]["id"].as_str().unwrap()
+                ))
+                .await
+                .unwrap();
                 let res = bearer(&s, Method::GET, "/v1/me", later_secret).await;
                 assert_eq!(res.status_code(), 401);
                 let res = s.get("/v1/api-tokens").add_header("cookie", &owner).await;

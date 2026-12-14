@@ -440,7 +440,7 @@ pub async fn exchange(
         Err(e) => return internal(e, "mcp oauth client use"),
     };
     let name = format!("{name}{TOKEN_SUFFIX}");
-    match api_tokens::mint(&app.db, team_id, user_id, name, None, read_only, None).await {
+    match api_tokens::mint(team_id, user_id, name, None, read_only, None).await {
         Ok(Ok((_, secret))) => (
             [
                 (header::CACHE_CONTROL, "no-store"),

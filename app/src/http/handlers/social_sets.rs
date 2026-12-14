@@ -14,8 +14,8 @@ use axum::{
 };
 use chrono::{DateTime, Duration, FixedOffset, Utc};
 use sea_orm::{
-    ActiveValue::Set, ColumnTrait, ConnectionTrait, DbErr, EntityTrait, PaginatorTrait,
-    QueryFilter, QueryOrder, QuerySelect, SqlErr, TransactionTrait,
+    ActiveValue::Set, ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, PaginatorTrait,
+    QueryFilter, QueryOrder, QuerySelect, SqlErr, Statement, TransactionTrait,
 };
 use socialreins_core::team;
 use uuid::Uuid;
@@ -29,7 +29,7 @@ use crate::http::requests::social_sets::{ListQuery, SetName};
 use crate::http::resources::social_sets::SocialSet;
 use crate::http::resources::waitlist::Error;
 use crate::{
-    models::{api_tokens, posts, social_account_social_set as membership, social_sets, teams},
+    models::{posts, social_account_social_set as membership, social_sets, teams},
     state::AppState,
 };
 
@@ -314,12 +314,12 @@ pub async fn destroy(
             .filter(posts::Column::Status.eq("scheduled"))
             .exec(&txn)
             .await?;
-        api_tokens::Entity::update_many()
-            .col_expr(api_tokens::Column::RevokedAt, now.into())
-            .filter(api_tokens::Column::SocialSetId.eq(id))
-            .filter(api_tokens::Column::RevokedAt.is_null())
-            .exec(&txn)
-            .await?;
+        txn.execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "UPDATE api_tokens SET revoked_at = $1 WHERE social_set_id = $2 AND revoked_at IS NULL",
+            [now.into(), id.into()],
+        ))
+        .await?;
         txn.commit().await.map(|_| true)
     };
     match deleted.await {
