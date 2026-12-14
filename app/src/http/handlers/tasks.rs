@@ -11,10 +11,9 @@ use axum::{
 };
 use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
 use chrono_tz::Tz;
-use sea_orm::{
-    ActiveValue::Set, ColumnTrait, Condition, ConnectionTrait, DbBackend, EntityTrait, QueryFilter,
-    QueryOrder, QuerySelect, Statement, TransactionTrait,
-};
+use laravel::db;
+use laravel::model::create;
+use sea_orm::{ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, QueryFilter, Statement};
 use serde_json::json;
 use socialreins_core::team::Role;
 use uuid::Uuid;
@@ -27,7 +26,7 @@ use crate::http::requests::tasks::{CountsQuery, TaskChange, TaskInput, TaskQuery
 use crate::http::resources::tasks::{Task, TaskCounts, TaskPage};
 use crate::http::resources::waitlist::Error;
 use crate::{
-    models::{inbox_items, posts, tasks, team_user},
+    models::{chrono_of, db_err, inbox_items, posts, team_user, timestamp_of, Task as TaskRow},
     state::AppState,
 };
 
@@ -57,20 +56,20 @@ fn invalid(code: &str, field: &str) -> Response {
     (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
 }
 
-fn task_json(t: tasks::Model) -> Task {
+fn task_json(t: TaskRow) -> Task {
     Task {
         id: t.id,
         title: t.title,
         notes: t.notes,
         status: t.status,
         assignee_id: t.assignee_id,
-        due_at: t.due_at,
+        due_at: t.due_at.map(chrono_of),
         inbox_item_id: t.inbox_item_id,
         post_id: t.post_id,
         created_by: t.created_by,
-        created_at: t.created_at,
-        updated_at: t.updated_at,
-        completed_at: t.completed_at,
+        created_at: chrono_of(t.created_at),
+        updated_at: chrono_of(t.updated_at),
+        completed_at: t.completed_at.map(chrono_of),
     }
 }
 
@@ -90,7 +89,7 @@ fn notes(raw: &str) -> Option<Option<String>> {
 }
 
 /// Whether `a` may remove `t`: the member who made it, an owner, an admin, or a token.
-fn may_delete(a: &Actor, t: &tasks::Model) -> bool {
+fn may_delete(a: &Actor, t: &TaskRow) -> bool {
     a.token.is_some() || a.role != Role::Member || t.created_by == a.user_id
 }
 
@@ -196,7 +195,6 @@ pub async fn counts(
     responses((status = 200, body = TaskPage), (status = 401, body = Error),
         (status = 403, body = Error), (status = 422, body = Error)))]
 pub async fn index(
-    Old(State(app)): Old<State<AppState>>,
     Old(a): Old<Actor>,
     Old(q): Old<Result<Query<TaskQuery>, QueryRejection>>,
 ) -> Response {
@@ -242,72 +240,66 @@ pub async fn index(
         None => None,
     };
 
-    let mut sel = tasks::Entity::find().filter(tasks::Column::TeamId.eq(a.team.id));
+    let mut sel = TaskRow::query().filter(TaskRow::team_id.eq(a.team.id));
     if status != "all" {
-        sel = sel.filter(tasks::Column::Status.eq(status));
+        sel = sel.filter(TaskRow::status.eq(status));
     }
     if let Some(user) = assignee {
-        sel = sel.filter(tasks::Column::AssigneeId.eq(user));
+        sel = sel.filter(TaskRow::assignee_id.eq(user));
     }
     let today = Utc::now().with_timezone(&tz).date_naive();
     match due {
-        "overdue" => sel = sel.filter(tasks::Column::DueAt.lt(Utc::now())),
+        "overdue" => sel = sel.filter(TaskRow::due_at.lt(timestamp_of(Utc::now()))),
         "today" => {
-            sel = sel
-                .filter(tasks::Column::DueAt.gte(day_start(today, tz)))
-                .filter(tasks::Column::DueAt.lt(day_start(today.succ_opt().unwrap_or(today), tz)))
+            let (from, to) = (
+                day_start(today, tz),
+                day_start(today.succ_opt().unwrap_or(today), tz),
+            );
+            sel = sel.filter(
+                TaskRow::due_at.ge(timestamp_of(from)) & TaskRow::due_at.lt(timestamp_of(to)),
+            )
         }
         "week" => {
             let end = today + Duration::days(7);
-            sel = sel
-                .filter(tasks::Column::DueAt.gte(day_start(today, tz)))
-                .filter(tasks::Column::DueAt.lt(day_start(end, tz)))
+            let (from, to) = (day_start(today, tz), day_start(end, tz));
+            sel = sel.filter(
+                TaskRow::due_at.ge(timestamp_of(from)) & TaskRow::due_at.lt(timestamp_of(to)),
+            )
         }
-        "none" => sel = sel.filter(tasks::Column::DueAt.is_null()),
+        "none" => sel = sel.filter(TaskRow::due_at.is_null()),
         _ => {}
     }
     if let Some(cursor) = q.cursor {
-        let after = tasks::Entity::find_by_id(cursor)
-            .filter(tasks::Column::TeamId.eq(a.team.id))
-            .one(&app.db)
+        let after = TaskRow::query()
+            .filter(TaskRow::id.eq(cursor) & TaskRow::team_id.eq(a.team.id))
+            .first()
             .await;
         let after = match after {
             Ok(Some(t)) => t,
             Ok(None) => return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query"),
-            Err(e) => return internal(e, "task cursor"),
+            Err(e) => return internal(db_err(e), "task cursor"),
         };
-        let tie = Condition::any()
-            .add(tasks::Column::CreatedAt.lt(after.created_at))
-            .add(
-                Condition::all()
-                    .add(tasks::Column::CreatedAt.eq(after.created_at))
-                    .add(tasks::Column::Id.lt(after.id)),
-            );
+        let tie = TaskRow::created_at.lt(after.created_at)
+            | (TaskRow::created_at.eq(after.created_at) & TaskRow::id.lt(after.id));
         sel = sel.filter(match (order, after.due_at) {
-            ("due", Some(at)) => Condition::any()
-                .add(tasks::Column::DueAt.is_null())
-                .add(tasks::Column::DueAt.gt(at))
-                .add(Condition::all().add(tasks::Column::DueAt.eq(at)).add(tie)),
-            ("due", None) => Condition::all()
-                .add(tasks::Column::DueAt.is_null())
-                .add(tie),
+            ("due", Some(at)) => {
+                TaskRow::due_at.is_null() | TaskRow::due_at.gt(at) | (TaskRow::due_at.eq(at) & tie)
+            }
+            ("due", None) => TaskRow::due_at.is_null() & tie,
             _ => tie,
         });
     }
     let rows = if order == "due" {
-        sel.order_by_with_nulls(
-            tasks::Column::DueAt,
-            sea_orm::Order::Asc,
-            sea_orm::sea_query::NullOrdering::Last,
-        )
-        .order_by_desc(tasks::Column::CreatedAt)
-        .order_by_desc(tasks::Column::Id)
+        // Undated tasks last: a missing date sorts as the end of time.
+        sel.order_by(db::raw!("COALESCE(due_at, 'infinity'::timestamptz)").asc())
+            .order_by(TaskRow::created_at.desc())
+            .order_by(TaskRow::id.desc())
     } else {
-        sel.order_by_desc(tasks::Column::CreatedAt)
-            .order_by_desc(tasks::Column::Id)
+        sel.order_by(TaskRow::created_at.desc())
+            .order_by(TaskRow::id.desc())
     }
     .limit(limit + 1)
-    .all(&app.db)
+    .get()
     .await;
     match rows {
         Ok(mut rows) => {
@@ -317,7 +309,7 @@ pub async fn index(
             let items = rows.into_iter().map(task_json).collect();
             Json(TaskPage { items, next_cursor }).into_response()
         }
-        Err(e) => internal(e, "task list"),
+        Err(e) => internal(db_err(e), "task list"),
     }
 }
 
@@ -369,38 +361,34 @@ pub async fn create(
             Err(e) => return internal(e, "task post"),
         }
     }
-    let row = tasks::ActiveModel {
-        id: Set(Uuid::now_v7()),
-        team_id: Set(a.team.id),
-        title: Set(title),
-        notes: Set(notes),
-        assignee_id: Set(input.assignee_id),
-        due_at: Set(input.due_at),
-        inbox_item_id: Set(input.inbox_item_id),
-        post_id: Set(input.post_id),
-        created_by: Set(a.user_id),
-        ..Default::default()
-    };
     // Giving it to someone new mails them (task_mail), queued with the save.
     let assigned_to = input.assignee_id.filter(|user| Some(*user) != a.user_id);
-    let txn = match app.db.begin().await {
-        Ok(txn) => txn,
-        Err(e) => return internal(e, "task insert"),
-    };
-    let inserted = match tasks::Entity::insert(row).exec_with_returning(&txn).await {
-        Ok(t) => t,
-        Err(e) => return internal(e, "task insert"),
-    };
-    if let Some(user) = assigned_to {
-        if let Err(e) =
-            crate::mail::task_mail::queue_assigned(&txn, inserted.id, user, a.user_id).await
-        {
-            return internal(e, "task insert");
+    let (id, team, by) = (Uuid::now_v7(), a.team.id, a.user_id);
+    let (assignee, due) = (input.assignee_id, input.due_at.map(timestamp_of));
+    let (item, post) = (input.inbox_item_id, input.post_id);
+    let saved = db::transaction(async |_| {
+        create!(TaskRow {
+            id,
+            team_id: team,
+            title,
+            notes,
+            assignee_id: assignee,
+            due_at: due,
+            inbox_item_id: item,
+            post_id: post,
+            created_by: by,
+        })
+        .await?;
+        if let Some(user) = assigned_to {
+            crate::mail::task_mail::queue_assigned(id, user, by).await?;
         }
-    }
-    match txn.commit().await {
-        Ok(()) => (StatusCode::CREATED, Json(task_json(inserted))).into_response(),
-        Err(e) => internal(e, "task insert"),
+        TaskRow::find(id).await
+    })
+    .await;
+    match saved {
+        Ok(Some(t)) => (StatusCode::CREATED, Json(task_json(t))).into_response(),
+        Ok(None) => internal(sea_orm::DbErr::RecordNotFound("task".into()), "task insert"),
+        Err(e) => internal(db_err(e), "task insert"),
     }
 }
 
@@ -431,32 +419,30 @@ pub async fn update(
     if let Some(res) = refuses_set_token(&a) {
         return res;
     }
-    let found = match tasks::Entity::find_by_id(id)
-        .filter(tasks::Column::TeamId.eq(a.team.id))
-        .one(&app.db)
+    let found = match TaskRow::query()
+        .filter(TaskRow::id.eq(id) & TaskRow::team_id.eq(a.team.id))
+        .first()
         .await
     {
         Ok(Some(t)) => t,
         Ok(None) => return not_found(),
-        Err(e) => return internal(e, "task read"),
+        Err(e) => return internal(db_err(e), "task read"),
     };
-    let now = Utc::now().fixed_offset();
-    let mut row = tasks::ActiveModel {
-        id: Set(found.id),
-        updated_at: Set(now),
-        ..Default::default()
-    };
+    let now = laravel::now();
+    let (was_assignee, was_status) = (found.assignee_id, found.status.clone());
+    let mut found = found;
+    let mut row = found.update();
     if let Some(raw) = input.title.as_deref() {
         let Some(title) = title(raw) else {
             return invalid("invalid_task", "title");
         };
-        row.title = Set(title);
+        row = row.title(title);
     }
     if let Some(raw) = input.notes.as_ref() {
         let Some(notes) = raw.as_deref().map(notes).unwrap_or(Some(None)) else {
             return invalid("invalid_task", "notes");
         };
-        row.notes = Set(notes);
+        row = row.notes(notes);
     }
     // The new person hears about it once, when the assignee really changes to them; assigning
     // it to yourself mails nobody (task_mail).
@@ -466,46 +452,41 @@ pub async fn update(
             if !member(&app, a.team.id, user).await {
                 return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_assignee");
             }
-            if found.assignee_id != Some(user) && a.user_id != Some(user) {
+            if was_assignee != Some(user) && a.user_id != Some(user) {
                 assigned = Some(user);
             }
         }
-        row.assignee_id = Set(who);
+        row = row.assignee_id(who);
     }
     if let Some(due) = input.due_at {
-        row.due_at = Set(due);
+        row = row.due_at(due.map(timestamp_of));
     }
     if let Some(status) = input.status.as_deref() {
         if !STATUSES.contains(&status) {
             return invalid("invalid_task", "status");
         }
-        row.status = Set(status.to_owned());
+        row = row.status(status.to_owned());
         // Completing records when; opening it again takes the stamp away. A task that stays
         // done keeps the time it was completed at.
-        if status == "done" && found.status != "done" {
-            row.completed_at = Set(Some(now));
-        } else if status == "open" && found.status != "open" {
-            row.completed_at = Set(None);
+        if status == "done" && was_status != "done" {
+            row = row.completed_at(Some(now));
+        } else if status == "open" && was_status != "open" {
+            row = row.completed_at(None::<laravel::time::Timestamp>);
         }
     }
-    let txn = match app.db.begin().await {
-        Ok(txn) => txn,
-        Err(e) => return internal(e, "task update"),
-    };
-    let updated = match tasks::Entity::update(row).exec(&txn).await {
-        Ok(t) => t,
-        Err(e) => return internal(e, "task update"),
-    };
-    if let Some(user) = assigned {
-        if let Err(e) =
-            crate::mail::task_mail::queue_assigned(&txn, updated.id, user, a.user_id).await
-        {
-            return internal(e, "task update");
+    let by = a.user_id;
+    let saved = db::transaction(async |_| {
+        row.await?;
+        if let Some(user) = assigned {
+            crate::mail::task_mail::queue_assigned(id, user, by).await?;
         }
-    }
-    match txn.commit().await {
-        Ok(()) => Json(task_json(updated)).into_response(),
-        Err(e) => internal(e, "task update"),
+        TaskRow::find(id).await
+    })
+    .await;
+    match saved {
+        Ok(Some(t)) => Json(task_json(t)).into_response(),
+        Ok(None) => not_found(),
+        Err(e) => internal(db_err(e), "task update"),
     }
 }
 
@@ -515,29 +496,29 @@ pub async fn update(
         ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-pub async fn destroy(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Path(id): Path<Uuid>,
-) -> Response {
+pub async fn destroy(Old(a): Old<Actor>, Path(id): Path<Uuid>) -> Response {
     if let Some(res) = refuses_set_token(&a) {
         return res;
     }
-    let found = match tasks::Entity::find_by_id(id)
-        .filter(tasks::Column::TeamId.eq(a.team.id))
-        .one(&app.db)
+    let found = match TaskRow::query()
+        .filter(TaskRow::id.eq(id) & TaskRow::team_id.eq(a.team.id))
+        .first()
         .await
     {
         Ok(Some(t)) => t,
         Ok(None) => return not_found(),
-        Err(e) => return internal(e, "task read"),
+        Err(e) => return internal(db_err(e), "task read"),
     };
     if !may_delete(&a, &found) {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
-    match tasks::Entity::delete_by_id(found.id).exec(&app.db).await {
+    match TaskRow::query()
+        .filter(TaskRow::id.eq(found.id))
+        .delete()
+        .await
+    {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => internal(e, "task delete"),
+        Err(e) => internal(db_err(e), "task delete"),
     }
 }
 

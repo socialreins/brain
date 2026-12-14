@@ -38,21 +38,22 @@ fn sql(sql: &str, values: Vec<Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
 
-/// Queues the notice that `task` now belongs to `assignee`, in the caller's transaction. The save
+/// Queues the notice that `task` now belongs to `assignee`, in the caller's `db::transaction`. The save
 /// calls it only when the assignee changed to someone new, and never when the person changing it
 /// is the assignee themselves.
 pub async fn queue_assigned(
-    db: &impl ConnectionTrait,
     task: Uuid,
     assignee: Uuid,
     assigned_by: Option<Uuid>,
-) -> Result<(), DbErr> {
-    let stmt = sql(
+) -> laravel::Result<()> {
+    laravel::db::query!(
         "INSERT INTO task_notices (task_id, team_id, assignee_id, assigned_by, kind) \
-         SELECT id, team_id, $2, $3, 'assigned' FROM tasks WHERE id = $1 AND assignee_id = $2",
-        vec![task.into(), assignee.into(), assigned_by.into()],
-    );
-    db.execute_raw(stmt).await.map(|_| ())
+         SELECT id, team_id, {assignee}, {assigned_by}, 'assigned' FROM tasks \
+         WHERE id = {task} AND assignee_id = {assignee}"
+    )
+    .insert()
+    .await
+    .map(|_| ())
 }
 
 /// Claims the notices not sent yet (each by one instance, `sent_at` first) and mails them, one at
