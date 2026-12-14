@@ -50,9 +50,9 @@ use crate::http::resources::posts::{
     Target, Validation,
 };
 use crate::http::resources::waitlist::Error;
-use crate::models::PostMetric;
+use crate::models::{db_err, PostMetric};
 use crate::models::{
-    post_targets, posts, social_account_social_set as membership, social_accounts, social_sets,
+    post_targets, posts, social_account_social_set as membership, social_accounts, SocialSet,
 };
 use crate::services::connectors::{pinterest, tiktok};
 use crate::services::media::Probed;
@@ -613,7 +613,7 @@ async fn checked(
     if let Some(p) = rule_problems(input, base).first() {
         return Ok(Err(refusal(&input.platform, p)));
     }
-    let set = match set_for(db, a, input.social_set_id).await? {
+    let set = match set_for(a, input.social_set_id).await? {
         Ok(set) => set,
         Err(res) => return Ok(Err(res)),
     };
@@ -912,11 +912,7 @@ async fn checked_fully(
 
 /// The live set of the team a write names (a set token's own when absent), if the caller may
 /// write to it.
-async fn set_for(
-    db: &impl ConnectionTrait,
-    a: &Actor,
-    social_set_id: Option<Uuid>,
-) -> Result<Result<Uuid, Response>, DbErr> {
+async fn set_for(a: &Actor, social_set_id: Option<Uuid>) -> Result<Result<Uuid, Response>, DbErr> {
     let invalid_set = || reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_set");
     // Another set than a set token's own answers like a missing one.
     let id = match (a.set_id(), social_set_id) {
@@ -925,11 +921,9 @@ async fn set_for(
         (None, Some(id)) => id,
         _ => return Ok(Err(invalid_set())),
     };
-    let set = social_sets::Entity::find_by_id(id)
-        .filter(social_sets::Column::TeamId.eq(a.team.id))
-        .filter(social_sets::Column::DeletedAt.is_null())
-        .one(db)
-        .await?;
+    let set = crate::models::SocialSet::live(a.team.id, id)
+        .await
+        .map_err(db_err)?;
     Ok(match set {
         Some(_) => Ok(id),
         None => Err(invalid_set()),
@@ -1163,19 +1157,17 @@ fn status_for(input: &PostInput) -> &'static str {
 
 /// The set a query for `set` narrows to: none when it is absent or the team's default set,
 /// which holds every account and so stands for every set.
-pub(crate) async fn narrowed(
-    db: &impl ConnectionTrait,
-    a: &Actor,
-    set: Option<Uuid>,
-) -> Result<Option<Uuid>, DbErr> {
+pub(crate) async fn narrowed(a: &Actor, set: Option<Uuid>) -> Result<Option<Uuid>, DbErr> {
     let Some(set) = set else {
         return Ok(None);
     };
-    let default = social_sets::Entity::find_by_id(set)
-        .filter(social_sets::Column::TeamId.eq(a.team.id))
-        .filter(social_sets::Column::IsDefault.eq(true))
-        .count(db)
-        .await?
+    let default = SocialSet::query()
+        .filter(SocialSet::id.eq(set))
+        .filter(SocialSet::team_id.eq(a.team.id))
+        .filter(SocialSet::is_default.eq(true))
+        .count()
+        .await
+        .map_err(db_err)?
         > 0;
     Ok((!default).then_some(set))
 }
@@ -1216,7 +1208,7 @@ pub async fn list_posts(app: &AppState, a: &Actor, q: PostQuery) -> Response {
             .filter(posts::Column::SocialSetId.in_subquery(live_sets()))
             .filter(in_scope(a));
         // The default set holds every account, so it lists every set's posts.
-        if let Some(set) = narrowed(&app.db, a, q.social_set_id).await? {
+        if let Some(set) = narrowed(a, q.social_set_id).await? {
             sel = sel.filter(posts::Column::SocialSetId.eq(set));
         }
         if let Some(status) = &q.status {
@@ -1582,7 +1574,7 @@ pub async fn create_post(
         if let (false, Some(p)) = (validate_only, rules.first()) {
             return Ok(refusal(&input.platform, p));
         }
-        let set = match set_for(&app.db, a, input.social_set_id).await? {
+        let set = match set_for(a, input.social_set_id).await? {
             Ok(set) => set,
             // Without a set there is no account to ask and no file worth probing.
             Err(res) if validate_only => {
@@ -1805,7 +1797,7 @@ pub(crate) async fn create_group_guarded(
         if input.queue && input.scheduled_at.is_some() {
             return Ok(queue_with_time());
         }
-        let set = match set_for(&app.db, a, input.social_set_id).await? {
+        let set = match set_for(a, input.social_set_id).await? {
             Ok(set) => set,
             Err(res) => return Ok(stop(res).await),
         };

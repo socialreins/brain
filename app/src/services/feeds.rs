@@ -12,10 +12,7 @@ use reqwest::{
     header::{ETAG, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED},
     Url,
 };
-use sea_orm::{
-    ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter, Statement,
-    TransactionTrait, Value,
-};
+use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait, Value};
 use serde_json::json;
 use socialreins_core::{post, team::Role, token};
 use unicode_segmentation::UnicodeSegmentation;
@@ -24,7 +21,7 @@ use uuid::Uuid;
 use crate::{
     http::handlers::api_tokens::Actor,
     http::handlers::posts,
-    models::{db_err, social_sets, Feed, FeedItem, Team as TeamRow},
+    models::{db_err, Feed, FeedItem, SocialSet, Team as TeamRow},
     state::AppState,
 };
 
@@ -572,10 +569,12 @@ pub async fn check(app: &AppState, feed: Feed) -> Result<(), DbErr> {
         Ok(items) => items,
         Err(reason) => return failed(db, feed.id, &reason).await,
     };
-    let set = social_sets::Entity::find_by_id(feed.social_set_id)
-        .filter(social_sets::Column::DeletedAt.is_null())
-        .one(db)
-        .await?;
+    let set = SocialSet::query()
+        .filter(SocialSet::id.eq(feed.social_set_id))
+        .filter(SocialSet::deleted_at.is_null())
+        .first()
+        .await
+        .map_err(db_err)?;
     let team = TeamRow::find(feed.team_id).await.map_err(db_err)?;
     let (Some(_), Some(team)) = (set, team) else {
         // Nothing is tried, so no item is used up while the set can still be restored.

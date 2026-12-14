@@ -38,7 +38,7 @@ use crate::http::resources::waitlist::Error;
 use crate::services::numbered::{AccountParam, ListId, PostParam, ID_PARAM};
 use crate::services::playlists::{self, InPlaylist};
 use crate::{
-    models::{post_lists, posts as post_rows, social_sets},
+    models::{db_err, post_lists, posts as post_rows},
     state::AppState,
 };
 
@@ -413,11 +413,9 @@ pub async fn create_list(app: &AppState, a: &Actor, input: ListInput) -> Respons
     };
     let made = async {
         if let Some(id) = set {
-            let live = social_sets::Entity::find_by_id(id)
-                .filter(social_sets::Column::TeamId.eq(a.team.id))
-                .filter(social_sets::Column::DeletedAt.is_null())
-                .one(&app.db)
-                .await?;
+            let live = crate::models::SocialSet::live(a.team.id, id)
+                .await
+                .map_err(db_err)?;
             if live.is_none() {
                 return Ok(None);
             }

@@ -293,11 +293,9 @@ pub async fn owned(
     accounts: &[Uuid],
 ) -> Result<bool, DbErr> {
     if let Some(set) = set {
-        let live = crate::models::social_sets::Entity::find_by_id(set)
-            .filter(crate::models::social_sets::Column::TeamId.eq(team_id))
-            .filter(crate::models::social_sets::Column::DeletedAt.is_null())
-            .one(db)
-            .await?;
+        let live = crate::models::SocialSet::live(team_id, set)
+            .await
+            .map_err(crate::models::db_err)?;
         if live.is_none() {
             return Ok(false);
         }

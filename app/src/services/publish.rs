@@ -41,7 +41,8 @@ use crate::services::webhooks::with_event;
 use crate::{
     http::handlers::posts::ThreadPart,
     models::{
-        post_targets, posts, social_account_social_set as membership, social_accounts, social_sets,
+        db_err, post_targets, posts, social_account_social_set as membership, social_accounts,
+        SocialSet,
     },
     state::AppState,
 };
@@ -2194,6 +2195,10 @@ const PLAN_ENDED: &str = "The team's plan has ended. The post goes out if a plan
 /// Publishes a `queued` post: one target per account of its platform in its set, each
 /// published at most once, then the post settles.
 pub async fn publish_post(app: &AppState, id: Uuid) -> Result<(), DbErr> {
+    app.within(publish_post_in_scope(app, id)).await
+}
+
+async fn publish_post_in_scope(app: &AppState, id: Uuid) -> Result<(), DbErr> {
     let _running = Running::begin();
     let db = &app.db;
     // A publish now or a retry starts here without a round (`begin`) having marked the post: it
@@ -2266,10 +2271,12 @@ pub async fn publish_post(app: &AppState, id: Uuid) -> Result<(), DbErr> {
             return unclaim(db, id, error).await;
         }
     }
-    let set_live = social_sets::Entity::find_by_id(post.social_set_id)
-        .filter(social_sets::Column::DeletedAt.is_null())
-        .one(db)
-        .await?
+    let set_live = SocialSet::query()
+        .filter(SocialSet::id.eq(post.social_set_id))
+        .filter(SocialSet::deleted_at.is_null())
+        .first()
+        .await
+        .map_err(db_err)?
         .is_some();
     if !set_live {
         // The set was deleted after the claim: as the delete fails its scheduled posts, and

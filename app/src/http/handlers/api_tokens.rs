@@ -6,7 +6,7 @@
 //! `Actor` is the extractor of the few routes that take a token as well as a session.
 use crate::bridge::{Old, OldBody};
 use axum::{
-    extract::{FromRequestParts, Path, Query, State},
+    extract::{FromRequestParts, Path, Query},
     http::{header, request::Parts, HeaderValue, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
     Json,
@@ -14,7 +14,6 @@ use axum::{
 use chrono::{Duration, Utc};
 use laravel::db;
 use laravel::model::{create, update};
-use sea_orm::EntityTrait;
 use socialreins_core::{
     team::{self, Role},
     token,
@@ -29,7 +28,7 @@ use crate::http::resources::api_tokens::{ApiToken, Me, NewTokenReply, SetRef};
 use crate::http::resources::waitlist::Error;
 use crate::{
     models::{
-        chrono_of, db_err, social_sets, timestamp_of, ApiToken as ApiTokenRow, Team as TeamRow,
+        chrono_of, db_err, timestamp_of, ApiToken as ApiTokenRow, SocialSet, Team as TeamRow,
     },
     state::AppState,
 };
@@ -262,9 +261,9 @@ async fn touch(app: &AppState, row: &ApiTokenRow) {
     security(("session" = []), ("api_token" = [])),
     responses((status = 200, body = Me), (status = 401, body = Error),
         (status = 429, body = Error)))]
-pub async fn me(Old(State(app)): Old<State<AppState>>, Old(a): Old<Actor>) -> Response {
+pub async fn me(Old(a): Old<Actor>) -> Response {
     let set = match a.set_id() {
-        Some(id) => match social_sets::Entity::find_by_id(id).one(&app.db).await {
+        Some(id) => match SocialSet::find(id).await {
             Ok(s) => s.map(|s| SetRef {
                 id: s.id,
                 name: s.name,

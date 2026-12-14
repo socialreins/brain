@@ -111,7 +111,7 @@ pub async fn get_analytics(app: &AppState, a: &Actor, q: AnalyticsQuery) -> Resp
     let found = async {
         let start = from.and_time(NaiveTime::MIN).and_utc();
         let end = (to + Duration::days(1)).and_time(NaiveTime::MIN).and_utc();
-        let set = posts::narrowed(&app.db, a, q.social_set_id).await?;
+        let set = posts::narrowed(a, q.social_set_id).await?;
         let query = |rest: &str| {
             Statement::from_sql_and_values(
                 DbBackend::Postgres,
@@ -283,7 +283,7 @@ pub async fn best_times(
         return error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_tz").into_response();
     };
     let found = async {
-        let set = posts::narrowed(&app.db, &a, q.social_set_id).await?;
+        let set = posts::narrowed(&a, q.social_set_id).await?;
         // `m.team_id` repeats the post's team so Postgres reads this team's metrics through
         // `post_metrics_team_idx` instead of scanning every team's (checked with EXPLAIN on 330k rows).
         let sql = format!(

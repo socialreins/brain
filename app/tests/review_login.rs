@@ -1,9 +1,9 @@
 //! `GET /review-login/{token}` against a real Postgres at `DATABASE_URL` (see README).
-use app::{config::Config, connect, models::social_sets, state::AppState};
+use app::{config::Config, connect, state::AppState};
 #[path = "support/entities.rs"]
 mod entities;
 use axum_test::TestServer;
-use entities::{team_invitations, team_user};
+use entities::{social_sets, team_invitations, team_user};
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter};
 use serde_json::{json, Value};
 use serial_test::serial;

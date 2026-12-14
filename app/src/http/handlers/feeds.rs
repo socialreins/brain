@@ -11,7 +11,7 @@ use axum::{
 };
 use laravel::db;
 use laravel::model::{create, update};
-use sea_orm::{ColumnTrait, DbErr, EntityTrait, QueryFilter};
+use sea_orm::DbErr;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -27,7 +27,7 @@ use crate::http::resources::waitlist::Error;
 use crate::services::feeds::{self as reader, Item};
 use crate::services::publish;
 use crate::{
-    models::{chrono_of, db_err, social_sets, Feed as FeedRow},
+    models::{chrono_of, db_err, Feed as FeedRow},
     state::AppState,
 };
 
@@ -113,11 +113,9 @@ async fn checked(
     let Some(set) = input.social_set_id.or(a.set_id()) else {
         return Ok(Err(invalid("social_set_id")));
     };
-    let live = social_sets::Entity::find_by_id(set)
-        .filter(social_sets::Column::TeamId.eq(a.team.id))
-        .filter(social_sets::Column::DeletedAt.is_null())
-        .one(&app.db)
-        .await?;
+    let live = crate::models::SocialSet::live(a.team.id, set)
+        .await
+        .map_err(db_err)?;
     if live.is_none() || a.set_id().is_some_and(|own| own != set) {
         return Ok(Err(invalid("social_set_id")));
     }

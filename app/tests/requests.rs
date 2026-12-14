@@ -2251,8 +2251,7 @@ mod auth {
 
 mod teams {
     use super::*;
-    use crate::entities::{team_invitations, team_user};
-    use app::models::social_sets;
+    use crate::entities::{social_sets, team_invitations, team_user};
     use axum::http::Method;
     use axum_test::TestRequest;
     use chrono::{Duration, Utc};

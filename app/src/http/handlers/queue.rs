@@ -29,7 +29,7 @@ use crate::http::requests::queue::QueueInput;
 use crate::http::resources::queue::Queue;
 use crate::http::resources::waitlist::Error;
 use crate::{
-    models::{db_err, posts, social_sets, QueueSchedule},
+    models::{db_err, posts, QueueSchedule},
     state::AppState,
 };
 
@@ -193,15 +193,13 @@ pub(crate) async fn pick(
 }
 
 /// The caller's live set `id`: the team's, and a set token's own.
-async fn set_of(app: &AppState, a: &Actor, id: Uuid) -> Result<bool, DbErr> {
+async fn set_of(a: &Actor, id: Uuid) -> Result<bool, DbErr> {
     if a.set_id().is_some_and(|own| own != id) {
         return Ok(false);
     }
-    let set = social_sets::Entity::find_by_id(id)
-        .filter(social_sets::Column::TeamId.eq(a.team.id))
-        .filter(social_sets::Column::DeletedAt.is_null())
-        .one(&app.db)
-        .await?;
+    let set = crate::models::SocialSet::live(a.team.id, id)
+        .await
+        .map_err(db_err)?;
     Ok(set.is_some())
 }
 
@@ -267,7 +265,7 @@ pub async fn show(
 /// The body of `GET /social-sets/{id}/queue`, shared with the MCP `get-queue` tool.
 pub async fn get_queue(app: &AppState, a: &Actor, id: Uuid) -> Response {
     let found = async {
-        if !set_of(app, a, id).await? {
+        if !set_of(a, id).await? {
             return Ok(reply(StatusCode::NOT_FOUND, "not_found"));
         }
         Ok::<_, DbErr>(Json(queue_json(&app.db, id).await?).into_response())
@@ -323,7 +321,7 @@ pub async fn set_queue(app: &AppState, a: &Actor, id: Uuid, input: QueueInput) -
         return invalid("duplicate_slot");
     }
     let saved = async {
-        if !set_of(app, a, id).await? {
+        if !set_of(a, id).await? {
             return Ok(reply(StatusCode::NOT_FOUND, "not_found"));
         }
         let team = a.team.id;

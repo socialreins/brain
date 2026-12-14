@@ -12,11 +12,11 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::{DateTime, Duration, FixedOffset, Utc};
-use sea_orm::{
-    ActiveValue::Set, ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, PaginatorTrait,
-    QueryFilter, QueryOrder, SqlErr, Statement, TransactionTrait,
-};
+use chrono::{Duration, Utc};
+use laravel::db;
+use laravel::model::{create, update};
+use laravel::time::Timestamp;
+use sea_orm::{ColumnTrait, ConnectionTrait, DbErr, EntityTrait, QueryFilter, QueryOrder};
 use socialreins_core::team;
 use uuid::Uuid;
 
@@ -29,7 +29,10 @@ use crate::http::requests::social_sets::{ListQuery, SetName};
 use crate::http::resources::social_sets::SocialSet;
 use crate::http::resources::waitlist::Error;
 use crate::{
-    models::{posts, social_account_social_set as membership, social_sets},
+    models::{
+        chrono_of, db_err, social_account_social_set as membership, timestamp_of,
+        SocialSet as SocialSetRow,
+    },
     state::AppState,
 };
 
@@ -48,17 +51,17 @@ fn not_found() -> Response {
     reply(StatusCode::NOT_FOUND, "not_found")
 }
 
-fn name_taken(e: &DbErr) -> bool {
-    matches!(e.sql_err(), Some(SqlErr::UniqueConstraintViolation(_)))
+fn name_taken(e: &laravel::Error) -> bool {
+    db::is_unique_violation(e)
 }
 
-fn restorable_since() -> DateTime<FixedOffset> {
-    (Utc::now() - Duration::days(RESTORE_DAYS)).fixed_offset()
+fn restorable_since() -> Timestamp {
+    timestamp_of(Utc::now() - Duration::days(RESTORE_DAYS))
 }
 
 async fn sets_json(
     db: &impl ConnectionTrait,
-    sets: Vec<social_sets::Model>,
+    sets: Vec<SocialSetRow>,
 ) -> Result<Vec<SocialSet>, DbErr> {
     let links = membership::Entity::find()
         .filter(membership::Column::SocialSetId.is_in(sets.iter().map(|s| s.id)))
@@ -82,44 +85,28 @@ async fn sets_json(
                 is_default: s.is_default,
                 account_count: account_ids.len(),
                 account_ids,
-                created_at: s.created_at,
-                deleted_at: s.deleted_at,
+                created_at: chrono_of(s.created_at),
+                deleted_at: s.deleted_at.map(chrono_of),
             }
         })
         .collect())
 }
 
-async fn one_json(db: &impl ConnectionTrait, set: social_sets::Model) -> Result<SocialSet, DbErr> {
+async fn one_json(db: &impl ConnectionTrait, set: SocialSetRow) -> Result<SocialSet, DbErr> {
     let mut list = sets_json(db, vec![set]).await?;
     list.pop()
         .ok_or_else(|| DbErr::RecordNotFound("set vanished".into()))
 }
 
-/// The team's live set `id`.
-async fn live_set(
-    db: &impl ConnectionTrait,
-    team_id: Uuid,
-    id: Uuid,
-) -> Result<Option<social_sets::Model>, DbErr> {
-    social_sets::Entity::find_by_id(id)
-        .filter(social_sets::Column::TeamId.eq(team_id))
-        .filter(social_sets::Column::DeletedAt.is_null())
-        .one(db)
-        .await
-}
-
 /// Locks the team row, so concurrent creates and restores cannot pass the live set cap.
-async fn live_count_locked(db: &impl ConnectionTrait, team_id: Uuid) -> Result<u64, DbErr> {
-    db.execute_raw(Statement::from_sql_and_values(
-        DbBackend::Postgres,
-        "SELECT 1 FROM teams WHERE id = $1 FOR UPDATE",
-        [team_id.into()],
-    ))
-    .await?;
-    social_sets::Entity::find()
-        .filter(social_sets::Column::TeamId.eq(team_id))
-        .filter(social_sets::Column::DeletedAt.is_null())
-        .count(db)
+async fn live_count_locked(team_id: Uuid) -> laravel::Result<u64> {
+    db::query!("SELECT 1 FROM teams WHERE id = {team_id} FOR UPDATE")
+        .select()
+        .await?;
+    SocialSetRow::query()
+        .filter(SocialSetRow::team_id.eq(team_id))
+        .filter(SocialSetRow::deleted_at.is_null())
+        .count()
         .await
 }
 
@@ -143,22 +130,22 @@ pub async fn list(
 /// The body of `GET /social-sets`, shared with the MCP `list-social-sets` tool.
 pub async fn list_sets(app: &AppState, a: &Actor, q: ListQuery) -> Response {
     let found = async {
-        let mut base =
-            social_sets::Entity::find().filter(social_sets::Column::TeamId.eq(a.team.id));
+        let mut base = SocialSetRow::query().filter(SocialSetRow::team_id.eq(a.team.id));
         if let Some(own) = a.set_id() {
-            base = base.filter(social_sets::Column::Id.eq(own));
+            base = base.filter(SocialSetRow::id.eq(own));
         }
         let sets = if q.deleted {
-            base.filter(social_sets::Column::DeletedAt.gt(restorable_since()))
-                .order_by_desc(social_sets::Column::DeletedAt)
+            base.filter(SocialSetRow::deleted_at.gt(restorable_since()))
+                .order_by(SocialSetRow::deleted_at.desc())
         } else {
-            base.filter(social_sets::Column::DeletedAt.is_null())
-                .order_by_desc(social_sets::Column::IsDefault)
-                .order_by_asc(social_sets::Column::CreatedAt)
+            base.filter(SocialSetRow::deleted_at.is_null())
+                .order_by(SocialSetRow::is_default.desc())
+                .order_by(SocialSetRow::created_at.asc())
         }
-        .order_by_asc(social_sets::Column::Id)
-        .all(&app.db)
-        .await?;
+        .order_by(SocialSetRow::id.asc())
+        .get()
+        .await
+        .map_err(db_err)?;
         sets_json(&app.db, sets).await
     };
     match found.await {
@@ -183,24 +170,20 @@ pub async fn create(
     let Some(name) = team::name(&body.name) else {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_name");
     };
-    let made = async {
-        let txn = app.db.begin().await?;
-        if live_count_locked(&txn, t.team.id).await? >= MAX_LIVE_SETS {
+    let team_id = t.team.id;
+    let made = db::transaction(async |_| {
+        if live_count_locked(team_id).await? >= MAX_LIVE_SETS {
             return Ok(None);
         }
-        let row = social_sets::ActiveModel {
-            id: Set(Uuid::now_v7()),
-            team_id: Set(t.team.id),
-            name: Set(name),
-            is_default: Set(false),
-            ..Default::default()
-        };
-        let set = social_sets::Entity::insert(row)
-            .exec_with_returning(&txn)
-            .await?;
-        txn.commit().await?;
-        Ok::<_, DbErr>(Some(set))
-    };
+        let set = create!(SocialSetRow {
+            id: Uuid::now_v7(),
+            team_id,
+            name,
+            is_default: false,
+        })
+        .await?;
+        Ok(Some(set))
+    });
     match made.await {
         Ok(Some(set)) => match one_json(&app.db, set).await {
             Ok(json) => (StatusCode::CREATED, Json(json)).into_response(),
@@ -231,29 +214,24 @@ pub async fn rename(
     let Some(name) = team::name(&body.name) else {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_name");
     };
+    let team_id = t.team.id;
     let renamed = async {
         // One statement, so a concurrent delete cannot slip between a check and the write.
-        let done = social_sets::Entity::update_many()
-            .col_expr(social_sets::Column::Name, name.into())
-            .col_expr(
-                social_sets::Column::UpdatedAt,
-                Utc::now().fixed_offset().into(),
-            )
-            .filter(social_sets::Column::Id.eq(id))
-            .filter(social_sets::Column::TeamId.eq(t.team.id))
-            .filter(social_sets::Column::DeletedAt.is_null())
-            .exec(&app.db)
-            .await?;
-        if done.rows_affected == 0 {
+        let done = update!(SocialSetRow::query()
+            .filter(SocialSetRow::id.eq(id))
+            .filter(SocialSetRow::team_id.eq(team_id))
+            .filter(SocialSetRow::deleted_at.is_null()) { name })
+        .await?;
+        if done == 0 {
             return Ok(None);
         }
-        match live_set(&app.db, t.team.id, id).await? {
-            Some(set) => one_json(&app.db, set).await.map(Some),
-            None => Ok(None),
-        }
+        SocialSetRow::live(team_id, id).await
     };
     match renamed.await {
-        Ok(Some(json)) => Json(json).into_response(),
+        Ok(Some(set)) => match one_json(&app.db, set).await {
+            Ok(json) => Json(json).into_response(),
+            Err(e) => internal(e, "social set rename"),
+        },
         Ok(None) => not_found(),
         Err(e) if name_taken(&e) => reply(StatusCode::CONFLICT, "name_taken"),
         Err(e) => internal(e, "social set rename"),
@@ -269,16 +247,11 @@ pub async fn rename(
     params(("id" = Uuid, Path)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error), (status = 409, body = Error)))]
-pub async fn destroy(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Path(id): Path<Uuid>,
-) -> Response {
+pub async fn destroy(Old(_): Old<FromWeb>, Old(t): Old<InTeam>, Path(id): Path<Uuid>) -> Response {
     if !t.role.manages() {
         return forbidden();
     }
-    match live_set(&app.db, t.team.id, id).await {
+    match SocialSetRow::live(t.team.id, id).await {
         Ok(Some(s)) if s.is_default => return reply(StatusCode::CONFLICT, "default_set"),
         Ok(Some(_)) => {}
         Ok(None) => return not_found(),
@@ -287,43 +260,30 @@ pub async fn destroy(
     if !t.current.recent() {
         return reply(StatusCode::FORBIDDEN, "reauth_required");
     }
-    let now = Utc::now().fixed_offset();
-    let deleted = async {
-        let txn = app.db.begin().await?;
-        let r = social_sets::Entity::update_many()
-            .col_expr(social_sets::Column::DeletedAt, now.into())
-            .col_expr(social_sets::Column::UpdatedAt, now.into())
-            .filter(social_sets::Column::Id.eq(id))
-            .filter(social_sets::Column::IsDefault.eq(false))
-            .filter(social_sets::Column::DeletedAt.is_null())
-            .exec(&txn)
-            .await?;
-        if r.rows_affected != 1 {
+    let deleted = db::transaction(async |_| {
+        let gone = db::query!(
+            "UPDATE social_sets SET deleted_at = now(), updated_at = now() \
+             WHERE id = {id} AND NOT is_default AND deleted_at IS NULL"
+        )
+        .update()
+        .await?;
+        if gone != 1 {
             return Ok(false);
         }
-        posts::Entity::update_many()
-            .col_expr(posts::Column::Status, "failed".into())
-            .col_expr(
-                posts::Column::Error,
-                Some(crate::services::publish::SET_DELETED.to_owned()).into(),
-            )
-            .col_expr(
-                posts::Column::Repeat,
-                Option::<serde_json::Value>::None.into(),
-            )
-            .col_expr(posts::Column::UpdatedAt, now.into())
-            .filter(posts::Column::SocialSetId.eq(id))
-            .filter(posts::Column::Status.eq("scheduled"))
-            .exec(&txn)
-            .await?;
-        txn.execute_raw(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            "UPDATE api_tokens SET revoked_at = $1 WHERE social_set_id = $2 AND revoked_at IS NULL",
-            [now.into(), id.into()],
-        ))
+        let reason = crate::services::publish::SET_DELETED;
+        db::query!(
+            "UPDATE posts SET status = 'failed', error = {reason}, repeat = NULL, updated_at = now() \
+             WHERE social_set_id = {id} AND status = 'scheduled'"
+        )
+        .update()
         .await?;
-        txn.commit().await.map(|_| true)
-    };
+        db::query!(
+            "UPDATE api_tokens SET revoked_at = now() WHERE social_set_id = {id} AND revoked_at IS NULL"
+        )
+        .update()
+        .await?;
+        Ok(true)
+    });
     match deleted.await {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => not_found(),
@@ -346,33 +306,33 @@ pub async fn restore(
     if !t.role.manages() {
         return forbidden();
     }
-    let restored = async {
-        let txn = app.db.begin().await?;
-        let count = live_count_locked(&txn, t.team.id).await?;
-        let found = social_sets::Entity::find_by_id(id)
-            .filter(social_sets::Column::TeamId.eq(t.team.id))
-            .filter(social_sets::Column::DeletedAt.gt(restorable_since()))
-            .one(&txn)
+    let team_id = t.team.id;
+    let restored = db::transaction(async |_| {
+        let count = live_count_locked(team_id).await?;
+        let since = restorable_since();
+        let found = SocialSetRow::query()
+            .filter(SocialSetRow::id.eq(id))
+            .filter(SocialSetRow::team_id.eq(team_id))
+            .filter(SocialSetRow::deleted_at.gt(since))
+            .first()
             .await?;
-        if found.is_none() {
+        let Some(mut set) = found else {
             return Ok(Err(not_found()));
-        }
+        };
         if count >= MAX_LIVE_SETS {
             return Ok(Err(reply(StatusCode::CONFLICT, "too_many_sets")));
         }
-        let row = social_sets::ActiveModel {
-            id: Set(id),
-            deleted_at: Set(None),
-            updated_at: Set(Utc::now().fixed_offset()),
-            ..Default::default()
-        };
-        let set = social_sets::Entity::update(row).exec(&txn).await?;
-        let json = one_json(&txn, set).await?;
-        txn.commit().await?;
-        Ok::<_, DbErr>(Ok(json))
-    };
+        update!(set {
+            deleted_at: None::<Timestamp>
+        })
+        .await?;
+        Ok(Ok(set))
+    });
     match restored.await {
-        Ok(Ok(json)) => Json(json).into_response(),
+        Ok(Ok(set)) => match one_json(&app.db, set).await {
+            Ok(json) => Json(json).into_response(),
+            Err(e) => internal(e, "social set restore"),
+        },
         Ok(Err(res)) => res,
         Err(e) if name_taken(&e) => reply(StatusCode::CONFLICT, "name_taken"),
         Err(e) => internal(e, "social set restore"),

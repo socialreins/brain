@@ -14,7 +14,7 @@ use axum::{
 };
 use chrono::Utc;
 use sea_orm::{
-    sea_query::{OnConflict, Query, SelectStatement},
+    sea_query::{Alias, Expr, ExprTrait, OnConflict, Query, SelectStatement},
     ActiveValue::Set,
     ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, PaginatorTrait, QueryFilter,
     QueryOrder, QuerySelect, Statement, TransactionTrait,
@@ -32,7 +32,7 @@ use crate::jobs::expiry::{self};
 use crate::services::connectors::bluesky::{self, Error as BlueskyError};
 use crate::services::rate_limit::{daily_refund, daily_reserve, ClientIp};
 use crate::{
-    models::{social_account_social_set as membership, social_accounts, social_sets},
+    models::{db_err, social_account_social_set as membership, social_accounts, SocialSet},
     state::AppState,
 };
 
@@ -70,9 +70,9 @@ fn not_found() -> Response {
 /// Ids of every live (not deleted) set; links to deleted sets are kept for a restore but hidden.
 pub(crate) fn live_sets() -> SelectStatement {
     Query::select()
-        .column(social_sets::Column::Id)
-        .from(social_sets::Entity)
-        .and_where(social_sets::Column::DeletedAt.is_null())
+        .column(Alias::new("id"))
+        .from(Alias::new("social_sets"))
+        .and_where(Expr::col(Alias::new("deleted_at")).is_null())
         .to_owned()
 }
 
@@ -137,12 +137,13 @@ async fn one_json(
     Ok(connection_json(a, ids))
 }
 
-async fn default_set(db: &impl ConnectionTrait, team_id: Uuid) -> Result<Uuid, DbErr> {
-    social_sets::Entity::find()
-        .filter(social_sets::Column::TeamId.eq(team_id))
-        .filter(social_sets::Column::IsDefault.eq(true))
-        .one(db)
-        .await?
+async fn default_set(team_id: Uuid) -> Result<Uuid, DbErr> {
+    SocialSet::query()
+        .filter(SocialSet::team_id.eq(team_id))
+        .filter(SocialSet::is_default.eq(true))
+        .first()
+        .await
+        .map_err(db_err)?
         .map(|s| s.id)
         .ok_or_else(|| DbErr::RecordNotFound("team has no default set".into()))
 }
@@ -383,7 +384,7 @@ pub(crate) async fn save_account(
         ))
         .await?;
     }
-    let set = default_set(&txn, team_id).await?;
+    let set = default_set(team_id).await?;
     let upsert = OnConflict::columns([
         social_accounts::Column::TeamId,
         social_accounts::Column::Provider,
@@ -459,12 +460,13 @@ pub async fn update_sets(
         let Some(acct) = acct else {
             return Ok(Err(not_found()));
         };
-        let sets = social_sets::Entity::find()
-            .filter(social_sets::Column::TeamId.eq(t.team.id))
-            .filter(social_sets::Column::DeletedAt.is_null())
-            .filter(social_sets::Column::Id.is_in(wanted.iter().copied()))
-            .all(&txn)
-            .await?;
+        let sets = SocialSet::query()
+            .filter(SocialSet::team_id.eq(t.team.id))
+            .filter(SocialSet::deleted_at.is_null())
+            .filter(SocialSet::id.is_in(wanted.iter().copied().collect::<Vec<_>>()))
+            .get()
+            .await
+            .map_err(db_err)?;
         if sets.len() != wanted.len() {
             return Ok(Err(reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_sets")));
         }
