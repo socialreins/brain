@@ -1,10 +1,11 @@
 //! What `posts` accepts: the bodies and queries its handlers read.
-use crate::http::handlers::posts::ThreadPart;
 use crate::http::handlers::queue;
+use crate::http::resources::posts::Problem;
 use crate::services::connectors::{meta, pinterest, tiktok, youtube};
-use chrono::{DateTime, FixedOffset};
+use chrono::{DateTime, FixedOffset, Utc};
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use socialreins_core::post;
 use std::collections::BTreeMap;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
@@ -340,4 +341,333 @@ pub struct EventQuery {
 
 fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
     serde::de::IgnoredAny::deserialize(d).map(|_| true)
+}
+
+/// One follow-up post of a thread.
+#[derive(Clone, Serialize, Deserialize, ToSchema, JsonSchema)]
+pub struct ThreadPart {
+    /// The same limits as a post's body.
+    #[serde(default)]
+    pub body: String,
+    /// The same limits as a post's media.
+    #[serde(default)]
+    pub media: Vec<String>,
+    /// The same as a post's `media_alt`. Empty (or absent) on an update keeps the alt texts the
+    /// post has for the same links; send a list of empty strings to clear them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media_alt: Vec<String>,
+}
+
+/// Every problem of a post that its own rules find (`socialreins_core::post`, no calls), in the
+/// order a save checks them: the first is what a save answers.
+///
+/// `base` is where short links live (`AppState::short_link_base`): a post saved with
+/// `short_links` on is measured with them wherever its text only fits that way
+/// (`short_links::measured`), since that is the text that goes out.
+pub fn rule_problems(input: &PostInput, base: &str) -> Vec<Problem> {
+    let platform = input.platform.as_str();
+    let base = (input.short_links == Some(true)).then_some(base);
+    let body = crate::services::short_links::measured(platform, &input.body, base);
+    let mut found = post::check(platform, &body, &input.media);
+    let unknown = |p: &post::Problem| p.invalid == post::Invalid::UnsupportedPlatform;
+    if !found.first().is_some_and(unknown) {
+        let bodies: Vec<_> = input
+            .thread
+            .iter()
+            .map(|p| crate::services::short_links::measured(platform, &p.body, base))
+            .collect();
+        let parts: Vec<(&str, &[String])> = bodies
+            .iter()
+            .zip(&input.thread)
+            .map(|(b, p)| (b.as_ref(), p.media.as_slice()))
+            .collect();
+        found.extend(post::check_thread(platform, &parts));
+        found.extend(post::check_alt(&input.media, alt_of(input)));
+        for (i, p) in input.thread.iter().enumerate() {
+            let part = post::check_alt(&p.media, &p.media_alt);
+            found.extend(part.into_iter().map(|x| post::Problem {
+                part: Some(i + 1),
+                ..x
+            }));
+        }
+        let comment = post::first_comment(input.first_comment.as_deref())
+            .map(|c| crate::services::short_links::measured_comment(platform, c, base));
+        found.extend(post::check_first_comment(platform, comment.as_deref()));
+        let cover = post::cover(input.cover.as_deref());
+        let covered = post::validate_cover(platform, cover, &input.media);
+        found.extend(covered.err().map(post::Problem::from));
+        let choice = input.tiktok.as_ref().map(|t| post::TikTokChoice {
+            privacy_level: t.privacy_level.as_deref(),
+            commercial_content: t.commercial_content,
+            your_brand: t.your_brand,
+            branded_content: t.branded_content,
+        });
+        let tiktok = post::validate_tiktok(platform, choice);
+        found.extend(tiktok.err().map(post::Problem::from));
+        let privacy = input.youtube.as_ref().map(|y| y.privacy.as_deref());
+        let youtube = post::validate_youtube(platform, privacy);
+        found.extend(youtube.err().map(post::Problem::from));
+        let trial = input.instagram.as_ref().map(|i| i.trial_reel.as_deref());
+        let instagram = post::validate_instagram(platform, trial, &input.media);
+        found.extend(instagram.err().map(post::Problem::from));
+        let choice = input.pinterest.as_ref().map(|p| post::PinterestChoice {
+            board_id: p.board_id.as_deref(),
+            title: p.title.as_deref(),
+            link: p.link.as_deref(),
+        });
+        found.extend(post::check_pinterest(platform, choice));
+    }
+    let mut found: Vec<Problem> = found.into_iter().map(Problem::from).collect();
+    if let Some(Err(field)) = input
+        .utm
+        .as_ref()
+        .map(crate::services::utm::Template::normal)
+    {
+        found.push(Problem {
+            code: "invalid_utm".into(),
+            field: Some(format!("utm.{field}")),
+            ..Default::default()
+        });
+    }
+    // The visibility has no default: brain never posts at the most public level unasked. (Rows
+    // saved before this still publish with the auto-picked level, and stay readable.)
+    if platform == "tiktok" && input.tiktok.is_none() {
+        found.push(Problem {
+            code: "tiktok_settings_required".into(),
+            field: Some("tiktok".into()),
+            ..Default::default()
+        });
+    }
+    found
+}
+
+/// `scheduled_at`, with a past time meaning now (as the old app did).
+pub fn when(input: &PostInput) -> Option<DateTime<FixedOffset>> {
+    let now = Utc::now().fixed_offset();
+    input.scheduled_at.map(|t| t.max(now))
+}
+
+/// The first comment as saved: blank is none.
+pub fn stored_comment(input: &PostInput) -> Option<String> {
+    post::first_comment(input.first_comment.as_deref()).map(str::to_owned)
+}
+
+/// The TikTok settings as saved.
+pub fn stored_tiktok(input: &PostInput) -> Option<serde_json::Value> {
+    input
+        .tiktok
+        .as_ref()
+        .and_then(|t| serde_json::to_value(t).ok())
+}
+
+/// The YouTube settings as saved.
+pub fn stored_youtube(input: &PostInput) -> Option<serde_json::Value> {
+    input
+        .youtube
+        .as_ref()
+        .and_then(|y| serde_json::to_value(y).ok())
+}
+
+/// The Instagram settings as saved.
+pub fn stored_instagram(input: &PostInput) -> Option<serde_json::Value> {
+    input
+        .instagram
+        .as_ref()
+        .and_then(|i| serde_json::to_value(i).ok())
+}
+
+/// The Pinterest settings as saved.
+pub fn stored_pinterest(input: &PostInput) -> Option<serde_json::Value> {
+    input
+        .pinterest
+        .as_ref()
+        .and_then(|p| serde_json::to_value(p).ok())
+}
+
+/// The post's UTM template as saved (`rule_problems` refuses one that cannot be): its own
+/// fields over the team's, with `on` settled now, so a later change of the team's template never
+/// reaches a post that is already made. An edit that sends no `utm` keeps the one it has.
+pub fn stored_utm(
+    input: &PostInput,
+    team: Option<&serde_json::Value>,
+    kept: Option<&serde_json::Value>,
+) -> Option<serde_json::Value> {
+    use crate::services::utm::{snapshot, Template};
+    let own = input.utm.as_ref().and_then(|u| u.normal().ok());
+    if own.is_none() && kept.is_some() {
+        return kept.cloned();
+    }
+    let team = Template::stored(team);
+    serde_json::to_value(snapshot(team.as_ref(), own.as_ref())).ok()
+}
+
+impl PostInput {
+    /// The accounts chosen; `None` for every one (absent, `null` or `[]`).
+    pub fn chosen(&self) -> Option<&[Uuid]> {
+        let ids = self.account_ids.as_ref()?.as_deref()?;
+        (!ids.is_empty()).then_some(ids)
+    }
+}
+
+/// The alt texts a post asks to save, none when absent.
+pub fn alt_of(input: &PostInput) -> &[String] {
+    input.media_alt.as_deref().unwrap_or_default()
+}
+
+/// The post's alt texts as saved (`post::normal_alt`): null when no image has one.
+pub fn stored_alt(input: &PostInput) -> Option<serde_json::Value> {
+    let alt = post::normal_alt(input.media.len(), alt_of(input));
+    (!alt.is_empty()).then(|| serde_json::json!(alt))
+}
+
+/// The thread as saved, each part's alt texts normalized like the post's.
+pub fn stored_thread(input: &PostInput) -> serde_json::Value {
+    let parts: Vec<ThreadPart> = input
+        .thread
+        .iter()
+        .map(|p| ThreadPart {
+            media_alt: post::normal_alt(p.media.len(), &p.media_alt),
+            ..p.clone()
+        })
+        .collect();
+    serde_json::json!(parts)
+}
+
+/// The chosen accounts as saved, each once.
+pub fn stored_accounts(input: &PostInput) -> Option<serde_json::Value> {
+    input.chosen().map(|ids| {
+        let mut ids = ids.to_vec();
+        ids.sort();
+        ids.dedup();
+        serde_json::json!(ids)
+    })
+}
+
+/// The cover as saved: blank is none.
+pub fn stored_cover(input: &PostInput) -> Option<String> {
+    post::cover(input.cover.as_deref()).map(str::to_owned)
+}
+
+pub fn status_for(input: &PostInput) -> &'static str {
+    if input.scheduled_at.is_some() {
+        "scheduled"
+    } else {
+        "draft"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn input(v: serde_json::Value) -> PostInput {
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn a_time_in_the_past_means_now_and_a_scheduled_post_has_its_status() {
+        let past =
+            input(json!({"platform": "x", "body": "a", "scheduled_at": "2001-01-01T00:00:00Z"}));
+        assert!(when(&past).unwrap() > Utc::now().fixed_offset() - chrono::Duration::seconds(5));
+        assert_eq!(status_for(&past), "scheduled");
+        let draft = input(json!({"platform": "x", "body": "a"}));
+        assert_eq!(when(&draft), None);
+        assert_eq!(status_for(&draft), "draft");
+    }
+
+    #[test]
+    fn chosen_accounts_are_kept_sorted_and_once_and_empty_means_every_one() {
+        let (a, b) = (Uuid::nil(), Uuid::max());
+        let some = input(json!({"platform": "x", "body": "a", "account_ids": [b, a, b]}));
+        assert_eq!(stored_accounts(&some), Some(json!([a, b])));
+        for none in [json!([]), json!(null)] {
+            let all = input(json!({"platform": "x", "body": "a", "account_ids": none}));
+            assert_eq!(stored_accounts(&all), None);
+        }
+        assert_eq!(
+            stored_accounts(&input(json!({"platform": "x", "body": "a"}))),
+            None
+        );
+    }
+
+    #[test]
+    fn a_blank_comment_or_cover_is_none() {
+        let p = input(json!({"platform": "x", "body": "a", "first_comment": "  ", "cover": " "}));
+        assert_eq!(stored_comment(&p), None);
+        assert_eq!(stored_cover(&p), None);
+        let p = input(
+            json!({"platform": "x", "body": "a", "first_comment": "hi", "cover": "https://a.example/c.png"}),
+        );
+        assert_eq!(stored_comment(&p).as_deref(), Some("hi"));
+        assert_eq!(stored_cover(&p).as_deref(), Some("https://a.example/c.png"));
+    }
+
+    #[test]
+    fn the_settings_of_a_platform_are_kept_only_when_sent() {
+        let none = input(json!({"platform": "x", "body": "a"}));
+        assert!(stored_tiktok(&none).is_none() && stored_youtube(&none).is_none());
+        assert!(stored_instagram(&none).is_none() && stored_pinterest(&none).is_none());
+        let yt =
+            input(json!({"platform": "youtube", "body": "a", "youtube": {"privacy": "public"}}));
+        assert_eq!(stored_youtube(&yt), Some(json!({"privacy": "public"})));
+    }
+
+    #[test]
+    fn alt_texts_are_normalised_against_the_images() {
+        let p = input(
+            json!({"platform": "x", "body": "a", "media": ["https://a.example/1.png"], "media_alt": ["A cat"]}),
+        );
+        assert_eq!(alt_of(&p), ["A cat".to_owned()]);
+        assert_eq!(stored_alt(&p), Some(json!(["A cat"])));
+        let none =
+            input(json!({"platform": "x", "body": "a", "media": ["https://a.example/1.png"]}));
+        assert_eq!(stored_alt(&none), None);
+    }
+
+    #[test]
+    fn a_thread_keeps_each_parts_alt_texts() {
+        let p = input(json!({"platform": "x", "body": "a",
+            "thread": [{"body": "b", "media": ["https://a.example/1.png"], "media_alt": ["Dog"]}]}));
+        assert_eq!(stored_thread(&p)[0]["media_alt"], json!(["Dog"]));
+    }
+
+    #[test]
+    fn the_rules_name_what_is_wrong_in_the_order_a_save_checks_them() {
+        let base = "https://s.example";
+        let ok = input(json!({"platform": "bluesky", "body": "hello"}));
+        assert!(rule_problems(&ok, base).is_empty());
+        let unknown = input(json!({"platform": "myspace", "body": "hello"}));
+        assert_eq!(
+            rule_problems(&unknown, base)[0].code,
+            "unsupported_platform"
+        );
+        let tiktok = input(
+            json!({"platform": "tiktok", "body": "hello", "media": ["https://a.example/v.mp4"]}),
+        );
+        let codes: Vec<String> = rule_problems(&tiktok, base)
+            .into_iter()
+            .map(|p| p.code)
+            .collect();
+        assert!(
+            codes.contains(&"tiktok_settings_required".to_owned()),
+            "{codes:?}"
+        );
+        let utm =
+            input(json!({"platform": "bluesky", "body": "hello", "utm": {"source": "a\u{0}"}}));
+        let _ = rule_problems(&utm, base);
+        let long = input(json!({"platform": "bluesky", "body": "x".repeat(400)}));
+        assert_eq!(rule_problems(&long, base)[0].code, "too_long");
+    }
+
+    #[test]
+    fn a_posts_utm_is_the_teams_template_under_its_own_fields() {
+        let own = input(json!({"platform": "x", "body": "a", "utm": {"source": "Spring Sale"}}));
+        let team = json!({"on": true, "source": "team"});
+        let got = stored_utm(&own, Some(&team), None).unwrap();
+        assert_eq!(got["source"], json!("spring-sale"));
+        let plain = input(json!({"platform": "x", "body": "a"}));
+        let kept = json!({"source": "kept"});
+        assert_eq!(stored_utm(&plain, Some(&team), Some(&kept)), Some(kept));
+    }
 }

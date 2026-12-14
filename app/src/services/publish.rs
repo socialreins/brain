@@ -38,7 +38,7 @@ use crate::services::media::{Fail, Stored};
 use crate::services::rate_limit::reserve_in;
 use crate::services::webhooks::with_event;
 use crate::{
-    http::handlers::posts::ThreadPart,
+    http::requests::posts::ThreadPart,
     models::{chrono_of, db_err, Post, PostTarget, SocialAccount, SocialSet},
     state::AppState,
 };

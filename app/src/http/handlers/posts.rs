@@ -19,14 +19,11 @@ use axum::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{DateTime, FixedOffset, SecondsFormat, Utc};
-use schemars::JsonSchema;
 use sea_orm::{
     ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, DbErr, Statement,
     TransactionTrait,
 };
-use serde::{Deserialize, Serialize};
 use socialreins_core::post;
-use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::http::handlers::api_tokens::{validate_only, Actor};
@@ -38,11 +35,15 @@ use crate::http::handlers::lists::{self, lists_of};
 use crate::http::handlers::queue;
 use crate::http::handlers::waitlist::error;
 use crate::http::requests::api_tokens::ValidateOnly;
+use crate::http::requests::posts::ThreadPart;
 use crate::http::requests::posts::{
-    Creating, Decision, EventQuery, OnInvalid, PostGroupInput, PostInput, PostQuery, PostRef,
+    rule_problems, status_for, stored_accounts, stored_alt, stored_comment, stored_cover,
+    stored_instagram, stored_pinterest, stored_thread, stored_tiktok, stored_utm, stored_youtube,
+    when, Creating, Decision, EventQuery, OnInvalid, PostGroupInput, PostInput, PostQuery, PostRef,
 };
 use crate::http::resources::labels::Label;
 use crate::http::resources::lists::ListRef;
+use crate::http::resources::posts::Problem;
 use crate::http::resources::posts::{
     CreatedGroup, DecidedPosts, GroupRetry, GroupTakedown, Metrics, PlatformReport, Post,
     PostAccount, PostEvent, PostEventPage, PostGroup, PostRetry, SkippedTarget, TakedownResult,
@@ -152,80 +153,6 @@ const STATUSES: [&str; 6] = [
     "failed",
     "deleted",
 ];
-
-/// One follow-up post of a thread.
-#[derive(Clone, Serialize, Deserialize, ToSchema, JsonSchema)]
-pub struct ThreadPart {
-    /// The same limits as a post's body.
-    #[serde(default)]
-    pub body: String,
-    /// The same limits as a post's media.
-    #[serde(default)]
-    pub media: Vec<String>,
-    /// The same as a post's `media_alt`. Empty (or absent) on an update keeps the alt texts the
-    /// post has for the same links; send a list of empty strings to clear them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub media_alt: Vec<String>,
-}
-
-/// A thread post published on one account.
-#[derive(Serialize, Deserialize, ToSchema)]
-pub struct TargetPart {
-    pub remote_id: String,
-    pub remote_url: Option<String>,
-    pub published_at: Option<DateTime<FixedOffset>>,
-}
-
-/// One thing wrong with a post: an entry of a validate-only report or of `skipped`, and (with
-/// `code` named `error`, next to `platform`) the `422` of a create. A field the check does not
-/// know is left out.
-#[derive(Clone, Default, Serialize, Deserialize, ToSchema)]
-#[serde(default)]
-pub struct Problem {
-    /// The error code, the one a create's `422` carries as `error`.
-    #[serde(alias = "error")]
-    pub code: String,
-    /// The request field it is in: `platform`, `body`, `media`, `thread`, `first_comment`,
-    /// `cover`, `tiktok` or `youtube`. A problem of the request as a whole has none.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub field: Option<String>,
-    /// The 1-based thread part it is in; absent for the post itself.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub part: Option<usize>,
-    /// The most the platform takes, in the platform's own unit, which `detail` names:
-    /// `too_long` (Bluesky graphemes or bytes, X weighted characters, TikTok and Telegram UTF-16 code units,
-    /// YouTube title characters or description bytes, else characters), `too_many_images`
-    /// (media items), `too_many_parts` (thread parts), `first_comment_too_long` (characters),
-    /// `media_too_large` and `cover_too_large` (bytes).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub limit: Option<u64>,
-    /// What the post has, in the same unit.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub actual: Option<u64>,
-    /// A sentence for a person.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub detail: Option<String>,
-    /// `tiktok_privacy_not_offered`: the account that is not offered the level.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub social_account_id: Option<Uuid>,
-    /// `tiktok_privacy_not_offered`: the levels that account is offered.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub privacy_level_options: Option<Vec<String>>,
-}
-
-impl From<post::Problem> for Problem {
-    fn from(p: post::Problem) -> Self {
-        Self {
-            code: p.invalid.code().into(),
-            field: Some(p.invalid.field().into()),
-            part: p.part,
-            limit: p.limit,
-            actual: p.actual,
-            detail: p.detail,
-            ..Default::default()
-        }
-    }
-}
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()
@@ -514,89 +441,6 @@ async fn as_problem(res: Response) -> Problem {
             code: "internal".into(),
             ..Default::default()
         })
-}
-
-/// Every problem of a post that its own rules find (`socialreins_core::post`, no calls), in the
-/// order a save checks them: the first is what a save answers.
-///
-/// `base` is where short links live (`AppState::short_link_base`): a post saved with
-/// `short_links` on is measured with them wherever its text only fits that way
-/// (`short_links::measured`), since that is the text that goes out.
-fn rule_problems(input: &PostInput, base: &str) -> Vec<Problem> {
-    let platform = input.platform.as_str();
-    let base = (input.short_links == Some(true)).then_some(base);
-    let body = crate::services::short_links::measured(platform, &input.body, base);
-    let mut found = post::check(platform, &body, &input.media);
-    let unknown = |p: &post::Problem| p.invalid == post::Invalid::UnsupportedPlatform;
-    if !found.first().is_some_and(unknown) {
-        let bodies: Vec<_> = input
-            .thread
-            .iter()
-            .map(|p| crate::services::short_links::measured(platform, &p.body, base))
-            .collect();
-        let parts: Vec<(&str, &[String])> = bodies
-            .iter()
-            .zip(&input.thread)
-            .map(|(b, p)| (b.as_ref(), p.media.as_slice()))
-            .collect();
-        found.extend(post::check_thread(platform, &parts));
-        found.extend(post::check_alt(&input.media, alt_of(input)));
-        for (i, p) in input.thread.iter().enumerate() {
-            let part = post::check_alt(&p.media, &p.media_alt);
-            found.extend(part.into_iter().map(|x| post::Problem {
-                part: Some(i + 1),
-                ..x
-            }));
-        }
-        let comment = post::first_comment(input.first_comment.as_deref())
-            .map(|c| crate::services::short_links::measured_comment(platform, c, base));
-        found.extend(post::check_first_comment(platform, comment.as_deref()));
-        let cover = post::cover(input.cover.as_deref());
-        let covered = post::validate_cover(platform, cover, &input.media);
-        found.extend(covered.err().map(post::Problem::from));
-        let choice = input.tiktok.as_ref().map(|t| post::TikTokChoice {
-            privacy_level: t.privacy_level.as_deref(),
-            commercial_content: t.commercial_content,
-            your_brand: t.your_brand,
-            branded_content: t.branded_content,
-        });
-        let tiktok = post::validate_tiktok(platform, choice);
-        found.extend(tiktok.err().map(post::Problem::from));
-        let privacy = input.youtube.as_ref().map(|y| y.privacy.as_deref());
-        let youtube = post::validate_youtube(platform, privacy);
-        found.extend(youtube.err().map(post::Problem::from));
-        let trial = input.instagram.as_ref().map(|i| i.trial_reel.as_deref());
-        let instagram = post::validate_instagram(platform, trial, &input.media);
-        found.extend(instagram.err().map(post::Problem::from));
-        let choice = input.pinterest.as_ref().map(|p| post::PinterestChoice {
-            board_id: p.board_id.as_deref(),
-            title: p.title.as_deref(),
-            link: p.link.as_deref(),
-        });
-        found.extend(post::check_pinterest(platform, choice));
-    }
-    let mut found: Vec<Problem> = found.into_iter().map(Problem::from).collect();
-    if let Some(Err(field)) = input
-        .utm
-        .as_ref()
-        .map(crate::services::utm::Template::normal)
-    {
-        found.push(Problem {
-            code: "invalid_utm".into(),
-            field: Some(format!("utm.{field}")),
-            ..Default::default()
-        });
-    }
-    // The visibility has no default: brain never posts at the most public level unasked. (Rows
-    // saved before this still publish with the auto-picked level, and stay readable.)
-    if platform == "tiktok" && input.tiktok.is_none() {
-        found.push(Problem {
-            code: "tiktok_settings_required".into(),
-            field: Some("tiktok".into()),
-            ..Default::default()
-        });
-    }
-    found
 }
 
 /// Checks a post body for saving: platform rules, then a live set of the team the caller may
@@ -919,98 +763,6 @@ async fn set_for(a: &Actor, social_set_id: Option<Uuid>) -> Result<Result<Uuid, 
     })
 }
 
-/// `scheduled_at`, with a past time meaning now (as the old app did).
-fn when(input: &PostInput) -> Option<DateTime<FixedOffset>> {
-    let now = Utc::now().fixed_offset();
-    input.scheduled_at.map(|t| t.max(now))
-}
-
-/// The first comment as saved: blank is none.
-fn stored_comment(input: &PostInput) -> Option<String> {
-    post::first_comment(input.first_comment.as_deref()).map(str::to_owned)
-}
-
-/// The TikTok settings as saved.
-fn stored_tiktok(input: &PostInput) -> Option<serde_json::Value> {
-    input
-        .tiktok
-        .as_ref()
-        .and_then(|t| serde_json::to_value(t).ok())
-}
-
-/// The YouTube settings as saved.
-fn stored_youtube(input: &PostInput) -> Option<serde_json::Value> {
-    input
-        .youtube
-        .as_ref()
-        .and_then(|y| serde_json::to_value(y).ok())
-}
-
-/// The Instagram settings as saved.
-fn stored_instagram(input: &PostInput) -> Option<serde_json::Value> {
-    input
-        .instagram
-        .as_ref()
-        .and_then(|i| serde_json::to_value(i).ok())
-}
-
-/// The Pinterest settings as saved.
-fn stored_pinterest(input: &PostInput) -> Option<serde_json::Value> {
-    input
-        .pinterest
-        .as_ref()
-        .and_then(|p| serde_json::to_value(p).ok())
-}
-
-/// The post's UTM template as saved (`rule_problems` refuses one that cannot be): its own
-/// fields over the team's, with `on` settled now, so a later change of the team's template never
-/// reaches a post that is already made. An edit that sends no `utm` keeps the one it has.
-fn stored_utm(
-    input: &PostInput,
-    team: Option<&serde_json::Value>,
-    kept: Option<&serde_json::Value>,
-) -> Option<serde_json::Value> {
-    use crate::services::utm::{snapshot, Template};
-    let own = input.utm.as_ref().and_then(|u| u.normal().ok());
-    if own.is_none() && kept.is_some() {
-        return kept.cloned();
-    }
-    let team = Template::stored(team);
-    serde_json::to_value(snapshot(team.as_ref(), own.as_ref())).ok()
-}
-
-impl PostInput {
-    /// The accounts chosen; `None` for every one (absent, `null` or `[]`).
-    fn chosen(&self) -> Option<&[Uuid]> {
-        let ids = self.account_ids.as_ref()?.as_deref()?;
-        (!ids.is_empty()).then_some(ids)
-    }
-}
-
-/// The alt texts a post asks to save, none when absent.
-fn alt_of(input: &PostInput) -> &[String] {
-    input.media_alt.as_deref().unwrap_or_default()
-}
-
-/// The post's alt texts as saved (`post::normal_alt`): null when no image has one.
-fn stored_alt(input: &PostInput) -> Option<serde_json::Value> {
-    let alt = post::normal_alt(input.media.len(), alt_of(input));
-    (!alt.is_empty()).then(|| serde_json::json!(alt))
-}
-
-/// The thread as saved, each part's alt texts normalized like the post's.
-fn stored_thread(input: &PostInput) -> serde_json::Value {
-    let parts: Vec<ThreadPart> = input
-        .thread
-        .iter()
-        .map(|p| ThreadPart {
-            media_alt: post::normal_alt(p.media.len(), &p.media_alt),
-            ..p.clone()
-        })
-        .collect();
-    serde_json::json!(parts)
-}
-
 /// An edit that sends no alt texts keeps those stored for the same links: the post's, then each
 /// thread part's that sent none, by link, so adding, removing or reordering images keeps each
 /// text with its image.
@@ -1042,16 +794,6 @@ fn keep_alts(input: &mut PostInput, found: &PostRow) {
     for p in input.thread.iter_mut().filter(|p| p.media_alt.is_empty()) {
         p.media_alt = carry(&p.media);
     }
-}
-
-/// The chosen accounts as saved, each once.
-fn stored_accounts(input: &PostInput) -> Option<serde_json::Value> {
-    input.chosen().map(|ids| {
-        let mut ids = ids.to_vec();
-        ids.sort();
-        ids.dedup();
-        serde_json::json!(ids)
-    })
 }
 
 /// The problem with a post's `account_ids`: one that is not the team's account of the post's
@@ -1110,11 +852,6 @@ async fn upload_problem(
     }))
 }
 
-/// The cover as saved: blank is none.
-fn stored_cover(input: &PostInput) -> Option<String> {
-    post::cover(input.cover.as_deref()).map(str::to_owned)
-}
-
 /// What a save by `a` leaves as the post's approval, with who gave it and when: nothing unless
 /// the team requires approval and the post is `scheduled`; then `approved` for an owner, an admin
 /// or a token (which acts as an admin), `pending` for a member.
@@ -1132,14 +869,6 @@ fn approval_for(
         (Some("approved"), a.user_id, Some(Utc::now().fixed_offset()))
     } else {
         (Some("pending"), None, None)
-    }
-}
-
-fn status_for(input: &PostInput) -> &'static str {
-    if input.scheduled_at.is_some() {
-        "scheduled"
-    } else {
-        "draft"
     }
 }
 

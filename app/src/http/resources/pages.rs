@@ -1,5 +1,5 @@
 //! What `pages` answers: the shapes its handlers serialise.
-use crate::http::handlers::posts::ThreadPart;
+use crate::http::requests::posts::ThreadPart;
 use chrono::{DateTime, FixedOffset};
 use serde::Serialize;
 use utoipa::ToSchema;

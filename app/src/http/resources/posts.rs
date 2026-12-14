@@ -1,11 +1,12 @@
 //! What `posts` answers: the shapes its handlers serialise.
-use crate::http::handlers::posts::{Problem, TargetPart, ThreadPart};
+use crate::http::requests::posts::ThreadPart;
 use crate::http::resources::labels::Label;
 use crate::http::resources::lists::ListRef;
 use crate::services::connectors::{meta, pinterest, tiktok, youtube};
 use crate::services::repeat::Repeat;
 use chrono::{DateTime, FixedOffset};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use socialreins_core::post;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -287,4 +288,63 @@ pub struct PostEventPage {
     pub events: Vec<PostEvent>,
     /// Pass as `cursor` for the next page, as it is; `null` on the last.
     pub next_cursor: Option<String>,
+}
+
+/// A thread post published on one account.
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct TargetPart {
+    pub remote_id: String,
+    pub remote_url: Option<String>,
+    pub published_at: Option<DateTime<FixedOffset>>,
+}
+
+/// One thing wrong with a post: an entry of a validate-only report or of `skipped`, and (with
+/// `code` named `error`, next to `platform`) the `422` of a create. A field the check does not
+/// know is left out.
+#[derive(Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct Problem {
+    /// The error code, the one a create's `422` carries as `error`.
+    #[serde(alias = "error")]
+    pub code: String,
+    /// The request field it is in: `platform`, `body`, `media`, `thread`, `first_comment`,
+    /// `cover`, `tiktok` or `youtube`. A problem of the request as a whole has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    /// The 1-based thread part it is in; absent for the post itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part: Option<usize>,
+    /// The most the platform takes, in the platform's own unit, which `detail` names:
+    /// `too_long` (Bluesky graphemes or bytes, X weighted characters, TikTok and Telegram UTF-16 code units,
+    /// YouTube title characters or description bytes, else characters), `too_many_images`
+    /// (media items), `too_many_parts` (thread parts), `first_comment_too_long` (characters),
+    /// `media_too_large` and `cover_too_large` (bytes).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u64>,
+    /// What the post has, in the same unit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actual: Option<u64>,
+    /// A sentence for a person.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// `tiktok_privacy_not_offered`: the account that is not offered the level.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub social_account_id: Option<Uuid>,
+    /// `tiktok_privacy_not_offered`: the levels that account is offered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub privacy_level_options: Option<Vec<String>>,
+}
+
+impl From<post::Problem> for Problem {
+    fn from(p: post::Problem) -> Self {
+        Self {
+            code: p.invalid.code().into(),
+            field: Some(p.invalid.field().into()),
+            part: p.part,
+            limit: p.limit,
+            actual: p.actual,
+            detail: p.detail,
+            ..Default::default()
+        }
+    }
 }
