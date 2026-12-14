@@ -404,6 +404,10 @@ pub fn body(kind: &str, payload: &Json, web: &str) -> Json {
 /// for it dropped. A `429` waits for `Retry-After` without spending an attempt (for a day, then
 /// it counts). Run by `webhooks::tick`, under its lock.
 pub async fn tick(app: &AppState) -> Result<(), DbErr> {
+    app.within(tick_in_scope(app)).await
+}
+
+async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
     let due = app
         .db
         .query_all_raw(sql(

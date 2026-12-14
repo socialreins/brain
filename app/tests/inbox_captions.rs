@@ -4,6 +4,8 @@
 //! post, a read that fails leaves the comment as it arrived and is tried again, and the reader
 //! shows the caption. X gives no caption (see `x_inbox::read_mentions`), so nothing is read for it.
 //! Needs `DATABASE_URL` like the request tests.
+#[path = "support/entities.rs"]
+mod entities;
 #[path = "support/sql.rs"]
 mod sql;
 use std::{
@@ -14,7 +16,7 @@ use std::{
     },
 };
 
-use app::{config::Config, connect, models::social_accounts, state::AppState};
+use app::{config::Config, connect, state::AppState};
 
 use app::services::inbox;
 
@@ -34,7 +36,7 @@ use axum::{
 };
 use axum_test::TestServer;
 use chrono::{Duration, Utc};
-use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, Statement};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use serde_json::{json, Value};
 use serial_test::serial;
 use socialreins_core::token;
@@ -180,14 +182,8 @@ async fn env() -> Env {
 }
 
 impl Env {
-    async fn account(&self, provider: &str) -> social_accounts::Model {
-        social_accounts::Entity::find()
-            .all(&self.db)
-            .await
-            .unwrap()
-            .into_iter()
-            .find(|a| a.team_id == self.team && a.provider == provider)
-            .unwrap()
+    async fn account(&self, provider: &str) -> app::models::SocialAccount {
+        entities::account_of(&self.db, self.team, provider).await
     }
 
     /// Stores a comment (or mention) under `root`, as the network's sync would have.

@@ -9,7 +9,6 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use uuid::Uuid;
 
 use crate::http::handlers::auth::{internal, Body, FromWeb};
@@ -19,13 +18,13 @@ use crate::http::requests::youtube_inbox::YouTubeInboxInput;
 use crate::http::resources::waitlist::Error;
 use crate::http::resources::youtube_inbox::{Limits, YouTubeInbox};
 use crate::services::youtube_inbox::{self, Choice, Settings};
-use crate::{models::social_accounts, state::AppState};
+use crate::{models::SocialAccount, state::AppState};
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()
 }
 
-fn no_comment_scope(account: &social_accounts::Model) -> bool {
+fn no_comment_scope(account: &SocialAccount) -> bool {
     account.meta["scope"]
         .as_str()
         .is_some_and(|s| !s.split(' ').any(|g| g.ends_with("/youtube.force-ssl")))
@@ -33,7 +32,7 @@ fn no_comment_scope(account: &social_accounts::Model) -> bool {
 
 async fn json(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     s: &Settings,
 ) -> Result<YouTubeInbox, sea_orm::DbErr> {
     Ok(YouTubeInbox {
@@ -65,16 +64,10 @@ async fn json(
     })
 }
 
-async fn account_of(
-    app: &AppState,
-    team: Uuid,
-    id: Uuid,
-) -> Result<Option<social_accounts::Model>, sea_orm::DbErr> {
-    social_accounts::Entity::find_by_id(id)
-        .filter(social_accounts::Column::TeamId.eq(team))
-        .filter(social_accounts::Column::Provider.eq("youtube"))
-        .one(&app.db)
+async fn account_of(team: Uuid, id: Uuid) -> Result<Option<SocialAccount>, sea_orm::DbErr> {
+    SocialAccount::of_team(team, id, "youtube", None)
         .await
+        .map_err(crate::models::db_err)
 }
 
 /// The YouTube inbox settings of a channel: off, every 30 minutes and 300 units a day until set.
@@ -89,7 +82,7 @@ pub async fn show(
     Path(id): Path<Uuid>,
 ) -> Response {
     let found = async {
-        let Some(account) = account_of(&app, t.team.id, id).await? else {
+        let Some(account) = account_of(t.team.id, id).await? else {
             return Ok(None);
         };
         let s = youtube_inbox::load(&app.db, id)
@@ -124,7 +117,7 @@ pub async fn update(
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
     let done = async {
-        let Some(account) = account_of(&app, t.team.id, id).await? else {
+        let Some(account) = account_of(t.team.id, id).await? else {
             return Ok(reply(StatusCode::NOT_FOUND, "not_found"));
         };
         let was = youtube_inbox::load(&app.db, id)
@@ -173,7 +166,7 @@ pub async fn resume(
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
     let done = async {
-        let Some(account) = account_of(&app, t.team.id, id).await? else {
+        let Some(account) = account_of(t.team.id, id).await? else {
             return Ok(None);
         };
         youtube_inbox::resume(&app.db, id).await?;

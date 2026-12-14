@@ -9,15 +9,13 @@
 //! same playlist; a create whose answer was lost is looked up before it is sent again, and a video
 //! is looked up in the playlist before it is added, so nothing is made twice. A list or a post
 //! taken out of SocialReins never removes anything on the network.
-use sea_orm::{
-    ConnectionTrait, DatabaseConnection, DbBackend, DbErr, EntityTrait, Statement, Value,
-};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, Value};
 use serde::Serialize;
 use serde_json::json;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::{models::social_accounts, state::AppState};
+use crate::{models::SocialAccount, state::AppState};
 
 use crate::services::connectors::{
     bluesky::PostError,
@@ -363,7 +361,9 @@ async fn sync(app: &AppState, list: Uuid, account: Uuid) -> Result<(), Stop> {
     with_wait.push(UPDATE_EVERY_MINUTES.into());
     let (Some(row), Some(acct)) = (
         db.query_one_raw(sql(text, with_wait)).await?,
-        social_accounts::Entity::find_by_id(account).one(db).await?,
+        SocialAccount::find(account)
+            .await
+            .map_err(crate::models::db_err)?,
     ) else {
         return Ok(());
     };
@@ -497,9 +497,9 @@ async fn gone(app: &AppState, list: Uuid, account: Uuid) -> Result<(), Stop> {
     let values = vec![list.into(), account.into(), NEW_MINUTES.into()];
     let (Some(row), Some(acct)) = (
         app.db.query_one_raw(sql(text, values)).await?,
-        social_accounts::Entity::find_by_id(account)
-            .one(&app.db)
-            .await?,
+        SocialAccount::find(account)
+            .await
+            .map_err(crate::models::db_err)?,
     ) else {
         return Err(Stop::Gone);
     };
@@ -573,6 +573,10 @@ async fn settle(db: &DatabaseConnection, list: Uuid, account: Uuid, end: Result<
 
 /// One round: every playlist with something to do, one after the other.
 pub async fn tick(app: &AppState) -> Result<(), DbErr> {
+    app.within(tick_in_scope(app)).await
+}
+
+async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
     let old = "DELETE FROM playlist_writes WHERE created_at < now() - interval '7 days'";
     app.db.execute_raw(sql(old, vec![])).await?;
     for (list, account) in take(&app.db).await? {

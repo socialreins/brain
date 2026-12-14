@@ -19,12 +19,12 @@ use axum::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::Utc;
 use futures_util::StreamExt;
-use sea_orm::{ActiveValue::Set, ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
+use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use socialreins_core::{oauth::pkce_challenge, token};
 use uuid::Uuid;
 
-use crate::http::handlers::connections::save_account;
+use crate::http::handlers::connections::{save_account, AccountColumn, NewAccount};
 use crate::http::handlers::{teams::InTeam, waitlist::Reply};
 use crate::http::requests::mastodon::Start;
 use crate::services::connectors::{
@@ -33,7 +33,7 @@ use crate::services::connectors::{
 };
 use crate::services::oauth::{self, Callback};
 use crate::services::rate_limit::daily_reserve;
-use crate::{models::social_accounts, state::AppState};
+use crate::state::AppState;
 
 const PROVIDER: &str = "mastodon";
 /// Daily caps on connect attempts (`rate_limit::daily_reserve`), failures included: per user,
@@ -292,32 +292,28 @@ pub async fn callback(
         "limits": flow.l,
         "limits_at": now.to_rfc3339(),
     });
-    let row = social_accounts::ActiveModel {
-        id: Set(new_id),
-        team_id: Set(team_id),
-        provider: Set(PROVIDER.into()),
-        external_id: Set(format!("{}@{}", me.id, flow.h)),
-        handle: Set(Some(format!("@{}@{}", me.username, flow.h))),
-        display_name: Set(me.display_name),
-        avatar_url: Set(me.avatar_url),
-        access_token: Set(app.cipher.encrypt(token.as_bytes())),
-        token_expires_at: Set(None),
-        meta: Set(meta),
-        dm_access: Set(false),
-        inbox_error_at: Set(None),
-        created_by: Set(Some(user_id)),
-        created_at: Set(now),
-        updated_at: Set(now),
-        ..Default::default()
+    let row = NewAccount {
+        id: new_id,
+        team_id,
+        provider: PROVIDER.into(),
+        external_id: format!("{}@{}", me.id, flow.h),
+        handle: Some(format!("@{}@{}", me.username, flow.h)),
+        display_name: me.display_name,
+        avatar_url: me.avatar_url,
+        access_token: app.cipher.encrypt(token.as_bytes()),
+        token_expires_at: None,
+        meta,
+        dm_access: false,
+        created_by: Some(user_id),
     };
     // A reconnect keeps the row and takes the new token and profile, and clears the flag.
     let refresh = [
-        social_accounts::Column::Handle,
-        social_accounts::Column::DisplayName,
-        social_accounts::Column::AvatarUrl,
-        social_accounts::Column::AccessToken,
-        social_accounts::Column::Meta,
-        social_accounts::Column::UpdatedAt,
+        AccountColumn::Handle,
+        AccountColumn::DisplayName,
+        AccountColumn::AvatarUrl,
+        AccountColumn::AccessToken,
+        AccountColumn::Meta,
+        AccountColumn::UpdatedAt,
     ];
     if let Err(e) = save_account(&app, (team_id, new_id), row, refresh).await {
         if crate::services::billing::is_account_limit(&e) {

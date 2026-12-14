@@ -38,7 +38,7 @@ use crate::services::automations::{self as rules, Action, AiAccess, Conditions};
 use crate::services::inbox::{self, Via};
 use crate::services::numbered::{ItemId, ID_PARAM};
 use crate::{
-    models::{db_err, posts, social_accounts, Automation, InboxItem, InboxReply},
+    models::{db_err, posts, Automation, InboxItem, InboxReply, SocialAccount},
     state::AppState,
 };
 
@@ -499,7 +499,7 @@ async fn context_of(db: &impl ConnectionTrait, item: &InboxItem) -> Result<ai::C
 /// when a message could go. The same codes a person's DM reply gives.
 async fn dm_refusal(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
 ) -> Result<Option<&'static str>, DbErr> {
     let code = match account.provider.as_str() {
@@ -574,9 +574,9 @@ pub async fn suggest(
         let Some(item) = InboxItem::of_team(t.team.id, id).await.map_err(db_err)? else {
             return Ok(None);
         };
-        let account = social_accounts::Entity::find_by_id(item.social_account_id)
-            .one(&app.db)
-            .await?;
+        let account = SocialAccount::find(item.social_account_id)
+            .await
+            .map_err(crate::models::db_err)?;
         Ok::<_, DbErr>(account.map(|a| (item, a)))
     };
     let (item, account) = match found.await {

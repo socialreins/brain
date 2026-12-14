@@ -10,11 +10,11 @@
 //! shortcut: Threads only; Bluesky, Facebook and Instagram could be listed the same way. A post
 //! left as it is is looked at every round for `WITHIN_DAYS`, a few cheap calls per account.
 use chrono::{DateTime, FixedOffset};
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, EntityTrait, Statement};
+use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::{models::social_accounts, state::AppState};
+use crate::{models::SocialAccount, state::AppState};
 
 use crate::services::inbox;
 
@@ -82,6 +82,10 @@ fn time(v: &Value) -> Option<DateTime<FixedOffset>> {
 
 /// One round: (published, not posted) targets settled.
 pub async fn tick(app: &AppState) -> Result<(u64, u64), DbErr> {
+    app.within(tick_in_scope(app)).await
+}
+
+async fn tick_in_scope(app: &AppState) -> Result<(u64, u64), DbErr> {
     let rows = app
         .db
         .query_all_raw(Statement::from_sql_and_values(
@@ -111,9 +115,9 @@ pub async fn tick(app: &AppState) -> Result<(u64, u64), DbErr> {
         }
         let window: (i64, i64) = (row.try_get("", "since")?, row.try_get("", "until")?);
         let window = (window.0 - SKEW_SECONDS, window.1 + SKEW_SECONDS);
-        let Some(acc) = social_accounts::Entity::find_by_id(account)
-            .one(&app.db)
-            .await?
+        let Some(acc) = SocialAccount::find(account)
+            .await
+            .map_err(crate::models::db_err)?
         else {
             continue;
         };

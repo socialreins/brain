@@ -676,6 +676,10 @@ async fn finish(db: &impl ConnectionTrait) -> Result<(), DbErr> {
 /// One round of newsletters. Skips while another instance is claiming. The lock and its
 /// transaction last for the recovery and the claim only, never for a send.
 pub async fn tick(app: &AppState) -> Result<(), DbErr> {
+    app.within(tick_in_scope(app)).await
+}
+
+async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
     let lock = app.db.begin().await?;
     let row = lock
         .query_one_raw(sql(

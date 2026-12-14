@@ -19,12 +19,12 @@
 //! its chat (a group by its id, a discussion group by `meta.inbox.linked_chat`), and a private
 //! chat under the owner. Only accounts whose own switch is on take items.
 use chrono::{DateTime, FixedOffset, Utc};
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, EntityTrait, Statement, Value as Sql};
+use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, Value as Sql};
 use serde_json::Value;
 use uuid::Uuid;
 
 use crate::{
-    models::{social_accounts, InboxItem},
+    models::{InboxItem, SocialAccount},
     state::AppState,
 };
 
@@ -65,7 +65,7 @@ pub struct Bot {
 }
 
 impl Bot {
-    pub fn of(account: &social_accounts::Model) -> Option<Self> {
+    pub fn of(account: &SocialAccount) -> Option<Self> {
         Some(Self {
             id: account.meta["bot_id"].as_i64()?,
             username: account.meta["bot_username"].as_str().map(str::to_owned),
@@ -241,10 +241,10 @@ fn sql(sql: &str, values: Vec<Sql>) -> Statement {
 /// it. A private chat is the owner's.
 async fn route(
     app: &AppState,
-    owner: &social_accounts::Model,
+    owner: &SocialAccount,
     chat: i64,
     private: bool,
-) -> Result<Option<social_accounts::Model>, DbErr> {
+) -> Result<Option<SocialAccount>, DbErr> {
     if private {
         return Ok(Some(owner.clone()));
     }
@@ -263,19 +263,20 @@ async fn route(
             chat.to_string().into(),
         ],
     );
-    social_accounts::Entity::find()
-        .from_raw_sql(stmt)
-        .one(&app.db)
-        .await
+    app.db
+        .query_one_raw(stmt)
+        .await?
+        .map(|r| SocialAccount::from_result(&r))
+        .transpose()
 }
 
 /// Stores what `update` holds, for `owner`'s bot, adding each new item (with its account) to
 /// `fresh` for the automations. Idempotent: a repeated delivery adds nothing.
 pub async fn ingest(
     app: &AppState,
-    owner: &social_accounts::Model,
+    owner: &SocialAccount,
     update: &Value,
-    fresh: &mut Vec<(social_accounts::Model, InboxItem)>,
+    fresh: &mut Vec<(SocialAccount, InboxItem)>,
 ) -> Result<(), DbErr> {
     let Some(bot) = Bot::of(owner) else {
         return Ok(());
@@ -309,7 +310,7 @@ pub async fn ingest(
 
 /// Runs the automations over new items, oldest first. An item whose run fails keeps no
 /// `automated_at`, so the sweep takes it again.
-pub async fn follow_up(app: &AppState, fresh: Vec<(social_accounts::Model, InboxItem)>) {
+pub async fn follow_up(app: &AppState, fresh: Vec<(SocialAccount, InboxItem)>) {
     for (account, item) in fresh {
         if let Err(e) = automations::run(app, &account, &item).await {
             tracing::error!(error = %e, item = %item.id, "automations failed");
@@ -321,7 +322,7 @@ pub async fn follow_up(app: &AppState, fresh: Vec<(social_accounts::Model, Inbox
 /// as a reply to it (plain text, Telegram's 4096 characters). The id of what went out.
 pub async fn send(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
     text: &str,
 ) -> Result<String, InboxError> {
@@ -342,7 +343,7 @@ pub async fn send(
 /// that is an administrator of the chat in groups.
 pub async fn react(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
     emoji: Option<&str>,
 ) -> Result<Result<(), InboxError>, DbErr> {
@@ -413,30 +414,24 @@ impl From<DbErr> for SwitchError {
 }
 
 /// The team's accounts of `bot` whose inbox is on, oldest first.
-async fn on_for_bot(
-    app: &AppState,
-    team: Uuid,
-    bot: i64,
-) -> Result<Vec<social_accounts::Model>, DbErr> {
+async fn on_for_bot(app: &AppState, team: Uuid, bot: i64) -> Result<Vec<SocialAccount>, DbErr> {
     let stmt = sql(
         "SELECT * FROM social_accounts WHERE team_id = $1 AND provider = 'telegram' \
          AND meta->>'bot_id' = $2 AND meta->'inbox'->>'enabled' = 'true' ORDER BY created_at, id",
         vec![team.into(), bot.to_string().into()],
     );
-    social_accounts::Entity::find()
-        .from_raw_sql(stmt)
-        .all(&app.db)
-        .await
+    app.db
+        .query_all_raw(stmt)
+        .await?
+        .iter()
+        .map(SocialAccount::from_result)
+        .collect()
 }
 
 /// Makes `owner` the account Telegram calls for its bot: a new secret goes to Telegram and its
 /// hash to every account of the team on that bot whose inbox is on, so any of them answers the
 /// check. `owner` must already be marked on.
-async fn point(
-    app: &AppState,
-    owner: &social_accounts::Model,
-    bot: i64,
-) -> Result<(), SwitchError> {
+async fn point(app: &AppState, owner: &SocialAccount, bot: i64) -> Result<(), SwitchError> {
     let (Some(token), Some(url)) = (
         inbox::secret(app, owner),
         webhook_url(&app.brain_url, owner.id),
@@ -468,10 +463,7 @@ async fn point(
 /// Switches the inbox on for `account`: Telegram is pointed at brain (`setWebhook`, with a secret
 /// brain keeps only the hash of) and the account's discussion group, if its channel has one, is
 /// remembered. Nothing changes when Telegram refuses. Safe to repeat.
-pub async fn switch_on(
-    app: &AppState,
-    account: &social_accounts::Model,
-) -> Result<(), SwitchError> {
+pub async fn switch_on(app: &AppState, account: &SocialAccount) -> Result<(), SwitchError> {
     let Some(bot) = Bot::of(account) else {
         return Err(SwitchError::Telegram(TelegramError::Failed));
     };
@@ -495,9 +487,9 @@ pub async fn switch_on(
         vec![account.id.into(), linked.into()],
     );
     app.db.execute_raw(mark).await?;
-    let marked = social_accounts::Entity::find_by_id(account.id)
-        .one(&app.db)
-        .await?
+    let marked = SocialAccount::find(account.id)
+        .await
+        .map_err(crate::models::db_err)?
         .unwrap_or_else(|| account.clone());
     if let Err(e) = point(app, &marked, bot.id).await {
         let undo = sql(
@@ -513,10 +505,7 @@ pub async fn switch_on(
 
 /// Switches the inbox off for `account`. Telegram stops calling brain for the bot unless another
 /// account of the team on the same bot still has its inbox on: the webhook then goes to that one.
-pub async fn switch_off(
-    app: &AppState,
-    account: &social_accounts::Model,
-) -> Result<(), SwitchError> {
+pub async fn switch_off(app: &AppState, account: &SocialAccount) -> Result<(), SwitchError> {
     if account.meta["inbox"]["enabled"].as_bool() != Some(true) {
         return Ok(());
     }

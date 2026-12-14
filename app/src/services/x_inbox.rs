@@ -27,12 +27,12 @@
 use std::sync::LazyLock;
 
 use chrono::{DateTime, Datelike, Duration, Utc};
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryResult, Statement, Value};
+use sea_orm::{ConnectionTrait, DbBackend, DbErr, QueryResult, Statement, Value};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use crate::{
-    models::{social_accounts, InboxItem},
+    models::{InboxItem, SocialAccount},
     state::AppState,
 };
 
@@ -293,7 +293,7 @@ fn author_of(p: &crate::services::connectors::x::inbox::Person) -> Author {
 
 /// A reply to one of the account's posts is a `comment`; any other post that mentions it a
 /// `mention`.
-fn mention_fresh(account: &social_accounts::Model, m: &Mention) -> Fresh {
+fn mention_fresh(account: &SocialAccount, m: &Mention) -> Fresh {
     let ours = m.in_reply_to_user.as_deref() == Some(account.external_id.as_str());
     Fresh {
         kind: if ours { "comment" } else { "mention" },
@@ -387,7 +387,7 @@ impl Round {
 /// Stores `found` (newest first, as X sends them) oldest first, leaving out the account's own.
 async fn keep<T>(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     round: &mut Round,
     found: &[T],
     of: impl Fn(&T) -> (&str, Fresh),
@@ -412,7 +412,7 @@ async fn keep<T>(
 /// author and media, which the mention already pays for.
 async fn read_mentions(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     token: &str,
     s: &Settings,
     round: &mut Round,
@@ -473,7 +473,7 @@ async fn read_mentions(
 
 async fn read_dms(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     token: &str,
     s: &Settings,
     round: &mut Round,
@@ -563,7 +563,10 @@ async fn pause(
 async fn poll(app: &AppState, id: Uuid) -> Result<(), DbErr> {
     let _slot = SLOTS.acquire().await.ok();
     let db = &app.db;
-    let Some(account) = social_accounts::Entity::find_by_id(id).one(db).await? else {
+    let Some(account) = SocialAccount::find(id)
+        .await
+        .map_err(crate::models::db_err)?
+    else {
         return Ok(());
     };
     let Some(s) = load(db, id).await? else {
@@ -666,11 +669,7 @@ async fn poll(app: &AppState, id: Uuid) -> Result<(), DbErr> {
 }
 
 /// What an X refusal does to polling. Nothing here retries: the next try is the next interval.
-async fn on_error(
-    app: &AppState,
-    account: &social_accounts::Model,
-    e: ApiError,
-) -> Result<(), DbErr> {
+async fn on_error(app: &AppState, account: &SocialAccount, e: ApiError) -> Result<(), DbErr> {
     let (db, id, said) = (&app.db, account.id, e.message());
     match e {
         ApiError::Credits => pause(db, id, "credits", Some(&said)).await,
@@ -719,6 +718,10 @@ async fn on_error(
 /// due, and not waiting for a reconnect is claimed (its next poll moves on first, so a crash
 /// never makes it poll twice at once) and read, four at a time.
 pub async fn tick(app: &AppState) -> Result<(), DbErr> {
+    app.within(tick_in_scope(app)).await
+}
+
+async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
     app.db
         .execute_raw(sql(
             &format!(
@@ -814,7 +817,7 @@ fn refused(e: ApiError, via: Via) -> InboxError {
     }
 }
 
-async fn token_of(app: &AppState, account: &social_accounts::Model) -> Result<String, InboxError> {
+async fn token_of(app: &AppState, account: &SocialAccount) -> Result<String, InboxError> {
     match crate::http::handlers::x::fresh_token(app, account).await {
         Ok(t) => Ok(t),
         Err(PostError::Reconnect | PostError::Denied) => Err(InboxError::XReconnect),
@@ -829,7 +832,7 @@ async fn token_of(app: &AppState, account: &social_accounts::Model) -> Result<St
 /// the credit back; one that may have gone out does not.
 pub async fn send(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
     via: Via,
     text: &str,
@@ -888,7 +891,7 @@ impl Action {
 /// replies to the account's own posts), once, never retried.
 pub async fn act(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
     action: Action,
 ) -> Result<(), InboxError> {

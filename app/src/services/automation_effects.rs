@@ -8,7 +8,7 @@ use sea_orm::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
 use serde_json::json;
 
 use crate::{
-    models::{social_accounts, Automation, InboxItem},
+    models::{Automation, InboxItem, SocialAccount},
     state::AppState,
 };
 
@@ -38,7 +38,7 @@ fn result(
 /// is no place for it, Bluesky is busy, the post is gone), `failed` otherwise.
 pub async fn bluesky(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
     a: &Automation,
     (kind, action): (&str, Action),

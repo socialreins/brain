@@ -8,8 +8,7 @@ use std::{sync::LazyLock, time::Instant};
 use chrono::{DateTime, Duration, FixedOffset, Timelike, Utc};
 use laravel::model::create;
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, DbErr, EntityTrait, QueryFilter,
-    Statement, TransactionTrait, Value,
+    ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, TransactionTrait, Value,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
@@ -18,7 +17,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::{
-    models::{db_err, social_accounts, InboxItem, InboxReply},
+    models::{chrono_of, db_err, InboxItem, InboxReply, SocialAccount},
     state::AppState,
 };
 
@@ -286,12 +285,7 @@ pub fn filter_sql(accounts_of: Option<Uuid>, f: &Filters, values: &mut Vec<Value
 
 /// Accounts and set ids from a filter or condition: every account is the team's, and the set
 /// a live set of the team.
-pub async fn owned(
-    db: &impl ConnectionTrait,
-    team_id: Uuid,
-    set: Option<Uuid>,
-    accounts: &[Uuid],
-) -> Result<bool, DbErr> {
+pub async fn owned(team_id: Uuid, set: Option<Uuid>, accounts: &[Uuid]) -> Result<bool, DbErr> {
     if let Some(set) = set {
         let live = crate::models::SocialSet::live(team_id, set)
             .await
@@ -303,11 +297,12 @@ pub async fn owned(
     if accounts.is_empty() {
         return Ok(true);
     }
-    let found = social_accounts::Entity::find()
-        .filter(social_accounts::Column::TeamId.eq(team_id))
-        .filter(social_accounts::Column::Id.is_in(accounts.iter().copied()))
-        .all(db)
-        .await?;
+    let found = SocialAccount::query()
+        .filter(SocialAccount::team_id.eq(team_id))
+        .filter(SocialAccount::id.is_in(accounts.iter().copied()))
+        .get()
+        .await
+        .map_err(crate::models::db_err)?;
     Ok(found.len() == accounts.len())
 }
 
@@ -315,11 +310,11 @@ fn sql(sql: &str, values: Vec<Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
 
-pub(crate) fn pds(account: &social_accounts::Model) -> &str {
+pub(crate) fn pds(account: &SocialAccount) -> &str {
     account.meta["pds"].as_str().unwrap_or_default()
 }
 
-pub(crate) fn secret(app: &AppState, account: &social_accounts::Model) -> Option<String> {
+pub(crate) fn secret(app: &AppState, account: &SocialAccount) -> Option<String> {
     app.cipher
         .decrypt(&account.access_token)
         .and_then(|b| String::from_utf8(b).ok())
@@ -365,10 +360,11 @@ async fn round(app: &AppState) -> Result<usize, DbErr> {
         .iter()
         .filter_map(|r| r.try_get("", "id").ok())
         .collect();
-    let accounts = social_accounts::Entity::find()
-        .filter(social_accounts::Column::Id.is_in(ids.clone()))
-        .all(&app.db)
-        .await?;
+    let accounts = SocialAccount::query()
+        .filter(SocialAccount::id.is_in(ids.clone()))
+        .get()
+        .await
+        .map_err(crate::models::db_err)?;
     let reads: Vec<_> = accounts
         .into_iter()
         .map(|a| {
@@ -391,7 +387,7 @@ async fn round(app: &AppState) -> Result<usize, DbErr> {
 
 /// Automations over one account's new items, oldest first. An item whose run fails keeps no
 /// `automated_at`, so the sweep tries it again; the others still run.
-async fn run_fresh(app: &AppState, account: &social_accounts::Model, fresh: &[InboxItem]) {
+async fn run_fresh(app: &AppState, account: &SocialAccount, fresh: &[InboxItem]) {
     for item in fresh {
         if let Err(e) = automations::run(app, account, item).await {
             tracing::error!(error = %e, item = %item.id, "automations failed");
@@ -401,7 +397,7 @@ async fn run_fresh(app: &AppState, account: &social_accounts::Model, fresh: &[In
 
 /// Reads one account's new notifications (follows included) and DMs, stores them, moves its
 /// cursors and runs automations on the new items.
-pub async fn ingest(app: &AppState, account: social_accounts::Model) -> Result<(), DbErr> {
+pub async fn ingest(app: &AppState, account: SocialAccount) -> Result<(), DbErr> {
     if let Some((account, fresh)) = store_new(app, account).await? {
         run_fresh(app, &account, &fresh).await;
     }
@@ -413,7 +409,7 @@ pub async fn ingest(app: &AppState, account: social_accounts::Model) -> Result<(
 /// should end there.
 async fn read_failed(
     db: &DatabaseConnection,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     e: &InboxError,
 ) -> Result<bool, DbErr> {
     let stmt = match e {
@@ -448,7 +444,7 @@ async fn read_failed(
 /// What one of the account's like notifications means to the inbox (`liked_reply_answers`). A like
 /// that answers nothing is ordinary (an account's posts are liked all day), so it is said at debug;
 /// a failed write is logged and the read carries on.
-async fn like_answers(app: &AppState, account: &social_accounts::Model, n: &Notification) {
+async fn like_answers(app: &AppState, account: &SocialAccount, n: &Notification) {
     let Some(liked) = n.parent_uri.as_deref() else {
         tracing::debug!(account = %account.id, "a like points at no post");
         return;
@@ -468,8 +464,8 @@ async fn like_answers(app: &AppState, account: &social_accounts::Model, n: &Noti
 /// nothing was read (no slot, no secret, a refused token).
 async fn store_new(
     app: &AppState,
-    account: social_accounts::Model,
-) -> Result<Option<(social_accounts::Model, Vec<InboxItem>)>, DbErr> {
+    account: SocialAccount,
+) -> Result<Option<(SocialAccount, Vec<InboxItem>)>, DbErr> {
     let Ok(_slot) = ACCOUNT_SLOTS.acquire().await else {
         return Ok(None);
     };
@@ -498,7 +494,11 @@ async fn store_new(
     let cursor: Option<String> = row.try_get("", "notifications_cursor")?;
     let pending: Option<DateTime<FixedOffset>> = row.try_get("", "notifications_pending_at")?;
     let resume: Option<DateTime<FixedOffset>> = row.try_get("", "messages_resume_at")?;
-    let since = account.notifications_seen_at.unwrap_or(floor).max(floor);
+    let since = account
+        .notifications_seen_at
+        .map(chrono_of)
+        .unwrap_or(floor)
+        .max(floor);
     let mut fresh = Vec::new();
     // Notifications get half the time, so DMs are read even behind a long backlog.
     let read = app
@@ -564,7 +564,11 @@ async fn store_new(
             }
         }
     }
-    let msince = account.messages_seen_at.unwrap_or(floor).max(floor);
+    let msince = account
+        .messages_seen_at
+        .map(chrono_of)
+        .unwrap_or(floor)
+        .max(floor);
     let dm_access = match app
         .bluesky
         .messages(&c, msince, resume, started + budget)
@@ -617,7 +621,7 @@ async fn store_new(
             vec![account.id.into(), dm_access.into()],
         );
         db.execute_raw(stmt).await?;
-        social_accounts::Model {
+        SocialAccount {
             dm_access,
             ..account
         }
@@ -723,7 +727,7 @@ pub async fn sent_elsewhere(
 /// not read changes nothing. Whether it answered one.
 pub async fn liked_reply_answers(
     db: &impl ConnectionTrait,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     from: &str,
     liked: &str,
     at: DateTime<FixedOffset>,
@@ -778,11 +782,7 @@ const OWN_PAGES: usize = 5;
 /// in the first minute of an hour reads back to the oldest waiting comment, `OWN_PAGES` at most.
 /// shortcut: the hour decides the deep round, not a stored cursor; store one if an account's own
 /// feed ever outruns 250 posts in `ANSWERED_DAYS`. A failed read waits for the next round.
-async fn own_replies(
-    app: &AppState,
-    c: &Creds<'_>,
-    account: &social_accounts::Model,
-) -> Result<(), DbErr> {
+async fn own_replies(app: &AppState, c: &Creds<'_>, account: &SocialAccount) -> Result<(), DbErr> {
     let oldest: Option<DateTime<FixedOffset>> = app
         .db
         .query_one_raw(sql(
@@ -977,7 +977,7 @@ const POSTS_A_ROUND: usize = 50;
 async fn remember_posts(
     app: &AppState,
     c: &Creds<'_>,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     fresh: &[InboxItem],
 ) -> Result<(), DbErr> {
     let mut roots: Vec<String> = fresh
@@ -1306,7 +1306,7 @@ pub fn numbered(text: &str, buttons: &[Button]) -> String {
 /// which only broadcasts read.
 pub async fn store(
     db: &DatabaseConnection,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     f: Fresh,
     billing: bool,
 ) -> Result<Option<InboxItem>, DbErr> {
@@ -1320,7 +1320,7 @@ pub async fn store(
 /// item is stored all the same, without a contact; contacts it has stay and keep updating).
 pub async fn store_with(
     db: &DatabaseConnection,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     f: Fresh,
     (opt, automated): (bool, bool),
     billing: bool,
@@ -1390,7 +1390,7 @@ pub async fn store_with(
 /// its id there or, when the network gave one, its handle (any case).
 async fn by_teammate(
     db: &impl ConnectionTrait,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     f: &Fresh,
 ) -> Result<bool, DbErr> {
     let stmt = sql(
@@ -1435,7 +1435,7 @@ fn opt_out(item: &InboxItem) -> Option<bool> {
 /// Stores a notification; the new item, or `None` when it was already there.
 async fn store_notification(
     db: &DatabaseConnection,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     n: &Notification,
     billing: bool,
 ) -> Result<Option<InboxItem>, DbErr> {
@@ -1459,7 +1459,7 @@ async fn store_notification(
 
 async fn store_message(
     db: &DatabaseConnection,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     m: &Message,
     billing: bool,
 ) -> Result<Option<InboxItem>, DbErr> {
@@ -1540,7 +1540,7 @@ pub fn fits_on(platform: &str, via: Via, text: &str) -> bool {
 }
 
 /// `fits_on` for `account`: an X account on a paid plan takes replies of 25,000, as X counts.
-pub fn fits_for(account: &social_accounts::Model, via: Via, text: &str) -> bool {
+pub fn fits_for(account: &SocialAccount, via: Via, text: &str) -> bool {
     match account.provider.as_str() {
         "x" => crate::services::x_automation::fits(&account.meta, via, text),
         other => fits_on(other, via, text),
@@ -1553,7 +1553,7 @@ pub fn fits_for(account: &social_accounts::Model, via: Via, text: &str) -> bool 
 #[allow(clippy::too_many_arguments)]
 pub async fn send(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
     via: Via,
     text: &str,
@@ -1570,7 +1570,7 @@ pub async fn send(
 #[allow(clippy::too_many_arguments)]
 pub async fn send_with(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
     via: Via,
     text: &str,
@@ -1666,7 +1666,7 @@ pub const META_IMAGE_TYPES: [&str; 3] = ["image/jpeg", "image/png", "image/gif"]
 /// text came from (`ai_settings::origin_of`), kept on the reply's row.
 pub async fn send_as_person(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
     via: Via,
     text: &str,
@@ -1690,7 +1690,7 @@ pub async fn send_as_person(
 #[allow(clippy::too_many_arguments)]
 async fn send_inner(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
     via: Via,
     text: &str,
@@ -1945,7 +1945,7 @@ pub async fn reply_pictures(
 /// `account` sees them.
 pub async fn thread_above(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     uri: &str,
     with_post: bool,
 ) -> Result<crate::services::connectors::bluesky::Thread, InboxError> {
@@ -1963,7 +1963,7 @@ pub async fn thread_above(
 /// The Bluesky half of `send`: the id of what went out.
 async fn send_bluesky(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
     (via, text, skip): (Via, &str, &[std::ops::Range<usize>]),
     images: &[Picture],

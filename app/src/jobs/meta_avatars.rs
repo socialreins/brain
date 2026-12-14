@@ -7,13 +7,9 @@
 //! An account or person Meta refuses is left as it is; the web shows the initial when a picture
 //! does not load. People who commented on a Page are not refreshed here: brain keeps its own
 //! copy of their photo, which does not expire (`pictures::avatars`).
-use sea_orm::{
-    ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter, Statement,
-};
+use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
 
-use crate::{models::social_accounts, state::AppState};
-
-use crate::services::inbox;
+use crate::{models::SocialAccount, services::inbox, state::AppState};
 
 /// Most accounts looked at in one run.
 const BATCH: u64 = 1000;
@@ -35,12 +31,16 @@ pub fn picture(provider: &str, v: &serde_json::Value) -> Option<String> {
 
 /// Accounts and DM authors whose picture changed.
 pub async fn refresh(app: &AppState) -> Result<u64, DbErr> {
-    use sea_orm::QuerySelect;
-    let accounts = social_accounts::Entity::find()
-        .filter(social_accounts::Column::Provider.is_in(["facebook", "instagram"]))
+    app.within(refresh_in_scope(app)).await
+}
+
+async fn refresh_in_scope(app: &AppState) -> Result<u64, DbErr> {
+    let accounts = SocialAccount::query()
+        .filter(SocialAccount::provider.is_in(["facebook", "instagram"]))
         .limit(BATCH)
-        .all(&app.db)
-        .await?;
+        .get()
+        .await
+        .map_err(crate::models::db_err)?;
     let mut changed = 0;
     let mut live = Vec::new();
     for a in accounts {
@@ -75,7 +75,7 @@ pub async fn refresh(app: &AppState) -> Result<u64, DbErr> {
 }
 
 /// DM authors whose picture changed: each person's newest DM per account, newest first.
-async fn authors(app: &AppState, live: &[(social_accounts::Model, String)]) -> Result<u64, DbErr> {
+async fn authors(app: &AppState, live: &[(SocialAccount, String)]) -> Result<u64, DbErr> {
     if live.is_empty() {
         return Ok(0);
     }

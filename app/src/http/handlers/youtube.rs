@@ -13,14 +13,14 @@ use axum::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{Duration, Utc};
-use sea_orm::{ActiveValue::Set, ConnectionTrait, DbBackend, Statement};
+use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use uuid::Uuid;
 
-use crate::http::handlers::connections::save_account;
+use crate::http::handlers::connections::{save_account, AccountColumn, NewAccount};
 use crate::http::handlers::{teams::InTeam, waitlist::Reply};
 use crate::services::connectors::{bluesky::PostError, youtube::Token};
 use crate::services::oauth::{self, Callback};
-use crate::{models::social_accounts, state::AppState};
+use crate::{models::SocialAccount, state::AppState};
 
 const PROVIDER: &str = "youtube";
 /// An access token with less than this left is renewed before a call: more than the longest
@@ -44,7 +44,7 @@ fn seal(app: &AppState, refresh_token: &str) -> String {
 }
 
 /// The refresh token sealed in an account's `meta`.
-pub fn unseal(app: &AppState, account: &social_accounts::Model) -> Option<String> {
+pub fn unseal(app: &AppState, account: &SocialAccount) -> Option<String> {
     let sealed = account.meta["refresh_token"].as_str()?;
     let bytes = URL_SAFE_NO_PAD.decode(sealed).ok()?;
     String::from_utf8(app.cipher.decrypt(&bytes)?).ok()
@@ -54,17 +54,14 @@ pub fn unseal(app: &AppState, account: &social_accounts::Model) -> Option<String
 /// (or has no end recorded), a new one from the refresh token, saved before it is used. A
 /// refresh token Google refuses, or none, is `Reconnect`. Two calls renewing at once both get a
 /// working token; the later save finds the row changed and leaves it.
-pub async fn fresh_token(
-    app: &AppState,
-    account: &social_accounts::Model,
-) -> Result<String, PostError> {
+pub async fn fresh_token(app: &AppState, account: &SocialAccount) -> Result<String, PostError> {
     let stored = app
         .cipher
         .decrypt(&account.access_token)
         .and_then(|b| String::from_utf8(b).ok());
     let live = account
         .token_expires_at
-        .is_some_and(|t| t > Utc::now() + RENEW_WITHIN);
+        .is_some_and(|t| crate::models::chrono_of(t) > Utc::now() + RENEW_WITHIN);
     if let (true, Some(token)) = (live, &stored) {
         return Ok(token.clone());
     }
@@ -162,35 +159,29 @@ pub async fn callback(
     };
     let now = Utc::now().fixed_offset();
     let new_id = Uuid::now_v7();
-    let row = social_accounts::ActiveModel {
-        id: Set(new_id),
-        team_id: Set(team_id),
-        provider: Set(PROVIDER.into()),
-        external_id: Set(channel.id),
-        handle: Set(channel.handle),
-        display_name: Set(channel.title),
-        avatar_url: Set(channel.thumbnail),
-        access_token: Set(app.cipher.encrypt(token.access_token.as_bytes())),
-        token_expires_at: Set(Some(now + Duration::seconds(token.expires_in))),
-        meta: Set(
-            serde_json::json!({ "refresh_token": seal(&app, &refresh), "scope": token.scope }),
-        ),
-        dm_access: Set(false),
-        inbox_error_at: Set(None),
-        created_by: Set(Some(user_id)),
-        created_at: Set(now),
-        updated_at: Set(now),
-        ..Default::default()
+    let row = NewAccount {
+        id: new_id,
+        team_id,
+        provider: PROVIDER.into(),
+        external_id: channel.id,
+        handle: channel.handle,
+        display_name: channel.title,
+        avatar_url: channel.thumbnail,
+        access_token: app.cipher.encrypt(token.access_token.as_bytes()),
+        token_expires_at: Some(now + Duration::seconds(token.expires_in)),
+        meta: serde_json::json!({ "refresh_token": seal(&app, &refresh), "scope": token.scope }),
+        dm_access: false,
+        created_by: Some(user_id),
     };
     // A reconnect keeps the row and takes the new tokens and profile.
     let refresh = [
-        social_accounts::Column::Handle,
-        social_accounts::Column::DisplayName,
-        social_accounts::Column::AvatarUrl,
-        social_accounts::Column::AccessToken,
-        social_accounts::Column::TokenExpiresAt,
-        social_accounts::Column::Meta,
-        social_accounts::Column::UpdatedAt,
+        AccountColumn::Handle,
+        AccountColumn::DisplayName,
+        AccountColumn::AvatarUrl,
+        AccountColumn::AccessToken,
+        AccountColumn::TokenExpiresAt,
+        AccountColumn::Meta,
+        AccountColumn::UpdatedAt,
     ];
     if let Err(e) = save_account(&app, (team_id, new_id), row, refresh).await {
         if crate::services::billing::is_account_limit(&e) {

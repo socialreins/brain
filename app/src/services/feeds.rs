@@ -641,6 +641,10 @@ const ROUND: Duration = Duration::from_secs(5 * 60);
 /// Nothing else waits on a feed with a connection in hand: `check` reads the feed before it
 /// asks the pool for anything, and each write is its own short statement or transaction.
 pub async fn tick(app: &AppState) -> Result<(), DbErr> {
+    app.within(tick_in_scope(app)).await
+}
+
+async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
     app.within(round(app)).await
 }
 

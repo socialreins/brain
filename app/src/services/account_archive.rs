@@ -14,7 +14,7 @@ use sea_orm::{
 };
 use uuid::Uuid;
 
-use crate::{models::social_accounts, state::AppState};
+use crate::{models::SocialAccount, state::AppState};
 
 /// Days a disconnected account's history is kept.
 pub const KEEP_DAYS: i32 = 30;
@@ -51,16 +51,13 @@ fn find(table: &str, rule: &str) -> String {
 
 /// Keeps `account`'s history for `KEEP_DAYS`, replacing an older snapshot of the same account.
 /// Nothing is kept for an account with no items. Never fails the disconnect.
-pub async fn archive(txn: &DatabaseTransaction, account: &social_accounts::Model) {
+pub async fn archive(txn: &DatabaseTransaction, account: &SocialAccount) {
     if let Err(e) = try_archive(txn, account).await {
         tracing::warn!(error = %e, account = %account.id, "account history not kept");
     }
 }
 
-async fn try_archive(
-    txn: &DatabaseTransaction,
-    account: &social_accounts::Model,
-) -> Result<(), DbErr> {
+async fn try_archive(txn: &DatabaseTransaction, account: &SocialAccount) -> Result<(), DbErr> {
     // A savepoint, so a failed statement leaves the disconnect's own transaction usable.
     let sp = txn.begin().await?;
     match snapshot(&sp, account).await {
@@ -72,7 +69,7 @@ async fn try_archive(
     }
 }
 
-async fn snapshot(sp: &DatabaseTransaction, account: &social_accounts::Model) -> Result<(), DbErr> {
+async fn snapshot(sp: &DatabaseTransaction, account: &SocialAccount) -> Result<(), DbErr> {
     let any = sp
         .query_one_raw(stmt(
             "SELECT 1 AS one FROM inbox_items WHERE social_account_id = $1 LIMIT 1",
@@ -121,16 +118,13 @@ async fn snapshot(sp: &DatabaseTransaction, account: &social_accounts::Model) ->
 
 /// Puts back the history kept for `account`, a newly made row, if the team disconnected the same
 /// account within `KEEP_DAYS`. Never fails the connect.
-pub async fn restore(txn: &DatabaseTransaction, account: &social_accounts::Model) {
+pub async fn restore(txn: &DatabaseTransaction, account: &SocialAccount) {
     if let Err(e) = try_restore(txn, account).await {
         tracing::warn!(error = %e, account = %account.id, "account history not restored");
     }
 }
 
-async fn try_restore(
-    txn: &DatabaseTransaction,
-    account: &social_accounts::Model,
-) -> Result<(), DbErr> {
+async fn try_restore(txn: &DatabaseTransaction, account: &SocialAccount) -> Result<(), DbErr> {
     let found = txn
         .query_one_raw(stmt(
             "SELECT id FROM account_archives WHERE team_id = $1 AND provider = $2 \

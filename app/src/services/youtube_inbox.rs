@@ -33,12 +33,12 @@ use std::{
 };
 
 use chrono::{DateTime, Duration, FixedOffset, Utc};
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryResult, Statement, Value};
+use sea_orm::{ConnectionTrait, DbBackend, DbErr, QueryResult, Statement, Value};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use crate::{
-    models::{social_accounts, InboxItem},
+    models::{InboxItem, SocialAccount},
     state::AppState,
 };
 
@@ -372,7 +372,7 @@ async fn seen(
 
 struct Sweep<'a> {
     app: &'a AppState,
-    account: &'a social_accounts::Model,
+    account: &'a SocialAccount,
     token: &'a str,
     s: &'a Settings,
     started: Instant,
@@ -575,7 +575,7 @@ fn caption_of(title: &str, description: &str) -> String {
 /// the title and description already read for `videos` below, so this makes no call. A video whose
 /// title was not read yet keeps no caption here; the next `videos` pass fills it and this follows.
 /// Our own videos are kept as well, for their thumbnail.
-pub async fn captions(app: &AppState, account: &social_accounts::Model) -> Result<usize, DbErr> {
+pub async fn captions(app: &AppState, account: &SocialAccount) -> Result<usize, DbErr> {
     let posts = inbox::captions_due(&app.db, account.id, true).await?;
     if posts.is_empty() {
         return Ok(0);
@@ -680,7 +680,10 @@ async fn on_error(db: &impl ConnectionTrait, id: Uuid, e: PostError) -> Result<(
 async fn poll(app: &AppState, id: Uuid) -> Result<(), DbErr> {
     let _slot = SLOTS.acquire().await.ok();
     let db = &app.db;
-    let Some(account) = social_accounts::Entity::find_by_id(id).one(db).await? else {
+    let Some(account) = SocialAccount::find(id)
+        .await
+        .map_err(crate::models::db_err)?
+    else {
         return Ok(());
     };
     let Some(s) = load(db, id).await? else {
@@ -794,11 +797,7 @@ async fn poll(app: &AppState, id: Uuid) -> Result<(), DbErr> {
 /// this round, never read twice. A saved cursor (`older_cursor`) resumes the next round,
 /// `OLDER_VIDEOS` bounds one round. Units are the channel's own, under its daily and every
 /// channel's share.
-async fn older(
-    app: &AppState,
-    account: &social_accounts::Model,
-    skip: &[String],
-) -> Result<(), DbErr> {
+async fn older(app: &AppState, account: &SocialAccount, skip: &[String]) -> Result<(), DbErr> {
     let db = &app.db;
     let Some(s) = load(db, account.id).await? else {
         return Ok(());
@@ -916,6 +915,10 @@ pub async fn purge(db: &impl ConnectionTrait) -> Result<(), DbErr> {
 /// not waiting for a reconnect is claimed (its next poll moves on first, so a crash never makes
 /// it poll twice at once) and read, four at a time.
 pub async fn tick(app: &AppState) -> Result<(), DbErr> {
+    app.within(tick_in_scope(app)).await
+}
+
+async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
     app.db
         .execute_raw(sql(
             &format!(
@@ -996,7 +999,7 @@ fn refused(e: PostError) -> InboxError {
     }
 }
 
-async fn token_of(app: &AppState, account: &social_accounts::Model) -> Result<String, InboxError> {
+async fn token_of(app: &AppState, account: &SocialAccount) -> Result<String, InboxError> {
     match crate::http::handlers::youtube::fresh_token(app, account).await {
         Err(PostError::Reconnect) => {
             crate::jobs::expiry::flag_reconnect(&app.db, account.id).await;
@@ -1011,7 +1014,7 @@ fn flag(item: &InboxItem, key: &str) -> bool {
 }
 
 /// `reserve_write` as the inbox words it.
-async fn reserve(app: &AppState, account: &social_accounts::Model) -> Result<(), InboxError> {
+async fn reserve(app: &AppState, account: &SocialAccount) -> Result<(), InboxError> {
     match reserve_write(&app.db, account.id).await {
         Ok(true) => Ok(()),
         Ok(false) => Err(InboxError::Invalid("youtube_write_budget")),
@@ -1029,7 +1032,7 @@ async fn reserve(app: &AppState, account: &social_accounts::Model) -> Result<(),
 /// id is `<top-level id>.<suffix>`). A DM does not exist on YouTube. The id of what went out.
 pub async fn send(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
     text: &str,
 ) -> Result<String, InboxError> {
@@ -1114,7 +1117,7 @@ pub fn moderations(item: &InboxItem) -> Vec<&'static str> {
 /// `done`). The inner `Err` says why nothing was done.
 pub async fn moderate(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
     action: Moderate,
 ) -> Result<Result<(), InboxError>, DbErr> {
@@ -1170,7 +1173,7 @@ pub async fn moderate(
 /// the item is unanswered again when it was the last one.
 pub async fn delete_reply(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
     reply: Uuid,
 ) -> Result<Result<(), InboxError>, DbErr> {

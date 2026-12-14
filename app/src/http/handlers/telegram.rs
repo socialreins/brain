@@ -12,12 +12,10 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::Utc;
-use sea_orm::{ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter};
 use uuid::Uuid;
 
 use crate::http::handlers::auth::{internal, Body, FromWeb};
-use crate::http::handlers::connections::save_account;
+use crate::http::handlers::connections::{save_account, AccountColumn, NewAccount};
 use crate::http::handlers::teams::InTeam;
 use crate::http::handlers::waitlist::error;
 use crate::http::requests::telegram::{InboxSwitch, TelegramLogin};
@@ -27,7 +25,7 @@ use crate::http::resources::waitlist::Error;
 use crate::services::connectors::telegram::{self, Error as TelegramError};
 use crate::services::rate_limit::{daily_refund, daily_reserve, ClientIp};
 use crate::services::telegram_inbox::{self, SwitchError};
-use crate::{models::social_accounts, state::AppState};
+use crate::{models::SocialAccount, state::AppState};
 
 /// Daily cap on one user's Telegram connect attempts (`rate_limit::daily_reserve`), refused
 /// ones included: each tries a token on Telegram.
@@ -107,12 +105,13 @@ pub async fn connect_telegram(
     };
     // A reconnect keeps the inbox switch: Telegram still calls the same address with the same
     // secret, and `meta` is replaced whole below.
-    let inbox = match social_accounts::Entity::find()
-        .filter(social_accounts::Column::TeamId.eq(t.team.id))
-        .filter(social_accounts::Column::Provider.eq("telegram"))
-        .filter(social_accounts::Column::ExternalId.eq(found.chat_id.to_string()))
-        .one(&app.db)
+    let inbox = match SocialAccount::query()
+        .filter(SocialAccount::team_id.eq(t.team.id))
+        .filter(SocialAccount::provider.eq("telegram"))
+        .filter(SocialAccount::external_id.eq(found.chat_id.to_string()))
+        .first()
         .await
+        .map_err(crate::models::db_err)
     {
         // Only for the same bot: another one was never pointed at this address.
         Ok(old) => old
@@ -121,20 +120,19 @@ pub async fn connect_telegram(
             .filter(|i| i.is_object()),
         Err(e) => return internal(e, "telegram account read"),
     };
-    let now = Utc::now().fixed_offset();
     let new_id = Uuid::now_v7();
-    let row = social_accounts::ActiveModel {
-        id: Set(new_id),
-        team_id: Set(t.team.id),
-        provider: Set("telegram".into()),
-        external_id: Set(found.chat_id.to_string()),
-        handle: Set(found.username.map(|name| format!("@{name}"))),
-        display_name: Set(Some(found.title)),
+    let row = NewAccount {
+        id: new_id,
+        team_id: t.team.id,
+        provider: "telegram".into(),
+        external_id: found.chat_id.to_string(),
+        handle: found.username.map(|name| format!("@{name}")),
+        display_name: Some(found.title),
         // Telegram's file links carry the bot token, so no picture is fetched or kept.
-        avatar_url: Set(None),
-        access_token: Set(app.cipher.encrypt(token.as_bytes())),
-        token_expires_at: Set(None),
-        meta: Set({
+        avatar_url: None,
+        access_token: app.cipher.encrypt(token.as_bytes()),
+        token_expires_at: None,
+        meta: {
             let mut meta = serde_json::json!({
                 "chat_type": found.kind,
                 "bot_id": found.bot_id,
@@ -144,20 +142,18 @@ pub async fn connect_telegram(
                 meta["inbox"] = inbox;
             }
             meta
-        }),
-        created_by: Set(Some(user_id)),
-        created_at: Set(now),
-        updated_at: Set(now),
-        ..Default::default()
+        },
+        created_by: Some(user_id),
+        dm_access: false,
     };
     // A reconnect takes the new token and the chat as it is now; `meta` is replaced whole, which
     // also clears a reconnect flag.
     let refresh = [
-        social_accounts::Column::Handle,
-        social_accounts::Column::DisplayName,
-        social_accounts::Column::AccessToken,
-        social_accounts::Column::Meta,
-        social_accounts::Column::UpdatedAt,
+        AccountColumn::Handle,
+        AccountColumn::DisplayName,
+        AccountColumn::AccessToken,
+        AccountColumn::Meta,
+        AccountColumn::UpdatedAt,
     ];
     match save_account(&app, (t.team.id, new_id), row, refresh).await {
         Err(e) if crate::services::billing::is_account_limit(&e) => {
@@ -193,11 +189,9 @@ pub async fn set_inbox(
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
-    let account = match social_accounts::Entity::find_by_id(id)
-        .filter(social_accounts::Column::TeamId.eq(t.team.id))
-        .filter(social_accounts::Column::Provider.eq("telegram"))
-        .one(&app.db)
+    let account = match SocialAccount::of_team(t.team.id, id, "telegram", None)
         .await
+        .map_err(crate::models::db_err)
     {
         Ok(Some(a)) => a,
         Ok(None) => return reply(StatusCode::NOT_FOUND, "not_found"),

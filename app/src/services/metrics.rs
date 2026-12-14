@@ -15,14 +15,13 @@ use std::{
 };
 
 use sea_orm::{
-    ConnectionTrait, DatabaseConnection, DbBackend, DbErr, EntityTrait, Statement,
-    TransactionTrait, Value,
+    ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, TransactionTrait, Value,
 };
 use serde_json::Value as Json;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use crate::{models::social_accounts, state::AppState};
+use crate::{models::SocialAccount, state::AppState};
 
 use crate::services::connectors::{bluesky::PostError, meta::Uncounted};
 
@@ -203,7 +202,7 @@ async fn meta_counts(
 /// has is left out.
 async fn fetch(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     token: &str,
     ids: &[&str],
 ) -> Result<HashMap<String, Read>, String> {
@@ -319,9 +318,9 @@ async fn read_account(
     rows: Vec<Due>,
     until: Instant,
 ) -> Result<(), DbErr> {
-    let Some(account) = social_accounts::Entity::find_by_id(account)
-        .one(&app.db)
-        .await?
+    let Some(account) = SocialAccount::find(account)
+        .await
+        .map_err(crate::models::db_err)?
     else {
         return Ok(());
     };
@@ -366,7 +365,9 @@ pub async fn read(app: &AppState, rows: Vec<Due>, until: Instant) {
         }
         let app = app.clone();
         running.spawn(async move {
-            if let Err(e) = read_account(&app, account, rows, until).await {
+            // A task of its own has no application context, which the models need.
+            let done = app.within(read_account(&app, account, rows, until));
+            if let Err(e) = done.await {
                 tracing::warn!(error = %e, account = %account, "metrics not saved");
             }
         });
@@ -379,6 +380,10 @@ pub async fn read(app: &AppState, rows: Vec<Due>, until: Instant) {
 /// The lock is transaction-level, as in the other ticks, and covers only the read of what is
 /// due: each batch is claimed before its platform is asked, so no connection waits on one.
 pub async fn tick(app: &AppState) -> Result<(), DbErr> {
+    app.within(tick_in_scope(app)).await
+}
+
+async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
     let lock = app.db.begin().await?;
     let row = lock
         .query_one_raw(sql(

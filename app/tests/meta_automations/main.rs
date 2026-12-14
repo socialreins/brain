@@ -7,6 +7,8 @@ mod answered;
 mod conditions;
 mod dm_reactions;
 mod draft;
+#[path = "../support/entities.rs"]
+mod entities;
 mod log;
 mod meta;
 mod reactions;

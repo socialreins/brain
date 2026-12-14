@@ -2,11 +2,13 @@
 //! off until LinkedIn approves the Community Management API and a Page holds its scopes: these
 //! tests cover the states, the refusals, the poll, a reply and a like. Needs `DATABASE_URL` like
 //! the request tests.
+#[path = "support/entities.rs"]
+mod entities;
 #[path = "support/sql.rs"]
 mod sql;
 use std::sync::{Arc, Mutex};
 
-use app::{config::Config, connect, models::social_accounts, state::AppState};
+use app::{config::Config, connect, state::AppState};
 
 use app::services::connectors::{bluesky::InboxError, linkedin::LinkedIn};
 
@@ -20,7 +22,7 @@ use axum::{
 };
 use axum_test::TestServer;
 use chrono::{Duration, Utc};
-use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, Statement};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use serde_json::{json, Value};
 use serial_test::serial;
 use socialreins_core::token;
@@ -236,12 +238,8 @@ impl Env {
             .map(|r| app::models::InboxItem::from_result(r).unwrap())
             .collect()
     }
-    async fn model(&self) -> social_accounts::Model {
-        social_accounts::Entity::find_by_id(self.account)
-            .one(&self.db)
-            .await
-            .unwrap()
-            .unwrap()
+    async fn model(&self) -> app::models::SocialAccount {
+        entities::account(&self.db, self.account).await
     }
     fn automation(&self, trigger: &str, actions: Value) -> Value {
         json!({"name": "Thanks", "trigger": trigger,

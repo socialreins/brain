@@ -15,15 +15,14 @@ use std::{
 };
 
 use sea_orm::{
-    ConnectionTrait, DatabaseConnection, DbBackend, DbErr, EntityTrait, Statement,
-    TransactionTrait, Value,
+    ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, TransactionTrait, Value,
 };
 use serde::Serialize;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::{
-    models::{social_accounts, InboxItem},
+    models::{InboxItem, SocialAccount},
     state::AppState,
 };
 
@@ -527,11 +526,9 @@ async fn attempt(app: &AppState, c: &Claimed) -> Result<Tried, DbErr> {
         None => None,
     };
     let account = match &item {
-        Some(i) => {
-            social_accounts::Entity::find_by_id(i.social_account_id)
-                .one(db)
-                .await?
-        }
+        Some(i) => SocialAccount::find(i.social_account_id)
+            .await
+            .map_err(crate::models::db_err)?,
         None => None,
     };
     let (Some(item), Some(account)) = (item, account) else {

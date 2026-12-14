@@ -240,6 +240,10 @@ fn sql(sql: &str, values: Vec<Value>) -> Statement {
 /// One delivery round: sends up to 50 due deliveries at once and records each outcome. Skips
 /// while another instance holds the lock.
 pub async fn tick(app: &AppState) -> Result<(), DbErr> {
+    app.within(tick_in_scope(app)).await
+}
+
+async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
     let lock = app.db.begin().await?;
     let row = lock
         .query_one_raw(sql(

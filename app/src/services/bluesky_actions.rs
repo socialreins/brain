@@ -10,7 +10,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::{
-    models::{social_accounts, InboxItem, InboxReply},
+    models::{InboxItem, InboxReply, SocialAccount},
     state::AppState,
 };
 
@@ -185,7 +185,7 @@ fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
-fn account_creds<'a>(account: &'a social_accounts::Model, secret: &'a str) -> Creds<'a> {
+fn account_creds<'a>(account: &'a SocialAccount, secret: &'a str) -> Creds<'a> {
     Creds {
         pds: inbox::pds(account),
         did: &account.external_id,
@@ -234,7 +234,7 @@ async fn delete(app: &AppState, c: &Creds<'_>, uri: &str) -> Result<(), InboxErr
 /// The account's state toward the item's post (when it has one) and its author.
 pub async fn viewer(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
 ) -> Result<Viewer, InboxError> {
     let Some(secret) = inbox::secret(app, account) else {
@@ -310,7 +310,7 @@ async fn state_of(
 /// is no place for it (a DM has no post to like), before anything is sent.
 pub async fn perform(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
     action: Action,
     extra: &Extra<'_>,
@@ -504,7 +504,7 @@ pub struct Convo {
 /// The DM conversation of `item`, read live.
 pub async fn convo(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
 ) -> Result<Option<Convo>, InboxError> {
     let Some(id) = item.convo_id.as_deref() else {

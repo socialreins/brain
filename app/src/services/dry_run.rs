@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::{
     http::handlers::pages,
-    models::{social_accounts, InboxItem},
+    models::{InboxItem, SocialAccount},
     state::AppState,
 };
 
@@ -231,12 +231,7 @@ fn ended(r: ActionResult) -> PlannedStep {
 }
 
 /// The trigger's item: what the sample is, stored nowhere.
-fn item_of(
-    trigger: &str,
-    account: &social_accounts::Model,
-    s: &Sample,
-    post_id: Option<Uuid>,
-) -> InboxItem {
+fn item_of(trigger: &str, account: &SocialAccount, s: &Sample, post_id: Option<Uuid>) -> InboxItem {
     let kind = match trigger {
         "comment_received" => "comment",
         "mention_received" => "mention",
@@ -336,7 +331,7 @@ async fn post_of(
 /// writes with AI and the run would reach it.
 pub async fn test(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     (trigger, cond, actions, steps, fallback): (
         &str,
         &Conditions,
@@ -496,7 +491,7 @@ struct Walk<'a> {
 
 async fn walk(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
     parts: &[Part<'_>],
     Walk {
@@ -627,7 +622,7 @@ async fn walk(
 /// network or the item does not take is skipped (`not_supported`), as a run records it.
 async fn effect_step(
     kind: &str,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
     app: &AppState,
 ) -> PlannedStep {
@@ -728,7 +723,7 @@ async fn effect_step(
 /// send could not go anyway (a run would spend the call first).
 async fn plan_send(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
     (kind, via, template, ai, buttons): (&str, Via, &str, bool, &[Button]),
     (page, dm_open): (Option<&str>, bool),

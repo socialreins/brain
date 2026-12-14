@@ -28,13 +28,13 @@ use std::{
 };
 
 use chrono::{DateTime, Duration, FixedOffset, Utc};
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, EntityTrait, Statement, Value as Param};
+use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, Value as Param};
 use serde_json::Value;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use crate::{
-    models::{social_accounts, InboxItem},
+    models::{InboxItem, SocialAccount},
     state::AppState,
 };
 
@@ -202,7 +202,7 @@ async fn known(
 /// goes on with what it has.
 async fn failed(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     section: &str,
     e: &InboxError,
 ) -> Result<bool, DbErr> {
@@ -240,7 +240,7 @@ async fn failed(
     Ok(*e != InboxError::ThreadsDenied || section == "probe")
 }
 
-fn denied(account: &social_accounts::Model, key: &str) -> bool {
+fn denied(account: &SocialAccount, key: &str) -> bool {
     account.meta[key].as_bool() == Some(true)
 }
 
@@ -250,7 +250,7 @@ fn denied(account: &social_accounts::Model, key: &str) -> bool {
 /// window, not the last 2 days.
 pub async fn read(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     (first, full): (bool, bool),
 ) -> Result<(Vec<InboxItem>, Vec<String>), DbErr> {
     let Some(token) = inbox::secret(app, account) else {
@@ -411,7 +411,7 @@ pub async fn read(
 /// answer, as the fast pass gives them.
 pub async fn older(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     skip: &[String],
 ) -> Result<Vec<InboxItem>, DbErr> {
     if denied(account, "replies_denied") {
@@ -479,7 +479,7 @@ pub async fn older(
 /// answer. A reply that is also a mention is a `comment` (replies are read first).
 async fn store(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     found: Found,
     first: bool,
 ) -> Result<Vec<InboxItem>, DbErr> {
@@ -493,7 +493,7 @@ async fn store(
     let old = Utc::now() - Duration::hours(AUTOMATE_WITHIN_HOURS);
     let mut fresh = Vec::new();
     for f in items.into_iter().filter(|f| !held.contains(&f.remote_id)) {
-        let stale = first || f.at < old || f.at < account.created_at;
+        let stale = first || f.at < old || f.at < crate::models::chrono_of(account.created_at);
         if let Some(item) =
             inbox::store_with(&app.db, account, f, (false, stale), app.billing_enabled).await?
         {
@@ -519,7 +519,7 @@ async fn store(
 /// picture, link and time by its id. At most `inbox::CAPTIONS_A_ROUND` posts a pass; a read that
 /// fails is recorded and tried again later. Our own posts with media are read as well, for the
 /// picture Threads shows for them.
-pub async fn captions(app: &AppState, account: &social_accounts::Model) -> Result<usize, DbErr> {
+pub async fn captions(app: &AppState, account: &SocialAccount) -> Result<usize, DbErr> {
     let Some(token) = inbox::secret(app, account) else {
         return Ok(0);
     };
@@ -571,7 +571,7 @@ fn caption(v: &Value) -> inbox::Caption {
 
 /// Runs the automations of the items a pass found, in the background, so a reply goes out after
 /// about 30 seconds without holding up the next account (nor this slot).
-fn hand_on(app: &AppState, account: &social_accounts::Model, items: Vec<InboxItem>) {
+fn hand_on(app: &AppState, account: &SocialAccount, items: Vec<InboxItem>) {
     let (app, account) = (app.clone(), account.clone());
     crate::http::task::spawn(async move {
         for item in items {
@@ -589,6 +589,10 @@ fn hand_on(app: &AppState, account: &social_accounts::Model, items: Vec<InboxIte
 /// account whose token was refused in the last hour, or that was rate limited in the last
 /// minutes, waits.
 pub async fn tick(app: &AppState) -> Result<(), DbErr> {
+    app.within(tick_in_scope(app)).await
+}
+
+async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
     let deadline = Instant::now() + TICK_BUDGET;
     while round(app).await? == READ_CHUNK as usize && Instant::now() < deadline {}
     Ok(())
@@ -628,7 +632,7 @@ async fn round(app: &AppState) -> Result<usize, DbErr> {
             let Ok(_slot) = SLOTS.acquire().await else {
                 return;
             };
-            let account = match social_accounts::Entity::find_by_id(id).one(&app.db).await {
+            let account = match SocialAccount::find(id).await.map_err(crate::models::db_err) {
                 Ok(Some(a)) => a,
                 Ok(None) => return,
                 Err(e) => return tracing::error!(error = %e, account = %id, "threads read failed"),
@@ -700,7 +704,7 @@ pub fn users_in(body: &Value) -> Vec<String> {
 /// A public reply under `item` as `account`, once; the id of the reply.
 pub async fn send(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
     text: &str,
 ) -> Result<String, InboxError> {
@@ -754,7 +758,7 @@ fn reply_error(e: PostError) -> InboxError {
 /// cannot like, repost, follow, mute or block on Threads. The id of nothing: `Ok(None)`.
 pub async fn perform(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
     hide: Option<bool>,
 ) -> Result<Option<String>, InboxError> {
@@ -795,7 +799,7 @@ pub struct Above {
 /// `CONTEXT_LEVELS`; `true` when the chain was cut. A mention that is no reply has none.
 pub async fn above(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
 ) -> Result<(Vec<Above>, bool), InboxError> {
     let Some(token) = inbox::secret(app, account) else {

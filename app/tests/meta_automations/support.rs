@@ -5,7 +5,7 @@ use std::sync::{
     Arc, Mutex,
 };
 
-use app::{config::Config, connect, models::social_accounts, state::AppState};
+use app::{config::Config, connect, state::AppState};
 
 use app::services::connectors::{bluesky::Author, meta::Meta};
 
@@ -19,7 +19,7 @@ use axum::{
 };
 use axum_test::TestServer;
 use chrono::{Duration, Utc};
-use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, Statement};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use serde_json::{json, Value};
 use socialreins_core::token;
 use uuid::Uuid;
@@ -132,7 +132,7 @@ pub struct Env {
     pub state: AppState,
     pub cookie: String,
     pub mock: Arc<Mock>,
-    pub account: social_accounts::Model,
+    pub account: app::models::SocialAccount,
     pub team: Uuid,
 }
 
@@ -236,7 +236,7 @@ pub async fn new_account(
     team: Uuid,
     provider: &str,
     external: &str,
-) -> social_accounts::Model {
+) -> app::models::SocialAccount {
     let id = Uuid::now_v7();
     db.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
@@ -254,11 +254,7 @@ pub async fn new_account(
     ))
     .await
     .unwrap();
-    social_accounts::Entity::find_by_id(id)
-        .one(db)
-        .await
-        .unwrap()
-        .unwrap()
+    crate::entities::account(db, id).await
 }
 
 impl Env {
@@ -389,7 +385,7 @@ impl Env {
     /// it, as a webhook does.
     pub async fn item_on(
         &self,
-        account: &social_accounts::Model,
+        account: &app::models::SocialAccount,
         author: &str,
         text: &str,
         post: &str,
@@ -418,7 +414,7 @@ impl Env {
     /// Stores a DM for `account` on `age_minutes` and runs no automation.
     pub async fn store_dm(
         &self,
-        account: &social_accounts::Model,
+        account: &app::models::SocialAccount,
         author: &str,
         text: &str,
         age_minutes: i64,
@@ -439,7 +435,7 @@ impl Env {
 
     async fn stored(
         &self,
-        account: &social_accounts::Model,
+        account: &app::models::SocialAccount,
         sent: Sent<'_>,
     ) -> app::models::InboxItem {
         // Graph ids are digits and underscores.

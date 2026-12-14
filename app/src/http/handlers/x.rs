@@ -17,11 +17,11 @@ use axum::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{DateTime, Duration, Utc};
-use sea_orm::{ActiveValue::Set, ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
+use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
 use socialreins_core::{oauth::pkce_challenge, token};
 use uuid::Uuid;
 
-use crate::http::handlers::connections::save_account;
+use crate::http::handlers::connections::{save_account, AccountColumn, NewAccount};
 use crate::http::handlers::{teams::InTeam, waitlist::Reply};
 use crate::http::requests::x::Start;
 use crate::services::connectors::{
@@ -29,7 +29,7 @@ use crate::services::connectors::{
     x::{Profile, Token},
 };
 use crate::services::oauth::{self, Callback};
-use crate::{models::social_accounts, state::AppState};
+use crate::{models::SocialAccount, state::AppState};
 
 const PROVIDER: &str = "x";
 /// An access token with less than this left is renewed before a call. One post can take up to
@@ -153,33 +153,29 @@ pub async fn callback(
         meta["plan"] = plan.into();
     }
     let name = me.name.filter(|n| !n.trim().is_empty());
-    let row = social_accounts::ActiveModel {
-        id: Set(new_id),
-        team_id: Set(team_id),
-        provider: Set(PROVIDER.into()),
-        external_id: Set(me.id),
-        handle: Set(Some(me.username)),
-        display_name: Set(name),
-        avatar_url: Set(me.profile_image_url),
-        access_token: Set(app.cipher.encrypt(token.access_token.as_bytes())),
-        token_expires_at: Set(Some(now + Duration::seconds(token.expires_in))),
-        meta: Set(meta),
-        dm_access: Set(false),
-        inbox_error_at: Set(None),
-        created_by: Set(Some(user_id)),
-        created_at: Set(now),
-        updated_at: Set(now),
-        ..Default::default()
+    let row = NewAccount {
+        id: new_id,
+        team_id,
+        provider: PROVIDER.into(),
+        external_id: me.id,
+        handle: Some(me.username),
+        display_name: name,
+        avatar_url: me.profile_image_url,
+        access_token: app.cipher.encrypt(token.access_token.as_bytes()),
+        token_expires_at: Some(now + Duration::seconds(token.expires_in)),
+        meta,
+        dm_access: false,
+        created_by: Some(user_id),
     };
     // A reconnect keeps the row and takes the new tokens and profile, and clears the flag.
     let refresh = [
-        social_accounts::Column::Handle,
-        social_accounts::Column::DisplayName,
-        social_accounts::Column::AvatarUrl,
-        social_accounts::Column::AccessToken,
-        social_accounts::Column::TokenExpiresAt,
-        social_accounts::Column::Meta,
-        social_accounts::Column::UpdatedAt,
+        AccountColumn::Handle,
+        AccountColumn::DisplayName,
+        AccountColumn::AvatarUrl,
+        AccountColumn::AccessToken,
+        AccountColumn::TokenExpiresAt,
+        AccountColumn::Meta,
+        AccountColumn::UpdatedAt,
     ];
     if let Err(e) = save_account(&app, (team_id, new_id), row, refresh).await {
         if crate::services::billing::is_account_limit(&e) {
@@ -205,10 +201,7 @@ fn db_failed(e: DbErr) -> PostError {
 /// to renew, is `Reconnect`. It always reads the row under its lock rather than trusting
 /// `account`, which may be older than a renewal: a thread or a take down calls this again
 /// before each part, so a long run never reuses a token that ran out.
-pub async fn fresh_token(
-    app: &AppState,
-    account: &social_accounts::Model,
-) -> Result<String, PostError> {
+pub async fn fresh_token(app: &AppState, account: &SocialAccount) -> Result<String, PostError> {
     renew(app, account.id, RENEW_WITHIN).await.map(|r| r.0)
 }
 

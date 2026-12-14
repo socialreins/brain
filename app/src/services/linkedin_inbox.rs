@@ -18,11 +18,11 @@
 //! `DAILY_CALLS`, counted in `meta.linkedin_inbox`. A first read stores what it finds as already
 //! automated. A failed round waits for the next interval and is never retried.
 use chrono::DateTime;
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, EntityTrait, Statement, Value};
+use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
 use uuid::Uuid;
 
 use crate::{
-    models::{social_accounts, InboxItem},
+    models::{InboxItem, SocialAccount},
     state::AppState,
 };
 
@@ -95,7 +95,7 @@ pub fn organization(meta: &serde_json::Value) -> Option<&str> {
         .filter(|o| o.starts_with("urn:li:organization:") && o.len() > 20)
 }
 
-pub fn capability(app: &AppState, account: &social_accounts::Model) -> Capability {
+pub fn capability(app: &AppState, account: &SocialAccount) -> Capability {
     capability_of(app.linkedin.community_api, &account.meta)
 }
 
@@ -147,10 +147,7 @@ fn refused(e: PostError) -> InboxError {
 }
 
 /// What a write needs: a ready Page, its token and a call left today. The Page's urn and token.
-async fn writable(
-    app: &AppState,
-    account: &social_accounts::Model,
-) -> Result<(String, String), InboxError> {
+async fn writable(app: &AppState, account: &SocialAccount) -> Result<(String, String), InboxError> {
     match capability(app, account) {
         Capability::Ready => {}
         c => return Err(InboxError::Invalid(c.code())),
@@ -174,7 +171,7 @@ async fn writable(
 /// Answers a comment as the Page, once (`w_organization_social_feed`). The id of what went out.
 pub async fn send(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
     text: &str,
 ) -> Result<String, InboxError> {
@@ -196,7 +193,7 @@ pub async fn send(
 /// Likes a comment as the Page, once.
 pub async fn like(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
 ) -> Result<(), InboxError> {
     if item.kind != "comment" {
@@ -235,7 +232,10 @@ fn fresh_of(post: &str, c: &Comment) -> Option<Fresh> {
 
 /// Reads the comments of one Page's newest posts.
 async fn poll(app: &AppState, id: Uuid) -> Result<(), DbErr> {
-    let Some(account) = social_accounts::Entity::find_by_id(id).one(&app.db).await? else {
+    let Some(account) = SocialAccount::find(id)
+        .await
+        .map_err(crate::models::db_err)?
+    else {
         return Ok(());
     };
     let (Capability::Ready, Some(own), Some(token)) = (
@@ -323,7 +323,7 @@ async fn poll(app: &AppState, id: Uuid) -> Result<(), DbErr> {
 /// already, so this only runs for a post that is not ours (a comment read on an older post whose
 /// target was removed): LinkedIn gives no picture here, so there is nothing to read for ours. At most `inbox::CAPTIONS_A_ROUND` posts a pass; a failed read is recorded
 /// and tried again later.
-pub async fn captions(app: &AppState, account: &social_accounts::Model) -> Result<usize, DbErr> {
+pub async fn captions(app: &AppState, account: &SocialAccount) -> Result<usize, DbErr> {
     let Some(token) = inbox::secret(app, account) else {
         return Ok(0);
     };
@@ -361,6 +361,10 @@ pub async fn captions(app: &AppState, account: &social_accounts::Model) -> Resul
 
 /// Reads the Pages that are due. Does nothing until the capability is on.
 pub async fn tick(app: &AppState) -> Result<(), DbErr> {
+    app.within(tick_in_scope(app)).await
+}
+
+async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
     if !app.linkedin.community_api {
         return Ok(());
     }

@@ -25,14 +25,13 @@ use std::{
 };
 
 use chrono::{DateTime, Duration, FixedOffset, Utc};
-use sea_orm::ColumnTrait;
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter, Statement};
+use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
 use serde_json::Value;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use crate::{
-    models::{social_accounts, InboxItem},
+    models::{InboxItem, SocialAccount},
     state::AppState,
 };
 
@@ -571,7 +570,7 @@ pub fn reads(entry: &Value) -> Vec<Read> {
 }
 
 /// What `ingest` stored, for `follow_up`.
-pub type Stored = Vec<(social_accounts::Model, InboxItem)>;
+pub type Stored = Vec<(SocialAccount, InboxItem)>;
 
 /// Stores what a signed delivery holds for every connected account it names, in any team, and
 /// pushes the accounts and new items to `fresh` for `follow_up`. Unknown accounts, items already
@@ -596,11 +595,12 @@ pub async fn ingest(app: &AppState, payload: &Value, fresh: &mut Stored) -> Resu
         if found.is_empty() && reacted.is_empty() && read.is_empty() && sent.is_empty() {
             continue;
         }
-        let accounts = social_accounts::Entity::find()
-            .filter(social_accounts::Column::Provider.eq(provider))
-            .filter(social_accounts::Column::ExternalId.eq(id))
-            .all(&app.db)
-            .await?;
+        let accounts = SocialAccount::query()
+            .filter(SocialAccount::provider.eq(provider))
+            .filter(SocialAccount::external_id.eq(id))
+            .get()
+            .await
+            .map_err(crate::models::db_err)?;
         for account in accounts {
             for event in &found {
                 if is_ours(app, &account, event).await? {
@@ -639,7 +639,7 @@ pub async fn ingest(app: &AppState, payload: &Value, fresh: &mut Stored) -> Resu
 /// item they sent this account, so a reader can say who reacted.
 pub(crate) async fn record_reaction(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     r: &Reacted,
 ) -> Result<(), DbErr> {
     if r.removed() {
@@ -692,11 +692,7 @@ pub(crate) async fn record_reaction(
 /// DM item of that conversation, so the item read can say whether our last reply was seen. It
 /// only moves forward (a late delivery changes nothing), and a conversation the inbox does not
 /// hold is left alone: a read never makes an item.
-async fn record_read(
-    app: &AppState,
-    account: &social_accounts::Model,
-    r: &Read,
-) -> Result<(), DbErr> {
+async fn record_read(app: &AppState, account: &SocialAccount, r: &Read) -> Result<(), DbErr> {
     let at = match (r.at, r.mid.as_deref()) {
         (Some(at), _) => at,
         (None, Some(mid)) => {
@@ -729,11 +725,7 @@ async fn record_read(
 /// Whether a comment is one the account itself wrote. Instagram may name the commenter by an
 /// id other than the entry's, so the username is compared with the account's handle too, and
 /// the ids of replies we sent are remembered.
-async fn is_ours(
-    app: &AppState,
-    account: &social_accounts::Model,
-    event: &Fresh,
-) -> Result<bool, DbErr> {
+async fn is_ours(app: &AppState, account: &SocialAccount, event: &Fresh) -> Result<bool, DbErr> {
     if event.kind != "comment" {
         return Ok(false);
     }
@@ -761,7 +753,7 @@ fn sql(sql: &str, values: Vec<sea_orm::Value>) -> Statement {
 
 /// After the webhook answered: fills in each new item, then runs automations on it.
 /// Failures are logged; nothing here sends twice.
-pub async fn follow_up(app: &AppState, fresh: Vec<(social_accounts::Model, InboxItem)>) {
+pub async fn follow_up(app: &AppState, fresh: Vec<(SocialAccount, InboxItem)>) {
     for (account, item) in fresh {
         if let Err(e) = enrich_and_run(app, &account, item).await {
             tracing::error!(error = %e, account = %account.id, "meta inbox follow-up failed");
@@ -771,7 +763,7 @@ pub async fn follow_up(app: &AppState, fresh: Vec<(social_accounts::Model, Inbox
 
 pub(crate) async fn enrich_and_run(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     mut item: InboxItem,
 ) -> Result<(), DbErr> {
     let instagram = account.provider == "instagram";
@@ -878,7 +870,7 @@ async fn last_message(
 /// stored at all.
 pub async fn dm_refusal(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
 ) -> Result<Option<&'static str>, DbErr> {
     let Some(last) = last_message(app, account.id, &item.author_id).await? else {
@@ -984,7 +976,7 @@ pub fn valid_emoji(emoji: &str) -> bool {
 /// keeps it on the item. The inner `Err` says why nothing was done.
 pub async fn react(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
     emoji: Option<&str>,
 ) -> Result<Result<(), InboxError>, DbErr> {
@@ -1026,7 +1018,7 @@ pub async fn react(
 /// `done`). The inner `Err` says why nothing was done.
 pub async fn moderate(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
     action: Moderate,
 ) -> Result<Result<(), InboxError>, DbErr> {
@@ -1075,7 +1067,7 @@ pub async fn moderate(
 /// cannot be told (not a comment of Meta's, a dead token, Meta out of reach).
 pub async fn still_there(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
 ) -> Option<bool> {
     let meta = matches!(item.platform.as_str(), "facebook" | "instagram");
@@ -1112,11 +1104,7 @@ pub async fn settle_gone(app: &AppState, item: &InboxItem) -> Result<(), DbErr> 
 }
 
 /// A token Meta refused: the account needs connecting again, which Home and Accounts then say.
-pub async fn flag_reconnect_if_dead(
-    app: &AppState,
-    account: &social_accounts::Model,
-    e: &InboxError,
-) {
+pub async fn flag_reconnect_if_dead(app: &AppState, account: &SocialAccount, e: &InboxError) {
     if matches!(e, InboxError::MetaReconnect) {
         crate::jobs::expiry::flag_reconnect(&app.db, account.id).await;
     }
@@ -1602,7 +1590,7 @@ async fn conversations(
 /// the token dead flags the account for a reconnect and ends the read.
 pub async fn backfill(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     first: bool,
 ) -> Result<usize, DbErr> {
     let Some(token) = inbox::secret(app, account) else {
@@ -1678,7 +1666,7 @@ pub async fn backfill(
         // Older than the connection (nothing could have reached it), or answered by a person.
         let stale = first
             || event.at < old
-            || event.at < account.created_at
+            || event.at < crate::models::chrono_of(account.created_at)
             || answered.contains(&event.remote_id);
         // A late `stop` must not undo a newer `start` the webhook already stored.
         let opt = !newer_message(app, account, &event).await?;
@@ -1724,7 +1712,7 @@ pub async fn backfill(
 /// The picture's link is a signed one that dies in days, so brain then keeps its own copy of each
 /// (`pictures::posts`; a post whose link is already dead is read again here for a fresh one), and
 /// of the profile photos of the people who commented on a Page (`pictures::avatars`).
-pub async fn captions(app: &AppState, account: &social_accounts::Model) -> Result<usize, DbErr> {
+pub async fn captions(app: &AppState, account: &SocialAccount) -> Result<usize, DbErr> {
     let Some(token) = inbox::secret(app, account) else {
         return Ok(0);
     };
@@ -1832,7 +1820,7 @@ async fn open_posts(app: &AppState, account: Uuid) -> Result<Vec<String>, DbErr>
 /// it is under.
 async fn answered_targets(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     reply: &Fresh,
     tagged: &[String],
 ) -> Result<Vec<String>, DbErr> {
@@ -1917,7 +1905,7 @@ fn addressed<'a>(text: &str, names: impl Iterator<Item = &'a str>, at: bool) -> 
 /// webhook `mid`).
 async fn near_duplicate(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     event: &Fresh,
 ) -> Result<bool, DbErr> {
     if event.kind != "dm" {
@@ -1944,7 +1932,7 @@ async fn near_duplicate(
 /// this team, which the late `event` must not overrule. Any other newer message says nothing.
 async fn newer_message(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     event: &Fresh,
 ) -> Result<bool, DbErr> {
     if event.kind != "dm" {
@@ -1973,6 +1961,10 @@ async fn newer_message(
 /// reads them `BACKFILL_SLOTS` at a time. An account whose token is known dead, or whose read was
 /// refused in the last hour, waits.
 pub async fn tick(app: &AppState) -> Result<(), DbErr> {
+    app.within(tick_in_scope(app)).await
+}
+
+async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
     let deadline = Instant::now() + TICK_BUDGET;
     while round(app).await? == BACKFILL_CHUNK as usize && Instant::now() < deadline {}
     Ok(())
@@ -2005,9 +1997,9 @@ pub async fn refresh_team(app: &AppState, team: Uuid) -> Result<(usize, usize), 
         let id = *id;
         reads.push(crate::http::task::spawn(async move {
             let _slot = SLOTS.acquire().await.ok()?;
-            let account = social_accounts::Entity::find_by_id(id)
-                .one(&app.db)
+            let account = SocialAccount::find(id)
                 .await
+                .map_err(crate::models::db_err)
                 .ok()??;
             backfill(&app, &account, false).await.ok()
         }));
@@ -2062,7 +2054,7 @@ async fn round(app: &AppState) -> Result<usize, DbErr> {
             let Ok(_slot) = SLOTS.acquire().await else {
                 return;
             };
-            let account = match social_accounts::Entity::find_by_id(id).one(&app.db).await {
+            let account = match SocialAccount::find(id).await.map_err(crate::models::db_err) {
                 Ok(Some(a)) => a,
                 Ok(None) => return,
                 Err(e) => return tracing::error!(error = %e, account = %id, "meta backfill failed"),
@@ -2107,9 +2099,9 @@ pub async fn mark_seen(app: &AppState, item: &InboxItem) {
     if item.kind != "dm" || !matches!(item.platform.as_str(), "facebook" | "instagram") {
         return;
     }
-    let account = match social_accounts::Entity::find_by_id(item.social_account_id)
-        .one(&app.db)
+    let account = match SocialAccount::find(item.social_account_id)
         .await
+        .map_err(crate::models::db_err)
     {
         Ok(Some(account)) => account,
         Ok(None) => return,
@@ -2167,7 +2159,7 @@ pub async fn mark_seen(app: &AppState, item: &InboxItem) {
 /// rides with the reply; if one fails, nothing after it is sent. The inner `Ok` is the sent id.
 pub async fn send(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
     via: Via,
     text: &str,

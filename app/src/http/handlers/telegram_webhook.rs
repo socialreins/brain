@@ -12,14 +12,13 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
-use sea_orm::EntityTrait;
 use serde_json::Value;
 use uuid::Uuid;
 
 use crate::http::handlers::auth::internal;
 use crate::http::handlers::waitlist::error;
 use crate::services::telegram_inbox;
-use crate::{models::social_accounts, state::AppState};
+use crate::{models::SocialAccount, state::AppState};
 
 /// Largest delivery taken: Telegram sends one update, and a message is at most 4096 characters.
 pub(crate) const MAX_BODY_BYTES: usize = 128 * 1024;
@@ -36,7 +35,7 @@ pub async fn receive(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let account = match social_accounts::Entity::find_by_id(id).one(&app.db).await {
+    let account = match SocialAccount::find(id).await.map_err(crate::models::db_err) {
         Ok(Some(a)) if a.provider == "telegram" => a,
         Ok(_) => return reply(StatusCode::NOT_FOUND, "not_found"),
         Err(e) => return internal(e, "telegram webhook account"),

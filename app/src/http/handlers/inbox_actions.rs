@@ -9,9 +9,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use sea_orm::{
-    ConnectionTrait, DbBackend, EntityTrait, FromQueryResult, Statement, TransactionTrait,
-};
+use sea_orm::{ConnectionTrait, DbBackend, FromQueryResult, Statement, TransactionTrait};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -23,7 +21,7 @@ use crate::services::bluesky_actions::{self as actions, Action, Extra};
 use crate::services::connectors::bluesky::InboxError;
 use crate::services::numbered::{ItemId, ID_PARAM};
 use crate::{
-    models::{db_err, social_accounts, InboxItem, InboxReply},
+    models::{db_err, InboxItem, InboxReply, SocialAccount},
     state::AppState,
 };
 
@@ -31,17 +29,13 @@ fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()
 }
 
-async fn find(
-    app: &AppState,
-    team: Uuid,
-    id: Uuid,
-) -> Result<Option<(InboxItem, social_accounts::Model)>, sea_orm::DbErr> {
+async fn find(team: Uuid, id: Uuid) -> Result<Option<(InboxItem, SocialAccount)>, sea_orm::DbErr> {
     let Some(item) = InboxItem::of_team(team, id).await.map_err(db_err)? else {
         return Ok(None);
     };
-    let account = social_accounts::Entity::find_by_id(item.social_account_id)
-        .one(&app.db)
-        .await?;
+    let account = SocialAccount::find(item.social_account_id)
+        .await
+        .map_err(crate::models::db_err)?;
     Ok(account.map(|a| (item, a)))
 }
 
@@ -68,7 +62,7 @@ pub async fn list(
     if !app.live_limiter.hit(&app.db, t.current.0.id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
-    let (item, account) = match find(&app, t.team.id, id).await {
+    let (item, account) = match find(t.team.id, id).await {
         Ok(Some(found)) => found,
         Ok(None) => return reply(StatusCode::NOT_FOUND, "not_found"),
         Err(e) => return internal(e, "inbox item read"),
@@ -148,7 +142,7 @@ pub async fn act(
     {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_reason");
     }
-    let (item, account) = match find(&app, t.team.id, id).await {
+    let (item, account) = match find(t.team.id, id).await {
         Ok(Some(found)) => found,
         Ok(None) => return reply(StatusCode::NOT_FOUND, "not_found"),
         Err(e) => return internal(e, "inbox item read"),

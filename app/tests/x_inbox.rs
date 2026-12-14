@@ -1,6 +1,8 @@
 //! The X inbox against a mock X (no real X call): opt-in settings, the cost-aware poll (cursors,
 //! budget, credits, no retry), what is stored, replies, DMs, actions and team credits. Needs
 //! `DATABASE_URL` like the request tests.
+#[path = "support/entities.rs"]
+mod entities;
 #[path = "support/sql.rs"]
 mod sql;
 use std::sync::{
@@ -22,7 +24,7 @@ use axum::{
 };
 use axum_test::TestServer;
 use chrono::{Duration, Utc};
-use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, Statement};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use serde_json::{json, Value};
 use serial_test::serial;
 use socialreins_core::token;
@@ -909,11 +911,7 @@ async fn a_renewed_token_keeps_the_granted_scopes() {
         e.account
     ))
     .await;
-    let account = app::models::social_accounts::Entity::find_by_id(e.account)
-        .one(&e.db)
-        .await
-        .unwrap()
-        .unwrap();
+    let account = entities::account(&e.db, e.account).await;
     let token = app::http::handlers::x::fresh_token(&e.state, &account)
         .await
         .unwrap();
@@ -992,11 +990,7 @@ impl Env {
             .unwrap()
             .unwrap();
         let item = app::models::InboxItem::from_result(&row).unwrap();
-        let account = app::models::social_accounts::Entity::find_by_id(self.account)
-            .one(&self.db)
-            .await
-            .unwrap()
-            .unwrap();
+        let account = entities::account(&self.db, self.account).await;
         app::services::automations::run(&self.state, &account, &item)
             .await
             .unwrap();

@@ -21,9 +21,9 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{DateTime, FixedOffset, SecondsFormat, Utc};
 use schemars::JsonSchema;
 use sea_orm::{
-    sea_query::Query as Select, ActiveValue::Set, ColumnTrait, Condition, ConnectionTrait,
-    DatabaseConnection, DatabaseTransaction, DbBackend, DbErr, EntityTrait, PaginatorTrait,
-    QueryFilter, QueryOrder, QuerySelect, Statement, TransactionTrait,
+    ActiveValue::Set, ColumnTrait, Condition, ConnectionTrait, DatabaseConnection,
+    DatabaseTransaction, DbBackend, DbErr, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
+    QuerySelect, Statement, TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
 use socialreins_core::post;
@@ -52,7 +52,7 @@ use crate::http::resources::posts::{
 use crate::http::resources::waitlist::Error;
 use crate::models::{db_err, PostMetric};
 use crate::models::{
-    post_targets, posts, social_account_social_set as membership, social_accounts, SocialSet,
+    post_targets, posts, social_account_social_set as membership, SocialAccount, SocialSet,
 };
 use crate::services::connectors::{pinterest, tiktok};
 use crate::services::media::Probed;
@@ -383,14 +383,14 @@ async fn accounts_of(
     let found = if ids.is_empty() {
         Vec::new()
     } else {
-        social_accounts::Entity::find()
-            .filter(social_accounts::Column::Id.is_in(ids))
-            .filter(social_accounts::Column::TeamId.eq(team))
-            .all(db)
-            .await?
+        SocialAccount::query()
+            .filter(SocialAccount::id.is_in(ids.into_iter().collect::<Vec<_>>()))
+            .filter(SocialAccount::team_id.eq(team))
+            .get()
+            .await
+            .map_err(db_err)?
     };
-    let by_id: HashMap<Uuid, social_accounts::Model> =
-        found.into_iter().map(|s| (s.id, s)).collect();
+    let by_id: HashMap<Uuid, SocialAccount> = found.into_iter().map(|s| (s.id, s)).collect();
     let entry = |platform: &str, id: Option<Uuid>, target_id, status: &str| {
         let s = id.and_then(|i| by_id.get(&i));
         PostAccount {
@@ -605,7 +605,6 @@ fn rule_problems(input: &PostInput, base: &str) -> Vec<Problem> {
 /// Checks a post body for saving: platform rules, then a live set of the team the caller may
 /// write to. Answers that set's id.
 async fn checked(
-    db: &impl ConnectionTrait,
     a: &Actor,
     input: &PostInput,
     base: &str,
@@ -617,7 +616,7 @@ async fn checked(
         Ok(set) => set,
         Err(res) => return Ok(Err(res)),
     };
-    Ok(match account_problem(db, a.team.id, set, input).await? {
+    Ok(match account_problem(a.team.id, set, input).await? {
         Some(p) => Err(refusal(&input.platform, &p)),
         None => Ok(set),
     })
@@ -721,10 +720,10 @@ async fn preflight(
     if let Some(p) = media_problems(&d, &probed, app.media.max_bytes as u64).first() {
         return Ok(Some(refusal(d.platform, p)));
     }
-    if let Some(p) = x_short(app, a, set, &d, only).await? {
+    if let Some(p) = x_short(a, set, &d, only).await? {
         return Ok(Some(refusal("x", &p)));
     }
-    if let Some(p) = pinterest_board(app, a, set, &d, only).await? {
+    if let Some(p) = pinterest_board(a, set, &d, only).await? {
         return Ok(Some(refusal("pinterest", &p)));
     }
     Ok(match tiktok_level(&d) {
@@ -748,7 +747,7 @@ async fn tiktok_offered(
     level: &str,
     only: Option<&[Uuid]>,
 ) -> Result<Option<Problem>, DbErr> {
-    let accounts = set_accounts(app, a, set, "tiktok", only).await?;
+    let accounts = set_accounts(a, set, "tiktok", only).await?;
     let asked: Vec<_> = accounts
         .iter()
         .map(|account| {
@@ -789,34 +788,28 @@ async fn tiktok_offered(
 
 /// The team's `provider` accounts in `set` (of `only`, when given), by id.
 async fn set_accounts(
-    app: &AppState,
     a: &Actor,
     set: Uuid,
     provider: &str,
     only: Option<&[Uuid]>,
-) -> Result<Vec<social_accounts::Model>, DbErr> {
-    let in_set = Select::select()
-        .column(membership::Column::SocialAccountId)
-        .from(membership::Entity)
-        .and_where(membership::Column::SocialSetId.eq(set))
-        .to_owned();
-    let mut sel = social_accounts::Entity::find()
-        .filter(social_accounts::Column::TeamId.eq(a.team.id))
-        .filter(social_accounts::Column::Provider.eq(provider))
-        .filter(social_accounts::Column::Id.in_subquery(in_set));
+) -> Result<Vec<SocialAccount>, DbErr> {
+    let mut sel = SocialAccount::query()
+        .filter(SocialAccount::team_id.eq(a.team.id))
+        .filter(SocialAccount::provider.eq(provider))
+        .filter(SocialAccount::in_set(set));
     if let Some(ids) = only {
-        sel = sel.filter(social_accounts::Column::Id.is_in(ids.iter().copied()));
+        sel = sel.filter(SocialAccount::id.is_in(ids.to_vec()));
     }
-    sel.order_by_asc(social_accounts::Column::Id)
-        .all(&app.db)
+    sel.order_by(SocialAccount::id.asc())
+        .get()
         .await
+        .map_err(db_err)
 }
 
 /// The problem when an X post's text, or a thread part's, is over `X_MAX_WEIGHT` and an X account
 /// of `set` (of `only`, when given) has no long posts (`x::x_long_posts`: the user's plan setting, else what X
 /// reported at connect or at the next token renewal), naming the first such account; or `set` has none.
 async fn x_short(
-    app: &AppState,
     a: &Actor,
     set: Uuid,
     d: &Draft<'_>,
@@ -829,7 +822,7 @@ async fn x_short(
     let Some(over) = post::check_x_short(bodies) else {
         return Ok(None);
     };
-    let accounts = set_accounts(app, a, set, "x", only).await?;
+    let accounts = set_accounts(a, set, "x", only).await?;
     // Without an X account nothing says long posts are allowed, so 280 holds.
     if accounts.is_empty() {
         return Ok(Some(over.into()));
@@ -858,7 +851,6 @@ async fn x_short(
 /// when given) has no default board, naming the first such account. No call: the default is kept
 /// on the account.
 async fn pinterest_board(
-    app: &AppState,
     a: &Actor,
     set: Uuid,
     d: &Draft<'_>,
@@ -871,7 +863,7 @@ async fn pinterest_board(
     if d.platform != "pinterest" || named {
         return Ok(None);
     }
-    let accounts = set_accounts(app, a, set, "pinterest", only).await?;
+    let accounts = set_accounts(a, set, "pinterest", only).await?;
     let missing = accounts
         .iter()
         .find(|acc| acc.meta["default_board_id"].as_str().is_none());
@@ -896,7 +888,7 @@ async fn checked_fully(
     a: &Actor,
     input: &PostInput,
 ) -> Result<Result<Uuid, Response>, DbErr> {
-    let set = match checked(&app.db, a, input, &app.short_link_base).await? {
+    let set = match checked(a, input, &app.short_link_base).await? {
         Ok(set) => set,
         Err(res) => return Ok(Err(res)),
     };
@@ -1068,7 +1060,6 @@ fn stored_accounts(input: &PostInput) -> Option<serde_json::Value> {
 /// The problem with a post's `account_ids`: one that is not the team's account of the post's
 /// platform in `set`.
 async fn account_problem(
-    db: &impl ConnectionTrait,
     team: Uuid,
     set: Uuid,
     input: &PostInput,
@@ -1076,7 +1067,7 @@ async fn account_problem(
     let Some(ids) = input.chosen() else {
         return Ok(None);
     };
-    let found = accounts_in(db, team, set).await?;
+    let found = accounts_in(team, set).await?;
     let fits = |id: &Uuid| found.iter().any(|(p, a)| a == id && *p == input.platform);
     let bad = ids.iter().find(|id| !fits(id));
     if bad.is_some() {
@@ -1356,7 +1347,7 @@ async fn examine(
         .collect();
     for c in &mut checks {
         c.rules
-            .extend(account_problem(&app.db, a.team.id, set, &c.input).await?);
+            .extend(account_problem(a.team.id, set, &c.input).await?);
         c.rules
             .extend(upload_problem(app, &app.db, a, &c.input).await?);
     }
@@ -1400,11 +1391,11 @@ async fn examine(
         }
         if c.account.is_none() && !has(c, "body") && !has(c, "thread") {
             let d = Draft::from(&c.input);
-            c.account = x_short(app, a, set, &d, only.as_deref()).await?;
+            c.account = x_short(a, set, &d, only.as_deref()).await?;
         }
         if c.account.is_none() && !has(c, "pinterest") {
             let d = Draft::from(&c.input);
-            c.account = pinterest_board(app, a, set, &d, only.as_deref()).await?;
+            c.account = pinterest_board(a, set, &d, only.as_deref()).await?;
         }
     }
     Ok(checks)
@@ -1424,26 +1415,17 @@ fn first_refusal(checks: &[Check]) -> Option<Response> {
 }
 
 /// The provider and id of the team's accounts in `set`.
-pub(crate) async fn accounts_in(
-    db: &impl ConnectionTrait,
-    team: Uuid,
-    set: Uuid,
-) -> Result<Vec<(String, Uuid)>, DbErr> {
-    let in_set = Select::select()
-        .column(membership::Column::SocialAccountId)
-        .from(membership::Entity)
-        .and_where(membership::Column::SocialSetId.eq(set))
-        .to_owned();
-    social_accounts::Entity::find()
-        .select_only()
-        .column(social_accounts::Column::Provider)
-        .column(social_accounts::Column::Id)
-        .filter(social_accounts::Column::TeamId.eq(team))
-        .filter(social_accounts::Column::Id.in_subquery(in_set))
-        .order_by_asc(social_accounts::Column::Id)
-        .into_tuple()
-        .all(db)
+pub(crate) async fn accounts_in(team: Uuid, set: Uuid) -> Result<Vec<(String, Uuid)>, DbErr> {
+    Ok(SocialAccount::query()
+        .filter(SocialAccount::team_id.eq(team))
+        .filter(SocialAccount::in_set(set))
+        .order_by(SocialAccount::id.asc())
+        .get()
         .await
+        .map_err(db_err)?
+        .into_iter()
+        .map(|a| (a.provider, a.id))
+        .collect())
 }
 
 /// `insert` for each of `inputs`, in order; a group's refusal names its platform. The caller
@@ -1489,7 +1471,7 @@ async fn report(
         }
     }
     txn.rollback().await?;
-    let accounts = accounts_in(&app.db, a.team.id, set).await?;
+    let accounts = accounts_in(a.team.id, set).await?;
     let platforms: Vec<PlatformReport> = checks.iter().map(|c| c.report(&accounts)).collect();
     Ok(validation(platforms, problems))
 }
@@ -1630,7 +1612,7 @@ async fn insert(
     input: &PostInput,
     group_id: Option<Uuid>,
 ) -> Result<Result<posts::Model, Response>, DbErr> {
-    let set = match checked(txn, a, input, &app.short_link_base).await? {
+    let set = match checked(a, input, &app.short_link_base).await? {
         Ok(set) => set,
         Err(res) => return Ok(Err(res)),
     };
@@ -1806,7 +1788,7 @@ pub(crate) async fn create_group_guarded(
         }
         let chosen = match input.account_ids.as_ref().filter(|ids| !ids.is_empty()) {
             Some(ids) => {
-                let found = accounts_in(&app.db, a.team.id, set).await?;
+                let found = accounts_in(a.team.id, set).await?;
                 let of = |id: &Uuid| {
                     found
                         .iter()
@@ -1825,7 +1807,7 @@ pub(crate) async fn create_group_guarded(
             (Some(p), _) => p.clone(),
             (None, Some(c)) => c.iter().map(|(p, _)| p.clone()).collect(),
             // Only platforms brain publishes to, so an account connected early breaks nothing.
-            (None, None) => connected_platforms(&app.db, a.team.id, set)
+            (None, None) => connected_platforms(a.team.id, set)
                 .await?
                 .into_iter()
                 .filter(|p| publish::publisher(app, p).is_some())
@@ -1951,7 +1933,7 @@ pub(crate) async fn create_group_guarded(
         };
         txn.commit().await?;
         let skipped = if valid.len() < checks.len() {
-            let accounts = accounts_in(&app.db, a.team.id, set).await?;
+            let accounts = accounts_in(a.team.id, set).await?;
             let left_out = checks.iter().filter(|c| !c.ok());
             left_out.map(|c| c.report(&accounts)).collect()
         } else {
@@ -1976,19 +1958,14 @@ async fn group_json(
     let mut expected_targets = 0;
     for p in &posts {
         expected_targets += if p.targets.is_empty() {
-            let in_set = Select::select()
-                .column(membership::Column::SocialAccountId)
-                .from(membership::Entity)
-                .and_where(membership::Column::SocialSetId.eq(p.social_set_id))
-                .to_owned();
-            let mut sel = social_accounts::Entity::find()
-                .filter(social_accounts::Column::TeamId.eq(a.team.id))
-                .filter(social_accounts::Column::Provider.eq(&p.platform))
-                .filter(social_accounts::Column::Id.in_subquery(in_set));
+            let mut sel = SocialAccount::query()
+                .filter(SocialAccount::team_id.eq(a.team.id))
+                .filter(SocialAccount::provider.eq(p.platform.as_str()))
+                .filter(SocialAccount::in_set(p.social_set_id));
             if let Some(ids) = &p.account_ids {
-                sel = sel.filter(social_accounts::Column::Id.is_in(ids.iter().copied()));
+                sel = sel.filter(SocialAccount::id.is_in(ids.to_vec()));
             }
-            sel.count(db).await?
+            sel.count().await.map_err(db_err)?
         } else {
             p.targets.len() as u64
         };
@@ -2044,26 +2021,19 @@ pub async fn show_group(
 }
 
 /// The platforms of the team's accounts in `set`, by name.
-async fn connected_platforms(
-    db: &impl ConnectionTrait,
-    team: Uuid,
-    set: Uuid,
-) -> Result<Vec<String>, DbErr> {
-    let in_set = Select::select()
-        .column(membership::Column::SocialAccountId)
-        .from(membership::Entity)
-        .and_where(membership::Column::SocialSetId.eq(set))
-        .to_owned();
-    social_accounts::Entity::find()
-        .select_only()
-        .column(social_accounts::Column::Provider)
-        .distinct()
-        .filter(social_accounts::Column::TeamId.eq(team))
-        .filter(social_accounts::Column::Id.in_subquery(in_set))
-        .order_by_asc(social_accounts::Column::Provider)
-        .into_tuple()
-        .all(db)
+async fn connected_platforms(team: Uuid, set: Uuid) -> Result<Vec<String>, DbErr> {
+    let mut platforms: Vec<String> = SocialAccount::query()
+        .filter(SocialAccount::team_id.eq(team))
+        .filter(SocialAccount::in_set(set))
+        .get()
         .await
+        .map_err(db_err)?
+        .into_iter()
+        .map(|a| a.provider)
+        .collect();
+    platforms.sort();
+    platforms.dedup();
+    Ok(platforms)
 }
 
 /// An error answer with `"platform"` added to its JSON body.
@@ -2125,7 +2095,7 @@ pub async fn update_post(app: &AppState, a: &Actor, id: Uuid, mut input: PostInp
                 .clone()
                 .and_then(|v| serde_json::from_value(v).ok());
             let set = input.social_set_id.unwrap_or(found.social_set_id);
-            let live = accounts_in(&app.db, a.team.id, set).await?;
+            let live = accounts_in(a.team.id, set).await?;
             let fits = |id: &Uuid| live.iter().any(|(p, l)| l == id && *p == input.platform);
             input.account_ids = Some(stored.map(|ids| ids.into_iter().filter(fits).collect()));
         }

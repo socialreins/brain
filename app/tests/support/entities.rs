@@ -231,3 +231,111 @@ pub mod inbox_items {
 
     impl ActiveModelBehavior for ActiveModel {}
 }
+
+pub mod social_accounts {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "social_accounts")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: Uuid,
+        pub team_id: Uuid,
+        /// `bluesky`, later `facebook`, `instagram`, `threads`, `linkedin`, `x`, ...
+        #[sea_orm(column_type = "Text")]
+        pub provider: String,
+        /// The platform's id for the account, e.g. a Bluesky DID.
+        #[sea_orm(column_type = "Text")]
+        pub external_id: String,
+        #[sea_orm(column_type = "Text", nullable)]
+        pub handle: Option<String>,
+        #[sea_orm(column_type = "Text", nullable)]
+        pub display_name: Option<String>,
+        #[sea_orm(column_type = "Text", nullable)]
+        pub avatar_url: Option<String>,
+        /// Sealed by `socialreins_core::crypto::Cipher`. Never log it or send it to a client.
+        pub access_token: Vec<u8>,
+        pub token_expires_at: Option<DateTimeWithTimeZone>,
+        #[sea_orm(column_type = "JsonBinary")]
+        pub meta: Json,
+        /// The app password may read and send DMs (Bluesky: "Allow access to your direct messages").
+        pub dm_access: bool,
+        /// The composer ticks the account for a new post (`PUT /connections/{id}/default`).
+        pub post_by_default: bool,
+        /// Ingest cursors: the newest notification and DM already read.
+        pub notifications_seen_at: Option<DateTimeWithTimeZone>,
+        pub messages_seen_at: Option<DateTimeWithTimeZone>,
+        /// The platform refused the stored password at ingest; ingest pauses for an hour.
+        pub inbox_error_at: Option<DateTimeWithTimeZone>,
+        pub created_by: Option<Uuid>,
+        pub created_at: DateTimeWithTimeZone,
+        pub updated_at: DateTimeWithTimeZone,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+/// The stored account `id`, as the model the application passes around.
+pub async fn account(
+    db: &sea_orm::DatabaseConnection,
+    id: uuid::Uuid,
+) -> app::models::SocialAccount {
+    use sea_orm::ConnectionTrait;
+    let row = db
+        .query_one_raw(sea_orm::Statement::from_sql_and_values(
+            sea_orm::DbBackend::Postgres,
+            "SELECT * FROM social_accounts WHERE id = $1",
+            [id.into()],
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    app::models::SocialAccount::from_result(&row).unwrap()
+}
+
+/// The team's first account of `provider`, as the model the application passes around.
+pub async fn account_of(
+    db: &sea_orm::DatabaseConnection,
+    team: uuid::Uuid,
+    provider: &str,
+) -> app::models::SocialAccount {
+    use sea_orm::ConnectionTrait;
+    let row = db
+        .query_one_raw(sea_orm::Statement::from_sql_and_values(
+            sea_orm::DbBackend::Postgres,
+            "SELECT * FROM social_accounts WHERE team_id = $1 AND provider = $2 \
+             ORDER BY created_at, id LIMIT 1",
+            [team.into(), provider.to_owned().into()],
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    app::models::SocialAccount::from_result(&row).unwrap()
+}
+
+/// The team's account of `provider` with the platform's id `external`, as the application's model.
+pub async fn account_ext(
+    db: &sea_orm::DatabaseConnection,
+    team: uuid::Uuid,
+    (provider, external): (&str, &str),
+) -> app::models::SocialAccount {
+    use sea_orm::ConnectionTrait;
+    let row = db
+        .query_one_raw(sea_orm::Statement::from_sql_and_values(
+            sea_orm::DbBackend::Postgres,
+            "SELECT * FROM social_accounts WHERE team_id = $1 AND provider = $2 \
+             AND external_id = $3",
+            [
+                team.into(),
+                provider.to_owned().into(),
+                external.to_owned().into(),
+            ],
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    app::models::SocialAccount::from_result(&row).unwrap()
+}

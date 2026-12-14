@@ -11,13 +11,16 @@
 //! such accounts in must set `meta.expiry_notice` (`expired` or `expiring`) on them first, or
 //! their teams get a burst of mail.
 use chrono::{DateTime, Duration, Utc};
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, EntityTrait, Statement, TransactionTrait, Value};
+use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait, Value};
 use serde::Serialize;
 use socialreins_core::team::inert;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::{models::social_accounts, state::AppState};
+use crate::{
+    models::{chrono_of, SocialAccount},
+    state::AppState,
+};
 
 /// How far ahead of the end of a token that cannot renew itself the user is warned.
 pub const WARN_DAYS: i64 = 7;
@@ -42,11 +45,15 @@ fn renews_on_use(provider: &str) -> bool {
     matches!(provider, "x" | "tiktok" | "youtube" | "pinterest")
 }
 
-pub fn status(a: &social_accounts::Model, now: DateTime<Utc>) -> Status {
+pub fn status(a: &SocialAccount, now: DateTime<Utc>) -> Status {
     if a.meta["reconnect"].as_bool() == Some(true) {
         return Status::Reconnect;
     }
-    let Some(end) = a.token_expires_at.filter(|_| !renews_on_use(&a.provider)) else {
+    let Some(end) = a
+        .token_expires_at
+        .map(chrono_of)
+        .filter(|_| !renews_on_use(&a.provider))
+    else {
         return Status::Ok;
     };
     if end <= now {
@@ -104,6 +111,10 @@ fn stmt(sql: &str, values: impl IntoIterator<Item = Value>) -> Statement {
 /// until it is reconnected or renewed. One instance at a time (0 while another holds the lock).
 /// Returns how many accounts were announced.
 pub async fn notify(app: &AppState) -> Result<u64, DbErr> {
+    app.within(notify_in_scope(app)).await
+}
+
+async fn notify_in_scope(app: &AppState) -> Result<u64, DbErr> {
     let lock = app.db.begin().await?;
     let row = lock
         .query_one_raw(stmt(
@@ -118,16 +129,19 @@ pub async fn notify(app: &AppState) -> Result<u64, DbErr> {
     if !locked {
         return Ok(0);
     }
-    let rows = social_accounts::Entity::find()
-        .from_raw_sql(stmt(
+    let rows = app
+        .db
+        .query_all_raw(stmt(
             "SELECT * FROM social_accounts WHERE meta->>'reconnect' = 'true' \
              OR meta->>'expiry_notice' IS NOT NULL \
              OR (token_expires_at <= now() + make_interval(days => $1) \
                  AND provider NOT IN ('x', 'tiktok', 'youtube', 'pinterest'))",
             [(WARN_DAYS as i32).into()],
         ))
-        .all(&app.db)
-        .await?;
+        .await?
+        .iter()
+        .map(SocialAccount::from_result)
+        .collect::<Result<Vec<_>, _>>()?;
     let now = Utc::now();
     let mut done = 0;
     for a in rows {
@@ -161,7 +175,10 @@ pub async fn notify(app: &AppState) -> Result<u64, DbErr> {
         }
         // Slack and Discord channels hear of it once a day at most, whatever the mail did.
         let ends = (level == "expiring")
-            .then(|| a.token_expires_at.map(|e| e.format("%Y-%m-%d").to_string()))
+            .then(|| {
+                a.token_expires_at
+                    .map(|e| chrono_of(e).format("%Y-%m-%d").to_string())
+            })
             .flatten();
         let lean = serde_json::json!({
             "platform": a.provider,
@@ -192,7 +209,7 @@ pub async fn notify(app: &AppState) -> Result<u64, DbErr> {
 
 /// Forgets the notice so the next run tries again (nobody could be mailed) or so a renewed
 /// token starts a new cycle.
-async fn release(app: &AppState, a: &social_accounts::Model) -> Result<(), DbErr> {
+async fn release(app: &AppState, a: &SocialAccount) -> Result<(), DbErr> {
     let undo = stmt(
         "UPDATE social_accounts SET meta = meta - 'expiry_notice' \
          WHERE id = $1 AND access_token = $2",
@@ -202,11 +219,7 @@ async fn release(app: &AppState, a: &social_accounts::Model) -> Result<(), DbErr
 }
 
 /// Mails the team's owners and admins. False when no mail went out, so the claim is released.
-async fn tell_admins(
-    app: &AppState,
-    a: &social_accounts::Model,
-    level: &str,
-) -> Result<bool, DbErr> {
+async fn tell_admins(app: &AppState, a: &SocialAccount, level: &str) -> Result<bool, DbErr> {
     let to = app
         .db
         .query_all_raw(stmt(
@@ -227,12 +240,12 @@ async fn tell_admins(
         ("expiring", Some(end)) => (
             format!(
                 "Your {platform} connection ends on {}",
-                end.format("%Y-%m-%d")
+                chrono_of(end).format("%Y-%m-%d")
             ),
             format!(
                 "The {platform} account{who} on SocialReins stops working on {} and {platform} \
                  gives no way to extend it.",
-                end.format("%Y-%m-%d")
+                chrono_of(end).format("%Y-%m-%d")
             ),
         ),
         _ => (

@@ -15,8 +15,8 @@ use tokio::sync::Semaphore;
 
 use async_trait::async_trait;
 use sea_orm::{
-    sea_query::Query, ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, DbErr,
-    EntityTrait, QueryFilter, QuerySelect, Statement, TransactionTrait, Value,
+    ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, DbErr, EntityTrait, QueryFilter,
+    QuerySelect, Statement, TransactionTrait, Value,
 };
 use uuid::Uuid;
 
@@ -40,10 +40,7 @@ use crate::services::rate_limit::reserve_in;
 use crate::services::webhooks::with_event;
 use crate::{
     http::handlers::posts::ThreadPart,
-    models::{
-        db_err, post_targets, posts, social_account_social_set as membership, social_accounts,
-        SocialSet,
-    },
+    models::{db_err, post_targets, posts, SocialAccount, SocialSet},
     state::AppState,
 };
 
@@ -73,7 +70,7 @@ pub trait Publisher: Send + Sync {
     /// Publishes, as a reply when `reply` holds `(parent, root)`, and returns the post.
     async fn publish(
         &self,
-        account: &social_accounts::Model,
+        account: &SocialAccount,
         secret: &str,
         body: &str,
         media: &[Attachment],
@@ -98,20 +95,20 @@ pub trait Publisher: Send + Sync {
 
     async fn delete(
         &self,
-        account: &social_accounts::Model,
+        account: &SocialAccount,
         secret: &str,
         remote_id: &str,
     ) -> Result<(), PublishError>;
 
     /// The public link to a published post.
-    fn url(&self, account: &social_accounts::Model, remote_id: &str) -> Option<String>;
+    fn url(&self, account: &SocialAccount, remote_id: &str) -> Option<String>;
 
     /// Comments `text` on the published post as the account and returns the comment's id. Only
     /// Facebook, Instagram, LinkedIn and YouTube do (`post::validate_first_comment`). Taking the
     /// post down removes its comments, so there is no delete.
     async fn comment(
         &self,
-        _: &social_accounts::Model,
+        _: &SocialAccount,
         _: &str,
         _: &str,
         _: &str,
@@ -141,7 +138,7 @@ pub trait Publisher: Send + Sync {
     /// `publish` of one video with its cover. Only where `cover_in_publish`.
     async fn publish_with_cover(
         &self,
-        account: &social_accounts::Model,
+        account: &SocialAccount,
         secret: &str,
         body: &str,
         media: &[Attachment],
@@ -153,7 +150,7 @@ pub trait Publisher: Send + Sync {
     /// `publish` with the settings the user chose for the post. Only TikTok has any.
     async fn publish_with_tiktok(
         &self,
-        account: &social_accounts::Model,
+        account: &SocialAccount,
         secret: &str,
         body: &str,
         media: &[Attachment],
@@ -165,7 +162,7 @@ pub trait Publisher: Send + Sync {
     /// `publish` with the YouTube settings the user chose for the post. Only YouTube has any.
     async fn publish_with_youtube(
         &self,
-        account: &social_accounts::Model,
+        account: &SocialAccount,
         secret: &str,
         body: &str,
         media: &[Attachment],
@@ -177,7 +174,7 @@ pub trait Publisher: Send + Sync {
     /// `publish` with the Pinterest settings the user chose for the post. Only Pinterest has any.
     async fn publish_with_pinterest(
         &self,
-        account: &social_accounts::Model,
+        account: &SocialAccount,
         secret: &str,
         body: &str,
         media: &[Attachment],
@@ -190,7 +187,7 @@ pub trait Publisher: Send + Sync {
     /// `cover_in_publish`: Facebook and YouTube. A failure is a warning, the post stays up.
     async fn set_cover(
         &self,
-        _: &social_accounts::Model,
+        _: &SocialAccount,
         _: &str,
         _: &str,
         _: &Attachment,
@@ -201,10 +198,7 @@ pub trait Publisher: Send + Sync {
     }
 }
 
-pub(crate) fn creds<'a>(
-    account: &'a social_accounts::Model,
-    secret: &'a str,
-) -> bluesky::Creds<'a> {
+pub(crate) fn creds<'a>(account: &'a SocialAccount, secret: &'a str) -> bluesky::Creds<'a> {
     bluesky::Creds {
         pds: account.meta["pds"].as_str().unwrap_or_default(),
         did: &account.external_id,
@@ -216,7 +210,7 @@ pub(crate) fn creds<'a>(
 impl Publisher for Bluesky {
     async fn publish(
         &self,
-        account: &social_accounts::Model,
+        account: &SocialAccount,
         secret: &str,
         body: &str,
         media: &[Attachment],
@@ -252,14 +246,14 @@ impl Publisher for Bluesky {
 
     async fn delete(
         &self,
-        account: &social_accounts::Model,
+        account: &SocialAccount,
         secret: &str,
         remote_id: &str,
     ) -> Result<(), PublishError> {
         self.delete_post(&creds(account, secret), remote_id).await
     }
 
-    fn url(&self, _: &social_accounts::Model, remote_id: &str) -> Option<String> {
+    fn url(&self, _: &SocialAccount, remote_id: &str) -> Option<String> {
         bluesky::post_url(remote_id)
     }
 }
@@ -272,7 +266,7 @@ impl Publisher for crate::services::connectors::telegram::Telegram {
     /// Telegram has no alt text, thread, first comment or cover.
     async fn publish(
         &self,
-        account: &social_accounts::Model,
+        account: &SocialAccount,
         secret: &str,
         body: &str,
         media: &[Attachment],
@@ -321,7 +315,7 @@ impl Publisher for crate::services::connectors::telegram::Telegram {
 
     async fn delete(
         &self,
-        account: &social_accounts::Model,
+        account: &SocialAccount,
         secret: &str,
         remote_id: &str,
     ) -> Result<(), PublishError> {
@@ -335,7 +329,7 @@ impl Publisher for crate::services::connectors::telegram::Telegram {
 
     /// `https://t.me/<username>/<first message>` for a chat with a username; a private chat
     /// has no public link.
-    fn url(&self, account: &social_accounts::Model, remote_id: &str) -> Option<String> {
+    fn url(&self, account: &SocialAccount, remote_id: &str) -> Option<String> {
         crate::services::connectors::telegram::post_url(account.handle.as_deref(), remote_id)
     }
 
@@ -356,7 +350,7 @@ impl Publisher for crate::services::connectors::telegram::Telegram {
 impl Publisher for Threads {
     async fn publish(
         &self,
-        account: &social_accounts::Model,
+        account: &SocialAccount,
         secret: &str,
         body: &str,
         media: &[Attachment],
@@ -377,7 +371,7 @@ impl Publisher for Threads {
 
     async fn delete(
         &self,
-        _: &social_accounts::Model,
+        _: &SocialAccount,
         secret: &str,
         remote_id: &str,
     ) -> Result<(), PublishError> {
@@ -385,7 +379,7 @@ impl Publisher for Threads {
     }
 
     /// A Threads permalink needs a lookup, done at publish (`Remote::url`).
-    fn url(&self, _: &social_accounts::Model, _: &str) -> Option<String> {
+    fn url(&self, _: &SocialAccount, _: &str) -> Option<String> {
         None
     }
 
@@ -437,7 +431,7 @@ fn by_type<'a>(
 impl Publisher for LinkedIn {
     async fn publish(
         &self,
-        account: &social_accounts::Model,
+        account: &SocialAccount,
         secret: &str,
         body: &str,
         media: &[Attachment],
@@ -446,7 +440,7 @@ impl Publisher for LinkedIn {
         // A token past its 60 days is refused anyway: say so without calling.
         if account
             .token_expires_at
-            .is_some_and(|t| t <= chrono::Utc::now())
+            .is_some_and(|t| t <= laravel::time::Timestamp::now())
         {
             return Err(PublishError::Reconnect);
         }
@@ -480,20 +474,20 @@ impl Publisher for LinkedIn {
 
     async fn delete(
         &self,
-        _: &social_accounts::Model,
+        _: &SocialAccount,
         secret: &str,
         remote_id: &str,
     ) -> Result<(), PublishError> {
         self.delete_post(secret, remote_id).await
     }
 
-    fn url(&self, _: &social_accounts::Model, remote_id: &str) -> Option<String> {
+    fn url(&self, _: &SocialAccount, remote_id: &str) -> Option<String> {
         Some(linkedin::post_url(remote_id))
     }
 
     async fn comment(
         &self,
-        account: &social_accounts::Model,
+        account: &SocialAccount,
         secret: &str,
         remote_id: &str,
         text: &str,
@@ -522,7 +516,7 @@ impl Publisher for X {
     /// tweet id is returned the moment X has it, and the caller saves it first.
     async fn publish(
         &self,
-        _: &social_accounts::Model,
+        _: &SocialAccount,
         secret: &str,
         body: &str,
         media: &[Attachment],
@@ -556,14 +550,14 @@ impl Publisher for X {
 
     async fn delete(
         &self,
-        _: &social_accounts::Model,
+        _: &SocialAccount,
         secret: &str,
         remote_id: &str,
     ) -> Result<(), PublishError> {
         self.delete_post(secret, remote_id).await
     }
 
-    fn url(&self, account: &social_accounts::Model, remote_id: &str) -> Option<String> {
+    fn url(&self, account: &SocialAccount, remote_id: &str) -> Option<String> {
         Some(x::status_url(account.handle.as_deref(), remote_id))
     }
 
@@ -585,7 +579,7 @@ impl Publisher for YouTube {
     /// A post without YouTube settings: private.
     async fn publish(
         &self,
-        account: &social_accounts::Model,
+        account: &SocialAccount,
         secret: &str,
         body: &str,
         media: &[Attachment],
@@ -601,7 +595,7 @@ impl Publisher for YouTube {
     /// has the bytes, and the caller saves it first.
     async fn publish_with_youtube(
         &self,
-        _: &social_accounts::Model,
+        _: &SocialAccount,
         secret: &str,
         body: &str,
         media: &[Attachment],
@@ -634,20 +628,20 @@ impl Publisher for YouTube {
 
     async fn delete(
         &self,
-        _: &social_accounts::Model,
+        _: &SocialAccount,
         secret: &str,
         remote_id: &str,
     ) -> Result<(), PublishError> {
         self.delete_video(secret, remote_id).await
     }
 
-    fn url(&self, _: &social_accounts::Model, remote_id: &str) -> Option<String> {
+    fn url(&self, _: &SocialAccount, remote_id: &str) -> Option<String> {
         Some(youtube::watch_url(remote_id))
     }
 
     async fn comment(
         &self,
-        account: &social_accounts::Model,
+        account: &SocialAccount,
         secret: &str,
         remote_id: &str,
         text: &str,
@@ -665,7 +659,7 @@ impl Publisher for YouTube {
 
     async fn set_cover(
         &self,
-        _: &social_accounts::Model,
+        _: &SocialAccount,
         secret: &str,
         remote_id: &str,
         cover: &Attachment,
@@ -695,7 +689,7 @@ impl TikTok {
     /// `secret` is already renewed (`credential`). The caption is the body.
     async fn publish_media(
         &self,
-        account: &social_accounts::Model,
+        account: &SocialAccount,
         secret: &str,
         body: &str,
         media: &[Attachment],
@@ -739,7 +733,7 @@ impl TikTok {
 impl Publisher for TikTok {
     async fn publish(
         &self,
-        account: &social_accounts::Model,
+        account: &SocialAccount,
         secret: &str,
         body: &str,
         media: &[Attachment],
@@ -750,7 +744,7 @@ impl Publisher for TikTok {
 
     async fn publish_with_tiktok(
         &self,
-        account: &social_accounts::Model,
+        account: &SocialAccount,
         secret: &str,
         body: &str,
         media: &[Attachment],
@@ -761,18 +755,13 @@ impl Publisher for TikTok {
     }
 
     /// TikTok gives apps no way to delete a post.
-    async fn delete(
-        &self,
-        _: &social_accounts::Model,
-        _: &str,
-        _: &str,
-    ) -> Result<(), PublishError> {
+    async fn delete(&self, _: &SocialAccount, _: &str, _: &str) -> Result<(), PublishError> {
         Err(PublishError::Failed(
             "TikTok does not let other apps delete posts.".into(),
         ))
     }
 
-    fn url(&self, _: &social_accounts::Model, _: &str) -> Option<String> {
+    fn url(&self, _: &SocialAccount, _: &str) -> Option<String> {
         None
     }
 
@@ -800,7 +789,7 @@ impl Pinterest {
     /// first one given, cut to its limit.
     async fn pin(
         &self,
-        account: &social_accounts::Model,
+        account: &SocialAccount,
         secret: &str,
         body: &str,
         media: &[Attachment],
@@ -878,7 +867,7 @@ impl Publisher for Pinterest {
     /// A post without Pinterest settings goes to the account's default board.
     async fn publish(
         &self,
-        account: &social_accounts::Model,
+        account: &SocialAccount,
         secret: &str,
         body: &str,
         media: &[Attachment],
@@ -890,7 +879,7 @@ impl Publisher for Pinterest {
 
     async fn publish_with_pinterest(
         &self,
-        account: &social_accounts::Model,
+        account: &SocialAccount,
         secret: &str,
         body: &str,
         media: &[Attachment],
@@ -901,14 +890,14 @@ impl Publisher for Pinterest {
 
     async fn delete(
         &self,
-        _: &social_accounts::Model,
+        _: &SocialAccount,
         secret: &str,
         remote_id: &str,
     ) -> Result<(), PublishError> {
         self.delete_pin(secret, remote_id).await
     }
 
-    fn url(&self, _: &social_accounts::Model, remote_id: &str) -> Option<String> {
+    fn url(&self, _: &SocialAccount, remote_id: &str) -> Option<String> {
         pinterest::pin_url(remote_id)
     }
 
@@ -936,7 +925,7 @@ impl Mastodon {
     /// server's own refusal still says why. The target's id is the status's `Idempotency-Key`.
     async fn status(
         &self,
-        account: &social_accounts::Model,
+        account: &SocialAccount,
         secret: &str,
         body: &str,
         media: &[Attachment],
@@ -1005,7 +994,7 @@ impl Mastodon {
 impl Publisher for Mastodon {
     async fn publish(
         &self,
-        account: &social_accounts::Model,
+        account: &SocialAccount,
         secret: &str,
         body: &str,
         media: &[Attachment],
@@ -1016,7 +1005,7 @@ impl Publisher for Mastodon {
 
     async fn delete(
         &self,
-        account: &social_accounts::Model,
+        account: &SocialAccount,
         secret: &str,
         remote_id: &str,
     ) -> Result<(), PublishError> {
@@ -1028,7 +1017,7 @@ impl Publisher for Mastodon {
         Mastodon::delete(self, host, secret, remote_id).await
     }
 
-    fn url(&self, account: &social_accounts::Model, remote_id: &str) -> Option<String> {
+    fn url(&self, account: &SocialAccount, remote_id: &str) -> Option<String> {
         mastodon::status_url(
             account.meta["host"].as_str()?,
             account.handle.as_deref()?,
@@ -1053,7 +1042,7 @@ impl Publisher for Mastodon {
 impl Publisher for Facebook {
     async fn publish(
         &self,
-        account: &social_accounts::Model,
+        account: &SocialAccount,
         secret: &str,
         body: &str,
         media: &[Attachment],
@@ -1074,20 +1063,20 @@ impl Publisher for Facebook {
 
     async fn delete(
         &self,
-        _: &social_accounts::Model,
+        _: &SocialAccount,
         secret: &str,
         remote_id: &str,
     ) -> Result<(), PublishError> {
         self.0.delete(secret, remote_id).await
     }
 
-    fn url(&self, _: &social_accounts::Model, remote_id: &str) -> Option<String> {
+    fn url(&self, _: &SocialAccount, remote_id: &str) -> Option<String> {
         Some(format!("https://www.facebook.com/{remote_id}"))
     }
 
     async fn comment(
         &self,
-        _: &social_accounts::Model,
+        _: &SocialAccount,
         secret: &str,
         remote_id: &str,
         text: &str,
@@ -1101,7 +1090,7 @@ impl Publisher for Facebook {
 
     async fn set_cover(
         &self,
-        _: &social_accounts::Model,
+        _: &SocialAccount,
         secret: &str,
         remote_id: &str,
         cover: &Attachment,
@@ -1132,7 +1121,7 @@ impl Publisher for Facebook {
 impl Publisher for Instagram {
     async fn publish(
         &self,
-        account: &social_accounts::Model,
+        account: &SocialAccount,
         secret: &str,
         body: &str,
         media: &[Attachment],
@@ -1153,7 +1142,7 @@ impl Publisher for Instagram {
 
     async fn publish_with_cover(
         &self,
-        account: &social_accounts::Model,
+        account: &SocialAccount,
         secret: &str,
         body: &str,
         media: &[Attachment],
@@ -1175,7 +1164,7 @@ impl Publisher for Instagram {
 
     async fn delete(
         &self,
-        _: &social_accounts::Model,
+        _: &SocialAccount,
         secret: &str,
         remote_id: &str,
     ) -> Result<(), PublishError> {
@@ -1183,13 +1172,13 @@ impl Publisher for Instagram {
     }
 
     /// An Instagram permalink needs a lookup, done at publish (`Remote::url`).
-    fn url(&self, _: &social_accounts::Model, _: &str) -> Option<String> {
+    fn url(&self, _: &SocialAccount, _: &str) -> Option<String> {
         None
     }
 
     async fn comment(
         &self,
-        _: &social_accounts::Model,
+        _: &SocialAccount,
         secret: &str,
         remote_id: &str,
         text: &str,
@@ -1402,7 +1391,7 @@ const STUCK: &str = "Unknown, check the account: publishing stopped midway and i
 /// reconnect.
 pub(crate) async fn credential(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
 ) -> Result<String, PublishError> {
     let got = read_credential(app, account).await;
     if matches!(got, Err(PublishError::Reconnect)) {
@@ -1423,19 +1412,12 @@ fn denied(publisher: &dyn Publisher) -> String {
 /// publish, after flagging the account so the connections list asks for a reconnect. Side calls
 /// (cover, first comment, take down) and refused permissions (`Denied`) never flag: they only
 /// report their own error.
-async fn refused(
-    app: &AppState,
-    publisher: &dyn Publisher,
-    account: &social_accounts::Model,
-) -> String {
+async fn refused(app: &AppState, publisher: &dyn Publisher, account: &SocialAccount) -> String {
     expiry::flag_reconnect(&app.db, account.id).await;
     publisher.reconnect().to_owned()
 }
 
-async fn read_credential(
-    app: &AppState,
-    account: &social_accounts::Model,
-) -> Result<String, PublishError> {
+async fn read_credential(app: &AppState, account: &SocialAccount) -> Result<String, PublishError> {
     if account.provider == "youtube" {
         return crate::http::handlers::youtube::fresh_token(app, account).await;
     }
@@ -1524,7 +1506,7 @@ pub async fn begin(app: &AppState) -> Result<Vec<tokio::task::JoinHandle<()>>, D
         return Ok(Vec::new());
     }
     // One failing step is logged and the tick goes on; per-post work never aborts it.
-    if let Err(e) = recover_stuck(&app.db).await {
+    if let Err(e) = recover_stuck(app).await {
         tracing::warn!(error = %e, "stuck target recovery failed");
     }
     let running: Vec<Uuid> = in_flight(|flying| flying.iter().copied().collect());
@@ -1661,6 +1643,10 @@ async fn refill(app: &AppState, team: Uuid) {
 
 /// `begin`, then waits for the posts it started: what tests and one-off runs want.
 pub async fn tick(app: &AppState) -> Result<(), DbErr> {
+    app.within(tick_in_scope(app)).await
+}
+
+async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
     for run in begin(app).await? {
         let _ = run.await;
     }
@@ -2069,7 +2055,11 @@ async fn release_where(db: &DatabaseConnection, id: Option<Uuid>) -> Result<u64,
 }
 
 /// Targets cut off mid-publish become `failed` and are never sent again; their posts settle.
-pub async fn recover_stuck(db: &DatabaseConnection) -> Result<(), DbErr> {
+pub async fn recover_stuck(app: &AppState) -> Result<(), DbErr> {
+    app.within(recover_stuck_in_scope(&app.db)).await
+}
+
+async fn recover_stuck_in_scope(db: &DatabaseConnection) -> Result<(), DbErr> {
     // Cut off after the platform took it (the remote id is saved first): it is live, so it is
     // published, and stays takeable down. Cut off midway through a thread: failed, naming the
     // part that may or may not have gone out; the saved parts stay takeable down.
@@ -2290,20 +2280,16 @@ async fn publish_post_in_scope(app: &AppState, id: Uuid) -> Result<(), DbErr> {
     // Once only: a retry (or a restart picking the post up) works on the targets it has, and an
     // account added to the set since gets none.
     if !post.fanned_out {
-        let in_set = Query::select()
-            .column(membership::Column::SocialAccountId)
-            .from(membership::Entity)
-            .and_where(membership::Column::SocialSetId.eq(post.social_set_id))
-            .to_owned();
-        let accounts: Vec<Uuid> = social_accounts::Entity::find()
-            .select_only()
-            .column(social_accounts::Column::Id)
-            .filter(social_accounts::Column::TeamId.eq(post.team_id))
-            .filter(social_accounts::Column::Provider.eq(&post.platform))
-            .filter(social_accounts::Column::Id.in_subquery(in_set))
-            .into_tuple()
-            .all(db)
-            .await?;
+        let accounts: Vec<Uuid> = SocialAccount::query()
+            .filter(SocialAccount::team_id.eq(post.team_id))
+            .filter(SocialAccount::provider.eq(post.platform.as_str()))
+            .filter(SocialAccount::in_set(post.social_set_id))
+            .get()
+            .await
+            .map_err(db_err)?
+            .into_iter()
+            .map(|a| a.id)
+            .collect();
         // Only the accounts the post was given, when it names them. One gone since (left the
         // set, or disconnected) gets a failed target saying so, never a silent skip.
         let chosen: Option<Vec<Uuid>> = post
@@ -2316,7 +2302,10 @@ async fn publish_post_in_scope(app: &AppState, id: Uuid) -> Result<(), DbErr> {
             Some(chosen) => {
                 for c in chosen.iter().filter(|c| !accounts.contains(c)) {
                     gone.push(
-                        match social_accounts::Entity::find_by_id(*c).one(db).await? {
+                        match SocialAccount::find(*c)
+                            .await
+                            .map_err(crate::models::db_err)?
+                        {
                             Some(_) => (Some(*c), "Not sent: the account left this post's set."),
                             None => (None, "Not sent: the account was disconnected."),
                         },
@@ -2995,7 +2984,7 @@ type Content<'a> = (
 async fn send(
     (app, stored): (&AppState, &Media),
     publisher: &dyn Publisher,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     secret: &str,
     (body, (media, alt), cover, tiktok, youtube, pinterest): Content<'_>,
     reply: Option<(&Remote, &Remote)>,
@@ -3174,7 +3163,9 @@ async fn publish_claimed(
     let db = &app.db;
     let target = post_targets::Entity::find_by_id(id).one(db).await?;
     let account = match target.as_ref().and_then(|t| t.social_account_id) {
-        Some(a) => social_accounts::Entity::find_by_id(a).one(db).await?,
+        Some(a) => SocialAccount::find(a)
+            .await
+            .map_err(crate::models::db_err)?,
         None => None,
     };
     let Some(account) = account else {
@@ -3553,7 +3544,7 @@ async fn utm_tags(
 async fn set_cover(
     app: &AppState,
     publisher: &dyn Publisher,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     (target, remote_id): (Uuid, &str),
     cover: &Attachment,
 ) {
@@ -3596,7 +3587,7 @@ async fn set_cover(
 async fn first_comment(
     app: &AppState,
     publisher: &dyn Publisher,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     (target, remote_id): (Uuid, &str),
     text: &str,
 ) -> Result<(), DbErr> {
@@ -3661,7 +3652,7 @@ async fn first_comment(
 }
 
 /// An account in messages: `@handle`, else its name (a Facebook Page has no handle).
-fn named(a: &social_accounts::Model) -> String {
+fn named(a: &SocialAccount) -> String {
     match (&a.handle, &a.display_name) {
         (Some(h), _) => format!("@{h}"),
         (None, Some(n)) => n.clone(),
@@ -3714,7 +3705,9 @@ async fn settle_from(db: &DatabaseConnection, id: Uuid, again: bool) -> Result<(
     let mut errors = Vec::new();
     for t in &failed {
         let account = match t.social_account_id {
-            Some(a) => social_accounts::Entity::find_by_id(a).one(&txn).await?,
+            Some(a) => SocialAccount::find(a)
+                .await
+                .map_err(crate::models::db_err)?,
             None => None,
         };
         let name = account.map_or_else(|| "A disconnected account".to_owned(), |a| named(&a));
@@ -3764,7 +3757,9 @@ pub async fn takedown(app: &AppState, post: &posts::Model) -> Result<Vec<String>
     let mut problems = Vec::new();
     for t in up {
         let account = match t.social_account_id {
-            Some(a) => social_accounts::Entity::find_by_id(a).one(db).await?,
+            Some(a) => SocialAccount::find(a)
+                .await
+                .map_err(crate::models::db_err)?,
             None => None,
         };
         let Some(account) = account else {
@@ -3850,15 +3845,15 @@ pub async fn takedown(app: &AppState, post: &posts::Model) -> Result<Vec<String>
 async fn delete_one(
     app_state: &AppState,
     publisher: &dyn Publisher,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     remote_id: &str,
     name: &str,
 ) -> Option<String> {
     let app = publisher.name();
     // The row as it is now: an earlier call of this take down may have renewed the token.
-    let account = match social_accounts::Entity::find_by_id(account.id)
-        .one(&app_state.db)
+    let account = match SocialAccount::find(account.id)
         .await
+        .map_err(crate::models::db_err)
     {
         Ok(Some(fresh)) => fresh,
         _ => account.clone(),

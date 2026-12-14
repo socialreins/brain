@@ -18,16 +18,12 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::Utc;
-use sea_orm::{
-    ActiveValue::Set, ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter,
-    QuerySelect, Statement,
-};
+use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
 use tokio::{sync::Semaphore, task::JoinSet};
 use uuid::Uuid;
 
 use crate::http::handlers::auth::{internal, Body, FromWeb};
-use crate::http::handlers::connections::save_account;
+use crate::http::handlers::connections::{save_account, AccountColumn, NewAccount};
 use crate::http::handlers::teams::InTeam;
 use crate::http::handlers::waitlist::{error, Reply};
 use crate::http::requests::meta::Picked;
@@ -39,7 +35,7 @@ use crate::services::connectors::{
     meta::{IgAccount, Meta, Page},
 };
 use crate::services::oauth::{self, Callback};
-use crate::{models::social_accounts, state::AppState};
+use crate::{models::SocialAccount, state::AppState};
 
 const PROVIDER: &str = "meta";
 
@@ -60,20 +56,17 @@ pub async fn start(
 }
 
 /// The team's Facebook and Instagram accounts, as `(provider, external id)`.
-async fn held(
-    db: &impl ConnectionTrait,
-    team_id: Uuid,
-) -> Result<HashSet<(String, String)>, DbErr> {
-    let rows: Vec<(String, String)> = social_accounts::Entity::find()
-        .select_only()
-        .column(social_accounts::Column::Provider)
-        .column(social_accounts::Column::ExternalId)
-        .filter(social_accounts::Column::TeamId.eq(team_id))
-        .filter(social_accounts::Column::Provider.is_in(["facebook", "instagram"]))
-        .into_tuple()
-        .all(db)
-        .await?;
-    Ok(rows.into_iter().collect())
+async fn held(team_id: Uuid) -> Result<HashSet<(String, String)>, DbErr> {
+    let rows = SocialAccount::query()
+        .filter(SocialAccount::team_id.eq(team_id))
+        .filter(SocialAccount::provider.is_in(vec!["facebook".to_owned(), "instagram".to_owned()]))
+        .get()
+        .await
+        .map_err(crate::models::db_err)?;
+    Ok(rows
+        .into_iter()
+        .map(|a| (a.provider, a.external_id))
+        .collect())
 }
 
 fn has(held: &HashSet<(String, String)>, provider: &str, id: &str) -> bool {
@@ -105,7 +98,7 @@ async fn subscribe(meta: &Meta, page: &Page) -> Option<String> {
 /// After a Facebook or Instagram account is disconnected: takes the app's webhook subscription
 /// off its Page, unless another account (in any team) still uses that Page. Best effort: a
 /// failure is only logged.
-pub async fn unsubscribe(app: &AppState, gone: &social_accounts::Model) {
+pub async fn unsubscribe(app: &AppState, gone: &SocialAccount) {
     let page = match gone.provider.as_str() {
         "facebook" => gone.external_id.as_str(),
         "instagram" => gone.meta["page_id"].as_str().unwrap_or_default(),
@@ -175,7 +168,6 @@ async fn save(
     ig: Option<&IgAccount>,
     webhook_error: Option<&String>,
 ) -> Result<Connection, DbErr> {
-    let now = Utc::now().fixed_offset();
     let new_id = Uuid::now_v7();
     let (provider, external_id, handle, name, picture, mut meta) = match ig {
         None => (
@@ -198,33 +190,29 @@ async fn save(
     if let Some(why) = webhook_error {
         meta["webhook_error"] = why.as_str().into();
     }
-    let row = social_accounts::ActiveModel {
-        id: Set(new_id),
-        team_id: Set(team_id),
-        provider: Set(provider.into()),
-        external_id: Set(external_id.clone()),
-        handle: Set(handle),
-        display_name: Set(Some(name)),
-        avatar_url: Set(picture.clone()),
-        access_token: Set(app.cipher.encrypt(page.access_token.as_bytes())),
+    let row = NewAccount {
+        id: new_id,
+        team_id,
+        provider: provider.into(),
+        external_id: external_id.clone(),
+        handle,
+        display_name: Some(name),
+        avatar_url: picture.clone(),
+        access_token: app.cipher.encrypt(page.access_token.as_bytes()),
         // A Page token from a long-lived user token does not expire.
-        token_expires_at: Set(None),
-        meta: Set(meta),
-        dm_access: Set(false),
-        inbox_error_at: Set(None),
-        created_by: Set(Some(user_id)),
-        created_at: Set(now),
-        updated_at: Set(now),
-        ..Default::default()
+        token_expires_at: None,
+        meta,
+        dm_access: false,
+        created_by: Some(user_id),
     };
     let refresh = [
-        social_accounts::Column::Handle,
-        social_accounts::Column::DisplayName,
-        social_accounts::Column::AvatarUrl,
-        social_accounts::Column::AccessToken,
-        social_accounts::Column::TokenExpiresAt,
-        social_accounts::Column::Meta,
-        social_accounts::Column::UpdatedAt,
+        AccountColumn::Handle,
+        AccountColumn::DisplayName,
+        AccountColumn::AvatarUrl,
+        AccountColumn::AccessToken,
+        AccountColumn::TokenExpiresAt,
+        AccountColumn::Meta,
+        AccountColumn::UpdatedAt,
     ];
     let (_, json) = save_account(app, (team_id, new_id), row, refresh).await?;
     Ok(json)
@@ -237,7 +225,7 @@ async fn refresh_and_hold(
     (team_id, user_id): (Uuid, Uuid),
     pages: &[Page],
 ) -> Result<bool, DbErr> {
-    let held = held(&app.db, team_id).await?;
+    let held = held(team_id).await?;
     let mut open = false;
     let connected = pages.iter().filter(|p| {
         has(&held, "facebook", &p.id)
@@ -367,7 +355,7 @@ pub async fn choices(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>)
         let Some(pages) = pending(&app, &t).await? else {
             return Ok(None);
         };
-        let held = held(&app.db, t.team.id).await?;
+        let held = held(t.team.id).await?;
         let facebook = pages
             .iter()
             .filter(|p| !has(&held, "facebook", &p.id))

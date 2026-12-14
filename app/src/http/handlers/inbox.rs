@@ -18,8 +18,7 @@ use laravel::db;
 use laravel::model::{create, update};
 use sea_orm::{
     sea_query::{Alias, Expr, ExprTrait, Order, Query as UpdateQuery},
-    ColumnTrait, ConnectionTrait, DatabaseTransaction, DbBackend, DbErr, EntityTrait,
-    PaginatorTrait, QueryFilter, Statement, TransactionTrait, Value,
+    ConnectionTrait, DatabaseTransaction, DbBackend, DbErr, Statement, TransactionTrait, Value,
 };
 use serde::{Deserialize, Serialize};
 use socialreins_core::team;
@@ -52,7 +51,7 @@ use crate::services::meta_inbox;
 use crate::services::numbered::{self, InboxId, ItemId, ID_PARAM};
 use crate::services::youtube_inbox;
 use crate::{
-    models::{chrono_of, db_err, social_accounts, Inbox as InboxRow, InboxItem, InboxReply, User},
+    models::{chrono_of, db_err, Inbox as InboxRow, InboxItem, InboxReply, SocialAccount, User},
     state::AppState,
 };
 
@@ -745,11 +744,7 @@ struct Checked {
 
 /// The input, checked; `Err` holds the 422 reply (`invalid_name`, `invalid_accounts` for none,
 /// over 100, or one that is not the team's or has no inbox, `invalid_filters`).
-async fn checked(
-    db: &impl ConnectionTrait,
-    team_id: Uuid,
-    input: InboxInput,
-) -> Result<Result<Checked, Response>, DbErr> {
+async fn checked(team_id: Uuid, input: InboxInput) -> Result<Result<Checked, Response>, DbErr> {
     let refuse = |code| Ok(Err(reply(StatusCode::UNPROCESSABLE_ENTITY, code)));
     let Some(name) = team::name(&input.name) else {
         return refuse("invalid_name");
@@ -764,19 +759,23 @@ async fn checked(
     if account_ids.is_empty() || account_ids.len() > inbox::MAX_INBOX_ACCOUNTS {
         return refuse("invalid_accounts");
     }
-    let found = social_accounts::Entity::find()
-        .filter(social_accounts::Column::TeamId.eq(team_id))
-        .filter(social_accounts::Column::Id.is_in(account_ids.iter().copied()))
+    let platforms: Vec<String> = inbox::INBOX_PLATFORMS
+        .iter()
+        .map(|p| (*p).to_owned())
+        .collect();
+    let found = SocialAccount::query()
+        .filter(SocialAccount::team_id.eq(team_id))
+        .filter(SocialAccount::id.is_in(account_ids.clone()))
         // A LinkedIn Page, not a personal profile (nothing can be read from one).
         .filter(
-            sea_orm::Condition::any()
-                .add(social_accounts::Column::Provider.is_in(inbox::INBOX_PLATFORMS))
-                .add(sea_orm::sea_query::Expr::cust(
-                    "provider = 'linkedin' AND meta->>'organization' LIKE 'urn:li:organization:%'",
-                )),
+            SocialAccount::provider.is_in(platforms)
+                | laravel::db::raw!(
+                    "provider = 'linkedin' AND meta->>'organization' LIKE 'urn:li:organization:%'"
+                ),
         )
-        .count(db)
-        .await?;
+        .count()
+        .await
+        .map_err(db_err)?;
     if found != account_ids.len() as u64 {
         return refuse("invalid_accounts");
     }
@@ -897,7 +896,7 @@ pub async fn create(
         return forbidden();
     }
     let made = async {
-        let c = match checked(&app.db, t.team.id, input).await? {
+        let c = match checked(t.team.id, input).await? {
             Ok(v) => v,
             Err(res) => return Ok(Err(res)),
         };
@@ -957,7 +956,6 @@ pub async fn create(
         (status = 422, body = Error)))]
 pub async fn update(
     Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
     Old(t): Old<InTeam>,
     Old(InboxId(id)): Old<InboxId>,
     OldBody(Body(input)): OldBody<Body<InboxInput>>,
@@ -972,7 +970,7 @@ pub async fn update(
         if found.is_all {
             return Ok(Err(reply(StatusCode::CONFLICT, "all_inbox")));
         }
-        let c = match checked(&app.db, t.team.id, input).await? {
+        let c = match checked(t.team.id, input).await? {
             Ok(v) => v,
             Err(res) => return Ok(Err(res)),
         };
@@ -1979,9 +1977,9 @@ pub async fn thread(
     if !app.live_limiter.hit(&app.db, t.current.0.id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
-    let account = match social_accounts::Entity::find_by_id(item.social_account_id)
-        .one(&app.db)
+    let account = match SocialAccount::find(item.social_account_id)
         .await
+        .map_err(crate::models::db_err)
     {
         Ok(Some(a)) => a,
         Ok(None) => return not_found(),
@@ -2021,9 +2019,9 @@ async fn threads_thread(app: &AppState, t: &InTeam, item: &InboxItem) -> Respons
     if !app.live_limiter.hit(&app.db, t.current.0.id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
-    let account = match social_accounts::Entity::find_by_id(item.social_account_id)
-        .one(&app.db)
+    let account = match SocialAccount::find(item.social_account_id)
         .await
+        .map_err(crate::models::db_err)
     {
         Ok(Some(a)) => a,
         Ok(None) => return not_found(),
@@ -2363,9 +2361,9 @@ pub(crate) async fn reply_now(
     if !app.post_limiter.hit(&app.db, user_id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
-    let account = match social_accounts::Entity::find_by_id(item.social_account_id)
-        .one(&app.db)
+    let account = match SocialAccount::find(item.social_account_id)
         .await
+        .map_err(crate::models::db_err)
     {
         Ok(Some(a)) => a,
         Ok(None) => return not_found(),
@@ -2646,13 +2644,13 @@ async fn item_and_account(
     app: &AppState,
     team: Uuid,
     id: Uuid,
-) -> Result<Option<(InboxItem, social_accounts::Model)>, DbErr> {
+) -> Result<Option<(InboxItem, SocialAccount)>, DbErr> {
     let Some(item) = find_item(&app.db, team, id).await? else {
         return Ok(None);
     };
-    let account = social_accounts::Entity::find_by_id(item.social_account_id)
-        .one(&app.db)
-        .await?;
+    let account = SocialAccount::find(item.social_account_id)
+        .await
+        .map_err(crate::models::db_err)?;
     Ok(account.map(|a| (item, a)))
 }
 
@@ -2697,9 +2695,9 @@ pub async fn moderate_item(
     if destructive && !t.role.manages() {
         return forbidden();
     }
-    let account = match social_accounts::Entity::find_by_id(item.social_account_id)
-        .one(&app.db)
+    let account = match SocialAccount::find(item.social_account_id)
         .await
+        .map_err(crate::models::db_err)
     {
         Ok(Some(a)) => a,
         Ok(None) => return not_found(),
@@ -2758,9 +2756,9 @@ pub async fn react_item(
     if !meta_inbox::reactable(&item) {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "not_supported");
     }
-    let account = match social_accounts::Entity::find_by_id(item.social_account_id)
-        .one(&app.db)
+    let account = match SocialAccount::find(item.social_account_id)
         .await
+        .map_err(crate::models::db_err)
     {
         Ok(Some(a)) => a,
         Ok(None) => return not_found(),
@@ -2868,10 +2866,11 @@ pub async fn bulk_moderate(
         .filter_map(|id| by_id.get(id))
         .map(|i| i.social_account_id)
         .collect();
-    let accounts: HashMap<Uuid, social_accounts::Model> = match social_accounts::Entity::find()
-        .filter(social_accounts::Column::Id.is_in(account_ids.into_iter().collect::<Vec<_>>()))
-        .all(&app.db)
+    let accounts: HashMap<Uuid, SocialAccount> = match SocialAccount::query()
+        .filter(SocialAccount::id.is_in(account_ids.into_iter().collect::<Vec<_>>()))
+        .get()
         .await
+        .map_err(crate::models::db_err)
     {
         Ok(rows) => rows.into_iter().map(|a| (a.id, a)).collect(),
         Err(e) => return internal(e, "account read"),

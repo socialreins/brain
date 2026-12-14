@@ -14,7 +14,7 @@ use socialreins_core::post::{x_weight, X_MAX_LONG_WEIGHT, X_MAX_WEIGHT};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::{models::social_accounts, state::AppState};
+use crate::{models::SocialAccount, state::AppState};
 
 use crate::services::automations::{Action, Step, MAX_NAME_CHARS};
 
@@ -165,7 +165,7 @@ pub fn priced(trigger: &str, writes: u32) -> Cost {
 /// account with no X inbox settings has no budget and is never stopped by one.
 pub async fn blocked(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
 ) -> Result<Option<&'static str>, DbErr> {
     if app.billing_enabled
         && billing::balance(&app.db, account.team_id, billing::Kind::X).await? < 1

@@ -10,10 +10,7 @@ use axum::{
 };
 use laravel::db;
 use laravel::model::{create, update};
-use sea_orm::{
-    ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, DbErr, EntityTrait, QueryFilter,
-    QueryOrder, QuerySelect, Statement,
-};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement};
 use socialreins_core::team;
 use uuid::Uuid;
 
@@ -34,7 +31,7 @@ use crate::services::numbered::{self, AutomationId, ItemId, RunId, ID_PARAM};
 use crate::services::x_automation;
 use crate::{
     models::{
-        chrono_of, db_err, social_accounts, Automation as AutomationRow, AutomationRun, InboxItem,
+        chrono_of, db_err, Automation as AutomationRow, AutomationRun, InboxItem, SocialAccount,
         TeamUser,
     },
     state::AppState,
@@ -174,7 +171,7 @@ async fn checked(
         return Ok(Err(reply(StatusCode::UNPROCESSABLE_ENTITY, code)));
     }
     let c = &input.conditions;
-    if !inbox::owned(db, team_id, c.social_set_id, &c.account_ids).await? {
+    if !inbox::owned(team_id, c.social_set_id, &c.account_ids).await? {
         return Ok(Err(reply(
             StatusCode::UNPROCESSABLE_ENTITY,
             "invalid_conditions",
@@ -206,15 +203,8 @@ async fn checked(
             )));
         }
     }
-    if let Some(code) = scope_limits(
-        db,
-        (team_id, linkedin_on),
-        &input.trigger,
-        c,
-        actions,
-        steps,
-    )
-    .await?
+    if let Some(code) =
+        scope_limits((team_id, linkedin_on), &input.trigger, c, actions, steps).await?
     {
         return Ok(Err(reply(StatusCode::UNPROCESSABLE_ENTITY, code)));
     }
@@ -237,15 +227,16 @@ async fn x_accounts(
     team_id: Uuid,
     c: &Conditions,
     named_only: bool,
-) -> Result<Vec<social_accounts::Model>, DbErr> {
+) -> Result<Vec<SocialAccount>, DbErr> {
     if named_only && c.account_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let all = social_accounts::Entity::find()
-        .filter(social_accounts::Column::TeamId.eq(team_id))
-        .filter(social_accounts::Column::Provider.eq("x"))
-        .all(db)
-        .await?;
+    let all = SocialAccount::query()
+        .filter(SocialAccount::team_id.eq(team_id))
+        .filter(SocialAccount::provider.eq("x"))
+        .get()
+        .await
+        .map_err(crate::models::db_err)?;
     if named_only {
         let on_x = all.iter().filter(|a| c.account_ids.contains(&a.id)).count();
         if on_x != c.account_ids.len() {
@@ -268,7 +259,6 @@ async fn x_accounts(
 
 /// `rules::network_limits` for an automation limited to accounts by name; `None` otherwise.
 async fn scope_limits(
-    db: &impl ConnectionTrait,
     (team_id, linkedin_on): (Uuid, Option<bool>),
     trigger: &str,
     c: &Conditions,
@@ -278,15 +268,15 @@ async fn scope_limits(
     if c.account_ids.is_empty() {
         return Ok(None);
     }
-    let named: Vec<(String, serde_json::Value)> = social_accounts::Entity::find()
-        .select_only()
-        .column(social_accounts::Column::Provider)
-        .column(social_accounts::Column::Meta)
-        .filter(social_accounts::Column::TeamId.eq(team_id))
-        .filter(social_accounts::Column::Id.is_in(c.account_ids.iter().copied()))
-        .into_tuple()
-        .all(db)
-        .await?;
+    let named: Vec<(String, serde_json::Value)> = SocialAccount::query()
+        .filter(SocialAccount::team_id.eq(team_id))
+        .filter(SocialAccount::id.is_in(c.account_ids.to_vec()))
+        .get()
+        .await
+        .map_err(crate::models::db_err)?
+        .into_iter()
+        .map(|a| (a.provider, a.meta))
+        .collect();
     let providers: Vec<&str> = named.iter().map(|(p, _)| p.as_str()).collect();
     if let Some(why) = rules::network_limits(trigger, &providers, actions, steps).err() {
         return Ok(Some(why));
@@ -641,7 +631,6 @@ async fn set_active(app: &AppState, t: &InTeam, id: Uuid, active: bool) -> Respo
                 return Ok(None);
             };
             scope_limits(
-                &app.db,
                 (t.team.id, Some(app.linkedin.community_api)),
                 &a.trigger,
                 &c,
@@ -870,10 +859,9 @@ pub async fn test(
             Ok(v) => v,
             Err(res) => return Ok(Err(res)),
         };
-        let account = social_accounts::Entity::find_by_id(sample.account_id)
-            .filter(social_accounts::Column::TeamId.eq(t.team.id))
-            .one(&app.db)
-            .await?;
+        let account = SocialAccount::in_team(t.team.id, sample.account_id)
+            .await
+            .map_err(crate::models::db_err)?;
         let Some(account) = account.filter(|a| rules::AUTOMATED.contains(&a.provider.as_str()))
         else {
             return Ok(Err(reply(
@@ -1015,12 +1003,13 @@ pub async fn estimate(
 #[utoipa::path(get, path = "/automations/linkedin", tag = "automations",
     responses((status = 200, body = LinkedInStatus), (status = 401, body = Error)))]
 pub async fn linkedin(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) -> Response {
-    let found = social_accounts::Entity::find()
-        .filter(social_accounts::Column::TeamId.eq(t.team.id))
-        .filter(social_accounts::Column::Provider.eq("linkedin"))
-        .order_by_asc(social_accounts::Column::CreatedAt)
-        .all(&app.db)
-        .await;
+    let found = SocialAccount::query()
+        .filter(SocialAccount::team_id.eq(t.team.id))
+        .filter(SocialAccount::provider.eq("linkedin"))
+        .order_by(SocialAccount::created_at.asc())
+        .get()
+        .await
+        .map_err(crate::models::db_err);
     match found {
         Ok(rows) => Json(LinkedInStatus {
             approved: app.linkedin.community_api,

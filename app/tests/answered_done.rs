@@ -2,12 +2,14 @@
 //! another connected account of the team is the team answering (`inbox::store_with`), and the
 //! one-off backfill does both for what was stored before. Needs `DATABASE_URL` like the request
 //! tests; the backfill test makes a database of its own from it.
+#[path = "support/entities.rs"]
+mod entities;
 use app::services::connectors::bluesky::Author;
 use app::services::inbox::{self, Fresh};
-use app::{config::Config, connect, models::social_accounts};
+use app::{config::Config, connect};
 use chrono::{DateTime, Duration, FixedOffset, Utc};
 use migration::{Migrator, MigratorTrait};
-use sea_orm::{ConnectionTrait, Database, DatabaseConnection, EntityTrait};
+use sea_orm::{ConnectionTrait, Database, DatabaseConnection};
 use serial_test::serial;
 use uuid::Uuid;
 
@@ -162,11 +164,7 @@ async fn a_comment_by_another_account_of_the_team_answers_its_parent() {
     let db = connect(&config).await.expect("database reachable");
     let (team, a, b) = team(&db).await;
     let (_, other, _) = self::team(&db).await;
-    let account = social_accounts::Entity::find_by_id(a)
-        .one(&db)
-        .await
-        .unwrap()
-        .unwrap();
+    let account = entities::account(&db, a).await;
     for c in ["c1", "c2", "c3"] {
         item(&db, (team, a), (c, "root", "did:plc:fan"), 30, "open").await;
     }

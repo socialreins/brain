@@ -131,7 +131,7 @@ async fn checked(
             (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
         ));
     }
-    let accounts = accounts_in(&app.db, a.team.id, set).await?;
+    let accounts = accounts_in(a.team.id, set).await?;
     let connected = |p: &String| {
         publish::publisher(app, p).is_some() && accounts.iter().any(|(provider, _)| provider == p)
     };

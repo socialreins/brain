@@ -48,6 +48,7 @@ async fn expired_meta_pictures_are_asked_for_again() {
     config.meta.graph_url = base;
     let db = connect(&config).await.expect("database reachable");
     let state = AppState::new(db.clone(), &config);
+    let _front = app::bootstrap::front_blocking(state.clone(), &config);
     let team = Uuid::now_v7();
     let code: String = team
         .as_u128()

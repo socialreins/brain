@@ -10,9 +10,7 @@ use axum::{
     Json,
 };
 use chrono::Utc;
-use sea_orm::{
-    ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, QueryFilter, Statement, TransactionTrait,
-};
+use sea_orm::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
 use uuid::Uuid;
 
 use crate::http::handlers::auth::{internal, Body, FromWeb};
@@ -25,7 +23,7 @@ use crate::services::connectors::x::inbox::Granted;
 use crate::services::numbered::{ItemId, ID_PARAM};
 use crate::services::x_inbox::{self, Action, Choice, Settings};
 use crate::{
-    models::{db_err, social_accounts, InboxItem},
+    models::{db_err, InboxItem, SocialAccount},
     state::AppState,
 };
 
@@ -37,7 +35,7 @@ fn usd(micros: i64) -> f64 {
     micros as f64 / 1e6
 }
 
-fn json(account: &social_accounts::Model, s: &Settings, billing: bool) -> XInbox {
+fn json(account: &SocialAccount, s: &Settings, billing: bool) -> XInbox {
     let g = Granted::of(account.meta["scope"].as_str());
     let e = x_inbox::estimate(s, Utc::now());
     XInbox {
@@ -76,16 +74,10 @@ fn json(account: &social_accounts::Model, s: &Settings, billing: bool) -> XInbox
     }
 }
 
-async fn account_of(
-    app: &AppState,
-    team: Uuid,
-    id: Uuid,
-) -> Result<Option<social_accounts::Model>, sea_orm::DbErr> {
-    social_accounts::Entity::find_by_id(id)
-        .filter(social_accounts::Column::TeamId.eq(team))
-        .filter(social_accounts::Column::Provider.eq("x"))
-        .one(&app.db)
+async fn account_of(team: Uuid, id: Uuid) -> Result<Option<SocialAccount>, sea_orm::DbErr> {
+    SocialAccount::of_team(team, id, "x", None)
         .await
+        .map_err(crate::models::db_err)
 }
 
 /// The X inbox settings of an X account: off, 60 minutes and $2 a month until set. Any member.
@@ -99,7 +91,7 @@ pub async fn show(
     Path(id): Path<Uuid>,
 ) -> Response {
     let found = async {
-        let Some(account) = account_of(&app, t.team.id, id).await? else {
+        let Some(account) = account_of(t.team.id, id).await? else {
             return Ok(None);
         };
         let s = x_inbox::load(&app.db, id)
@@ -133,7 +125,7 @@ pub async fn update(
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
     let done = async {
-        let Some(account) = account_of(&app, t.team.id, id).await? else {
+        let Some(account) = account_of(t.team.id, id).await? else {
             return Ok(reply(StatusCode::NOT_FOUND, "not_found"));
         };
         let was = x_inbox::load(&app.db, id)
@@ -188,7 +180,7 @@ pub async fn resume(
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
     let done = async {
-        let Some(account) = account_of(&app, t.team.id, id).await? else {
+        let Some(account) = account_of(t.team.id, id).await? else {
             return Ok(None);
         };
         x_inbox::resume(&app.db, id).await?;
@@ -231,9 +223,9 @@ pub async fn act(
             .await
             .map_err(db_err)?;
         let Some(item) = item else { return Ok(None) };
-        let account = social_accounts::Entity::find_by_id(item.social_account_id)
-            .one(&app.db)
-            .await?;
+        let account = SocialAccount::find(item.social_account_id)
+            .await
+            .map_err(crate::models::db_err)?;
         Ok::<_, sea_orm::DbErr>(account.map(|a| (item, a)))
     };
     let (item, account) = match found.await {

@@ -14,10 +14,10 @@ use axum::{
 };
 use chrono::Utc;
 use sea_orm::{
-    sea_query::{Alias, Expr, ExprTrait, OnConflict, Query, SelectStatement},
+    sea_query::{Alias, Expr, ExprTrait, Query, SelectStatement},
     ActiveValue::Set,
-    ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, PaginatorTrait, QueryFilter,
-    QueryOrder, QuerySelect, Statement, TransactionTrait,
+    ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter, QueryOrder,
+    Statement, TransactionTrait,
 };
 use uuid::Uuid;
 
@@ -32,7 +32,9 @@ use crate::jobs::expiry::{self};
 use crate::services::connectors::bluesky::{self, Error as BlueskyError};
 use crate::services::rate_limit::{daily_refund, daily_reserve, ClientIp};
 use crate::{
-    models::{db_err, social_account_social_set as membership, social_accounts, SocialSet},
+    models::{
+        chrono_of, db_err, social_account_social_set as membership, SocialAccount, SocialSet,
+    },
     state::AppState,
 };
 
@@ -96,7 +98,7 @@ async fn set_ids(
     Ok(map)
 }
 
-fn connection_json(a: social_accounts::Model, set_ids: Vec<Uuid>) -> Connection {
+fn connection_json(a: SocialAccount, set_ids: Vec<Uuid>) -> Connection {
     let status = expiry::status(&a, Utc::now());
     let mastodon_limits = (a.provider == "mastodon")
         .then(|| crate::services::connectors::mastodon::Limits::from_meta(&a.meta));
@@ -110,7 +112,7 @@ fn connection_json(a: social_accounts::Model, set_ids: Vec<Uuid>) -> Connection 
         handle: a.handle,
         display_name: a.display_name,
         avatar_url: a.avatar_url,
-        token_expires_at: a.token_expires_at,
+        token_expires_at: a.token_expires_at.map(chrono_of),
         dm_access: a.dm_access,
         webhook_error: a.meta["webhook_error"].as_str().map(str::to_owned),
         reconnect: a.meta["reconnect"].as_bool() == Some(true),
@@ -124,14 +126,11 @@ fn connection_json(a: social_accounts::Model, set_ids: Vec<Uuid>) -> Connection 
         telegram_inbox,
         post_by_default: a.post_by_default,
         set_ids,
-        created_at: a.created_at,
+        created_at: chrono_of(a.created_at),
     }
 }
 
-async fn one_json(
-    db: &impl ConnectionTrait,
-    a: social_accounts::Model,
-) -> Result<Connection, DbErr> {
+async fn one_json(db: &impl ConnectionTrait, a: SocialAccount) -> Result<Connection, DbErr> {
     let mut sets = set_ids(db, &[a.id]).await?;
     let ids = sets.remove(&a.id).unwrap_or_default();
     Ok(connection_json(a, ids))
@@ -159,21 +158,16 @@ pub async fn list(Old(State(app)): Old<State<AppState>>, Old(a): Old<Actor>) -> 
 /// The body of `GET /connections`, shared with the MCP `list-social-accounts` tool.
 pub async fn list_connections(app: &AppState, a: &Actor) -> Response {
     let found = async {
-        let mut sel =
-            social_accounts::Entity::find().filter(social_accounts::Column::TeamId.eq(a.team.id));
+        let mut sel = SocialAccount::query().filter(SocialAccount::team_id.eq(a.team.id));
         if let Some(own) = a.set_id() {
-            let in_set = Query::select()
-                .column(membership::Column::SocialAccountId)
-                .from(membership::Entity)
-                .and_where(membership::Column::SocialSetId.eq(own))
-                .to_owned();
-            sel = sel.filter(social_accounts::Column::Id.in_subquery(in_set));
+            sel = sel.filter(SocialAccount::in_set(own));
         }
         let rows = sel
-            .order_by_asc(social_accounts::Column::CreatedAt)
-            .order_by_asc(social_accounts::Column::Id)
-            .all(&app.db)
-            .await?;
+            .order_by(SocialAccount::created_at.asc())
+            .order_by(SocialAccount::id.asc())
+            .get()
+            .await
+            .map_err(db_err)?;
         let ids: Vec<Uuid> = rows.iter().map(|a| a.id).collect();
         let mut sets = set_ids(&app.db, &ids).await?;
         Ok::<_, DbErr>(
@@ -278,14 +272,14 @@ pub async fn connect_bluesky(
             return internal(e, "bluesky cap");
         }
     }
-    let held = social_accounts::Entity::find()
-        .filter(social_accounts::Column::TeamId.eq(t.team.id))
-        .filter(social_accounts::Column::Provider.eq("bluesky"))
-        .filter(social_accounts::Column::ExternalId.eq(&did))
-        .count(&app.db)
+    let held = SocialAccount::query()
+        .filter(SocialAccount::team_id.eq(t.team.id))
+        .filter(SocialAccount::provider.eq("bluesky"))
+        .filter(SocialAccount::external_id.eq(did.as_str()))
+        .exists()
         .await;
     let held = match held {
-        Ok(n) => n > 0,
+        Ok(found) => found,
         Err(e) => {
             daily_refund(&app.db, &reserved).await;
             return internal(e, "bluesky account lookup");
@@ -324,36 +318,31 @@ pub async fn connect_bluesky(
             return bluesky_error(e);
         }
     };
-    let now = Utc::now().fixed_offset();
     let new_id = Uuid::now_v7();
-    let row = social_accounts::ActiveModel {
-        id: Set(new_id),
-        team_id: Set(t.team.id),
-        provider: Set("bluesky".into()),
-        external_id: Set(verified.did),
-        handle: Set(Some(verified.handle)),
-        display_name: Set(verified.display_name),
-        avatar_url: Set(verified.avatar),
-        access_token: Set(app.cipher.encrypt(body.app_password.as_bytes())),
-        token_expires_at: Set(None),
-        meta: Set(serde_json::json!({ "pds": verified.pds })),
-        dm_access: Set(verified.dm_access),
-        inbox_error_at: Set(None),
-        created_by: Set(Some(user_id)),
-        created_at: Set(now),
-        updated_at: Set(now),
-        ..Default::default()
+    let row = NewAccount {
+        id: new_id,
+        team_id: t.team.id,
+        provider: "bluesky".into(),
+        external_id: verified.did,
+        handle: Some(verified.handle),
+        display_name: verified.display_name,
+        avatar_url: verified.avatar,
+        access_token: app.cipher.encrypt(body.app_password.as_bytes()),
+        token_expires_at: None,
+        meta: serde_json::json!({ "pds": verified.pds }),
+        dm_access: verified.dm_access,
+        created_by: Some(user_id),
     };
     // A reconnect takes the new password and profile.
     let refresh = [
-        social_accounts::Column::Handle,
-        social_accounts::Column::DisplayName,
-        social_accounts::Column::AvatarUrl,
-        social_accounts::Column::AccessToken,
-        social_accounts::Column::Meta,
-        social_accounts::Column::DmAccess,
-        social_accounts::Column::InboxErrorAt,
-        social_accounts::Column::UpdatedAt,
+        AccountColumn::Handle,
+        AccountColumn::DisplayName,
+        AccountColumn::AvatarUrl,
+        AccountColumn::AccessToken,
+        AccountColumn::Meta,
+        AccountColumn::DmAccess,
+        AccountColumn::InboxErrorAt,
+        AccountColumn::UpdatedAt,
     ];
     match save_account(&app, (t.team.id, new_id), row, refresh).await {
         Err(e) if crate::services::billing::is_account_limit(&e) => {
@@ -365,14 +354,62 @@ pub async fn connect_bluesky(
     }
 }
 
+/// A connected account as the connect flows build it: what an account is made of when a team
+/// connects it. The ingest cursors and flags start at the table's defaults.
+pub(crate) struct NewAccount {
+    pub id: Uuid,
+    pub team_id: Uuid,
+    pub provider: String,
+    pub external_id: String,
+    pub handle: Option<String>,
+    pub display_name: Option<String>,
+    pub avatar_url: Option<String>,
+    /// Sealed by the cipher.
+    pub access_token: Vec<u8>,
+    pub token_expires_at: Option<chrono::DateTime<chrono::FixedOffset>>,
+    pub meta: serde_json::Value,
+    pub dm_access: bool,
+    pub created_by: Option<Uuid>,
+}
+
+/// The columns a reconnect takes from the new connect: the rest of the stored row stays.
+#[derive(Clone, Copy)]
+pub(crate) enum AccountColumn {
+    Handle,
+    DisplayName,
+    AvatarUrl,
+    AccessToken,
+    TokenExpiresAt,
+    Meta,
+    DmAccess,
+    InboxErrorAt,
+    UpdatedAt,
+}
+
+impl AccountColumn {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Handle => "handle",
+            Self::DisplayName => "display_name",
+            Self::AvatarUrl => "avatar_url",
+            Self::AccessToken => "access_token",
+            Self::TokenExpiresAt => "token_expires_at",
+            Self::Meta => "meta",
+            Self::DmAccess => "dm_access",
+            Self::InboxErrorAt => "inbox_error_at",
+            Self::UpdatedAt => "updated_at",
+        }
+    }
+}
+
 /// Saves a newly connected account (`row`, with id `new_id`), or, when the team already holds it,
 /// updates that row's `refresh` columns and keeps its id, sets and creator. Either way the
 /// account is in the team's default set. Returns whether it is new, and its JSON.
 pub(crate) async fn save_account(
     app: &AppState,
     (team_id, new_id): (Uuid, Uuid),
-    row: social_accounts::ActiveModel,
-    refresh: impl IntoIterator<Item = social_accounts::Column>,
+    row: NewAccount,
+    refresh: impl IntoIterator<Item = AccountColumn>,
 ) -> Result<(bool, Connection), DbErr> {
     let txn = app.db.begin().await?;
     if app.billing_enabled {
@@ -385,17 +422,40 @@ pub(crate) async fn save_account(
         .await?;
     }
     let set = default_set(team_id).await?;
-    let upsert = OnConflict::columns([
-        social_accounts::Column::TeamId,
-        social_accounts::Column::Provider,
-        social_accounts::Column::ExternalId,
-    ])
-    .update_columns(refresh)
-    .to_owned();
-    let account = social_accounts::Entity::insert(row)
-        .on_conflict(upsert)
-        .exec_with_returning(&txn)
-        .await?;
+    let refresh = refresh
+        .into_iter()
+        .map(|c| format!("{0} = EXCLUDED.{0}", c.name()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let upsert = format!(
+        "INSERT INTO social_accounts (id, team_id, provider, external_id, handle, display_name, \
+         avatar_url, access_token, token_expires_at, meta, dm_access, created_by, created_at, \
+         updated_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now(), now()) \
+         ON CONFLICT (team_id, provider, external_id) DO UPDATE SET {refresh} RETURNING *"
+    );
+    let saved = txn
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            upsert,
+            [
+                row.id.into(),
+                row.team_id.into(),
+                row.provider.into(),
+                row.external_id.into(),
+                row.handle.into(),
+                row.display_name.into(),
+                row.avatar_url.into(),
+                row.access_token.into(),
+                row.token_expires_at.into(),
+                row.meta.into(),
+                row.dm_access.into(),
+                row.created_by.into(),
+            ],
+        ))
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound("the saved account".into()))?;
+    let account = SocialAccount::from_result(&saved)?;
     let link = membership::ActiveModel {
         social_account_id: Set(account.id),
         social_set_id: Set(set),
@@ -413,11 +473,15 @@ pub(crate) async fn save_account(
         let max = crate::services::billing::limits_of(true, &txn, team_id)
             .await?
             .accounts;
-        let have = social_accounts::Entity::find()
-            .filter(social_accounts::Column::TeamId.eq(team_id))
-            .count(&txn)
-            .await?;
-        if max.is_some_and(|m| i64::try_from(have).unwrap_or(i64::MAX) > m) {
+        let have: i64 = txn
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT count(*) AS n FROM social_accounts WHERE team_id = $1",
+                [team_id.into()],
+            ))
+            .await?
+            .map_or(Ok(0), |r| r.try_get("", "n"))?;
+        if max.is_some_and(|m| have > m) {
             // Dropping the transaction takes the new account back.
             return Err(DbErr::Custom(
                 crate::services::billing::ACCOUNT_LIMIT.into(),
@@ -430,6 +494,24 @@ pub(crate) async fn save_account(
     }
     let json = one_json(&txn, account).await?;
     txn.commit().await.map(|_| (created, json))
+}
+
+/// The team's account `id` (of `provider`, when given), locked for update in `db`'s transaction.
+async fn locked(
+    db: &impl ConnectionTrait,
+    team: Uuid,
+    id: Uuid,
+    provider: Option<&str>,
+) -> Result<Option<SocialAccount>, DbErr> {
+    let row = db
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT * FROM social_accounts WHERE id = $1 AND team_id = $2 \
+             AND ($3::text IS NULL OR provider = $3) FOR UPDATE",
+            [id.into(), team.into(), provider.map(str::to_owned).into()],
+        ))
+        .await?;
+    row.map(|r| SocialAccount::from_result(&r)).transpose()
 }
 
 /// Replaces the sets an account belongs to. Owners and admins. Every id must be a live set of
@@ -452,11 +534,7 @@ pub async fn update_sets(
     let done = async {
         let txn = app.db.begin().await?;
         // The row lock serializes concurrent updates of one account.
-        let acct = social_accounts::Entity::find_by_id(id)
-            .filter(social_accounts::Column::TeamId.eq(t.team.id))
-            .lock_exclusive()
-            .one(&txn)
-            .await?;
+        let acct = locked(&txn, t.team.id, id, None).await?;
         let Some(acct) = acct else {
             return Ok(Err(not_found()));
         };
@@ -516,20 +594,16 @@ pub async fn update_default(
     }
     let done = async {
         let txn = app.db.begin().await?;
-        let acct = social_accounts::Entity::find_by_id(id)
-            .filter(social_accounts::Column::TeamId.eq(t.team.id))
-            .lock_exclusive()
-            .one(&txn)
-            .await?;
+        let acct = locked(&txn, t.team.id, id, None).await?;
         let Some(mut acct) = acct else {
             return Ok(Err(not_found()));
         };
-        let row = social_accounts::ActiveModel {
-            id: Set(id),
-            post_by_default: Set(body.post_by_default),
-            ..Default::default()
-        };
-        social_accounts::Entity::update(row).exec(&txn).await?;
+        txn.execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "UPDATE social_accounts SET post_by_default = $2 WHERE id = $1",
+            [id.into(), body.post_by_default.into()],
+        ))
+        .await?;
         acct.post_by_default = body.post_by_default;
         let json = one_json(&txn, acct).await?;
         txn.commit().await?;
@@ -564,12 +638,7 @@ pub async fn update_plan(
     }
     let done = async {
         let txn = app.db.begin().await?;
-        let acct = social_accounts::Entity::find_by_id(id)
-            .filter(social_accounts::Column::TeamId.eq(t.team.id))
-            .filter(social_accounts::Column::Provider.eq("x"))
-            .lock_exclusive()
-            .one(&txn)
-            .await?;
+        let acct = locked(&txn, t.team.id, id, Some("x")).await?;
         let Some(mut acct) = acct else {
             return Ok(Err(not_found()));
         };
@@ -579,12 +648,12 @@ pub async fn update_plan(
                 acct.meta.as_object_mut().map(|m| m.remove("plan"));
             }
         }
-        let row = social_accounts::ActiveModel {
-            id: Set(id),
-            meta: Set(acct.meta.clone()),
-            ..Default::default()
-        };
-        social_accounts::Entity::update(row).exec(&txn).await?;
+        txn.execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "UPDATE social_accounts SET meta = $2 WHERE id = $1",
+            [id.into(), acct.meta.clone().into()],
+        ))
+        .await?;
         let json = one_json(&txn, acct).await?;
         txn.commit().await?;
         Ok::<_, DbErr>(Ok(json))
@@ -615,10 +684,12 @@ pub async fn disconnect(
     if !t.current.recent() {
         return reply(StatusCode::FORBIDDEN, "reauth_required");
     }
-    let gone = social_accounts::Entity::find_by_id(id)
-        .filter(social_accounts::Column::TeamId.eq(t.team.id))
-        .one(&app.db)
-        .await;
+    let gone = SocialAccount::query()
+        .filter(SocialAccount::id.eq(id))
+        .filter(SocialAccount::team_id.eq(t.team.id))
+        .first()
+        .await
+        .map_err(db_err);
     let gone = match gone {
         Ok(found) => found,
         Err(e) => return internal(e, "connection read"),
@@ -636,12 +707,14 @@ pub async fn disconnect(
         if let Some(account) = &gone {
             crate::services::account_archive::archive(&txn, account).await;
         }
-        let done = social_accounts::Entity::delete_many()
-            .filter(social_accounts::Column::Id.eq(id))
-            .filter(social_accounts::Column::TeamId.eq(t.team.id))
-            .exec(&txn)
+        let done = txn
+            .execute_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "DELETE FROM social_accounts WHERE id = $1 AND team_id = $2",
+                [id.into(), t.team.id.into()],
+            ))
             .await?;
-        if done.rows_affected == 1 {
+        if done.rows_affected() == 1 {
             // Imported contacts have no items and are the team's own; only the ones the inbox
             // made, with nothing left, go.
             let orphans = "DELETE FROM contacts c WHERE c.team_id = $1 AND c.platform <> 'import' \
@@ -657,7 +730,7 @@ pub async fn disconnect(
         Ok::<_, DbErr>(done)
     };
     match deleted.await {
-        Ok(r) if r.rows_affected == 1 => {
+        Ok(r) if r.rows_affected() == 1 => {
             if let Some(gone) = gone {
                 crate::http::handlers::meta::unsubscribe(&app, &gone).await;
             }

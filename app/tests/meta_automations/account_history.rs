@@ -23,7 +23,7 @@ async fn disconnect(e: &Env) {
 }
 
 /// Connects the same account again, as `save_account` does, and puts its history back.
-async fn reconnect(e: &Env, external: &str) -> app::models::social_accounts::Model {
+async fn reconnect(e: &Env, external: &str) -> app::models::SocialAccount {
     let account = new_account(&e.state, &e.db, e.team, &e.account.provider, external).await;
     let txn = e.db.begin().await.unwrap();
     account_archive::restore(&txn, &account).await;

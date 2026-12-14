@@ -16,15 +16,12 @@ use axum::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{DateTime, Duration, Utc};
-use sea_orm::{
-    sea_query, ActiveValue::Set, ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait,
-    QueryFilter, Statement, TransactionTrait,
-};
+use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
 use uuid::Uuid;
 
 use crate::http::handlers::api_tokens::Actor;
 use crate::http::handlers::auth::{internal, Body, FromWeb};
-use crate::http::handlers::connections::save_account;
+use crate::http::handlers::connections::{save_account, AccountColumn, NewAccount};
 use crate::http::handlers::teams::InTeam;
 use crate::http::handlers::waitlist::{error, Reply};
 use crate::http::requests::pinterest::DefaultBoard;
@@ -35,10 +32,7 @@ use crate::services::connectors::{
     pinterest::{Profile, Token},
 };
 use crate::services::oauth::{self, Callback};
-use crate::{
-    models::{social_account_social_set as membership, social_accounts},
-    state::AppState,
-};
+use crate::{models::SocialAccount, state::AppState};
 
 const PROVIDER: &str = "pinterest";
 /// An access token with less than this left is renewed before a call. A pin with a video can take
@@ -77,10 +71,7 @@ fn db_failed(e: DbErr) -> PostError {
 /// The access token to call Pinterest with: the stored one, or, when it ends within an hour (or
 /// has no end recorded), a new one (see `renew`). A refresh token Pinterest refuses, or none, is
 /// `Reconnect`.
-pub async fn fresh_token(
-    app: &AppState,
-    account: &social_accounts::Model,
-) -> Result<String, PostError> {
+pub async fn fresh_token(app: &AppState, account: &SocialAccount) -> Result<String, PostError> {
     renew(app, account.id, RENEW_WITHIN).await.map(|r| r.0)
 }
 
@@ -286,33 +277,29 @@ pub async fn callback(
     }
     let now = Utc::now().fixed_offset();
     let new_id = Uuid::now_v7();
-    let row = social_accounts::ActiveModel {
-        id: Set(new_id),
-        team_id: Set(team_id),
-        provider: Set(PROVIDER.into()),
-        external_id: Set(me.id),
-        handle: Set(me.username),
-        display_name: Set(me.display_name),
-        avatar_url: Set(me.avatar_url),
-        access_token: Set(app.cipher.encrypt(token.access_token.as_bytes())),
-        token_expires_at: Set(Some(now + Duration::seconds(token.expires_in))),
-        meta: Set(meta),
-        dm_access: Set(false),
-        inbox_error_at: Set(None),
-        created_by: Set(Some(user_id)),
-        created_at: Set(now),
-        updated_at: Set(now),
-        ..Default::default()
+    let row = NewAccount {
+        id: new_id,
+        team_id,
+        provider: PROVIDER.into(),
+        external_id: me.id,
+        handle: me.username,
+        display_name: me.display_name,
+        avatar_url: me.avatar_url,
+        access_token: app.cipher.encrypt(token.access_token.as_bytes()),
+        token_expires_at: Some(now + Duration::seconds(token.expires_in)),
+        meta,
+        dm_access: false,
+        created_by: Some(user_id),
     };
     // A reconnect keeps the row and takes the new tokens and profile, and clears the flag.
     let refresh = [
-        social_accounts::Column::Handle,
-        social_accounts::Column::DisplayName,
-        social_accounts::Column::AvatarUrl,
-        social_accounts::Column::AccessToken,
-        social_accounts::Column::TokenExpiresAt,
-        social_accounts::Column::Meta,
-        social_accounts::Column::UpdatedAt,
+        AccountColumn::Handle,
+        AccountColumn::DisplayName,
+        AccountColumn::AvatarUrl,
+        AccountColumn::AccessToken,
+        AccountColumn::TokenExpiresAt,
+        AccountColumn::Meta,
+        AccountColumn::UpdatedAt,
     ];
     if let Err(e) = save_account(&app, (team_id, new_id), row, refresh).await {
         if crate::services::billing::is_account_limit(&e) {
@@ -325,23 +312,10 @@ pub async fn callback(
 }
 
 /// The team's Pinterest account `id`, within a set token's own set.
-async fn find(
-    app: &AppState,
-    (team, set): (Uuid, Option<Uuid>),
-    id: Uuid,
-) -> Result<Option<social_accounts::Model>, DbErr> {
-    let mut sel = social_accounts::Entity::find_by_id(id)
-        .filter(social_accounts::Column::TeamId.eq(team))
-        .filter(social_accounts::Column::Provider.eq(PROVIDER));
-    if let Some(own) = set {
-        let in_set = sea_query::Query::select()
-            .column(membership::Column::SocialAccountId)
-            .from(membership::Entity)
-            .and_where(membership::Column::SocialSetId.eq(own))
-            .to_owned();
-        sel = sel.filter(social_accounts::Column::Id.in_subquery(in_set));
-    }
-    sel.one(&app.db).await
+async fn find((team, set): (Uuid, Option<Uuid>), id: Uuid) -> Result<Option<SocialAccount>, DbErr> {
+    SocialAccount::of_team(team, id, PROVIDER, set)
+        .await
+        .map_err(crate::models::db_err)
 }
 
 fn failure(e: PostError) -> Response {
@@ -368,7 +342,7 @@ pub async fn boards(
     Old(a): Old<Actor>,
     Path(id): Path<Uuid>,
 ) -> Response {
-    let account = match find(&app, (a.team.id, a.set_id()), id).await {
+    let account = match find((a.team.id, a.set_id()), id).await {
         Ok(Some(account)) => account,
         Ok(None) => return error(StatusCode::NOT_FOUND, "not_found").into_response(),
         Err(e) => return internal(e, "pinterest account read"),
@@ -404,7 +378,7 @@ pub async fn set_default(
     if !t.role.manages() {
         return error(StatusCode::FORBIDDEN, "forbidden").into_response();
     }
-    let account = match find(&app, (t.team.id, None), id).await {
+    let account = match find((t.team.id, None), id).await {
         Ok(Some(account)) => account,
         Ok(None) => return error(StatusCode::NOT_FOUND, "not_found").into_response(),
         Err(e) => return internal(e, "pinterest account read"),

@@ -43,7 +43,7 @@
 use laravel::db;
 use sea_orm::{
     sea_query::Query, ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, DbErr,
-    EntityTrait, QueryFilter, QuerySelect, Statement, TransactionTrait, Value,
+    Statement, TransactionTrait, Value,
 };
 use std::{
     ops::Range,
@@ -59,8 +59,8 @@ use crate::{
     http::handlers::connections::live_sets,
     http::handlers::pages,
     models::{
-        chrono_of, db_err, social_account_social_set as membership, social_accounts, timestamp_of,
-        Automation, AutomationRun, InboxItem,
+        chrono_of, db_err, social_account_social_set as membership, timestamp_of, Automation,
+        AutomationRun, InboxItem, SocialAccount,
     },
     state::AppState,
 };
@@ -1295,17 +1295,13 @@ pub async fn recover_stuck(db: &DatabaseConnection) -> Result<(), DbErr> {
 
 /// Runs every active automation of the item's team for the item's trigger (`trigger_of`) that
 /// was on when the item came.
-pub async fn run(
-    app: &AppState,
-    account: &social_accounts::Model,
-    item: &InboxItem,
-) -> Result<(), DbErr> {
+pub async fn run(app: &AppState, account: &SocialAccount, item: &InboxItem) -> Result<(), DbErr> {
     app.within(run_in_scope(app, account, item)).await
 }
 
 async fn run_in_scope(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
 ) -> Result<(), DbErr> {
     // A DM a waiting flow was waiting for belongs to that flow: nothing else answers it. A comment
@@ -1390,9 +1386,9 @@ async fn sweep_in_scope(app: &AppState) -> Result<(), DbErr> {
         .await
         .map_err(db_err)?;
     for item in items {
-        let Some(account) = social_accounts::Entity::find_by_id(item.social_account_id)
-            .one(&app.db)
-            .await?
+        let Some(account) = SocialAccount::find(item.social_account_id)
+            .await
+            .map_err(crate::models::db_err)?
         else {
             continue;
         };
@@ -1438,7 +1434,7 @@ pub(crate) async fn live_set_ids(
 
 async fn run_matching(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
 ) -> Result<(), DbErr> {
     let db = &app.db;
@@ -1447,7 +1443,7 @@ async fn run_matching(
     };
     // Comments from before the account was connected (a first read goes back 7 days) never
     // run automations.
-    if chrono_of(item.received_at) < account.created_at {
+    if chrono_of(item.received_at) < chrono_of(account.created_at) {
         return Ok(());
     }
     // The automations this item is not for, or that were off when it came, say why.
@@ -1483,7 +1479,7 @@ async fn run_matching(
     // Nothing runs on an item by a connected account (the team's own, or another team's), so
     // two automated accounts cannot answer each other in a loop, and nothing runs while the team
     // has paused its automations. Each automation that would have run stores why it did not.
-    let guard = loop_guard(db, item, account).await?;
+    let guard = loop_guard(item, account).await?;
     // A follower is welcomed once per account ever: an unfollow and a new follow stores a new
     // item (a new record) but runs nothing.
     let followed_before = if item.kind == "follow" {
@@ -1762,25 +1758,26 @@ async fn ran(db: &impl ConnectionTrait, a: &Automation, item: &InboxItem) -> Res
 /// Why a connected account's item runs nothing: `own_account` when its author is another account
 /// of the item's team, `connected_account` when it is an account of any other team.
 async fn loop_guard(
-    db: &DatabaseConnection,
     item: &InboxItem,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
 ) -> Result<Option<&'static str>, DbErr> {
-    let accounts = social_accounts::Entity::find()
-        .select_only()
-        .column(social_accounts::Column::TeamId)
-        .filter(social_accounts::Column::Provider.eq(&account.provider));
+    let accounts =
+        SocialAccount::query().filter(SocialAccount::provider.eq(account.provider.as_str()));
     // Threads names an author by username only, never by the numeric id its accounts are kept
     // under, so its accounts are found by handle.
     let accounts = if account.provider == "threads" {
-        accounts.filter(sea_orm::sea_query::Expr::cust_with_values(
-            "lower(handle) = lower($1)",
-            [item.author_id.clone()],
-        ))
+        let author = item.author_id.as_str();
+        accounts.filter(laravel::db::raw!("lower(handle) = lower({author}::text)"))
     } else {
-        accounts.filter(social_accounts::Column::ExternalId.eq(&item.author_id))
+        accounts.filter(SocialAccount::external_id.eq(item.author_id.as_str()))
     };
-    let teams: Vec<Uuid> = accounts.into_tuple().all(db).await?;
+    let teams: Vec<Uuid> = accounts
+        .get()
+        .await
+        .map_err(db_err)?
+        .into_iter()
+        .map(|a| a.team_id)
+        .collect();
     Ok(match teams.contains(&item.team_id) {
         true => Some("own_account"),
         false if !teams.is_empty() => Some("connected_account"),
@@ -1825,7 +1822,7 @@ async fn skip_run(
 /// A flow's run in progress.
 struct Flow<'a> {
     app: &'a AppState,
-    account: &'a social_accounts::Model,
+    account: &'a SocialAccount,
     item: &'a InboxItem,
     a: &'a Automation,
     steps: &'a [Step],
@@ -1960,7 +1957,7 @@ impl Flow<'_> {
 /// Runs an action that is not a send, as a result.
 async fn effect(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
     a: &Automation,
     action: &Action,
@@ -2082,7 +2079,7 @@ async fn effect(
 /// `skipped` with the reason when it did not apply or could not go; `failed` when X refused it.
 async fn x_react(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
     action: &Action,
 ) -> ActionResult {
@@ -2235,7 +2232,7 @@ const SENTIMENT_PROMPT: &str = "Do not write a reply to the person. Read their m
 #[allow(clippy::result_large_err)] // the step's own result, used once
 pub(crate) async fn read_sentiment(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
     reference: &str,
 ) -> Result<&'static str, ActionResult> {
@@ -2474,11 +2471,9 @@ async fn run_list(app: &AppState, a: &Automation, run: &AutomationRun) -> Result
     let db = &app.db;
     let item = InboxItem::find(run.inbox_item_id).await.map_err(db_err)?;
     let account = match &item {
-        Some(i) => {
-            social_accounts::Entity::find_by_id(i.social_account_id)
-                .one(db)
-                .await?
-        }
+        Some(i) => SocialAccount::find(i.social_account_id)
+            .await
+            .map_err(crate::models::db_err)?,
         None => None,
     };
     let actions: Vec<Action> = serde_json::from_value(a.actions.clone()).unwrap_or_default();
@@ -2574,6 +2569,10 @@ pub async fn cancel_waiting_now(automation: Uuid) -> laravel::Result<()> {
 /// One round of flows: takes up the waiting runs that are due. Skips while another instance
 /// is taking its own. The lock and its transaction last for the claim only, never for a send.
 pub async fn tick(app: &AppState) -> Result<(), DbErr> {
+    app.within(tick_in_scope(app)).await
+}
+
+async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
     app.within(round(app)).await
 }
 
@@ -2674,11 +2673,9 @@ async fn resume_in_scope(app: &AppState, run: &AutomationRun) -> Result<(), DbEr
     let a = Automation::find(run.automation_id).await.map_err(db_err)?;
     let item = InboxItem::find(run.inbox_item_id).await.map_err(db_err)?;
     let account = match &item {
-        Some(i) => {
-            social_accounts::Entity::find_by_id(i.social_account_id)
-                .one(db)
-                .await?
-        }
+        Some(i) => SocialAccount::find(i.social_account_id)
+            .await
+            .map_err(crate::models::db_err)?,
         None => None,
     };
     let steps = a
@@ -2977,7 +2974,7 @@ fn no_page(kind: &str) -> ActionResult {
 /// nobody would see.
 async fn act(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
     a: &Automation,
     actions: &[Action],
@@ -3318,7 +3315,7 @@ fn said(text: &str, attachments: &serde_json::Value) -> String {
 #[allow(clippy::result_large_err)] // the step's own result, used once
 pub(crate) async fn ai_write(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
     (kind, via, prompt): (&str, Via, &str),
     reference: &str,
@@ -3426,7 +3423,7 @@ async fn draft_state(db: &impl ConnectionTrait, id: Uuid) -> Result<Option<(bool
 /// nothing, and one that lands while the model writes gives back what the call took.
 async fn ai_draft(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
     prompt: &str,
     (team, run): (Uuid, Uuid),
@@ -3504,7 +3501,7 @@ async fn ai_draft(
 #[allow(clippy::too_many_arguments)]
 async fn ai_send(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     item: &InboxItem,
     automation: Uuid,
     kind: &str,

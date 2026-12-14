@@ -26,7 +26,7 @@ use object_store::{path::Path, ObjectStoreExt};
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
 use uuid::Uuid;
 
-use crate::{models::social_accounts, state::AppState};
+use crate::{models::SocialAccount, state::AppState};
 
 use crate::services::connectors::bluesky::InboxError;
 
@@ -358,7 +358,7 @@ async fn show_avatars(
 /// was kept. `Err(())` when the token is dead or Graph says to slow down.
 async fn keep_avatar(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     token: &str,
     author: &str,
 ) -> Result<Result<bool, ()>, DbErr> {
@@ -413,7 +413,7 @@ async fn keep_avatar(
 /// read due again, or kept `AVATAR_DAYS` ago. Newest comment first; never the Page itself.
 async fn avatars_due(
     db: &impl ConnectionTrait,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
 ) -> Result<Vec<String>, DbErr> {
     let rows = db
         .query_all_raw(sql(
@@ -441,11 +441,7 @@ async fn avatars_due(
 /// the comments that came since, and at most `AVATARS_A_ROUND` people who are due one are asked
 /// for with the Page token. Instagram gives no commenter photo, so only Facebook is read.
 /// Returns how many photos were kept.
-pub async fn avatars(
-    app: &AppState,
-    account: &social_accounts::Model,
-    token: &str,
-) -> Result<usize, DbErr> {
+pub async fn avatars(app: &AppState, account: &SocialAccount, token: &str) -> Result<usize, DbErr> {
     if account.provider != "facebook" {
         return Ok(0);
     }
@@ -469,7 +465,7 @@ pub async fn avatars(
 /// kept one, else asked for now if the person was never asked about.
 pub async fn avatar(
     app: &AppState,
-    account: &social_accounts::Model,
+    account: &SocialAccount,
     token: &str,
     author: &str,
 ) -> Result<(), DbErr> {
