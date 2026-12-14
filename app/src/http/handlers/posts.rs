@@ -21,8 +21,8 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{DateTime, FixedOffset, SecondsFormat, Utc};
 use schemars::JsonSchema;
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, DbErr,
-    EntityTrait, QueryFilter, Statement, TransactionTrait,
+    ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, DbErr, Statement,
+    TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
 use socialreins_core::post;
@@ -50,9 +50,7 @@ use crate::http::resources::posts::{
 };
 use crate::http::resources::waitlist::Error;
 use crate::models::{chrono_of, db_err, timestamp_of, PostMetric};
-use crate::models::{
-    social_account_social_set as membership, Post as PostRow, PostTarget, SocialAccount, SocialSet,
-};
+use crate::models::{Membership, Post as PostRow, PostTarget, SocialAccount, SocialSet};
 use crate::services::connectors::{pinterest, tiktok};
 use crate::services::media::Probed;
 use crate::services::metrics;
@@ -370,15 +368,12 @@ async fn accounts_of(
     let mut members = if sets.is_empty() {
         Vec::new()
     } else {
-        membership::Entity::find()
-            .filter(membership::Column::SocialSetId.is_in(sets))
-            .all(db)
-            .await?
+        Membership::accounts_of(db, &sets.into_iter().collect::<Vec<_>>()).await?
     };
-    members.sort_by_key(|m| m.social_account_id);
+    members.sort_by_key(|m| m.1);
     let ids: HashSet<Uuid> = members
         .iter()
-        .map(|m| m.social_account_id)
+        .map(|m| m.1)
         .chain(
             targets
                 .values()
@@ -424,18 +419,10 @@ async fn accounts_of(
                 .and_then(|v| serde_json::from_value(v).ok());
             members
                 .iter()
-                .filter(|m| m.social_set_id == p.social_set_id)
-                .filter(|m| {
-                    chosen
-                        .as_ref()
-                        .is_none_or(|c| c.contains(&m.social_account_id))
-                })
-                .filter(|m| {
-                    by_id
-                        .get(&m.social_account_id)
-                        .is_some_and(|s| s.provider == p.platform)
-                })
-                .map(|m| entry(&p.platform, Some(m.social_account_id), None, "pending"))
+                .filter(|m| m.0 == p.social_set_id)
+                .filter(|m| chosen.as_ref().is_none_or(|c| c.contains(&m.1)))
+                .filter(|m| by_id.get(&m.1).is_some_and(|s| s.provider == p.platform))
+                .map(|m| entry(&p.platform, Some(m.1), None, "pending"))
                 .collect()
         } else {
             Vec::new()

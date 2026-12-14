@@ -16,7 +16,7 @@ use chrono::{Duration, Utc};
 use laravel::db;
 use laravel::model::{create, update};
 use laravel::time::Timestamp;
-use sea_orm::{ColumnTrait, ConnectionTrait, DbErr, EntityTrait, QueryFilter, QueryOrder};
+use sea_orm::{ConnectionTrait, DbErr};
 use socialreins_core::team;
 use uuid::Uuid;
 
@@ -29,10 +29,7 @@ use crate::http::requests::social_sets::{ListQuery, SetName};
 use crate::http::resources::social_sets::SocialSet;
 use crate::http::resources::waitlist::Error;
 use crate::{
-    models::{
-        chrono_of, db_err, social_account_social_set as membership, timestamp_of,
-        SocialSet as SocialSetRow,
-    },
+    models::{chrono_of, db_err, timestamp_of, Membership, SocialSet as SocialSetRow},
     state::AppState,
 };
 
@@ -63,17 +60,10 @@ async fn sets_json(
     db: &impl ConnectionTrait,
     sets: Vec<SocialSetRow>,
 ) -> Result<Vec<SocialSet>, DbErr> {
-    let links = membership::Entity::find()
-        .filter(membership::Column::SocialSetId.is_in(sets.iter().map(|s| s.id)))
-        .order_by_asc(membership::Column::SocialAccountId)
-        .all(db)
-        .await?;
+    let ids: Vec<Uuid> = sets.iter().map(|s| s.id).collect();
     let mut accounts: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
-    for l in links {
-        accounts
-            .entry(l.social_set_id)
-            .or_default()
-            .push(l.social_account_id);
+    for (set, account) in Membership::accounts_of(db, &ids).await? {
+        accounts.entry(set).or_default().push(account);
     }
     Ok(sets
         .into_iter()

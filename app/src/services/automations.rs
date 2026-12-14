@@ -42,8 +42,7 @@
 //! an item is kept by `automation_misses`.
 use laravel::db;
 use sea_orm::{
-    sea_query::Query, ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, DbErr,
-    Statement, TransactionTrait, Value,
+    ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, TransactionTrait, Value,
 };
 use std::{
     ops::Range,
@@ -56,11 +55,10 @@ use uuid::Uuid;
 
 use crate::{
     http::handlers::ai_key::key_of,
-    http::handlers::connections::live_sets,
     http::handlers::pages,
     models::{
-        chrono_of, db_err, social_account_social_set as membership, timestamp_of, Automation,
-        AutomationRun, InboxItem, SocialAccount,
+        chrono_of, db_err, timestamp_of, Automation, AutomationRun, InboxItem, Membership,
+        SocialAccount,
     },
     state::AppState,
 };
@@ -1419,17 +1417,7 @@ pub(crate) async fn live_set_ids(
     db: &DatabaseConnection,
     account: Uuid,
 ) -> Result<Vec<Uuid>, DbErr> {
-    let in_live = Query::select()
-        .column(membership::Column::SocialSetId)
-        .from(membership::Entity)
-        .and_where(membership::Column::SocialAccountId.eq(account))
-        .and_where(membership::Column::SocialSetId.in_subquery(live_sets()))
-        .to_owned();
-    let rows = db.query_all(&in_live).await?;
-    Ok(rows
-        .iter()
-        .filter_map(|r| r.try_get("", "social_set_id").ok())
-        .collect())
+    Membership::live_sets_of(db, account).await
 }
 
 async fn run_matching(

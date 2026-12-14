@@ -16,6 +16,7 @@ mod inbox_reaction;
 mod inbox_reply;
 mod magic_link;
 mod media_library_item;
+mod membership;
 mod newsletter_subscriber;
 mod passkey_challenge;
 mod post;
@@ -48,6 +49,7 @@ pub use inbox_reaction::InboxReaction;
 pub use inbox_reply::InboxReply;
 pub use magic_link::MagicLink;
 pub use media_library_item::MediaLibraryItem;
+pub use membership::Membership;
 pub use newsletter_subscriber::NewsletterSubscriber;
 pub use passkey_challenge::PasskeyChallenge;
 pub use post::Post;
@@ -86,8 +88,6 @@ pub fn timestamp_of<Z: chrono::TimeZone>(at: DateTime<Z>) -> Timestamp {
     Timestamp::from_nanosecond(i128::from(at.timestamp_nanos_opt().unwrap_or_default()))
         .unwrap_or(Timestamp::UNIX_EPOCH)
 }
-
-pub mod social_account_social_set;
 
 #[cfg(test)]
 mod tests {

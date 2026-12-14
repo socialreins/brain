@@ -4292,8 +4292,8 @@ mod teams {
     /// server), so tests never reach the real network.
     mod connections {
         use super::*;
+        use crate::entities::social_account_social_set;
         use crate::entities::social_accounts;
-        use app::models::social_account_social_set;
         use axum::{
             extract::{Path, Query, State},
             routing::{get, post},

@@ -13,12 +13,7 @@ use axum::{
     Json,
 };
 use chrono::Utc;
-use sea_orm::{
-    sea_query::{Alias, Expr, ExprTrait, Query, SelectStatement},
-    ActiveValue::Set,
-    ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter, QueryOrder,
-    Statement, TransactionTrait,
-};
+use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
 use uuid::Uuid;
 
 use crate::http::handlers::api_tokens::Actor;
@@ -32,9 +27,7 @@ use crate::jobs::expiry::{self};
 use crate::services::connectors::bluesky::{self, Error as BlueskyError};
 use crate::services::rate_limit::{daily_refund, daily_reserve, ClientIp};
 use crate::{
-    models::{
-        chrono_of, db_err, social_account_social_set as membership, SocialAccount, SocialSet,
-    },
+    models::{chrono_of, db_err, Membership, SocialAccount, SocialSet},
     state::AppState,
 };
 
@@ -69,33 +62,12 @@ fn not_found() -> Response {
     reply(StatusCode::NOT_FOUND, "not_found")
 }
 
-/// Ids of every live (not deleted) set; links to deleted sets are kept for a restore but hidden.
-pub(crate) fn live_sets() -> SelectStatement {
-    Query::select()
-        .column(Alias::new("id"))
-        .from(Alias::new("social_sets"))
-        .and_where(Expr::col(Alias::new("deleted_at")).is_null())
-        .to_owned()
-}
-
 /// Live set ids per account, for `accounts`.
 async fn set_ids(
     db: &impl ConnectionTrait,
     accounts: &[Uuid],
 ) -> Result<HashMap<Uuid, Vec<Uuid>>, DbErr> {
-    let rows = membership::Entity::find()
-        .filter(membership::Column::SocialAccountId.is_in(accounts.iter().copied()))
-        .filter(membership::Column::SocialSetId.in_subquery(live_sets()))
-        .order_by_asc(membership::Column::SocialSetId)
-        .all(db)
-        .await?;
-    let mut map: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
-    for r in rows {
-        map.entry(r.social_account_id)
-            .or_default()
-            .push(r.social_set_id);
-    }
-    Ok(map)
+    Membership::sets_of(db, accounts).await
 }
 
 fn connection_json(a: SocialAccount, set_ids: Vec<Uuid>) -> Connection {
@@ -456,14 +428,7 @@ pub(crate) async fn save_account(
         .await?
         .ok_or_else(|| DbErr::RecordNotFound("the saved account".into()))?;
     let account = SocialAccount::from_result(&saved)?;
-    let link = membership::ActiveModel {
-        social_account_id: Set(account.id),
-        social_set_id: Set(set),
-    };
-    membership::Entity::insert(link)
-        .on_conflict_do_nothing()
-        .exec_without_returning(&txn)
-        .await?;
+    Membership::attach(&txn, account.id, set).await?;
     let created = account.id == new_id;
     if created {
         // The same account disconnected within 30 days gets its history back (decision 0041).
@@ -553,18 +518,8 @@ pub async fn update_sets(
             return Ok(Err(reply(StatusCode::UNPROCESSABLE_ENTITY, code)));
         }
         // Links to deleted sets stay, so restoring a set brings its accounts back.
-        membership::Entity::delete_many()
-            .filter(membership::Column::SocialAccountId.eq(id))
-            .filter(membership::Column::SocialSetId.in_subquery(live_sets()))
-            .exec(&txn)
-            .await?;
-        let links = sets.iter().map(|s| membership::ActiveModel {
-            social_account_id: Set(id),
-            social_set_id: Set(s.id),
-        });
-        membership::Entity::insert_many(links)
-            .exec_without_returning(&txn)
-            .await?;
+        let ids: Vec<Uuid> = sets.iter().map(|s| s.id).collect();
+        Membership::sync(&txn, id, &ids).await?;
         let json = one_json(&txn, acct).await?;
         txn.commit().await?;
         Ok::<_, DbErr>(Ok(json))
