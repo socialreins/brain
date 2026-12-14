@@ -1,5 +1,5 @@
 //! What `teams` answers: the shapes its handlers serialise.
-use crate::http::handlers::teams::Sender;
+use crate::http::requests::teams::Sender;
 use chrono::{DateTime, FixedOffset};
 use serde::Serialize;
 use utoipa::ToSchema;

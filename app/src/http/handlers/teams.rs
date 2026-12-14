@@ -16,13 +16,11 @@ use chrono::{Duration, Utc};
 use laravel::db;
 use laravel::model::{create, update};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement};
-use serde::{Deserialize, Serialize};
 use socialreins_core::{
     email,
     team::{self, Role},
     token,
 };
-use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::http::handlers::auth::{internal, Body, CurrentUser, FromWeb};
@@ -57,58 +55,6 @@ const INVITES_PER_INVITER: i64 = 50;
 const INVITES_PER_IP: i64 = 60;
 const INVITES_PER_DAY: i64 = 2000;
 
-#[derive(Serialize, Deserialize, ToSchema)]
-pub struct Sender {
-    /// The From name of the team's newsletters: 1 to 80 characters after trimming, one line,
-    /// without `@`, `<`, `>`, `:` or `/` (so it cannot pass as an address or a link).
-    pub name: String,
-    /// The sender's postal address, shown under every newsletter as the law requires: 10 to
-    /// 300 characters after trimming; it may have line breaks.
-    pub address: String,
-    /// The team's logo, shown above every newsletter in place of the name: a public `https`
-    /// image link of at most 2000 characters, with a host and without a user name or password.
-    /// `null`, an empty string or no `logo` at all means none. It is never fetched here, only
-    /// put in the mail.
-    pub logo: Option<String>,
-}
-
-/// The logo link as stored (the parsed URL written out, so it holds no white space or control
-/// character), or `None` for one that is not a public `https` link.
-fn logo(input: &str) -> Option<String> {
-    let url = reqwest::Url::parse(input).ok()?;
-    let public = url.scheme() == "https"
-        && url.host_str().is_some_and(|h| !h.is_empty())
-        && url.username().is_empty()
-        && url.password().is_none();
-    let url = String::from(url);
-    (public && url.len() <= 2000).then_some(url)
-}
-
-/// The sender details as stored, or the field `422 invalid_sender` names.
-fn sender(input: Sender) -> Result<Sender, &'static str> {
-    let name = input.name.trim();
-    let bad = |c: char| c.is_control() || "@<>:/".contains(c);
-    if !(1..=80).contains(&name.chars().count()) || name.chars().any(bad) {
-        return Err("name");
-    }
-    let address = input.address.replace("\r\n", "\n");
-    let address = address.trim();
-    if !(10..=300).contains(&address.chars().count())
-        || address.chars().any(|c| c.is_control() && c != '\n')
-    {
-        return Err("address");
-    }
-    let logo = match input.logo.as_deref().map(str::trim) {
-        None | Some("") => None,
-        Some(link) => Some(logo(link).ok_or("logo")?),
-    };
-    Ok(Sender {
-        name: name.to_owned(),
-        address: address.to_owned(),
-        logo,
-    })
-}
-
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()
 }
@@ -138,7 +84,7 @@ pub(crate) fn team_json(team: &TeamRow, role: Role) -> Team {
             .newsletter_sender_name
             .clone()
             .zip(team.newsletter_sender_address.clone())
-            .map(|(name, address)| Sender {
+            .map(|(name, address)| crate::http::requests::teams::Sender {
                 name,
                 address,
                 logo: team.newsletter_sender_logo.clone(),
@@ -606,12 +552,13 @@ pub async fn rename(
     if !t.role.manages() {
         return forbidden();
     }
+    let clean = match body.validated() {
+        Ok(clean) => clean,
+        Err(invalid) => return invalid.into_response(),
+    };
     let mut team = t.team.clone();
     let mut row = team.update();
-    if let Some(name) = &body.name {
-        let Some(name) = team::name(name) else {
-            return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_name");
-        };
+    if let Some(name) = clean.name {
         row = row.name(name);
     }
     if let Some(on) = body.public_pages {
@@ -633,33 +580,16 @@ pub async fn rename(
         row = row.nav_counts(on);
     }
     if let Some(how) = &body.comment_digest {
-        if !["off", "daily", "weekly"].contains(&how.as_str()) {
-            return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_comment_digest");
-        }
         row = row.comment_digest(how.clone());
     }
-    if let Some(utm) = body.utm {
-        let utm = match utm.map(|u| u.normal()).transpose() {
-            Ok(utm) => utm,
-            Err(field) => {
-                let body = serde_json::json!({"error": "invalid_utm", "field": field});
-                return (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response();
-            }
-        };
+    if let Some(utm) = clean.utm {
         row = row.utm(utm.and_then(|u| serde_json::to_value(u).ok()));
     }
     if let Some(on) = body.short_links {
         row = row.short_links(on);
     }
     let mut sender_changed = false;
-    if let Some(from) = body.newsletter_sender {
-        let from = match from.map(sender).transpose() {
-            Ok(from) => from,
-            Err(field) => {
-                let body = serde_json::json!({"error": "invalid_sender", "field": field});
-                return (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response();
-            }
-        };
+    if let Some(from) = clean.newsletter_sender {
         let (name, address, logo) = match from {
             Some(s) => (Some(s.name), Some(s.address), s.logo),
             None => (None, None, None),
