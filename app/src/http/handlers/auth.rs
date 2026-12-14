@@ -13,12 +13,9 @@ use axum::{
 };
 use chrono::{DateTime, Duration, FixedOffset, Utc};
 use laravel::db;
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::time::ToSpan;
-use sea_orm::{
-    ActiveValue::Set, ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, FromQueryResult,
-    QueryFilter, Statement, TransactionTrait,
-};
+use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
 use serde::de::DeserializeOwned;
 use serde_json::json;
 use socialreins_core::{email, team, token};
@@ -32,7 +29,7 @@ use crate::services::turnstile;
 use crate::{
     config::origin,
     mail::escape,
-    models::{db_err, users, MagicLink, Session},
+    models::{chrono_of, db_err, MagicLink, Session, User},
     state::AppState,
 };
 
@@ -275,14 +272,10 @@ async fn insert_capped_link(email: &str, name: Option<String>) -> Result<Option<
     .map_err(db_err)
 }
 
-pub(crate) async fn find_user(
-    app: &AppState,
-    email: &str,
-) -> Result<Option<users::Model>, sea_orm::DbErr> {
-    users::Entity::find()
-        .filter(users::Column::Email.eq(email))
-        .one(&app.db)
+pub(crate) async fn find_user(app: &AppState, email: &str) -> Result<Option<User>, sea_orm::DbErr> {
+    app.within(User::query().filter(User::email.eq(email)).first())
         .await
+        .map_err(db_err)
 }
 
 /// Whether a new account for `email` may be created.
@@ -362,7 +355,11 @@ async fn sign_up(app: &AppState, email: &str) -> Result<SignUp, DbErr> {
 pub(crate) async fn may_sign_up(app: &AppState, email: &str) -> Result<bool, DbErr> {
     Ok(match sign_up(app, email).await? {
         SignUp::Allowed => true,
-        SignUp::FirstOnly => users::Entity::find().one(&app.db).await?.is_none(),
+        SignUp::FirstOnly => app
+            .within(User::query().first())
+            .await
+            .map_err(db_err)?
+            .is_none(),
         SignUp::Refused => false,
     })
 }
@@ -373,21 +370,19 @@ async fn create_first_user(
     app: &AppState,
     email: &str,
     name: Option<&str>,
-) -> Result<Option<users::Model>, DbErr> {
+) -> Result<Option<User>, DbErr> {
     const FIRST_ACCOUNT_LOCK: i64 = 0x0053_5246_4952_5354; // "SRFIRST"
-    let txn = app.db.begin().await?;
-    txn.execute_raw(Statement::from_sql_and_values(
-        DbBackend::Postgres,
-        "SELECT pg_advisory_xact_lock($1)",
-        [FIRST_ACCOUNT_LOCK.into()],
-    ))
-    .await?;
-    if users::Entity::find().one(&txn).await?.is_some() {
-        return Ok(None);
-    }
-    let user = create_user(&txn, email, name).await?;
-    txn.commit().await?;
-    Ok(Some(user))
+    app.within(db::transaction(async |_| {
+        db::query!("SELECT pg_advisory_xact_lock({FIRST_ACCOUNT_LOCK})")
+            .select()
+            .await?;
+        if User::query().first().await?.is_some() {
+            return Ok(None);
+        }
+        create_user(email, name).await.map(Some)
+    }))
+    .await
+    .map_err(db_err)
 }
 
 /// The account for `email`, created under the sign-up rules when there is none (`true` when it
@@ -396,12 +391,12 @@ pub(crate) async fn user_for_sign_in(
     app: &AppState,
     email: &str,
     name: Option<&str>,
-) -> Result<Option<(users::Model, bool)>, DbErr> {
+) -> Result<Option<(User, bool)>, DbErr> {
     if let Some(user) = find_user(app, email).await? {
         return Ok(Some((user, false)));
     }
     let created = match sign_up(app, email).await? {
-        SignUp::Allowed => Some(create_user(&app.db, email, name).await?),
+        SignUp::Allowed => Some(app.within(create_user(email, name)).await.map_err(db_err)?),
         SignUp::FirstOnly => create_first_user(app, email, name).await?,
         SignUp::Refused => None,
     };
@@ -657,28 +652,22 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for Body<T> {
     }
 }
 
-async fn create_user(
-    db: &impl ConnectionTrait,
-    email: &str,
-    name: Option<&str>,
-) -> Result<users::Model, DbErr> {
+/// Makes the account for `email`, or finds the one a concurrent call made.
+pub(crate) async fn create_user(email: &str, name: Option<&str>) -> laravel::Result<User> {
     let name = name.unwrap_or_else(|| email.split('@').next().unwrap_or_default());
-    let row = users::ActiveModel {
-        id: Set(uuid::Uuid::now_v7()),
-        email: Set(email.to_owned()),
-        name: Set(name.to_owned()),
-        ..Default::default()
-    };
+    let id = uuid::Uuid::now_v7();
     // Two links for one new email redeemed at once: the second insert is a no-op.
-    users::Entity::insert(row)
-        .on_conflict_do_nothing_on([users::Column::Email])
-        .exec_without_returning(db)
-        .await?;
-    users::Entity::find()
-        .filter(users::Column::Email.eq(email))
-        .one(db)
+    db::query!(
+        "INSERT INTO users (id, email, name) VALUES ({id}, {email}, {name}) \
+         ON CONFLICT (email) DO NOTHING"
+    )
+    .insert()
+    .await?;
+    User::query()
+        .filter(User::email.eq(email))
+        .first()
         .await?
-        .ok_or_else(|| sea_orm::DbErr::RecordNotFound("user vanished after insert".into()))
+        .ok_or_else(|| laravel::Error::msg("user vanished after insert"))
 }
 
 fn cookie(app: &AppState, value: &str, max_age: i64) -> String {
@@ -719,7 +708,7 @@ fn session_token(headers: &HeaderMap) -> Option<&str> {
 
 /// The signed-in user and their session, from an unexpired session cookie;
 /// `401 {"error":"unauthorized"}` otherwise.
-pub struct CurrentUser(pub users::Model, pub SignedSession);
+pub struct CurrentUser(pub User, pub SignedSession);
 
 /// The session behind a request: its token's hash and when it started.
 pub struct SignedSession {
@@ -761,29 +750,37 @@ pub(crate) async fn signed_in(
         return Ok(None);
     };
     // One round trip for the session and its user (two queries before every request otherwise).
-    let stmt = Statement::from_sql_and_values(
-        DbBackend::Postgres,
-        "SELECT u.*, s.token_hash AS s_token_hash, s.user_id AS s_user_id, \
-         s.expires_at AS s_expires_at, s.created_at AS s_created_at \
-         FROM sessions s JOIN users u ON u.id = s.user_id \
-         WHERE s.token_hash = $1 AND s.expires_at > now()",
-        [token::hash(secret).into()],
-    );
-    let Some(row) = app.db.query_one_raw(stmt).await? else {
-        return Ok(None);
-    };
-    let user = users::Model::from_query_result(&row, "")?;
-    let session = SignedSession {
-        token_hash: row.try_get("", "s_token_hash")?,
-        created_at: row.try_get("", "s_created_at")?,
-    };
-    Ok(Some(CurrentUser(user, session)))
+    let hash = token::hash(secret);
+    let found = app
+        .within(async {
+            let session = db::query!(
+                "SELECT u.*, s.token_hash AS s_token_hash, s.created_at AS s_created_at \
+                 FROM sessions s JOIN users u ON u.id = s.user_id \
+                 WHERE s.token_hash = {hash} AND s.expires_at > now()"
+            )
+            .select_one()
+            .await?;
+            let Some(row) = session else {
+                return Ok(None);
+            };
+            let signed = SignedSession {
+                token_hash: row.try_get("s_token_hash")?,
+                created_at: chrono_of(row.try_get::<laravel::time::Timestamp>("s_created_at")?),
+            };
+            Ok::<_, laravel::Error>(Some((
+                <User as laravel::db::FromRow>::from_row(&row)?,
+                signed,
+            )))
+        })
+        .await
+        .map_err(db_err)?;
+    Ok(found.map(|(user, session)| CurrentUser(user, session)))
 }
 
 /// `GET /auth/me` and the answer of a sign-in carry the terms the person agreed to:
 /// `{accepted, version, current}`. `current` is the version of the text the app shows now, so a new
 /// version asks everyone again; `version` is what this account agreed to, if anything.
-pub(crate) fn terms_json(user: &users::Model) -> serde_json::Value {
+pub(crate) fn terms_json(user: &User) -> serde_json::Value {
     let version = user.terms_version.as_deref();
     json!({
         "accepted": user.terms_accepted_at.is_some() && version == Some(TERMS_VERSION),
@@ -796,7 +793,7 @@ pub(crate) fn terms_json(user: &users::Model) -> serde_json::Value {
 ///
 /// `terms` is left out when `TERMS_REQUIRED=false` (a private self-host): the web app reads a missing
 /// `terms` as "nothing to accept" and lets the person in.
-pub(crate) fn user_json(app: &AppState, user: &users::Model) -> Json<serde_json::Value> {
+pub(crate) fn user_json(app: &AppState, user: &User) -> Json<serde_json::Value> {
     let mut body = json!({
         "id": user.id,
         "email": user.email,
@@ -835,7 +832,7 @@ pub async fn me_response(app: &AppState, headers: &HeaderMap, t: &teams::InTeam)
     me_json(app, user, t).await
 }
 
-async fn me_json(app: &AppState, user: &users::Model, t: &teams::InTeam) -> Response {
+async fn me_json(app: &AppState, user: &User, t: &teams::InTeam) -> Response {
     let Json(mut body) = user_json(app, user);
     body["current_team"] = json!(teams::team_json(&t.team, t.role));
     body["is_admin"] = crate::http::handlers::waitlist::is_admin(app, &user.email)
@@ -859,13 +856,13 @@ pub async fn rename(
     let Some(name) = team::name_up_to(&body.name, MAX_USER_NAME_CHARS) else {
         return error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_name").into_response();
     };
-    let row = users::ActiveModel {
-        id: Set(user.id),
-        name: Set(name),
-        updated_at: Set(Utc::now().fixed_offset()),
-        ..Default::default()
+    let renamed = async {
+        update!(User::query().filter(User::id.eq(user.id)) { name }).await?;
+        User::find(user.id)
+            .await?
+            .ok_or_else(|| laravel::Error::msg("user vanished"))
     };
-    match users::Entity::update(row).exec(&app.db).await {
+    match renamed.await {
         Ok(user) => me_json(&app, &user, &t).await,
         Err(e) => internal(e, "user rename"),
     }
@@ -903,7 +900,7 @@ pub async fn accept_terms(
     if let Err(e) = app.db.execute_raw(stmt).await {
         return internal(e, "terms update");
     }
-    let read = match users::Entity::find_by_id(user.id).one(&app.db).await {
+    let read = match User::find(user.id).await {
         Ok(Some(user)) => user,
         Ok(None) => return internal("user vanished", "terms update"),
         Err(e) => return internal(e, "terms lookup"),

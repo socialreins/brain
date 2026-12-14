@@ -29,7 +29,7 @@ use crate::http::handlers::team_slugs::RETIRE;
 use crate::http::handlers::waitlist::error;
 use crate::http::requests::account::Confirm;
 use crate::http::resources::waitlist::Error;
-use crate::{http::handlers::review_login::is_demo_email, models::users, state::AppState};
+use crate::{http::handlers::review_login::is_demo_email, models::User, state::AppState};
 
 /// Rows read at a time: the most an export holds in memory (plus what it has queued).
 const PAGE: i64 = 200;
@@ -622,7 +622,7 @@ enum Erased {
 /// rows and what is keyed by their email. Locks the user and every team of theirs first, so a
 /// member joining or leaving cannot change the answer while it runs. Posts already out on a
 /// network are not touched; stored files of a deleted team go with the media sweep (up to 7 days).
-async fn erase(app: &AppState, user: &users::Model) -> Result<Erased, DbErr> {
+async fn erase(app: &AppState, user: &User) -> Result<Erased, DbErr> {
     let txn = app.db.begin().await?;
     let id = || vec![Value::from(user.id)];
     // Teams first, then the user: the order `DELETE /v1/team` takes them in.

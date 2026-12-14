@@ -8,7 +8,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use sea_orm::{ConnectionTrait, DbBackend, EntityTrait, Statement};
+use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::json;
 use uuid::Uuid;
@@ -21,7 +21,7 @@ use crate::http::handlers::waitlist::error;
 use crate::http::requests::passkeys::{LoginFinish, RegisterFinish};
 use crate::services::rate_limit::ClientIp;
 use crate::{
-    models::{chrono_of, users, PasskeyChallenge, StoredPasskey},
+    models::{chrono_of, PasskeyChallenge, StoredPasskey, User},
     state::AppState,
 };
 use laravel::db;
@@ -252,7 +252,7 @@ pub async fn login_finish(
             return internal(e, "passkey counter update");
         }
     }
-    let user = match users::Entity::find_by_id(user_id).one(&app.db).await {
+    let user = match User::find(user_id).await {
         Ok(Some(user)) => user,
         Ok(None) => return refused(),
         Err(e) => return internal(e, "user lookup"),

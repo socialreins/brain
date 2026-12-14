@@ -21,23 +21,11 @@ pub enum Relation {
         to = "super::teams::Column::Id"
     )]
     Team,
-    #[sea_orm(
-        belongs_to = "super::users::Entity",
-        from = "Column::UserId",
-        to = "super::users::Column::Id"
-    )]
-    User,
 }
 
 impl Related<super::teams::Entity> for Entity {
     fn to() -> RelationDef {
         Relation::Team.def()
-    }
-}
-
-impl Related<super::users::Entity> for Entity {
-    fn to() -> RelationDef {
-        Relation::User.def()
     }
 }
 

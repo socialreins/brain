@@ -13,6 +13,7 @@ use axum::{
     Json,
 };
 use chrono::{Duration, Utc};
+use laravel::db;
 use sea_orm::{
     ActiveValue::Set, ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, DbErr,
     EntityTrait, FromQueryResult, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, SqlErr,
@@ -39,7 +40,7 @@ use crate::http::resources::waitlist::Error;
 use crate::services::rate_limit::{daily_refund, daily_reserve, ClientIp};
 use crate::services::turnstile;
 use crate::{
-    models::{social_sets, team_invitations, team_user, teams, users},
+    models::{db_err, social_sets, team_invitations, team_user, teams, User},
     state::AppState,
 };
 
@@ -153,11 +154,11 @@ pub(crate) fn team_json(team: &teams::Model, role: Role) -> Team {
     }
 }
 
-fn member_json(row: &team_user::Model, user: &users::Model) -> Member {
+fn member_json(row: &team_user::Model, (id, name, email): (Uuid, String, String)) -> Member {
     Member {
-        id: user.id,
-        name: user.name.clone(),
-        email: user.email.clone(),
+        id,
+        name,
+        email,
         role: row.role.clone(),
         joined_at: row.created_at,
     }
@@ -189,12 +190,13 @@ pub(crate) async fn set_current(
     user_id: Uuid,
     team_id: Uuid,
 ) -> Result<(), DbErr> {
-    let row = users::ActiveModel {
-        id: Set(user_id),
-        current_team_id: Set(Some(team_id)),
-        ..Default::default()
-    };
-    users::Entity::update(row).exec(db).await.map(|_| ())
+    db.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "UPDATE users SET current_team_id = $1, updated_at = now() WHERE id = $2",
+        [team_id.into(), user_id.into()],
+    ))
+    .await
+    .map(|_| ())
 }
 
 /// Inserts a team under a code from `code`, asking for another while the code is taken (the
@@ -252,13 +254,16 @@ async fn create_team(
 /// concurrent sign-ins of one new user make one team, and a second call is a no-op.
 pub(crate) async fn ensure_team(db: &DatabaseConnection, user_id: Uuid) -> Result<(), DbErr> {
     let txn = db.begin().await?;
-    let Some(user) = users::Entity::find_by_id(user_id)
-        .lock_exclusive()
-        .one(&txn)
-        .await?
-    else {
+    let locked = Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "SELECT name, email FROM users WHERE id = $1 FOR UPDATE",
+        [user_id.into()],
+    );
+    let Some(user) = txn.query_one_raw(locked).await? else {
         return Ok(());
     };
+    let (user_name, user_email): (String, String) =
+        (user.try_get("", "name")?, user.try_get("", "email")?);
     let teams = team_user::Entity::find()
         .filter(team_user::Column::UserId.eq(user_id))
         .count(&txn)
@@ -266,9 +271,9 @@ pub(crate) async fn ensure_team(db: &DatabaseConnection, user_id: Uuid) -> Resul
     if teams == 0 {
         // The first word of the name ("Harun R. Rayhan" gives "Harun"), else the email's local part.
         let first =
-            (user.name.split_whitespace().next()).filter(|w| w.chars().any(char::is_alphanumeric));
+            (user_name.split_whitespace().next()).filter(|w| w.chars().any(char::is_alphanumeric));
         let name: String = first
-            .unwrap_or_else(|| user.email.split('@').next().unwrap_or_default())
+            .unwrap_or_else(|| user_email.split('@').next().unwrap_or_default())
             .chars()
             .take(team::MAX_NAME_CHARS)
             .collect();
@@ -280,7 +285,7 @@ pub(crate) async fn ensure_team(db: &DatabaseConnection, user_id: Uuid) -> Resul
 /// The user's current team and role, without creating one.
 async fn pick_team(
     db: &DatabaseConnection,
-    user: &users::Model,
+    user: &User,
 ) -> Result<Option<(teams::Model, Role)>, DbErr> {
     // The current team when the user is still in it, else the oldest membership; one query.
     let stmt = Statement::from_sql_and_values(
@@ -311,7 +316,7 @@ fn team_and_role(row: &sea_orm::QueryResult) -> Result<(teams::Model, Role), DbE
 /// The user's current team and their role in it, making a personal team when they have none.
 pub(crate) async fn current_team(
     db: &DatabaseConnection,
-    user: &users::Model,
+    user: &User,
 ) -> Result<(teams::Model, Role), DbErr> {
     if let Some(found) = pick_team(db, user).await? {
         return Ok(found);
@@ -758,10 +763,12 @@ pub async fn destroy(
             return Ok(Some((StatusCode::FORBIDDEN, "forbidden")));
         }
         // Serializes this user's team deletes, so two at once cannot remove their last team.
-        users::Entity::find_by_id(user_id)
-            .lock_exclusive()
-            .one(&txn)
-            .await?;
+        txn.execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT id FROM users WHERE id = $1 FOR UPDATE",
+            [user_id.into()],
+        ))
+        .await?;
         let teams = team_user::Entity::find()
             .filter(team_user::Column::UserId.eq(user_id))
             .count(&txn)
@@ -816,20 +823,29 @@ pub async fn destroy(
 #[utoipa::path(get, path = "/team/members", tag = "teams",
     responses((status = 200, body = [Member]), (status = 401, body = Error)))]
 pub async fn members(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) -> Response {
-    let rows = team_user::Entity::find()
-        .filter(team_user::Column::TeamId.eq(t.team.id))
-        .order_by_asc(team_user::Column::CreatedAt)
-        .find_also_related(users::Entity)
-        .all(&app.db)
-        .await;
-    match rows {
-        Ok(rows) => {
-            let members: Vec<Member> = rows
-                .iter()
-                .filter_map(|(m, u)| u.as_ref().map(|u| member_json(m, u)))
-                .collect();
-            Json(members).into_response()
-        }
+    let listed = async {
+        let rows = team_user::Entity::find()
+            .filter(team_user::Column::TeamId.eq(t.team.id))
+            .order_by_asc(team_user::Column::CreatedAt)
+            .all(&app.db)
+            .await?;
+        let ids: Vec<Uuid> = rows.iter().map(|m| m.user_id).collect();
+        let users = User::query()
+            .filter(User::id.is_in(ids))
+            .get()
+            .await
+            .map_err(db_err)?;
+        let members: Vec<Member> = rows
+            .iter()
+            .filter_map(|m| {
+                let u = users.iter().find(|u| u.id == m.user_id)?;
+                Some(member_json(m, (u.id, u.name.clone(), u.email.clone())))
+            })
+            .collect();
+        Ok::<_, DbErr>(members)
+    };
+    match listed.await {
+        Ok(members) => Json(members).into_response(),
         Err(e) => internal(e, "member list"),
     }
 }
@@ -913,8 +929,24 @@ async fn change_member(
                 ..Default::default()
             };
             let row = team_user::Entity::update(row).exec(&txn).await?;
-            let user = users::Entity::find_by_id(target).one(&txn).await?;
-            user.map(|u| member_json(&row, &u))
+            let user = txn
+                .query_one_raw(Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "SELECT id, name, email FROM users WHERE id = $1",
+                    [target.into()],
+                ))
+                .await?;
+            match user {
+                Some(u) => Some(member_json(
+                    &row,
+                    (
+                        u.try_get("", "id")?,
+                        u.try_get("", "name")?,
+                        u.try_get("", "email")?,
+                    ),
+                )),
+                None => None,
+            }
         }
         None => {
             // A stale current_team_id is harmless: `pick_team` skips teams the user left.
@@ -1033,16 +1065,18 @@ pub async fn invite(
     if role == Role::Admin && !t.current.recent() {
         return reply(StatusCode::FORBIDDEN, "reauth_required");
     }
-    let member = team_user::Entity::find()
-        .filter(team_user::Column::TeamId.eq(t.team.id))
-        .inner_join(users::Entity)
-        .filter(users::Column::Email.eq(&email))
-        .count(&app.db)
+    let team = t.team.id;
+    let member = User::query()
+        .filter(User::email.eq(email.as_str()))
+        .filter(db::raw!(
+            "id IN (SELECT user_id FROM team_user WHERE team_id = {team})"
+        ))
+        .count()
         .await;
     match member {
         Ok(0) => {}
         Ok(_) => return reply(StatusCode::CONFLICT, "already_member"),
-        Err(e) => return internal(e, "member lookup"),
+        Err(e) => return internal(db_err(e), "member lookup"),
     }
     // Daily caps per address in this team, per address overall (a ceiling high enough that
     // throwaway teams cannot use it to block real invitations), per team and per inviter.
@@ -1250,7 +1284,7 @@ pub async fn preview(
             return Ok(None);
         };
         let inviter = match inv.invited_by {
-            Some(id) => users::Entity::find_by_id(id).one(&app.db).await?,
+            Some(id) => User::find(id).await.map_err(db_err)?,
             None => None,
         };
         Ok::<_, DbErr>(Some(InvitationPreview {

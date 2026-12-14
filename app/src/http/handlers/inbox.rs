@@ -53,8 +53,8 @@ use crate::services::numbered::{self, InboxId, ItemId, ID_PARAM};
 use crate::services::youtube_inbox;
 use crate::{
     models::{
-        chrono_of, db_err, inbox_items, social_accounts, team_user, users, Inbox as InboxRow,
-        InboxReply,
+        chrono_of, db_err, inbox_items, social_accounts, team_user, Inbox as InboxRow, InboxReply,
+        User,
     },
     state::AppState,
 };
@@ -503,10 +503,17 @@ pub(crate) async fn items_json(
     let tags = tags_of(db, rows.iter().filter_map(|i| i.contact_id)).await?;
     let contacts =
         numbered::numbers(db, "contacts", rows.iter().filter_map(|i| i.contact_id)).await?;
-    let names: HashMap<Uuid, String> = users::Entity::find()
-        .filter(users::Column::Id.is_in(rows.iter().filter_map(|i| i.assigned_to)))
-        .all(db)
-        .await?
+    let names: HashMap<Uuid, String> = User::query()
+        .filter(
+            User::id.is_in(
+                rows.iter()
+                    .filter_map(|i| i.assigned_to)
+                    .collect::<Vec<_>>(),
+            ),
+        )
+        .get()
+        .await
+        .map_err(db_err)?
         .into_iter()
         .map(|u| (u.id, u.name))
         .collect();

@@ -8,13 +8,13 @@ use axum::{
     http::{header, StatusCode},
     response::{IntoResponse, Redirect, Response},
 };
-use sea_orm::{ActiveValue::Set, EntityTrait};
 use socialreins_core::token;
 
 use crate::http::handlers::auth::{find_user, internal, start_session};
 use crate::http::handlers::waitlist::error;
 use crate::services::rate_limit::ClientIp;
-use crate::{models::users, state::AppState};
+use crate::{models::User, state::AppState};
+use laravel::db;
 
 const DEMO_EMAIL: &str = "review@socialreins.com";
 const DEMO_NAME: &str = "App Review Demo";
@@ -60,21 +60,22 @@ pub async fn review_login(
     }
 }
 
-async fn demo_user(app: &AppState) -> Result<users::Model, sea_orm::DbErr> {
+async fn demo_user(app: &AppState) -> Result<User, sea_orm::DbErr> {
     if let Some(user) = find_user(app, DEMO_EMAIL).await? {
         return Ok(user);
     }
-    let row = users::ActiveModel {
-        id: Set(uuid::Uuid::now_v7()),
-        email: Set(DEMO_EMAIL.into()),
-        name: Set(DEMO_NAME.into()),
-        ..Default::default()
-    };
     // Two first calls at once: the second insert is a no-op.
-    users::Entity::insert(row)
-        .on_conflict_do_nothing_on([users::Column::Email])
-        .exec_without_returning(&app.db)
-        .await?;
+    let id = uuid::Uuid::now_v7();
+    app.within(async {
+        db::query!(
+            "INSERT INTO users (id, email, name) VALUES ({id}, {DEMO_EMAIL}, {DEMO_NAME}) \
+             ON CONFLICT (email) DO NOTHING"
+        )
+        .insert()
+        .await
+    })
+    .await
+    .map_err(crate::models::db_err)?;
     find_user(app, DEMO_EMAIL)
         .await?
         .ok_or_else(|| sea_orm::DbErr::RecordNotFound("demo user vanished after insert".into()))
@@ -94,8 +95,14 @@ pub async fn is_demo(
     db: &impl sea_orm::ConnectionTrait,
     user_id: uuid::Uuid,
 ) -> Result<bool, sea_orm::DbErr> {
-    let user = users::Entity::find_by_id(user_id).one(db).await?;
-    Ok(user.is_some_and(|u| u.email == DEMO_EMAIL))
+    let found = db
+        .query_one_raw(sea_orm::Statement::from_sql_and_values(
+            sea_orm::DbBackend::Postgres,
+            "SELECT 1 AS found FROM users WHERE id = $1 AND email = $2",
+            [user_id.into(), DEMO_EMAIL.into()],
+        ))
+        .await?;
+    Ok(found.is_some())
 }
 
 /// Run at start when `REVIEW_LOGIN_TOKEN` is unset: with the link switched off, what it handed

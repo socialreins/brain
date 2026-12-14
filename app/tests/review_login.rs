@@ -2,7 +2,7 @@
 use app::{
     config::Config,
     connect,
-    models::{social_sets, team_invitations, team_user, users},
+    models::{social_sets, team_invitations, team_user},
     state::AppState,
 };
 use axum_test::TestServer;
@@ -25,12 +25,24 @@ async fn enabled() -> (TestServer, DatabaseConnection) {
     app(|c| c.review_login_token = Some(TOKEN.into())).await
 }
 
-async fn demo(db: &DatabaseConnection) -> Option<users::Model> {
-    users::Entity::find()
-        .filter(users::Column::Email.eq(EMAIL))
-        .one(db)
+/// The demo user's id, when it exists.
+struct Demo {
+    id: uuid::Uuid,
+}
+
+async fn demo(db: &DatabaseConnection) -> Option<Demo> {
+    use sea_orm::ConnectionTrait;
+    let row = db
+        .query_one_raw(sea_orm::Statement::from_sql_and_values(
+            sea_orm::DbBackend::Postgres,
+            "SELECT id FROM users WHERE email = $1",
+            [EMAIL.into()],
+        ))
         .await
-        .unwrap()
+        .unwrap()?;
+    Some(Demo {
+        id: row.try_get("", "id").unwrap(),
+    })
 }
 
 /// A live API token of `team` made by `by`, written straight in: the demo user cannot make one.

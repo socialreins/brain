@@ -302,9 +302,36 @@ async fn openapi_documents_the_waitlist() {
     assert!(doc["paths"]["/waitlist"]["post"].is_object(), "{doc}");
 }
 
+/// A row of `users`, read straight from the table.
+#[derive(Debug, sea_orm::FromQueryResult)]
+struct UserRow {
+    id: uuid::Uuid,
+    name: String,
+    google_sub: Option<String>,
+    current_team_id: Option<uuid::Uuid>,
+    terms_accepted_at: Option<chrono::DateTime<chrono::FixedOffset>>,
+    terms_version: Option<String>,
+}
+
+/// The user whose `column` is `value`.
+async fn user_row(
+    db: &sea_orm::DatabaseConnection,
+    column: &str,
+    value: sea_orm::Value,
+) -> Option<UserRow> {
+    use sea_orm::FromQueryResult;
+    UserRow::find_by_statement(sea_orm::Statement::from_sql_and_values(
+        sea_orm::DbBackend::Postgres,
+        format!("SELECT * FROM users WHERE {column} = $1"),
+        [value],
+    ))
+    .one(db)
+    .await
+    .unwrap()
+}
+
 mod auth {
     use super::*;
-    use app::models::users;
     use chrono::{Duration, Utc};
     use sea_orm::{ActiveValue::Set, ConnectionTrait, DatabaseConnection};
     use socialreins_core::token;
@@ -374,12 +401,8 @@ mod auth {
         u64::try_from(row.try_get::<i64>("", "n").unwrap()).unwrap()
     }
 
-    async fn user(db: &DatabaseConnection, email: &str) -> Option<users::Model> {
-        users::Entity::find()
-            .filter(users::Column::Email.eq(email))
-            .one(db)
-            .await
-            .unwrap()
+    async fn user(db: &DatabaseConnection, email: &str) -> Option<UserRow> {
+        user_row(db, "email", email.into()).await
     }
 
     /// Redeems `secret` the way the button on the link page does, returning the redirect target
@@ -1160,7 +1183,15 @@ mod auth {
     }
 
     async fn users_count(db: &DatabaseConnection) -> u64 {
-        users::Entity::find().count(db).await.unwrap()
+        let row = db
+            .query_one_raw(sea_orm::Statement::from_string(
+                sea_orm::DbBackend::Postgres,
+                "SELECT count(*) AS n FROM users",
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        u64::try_from(row.try_get::<i64>("", "n").unwrap()).unwrap()
     }
 
     /// Without OWNER_EMAIL, a closed install lets its first account in, then no stranger.
@@ -1197,15 +1228,14 @@ mod auth {
         let mut redeem = std::pin::pin!(open(&s, &secret));
         let waited = tokio::time::timeout(std::time::Duration::from_millis(300), &mut redeem).await;
         assert!(waited.is_err(), "the redemption waits for the lock");
-        users::Entity::insert(users::ActiveModel {
-            id: Set(uuid::Uuid::now_v7()),
-            email: Set(unique_email()),
-            name: Set("first".into()),
-            ..Default::default()
-        })
-        .exec_without_returning(&holder)
-        .await
-        .unwrap();
+        holder
+            .execute_unprepared(&format!(
+                "INSERT INTO users (id, email, name) VALUES ('{}', '{}', 'first')",
+                uuid::Uuid::now_v7(),
+                unique_email()
+            ))
+            .await
+            .unwrap();
         holder.commit().await.unwrap();
         let (to, cookie) = redeem.await;
         assert!(to.ends_with("/login?error=registration_disabled"));
@@ -1271,13 +1301,10 @@ mod auth {
         assert_eq!(team_of(named).await, "Harun");
 
         let blank = unique_email();
-        users::Entity::insert(users::ActiveModel {
-            id: Set(uuid::Uuid::now_v7()),
-            email: Set(blank.clone()),
-            name: Set("  ".into()),
-            ..Default::default()
-        })
-        .exec_without_returning(&db)
+        db.execute_unprepared(&format!(
+            "INSERT INTO users (id, email, name) VALUES ('{}', '{blank}', '  ')",
+            uuid::Uuid::now_v7()
+        ))
         .await
         .unwrap();
         assert!(open(&s, &link(&db, &blank, Duration::minutes(15)).await)
@@ -1291,13 +1318,10 @@ mod auth {
 
         // A first word with no letter or digit (a zero-width space) falls back too.
         let invisible = unique_email();
-        users::Entity::insert(users::ActiveModel {
-            id: Set(uuid::Uuid::now_v7()),
-            email: Set(invisible.clone()),
-            name: Set("\u{200B} Bob".into()),
-            ..Default::default()
-        })
-        .exec_without_returning(&db)
+        db.execute_unprepared(&format!(
+            "INSERT INTO users (id, email, name) VALUES ('{}', '{invisible}', E'\\u200B Bob')",
+            uuid::Uuid::now_v7()
+        ))
         .await
         .unwrap();
         assert!(
@@ -2216,7 +2240,7 @@ mod auth {
 
 mod teams {
     use super::*;
-    use app::models::{social_sets, team_invitations, team_user, users};
+    use app::models::{social_sets, team_invitations, team_user};
     use axum::http::Method;
     use axum_test::TestRequest;
     use chrono::{Duration, Utc};
@@ -2385,11 +2409,7 @@ mod teams {
         assert_eq!(team["role"], "owner", "{me}");
         let id: uuid::Uuid = me["id"].as_str().unwrap().parse().unwrap();
         assert_eq!(memberships(&db, id).await, 1);
-        let row = users::Entity::find_by_id(id)
-            .one(&db)
-            .await
-            .unwrap()
-            .unwrap();
+        let row = user_row(&db, "id", id.into()).await.unwrap();
         assert_eq!(row.current_team_id.unwrap().to_string(), team["id"]);
         let team_id: uuid::Uuid = team["id"].as_str().unwrap().parse().unwrap();
         let sets = social_sets::Entity::find()
@@ -2439,11 +2459,7 @@ mod teams {
         db.execute_raw(stmt).await.unwrap();
         // The oldest membership answers, and it becomes the current team again.
         assert_eq!(current(&s, &cookie).await["id"], personal["id"]);
-        let row = users::Entity::find_by_id(id)
-            .one(&db)
-            .await
-            .unwrap()
-            .unwrap();
+        let row = user_row(&db, "id", id.into()).await.unwrap();
         assert_eq!(row.current_team_id.unwrap().to_string(), personal["id"]);
         // Naming the team they left is a 404, as for a team that does not exist.
         let named = s
@@ -2945,11 +2961,7 @@ mod teams {
         // Opening a team's address (`/auth/me` naming it in the header) makes it the current team.
         let me = named("/auth/me", &code(&personal)).await.json::<Value>();
         assert_eq!(me["current_team"]["id"], personal["id"]);
-        let row = users::Entity::find_by_id(id)
-            .one(&db)
-            .await
-            .unwrap()
-            .unwrap();
+        let row = user_row(&db, "id", id.into()).await.unwrap();
         assert_eq!(row.current_team_id.unwrap().to_string(), personal["id"]);
 
         // The browser may send the header from the web app.
@@ -55202,11 +55214,7 @@ mod waitlist_confirm {
         let text = sent[0]["text"].as_str().unwrap();
         assert!(text.contains(&format!("{web}/signup")), "{text}");
         assert!(!text.contains("/auth/magic/"), "{text}");
-        let created = app::models::users::Entity::find()
-            .filter(app::models::users::Column::Email.eq(unknown.as_str()))
-            .one(&db)
-            .await
-            .unwrap();
+        let created = user_row(&db, "email", unknown.as_str().into()).await;
         assert!(created.is_none());
 
         // Login attempts do not use up the links a sign-up needs.

@@ -15,10 +15,7 @@ use axum::{
     Json,
 };
 use chrono::{Duration, Utc};
-use sea_orm::{
-    ActiveValue::Set, ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter,
-    SqlErr, Statement,
-};
+use sea_orm::{ConnectionTrait, DbBackend, DbErr, SqlErr, Statement};
 use serde_json::json;
 use socialreins_core::{email, oauth, team, token};
 
@@ -30,7 +27,11 @@ use crate::http::handlers::waitlist::{self, error};
 use crate::http::requests::google::{Callback, Start};
 use crate::services::connectors::google::Identity;
 use crate::services::rate_limit::ClientIp;
-use crate::{models::users, state::AppState};
+use crate::{
+    models::{db_err, User},
+    state::AppState,
+};
+use laravel::model::update;
 
 const STATE_COOKIE: &str = "sr_google";
 const COOKIE_PATH: &str = "/auth/google";
@@ -142,8 +143,8 @@ async fn take_state(
 }
 
 enum Outcome {
-    // Boxed: `users::Model` is wide, and a short-lived enum is no place for a copy of it.
-    User(Box<users::Model>, bool),
+    // Boxed: `User` is wide, and a short-lived enum is no place for a copy of it.
+    User(Box<User>, bool),
     /// `mode=login`, and sign-up is closed to this email.
     Closed,
     /// Sign-up is closed to this email, now on the waitlist.
@@ -164,10 +165,14 @@ async fn account_for(
     current: Option<&crate::http::handlers::auth::CurrentUser>,
     login_only: bool,
 ) -> Result<Outcome, DbErr> {
-    let linked = users::Entity::find()
-        .filter(users::Column::GoogleSub.eq(&id.sub))
-        .one(&app.db)
-        .await?;
+    let linked = app
+        .within(
+            User::query()
+                .filter(User::google_sub.eq(id.sub.as_str()))
+                .first(),
+        )
+        .await
+        .map_err(db_err)?;
     if let Some(user) = linked {
         return Ok(Outcome::User(Box::new(user), false));
     }
@@ -220,12 +225,9 @@ async fn account_for(
     }
     let name = id.name.as_deref().and_then(team::name);
     if let (true, Some(name)) = (created, name) {
-        let row = users::ActiveModel {
-            id: Set(user.id),
-            name: Set(name),
-            ..Default::default()
-        };
-        users::Entity::update(row).exec(&app.db).await?;
+        app.within(async { update!(User::query().filter(User::id.eq(user.id)) { name }).await })
+            .await
+            .map_err(db_err)?;
     }
     Ok(Outcome::User(Box::new(user), created))
 }
