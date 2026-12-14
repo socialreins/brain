@@ -5555,8 +5555,8 @@ mod teams {
         /// `/v1/social-sets`.
         mod sets {
             use super::*;
+            use app::console::scheduler;
             use app::models::sessions;
-            use app::scheduler;
             use sea_orm::{ConnectionTrait, DbBackend, Statement};
 
             async fn make(s: &TestServer, cookie: &str, name: &str) -> axum_test::TestResponse {
@@ -12507,7 +12507,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn the_operator_digest_is_counted_clean_and_sent_once_a_day() {
-                    use app::operator_digest::{run, Outcome};
+                    use app::mail::operator_digest::{run, Outcome};
                     use chrono::TimeZone;
                     let (s, db, state) = on_mock().await;
                     let (mut state, seen) = mail_to_fake(&state).await;
@@ -18093,12 +18093,12 @@ mod teams {
                         "b@example.com",
                     )
                     .unwrap();
-                    app::expiry::notify(&broken).await.unwrap();
+                    app::jobs::expiry::notify(&broken).await.unwrap();
                     let row = linkedin_account(&db, &team_id).await;
                     assert!(row.meta.get("expiry_notice").is_none(), "{}", row.meta);
                     // Once it works, the next run mails.
                     let (state, seen) = mail_to_fake(&state).await;
-                    app::expiry::notify(&state).await.unwrap();
+                    app::jobs::expiry::notify(&state).await.unwrap();
                     assert_eq!(mails(&seen, &owner).len(), 1);
                     let row = linkedin_account(&db, &team_id).await;
                     assert_eq!(row.meta["expiry_notice"], "expiring");
@@ -18132,7 +18132,7 @@ mod teams {
                     }
                     let (state, _seen) = mail_to_fake(&state).await;
                     for _ in 0..2 {
-                        app::expiry::notify(&state).await.unwrap();
+                        app::jobs::expiry::notify(&state).await.unwrap();
                     }
                     let rows = db
                         .query_all_raw(Statement::from_string(
@@ -18173,12 +18173,12 @@ mod teams {
 
                     // Plenty of time left: nothing.
                     set_token(&db, account, "lin", 30).await;
-                    app::expiry::notify(&state).await.unwrap();
+                    app::jobs::expiry::notify(&state).await.unwrap();
                     assert_eq!(count(&owner), 0);
 
                     // Within a week: the owner and the admin, not the member, with the end date.
                     set_token(&db, account, "lin", 5).await;
-                    app::expiry::notify(&state).await.unwrap();
+                    app::jobs::expiry::notify(&state).await.unwrap();
                     assert_eq!((count(&owner), count(&admin), count(&member)), (1, 1, 0));
                     let (subject, text) = mails(&seen, &owner).remove(0);
                     let end = (Utc::now() + Duration::days(5))
@@ -18190,16 +18190,18 @@ mod teams {
                     );
                     assert!(text.contains("/app/connections"), "{text}");
                     // Every later run, and a second instance racing it, stays quiet.
-                    let (a, b) =
-                        tokio::join!(app::expiry::notify(&state), app::expiry::notify(&state));
+                    let (a, b) = tokio::join!(
+                        app::jobs::expiry::notify(&state),
+                        app::jobs::expiry::notify(&state)
+                    );
                     a.unwrap();
                     b.unwrap();
                     assert_eq!((count(&owner), count(&admin)), (1, 1));
 
                     // Once it ended: one more mail each, then quiet again.
                     set_token(&db, account, "lin", -1).await;
-                    app::expiry::notify(&state).await.unwrap();
-                    app::expiry::notify(&state).await.unwrap();
+                    app::jobs::expiry::notify(&state).await.unwrap();
+                    app::jobs::expiry::notify(&state).await.unwrap();
                     assert_eq!((count(&owner), count(&admin), count(&member)), (2, 2, 0));
                     assert!(mails(&seen, &owner)[1]
                         .0
@@ -18208,19 +18210,19 @@ mod teams {
                     // A reconnect starts a new cycle.
                     connect_with(&s, &cookie, "good").await;
                     set_token(&db, account, "lin", 3).await;
-                    app::expiry::notify(&state).await.unwrap();
+                    app::jobs::expiry::notify(&state).await.unwrap();
                     assert_eq!(count(&owner), 3);
                     // So does a renewal: back above a week, then near the end again.
                     set_token(&db, account, "lin", 40).await;
-                    app::expiry::notify(&state).await.unwrap();
+                    app::jobs::expiry::notify(&state).await.unwrap();
                     set_token(&db, account, "lin", 2).await;
-                    app::expiry::notify(&state).await.unwrap();
+                    app::jobs::expiry::notify(&state).await.unwrap();
                     assert_eq!(count(&owner), 4);
 
                     // A refused token is announced too, even with a date far ahead.
                     connect_with(&s, &cookie, "good").await;
                     set_flag(&db, account).await;
-                    app::expiry::notify(&state).await.unwrap();
+                    app::jobs::expiry::notify(&state).await.unwrap();
                     assert_eq!(count(&owner), 5);
                     assert!(mails(&seen, &owner)[4]
                         .0
@@ -28822,7 +28824,7 @@ mod teams {
                     meta_inbox::tick(&state).await.unwrap();
                     assert_eq!(reads().await, 0, "not due after 30 minutes");
                     age(61).await;
-                    app::expiry::flag_reconnect(&db, fb.id).await;
+                    app::jobs::expiry::flag_reconnect(&db, fb.id).await;
                     meta_inbox::tick(&state).await.unwrap();
                     assert_eq!(reads().await, 1, "only the account that needs no reconnect");
                 }
@@ -39893,7 +39895,7 @@ mod teams {
             /// with unanswered comments in the shared database, so one round may not reach this team.
             async fn send_all_digests(state: &AppState, db: &DatabaseConnection) {
                 for _ in 0..40 {
-                    app::inbox_mail::send_digests(state).await;
+                    app::mail::inbox_mail::send_digests(state).await;
                     let row = db
                         .query_one_raw(Statement::from_string(
                             DbBackend::Postgres,
@@ -39986,7 +39988,7 @@ mod teams {
 
                 let res = assign(&s, &cookie, &id, json!({"assigned_to": member})).await;
                 assert_eq!(res.status_code(), 200, "{}", res.text());
-                app::inbox_mail::send_due(&state).await;
+                app::mail::inbox_mail::send_due(&state).await;
                 let mails = mail_for(&seen.lock().unwrap(), &member_email);
                 assert_eq!(mails.len(), 1, "{mails:?}");
                 let (subject, text) = &mails[0];
@@ -40010,19 +40012,19 @@ mod teams {
                 // The same assignee again, and a second round of the queue: one mail.
                 let res = assign(&s, &cookie, &id, json!({"assigned_to": member})).await;
                 assert_eq!(res.status_code(), 200, "{}", res.text());
-                app::inbox_mail::send_due(&state).await;
+                app::mail::inbox_mail::send_due(&state).await;
                 assert_eq!(mail_for(&seen.lock().unwrap(), &member_email).len(), 1);
 
                 // Unassigning mails nobody.
                 let res = assign(&s, &cookie, &id, json!({"assigned_to": null})).await;
                 assert_eq!(res.status_code(), 200, "{}", res.text());
-                app::inbox_mail::send_due(&state).await;
+                app::mail::inbox_mail::send_due(&state).await;
                 assert_eq!(mail_for(&seen.lock().unwrap(), &member_email).len(), 1);
 
                 // A member hears when it is given to them again, once.
                 let res = assign(&s, &cookie, &id, json!({"assigned_to": member})).await;
                 assert_eq!(res.status_code(), 200, "{}", res.text());
-                app::inbox_mail::send_due(&state).await;
+                app::mail::inbox_mail::send_due(&state).await;
                 assert_eq!(mail_for(&seen.lock().unwrap(), &member_email).len(), 2);
             }
 
@@ -40039,7 +40041,7 @@ mod teams {
                 let (id, _) = item(&db, &team, &account, "mention", "Hello there", 1).await;
                 let res = assign(&s, &cookie, &id, json!({"assigned_to": owner})).await;
                 assert_eq!(res.status_code(), 200, "{}", res.text());
-                app::inbox_mail::send_due(&state).await;
+                app::mail::inbox_mail::send_due(&state).await;
                 assert!(mail_for(&seen.lock().unwrap(), &owner_email).is_empty());
                 let waiting = value_of(
                     &db,
@@ -40074,7 +40076,7 @@ mod teams {
                 let (id, _) = item(&db, &team, &account, "comment", "Anyone there?", 1).await;
                 let res = assign(&s, &cookie, &id, json!({"assigned_to": member})).await;
                 assert_eq!(res.status_code(), 200, "{}", res.text());
-                app::inbox_mail::send_due(&down).await;
+                app::mail::inbox_mail::send_due(&down).await;
                 let waiting = value_of(
                     &db,
                     format!(
@@ -40092,7 +40094,7 @@ mod teams {
                     format!("UPDATE inbox_notices SET retry_at = now() WHERE item_id = '{id}'"),
                 )
                 .await;
-                app::inbox_mail::send_due(&state).await;
+                app::mail::inbox_mail::send_due(&state).await;
                 let mails = mail_for(&seen.lock().unwrap(), &member_email);
                 assert_eq!(mails.len(), 1, "{mails:?}");
                 assert!(mails[0].1.contains("\"Anyone there?\""), "{}", mails[0].1);
@@ -40136,7 +40138,7 @@ mod teams {
                     .await;
                 }
 
-                app::inbox_mail::queue_digests(&state, digest_hour())
+                app::mail::inbox_mail::queue_digests(&state, digest_hour())
                     .await
                     .unwrap();
                 // Other tests' teams queue too, and a round mails 50: keep only this team's row so
@@ -40146,7 +40148,7 @@ mod teams {
                     format!("DELETE FROM inbox_digests WHERE team_id <> '{team}'"),
                 )
                 .await;
-                app::inbox_mail::send_digests(&state).await;
+                app::mail::inbox_mail::send_digests(&state).await;
                 for email in [&owner_email, &admin_email] {
                     let mails = mail_for(&seen.lock().unwrap(), email);
                     assert_eq!(mails.len(), 1, "{email}: {mails:?}");
@@ -40175,7 +40177,7 @@ mod teams {
                 assert!(mail_for(&seen.lock().unwrap(), &member_email).is_empty());
 
                 // The same day again: no second mail.
-                app::inbox_mail::queue_digests(&state, digest_hour())
+                app::mail::inbox_mail::queue_digests(&state, digest_hour())
                     .await
                     .unwrap();
                 send_all_digests(&state, &db).await;
@@ -40219,7 +40221,7 @@ mod teams {
                 fresh_digests(&db).await;
                 daily(&db, &team).await;
                 let owner_email = email_of(&db, &user_of(&db, &team, "owner").await).await;
-                app::inbox_mail::queue_digests(&state, digest_hour())
+                app::mail::inbox_mail::queue_digests(&state, digest_hour())
                     .await
                     .unwrap();
                 send_all_digests(&state, &db).await;
@@ -40237,7 +40239,7 @@ mod teams {
                 daily(&db, &team).await;
                 let owner_email = email_of(&db, &user_of(&db, &team, "owner").await).await;
                 let (id, _) = item(&db, &team, &account, "comment", "Answered soon", 1).await;
-                app::inbox_mail::queue_digests(&state, digest_hour())
+                app::mail::inbox_mail::queue_digests(&state, digest_hour())
                     .await
                     .unwrap();
                 exec(
@@ -40269,7 +40271,7 @@ mod teams {
                 // Only a Done comment: no digest is queued and nobody is mailed.
                 fresh_digests(&db).await;
                 daily(&db, &team).await;
-                app::inbox_mail::queue_digests(&state, digest_hour())
+                app::mail::inbox_mail::queue_digests(&state, digest_hour())
                     .await
                     .unwrap();
                 let queued = value_of(
@@ -40293,7 +40295,7 @@ mod teams {
                 .await;
                 fresh_digests(&db).await;
                 daily(&db, &team).await;
-                app::inbox_mail::queue_digests(&state, digest_hour())
+                app::mail::inbox_mail::queue_digests(&state, digest_hour())
                     .await
                     .unwrap();
                 exec(
@@ -40342,7 +40344,7 @@ mod teams {
                     .await
                 };
 
-                app::inbox_mail::queue_digests(&state, digest_hour())
+                app::mail::inbox_mail::queue_digests(&state, digest_hour())
                     .await
                     .unwrap();
                 exec(
@@ -40372,7 +40374,7 @@ mod teams {
                     "DELETE FROM rate_limit_hits WHERE bucket LIKE 'inbox-digest:%'".to_owned(),
                 )
                 .await;
-                app::inbox_mail::queue_digests(&state, digest_hour())
+                app::mail::inbox_mail::queue_digests(&state, digest_hour())
                     .await
                     .unwrap();
                 assert_eq!(queued(db.clone(), team.to_string()).await, "1");
@@ -40387,7 +40389,7 @@ mod teams {
                     "DELETE FROM rate_limit_hits WHERE bucket LIKE 'inbox-digest:%'".to_owned(),
                 )
                 .await;
-                app::inbox_mail::queue_digests(&state, digest_hour())
+                app::mail::inbox_mail::queue_digests(&state, digest_hour())
                     .await
                     .unwrap();
                 assert_eq!(queued(db.clone(), team.to_string()).await, "2");
@@ -40399,13 +40401,13 @@ mod teams {
                 )
                 .await;
                 fresh_digests(&db).await;
-                app::inbox_mail::queue_digests(&state, digest_hour())
+                app::mail::inbox_mail::queue_digests(&state, digest_hour())
                     .await
                     .unwrap();
                 assert_eq!(queued(db.clone(), team.to_string()).await, "0");
                 daily(&db, &team).await;
                 fresh_digests(&db).await;
-                app::inbox_mail::queue_digests(&state, digest_hour())
+                app::mail::inbox_mail::queue_digests(&state, digest_hour())
                     .await
                     .unwrap();
                 assert_eq!(queued(db.clone(), team.to_string()).await, "1");
@@ -49385,7 +49387,7 @@ mod teams {
                     .await;
                     assert_eq!(res.status_code(), 201, "{}", res.text());
                     let id = res.json::<Value>()["id"].as_str().unwrap().to_owned();
-                    app::task_mail::send_due(&state).await;
+                    app::mail::task_mail::send_due(&state).await;
                     let mails = mail_for(&seen.lock().unwrap(), &member_email);
                     assert_eq!(mails.len(), 1, "{mails:?}");
                     let (subject, text) = &mails[0];
@@ -49410,7 +49412,7 @@ mod teams {
                     )
                     .await;
                     assert_eq!(res.status_code(), 200, "{}", res.text());
-                    app::task_mail::send_due(&state).await;
+                    app::mail::task_mail::send_due(&state).await;
                     assert_eq!(mail_for(&seen.lock().unwrap(), &member_email).len(), 1);
 
                     // Someone new hears about it.
@@ -49426,14 +49428,14 @@ mod teams {
                     let res =
                         patched(&s, &cookie, &code, &id, json!({"assignee_id": other_id})).await;
                     assert_eq!(res.status_code(), 200, "{}", res.text());
-                    app::task_mail::send_due(&state).await;
+                    app::mail::task_mail::send_due(&state).await;
                     assert_eq!(mail_for(&seen.lock().unwrap(), &other_email).len(), 1);
                     assert_eq!(mail_for(&seen.lock().unwrap(), &member_email).len(), 1);
 
                     // Completing it and deleting it mail nobody.
                     let res = patched(&s, &cookie, &code, &id, json!({"status": "done"})).await;
                     assert_eq!(res.status_code(), 200, "{}", res.text());
-                    app::task_mail::send_due(&state).await;
+                    app::mail::task_mail::send_due(&state).await;
                     assert_eq!(mail_for(&seen.lock().unwrap(), &other_email).len(), 1);
                     let res = call(
                         &s,
@@ -49444,7 +49446,7 @@ mod teams {
                     )
                     .await;
                     assert_eq!(res.status_code(), 204);
-                    app::task_mail::send_due(&state).await;
+                    app::mail::task_mail::send_due(&state).await;
                     assert_eq!(mail_for(&seen.lock().unwrap(), &other_email).len(), 1);
                 }
 
@@ -49489,7 +49491,7 @@ mod teams {
                         patched(&s, &member, &code, &mine, json!({"assignee_id": member_id})).await;
                     assert_eq!(res.status_code(), 200, "{}", res.text());
 
-                    app::task_mail::send_due(&state).await;
+                    app::mail::task_mail::send_due(&state).await;
                     assert!(
                         seen.lock().unwrap().is_empty(),
                         "{:?}",
@@ -49500,7 +49502,7 @@ mod teams {
                     let res =
                         patched(&s, &cookie, &code, &id, json!({"assignee_id": other_id})).await;
                     assert_eq!(res.status_code(), 200, "{}", res.text());
-                    app::task_mail::send_due(&state).await;
+                    app::mail::task_mail::send_due(&state).await;
                     assert!(!seen.lock().unwrap().is_empty());
                 }
 
@@ -49538,7 +49540,7 @@ mod teams {
                     let res =
                         patched(&s, &cookie, &code, &id, json!({"assignee_id": other_id})).await;
                     assert_eq!(res.status_code(), 200, "{}", res.text());
-                    app::task_mail::send_due(&state).await;
+                    app::mail::task_mail::send_due(&state).await;
                     // Given back with a longer wait, so the next round tries again.
                     let waiting = value_of(
                         &db,
@@ -49606,10 +49608,10 @@ mod teams {
                     .await;
                     assert_eq!(res.status_code(), 201, "{}", res.text());
 
-                    app::task_mail::queue_digests(&state, digest_hour())
+                    app::mail::task_mail::queue_digests(&state, digest_hour())
                         .await
                         .unwrap();
-                    app::task_mail::send_digests(&state).await;
+                    app::mail::task_mail::send_digests(&state).await;
                     let mails = mail_for(&seen.lock().unwrap(), &email);
                     assert_eq!(mails.len(), 1, "{mails:?}");
                     let (subject, text) = &mails[0];
@@ -49626,10 +49628,10 @@ mod teams {
                     assert!(text.contains(&format!("/t/{code}/tasks")), "{text}");
 
                     // The same day again: no second mail, whatever queued or mailed it.
-                    app::task_mail::queue_digests(&state, digest_hour())
+                    app::mail::task_mail::queue_digests(&state, digest_hour())
                         .await
                         .unwrap();
-                    app::task_mail::send_digests(&state).await;
+                    app::mail::task_mail::send_digests(&state).await;
                     assert_eq!(mail_for(&seen.lock().unwrap(), &email).len(), 1);
                 }
 
@@ -49654,10 +49656,10 @@ mod teams {
                     .await;
                     assert_eq!(res.status_code(), 201, "{}", res.text());
 
-                    app::task_mail::queue_digests(&state, digest_hour())
+                    app::mail::task_mail::queue_digests(&state, digest_hour())
                         .await
                         .unwrap();
-                    app::task_mail::send_digests(&state).await;
+                    app::mail::task_mail::send_digests(&state).await;
                     let mails = mail_for(&seen.lock().unwrap(), &email);
                     assert_eq!(mails.len(), 1, "{mails:?}");
                     let text = &mails[0].1;
@@ -49700,10 +49702,10 @@ mod teams {
                     .await;
                     assert_eq!(res.status_code(), 201, "{}", res.text());
 
-                    app::task_mail::queue_digests(&state, digest_hour())
+                    app::mail::task_mail::queue_digests(&state, digest_hour())
                         .await
                         .unwrap();
-                    app::task_mail::send_digests(&state).await;
+                    app::mail::task_mail::send_digests(&state).await;
                     assert!(mail_for(&seen.lock().unwrap(), &email).is_empty());
                 }
 
@@ -49772,10 +49774,10 @@ mod teams {
                         assert_eq!(res.status_code(), 201, "{}", res.text());
                     }
 
-                    app::task_mail::queue_digests(&state, digest_hour())
+                    app::mail::task_mail::queue_digests(&state, digest_hour())
                         .await
                         .unwrap();
-                    app::task_mail::send_digests(&state).await;
+                    app::mail::task_mail::send_digests(&state).await;
                     let mails = mail_for(&seen.lock().unwrap(), &email);
                     assert_eq!(mails.len(), 1, "{mails:?}");
                     let text = &mails[0].1;
@@ -49819,10 +49821,10 @@ mod teams {
                     .await;
                     assert_eq!(res.status_code(), 201, "{}", res.text());
 
-                    app::task_mail::queue_digests(&state, digest_hour())
+                    app::mail::task_mail::queue_digests(&state, digest_hour())
                         .await
                         .unwrap();
-                    app::task_mail::send_digests(&state).await;
+                    app::mail::task_mail::send_digests(&state).await;
                     // Given back with a longer wait, so a later round tries again.
                     let waiting = value_of(
                         &db,
@@ -49844,7 +49846,7 @@ mod teams {
                         ),
                     )
                     .await;
-                    app::task_mail::send_digests(&state).await;
+                    app::mail::task_mail::send_digests(&state).await;
                     let mails = mail_for(&seen.lock().unwrap(), &email);
                     assert_eq!(mails.len(), 1, "{mails:?}");
                     assert!(
@@ -50265,8 +50267,12 @@ mod teams {
                 ))
                 .await
                 .unwrap();
-                app::post_mail::queue_awaiting(&db, ok_id).await.unwrap();
-                app::post_mail::queue_awaiting(&db, ok_id).await.unwrap();
+                app::mail::post_mail::queue_awaiting(&db, ok_id)
+                    .await
+                    .unwrap();
+                app::mail::post_mail::queue_awaiting(&db, ok_id)
+                    .await
+                    .unwrap();
                 let author = sql_text(
                     &db,
                     format!("SELECT created_by::text AS v FROM posts WHERE id = '{ok}'"),
@@ -50275,7 +50281,7 @@ mod teams {
                 .parse::<uuid::Uuid>()
                 .unwrap();
                 for _ in 0..2 {
-                    app::post_mail::queue_decision(
+                    app::mail::post_mail::queue_decision(
                         &db,
                         ok_id,
                         false,
@@ -50646,13 +50652,18 @@ mod teams {
                     db.execute_unprepared(&format!("UPDATE posts SET approval = 'pending', approval_at = NULL WHERE id = '{id}'")).await.unwrap();
                     // Saving again while it waits posts nothing new.
                     for _ in 0..2 {
-                        let _ = app::post_mail::queue_awaiting(&db, post).await;
+                        let _ = app::mail::post_mail::queue_awaiting(&db, post).await;
                     }
                     db.execute_unprepared(&format!("UPDATE posts SET approval = 'rejected', approval_at = now() WHERE id = '{id}'")).await.unwrap();
                     for _ in 0..2 {
-                        let _ =
-                            app::post_mail::queue_decision(&db, post, false, None, Some(author))
-                                .await;
+                        let _ = app::mail::post_mail::queue_decision(
+                            &db,
+                            post,
+                            false,
+                            None,
+                            Some(author),
+                        )
+                        .await;
                     }
                     let n = |event: &'static str| {
                         let (db, channel) = (&db, channel.clone());
@@ -50688,7 +50699,7 @@ mod teams {
                 )
                 .await
                 .unwrap();
-                let queued = app::post_mail::queue_awaiting(&txn, post).await;
+                let queued = app::mail::post_mail::queue_awaiting(&txn, post).await;
                 assert!(queued.is_ok(), "{queued:?}");
                 txn.execute_unprepared(
                     "ALTER TABLE chat_approval_rounds_off RENAME TO chat_approval_rounds",

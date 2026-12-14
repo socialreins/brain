@@ -8,13 +8,15 @@ use std::time::Duration;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, TransactionTrait};
 
 use crate::{
-    automations, broadcasts, expiry, feeds,
+    automations, broadcasts, feeds,
     http::handlers::idempotency,
     http::handlers::{linkedin, mastodon, pinterest, threads, x},
     inbox, media, meta_inbox, metrics, newsletters, publish,
     state::AppState,
     webhooks,
 };
+
+use crate::jobs::expiry;
 
 /// How long a deleted social set can be restored before the purge removes it.
 pub const RESTORE_DAYS: i64 = 30;
@@ -117,7 +119,7 @@ pub fn spawn(app: AppState) {
                 Ok(n) => tracing::info!(servers = n, "read mastodon server limits"),
                 Err(e) => tracing::warn!(error = %e, "mastodon limits refresh failed"),
             }
-            match crate::meta_avatars::refresh(&app).await {
+            match crate::jobs::meta_avatars::refresh(&app).await {
                 Ok(0) => {}
                 Ok(n) => tracing::info!(pictures = n, "refreshed meta pictures"),
                 Err(e) => tracing::warn!(error = %e, "meta picture refresh failed"),
@@ -182,11 +184,11 @@ pub fn spawn(app: AppState) {
     );
     // Mail about tasks given to someone (`task_mail`), queued by their saves.
     start("task mail", min, &app, |app| async move {
-        crate::task_mail::send_due(&app).await;
+        crate::mail::task_mail::send_due(&app).await;
     });
     // Mail about a comment, mention or DM given to someone (`inbox_mail`), queued by its change.
     start("inbox mail", min, &app, |app| async move {
-        crate::inbox_mail::send_due(&app).await;
+        crate::mail::inbox_mail::send_due(&app).await;
     });
     // One waiting digest a team a day for comments and mentions still unanswered (`inbox_mail`):
     // the round that queues them is at 08:00 UTC, and each round also retries a refused mail.
@@ -195,7 +197,7 @@ pub fn spawn(app: AppState) {
         Duration::from_secs(10 * 60),
         &app,
         |app| async move {
-            if let Err(e) = crate::inbox_mail::digest(&app).await {
+            if let Err(e) = crate::mail::inbox_mail::digest(&app).await {
                 tracing::warn!(error = %e, "inbox digest failed");
             }
         },
@@ -207,7 +209,7 @@ pub fn spawn(app: AppState) {
         Duration::from_secs(10 * 60),
         &app,
         |app| async move {
-            if let Err(e) = crate::task_mail::digest(&app).await {
+            if let Err(e) = crate::mail::task_mail::digest(&app).await {
                 tracing::warn!(error = %e, "task digest failed");
             }
         },
@@ -224,7 +226,7 @@ pub fn spawn(app: AppState) {
         Duration::from_secs(30),
         &app,
         |app| async move {
-            if let Err(e) = crate::reply_jobs::sweep(&app).await {
+            if let Err(e) = crate::jobs::reply_jobs::sweep(&app).await {
                 tracing::error!(error = %e, "reply job sweep failed");
             }
         },
@@ -380,8 +382,8 @@ pub fn spawn(app: AppState) {
         Duration::from_secs(10 * 60),
         &app,
         |app| async move {
-            match crate::operator_digest::tick(&app).await {
-                Ok(crate::operator_digest::Outcome::Sent(n)) => {
+            match crate::mail::operator_digest::tick(&app).await {
+                Ok(crate::mail::operator_digest::Outcome::Sent(n)) => {
                     tracing::info!(admins = n, "operator digest mailed")
                 }
                 Ok(_) => {}
@@ -395,7 +397,7 @@ pub fn spawn(app: AppState) {
         Duration::from_secs(15 * 60),
         &app,
         |app| async move {
-            match crate::unknown_outcome::tick(&app).await {
+            match crate::jobs::unknown_outcome::tick(&app).await {
                 Ok((0, 0)) => {}
                 Ok((published, not_posted)) => {
                     tracing::info!(published, not_posted, "settled unknown threads outcomes")
@@ -410,7 +412,7 @@ pub fn spawn(app: AppState) {
         Duration::from_secs(3600),
         &app,
         |app| async move {
-            match crate::x_credit_sweep::sweep(&app).await {
+            match crate::jobs::x_credit_sweep::sweep(&app).await {
                 Ok((0, _)) => {}
                 Ok((credits, posts)) => {
                     tracing::info!(credits, posts, "gave back x credits of posts never sent")

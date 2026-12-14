@@ -2273,7 +2273,7 @@ async fn store(
     let p = posts::Entity::insert(row).exec_with_returning(txn).await?;
     // A member's scheduled post waits for an owner or admin: tell them once (post_mail).
     if p.approval.as_deref() == Some("pending") {
-        crate::post_mail::queue_awaiting(txn, p.id).await?;
+        crate::mail::post_mail::queue_awaiting(txn, p.id).await?;
     }
     if let Some(list) = input.list_id {
         if let Err(res) = lists::place(txn, a, list, &p, input.position).await? {
@@ -2740,7 +2740,7 @@ pub async fn update_post(app: &AppState, a: &Actor, id: Uuid, mut input: PostInp
         }
         // An edit that leaves it waiting for approval tells the owners and admins once.
         if approval == Some("pending") {
-            crate::post_mail::queue_awaiting(&txn, id).await?;
+            crate::mail::post_mail::queue_awaiting(&txn, id).await?;
         }
         // A post moved to another set leaves the lists tied to its old set.
         let leave = Statement::from_sql_and_values(
@@ -3462,7 +3462,7 @@ async fn decide(
         .await?;
     rows.sort_by_key(|p| (p.created_at, p.id));
     for p in &rows {
-        crate::post_mail::queue_decision(
+        crate::mail::post_mail::queue_decision(
             &txn,
             p.id,
             approve,

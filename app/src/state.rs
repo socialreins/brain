@@ -63,7 +63,7 @@ pub struct AppState {
     pub registration_disabled: bool,
     pub billing_enabled: bool,
     /// `INBOX_RETENTION_DAYS`: how long inbox items are kept, 0 keeps everything
-    /// (`scheduler::purge_old_inbox_items`).
+    /// (`console::scheduler::purge_old_inbox_items`).
     pub inbox_retention_days: i64,
     pub stripe: crate::stripe::Stripe,
     /// AI steps in automations (`ai.rs`).

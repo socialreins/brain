@@ -29,9 +29,9 @@ use crate::http::handlers::{
     teams::InTeam,
     waitlist::{error, Error},
 };
+use crate::jobs::expiry::{self, Status};
 use crate::{
     connectors::bluesky::{self, Error as BlueskyError},
-    expiry::{self, Status},
     models::{social_account_social_set as membership, social_accounts, social_sets},
     rate_limit::{daily_refund, daily_reserve, ClientIp},
     state::AppState,

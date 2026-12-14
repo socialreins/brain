@@ -710,7 +710,7 @@ async fn a_queued_reply_is_answered_at_once_then_sent_in_the_background() {
          FROM inbox_items WHERE id = '{other}'"
     ))
     .await;
-    app::reply_jobs::sweep(&e.state).await.unwrap();
+    app::jobs::reply_jobs::sweep(&e.state).await.unwrap();
     let cut =
         e.db.query_one_raw(Statement::from_string(
             DbBackend::Postgres,
@@ -1321,7 +1321,7 @@ async fn one_tick_reads_every_account_that_is_due_across_chunks() {
 #[tokio::test]
 #[serial]
 async fn a_cut_off_post_is_settled_by_looking_at_the_account() {
-    use app::unknown_outcome;
+    use app::jobs::unknown_outcome;
     let e = env().await;
     let set = Uuid::now_v7();
     e.sql(&format!(

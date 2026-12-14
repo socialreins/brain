@@ -184,7 +184,7 @@ pub async fn refresh_tokens(app: &AppState) -> Result<u64, DbErr> {
             Ok((_, false)) | Err(PostError::Denied) => {}
             Err(PostError::Reconnect) => {
                 tracing::warn!(account = %id, "pinterest refused the token refresh");
-                crate::expiry::flag_reconnect(&app.db, id).await;
+                crate::jobs::expiry::flag_reconnect(&app.db, id).await;
             }
             Err(PostError::Failed(why)) => {
                 tracing::warn!(account = %id, why, "pinterest token refresh failed");

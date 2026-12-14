@@ -31,7 +31,7 @@ fn sql(sql: &str, values: Vec<Value>) -> Statement {
 /// `text` as a detail: one short line with links cut to scheme and host, tokens, handles and
 /// addresses removed (`operator_digest::clean`), so nothing a platform said can leak more.
 pub(crate) fn clean_detail(text: &str) -> String {
-    crate::operator_digest::clean(text)
+    crate::mail::operator_digest::clean(text)
 }
 
 /// Records one event for `post`, best effort: a log that failed to write never fails the
@@ -58,7 +58,7 @@ pub async fn note_code(
     kind: &str,
     code: &str,
 ) {
-    let code = crate::post_mail::one_line(code, 120);
+    let code = crate::mail::post_mail::one_line(code, 120);
     let stmt = sql(
         "INSERT INTO post_events (team_id, post_id, target_id, kind, detail) \
          SELECT p.team_id, p.id, (SELECT t.id FROM post_targets t \
@@ -122,7 +122,7 @@ pub async fn note_target(
 
 /// `note_target` for our own code (a comment id), not stripped: see `note_code`.
 pub async fn note_target_code(db: &impl ConnectionTrait, target: Uuid, kind: &str, code: &str) {
-    let code = crate::post_mail::one_line(code, 120);
+    let code = crate::mail::post_mail::one_line(code, 120);
     let stmt = sql(
         "INSERT INTO post_events (team_id, post_id, target_id, kind, detail) \
          SELECT p.team_id, p.id, t.id, $2, $3 FROM post_targets t \

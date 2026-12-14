@@ -409,10 +409,10 @@ fn compose_digest(
     for team in teams {
         text.push_str(&format!(
             "{}:\n",
-            crate::post_mail::one_line(&team.name, 100)
+            crate::mail::post_mail::one_line(&team.name, 100)
         ));
         for (title, due_at) in &team.tasks {
-            let title = crate::post_mail::one_line(title, 200);
+            let title = crate::mail::post_mail::one_line(title, 200);
             let due = due_words(*due_at, "UTC");
             if due_at.date_naive() < day {
                 text.push_str(&format!("- \"{title}\", overdue, was due {due}.\n"));
@@ -447,7 +447,7 @@ fn compose(
     due: Option<String>,
     link: &str,
 ) -> (String, String) {
-    let title = crate::post_mail::one_line(title, 200);
+    let title = crate::mail::post_mail::one_line(title, 200);
     let due = due.map_or(String::new(), |d| format!("Due {d}.\n\n"));
     (
         format!("{assigner} gave you a task in {team}"),

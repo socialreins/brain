@@ -22,8 +22,9 @@ use uuid::Uuid;
 use crate::{
     http::handlers::posts::{live_posts, MAX_POSTS},
     models::{posts, queue_schedules},
-    post_mail,
 };
+
+use crate::mail::post_mail;
 
 /// How a scheduled post repeats.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema, JsonSchema)]

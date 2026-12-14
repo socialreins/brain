@@ -12,7 +12,11 @@ use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
 use serde_json::{json, Value as Json};
 use uuid::Uuid;
 
-use crate::{expiry::label, operator_digest::clean, state::AppState, webhooks};
+use crate::{state::AppState, webhooks};
+
+use crate::jobs::expiry::label;
+
+use crate::mail::operator_digest::clean;
 
 /// The events a channel can post, as the API names them.
 pub const EVENTS: [&str; 6] = [

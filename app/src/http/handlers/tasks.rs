@@ -497,7 +497,9 @@ pub async fn create(
         Err(e) => return internal(e, "task insert"),
     };
     if let Some(user) = assigned_to {
-        if let Err(e) = crate::task_mail::queue_assigned(&txn, inserted.id, user, a.user_id).await {
+        if let Err(e) =
+            crate::mail::task_mail::queue_assigned(&txn, inserted.id, user, a.user_id).await
+        {
             return internal(e, "task insert");
         }
     }
@@ -600,7 +602,9 @@ pub async fn update(
         Err(e) => return internal(e, "task update"),
     };
     if let Some(user) = assigned {
-        if let Err(e) = crate::task_mail::queue_assigned(&txn, updated.id, user, a.user_id).await {
+        if let Err(e) =
+            crate::mail::task_mail::queue_assigned(&txn, updated.id, user, a.user_id).await
+        {
             return internal(e, "task update");
         }
     }

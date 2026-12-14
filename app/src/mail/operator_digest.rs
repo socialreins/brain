@@ -17,7 +17,11 @@ use chrono_tz::Asia::Dhaka;
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
 use uuid::Uuid;
 
-use crate::{expiry::label, post_mail, rate_limit, state::AppState};
+use crate::{rate_limit, state::AppState};
+
+use crate::jobs::expiry::label;
+
+use crate::mail::post_mail;
 
 /// The hour (Dhaka) the digest goes out.
 const HOUR: u32 = 8;

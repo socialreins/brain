@@ -432,7 +432,7 @@ async fn read_failed(
     };
     db.execute_raw(stmt).await?;
     if *e == InboxError::Reconnect {
-        crate::expiry::flag_reconnect(db, account.id).await;
+        crate::jobs::expiry::flag_reconnect(db, account.id).await;
     }
     Ok(true)
 }
@@ -1774,7 +1774,7 @@ async fn send_inner(
                     | InboxError::TelegramReconnect
             ) && !meta
             {
-                crate::expiry::flag_reconnect(&app.db, account.id).await;
+                crate::jobs::expiry::flag_reconnect(&app.db, account.id).await;
             }
             return Ok(Err(e));
         }

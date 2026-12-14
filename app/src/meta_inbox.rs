@@ -1112,7 +1112,7 @@ pub async fn flag_reconnect_if_dead(
     e: &InboxError,
 ) {
     if matches!(e, InboxError::MetaReconnect) {
-        crate::expiry::flag_reconnect(&app.db, account.id).await;
+        crate::jobs::expiry::flag_reconnect(&app.db, account.id).await;
     }
 }
 
@@ -1635,7 +1635,7 @@ pub async fn backfill(
                     vec![account.id.into()],
                 );
                 app.db.execute_raw(stmt).await?;
-                crate::expiry::flag_reconnect(&app.db, account.id).await;
+                crate::jobs::expiry::flag_reconnect(&app.db, account.id).await;
                 break;
             }
             Err(e) => {

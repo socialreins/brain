@@ -231,7 +231,7 @@ async fn failed(
     };
     app.db.execute_raw(stmt).await?;
     if *e == InboxError::ThreadsReconnect {
-        crate::expiry::flag_reconnect(&app.db, account.id).await;
+        crate::jobs::expiry::flag_reconnect(&app.db, account.id).await;
     }
     // A missing mentions permission leaves the replies readable.
     Ok(*e != InboxError::ThreadsDenied || section == "probe")
@@ -770,7 +770,7 @@ pub async fn perform(
         .manage_reply(&token, &item.remote_id, hide)
         .await;
     if done == Err(InboxError::ThreadsReconnect) {
-        crate::expiry::flag_reconnect(&app.db, account.id).await;
+        crate::jobs::expiry::flag_reconnect(&app.db, account.id).await;
     }
     done.map(|()| None)
 }

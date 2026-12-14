@@ -2610,7 +2610,7 @@ async fn change_one(
     // an item that was not already theirs is mailed about.
     if let Some((item, user)) = notice {
         if told.insert(user) {
-            crate::inbox_mail::queue_assigned(txn, item, user, Some(by)).await?;
+            crate::mail::inbox_mail::queue_assigned(txn, item, user, Some(by)).await?;
         }
     }
     let moved = input.state.as_deref().is_some_and(|s| item.state != s)
@@ -2979,7 +2979,7 @@ pub async fn queue_reply(
         }
         return internal(e, "reply job insert");
     }
-    crate::reply_jobs::start(&app, job);
+    crate::jobs::reply_jobs::start(&app, job);
     let queued = ReplyJob {
         id: job,
         inbox_item_id: id,

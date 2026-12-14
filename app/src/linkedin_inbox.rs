@@ -270,7 +270,7 @@ async fn poll(app: &AppState, id: Uuid) -> Result<(), DbErr> {
                 // A dead token ends the round; a post that cannot be read (deleted, refused) does not
                 // stop the others.
                 if matches!(e, PostError::Reconnect) {
-                    crate::expiry::flag_reconnect(&app.db, id).await;
+                    crate::jobs::expiry::flag_reconnect(&app.db, id).await;
                     return Ok(());
                 }
                 missed = true;

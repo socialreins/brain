@@ -2141,7 +2141,7 @@ async fn notify_team(
         "The automation \"{}\" ran on a {} on {}.{said}\n\nOpen it in the inbox:\n\n{}/app/inbox?item={}\n",
         plain(&a.name, 60),
         item.kind,
-        crate::expiry::label(&item.platform),
+        crate::jobs::expiry::label(&item.platform),
         app.web_url,
         item.number,
     );

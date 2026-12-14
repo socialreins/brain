@@ -356,7 +356,7 @@ fn compose_decision(
     note: Option<&str>,
     link: &str,
 ) -> (String, String) {
-    let network = crate::expiry::label(platform);
+    let network = crate::jobs::expiry::label(platform);
     let snippet = one_line(body, 120);
     let quoted = if snippet.is_empty() {
         String::new()
@@ -394,7 +394,7 @@ fn compose(
     error: Option<&str>,
     link: &str,
 ) -> (String, String) {
-    let network = crate::expiry::label(platform);
+    let network = crate::jobs::expiry::label(platform);
     let snippet = one_line(body, 120);
     let quoted = if snippet.is_empty() {
         String::new()

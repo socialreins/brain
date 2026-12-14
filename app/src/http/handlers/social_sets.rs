@@ -23,6 +23,7 @@ use socialreins_core::team;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
+use crate::console::scheduler::RESTORE_DAYS;
 use crate::http::handlers::auth::{internal, Body, FromWeb};
 use crate::http::handlers::{
     api_tokens::Actor,
@@ -31,7 +32,6 @@ use crate::http::handlers::{
 };
 use crate::{
     models::{api_tokens, posts, social_account_social_set as membership, social_sets, teams},
-    scheduler::RESTORE_DAYS,
     state::AppState,
 };
 

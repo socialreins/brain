@@ -1,13 +1,13 @@
 //! The X credit sweep: credits a failed target spent and never got back return once, and
 //! credits of a post that may have gone out, a published one, or a recent spend do not. Needs
 //! `DATABASE_URL` like the request tests.
+use app::jobs::x_credit_sweep::sweep;
 use app::{
     billing::{self, Kind},
     config::Config,
     connect,
     connectors::unsent,
     state::AppState,
-    x_credit_sweep::sweep,
 };
 use sea_orm::ConnectionTrait;
 use serial_test::serial;

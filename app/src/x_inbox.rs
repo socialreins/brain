@@ -673,7 +673,7 @@ async fn on_error(
         // Only a dead token marks the account: that also stops its publishing. A refusal that
         // merely names a permission (`Scope`) is an error like the rest.
         ApiError::Reconnect => {
-            crate::expiry::flag_reconnect(db, id).await;
+            crate::jobs::expiry::flag_reconnect(db, id).await;
             note(db, id, &said).await
         }
         ApiError::RateLimited(at) => {

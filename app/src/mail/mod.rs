@@ -1,4 +1,9 @@
 //! Outgoing mail: Resend, any SMTP server, or the log (`MAIL_LOG=true`, single-user self-host).
+pub mod inbox_mail;
+pub mod operator_digest;
+pub mod post_mail;
+pub mod task_mail;
+
 use std::{sync::Arc, time::Duration};
 
 use crate::provider_apps::Live;

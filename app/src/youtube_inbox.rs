@@ -638,7 +638,7 @@ async fn pause(
 async fn on_error(db: &impl ConnectionTrait, id: Uuid, e: PostError) -> Result<(), DbErr> {
     match e {
         PostError::Reconnect => {
-            crate::expiry::flag_reconnect(db, id).await;
+            crate::jobs::expiry::flag_reconnect(db, id).await;
             note(
                 db,
                 id,
@@ -996,7 +996,7 @@ fn refused(e: PostError) -> InboxError {
 async fn token_of(app: &AppState, account: &social_accounts::Model) -> Result<String, InboxError> {
     match crate::http::handlers::youtube::fresh_token(app, account).await {
         Err(PostError::Reconnect) => {
-            crate::expiry::flag_reconnect(&app.db, account.id).await;
+            crate::jobs::expiry::flag_reconnect(&app.db, account.id).await;
             Err(InboxError::YouTubeReconnect)
         }
         other => other.map_err(refused),

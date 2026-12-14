@@ -46,7 +46,7 @@ pub struct Config {
     /// read only to warn when it cannot cover the drain (`drain_warning`).
     pub railway_draining: u64,
     /// `INBOX_RETENTION_DAYS` (default 365, 0 keeps everything, else 1 to 3650): how long inbox
-    /// items are kept. The daily purge (`scheduler::purge_old_inbox_items`) deletes older ones
+    /// items are kept. The daily purge (`console::scheduler::purge_old_inbox_items`) deletes older ones
     /// with their replies and automation runs; contacts, posts and media stay.
     pub inbox_retention_days: i64,
     /// `TEAM_STORAGE_BYTES` (default 5 GiB, 0 is unlimited, else up to 1 TiB): the bytes of

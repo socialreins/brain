@@ -170,7 +170,7 @@ async fn send_one(app: &AppState, team: Uuid, queued: Queued) -> Result<(), DbEr
         assigner,
         &team_name,
         &kind,
-        crate::expiry::label(&platform),
+        crate::jobs::expiry::label(&platform),
         &text,
         &link,
     );
@@ -390,7 +390,7 @@ async fn send_digest(app: &AppState, queued: Digest) -> Result<(), DbErr> {
         let platform: String = row.try_get("", "platform")?;
         let text: String = row.try_get("", "text")?;
         let at: DateTime<Utc> = row.try_get("", "received_at")?;
-        oldest.push((crate::expiry::label(&platform).to_owned(), text, at));
+        oldest.push((crate::jobs::expiry::label(&platform).to_owned(), text, at));
     }
     let to = app
         .db
@@ -477,7 +477,7 @@ fn compose_assigned(
         "mention" => "mention",
         _ => "comment",
     };
-    let snippet = crate::post_mail::one_line(text, 120);
+    let snippet = crate::mail::post_mail::one_line(text, 120);
     let quoted = if snippet.is_empty() {
         "The item has no text.\n\n".to_owned()
     } else {
@@ -522,7 +522,7 @@ fn compose_digest(
     if !oldest.is_empty() {
         text.push_str("Oldest:\n");
         for (network, body, at) in oldest {
-            let snippet = crate::post_mail::one_line(body, 120);
+            let snippet = crate::mail::post_mail::one_line(body, 120);
             let snippet = if snippet.is_empty() {
                 "(no text)".to_owned()
             } else {

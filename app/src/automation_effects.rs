@@ -75,7 +75,7 @@ pub async fn bluesky(
     }
     let outcome = bluesky_actions::perform(app, account, item, action, &Extra::default()).await;
     if outcome == Err(InboxError::Reconnect) {
-        crate::expiry::flag_reconnect(&app.db, account.id).await;
+        crate::jobs::expiry::flag_reconnect(&app.db, account.id).await;
     }
     let detail = json!({ "automation": a.id });
     if let Err(e) = bluesky_actions::log(app, item, None, action, &outcome, detail).await {

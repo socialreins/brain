@@ -274,7 +274,7 @@ pub async fn act(
     };
     let outcome = actions::perform(&app, &account, &item, input.action, &extra).await;
     if outcome == Err(InboxError::Reconnect) {
-        crate::expiry::flag_reconnect(&app.db, account.id).await;
+        crate::jobs::expiry::flag_reconnect(&app.db, account.id).await;
     }
     // What was said to the moderators stays out of the log: only its length and kind.
     let detail = json!({

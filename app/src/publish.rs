@@ -21,6 +21,7 @@ use sea_orm::{
 use uuid::Uuid;
 
 pub use crate::connectors::bluesky::PostError as PublishError;
+use crate::jobs::expiry;
 use crate::{
     billing,
     connectors::{
@@ -35,7 +36,6 @@ use crate::{
         x::{self, X},
         youtube::{self, YouTube},
     },
-    expiry,
     http::handlers::posts::ThreadPart,
     media::{Fail, Stored},
     models::{
@@ -1560,7 +1560,7 @@ pub async fn begin(app: &AppState) -> Result<Vec<tokio::task::JoinHandle<()>>, D
     // Mail about posts that did not go out, queued by earlier rounds (`post_mail`).
     let mail = {
         let app = app.clone();
-        tokio::spawn(async move { crate::post_mail::send_due(&app).await })
+        tokio::spawn(async move { crate::mail::post_mail::send_due(&app).await })
     };
     let runs = std::iter::once(mail)
         .chain(
@@ -1960,7 +1960,7 @@ pub async fn draft_late(db: &DatabaseConnection, running: &[Uuid]) -> Result<Vec
         .await?;
     crate::repeat::spawn(&txn, &late, None).await?;
     for id in &late {
-        crate::post_mail::queue(&txn, *id, crate::post_mail::Kind::Late).await?;
+        crate::mail::post_mail::queue(&txn, *id, crate::mail::post_mail::Kind::Late).await?;
         crate::post_events::note(&txn, *id, None, "late_to_draft", None).await;
     }
     txn.commit().await?;
@@ -2180,7 +2180,7 @@ async fn fail_post_mail(
     );
     let txn = db.begin().await?;
     if txn.execute_raw(stmt).await?.rows_affected() == 1 && mail {
-        crate::post_mail::queue(&txn, id, crate::post_mail::Kind::Failed).await?;
+        crate::mail::post_mail::queue(&txn, id, crate::mail::post_mail::Kind::Failed).await?;
     }
     txn.commit().await
 }
@@ -2801,7 +2801,7 @@ async fn release_x(app: &AppState, post: &posts::Model, id: Uuid, hold: XHold) {
             vec![
                 post.team_id.into(),
                 hold.reference.clone().into(),
-                crate::x_credit_sweep::KEPT.into(),
+                crate::jobs::x_credit_sweep::KEPT.into(),
             ],
         );
         if let Err(e) = app.db.execute_raw(stmt).await {
@@ -3707,10 +3707,10 @@ async fn settle_from(db: &DatabaseConnection, id: Uuid, again: bool) -> Result<(
     txn.execute_raw(stmt).await?;
     if !failed.is_empty() && !again {
         let kind = match status {
-            "failed" => crate::post_mail::Kind::Failed,
-            _ => crate::post_mail::Kind::Partial,
+            "failed" => crate::mail::post_mail::Kind::Failed,
+            _ => crate::mail::post_mail::Kind::Partial,
         };
-        crate::post_mail::queue(&txn, id, kind).await?;
+        crate::mail::post_mail::queue(&txn, id, kind).await?;
     }
     txn.commit().await
 }
