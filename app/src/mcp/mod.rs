@@ -365,13 +365,13 @@ async fn run(app: &AppState, a: &Actor, name: &str, v: Value) -> Option<Response
             None => invalid("invalid_body"),
         },
         "list-labels" => labels::list_labels(app, a).await,
-        "list-feeds" => feeds::list_feeds(app, a).await,
+        "list-feeds" => feeds::list_feeds(a).await,
         "add-feed" => match args(v) {
             Some(f) => feeds::add_feed(app, a, f).await,
             None => invalid("invalid_body"),
         },
         "remove-feed" => match args::<FeedId>(v) {
-            Some(f) => feeds::remove_feed(app, a, f.id).await,
+            Some(f) => feeds::remove_feed(a, f.id).await,
             None => invalid("invalid_body"),
         },
         "list-snippets" => match args(v) {

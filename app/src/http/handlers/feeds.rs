@@ -9,17 +9,16 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::Utc;
-use sea_orm::{
-    ActiveValue::Set, ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, PaginatorTrait,
-    QueryFilter, QueryOrder, Statement, TransactionTrait,
-};
+use laravel::db;
+use laravel::model::{create, update};
+use sea_orm::{ColumnTrait, DbErr, EntityTrait, QueryFilter};
 use serde_json::json;
 use uuid::Uuid;
 
 use crate::http::handlers::api_tokens::Actor;
 use crate::http::handlers::auth::{internal, Body};
 use crate::http::handlers::idempotency::IDEMPOTENCY;
+use crate::http::handlers::library::lock_team;
 use crate::http::handlers::posts::accounts_in;
 use crate::http::handlers::waitlist::error;
 use crate::http::requests::feeds::FeedInput;
@@ -28,7 +27,7 @@ use crate::http::resources::waitlist::Error;
 use crate::services::feeds::{self as reader, Item};
 use crate::services::publish;
 use crate::{
-    models::{feeds, social_sets},
+    models::{chrono_of, db_err, social_sets, Feed as FeedRow},
     state::AppState,
 };
 
@@ -61,7 +60,7 @@ fn unreadable(reason: &str) -> Response {
     (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
 }
 
-fn feed_json(f: feeds::Model) -> Feed {
+fn feed_json(f: FeedRow) -> Feed {
     Feed {
         id: f.id,
         url: f.url,
@@ -70,28 +69,28 @@ fn feed_json(f: feeds::Model) -> Feed {
         template: f.template,
         mode: f.mode,
         active: f.active,
-        last_checked_at: f.last_checked_at,
+        last_checked_at: f.last_checked_at.map(chrono_of),
         last_error: f.last_error,
         items_posted: f.items_posted,
-        created_at: f.created_at,
+        created_at: chrono_of(f.created_at),
     }
 }
 
 /// The caller's feeds: the team's, a set token's own set's.
-fn mine(a: &Actor) -> sea_orm::Select<feeds::Entity> {
-    let all = feeds::Entity::find().filter(feeds::Column::TeamId.eq(a.team.id));
+fn mine(a: &Actor) -> db::Builder<FeedRow> {
+    let all = FeedRow::query().filter(FeedRow::team_id.eq(a.team.id));
     match a.set_id() {
-        Some(set) => all.filter(feeds::Column::SocialSetId.eq(set)),
+        Some(set) => all.filter(FeedRow::social_set_id.eq(set)),
         None => all,
     }
 }
 
-async fn find(
-    db: &impl ConnectionTrait,
-    a: &Actor,
-    id: Uuid,
-) -> Result<Option<feeds::Model>, DbErr> {
-    mine(a).filter(feeds::Column::Id.eq(id)).one(db).await
+async fn find(a: &Actor, id: Uuid) -> Result<Option<FeedRow>, DbErr> {
+    mine(a)
+        .filter(FeedRow::id.eq(id))
+        .first()
+        .await
+        .map_err(db_err)
 }
 
 /// A request body that passed every check.
@@ -164,20 +163,20 @@ async fn checked(
 #[utoipa::path(get, path = "/feeds", tag = "feeds",
     security(("session" = []), ("api_token" = [])),
     responses((status = 200, body = [Feed]), (status = 401, body = Error)))]
-pub async fn index(Old(State(app)): Old<State<AppState>>, Old(a): Old<Actor>) -> Response {
-    list_feeds(&app, &a).await
+pub async fn index(Old(a): Old<Actor>) -> Response {
+    list_feeds(&a).await
 }
 
 /// The body of `GET /feeds`, shared with the MCP `list-feeds` tool.
-pub async fn list_feeds(app: &AppState, a: &Actor) -> Response {
+pub async fn list_feeds(a: &Actor) -> Response {
     let rows = mine(a)
-        .order_by_asc(feeds::Column::CreatedAt)
-        .order_by_asc(feeds::Column::Id)
-        .all(&app.db)
+        .order_by(FeedRow::created_at.asc())
+        .order_by(FeedRow::id.asc())
+        .get()
         .await;
     match rows {
         Ok(rows) => Json(rows.into_iter().map(feed_json).collect::<Vec<_>>()).into_response(),
-        Err(e) => internal(e, "feed list"),
+        Err(e) => internal(db_err(e), "feed list"),
     }
 }
 
@@ -199,10 +198,10 @@ pub async fn create(
     add_feed(&app, &a, input).await
 }
 
-async fn count(db: &impl ConnectionTrait, team: Uuid) -> Result<u64, DbErr> {
-    feeds::Entity::find()
-        .filter(feeds::Column::TeamId.eq(team))
-        .count(db)
+async fn count(team: Uuid) -> laravel::Result<u64> {
+    FeedRow::query()
+        .filter(FeedRow::team_id.eq(team))
+        .count()
         .await
 }
 
@@ -222,41 +221,42 @@ pub async fn add_feed(app: &AppState, a: &Actor, input: FeedInput) -> Response {
             Err(res) => return Ok(res),
         };
         // Before the feed is asked for, so a full team calls nothing.
-        if count(&app.db, team).await? >= MAX_FEEDS {
+        if count(team).await.map_err(db_err)? >= MAX_FEEDS {
             return Ok(too_many());
         }
         let items: Vec<Item> = match app.feeds.items(&v.url).await {
             Ok(items) => items,
             Err(reason) => return Ok(unreadable(&reason)),
         };
-        let txn = app.db.begin().await?;
-        let lock = "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))";
-        let key = format!("feeds:{team}");
-        txn.execute_raw(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            lock,
-            [key.into()],
-        ))
-        .await?;
-        if count(&txn, team).await? >= MAX_FEEDS {
-            return Ok(too_many());
-        }
-        let row = feeds::ActiveModel {
-            id: Set(Uuid::now_v7()),
-            team_id: Set(team),
-            social_set_id: Set(v.set),
-            url: Set(v.url),
-            platforms: Set(json!(v.platforms)),
-            template: Set(v.template),
-            mode: Set(v.mode),
-            last_checked_at: Set(Some(Utc::now().fixed_offset())),
-            created_by: Set(a.user_id),
-            ..Default::default()
-        };
-        let feed = feeds::Entity::insert(row).exec_with_returning(&txn).await?;
-        reader::seed(&txn, feed.id, &items).await?;
-        txn.commit().await?;
-        Ok::<_, DbErr>((StatusCode::CREATED, Json(feed_json(feed))).into_response())
+        let id = Uuid::now_v7();
+        let (set, url, platforms) = (v.set, v.url, json!(v.platforms));
+        let (template, mode, by) = (v.template, v.mode, a.user_id);
+        let made = db::transaction(async |_| {
+            lock_team("feeds", team).await?;
+            if count(team).await? >= MAX_FEEDS {
+                return Ok(None);
+            }
+            create!(FeedRow {
+                id,
+                team_id: team,
+                social_set_id: set,
+                url,
+                platforms,
+                template,
+                mode,
+                last_checked_at: laravel::now(),
+                created_by: by,
+            })
+            .await?;
+            reader::seed(id, &items).await?;
+            FeedRow::find(id).await
+        })
+        .await
+        .map_err(db_err)?;
+        Ok::<_, DbErr>(match made {
+            Some(feed) => (StatusCode::CREATED, Json(feed_json(feed))).into_response(),
+            None => too_many(),
+        })
     };
     done.await.unwrap_or_else(|e| internal(e, "feed insert"))
 }
@@ -266,12 +266,8 @@ pub async fn add_feed(app: &AppState, a: &Actor, input: FeedInput) -> Response {
     security(("session" = []), ("api_token" = [])),
     responses((status = 200, body = Feed), (status = 401, body = Error),
         (status = 404, body = Error)))]
-pub async fn show(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Path(id): Path<Uuid>,
-) -> Response {
-    match find(&app.db, &a, id).await {
+pub async fn show(Old(a): Old<Actor>, Path(id): Path<Uuid>) -> Response {
+    match find(&a, id).await {
         Ok(Some(f)) => Json(feed_json(f)).into_response(),
         Ok(None) => not_found(),
         Err(e) => internal(e, "feed read"),
@@ -295,7 +291,7 @@ pub async fn update(
         return forbidden();
     }
     let done = async {
-        let Some(old) = find(&app.db, &a, id).await? else {
+        let Some(old) = find(&a, id).await? else {
             return Ok(not_found());
         };
         let v = match checked(&app, &a, &input).await? {
@@ -303,18 +299,6 @@ pub async fn update(
             Err(res) => return Ok(res),
         };
         let active = input.active.unwrap_or(old.active);
-        let mut row = feeds::ActiveModel {
-            id: Set(id),
-            social_set_id: Set(v.set),
-            platforms: Set(json!(v.platforms)),
-            template: Set(v.template),
-            mode: Set(v.mode),
-            active: Set(active),
-            ..Default::default()
-        };
-        if active && !old.active {
-            row.failures = Set(0);
-        }
         // Read before the transaction opens, so no connection waits on the feed.
         let moved = if v.url != old.url {
             match app.feeds.items(&v.url).await {
@@ -324,19 +308,41 @@ pub async fn update(
         } else {
             None
         };
-        let txn = app.db.begin().await?;
-        if let Some(items) = moved {
-            reader::seed(&txn, id, &items).await?;
-            row.url = Set(v.url);
-            row.etag = Set(None);
-            row.last_modified = Set(None);
-            row.last_error = Set(None);
-            row.failures = Set(0);
-            row.last_checked_at = Set(Some(Utc::now().fixed_offset()));
-        }
-        let feed = feeds::Entity::update(row).exec(&txn).await?;
-        txn.commit().await?;
-        Ok::<_, DbErr>(Json(feed_json(feed)).into_response())
+        let (set, platforms, template, mode) = (v.set, json!(v.platforms), v.template, v.mode);
+        let url = v.url;
+        let reactivated = active && !old.active;
+        let saved = db::transaction(async |_| {
+            update!(FeedRow::query().filter(FeedRow::id.eq(id)) {
+                social_set_id: set,
+                platforms,
+                template,
+                mode,
+                active,
+            })
+            .await?;
+            if reactivated {
+                update!(FeedRow::query().filter(FeedRow::id.eq(id)) { failures: 0 }).await?;
+            }
+            if let Some(items) = moved {
+                reader::seed(id, &items).await?;
+                update!(FeedRow::query().filter(FeedRow::id.eq(id)) {
+                    url,
+                    etag: None::<String>,
+                    last_modified: None::<String>,
+                    last_error: None::<String>,
+                    failures: 0,
+                    last_checked_at: laravel::now(),
+                })
+                .await?;
+            }
+            FeedRow::find(id).await
+        })
+        .await
+        .map_err(db_err)?;
+        Ok::<_, DbErr>(match saved {
+            Some(feed) => Json(feed_json(feed)).into_response(),
+            None => not_found(),
+        })
     };
     done.await.unwrap_or_else(|e| internal(e, "feed update"))
 }
@@ -346,24 +352,24 @@ pub async fn update(
     security(("session" = []), ("api_token" = [])),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-pub async fn destroy(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Path(id): Path<Uuid>,
-) -> Response {
-    remove_feed(&app, &a, id).await
+pub async fn destroy(Old(a): Old<Actor>, Path(id): Path<Uuid>) -> Response {
+    remove_feed(&a, id).await
 }
 
 /// The body of `DELETE /feeds/{id}`, shared with the MCP `remove-feed` tool.
-pub async fn remove_feed(app: &AppState, a: &Actor, id: Uuid) -> Response {
+pub async fn remove_feed(a: &Actor, id: Uuid) -> Response {
     if !a.role.manages() {
         return forbidden();
     }
     let done = async {
-        let Some(feed) = find(&app.db, a, id).await? else {
+        let Some(feed) = find(a, id).await? else {
             return Ok(not_found());
         };
-        feeds::Entity::delete_by_id(feed.id).exec(&app.db).await?;
+        FeedRow::query()
+            .filter(FeedRow::id.eq(feed.id))
+            .delete()
+            .await
+            .map_err(db_err)?;
         Ok::<_, DbErr>(StatusCode::NO_CONTENT.into_response())
     };
     done.await.unwrap_or_else(|e| internal(e, "feed delete"))
@@ -385,14 +391,14 @@ pub async fn check(
         return forbidden();
     }
     let done = async {
-        if find(&app.db, &a, id).await?.is_none() {
+        if find(&a, id).await?.is_none() {
             return Ok(not_found());
         }
-        let Some(feed) = reader::claim(&app.db, id, reader::CHECK_NOW_SECS, false).await? else {
+        let Some(feed) = reader::claim(id, reader::CHECK_NOW_SECS, false).await? else {
             return Ok(reply(StatusCode::TOO_MANY_REQUESTS, "checked_recently"));
         };
         reader::check(&app, feed).await?;
-        Ok::<_, DbErr>(match find(&app.db, &a, id).await? {
+        Ok::<_, DbErr>(match find(&a, id).await? {
             Some(f) => Json(feed_json(f)).into_response(),
             None => not_found(),
         })

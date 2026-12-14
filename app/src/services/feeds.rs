@@ -7,15 +7,14 @@ use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use axum::{body::to_bytes, http::StatusCode, response::Response};
 use chrono::{DateTime, Utc};
+use laravel::db;
 use reqwest::{
     header::{ETAG, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED},
     Url,
 };
 use sea_orm::{
-    sea_query::{NullOrdering, OnConflict},
-    ActiveValue::Set,
-    ColumnTrait, Condition, ConnectionTrait, DbBackend, DbErr, EntityTrait, Order, QueryFilter,
-    QueryOrder, QuerySelect, Statement, TransactionTrait, Value,
+    ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter, Statement,
+    TransactionTrait, Value,
 };
 use serde_json::json;
 use socialreins_core::{post, team::Role, token};
@@ -25,7 +24,7 @@ use uuid::Uuid;
 use crate::{
     http::handlers::api_tokens::Actor,
     http::handlers::posts,
-    models::{feed_items, feeds, social_sets, teams},
+    models::{db_err, social_sets, teams, Feed, FeedItem},
     state::AppState,
 };
 
@@ -375,44 +374,40 @@ fn sql(text: &str, values: Vec<Value>) -> Statement {
 }
 
 /// Marks every item seen for `feed`: what a new feed (or a new URL) holds is never posted.
-pub async fn seed(db: &impl ConnectionTrait, feed: Uuid, items: &[Item]) -> Result<(), DbErr> {
-    // In parts: one statement takes 65535 values at most.
+pub async fn seed(feed: Uuid, items: &[Item]) -> laravel::Result<()> {
+    // In parts, as one statement takes 65535 values at most; each part is one JSON array.
     for part in items.chunks(1000) {
-        let rows = part.iter().map(|i| feed_items::ActiveModel {
-            feed_id: Set(feed),
-            guid_hash: Set(i.hash.clone()),
-            seen: Set(true),
-            ..Default::default()
-        });
-        let again = OnConflict::columns([feed_items::Column::FeedId, feed_items::Column::GuidHash])
-            .update_column(feed_items::Column::Seen)
-            .to_owned();
-        feed_items::Entity::insert_many(rows)
-            .on_conflict(again)
-            .exec_without_returning(db)
-            .await?;
+        let hashes =
+            serde_json::to_string(&part.iter().map(|i| i.hash.as_str()).collect::<Vec<_>>())
+                .unwrap_or_else(|_| "[]".to_owned());
+        db::query!(
+            "INSERT INTO feed_items (feed_id, guid_hash, seen) \
+             SELECT {feed}, h, true FROM jsonb_array_elements_text({hashes}::jsonb) AS h \
+             ON CONFLICT (feed_id, guid_hash) DO UPDATE SET seen = true"
+        )
+        .insert()
+        .await?;
     }
     Ok(())
 }
 
 /// The feed, with `last_checked_at` moved to now, when its last check is `every` seconds old
-/// (and, with `active`, it is switched on); `None` otherwise. One statement, so of two callers
-/// at once one gets it.
-pub async fn claim(
-    db: &impl ConnectionTrait,
-    id: Uuid,
-    every: i64,
-    active: bool,
-) -> Result<Option<feeds::Model>, DbErr> {
-    let text = "UPDATE feeds SET last_checked_at = now() WHERE id = $1 AND (active OR NOT $3) \
-        AND (last_checked_at IS NULL \
-          OR last_checked_at <= now() - make_interval(secs => $2::double precision)) \
-        RETURNING *";
-    let values = vec![id.into(), (every as f64).into(), active.into()];
-    feeds::Entity::find()
-        .from_raw_sql(sql(text, values))
-        .one(db)
-        .await
+/// (and, with `active`, it is switched on); `None` otherwise. One statement decides, so of two
+/// callers at once one gets it.
+pub async fn claim(id: Uuid, every: i64, active: bool) -> Result<Option<Feed>, DbErr> {
+    let secs = every as f64;
+    let claimed = db::query!(
+        "UPDATE feeds SET last_checked_at = now() WHERE id = {id} AND (active OR NOT {active}) \
+         AND (last_checked_at IS NULL \
+           OR last_checked_at <= now() - make_interval(secs => {secs}::double precision))"
+    )
+    .update()
+    .await
+    .map_err(db_err)?;
+    if claimed == 0 {
+        return Ok(None);
+    }
+    Feed::find(id).await.map_err(db_err)
 }
 
 /// A failed check: its reason, and the feed switched off at `MAX_FAILURES` in a row.
@@ -446,12 +441,7 @@ async fn error_code(res: Response) -> String {
 
 /// Creates the post group of one new item as `a`, marking the item seen in the group's own
 /// transaction (the guard of `posts::create_group_guarded`).
-async fn post_item(
-    app: &AppState,
-    a: &Actor,
-    feed: &feeds::Model,
-    item: &Item,
-) -> Result<Outcome, DbErr> {
+async fn post_item(app: &AppState, a: &Actor, feed: &Feed, item: &Item) -> Result<Outcome, DbErr> {
     let all: Vec<String> = serde_json::from_value(feed.platforms.clone()).unwrap_or_default();
     // Instagram takes no post without media.
     let platforms: Vec<&String> = all
@@ -532,23 +522,20 @@ async fn post_item(
 }
 
 /// Which of `items` the feed has seen.
-async fn seen_of(
-    db: &impl ConnectionTrait,
-    feed: Uuid,
-    items: &[Item],
-) -> Result<HashSet<String>, DbErr> {
+async fn seen_of(feed: Uuid, items: &[Item]) -> Result<HashSet<String>, DbErr> {
     let mut seen = HashSet::new();
     for part in items.chunks(10_000) {
-        let hashes: Vec<String> = feed_items::Entity::find()
-            .select_only()
-            .column(feed_items::Column::GuidHash)
-            .filter(feed_items::Column::FeedId.eq(feed))
-            .filter(feed_items::Column::Seen.eq(true))
-            .filter(feed_items::Column::GuidHash.is_in(part.iter().map(|i| i.hash.as_str())))
-            .into_tuple()
-            .all(db)
-            .await?;
-        seen.extend(hashes);
+        let hashes: Vec<String> = part.iter().map(|i| i.hash.clone()).collect();
+        let found = FeedItem::query()
+            .filter(
+                FeedItem::feed_id.eq(feed)
+                    & FeedItem::seen.eq(true)
+                    & FeedItem::guid_hash.is_in(hashes),
+            )
+            .get()
+            .await
+            .map_err(db_err)?;
+        seen.extend(found.into_iter().map(|i| i.guid_hash));
     }
     Ok(seen)
 }
@@ -556,7 +543,7 @@ async fn seen_of(
 /// One check of a claimed feed (`claim`): reads it and posts its new items, at most `PER_CHECK`
 /// and oldest first. A feed that cannot be read or parsed is a failed check; a refused item only
 /// sets `last_error` and is tried again by the next check, `MAX_TRIES` times in all.
-pub async fn check(app: &AppState, feed: feeds::Model) -> Result<(), DbErr> {
+pub async fn check(app: &AppState, feed: Feed) -> Result<(), DbErr> {
     let db = &app.db;
     let fetched = app
         .feeds
@@ -594,7 +581,7 @@ pub async fn check(app: &AppState, feed: feeds::Model) -> Result<(), DbErr> {
         // Nothing is tried, so no item is used up while the set can still be restored.
         return failed(db, feed.id, "the social set was deleted").await;
     };
-    let seen = seen_of(db, feed.id, &items).await?;
+    let seen = seen_of(feed.id, &items).await?;
     let mut new: Vec<Item> = items
         .into_iter()
         .filter(|i| !seen.contains(&i.hash))
@@ -655,6 +642,10 @@ const ROUND: Duration = Duration::from_secs(5 * 60);
 /// Nothing else waits on a feed with a connection in hand: `check` reads the feed before it
 /// asks the pool for anything, and each write is its own short statement or transaction.
 pub async fn tick(app: &AppState) -> Result<(), DbErr> {
+    app.within(round(app)).await
+}
+
+async fn round(app: &AppState) -> Result<(), DbErr> {
     let lock = app.db.begin().await?;
     let row = lock
         .query_one_raw(sql(
@@ -669,24 +660,19 @@ pub async fn tick(app: &AppState) -> Result<(), DbErr> {
     if !locked {
         return Ok(());
     }
-    let before = (Utc::now() - chrono::Duration::seconds(EVERY_SECS)).fixed_offset();
-    let due: Vec<Uuid> = feeds::Entity::find()
-        .select_only()
-        .column(feeds::Column::Id)
-        .filter(feeds::Column::Active.eq(true))
-        .filter(
-            Condition::any()
-                .add(feeds::Column::LastCheckedAt.is_null())
-                .add(feeds::Column::LastCheckedAt.lte(before)),
-        )
-        .order_by_with_nulls(
-            feeds::Column::LastCheckedAt,
-            Order::Asc,
-            NullOrdering::First,
-        )
-        .into_tuple()
-        .all(&app.db)
-        .await?;
+    let every = EVERY_SECS as f64;
+    let due: Vec<Uuid> = Feed::query()
+        .filter(db::raw!(
+            "active AND (last_checked_at IS NULL \
+             OR last_checked_at <= now() - make_interval(secs => {every}::double precision))"
+        ))
+        .order_by(db::raw!("COALESCE(last_checked_at, '-infinity'::timestamptz)").asc())
+        .get()
+        .await
+        .map_err(db_err)?
+        .into_iter()
+        .map(|f| f.id)
+        .collect();
     let until = tokio::time::Instant::now() + ROUND;
     let mut running = tokio::task::JoinSet::new();
     for id in due {
@@ -699,12 +685,13 @@ pub async fn tick(app: &AppState) -> Result<(), DbErr> {
         }
         let app = app.clone();
         running.spawn(async move {
-            let done = async {
-                match claim(&app.db, id, EVERY_SECS, true).await? {
+            // A task of its own has no application context, which the models need.
+            let done = app.within(async {
+                match claim(id, EVERY_SECS, true).await? {
                     Some(feed) => check(&app, feed).await,
                     None => Ok(()),
                 }
-            };
+            });
             if let Err(e) = done.await {
                 tracing::warn!(error = %e, feed = %id, "feed check failed");
             }

@@ -78,7 +78,7 @@ fn snippet_json(s: SnippetRow) -> Snippet {
 }
 
 /// Holds the team's `what` lock until the framework transaction it runs in ends.
-async fn lock_team(what: &str, team: Uuid) -> laravel::Result<()> {
+pub(crate) async fn lock_team(what: &str, team: Uuid) -> laravel::Result<()> {
     let key = format!("{what}:{team}");
     db::query!("SELECT pg_advisory_xact_lock(hashtextextended({key}, 0))")
         .select()
