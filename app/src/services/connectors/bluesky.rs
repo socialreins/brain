@@ -811,6 +811,12 @@ const MAX_CONVOS: usize = 20;
 /// conversation (so it can overrun by one call) and carries on next tick.
 const INBOX_BUDGET: Duration = Duration::from_secs(20);
 
+/// The `InboxError::code` of a Threads failure that may have posted.
+pub const THREADS_UNSURE: &str = "threads_unsure";
+
+/// Error codes whose send may have gone out: a reply job that ends with one is `unsure`.
+pub const MAY_HAVE_SENT: &[&str] = &[THREADS_UNSURE];
+
 /// Why an inbox call failed. `code` is stored on automation runs and sent to the API.
 #[derive(Debug, PartialEq, Eq)]
 pub enum InboxError {
@@ -853,6 +859,9 @@ pub enum InboxError {
     ThreadsDenied,
     /// Threads refused the call, or could not be reached; the scrubbed reason.
     Threads(String),
+    /// Threads gave no clear answer to a reply or a post (no `UNSENT` mark), so it may be up;
+    /// the scrubbed reason. A reply job that ends with this ends `unsure`, never `failed`.
+    ThreadsUnsure(String),
     /// YouTube refused the channel's token or a permission is missing: connect the channel again.
     YouTubeReconnect,
     /// YouTube refused the call, or could not be reached; what to tell a person.
@@ -890,6 +899,7 @@ impl InboxError {
             Self::ThreadsReconnect => "threads_reconnect_required",
             Self::ThreadsDenied => "threads_permission_missing",
             Self::Threads(_) => "threads_failed",
+            Self::ThreadsUnsure(_) => THREADS_UNSURE,
             Self::YouTubeReconnect => "youtube_reconnect_required",
             Self::YouTube(_) => "youtube_failed",
             Self::LinkedInReconnect => "linkedin_reconnect_required",
@@ -1056,6 +1066,10 @@ impl InboxError {
                                     Connections and accept the new permissions."
                 .into(),
             Self::Threads(why) => format!("Threads did not take it: {why}"),
+            Self::ThreadsUnsure(why) => format!(
+                "Threads did not take it: {why} It may have been posted: check Threads before \
+                 trying again."
+            ),
             Self::YouTubeReconnect => "YouTube refused the channel's token or a permission is \
                                        missing. Connect the channel again under Accounts."
                 .into(),

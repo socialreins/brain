@@ -734,16 +734,19 @@ pub async fn send(
             Some(&item.remote_id),
         )
         .await;
-    made.map(|(id, _)| id).map_err(|e| match e {
+    made.map(|(id, _)| id).map_err(reply_error)
+}
+
+/// What a failed reply means to a person. Without the "Nothing was posted." mark the reply may
+/// be up, so it is `ThreadsUnsure` (the job ends `unsure` and nobody retries it blindly).
+fn reply_error(e: PostError) -> InboxError {
+    match e {
         PostError::Reconnect => InboxError::ThreadsReconnect,
         PostError::Denied => InboxError::ThreadsDenied,
         PostError::Failed(why) if why.contains(RATE_LIMITED) => InboxError::RateLimited,
-        // Without the "Nothing was posted." mark the reply may be up: say so, so nobody sends it twice.
-        PostError::Failed(why) if !why.contains(UNSENT) => InboxError::Threads(format!(
-            "{why} It may have been posted: check Threads before trying again."
-        )),
+        PostError::Failed(why) if !why.contains(UNSENT) => InboxError::ThreadsUnsure(why),
         PostError::Failed(why) => InboxError::Threads(why),
-    })
+    }
 }
 
 /// Hides or shows again the reply of `item`, which Threads allows for a reply directly under a
@@ -847,6 +850,32 @@ mod tests {
         json!({"id": id, "text": "t", "username": if mine { "us" } else { "ann" },
             "timestamp": "2026-11-25T10:00:00+0000", "is_reply": true,
             "is_reply_owned_by_me": mine, "replied_to": {"id": to}, "root_post": {"id": "100"}})
+    }
+
+    #[test]
+    fn a_failed_reply_that_may_have_been_posted_is_unsure_and_one_that_was_not_is_not() {
+        let failed = |why: &str| PostError::Failed(why.into());
+        // No "Nothing was posted." mark: Threads may hold the reply.
+        let maybe = reply_error(failed("Publish: An unknown error has occurred."));
+        assert_eq!(
+            maybe,
+            InboxError::ThreadsUnsure("Publish: An unknown error has occurred.".into())
+        );
+        assert_eq!(maybe.code(), "threads_unsure");
+        assert!(maybe
+            .message()
+            .contains("check Threads before trying again"));
+        // With the mark nothing went out.
+        let unsent = failed(&format!("Publish: Threads could not be reached. {UNSENT}"));
+        assert!(matches!(reply_error(unsent), InboxError::Threads(_)));
+        // A rate limit, a dead token and a missing permission keep their own answers.
+        let limited = failed(&format!("Publish: {RATE_LIMITED} {UNSENT}"));
+        assert_eq!(reply_error(limited), InboxError::RateLimited);
+        assert_eq!(
+            reply_error(PostError::Reconnect),
+            InboxError::ThreadsReconnect
+        );
+        assert_eq!(reply_error(PostError::Denied), InboxError::ThreadsDenied);
     }
 
     #[test]

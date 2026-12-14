@@ -2273,8 +2273,8 @@ fn send_error(e: &InboxError) -> Response {
 /// reply_in_progress` while another reply to the item is going out. Failures:
 /// `422` with `error` (`reconnect_required`, `no_dm_access`, `dm_not_allowed`, `too_long`,
 /// `not_repliable`, `bluesky_refused`, `bluesky_unreachable`; on Facebook and Instagram
-/// `meta_reconnect_required`, `meta_failed`, `outside_window`, `dm_unavailable`) and a
-/// `message`, or `429`.
+/// `meta_reconnect_required`, `meta_failed`, `outside_window`, `dm_unavailable`; on Threads
+/// `threads_unsure` when the reply may have been posted) and a `message`, or `429`.
 #[utoipa::path(post, path = "/inbox-items/{id}/reply", tag = "inbox", request_body = ReplyInput,
     params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 201, body = Item), (status = 401, body = Error),

@@ -36,7 +36,8 @@ const WEB: &str = "http://localhost:3000";
 
 /// 0 works, 1 every read answers a dead token (190), 2 the replies are refused for a missing
 /// permission (10), 3 every call is rate limited, 4 the mentions are refused (10), 5 a
-/// reply is refused for a dead token.
+/// reply is refused for a dead token, 7 the publish step fails with an unknown error (the reply
+/// may be up), 8 the publish step is rate limited (nothing was posted).
 #[derive(Default)]
 struct Mock {
     mode: AtomicU8,
@@ -81,6 +82,12 @@ async fn handler(State(m): State<Arc<Mock>>, method: Method, uri: Uri, body: Byt
         1 if method == Method::GET => return refusal(190, "Error validating access token"),
         3 => return StatusCode::TOO_MANY_REQUESTS.into_response(),
         5 if publishing => return refusal(190, "Error validating access token"),
+        7 if path.ends_with("/threads_publish") => {
+            return refusal(1, "An unknown error has occurred")
+        }
+        8 if path.ends_with("/threads_publish") => {
+            return StatusCode::TOO_MANY_REQUESTS.into_response()
+        }
         2 if path.ends_with("/conversation") || path.ends_with("/replies") => {
             return refusal(10, "Application does not have permission for this action")
         }
@@ -696,6 +703,38 @@ async fn a_queued_reply_is_answered_at_once_then_sent_in_the_background() {
         .as_str()
         .unwrap()
         .contains("Connect the account again"));
+    // A publish that failed without saying whether the reply went up ends unsure, with its words,
+    // so the screen offers Send again after a check, never a plain Retry.
+    e.mock.mode.store(7, Ordering::SeqCst);
+    let res = e
+        .post(
+            &format!("/v1/inbox-items/{other}/reply-jobs"),
+            json!({"text": "hi"}),
+        )
+        .await;
+    let ended = e.ended(res.json::<Value>()["id"].as_str().unwrap()).await;
+    assert_eq!(ended["state"], "unsure", "{ended}");
+    assert_eq!(ended["error"], "threads_unsure");
+    let words = ended["message"].as_str().unwrap();
+    assert!(words.contains("An unknown error has occurred"), "{words}");
+    assert!(
+        words.contains("check Threads before trying again"),
+        "{words}"
+    );
+    // A rate limit on the same step sent nothing, so it stays failed.
+    e.mock.mode.store(8, Ordering::SeqCst);
+    let res = e
+        .post(
+            &format!("/v1/inbox-items/{other}/reply-jobs"),
+            json!({"text": "hi"}),
+        )
+        .await;
+    let ended = e.ended(res.json::<Value>()["id"].as_str().unwrap()).await;
+    assert_eq!(
+        (ended["state"].as_str(), ended["error"].as_str()),
+        (Some("failed"), Some("rate_limited"))
+    );
+    e.mock.mode.store(0, Ordering::SeqCst);
     // A text that does not fit fails the job, not the queueing.
     let res = e.post(&queue, json!({"text": "a".repeat(501)})).await;
     assert_eq!(res.status_code(), 202);

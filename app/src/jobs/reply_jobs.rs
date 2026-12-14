@@ -127,7 +127,9 @@ async fn run(app: &AppState, id: Uuid) -> Result<(), DbErr> {
 }
 
 /// The reply route's answer, as a job's outcome: `201` is sent, a `5xx` is unsure (the send may
-/// have gone out before whatever broke), any other is a refusal and says what the route said.
+/// have gone out before whatever broke), so is a refusal whose `error` is one that may have
+/// posted (`bluesky::MAY_HAVE_SENT`, kept with its words), any other is a refusal and says what
+/// the route said.
 async fn answer(res: axum::response::Response) -> Outcome {
     let status = res.status();
     let body = to_bytes(res.into_body(), 64 * 1024)
@@ -143,14 +145,18 @@ async fn answer(res: axum::response::Response) -> Outcome {
             message: None,
         };
     }
+    let error = text("error");
+    let may_have_sent = error
+        .as_deref()
+        .is_some_and(|e| crate::services::connectors::bluesky::MAY_HAVE_SENT.contains(&e));
     Outcome {
-        state: if status.is_server_error() {
+        state: if status.is_server_error() || may_have_sent {
             "unsure"
         } else {
             "failed"
         },
         status: Some(i32::from(status.as_u16())),
-        error: text("error"),
+        error,
         message: text("message"),
     }
 }
@@ -182,6 +188,41 @@ pub async fn sweep(app: &AppState) -> Result<(), DbErr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::{http::StatusCode, response::IntoResponse, Json};
+    use serde_json::json;
+
+    async fn ended(status: StatusCode, error: &str) -> Outcome {
+        let body = json!({"error": error, "message": "words"});
+        answer((status, Json(body)).into_response()).await
+    }
+
+    #[tokio::test]
+    async fn an_outcome_that_may_have_been_posted_is_unsure_and_every_refusal_is_failed() {
+        // Threads gave no clear answer: the reply may be up, and the words are kept.
+        let o = ended(StatusCode::UNPROCESSABLE_ENTITY, "threads_unsure").await;
+        assert_eq!((o.state, o.status), ("unsure", Some(422)));
+        assert_eq!(o.error.as_deref(), Some("threads_unsure"));
+        assert_eq!(o.message.as_deref(), Some("words"));
+        // A 5xx is unsure too, as before.
+        let o = ended(StatusCode::INTERNAL_SERVER_ERROR, "internal").await;
+        assert_eq!(o.state, "unsure");
+        // Every other refusal stays failed.
+        for error in [
+            "bluesky_refused",
+            "bluesky_unreachable",
+            "meta_failed",
+            "meta_denied",
+            "threads_failed",
+            "threads_reconnect_required",
+            "x_failed",
+            "invalid_text",
+        ] {
+            let o = ended(StatusCode::UNPROCESSABLE_ENTITY, error).await;
+            assert_eq!(o.state, "failed", "{error}");
+        }
+        let o = ended(StatusCode::TOO_MANY_REQUESTS, "rate_limited").await;
+        assert_eq!(o.state, "failed");
+    }
 
     #[tokio::test]
     async fn drain_waits_for_a_send_in_progress_and_gives_up_after_its_limit() {
