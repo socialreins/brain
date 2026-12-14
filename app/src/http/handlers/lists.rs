@@ -550,7 +550,7 @@ pub async fn retry_playlist(
         Ok(Ok(true)) => {
             // The round goes on by itself when it takes longer than the answer waits.
             let round = app.clone();
-            let run = tokio::spawn(async move {
+            let run = crate::http::task::spawn(async move {
                 if let Err(e) = playlists::tick(&round).await {
                     tracing::warn!(error = %e, "playlists tick failed");
                 }

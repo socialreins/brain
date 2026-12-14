@@ -157,7 +157,7 @@ struct Unfinished(Option<Upload>);
 impl Drop for Unfinished {
     fn drop(&mut self) {
         if let Some(mut upload) = self.0.take() {
-            tokio::spawn(async move {
+            crate::http::task::spawn(async move {
                 let _ = upload.abort().await;
             });
         }
@@ -2361,7 +2361,7 @@ mod tests {
             .route("/hop", get(|| async { Redirect::temporary("/ok.png") }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, app).await });
+        crate::http::task::spawn(async move { axum::serve(listener, app).await });
         base
     }
 
@@ -2433,7 +2433,7 @@ mod tests {
         let app = Router::new().route("/download", get(serve));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, app).await });
+        crate::http::task::spawn(async move { axum::serve(listener, app).await });
         base
     }
 
@@ -2558,7 +2558,7 @@ mod tests {
         }
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, app).await });
+        crate::http::task::spawn(async move { axum::serve(listener, app).await });
         base
     }
 
@@ -2853,7 +2853,7 @@ mod tests {
             .route("/unsized.png", get(move || async move { big() }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, app).await });
+        crate::http::task::spawn(async move { axum::serve(listener, app).await });
         let store = Arc::new(Counting::default());
         let mut media = Media::new(store.clone(), true);
         for path in ["/sized.png", "/unsized.png"] {

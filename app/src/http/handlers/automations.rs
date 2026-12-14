@@ -888,7 +888,7 @@ pub async fn test(
         // Run apart from the request: a dropped request must not stop it between an AI spend and
         // its refund.
         let app = app.clone();
-        let task = tokio::spawn(async move {
+        let task = crate::http::task::spawn(async move {
             let given = (
                 input.trigger.as_str(),
                 &input.conditions,

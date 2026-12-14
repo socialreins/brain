@@ -68,7 +68,7 @@ fn stmt(sql: &str, values: impl IntoIterator<Item = sea_orm::Value>) -> Statemen
 /// Runs the job in its own task.
 pub fn start(app: &AppState, id: Uuid) {
     let app = app.clone();
-    tokio::spawn(async move {
+    crate::http::task::spawn(async move {
         if let Err(e) = run(&app, id).await {
             tracing::error!(error = %e, job = %id, "reply job failed to run");
         }
@@ -189,7 +189,7 @@ mod tests {
         let start = tokio::time::Instant::now();
         drain(Duration::from_millis(300)).await;
         assert!(start.elapsed() >= Duration::from_millis(300));
-        let waiting = tokio::spawn(drain(Duration::from_secs(5)));
+        let waiting = crate::http::task::spawn(drain(Duration::from_secs(5)));
         tokio::time::sleep(Duration::from_millis(200)).await;
         drop(guard);
         let start = tokio::time::Instant::now();

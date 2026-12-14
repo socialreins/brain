@@ -370,7 +370,7 @@ async fn round(app: &AppState) -> Result<usize, DbErr> {
         .into_iter()
         .map(|a| {
             let app = app.clone();
-            tokio::spawn(async move {
+            crate::http::task::spawn(async move {
                 let id = a.id;
                 match store_new(&app, a).await {
                     Ok(Some((account, fresh))) => run_fresh(&app, &account, &fresh).await,

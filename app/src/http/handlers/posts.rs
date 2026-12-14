@@ -50,9 +50,10 @@ use crate::http::resources::posts::{
     Target, Validation,
 };
 use crate::http::resources::waitlist::Error;
+use crate::models::PostMetric;
 use crate::models::{
-    post_metrics, post_targets, posts, social_account_social_set as membership, social_accounts,
-    social_sets, teams,
+    post_targets, posts, social_account_social_set as membership, social_accounts, social_sets,
+    teams,
 };
 use crate::services::connectors::{pinterest, tiktok};
 use crate::services::media::Probed;
@@ -249,10 +250,11 @@ async fn targets_of(
         .order_by_asc(post_targets::Column::Id)
         .all(db)
         .await?;
-    let mut metrics: HashMap<Uuid, post_metrics::Model> = post_metrics::Entity::find()
-        .filter(post_metrics::Column::PostId.is_in(posts.iter().copied()))
-        .all(db)
-        .await?
+    let mut metrics: HashMap<Uuid, PostMetric> = PostMetric::query()
+        .filter(PostMetric::post_id.is_in(posts.to_vec()))
+        .get()
+        .await
+        .map_err(|e| DbErr::Custom(e.to_string()))?
         .into_iter()
         .map(|m| (m.target_id, m))
         .collect();
@@ -285,7 +287,7 @@ async fn targets_of(
                 comments: m.comments,
                 shares: m.shares,
                 views: m.views,
-                fetched_at: m.fetched_at,
+                fetched_at: crate::models::chrono_of(m.fetched_at),
             }),
         });
     }
@@ -752,7 +754,7 @@ async fn tiktok_offered(
         .iter()
         .map(|account| {
             let (app, account) = (app.clone(), account.clone());
-            tokio::spawn(async move {
+            crate::http::task::spawn(async move {
                 let token = crate::http::handlers::tiktok::fresh_token(&app, &account).await?;
                 app.tiktok.creator_info(&token).await
             })
@@ -2308,7 +2310,7 @@ pub async fn publish_now(
     match claimed.await {
         Ok(Ok(p)) => {
             let app = app.clone();
-            tokio::spawn(async move {
+            crate::http::task::spawn(async move {
                 if let Err(e) = publish::publish_post(&app, id).await {
                     tracing::error!(error = %e, post = %id, "publish now failed");
                 }
@@ -2728,7 +2730,7 @@ async fn requeue(
 fn publish_in_background(app: &AppState, ids: Vec<Uuid>) {
     for id in ids {
         let app = app.clone();
-        tokio::spawn(async move {
+        crate::http::task::spawn(async move {
             if let Err(e) = publish::publish_post(&app, id).await {
                 tracing::error!(error = %e, post = %id, "retry failed");
             }

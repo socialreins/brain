@@ -1599,7 +1599,7 @@ pub async fn run_now(
     if batch.started() > 0 {
         let app = app.clone();
         // The model is asked after the answer: a run can take longer than a request should.
-        tokio::spawn(async move {
+        crate::http::task::spawn(async move {
             finish(&app, batch).await;
         });
     }

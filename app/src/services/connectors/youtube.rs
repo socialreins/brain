@@ -769,7 +769,7 @@ mod tests {
         let app = Router::new()
             .route("/token", post(token))
             .route("/upload/youtube/v3/videos", post(start).put(put));
-        tokio::spawn(async move { axum::serve(listener, app).await });
+        crate::http::task::spawn(async move { axum::serve(listener, app).await });
         base
     }
 

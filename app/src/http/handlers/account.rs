@@ -572,7 +572,7 @@ pub async fn export(
     let (tx, mut rx) = mpsc::channel::<Chunk>(4);
     let db = app.db.clone();
     let id = user.id;
-    tokio::spawn(async move {
+    crate::http::task::spawn(async move {
         let sink = Sink(tx);
         let done = export_to(&db, &sink, id).await;
         // A reader that leaves keeps its slot used (else dropping the connection would make
@@ -769,7 +769,7 @@ pub async fn destroy(
     }
     let sending = crate::mail::Sending::begin();
     let app2 = app.clone();
-    tokio::spawn(async move {
+    crate::http::task::spawn(async move {
         let _sending = sending;
         let text = "Your SocialReins account was deleted at your request, with the teams only you \
             belonged to, their connected accounts, posts and settings, and your sign-in methods. \

@@ -8,7 +8,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::{Duration, Utc};
+use chrono::Utc;
 use sea_orm::{
     ActiveValue::Set, ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter,
     QueryOrder, SqlErr, Statement,
@@ -25,9 +25,11 @@ use crate::http::handlers::waitlist::error;
 use crate::http::requests::passkeys::{LoginFinish, RegisterFinish};
 use crate::services::rate_limit::ClientIp;
 use crate::{
-    models::{passkey_challenges, passkeys, users},
+    models::{passkeys, users, PasskeyChallenge},
     state::AppState,
 };
+use laravel::model::create;
+use laravel::time::ToSpan;
 
 const CHALLENGE_MINUTES: i64 = 5;
 const MAX_NAME_CHARS: usize = 64;
@@ -37,45 +39,42 @@ fn reply(status: StatusCode, code: &str) -> Response {
 }
 
 /// Stores ceremony `state` and returns its id. Expired rows are swept on the way.
-async fn save_challenge(
-    app: &AppState,
-    user_id: Option<Uuid>,
-    state: &impl Serialize,
-) -> Result<Uuid, String> {
-    let now = Utc::now().fixed_offset();
-    passkey_challenges::Entity::delete_many()
-        .filter(passkey_challenges::Column::ExpiresAt.lt(now))
-        .exec(&app.db)
+async fn save_challenge(user_id: Option<Uuid>, state: &impl Serialize) -> Result<Uuid, String> {
+    PasskeyChallenge::query()
+        .filter(PasskeyChallenge::expires_at.is_past())
+        .delete()
         .await
         .map_err(|e| e.to_string())?;
-    let id = Uuid::now_v7();
-    let row = passkey_challenges::ActiveModel {
-        id: Set(id),
-        user_id: Set(user_id),
-        state: Set(serde_json::to_value(state).map_err(|e| e.to_string())?),
-        expires_at: Set(now + Duration::minutes(CHALLENGE_MINUTES)),
-    };
-    passkey_challenges::Entity::insert(row)
-        .exec_without_returning(&app.db)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(id)
+    let state = serde_json::to_value(state).map_err(|e| e.to_string())?;
+    let expires_at = (laravel::now() + CHALLENGE_MINUTES.minutes()).timestamp();
+    let row = create!(PasskeyChallenge {
+        user_id,
+        state,
+        expires_at
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(row.id)
 }
 
 /// Deletes the challenge and returns its state when it was live and belongs to `user_id`
 /// (`None` for a sign-in). Whoever deletes the row owns it, so a replay finds nothing.
 async fn take_challenge<T: DeserializeOwned>(
-    app: &AppState,
     id: Uuid,
     user_id: Option<Uuid>,
-) -> Result<Option<T>, DbErr> {
-    let Some(row) = passkey_challenges::Entity::delete_by_id(id)
-        .exec_with_returning(&app.db)
-        .await?
-    else {
+) -> laravel::Result<Option<T>> {
+    let Some(row) = PasskeyChallenge::find(id).await? else {
         return Ok(None);
     };
-    let live = row.expires_at > Utc::now() && row.user_id == user_id;
+    // The delete that removes the row is the one that owns it: a replay sees no row to remove.
+    let taken = PasskeyChallenge::query()
+        .filter(PasskeyChallenge::id.eq(id))
+        .delete()
+        .await?;
+    if taken != 1 {
+        return Ok(None);
+    }
+    let live = row.expires_at > laravel::now().timestamp() && row.user_id == user_id;
     Ok(live
         .then(|| serde_json::from_value(row.state).ok())
         .flatten())
@@ -111,7 +110,7 @@ pub async fn register_start(
     // optional and does not check it on finish.
     options["publicKey"]["authenticatorSelection"]["residentKey"] = json!("required");
     options["publicKey"]["authenticatorSelection"]["requireResidentKey"] = json!(true);
-    match save_challenge(&app, Some(user.id), &state).await {
+    match save_challenge(Some(user.id), &state).await {
         Ok(id) => Json(json!({"challenge_id": id, "options": options})).into_response(),
         Err(e) => internal(e, "passkey challenge insert"),
     }
@@ -129,12 +128,11 @@ pub async fn register_finish(
     if name.chars().count() > MAX_NAME_CHARS {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_name");
     }
-    let state: PasskeyRegistration =
-        match take_challenge(&app, body.challenge_id, Some(user.id)).await {
-            Ok(Some(state)) => state,
-            Ok(None) => return reply(StatusCode::BAD_REQUEST, "invalid_challenge"),
-            Err(e) => return internal(e, "passkey challenge delete"),
-        };
+    let state: PasskeyRegistration = match take_challenge(body.challenge_id, Some(user.id)).await {
+        Ok(Some(state)) => state,
+        Ok(None) => return reply(StatusCode::BAD_REQUEST, "invalid_challenge"),
+        Err(e) => return internal(e, "passkey challenge delete"),
+    };
     let passkey = match app
         .webauthn
         .finish_passkey_registration(&body.credential, &state)
@@ -184,7 +182,7 @@ pub async fn login_start(
     };
     // webauthn-rs asks for conditional (autofill) UI; leave that choice to the web page.
     options.mediation = None;
-    match save_challenge(&app, None, &state).await {
+    match save_challenge(None, &state).await {
         Ok(id) => Json(json!({"challenge_id": id, "options": options})).into_response(),
         Err(e) => internal(e, "passkey challenge insert"),
     }
@@ -201,12 +199,11 @@ pub async fn login_finish(
     if !app.login_limiter.allow(&app.db, ip).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
-    let state: DiscoverableAuthentication =
-        match take_challenge(&app, body.challenge_id, None).await {
-            Ok(Some(state)) => state,
-            Ok(None) => return reply(StatusCode::BAD_REQUEST, "invalid_challenge"),
-            Err(e) => return internal(e, "passkey challenge delete"),
-        };
+    let state: DiscoverableAuthentication = match take_challenge(body.challenge_id, None).await {
+        Ok(Some(state)) => state,
+        Ok(None) => return reply(StatusCode::BAD_REQUEST, "invalid_challenge"),
+        Err(e) => return internal(e, "passkey challenge delete"),
+    };
     let refused = || reply(StatusCode::UNAUTHORIZED, "invalid_passkey");
     let Ok((user_id, cred_id)) = app
         .webauthn

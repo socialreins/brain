@@ -99,7 +99,7 @@ impl Pending {
     async fn clear(mut self) {
         // Spawned, so it finishes even if the request is dropped while it runs.
         let (app, id) = (self.app.clone(), self.id);
-        let cleared = tokio::spawn(async move { release_pending(&app, id).await });
+        let cleared = crate::http::task::spawn(async move { release_pending(&app, id).await });
         self.done = true;
         let _ = cleared.await;
     }
@@ -109,7 +109,7 @@ impl Drop for Pending {
     fn drop(&mut self) {
         if !self.done {
             let (app, id) = (self.app.clone(), self.id);
-            tokio::spawn(async move { release_pending(&app, id).await });
+            crate::http::task::spawn(async move { release_pending(&app, id).await });
         }
     }
 }

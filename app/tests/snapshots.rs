@@ -72,7 +72,7 @@ fn the_route_table_is_unchanged() {
 #[tokio::test]
 async fn the_openapi_document_is_unchanged() {
     let (state, config) = state().await;
-    let laravel = bootstrap::configure(state.clone(), &config.brain_url).create();
+    let laravel = bootstrap::configure(state.clone(), &config).create();
     laravel.boot().await.expect("laravel boots");
     let server = TestServer::new(bootstrap::compose(laravel.into_router(), state));
     let res = server.get("/openapi.json").await;

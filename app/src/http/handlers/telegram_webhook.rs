@@ -63,7 +63,7 @@ pub async fn receive(
     let stored = telegram_inbox::ingest(&app, &account, &update, &mut fresh).await;
     if !fresh.is_empty() {
         let later = app.clone();
-        tokio::spawn(async move { telegram_inbox::follow_up(&later, fresh).await });
+        crate::http::task::spawn(async move { telegram_inbox::follow_up(&later, fresh).await });
     }
     match stored {
         Ok(()) => StatusCode::OK.into_response(),

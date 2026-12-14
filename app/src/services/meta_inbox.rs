@@ -2003,7 +2003,7 @@ pub async fn refresh_team(app: &AppState, team: Uuid) -> Result<(usize, usize), 
     for id in ids.iter().take(REFRESH_ACCOUNTS) {
         let app = app.clone();
         let id = *id;
-        reads.push(tokio::spawn(async move {
+        reads.push(crate::http::task::spawn(async move {
             let _slot = SLOTS.acquire().await.ok()?;
             let account = social_accounts::Entity::find_by_id(id)
                 .one(&app.db)
@@ -2058,7 +2058,7 @@ async fn round(app: &AppState) -> Result<usize, DbErr> {
         let id: Uuid = row.try_get("", "id")?;
         let first: bool = row.try_get("", "first")?;
         let app = app.clone();
-        reads.push(tokio::spawn(async move {
+        reads.push(crate::http::task::spawn(async move {
             let Ok(_slot) = SLOTS.acquire().await else {
                 return;
             };

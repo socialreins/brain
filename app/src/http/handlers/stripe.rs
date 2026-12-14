@@ -127,7 +127,7 @@ fn checkout_key(team: Uuid, price: &str, form: &[(String, String)]) -> String {
 fn alert_admins(app: &AppState, subject: &str, text: String) {
     let app = app.clone();
     let subject = subject.to_owned();
-    tokio::spawn(async move {
+    crate::http::task::spawn(async move {
         for to in &app.admin_emails {
             if let Err(e) = app
                 .mailer
@@ -977,7 +977,7 @@ pub async fn receive(
             if let Some((team, notice)) = notice {
                 let app = app.clone();
                 let sending = crate::mail::Sending::begin();
-                tokio::spawn(async move {
+                crate::http::task::spawn(async move {
                     let _sending = sending;
                     tell_owners(&app, team, notice).await
                 });

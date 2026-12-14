@@ -21,7 +21,6 @@ use axum::{
 };
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
 use socialreins_core::token;
-use tracing::Instrument;
 use uuid::Uuid;
 
 use crate::http::handlers::api_tokens::{
@@ -149,16 +148,14 @@ where
     }
     let req = Request::from_parts(parts, Body::from(body));
     // Spawned, so a client hanging up mid-request cannot cancel the run between its effect and
-    // the stored response.
+    // the stored response. `http::task::spawn` carries the request's application context, which the
+    // models used inside the handler need.
     let run = {
         let (app, key) = (app.clone(), key.clone());
-        tokio::spawn(
-            async move {
-                let res = next(req).await;
-                finish(&app, team, &key, res).await
-            }
-            .in_current_span(),
-        )
+        crate::http::task::spawn(async move {
+            let res = next(req).await;
+            finish(&app, team, &key, res).await
+        })
     };
     match run.await {
         Ok(res) => res,

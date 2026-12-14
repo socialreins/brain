@@ -1562,13 +1562,13 @@ pub async fn begin(app: &AppState) -> Result<Vec<tokio::task::JoinHandle<()>>, D
     // Mail about posts that did not go out, queued by earlier rounds (`post_mail`).
     let mail = {
         let app = app.clone();
-        tokio::spawn(async move { crate::mail::post_mail::send_due(&app).await })
+        crate::http::task::spawn(async move { crate::mail::post_mail::send_due(&app).await })
     };
     let runs = std::iter::once(mail)
         .chain(
             flights
                 .into_iter()
-                .map(|(flight, team)| tokio::spawn(run(app.clone(), flight, team))),
+                .map(|(flight, team)| crate::http::task::spawn(run(app.clone(), flight, team))),
         )
         .collect();
     lock.commit().await?;
@@ -1649,7 +1649,7 @@ async fn refill(app: &AppState, team: Uuid) {
     let runs: Vec<_> = match claimed {
         Ok(flights) => flights
             .into_iter()
-            .map(|(flight, team)| tokio::spawn(run(app.clone(), flight, Some(team))))
+            .map(|(flight, team)| crate::http::task::spawn(run(app.clone(), flight, Some(team))))
             .collect(),
         Err(e) => return tracing::warn!(error = %e, "a team's next posts not claimed"),
     };
@@ -2412,7 +2412,9 @@ pub async fn publish_post(app: &AppState, id: Uuid) -> Result<(), DbErr> {
         .map(|t| {
             let (app, post, stored) = (app.clone(), post.clone(), stored.clone());
             let hold = hold.clone();
-            tokio::spawn(async move { publish_target(&app, &post, t, &stored, hold).await })
+            crate::http::task::spawn(
+                async move { publish_target(&app, &post, t, &stored, hold).await },
+            )
         })
         .collect();
     for run in runs {

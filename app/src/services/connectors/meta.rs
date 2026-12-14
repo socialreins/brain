@@ -1363,7 +1363,7 @@ mod tests {
             );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, router).await });
+        crate::http::task::spawn(async move { axum::serve(listener, router).await });
         let mut m = Meta::new(None, "v1.0").unwrap();
         m.graph_url = base;
         m.poll_every = Duration::from_millis(20);
@@ -1383,7 +1383,7 @@ mod tests {
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, router).await });
+        crate::http::task::spawn(async move { axum::serve(listener, router).await });
         let mut m = Meta::new(None, "v1.0").unwrap();
         m.graph_url = base;
         let items = [Item {

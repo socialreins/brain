@@ -25,7 +25,7 @@ async fn state() -> (AppState, Config) {
 /// The application as the front boots it, with the routes `routes` adds.
 async fn laravel_with(routes: fn(&mut laravel::routing::Router)) -> TestServer {
     let (state, config) = state().await;
-    let app = bootstrap::configure(state, &config.brain_url)
+    let app = bootstrap::configure(state, &config)
         .with_routing(move |routing, _| {
             routing.routes(routes);
         })
@@ -47,7 +47,7 @@ async fn forwarded(headers: HeaderMap) -> String {
 #[tokio::test]
 async fn forwarded_for_reaches_the_handler() {
     let (state, config) = state().await;
-    let app = bootstrap::configure(state, &config.brain_url)
+    let app = bootstrap::configure(state, &config)
         .with_routing(|routing, _| {
             routing.routes(|route| {
                 route.get("/who", forwarded);

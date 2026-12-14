@@ -82,7 +82,7 @@ pub async fn receive(
     // Even after an error: a redelivery finds these items stored and would not run them again.
     if !fresh.is_empty() {
         let later = app.clone();
-        tokio::spawn(async move {
+        crate::http::task::spawn(async move {
             // Waits its turn: a burst of deliveries (a viral post) must not run every automation
             // at once. What is still waiting is stored, and the sweep takes it after 2 minutes.
             let _turn = FOLLOW_UPS.acquire().await;

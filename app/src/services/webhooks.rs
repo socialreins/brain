@@ -273,7 +273,7 @@ pub async fn tick(app: &AppState) -> Result<(), DbErr> {
         let url: String = r.try_get("", "url")?;
         let sealed: Vec<u8> = r.try_get("", "secret")?;
         let app = app.clone();
-        runs.push(tokio::spawn(async move {
+        runs.push(crate::http::task::spawn(async move {
             let secret = app
                 .cipher
                 .decrypt(&sealed)

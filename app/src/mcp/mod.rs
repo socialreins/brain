@@ -10,6 +10,7 @@ use axum::{
     http::{request::Parts, StatusCode},
     response::{IntoResponse, Response},
 };
+use laravel::context::Context;
 use rmcp::{
     model::{
         CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
@@ -445,17 +446,30 @@ impl ServerHandler for McpServer {
             .get::<Parts>()
             .and_then(|p| p.extensions.get::<Actor>())
             .ok_or_else(|| ErrorData::internal_error("no caller", None))?;
+        // The tool runs in a task rmcp spawned, which has no application context: carry the
+        // request's over, so models and the `laravel::db` helpers work inside the tool.
+        let carried = context
+            .extensions
+            .get::<Parts>()
+            .and_then(|p| p.extensions.get::<Context>())
+            .cloned();
         let v = Value::Object(request.arguments.unwrap_or_default());
         let name = request.name.as_ref();
-        if actor.read_only() && writes(name, &v) {
-            return Ok(to_result(read_only_token()).await.into());
-        }
-        match run(&self.app, actor, name, v).await {
-            Some(res) => Ok(to_result(res).await.into()),
-            None => Err(ErrorData::invalid_params(
-                format!("Unknown tool: {name}"),
-                None,
-            )),
+        let call = async {
+            if actor.read_only() && writes(name, &v) {
+                return Ok(to_result(read_only_token()).await.into());
+            }
+            match run(&self.app, actor, name, v).await {
+                Some(res) => Ok(to_result(res).await.into()),
+                None => Err(ErrorData::invalid_params(
+                    format!("Unknown tool: {name}"),
+                    None,
+                )),
+            }
+        };
+        match carried {
+            Some(context) => context.scope(call).await,
+            None => call.await,
         }
     }
 }
@@ -478,6 +492,9 @@ pub async fn serve(app: AppState, req: axum::extract::Request) -> Response {
         uri.path_and_query = path_and_query.parse().ok();
         if let Ok(uri) = axum::http::Uri::from_parts(uri) {
             parts.uri = uri;
+        }
+        if let Some(context) = Context::current() {
+            parts.extensions.insert(context);
         }
         let req = axum::extract::Request::from_parts(parts, body);
         match service(&inner).oneshot(req).await {

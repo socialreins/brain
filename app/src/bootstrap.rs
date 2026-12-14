@@ -23,10 +23,25 @@ use crate::bridge::{ForwardedFor, KeepForwarded};
 
 /// The Laravel application with brain's `AppState` registered as a service, so a moved handler
 /// takes `Inject<AppState>` and calls the domain code exactly as the old handler did.
-pub fn configure(state: AppState, brain_url: &str) -> ApplicationBuilder {
+pub fn configure(state: AppState, config: &Config) -> ApplicationBuilder {
     Application::configure()
         // Laravel refuses a request whose Host is not the app's own (a 400), so the app is told it is brain.
-        .with_env("APP_URL", brain_url)
+        .with_env("APP_URL", &config.brain_url)
+        // Its database connection (`config::database`) is the same database as the old pool, with the
+        // same session settings; brain's `Config` has already read and checked them.
+        .with_env("DATABASE_URL", &config.database_url)
+        .with_env(
+            "DB_MAX_CONNECTIONS",
+            config.laravel_max_connections.to_string(),
+        )
+        .with_env(
+            "DATABASE_STATEMENT_TIMEOUT_SECONDS",
+            config.database_statement_timeout.to_string(),
+        )
+        .with_env(
+            "DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS",
+            config.database_idle_in_transaction_timeout.to_string(),
+        )
         .with_services(move |app| {
             app.instance(state.clone());
         })
@@ -148,7 +163,7 @@ fn not_allowed(methods: &[Method]) -> Response {
 /// The whole of brain as it is served: Laravel's routes with the outer layers every answer passes
 /// through (`http::middleware::wrap`). Must run inside a Tokio runtime that outlives the router.
 pub async fn front(state: AppState, config: &Config) -> Result<Router, String> {
-    let laravel = configure(state.clone(), &config.brain_url).create();
+    let laravel = configure(state.clone(), config).create();
     laravel
         .boot()
         .await

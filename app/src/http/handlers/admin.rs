@@ -441,7 +441,7 @@ pub async fn invite(
     // A task of its own, so a browser that gives up waiting cannot stop the batch between a
     // claim and its mail.
     let sending = crate::mail::Sending::begin();
-    let task = tokio::spawn(async move {
+    let task = crate::http::task::spawn(async move {
         let _sending = sending;
         for row in rows {
             if done.capped > 0 {

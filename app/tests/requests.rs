@@ -362,7 +362,7 @@ mod auth {
             .add_header("origin", origin)
             .form(&[("token", secret)])
             .await;
-        assert_eq!(res.status_code(), 303);
+        assert_eq!(res.status_code(), 303, "{}", res.text());
         let cookie = res
             .maybe_header("set-cookie")
             .map(|c| c.to_str().unwrap().to_owned());

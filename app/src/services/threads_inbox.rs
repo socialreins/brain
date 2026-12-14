@@ -573,7 +573,7 @@ fn caption(v: &Value) -> inbox::Caption {
 /// about 30 seconds without holding up the next account (nor this slot).
 fn hand_on(app: &AppState, account: &social_accounts::Model, items: Vec<inbox_items::Model>) {
     let (app, account) = (app.clone(), account.clone());
-    tokio::spawn(async move {
+    crate::http::task::spawn(async move {
         for item in items {
             if let Err(e) = automations::run(&app, &account, &item).await {
                 tracing::error!(error = %e, item = %item.id, "automations failed");
@@ -624,7 +624,7 @@ async fn round(app: &AppState) -> Result<usize, DbErr> {
         let id: Uuid = row.try_get("", "id")?;
         let (first, full): (bool, bool) = (row.try_get("", "first")?, row.try_get("", "full")?);
         let app = app.clone();
-        reads.push(tokio::spawn(async move {
+        reads.push(crate::http::task::spawn(async move {
             let Ok(_slot) = SLOTS.acquire().await else {
                 return;
             };

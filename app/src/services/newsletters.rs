@@ -643,7 +643,7 @@ async fn work(app: &AppState, claimed: Vec<Claimed>, budget: Duration) {
         .into_values()
         .map(|list| {
             let app = app.clone();
-            tokio::spawn(async move {
+            crate::http::task::spawn(async move {
                 let mut paused = false;
                 for c in &list {
                     let done = if paused || started.elapsed() >= budget {

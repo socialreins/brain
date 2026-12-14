@@ -757,7 +757,7 @@ pub async fn tick(app: &AppState) -> Result<(), DbErr> {
         .filter_map(|r| r.try_get::<Uuid>("", "social_account_id").ok())
         .map(|id| {
             let app = app.clone();
-            tokio::spawn(async move {
+            crate::http::task::spawn(async move {
                 if let Err(e) = poll(&app, id).await {
                     tracing::error!(error = %e, account = %id, "x inbox poll failed");
                 }

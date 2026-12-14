@@ -105,7 +105,7 @@ pub async fn subscribe(
     };
     // A failed mail keeps the row and the ok reply; the error carries no email or token.
     let sending = crate::mail::Sending::begin();
-    tokio::spawn(async move {
+    crate::http::task::spawn(async move {
         let _sending = sending;
         send_confirmation(&app, &reserved, &address, &secret).await
     });

@@ -39,6 +39,7 @@ use crate::http::resources::inbox::{
     StillThere, ThreadContext, ThreadPost, Video,
 };
 use crate::http::resources::waitlist::Error;
+use crate::models::InboxReaction;
 use crate::services::billing::{self, Limit};
 use crate::services::connectors::{
     bluesky::{self, InboxError},
@@ -49,9 +50,7 @@ use crate::services::meta_inbox;
 use crate::services::numbered::{self, InboxId, ItemId, ID_PARAM};
 use crate::services::youtube_inbox;
 use crate::{
-    models::{
-        inbox_items, inbox_reactions, inbox_replies, inboxes, social_accounts, team_user, users,
-    },
+    models::{inbox_items, inbox_replies, inboxes, social_accounts, team_user, users},
     state::AppState,
 };
 
@@ -520,12 +519,13 @@ pub(crate) async fn items_json(
         .order_by_asc(inbox_replies::Column::Id)
         .all(db)
         .await?;
-    let reactions = inbox_reactions::Entity::find()
-        .filter(inbox_reactions::Column::InboxItemId.is_in(rows.iter().map(|i| i.id)))
-        .order_by_asc(inbox_reactions::Column::ReactedAt)
-        .order_by_asc(inbox_reactions::Column::Id)
-        .all(db)
-        .await?;
+    let reactions = InboxReaction::query()
+        .filter(InboxReaction::inbox_item_id.is_in(rows.iter().map(|i| i.id).collect::<Vec<_>>()))
+        .order_by(InboxReaction::reacted_at.asc())
+        .order_by(InboxReaction::id.asc())
+        .get()
+        .await
+        .map_err(|e| DbErr::Custom(e.to_string()))?;
     let mut by_reaction: HashMap<Uuid, Vec<Reaction>> = HashMap::new();
     for r in reactions {
         by_reaction
@@ -539,7 +539,7 @@ pub(crate) async fn items_json(
                 } else {
                     r.emoji
                 },
-                reacted_at: r.reacted_at,
+                reacted_at: crate::models::chrono_of(r.reacted_at),
             });
     }
     let mut by_item: HashMap<Uuid, Vec<Reply>> = HashMap::new();
@@ -1773,7 +1773,9 @@ pub async fn show_item(
                 // Opening a Meta DM marks its conversation seen on the person's phone. The read
                 // never waits for it, and a refusal there never reaches this answer.
                 let seen = (app.clone(), i.clone());
-                tokio::spawn(async move { meta_inbox::mark_seen(&seen.0, &seen.1).await });
+                crate::http::task::spawn(
+                    async move { meta_inbox::mark_seen(&seen.0, &seen.1).await },
+                );
                 item_json(&app.db, i, app.meta.human_agent).await.map(Some)
             }
             None => Ok(None),

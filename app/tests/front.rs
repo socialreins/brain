@@ -13,7 +13,7 @@ async fn server() -> TestServer {
         .await
         .expect("database");
     let state = AppState::new(db, &config);
-    let laravel = bootstrap::configure(state.clone(), &config.brain_url)
+    let laravel = bootstrap::configure(state.clone(), &config)
         .with_env(
             "DB_URL",
             std::env::var("DATABASE_URL").expect("DATABASE_URL"),
@@ -85,7 +85,8 @@ async fn laravel_paths_answer_to_any_host_in_production() {
         .await
         .expect("database");
     let state = AppState::new(db, &config);
-    let laravel = bootstrap::configure(state.clone(), "https://brain.socialreins.com")
+    let laravel = bootstrap::configure(state.clone(), &config)
+        .with_env("APP_URL", "https://brain.socialreins.com")
         .with_env("APP_ENV", "production")
         .create();
     laravel.boot().await.expect("laravel boots");

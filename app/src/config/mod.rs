@@ -1,4 +1,7 @@
-//! `Config`: every setting is an environment variable, and its default lives here.
+//! `Config`: every setting is an environment variable, and its default lives here. `database` is
+//! the Laravel connection's own section (decision 0051).
+pub mod database;
+
 use std::sync::Arc;
 
 use axum::http::HeaderValue;
@@ -32,6 +35,10 @@ pub struct Config {
     /// `DATABASE_MAX_CONNECTIONS` (default 20, 5 to 500): the most connections this process
     /// opens to Postgres. Keep it under Postgres's `max_connections` divided by the replicas.
     pub database_max_connections: u32,
+    /// `DB_MAX_CONNECTIONS` (default 5, 1 to 100): the most connections the Laravel connection
+    /// (`config::database`) opens, on top of `database_max_connections`. Tables move to it one at
+    /// a time (decision 0051), and the old pool shrinks as they do.
+    pub laravel_max_connections: u32,
     /// `DATABASE_STATEMENT_TIMEOUT_SECONDS` (default 300, 0 is none, else 5 to 86400): Postgres
     /// `statement_timeout` of every connection of the app pool (not of migrations).
     pub database_statement_timeout: u64,
@@ -203,6 +210,7 @@ impl Config {
         let var = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
         let database_url = var("DATABASE_URL").ok_or("missing required variable: DATABASE_URL")?;
         let database_max_connections = max_connections(var("DATABASE_MAX_CONNECTIONS"))?;
+        let laravel_max_connections = laravel_max_connections(var("DB_MAX_CONNECTIONS"))?;
         let database_statement_timeout = timeout_seconds(
             var("DATABASE_STATEMENT_TIMEOUT_SECONDS"),
             "DATABASE_STATEMENT_TIMEOUT_SECONDS",
@@ -271,6 +279,7 @@ impl Config {
         Ok(Self {
             database_url,
             database_max_connections,
+            laravel_max_connections,
             database_statement_timeout,
             database_idle_in_transaction_timeout,
             publish_drain,
@@ -504,6 +513,15 @@ fn max_connections(value: Option<String>) -> Result<u32, String> {
         None => Ok(20),
         Some(Ok(n)) if (5..=500).contains(&n) => Ok(n),
         Some(_) => Err("DATABASE_MAX_CONNECTIONS: a number from 5 to 500".into()),
+    }
+}
+
+/// `DB_MAX_CONNECTIONS`: the Laravel connection's pool, 1 to 100.
+fn laravel_max_connections(value: Option<String>) -> Result<u32, String> {
+    match value.map(|v| v.trim().parse::<u32>()) {
+        None => Ok(5),
+        Some(Ok(n)) if (1..=100).contains(&n) => Ok(n),
+        Some(_) => Err("DB_MAX_CONNECTIONS: a number from 1 to 100".into()),
     }
 }
 
