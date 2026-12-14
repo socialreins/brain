@@ -3,11 +3,9 @@
 //! only thing that writes a team's subscription (`subscriptions`), and a team is only trusted
 //! through the id brain put in the subscription's metadata, never through anything the browser
 //! sends back.
-use crate::bridge::{Old, OldBody};
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
 use axum::{
     body::Bytes,
-    extract::State,
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -17,6 +15,7 @@ use serde_json::Value;
 use socialreins_core::team::Role;
 use uuid::Uuid;
 
+use crate::http::extract::State;
 use crate::http::handlers::auth::{internal, Body, FromWeb};
 use crate::http::handlers::teams::InTeam;
 use crate::http::handlers::waitlist::error;
@@ -155,10 +154,10 @@ type Alert = (&'static str, String);
         (status = 403, body = Error), (status = 409, body = Error), (status = 422, body = Error),
         (status = 502, body = Error), (status = 503, body = Error)))]
 pub async fn checkout(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    OldBody(Body(body)): OldBody<Body<CheckoutInput>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    Body(body): Body<CheckoutInput>,
 ) -> Response {
     if let Some(res) = gate(&app, &t) {
         return res;
@@ -235,10 +234,10 @@ pub async fn checkout(
         (status = 403, body = Error), (status = 422, body = Error), (status = 502, body = Error),
         (status = 503, body = Error)))]
 pub async fn buy_credits(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    OldBody(Body(body)): OldBody<Body<CreditsInput>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    Body(body): Body<CreditsInput>,
 ) -> Response {
     if let Some(res) = gate(&app, &t) {
         return res;
@@ -304,11 +303,7 @@ pub async fn buy_credits(
     responses((status = 200, body = Redirect), (status = 401, body = Error),
         (status = 403, body = Error), (status = 409, body = Error), (status = 502, body = Error),
         (status = 503, body = Error)))]
-pub async fn portal(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-) -> Response {
+pub async fn portal(_: FromWeb, State(app): State<AppState>, t: InTeam) -> Response {
     if let Some(res) = gate(&app, &t) {
         return res;
     }
@@ -803,11 +798,7 @@ async fn take_back(
 /// `.deleted`, and `checkout.session.completed` and `.async_payment_succeeded` (credit packs).
 /// The owners are mailed when a live plan ends, on `customer.subscription.trial_will_end` and on
 /// the first `invoice.payment_failed` of an invoice. Every other event is taken and ignored.
-pub async fn receive(
-    Old(State(app)): Old<State<AppState>>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
+pub async fn receive(State(app): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
     if !app.stripe.webhook_on() {
         return reply(StatusCode::NOT_FOUND, "not_found");
     }

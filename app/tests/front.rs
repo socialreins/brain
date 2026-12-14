@@ -20,7 +20,7 @@ async fn server() -> TestServer {
         )
         .create();
     laravel.boot().await.expect("laravel boots");
-    TestServer::new(bootstrap::compose(laravel.into_router(), state))
+    TestServer::new(bootstrap::compose(laravel.into_router()))
 }
 
 #[tokio::test]
@@ -90,7 +90,7 @@ async fn laravel_paths_answer_to_any_host_in_production() {
         .with_env("APP_ENV", "production")
         .create();
     laravel.boot().await.expect("laravel boots");
-    let s = TestServer::new(bootstrap::compose(laravel.into_router(), state));
+    let s = TestServer::new(bootstrap::compose(laravel.into_router()));
     for host in [
         "brain.socialreins.com",
         "healthcheck.railway.app",

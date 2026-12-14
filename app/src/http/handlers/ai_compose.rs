@@ -3,12 +3,12 @@
 //! edits a suggestion before it goes anywhere. The key and payment are the AI steps' own
 //! (`automations::ai_pay`): the team's key first, else ours under the daily cap or the plan's
 //! allowance and credits. A person gets 10 calls in 10 minutes.
-use crate::bridge::{Old, OldBody};
 use std::{collections::BTreeMap, sync::LazyLock, time::Duration};
 
-use axum::{extract::State, http::StatusCode, response::IntoResponse, response::Response, Json};
+use axum::{http::StatusCode, response::IntoResponse, response::Response, Json};
 use serde_json::Value;
 
+use crate::http::extract::State;
 use crate::http::handlers::auth::{Body, FromWeb};
 use crate::http::handlers::teams::InTeam;
 use crate::http::handlers::waitlist::error;
@@ -169,10 +169,10 @@ pub fn read_answer(
     responses((status = 200, body = Composed), (status = 401, body = Error),
         (status = 422, body = Error), (status = 429, body = Error), (status = 502, body = Error)))]
 pub async fn compose(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    OldBody(Body(body)): OldBody<Body<ComposeInput>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    Body(body): Body<ComposeInput>,
 ) -> Response {
     if !["ideas", "rewrite", "hashtags"].contains(&body.task.as_str()) {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_task");

@@ -3,17 +3,17 @@
 //! `replies` and `mentions` only to an approved app, so brain polls anyway; a delivery just asks
 //! for an early read of the accounts it names (`threads_inbox::hint`) and stores nothing itself.
 //! That keeps a delivery's worth small, and every delivery must carry a right signature.
-use crate::bridge::Old;
 use std::collections::HashMap;
 
 use axum::{
     body::Bytes,
-    extract::{Query, State},
+    extract::Query,
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 use serde_json::Value;
 
+use crate::http::extract::State;
 use crate::http::handlers::auth::internal;
 use crate::http::handlers::waitlist::error;
 use crate::services::threads_inbox;
@@ -30,7 +30,7 @@ fn reply(status: StatusCode, code: &str) -> Response {
 /// `hub.verify_token` equal to `THREADS_WEBHOOK_VERIFY_TOKEN` (or the one saved in the admin console) get `hub.challenge` back as plain
 /// text; `403` otherwise, `404` while neither is set.
 pub async fn verify(
-    Old(State(app)): Old<State<AppState>>,
+    State(app): State<AppState>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     let Some(token) = app.connectors.threads.verify_token() else {
@@ -52,11 +52,7 @@ pub async fn verify(
 /// `POST /webhooks/threads`: `404` while the webhook is off, `403` for an `X-Hub-Signature-256`
 /// that is not the HMAC-SHA256 of the raw body under `THREADS_APP_SECRET` (none is not one), else
 /// `200`.
-pub async fn receive(
-    Old(State(app)): Old<State<AppState>>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
+pub async fn receive(State(app): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
     if app.connectors.threads.verify_token().is_none() {
         return reply(StatusCode::NOT_FOUND, "not_found");
     }

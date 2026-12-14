@@ -6,13 +6,12 @@
 //! early, which the client sees as a failed download. One export an hour per user.
 //! `DELETE /v1/account` deletes the user and the teams they alone belong to in one transaction
 //! (see `erase`). Both only touch the caller's own rows.
-use crate::bridge::{Old, OldBody};
 use crate::database::{
     ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, TransactionTrait, Value,
 };
+use crate::http::extract::State;
 use axum::{
     body::Body,
-    extract::State,
     http::{header, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -559,9 +558,9 @@ async fn reserve(db: &DatabaseConnection, user: Uuid) -> Result<Option<i64>, DbE
     responses((status = 200, content_type = "application/json", description = "The export file"),
         (status = 401, body = Error), (status = 403, body = Error), (status = 429, body = Error)))]
 pub async fn export(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(CurrentUser(user, _)): Old<CurrentUser>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    CurrentUser(user, _): CurrentUser,
 ) -> Response {
     let hit = match reserve(&app.db, user.id).await {
         Ok(Some(id)) => id,
@@ -737,10 +736,10 @@ async fn erase(app: &AppState, user: &User) -> Result<Erased, DbErr> {
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 409, body = Error), (status = 422, body = Error), (status = 502, body = Error)))]
 pub async fn destroy(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(current): Old<CurrentUser>,
-    OldBody(JsonBody(body)): OldBody<JsonBody<Confirm>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    current: CurrentUser,
+    JsonBody(body): JsonBody<Confirm>,
 ) -> Response {
     let user = current.0.clone();
     if is_demo_email(&user.email) {

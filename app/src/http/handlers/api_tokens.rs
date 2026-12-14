@@ -4,7 +4,6 @@
 //! A token may also be read-only (alone or with a set): every write it sends is `403
 //! read_only_token` (the `Actor` extractor, the idempotency layer and the `/mcp` write tools).
 //! `Actor` is the extractor of the few routes that take a token as well as a session.
-use crate::bridge::{Old, OldBody};
 use axum::{
     extract::{FromRequestParts, Path, Query},
     http::{header, request::Parts, HeaderValue, Method, StatusCode, Uri},
@@ -203,10 +202,13 @@ impl Actor {
     }
 }
 
-impl FromRequestParts<AppState> for Actor {
+impl<S: Send + Sync> FromRequestParts<S> for Actor {
     type Rejection = Response;
 
-    async fn from_request_parts(parts: &mut Parts, app: &AppState) -> Result<Self, Response> {
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Response> {
+        let app = &crate::http::extract::app_of()
+            .await
+            .map_err(axum::response::IntoResponse::into_response)?;
         if let Some(auth) = parts.headers.get(header::AUTHORIZATION) {
             let a = Self::from_bearer(app, Some(auth)).await.map_err(|r| *r)?;
             let writes = !parts.method.is_safe() && !validates_only(&parts.method, &parts.uri);
@@ -261,7 +263,7 @@ async fn touch(app: &AppState, row: &ApiTokenRow) {
     security(("session" = []), ("api_token" = [])),
     responses((status = 200, body = Me), (status = 401, body = Error),
         (status = 429, body = Error)))]
-pub async fn me(Old(a): Old<Actor>) -> Response {
+pub async fn me(a: Actor) -> Response {
     let set = match a.set_id() {
         Some(id) => match SocialSet::find(id).await {
             Ok(s) => s.map(|s| SetRef {
@@ -284,7 +286,7 @@ pub async fn me(Old(a): Old<Actor>) -> Response {
 #[utoipa::path(get, path = "/api-tokens", tag = "api-tokens",
     responses((status = 200, body = [ApiToken]), (status = 401, body = Error),
         (status = 403, body = Error)))]
-pub async fn list(Old(t): Old<InTeam>) -> Response {
+pub async fn list(t: InTeam) -> Response {
     if !t.role.manages() {
         return forbidden();
     }
@@ -392,11 +394,7 @@ pub(crate) async fn mint(
 #[utoipa::path(post, path = "/api-tokens", tag = "api-tokens", request_body = NewToken,
     responses((status = 201, body = NewTokenReply), (status = 401, body = Error),
         (status = 403, body = Error), (status = 409, body = Error), (status = 422, body = Error)))]
-pub async fn create(
-    Old(_): Old<FromWeb>,
-    Old(t): Old<InTeam>,
-    OldBody(Body(body)): OldBody<Body<NewToken>>,
-) -> Response {
+pub async fn create(_: FromWeb, t: InTeam, Body(body): Body<NewToken>) -> Response {
     if !t.role.manages() {
         return forbidden();
     }
@@ -442,7 +440,7 @@ pub async fn create(
     params(("id" = Uuid, Path)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-pub async fn revoke(Old(_): Old<FromWeb>, Old(t): Old<InTeam>, Path(id): Path<Uuid>) -> Response {
+pub async fn revoke(_: FromWeb, t: InTeam, Path(id): Path<Uuid>) -> Response {
     if !t.role.manages() {
         return forbidden();
     }

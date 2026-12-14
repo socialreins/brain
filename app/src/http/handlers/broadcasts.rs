@@ -1,10 +1,9 @@
 //! Broadcasts of the current team: one DM to every reachable contact with a tag
 //! (`crate::services::broadcasts`). Members list and read them; owners and admins write, preview, send,
 //! cancel and read recipients. Like contacts, these routes take a session only.
-use crate::bridge::{Old, OldBody};
 use crate::database::{ConnectionTrait, DbBackend, DbErr, QueryResult, Statement, Value};
 use axum::{
-    extract::{rejection::QueryRejection, Query, State},
+    extract::{rejection::QueryRejection, Query},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -12,6 +11,7 @@ use axum::{
 use serde_json::json;
 use uuid::Uuid;
 
+use crate::http::extract::State;
 use crate::http::handlers::auth::{internal, Body, FromWeb};
 use crate::http::handlers::teams::InTeam;
 use crate::http::handlers::waitlist::error;
@@ -136,7 +136,7 @@ async fn shown(app: &AppState, team: Uuid, id: Uuid, status: StatusCode) -> Resp
     responses((status = 200, body = [Broadcast],
         headers(("x-total-count" = u64, description = "Every broadcast of the team, whether shown or not."))),
         (status = 401, body = Error)))]
-pub async fn list(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) -> Response {
+pub async fn list(State(app): State<AppState>, t: InTeam) -> Response {
     let sql = format!("{SELECT} ORDER BY b.created_at DESC, b.id DESC LIMIT $2");
     let found = async {
         let rows = app
@@ -174,10 +174,10 @@ pub async fn list(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) ->
     responses((status = 201, body = Broadcast), (status = 401, body = Error),
         (status = 403, body = Error), (status = 422, body = Error)))]
 pub async fn create(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    OldBody(Body(input)): OldBody<Body<BroadcastInput>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    Body(input): Body<BroadcastInput>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -212,9 +212,9 @@ pub async fn create(
     responses((status = 200, body = Broadcast), (status = 401, body = Error),
         (status = 404, body = Error)))]
 pub async fn show(
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Old(BroadcastId(id)): Old<BroadcastId>,
+    State(app): State<AppState>,
+    t: InTeam,
+    BroadcastId(id): BroadcastId,
 ) -> Response {
     shown(&app, t.team.id, id, StatusCode::OK).await
 }
@@ -236,11 +236,11 @@ async fn refused(app: &AppState, team: Uuid, id: Uuid, code: &str) -> Response {
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error)))]
 pub async fn update(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Old(BroadcastId(id)): Old<BroadcastId>,
-    OldBody(Body(input)): OldBody<Body<BroadcastInput>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    BroadcastId(id): BroadcastId,
+    Body(input): Body<BroadcastInput>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -272,10 +272,10 @@ pub async fn update(
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error), (status = 409, body = Error)))]
 pub async fn destroy(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Old(BroadcastId(id)): Old<BroadcastId>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    BroadcastId(id): BroadcastId,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -308,10 +308,10 @@ async fn preview_of(app: &AppState, team: Uuid, id: Uuid) -> Result<Option<Previ
     responses((status = 200, body = Preview), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error)))]
 pub async fn preview(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Old(BroadcastId(id)): Old<BroadcastId>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    BroadcastId(id): BroadcastId,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -338,11 +338,11 @@ pub async fn preview(
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error), (status = 429, body = Error)))]
 pub async fn send(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Old(BroadcastId(id)): Old<BroadcastId>,
-    OldBody(Body(input)): OldBody<Body<SendInput>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    BroadcastId(id): BroadcastId,
+    Body(input): Body<SendInput>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -384,10 +384,10 @@ pub async fn send(
     responses((status = 200, body = Broadcast), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error)))]
 pub async fn cancel(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Old(BroadcastId(id)): Old<BroadcastId>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    BroadcastId(id): BroadcastId,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -408,10 +408,10 @@ pub async fn cancel(
     responses((status = 200, body = Broadcast), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error)))]
 pub async fn resume(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Old(BroadcastId(id)): Old<BroadcastId>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    BroadcastId(id): BroadcastId,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -432,10 +432,10 @@ pub async fn resume(
     responses((status = 200, body = RecipientPage), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
 pub async fn recipients(
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Old(BroadcastId(id)): Old<BroadcastId>,
-    Old(q): Old<Result<Query<RecipientQuery>, QueryRejection>>,
+    State(app): State<AppState>,
+    t: InTeam,
+    BroadcastId(id): BroadcastId,
+    q: Result<Query<RecipientQuery>, QueryRejection>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();

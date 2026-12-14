@@ -1,10 +1,8 @@
 //! Newsletters of the current team: one email to every confirmed subscriber who did not
 //! unsubscribe (`crate::services::newsletters`). Owners and admins only, reads included, and like
 //! broadcasts these routes take a session only.
-use crate::bridge::{Old, OldBody};
 use crate::database::{ConnectionTrait, DbBackend, DbErr, QueryResult, Statement, Value};
 use axum::{
-    extract::State,
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -13,6 +11,7 @@ use serde_json::json;
 use socialreins_core::token;
 use uuid::Uuid;
 
+use crate::http::extract::State;
 use crate::http::handlers::auth::{internal, Body, FromWeb};
 use crate::http::handlers::teams::InTeam;
 use crate::http::handlers::waitlist::error;
@@ -115,7 +114,7 @@ async fn refused(app: &AppState, team: Uuid, id: Uuid, code: &str) -> Response {
     responses((status = 200, body = [Newsletter],
         headers(("x-total-count" = u64, description = "Every newsletter of the team, whether shown or not."))),
         (status = 401, body = Error), (status = 403, body = Error)))]
-pub async fn list(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) -> Response {
+pub async fn list(State(app): State<AppState>, t: InTeam) -> Response {
     if !t.role.manages() {
         return forbidden();
     }
@@ -156,10 +155,10 @@ pub async fn list(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) ->
     responses((status = 201, body = Newsletter), (status = 401, body = Error),
         (status = 403, body = Error), (status = 422, body = Error)))]
 pub async fn create(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    OldBody(Body(input)): OldBody<Body<NewsletterInput>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    Body(input): Body<NewsletterInput>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -192,9 +191,9 @@ pub async fn create(
     responses((status = 200, body = Newsletter), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error)))]
 pub async fn show(
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Old(NewsletterId(id)): Old<NewsletterId>,
+    State(app): State<AppState>,
+    t: InTeam,
+    NewsletterId(id): NewsletterId,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -210,11 +209,11 @@ pub async fn show(
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error)))]
 pub async fn update(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Old(NewsletterId(id)): Old<NewsletterId>,
-    OldBody(Body(input)): OldBody<Body<NewsletterInput>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    NewsletterId(id): NewsletterId,
+    Body(input): Body<NewsletterInput>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -241,10 +240,10 @@ pub async fn update(
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error), (status = 409, body = Error)))]
 pub async fn destroy(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Old(NewsletterId(id)): Old<NewsletterId>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    NewsletterId(id): NewsletterId,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -270,10 +269,10 @@ pub async fn destroy(
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error), (status = 429, body = Error), (status = 502, body = Error)))]
 pub async fn test(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Old(NewsletterId(id)): Old<NewsletterId>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    NewsletterId(id): NewsletterId,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -348,11 +347,11 @@ pub async fn test(
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error), (status = 429, body = Error)))]
 pub async fn send(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Old(NewsletterId(id)): Old<NewsletterId>,
-    OldBody(Body(input)): OldBody<Body<SendInput>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    NewsletterId(id): NewsletterId,
+    Body(input): Body<SendInput>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -389,10 +388,10 @@ pub async fn send(
     responses((status = 200, body = Newsletter), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error)))]
 pub async fn cancel(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Old(NewsletterId(id)): Old<NewsletterId>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    NewsletterId(id): NewsletterId,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -412,10 +411,10 @@ pub async fn cancel(
     responses((status = 200, body = Newsletter), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error)))]
 pub async fn resume(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Old(NewsletterId(id)): Old<NewsletterId>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    NewsletterId(id): NewsletterId,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();

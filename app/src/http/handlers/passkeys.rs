@@ -1,10 +1,10 @@
 //! Passkeys (WebAuthn). The ceremonies run in the web app's pages, which post here: each
 //! `start` stores the ceremony state server side for 5 minutes and returns its `challenge_id`
 //! with the options for `navigator.credentials`; the matching `finish` uses it once.
-use crate::bridge::{Old, OldBody};
 use crate::database::{ConnectionTrait, DbBackend, Statement};
+use crate::http::extract::State;
 use axum::{
-    extract::{Path, State},
+    extract::Path,
     http::{header, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -80,9 +80,9 @@ async fn take_challenge<T: DeserializeOwned>(
 /// `POST /auth/passkeys/register/start`: needs a sign-in from the last 10 minutes, so a stolen
 /// old cookie cannot add a passkey. Any body is ignored.
 pub async fn register_start(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(current): Old<CurrentUser>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    current: CurrentUser,
 ) -> Response {
     if !current.recent() {
         return reply(StatusCode::FORBIDDEN, "reauth_required");
@@ -115,10 +115,10 @@ pub async fn register_start(
 
 /// `POST /auth/passkeys/register/finish`: verifies the new credential and stores it.
 pub async fn register_finish(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(CurrentUser(user, _)): Old<CurrentUser>,
-    OldBody(Body(body)): OldBody<Body<RegisterFinish>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    CurrentUser(user, _): CurrentUser,
+    Body(body): Body<RegisterFinish>,
 ) -> Response {
     let name = body.name.as_deref().map(str::trim).unwrap_or_default();
     let name = if name.is_empty() { "Passkey" } else { name };
@@ -161,9 +161,9 @@ pub async fn register_finish(
 
 /// `POST /auth/passkeys/login/start`: options for a discoverable credential, no email needed.
 pub async fn login_start(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(ClientIp(ip)): Old<ClientIp>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    ClientIp(ip): ClientIp,
 ) -> Response {
     if !app.limiters.login.allow(&app.db, ip).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
@@ -183,10 +183,10 @@ pub async fn login_start(
 /// `POST /auth/passkeys/login/finish`: verifies the assertion and starts a session. Every
 /// failure past the challenge is the same `401 {"error":"invalid_passkey"}`.
 pub async fn login_finish(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(ClientIp(ip)): Old<ClientIp>,
-    OldBody(Body(body)): OldBody<Body<LoginFinish>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    ClientIp(ip): ClientIp,
+    Body(body): Body<LoginFinish>,
 ) -> Response {
     if !app.limiters.login.allow(&app.db, ip).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
@@ -281,7 +281,7 @@ fn listed(p: &StoredPasskey) -> serde_json::Value {
 }
 
 /// `GET /auth/passkeys`: the signed-in user's passkeys, oldest first.
-pub async fn list(Old(CurrentUser(user, _)): Old<CurrentUser>) -> Response {
+pub async fn list(CurrentUser(user, _): CurrentUser) -> Response {
     match own_passkeys(user.id).await {
         Ok(rows) => Json(rows.iter().map(listed).collect::<Vec<_>>()).into_response(),
         Err(e) => internal(e, "passkey list"),
@@ -292,11 +292,7 @@ pub async fn list(Old(CurrentUser(user, _)): Old<CurrentUser>) -> Response {
 /// Needs a session from the last 10 minutes, like adding one, so a stolen old cookie cannot
 /// remove the owner's passkey (and with it their other sessions). Every other session of the
 /// user ends, in case one was opened with that passkey.
-pub async fn remove(
-    Old(_): Old<FromWeb>,
-    Old(current): Old<CurrentUser>,
-    Path(id): Path<Uuid>,
-) -> Response {
+pub async fn remove(_: FromWeb, current: CurrentUser, Path(id): Path<Uuid>) -> Response {
     if !current.recent() {
         return reply(StatusCode::FORBIDDEN, "reauth_required");
     }

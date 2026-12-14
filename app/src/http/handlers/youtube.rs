@@ -5,13 +5,9 @@
 //! uses the Google client of sign-in but its own redirect URI, state and cookie, so it never
 //! signs anyone in. The refresh token is kept sealed in `meta`; `fresh_token` renews the access
 //! token whenever a call is about to be made with one near its end.
-use crate::bridge::Old;
 use crate::database::{ConnectionTrait, DbBackend, Statement};
-use axum::{
-    extract::{Query, State},
-    http::HeaderMap,
-    response::Response,
-};
+use crate::http::extract::State;
+use axum::{extract::Query, http::HeaderMap, response::Response};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{Duration, Utc};
 use uuid::Uuid;
@@ -28,10 +24,7 @@ const PROVIDER: &str = "youtube";
 const RENEW_WITHIN: Duration = Duration::minutes(20);
 
 /// `GET /connections/youtube/redirect`: owners and admins of the current team only.
-pub async fn start(
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<Result<InTeam, Reply>>,
-) -> Response {
+pub async fn start(State(app): State<AppState>, t: Result<InTeam, Reply>) -> Response {
     let how = (PROVIDER, app.connectors.youtube.configured());
     oauth::start(&app, t, how, |uri, state| {
         app.connectors.youtube.authorize_url(uri, state)
@@ -138,7 +131,7 @@ fn log(e: &PostError, step: &str) {
 /// `GET /connect/youtube/callback`: Google sends the browser here with `code` and `state`, or
 /// with `error` when the user said no.
 pub async fn callback(
-    Old(State(app)): Old<State<AppState>>,
+    State(app): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<Callback>,
 ) -> Response {

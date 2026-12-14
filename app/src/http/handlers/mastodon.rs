@@ -10,13 +10,8 @@
 //! `mastodon` with platform id `<account id>@<host>` and handle `@user@host`; `meta.host` is the
 //! server and `meta.limits` its limits, refreshed daily (`refresh_limits`). Mastodon tokens do
 //! not expire: there is no renewal, and a revoked one fails a post with "reconnect".
-use crate::bridge::Old;
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
-use axum::{
-    extract::{Query, State},
-    http::HeaderMap,
-    response::Response,
-};
+use axum::{extract::Query, http::HeaderMap, response::Response};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::Utc;
 use futures_util::StreamExt;
@@ -24,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use socialreins_core::{oauth::pkce_challenge, token};
 use uuid::Uuid;
 
+use crate::http::extract::State;
 use crate::http::handlers::connections::{save_account, AccountColumn, NewAccount};
 use crate::http::handlers::{teams::InTeam, waitlist::Reply};
 use crate::http::requests::mastodon::Start;
@@ -140,9 +136,9 @@ async fn client_id(app: &AppState, host: &str) -> Result<String, &'static str> {
 /// Lands back on the connections page with `connect_error` `invalid_host`, `not_mastodon`,
 /// `mastodon_unreachable`, `mastodon_failed` or `rate_limited` when it cannot start.
 pub async fn start(
-    Old(State(app)): Old<State<AppState>>,
+    State(app): State<AppState>,
     Query(q): Query<Start>,
-    Old(t): Old<Result<InTeam, Reply>>,
+    t: Result<InTeam, Reply>,
 ) -> Response {
     let fail = |code| oauth::back_failed(&app, PROVIDER, code);
     let Ok(t) = t else {
@@ -223,7 +219,7 @@ async fn client_secret(app: &AppState, host: &str, client: &str) -> Result<Optio
 /// `GET /connect/mastodon/callback`: the server sends the browser here with `code` and
 /// `state`, or with `error` when the user said no.
 pub async fn callback(
-    Old(State(app)): Old<State<AppState>>,
+    State(app): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<Callback>,
 ) -> Response {

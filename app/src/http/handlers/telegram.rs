@@ -5,9 +5,9 @@
 //! is the proof of control. The token is sealed like every other credential, is in no answer
 //! and no log line, and never expires, so nothing renews it. One bot can serve several chats:
 //! each chat is its own account, and connecting a chat again replaces its token.
-use crate::bridge::{Old, OldBody};
+use crate::http::extract::State;
 use axum::{
-    extract::{Path, State},
+    extract::Path,
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -64,11 +64,11 @@ fn telegram_error(e: TelegramError) -> Response {
         (status = 401, body = Error), (status = 402, body = Error), (status = 403, body = Error),
         (status = 422, body = Error), (status = 429, body = Error), (status = 502, body = Error)))]
 pub async fn connect_telegram(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(ClientIp(ip)): Old<ClientIp>,
-    Old(t): Old<InTeam>,
-    OldBody(Body(body)): OldBody<Body<TelegramLogin>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    ClientIp(ip): ClientIp,
+    t: InTeam,
+    Body(body): Body<TelegramLogin>,
 ) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
@@ -180,11 +180,11 @@ pub async fn connect_telegram(
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error),
         (status = 429, body = Error), (status = 502, body = Error)))]
 pub async fn set_inbox(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
     Path(id): Path<Uuid>,
-    OldBody(Body(body)): OldBody<Body<InboxSwitch>>,
+    Body(body): Body<InboxSwitch>,
 ) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");

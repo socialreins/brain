@@ -6,10 +6,10 @@
 //! `POST /public/newsletter/unsubscribe` takes the token of a newsletter's unsubscribe links
 //! (`crate::services::newsletters`) and sets `unsubscribed_at`, which keeps the address out of every send
 //! until the person signs up again and confirms.
-use crate::bridge::Old;
 use crate::database::{ConnectionTrait, DbBackend, Statement};
+use crate::http::extract::State;
 use axum::{
-    extract::{rejection::QueryRejection, FromRequest, Path, Query, Request, State},
+    extract::{rejection::QueryRejection, FromRequest, Path, Query, Request},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -56,8 +56,8 @@ fn reply(status: StatusCode, code: &str) -> Response {
         (status = 404, body = Error), (status = 413, body = Error), (status = 415, body = Error),
         (status = 422, body = Error), (status = 429, body = Error), (status = 500, body = Error)))]
 pub async fn subscribe(
-    Old(State(app)): Old<State<AppState>>,
-    Old(ClientIp(ip)): Old<ClientIp>,
+    State(app): State<AppState>,
+    ClientIp(ip): ClientIp,
     Path(code): Path<String>,
     request: Request,
 ) -> Response {
@@ -217,8 +217,8 @@ async fn unclaim(app: &AppState, secret: &str) {
         (status = 413, body = Error), (status = 415, body = Error), (status = 422, body = Error),
         (status = 429, body = Error), (status = 500, body = Error)))]
 pub async fn verify(
-    Old(State(app)): Old<State<AppState>>,
-    Old(ClientIp(ip)): Old<ClientIp>,
+    State(app): State<AppState>,
+    ClientIp(ip): ClientIp,
     request: Request,
 ) -> Response {
     if !app.limiters.waitlist.allow(&app.db, ip).await {
@@ -266,9 +266,9 @@ pub async fn verify(
         (status = 413, body = Error), (status = 415, body = Error), (status = 422, body = Error),
         (status = 429, body = Error), (status = 500, body = Error)))]
 pub async fn unsubscribe(
-    Old(State(app)): Old<State<AppState>>,
-    Old(ClientIp(ip)): Old<ClientIp>,
-    Old(query): Old<Result<Query<UnsubscribeQuery>, QueryRejection>>,
+    State(app): State<AppState>,
+    ClientIp(ip): ClientIp,
+    query: Result<Query<UnsubscribeQuery>, QueryRejection>,
     request: Request,
 ) -> Response {
     if !app.limiters.unsubscribe.allow(&app.db, ip).await {
@@ -297,7 +297,7 @@ pub async fn unsubscribe(
 #[utoipa::path(get, path = "/subscribers", tag = "teams",
     responses((status = 200, body = Subscribers), (status = 401, body = Error),
         (status = 403, body = Error)))]
-pub async fn list(Old(t): Old<InTeam>) -> Response {
+pub async fn list(t: InTeam) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
@@ -339,7 +339,7 @@ pub async fn list(Old(t): Old<InTeam>) -> Response {
     params(("id" = Uuid, Path)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-pub async fn remove(Old(_): Old<FromWeb>, Old(t): Old<InTeam>, Path(id): Path<Uuid>) -> Response {
+pub async fn remove(_: FromWeb, t: InTeam, Path(id): Path<Uuid>) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }

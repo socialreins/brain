@@ -1,12 +1,12 @@
 //! The current team's outbound webhook (see `crate::services::webhooks`): owners and admins read, set,
 //! delete and test it with a session. The signing secret is answered once, when it is made.
-use crate::bridge::{Old, OldBody};
 use crate::database::{ConnectionTrait, DbBackend, QueryResult, Statement};
-use axum::{extract::State, http::StatusCode, response::IntoResponse, response::Response, Json};
+use axum::{http::StatusCode, response::IntoResponse, response::Response, Json};
 use chrono::Utc;
 use serde_json::json;
 use uuid::Uuid;
 
+use crate::http::extract::State;
 use crate::http::handlers::auth::{internal, Body, FromWeb};
 use crate::http::handlers::teams::InTeam;
 use crate::http::handlers::waitlist::error;
@@ -36,7 +36,7 @@ fn webhook_json(r: &QueryResult) -> Result<Webhook, crate::database::DbErr> {
 #[utoipa::path(get, path = "/team/webhook", tag = "webhooks",
     responses((status = 200, body = Webhook), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error)))]
-pub async fn show(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) -> Response {
+pub async fn show(State(app): State<AppState>, t: InTeam) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
@@ -77,10 +77,10 @@ pub async fn show(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) ->
     responses((status = 201, body = NewWebhookReply), (status = 200, body = Webhook),
         (status = 401, body = Error), (status = 403, body = Error), (status = 422, body = Error)))]
 pub async fn set(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    OldBody(Body(body)): OldBody<Body<WebhookInput>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    Body(body): Body<WebhookInput>,
 ) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
@@ -126,11 +126,7 @@ pub async fn set(
 #[utoipa::path(delete, path = "/team/webhook", tag = "webhooks",
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-pub async fn destroy(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-) -> Response {
+pub async fn destroy(_: FromWeb, State(app): State<AppState>, t: InTeam) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
@@ -153,11 +149,7 @@ pub async fn destroy(
 #[utoipa::path(post, path = "/team/webhook/test", tag = "webhooks",
     responses((status = 200, body = PingReply), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 429, body = Error)))]
-pub async fn test(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-) -> Response {
+pub async fn test(_: FromWeb, State(app): State<AppState>, t: InTeam) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }

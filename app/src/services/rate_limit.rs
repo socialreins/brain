@@ -21,8 +21,6 @@ use crate::database::{
     ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, TransactionTrait,
 };
 
-use crate::state::AppState;
-
 /// A fixed-window counter for short bursts, shared through Postgres. Keyed by client network
 /// by default (`allow`); `hit` and `wait` key on anything else, e.g. a user or a token id.
 pub struct RateLimiter {
@@ -298,10 +296,14 @@ fn forwarded_for(parts: &Parts) -> Option<IpAddr> {
         .and_then(|v| v.trim().parse().ok())
 }
 
-impl FromRequestParts<AppState> for ClientIp {
+impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
     type Rejection = Infallible;
-    async fn from_request_parts(parts: &mut Parts, app: &AppState) -> Result<Self, Infallible> {
-        let forwarded = app.site.trust_proxy.then(|| forwarded_for(parts)).flatten();
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Infallible> {
+        // Without a state (already logged) no proxy is trusted: the peer's own address counts.
+        let trusted = crate::http::extract::app_of()
+            .await
+            .is_ok_and(|app| app.site.trust_proxy);
+        let forwarded = trusted.then(|| forwarded_for(parts)).flatten();
         let peer = || {
             let info = parts.extensions.get::<ConnectInfo<SocketAddr>>();
             info.map(|c| c.0.ip())

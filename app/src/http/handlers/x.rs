@@ -9,13 +9,9 @@
 //! renewing at once spend it once. A refresh X refuses sets `meta.reconnect`, which stays until
 //! the user connects the account again. A process that dies between X's answer and the commit
 //! loses the new refresh token, and the account then asks for a reconnect.
-use crate::bridge::Old;
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
-use axum::{
-    extract::{Query, State},
-    http::HeaderMap,
-    response::Response,
-};
+use crate::http::extract::State;
+use axum::{extract::Query, http::HeaderMap, response::Response};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{DateTime, Duration, Utc};
 use socialreins_core::{oauth::pkce_challenge, token};
@@ -52,9 +48,9 @@ fn unseal_str(app: &AppState, sealed: &str) -> Option<String> {
 /// `GET /connections/x/redirect`: owners and admins of the current team only. `?inbox=1` also
 /// asks for the inbox permissions, which the X app must allow (see `INBOX_SCOPES`).
 pub async fn start(
-    Old(State(app)): Old<State<AppState>>,
+    State(app): State<AppState>,
     Query(q): Query<Start>,
-    Old(t): Old<Result<InTeam, Reply>>,
+    t: Result<InTeam, Reply>,
 ) -> Response {
     let how = (PROVIDER, app.connectors.x.configured());
     let verifier = token::new();
@@ -117,7 +113,7 @@ fn log(e: &PostError, step: &str) {
 /// `GET /connect/x/callback`: X sends the browser here with `code` and `state`, or with `error`
 /// when the user said no.
 pub async fn callback(
-    Old(State(app)): Old<State<AppState>>,
+    State(app): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<Callback>,
 ) -> Response {

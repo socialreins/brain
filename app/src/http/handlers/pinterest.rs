@@ -7,10 +7,10 @@
 //! about to be made with one near its end, and a daily job renews the ones that would otherwise
 //! sit unused until their refresh token ran out. The account's default board (the one a pin
 //! goes to when the post names none) is `meta.default_board_id`, kept across a reconnect.
-use crate::bridge::{Old, OldBody};
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
+use crate::http::extract::State;
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Path, Query},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -44,10 +44,7 @@ const JOB_RENEW_WITHIN: Duration = Duration::days(10);
 const REFRESH_LOCK: i64 = 0x0050_494e_5452_4546;
 
 /// `GET /connections/pinterest/redirect`: owners and admins of the current team only.
-pub async fn start(
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<Result<InTeam, Reply>>,
-) -> Response {
+pub async fn start(State(app): State<AppState>, t: Result<InTeam, Reply>) -> Response {
     let how = (PROVIDER, app.connectors.pinterest.configured());
     oauth::start(&app, t, how, |uri, state| {
         app.connectors.pinterest.authorize_url(uri, state)
@@ -231,7 +228,7 @@ fn log(e: &PostError, step: &str) {
 /// `GET /connect/pinterest/callback`: Pinterest sends the browser here with `code` and `state`,
 /// or with `error` when the user said no.
 pub async fn callback(
-    Old(State(app)): Old<State<AppState>>,
+    State(app): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<Callback>,
 ) -> Response {
@@ -338,11 +335,7 @@ fn failure(e: PostError) -> Response {
     security(("session" = []), ("api_token" = [])), params(("id" = Uuid, Path)),
     responses((status = 200, body = Boards), (status = 401, body = Error),
         (status = 404, body = Error), (status = 409, body = Error), (status = 502, body = Error)))]
-pub async fn boards(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Path(id): Path<Uuid>,
-) -> Response {
+pub async fn boards(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>) -> Response {
     let account = match find((a.team.id, a.set_id()), id).await {
         Ok(Some(account)) => account,
         Ok(None) => return error(StatusCode::NOT_FOUND, "not_found").into_response(),
@@ -370,11 +363,11 @@ pub async fn boards(
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error), (status = 502, body = Error)))]
 pub async fn set_default(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
     Path(id): Path<Uuid>,
-    OldBody(Body(body)): OldBody<Body<DefaultBoard>>,
+    Body(body): Body<DefaultBoard>,
 ) -> Response {
     if !t.role.manages() {
         return error(StatusCode::FORBIDDEN, "forbidden").into_response();

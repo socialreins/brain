@@ -1,12 +1,11 @@
 //! Link in bio: a public mobile page per set at `/l/<handle>` (the web app), with buttons the
 //! team edits. Members read, owners and admins write (session only). The public page and its
 //! redirect take no sign-in; a click is one counter bump and keeps nothing about the visitor.
-use crate::bridge::{Old, OldBody};
 
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
 use crate::database::{FromQueryResult, SqlErr};
 use axum::{
-    extract::{rejection::QueryRejection, Path, Query, State},
+    extract::{rejection::QueryRejection, Path, Query},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -15,6 +14,7 @@ use chrono::{DateTime, FixedOffset};
 use socialreins_core::{bio, team::SLUG_WINDOW_DAYS};
 use uuid::Uuid;
 
+use crate::http::extract::State;
 use crate::http::handlers::auth::{internal, Body, FromWeb};
 use crate::http::handlers::teams::InTeam;
 use crate::http::handlers::waitlist::error;
@@ -103,9 +103,9 @@ async fn load(db: &impl ConnectionTrait, team: Uuid, set: Uuid) -> Result<Option
     responses((status = 200, body = Option<BioPage>), (status = 401, body = Error),
         (status = 404, body = Error)))]
 pub async fn show(
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Old(q): Old<Result<Query<SetQuery>, QueryRejection>>,
+    State(app): State<AppState>,
+    t: InTeam,
+    q: Result<Query<SetQuery>, QueryRejection>,
 ) -> Response {
     let Ok(Query(q)) = q else {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
@@ -133,10 +133,10 @@ const STALE_DAYS: i32 = 90;
         (status = 403, body = Error), (status = 404, body = Error),
         (status = 409, body = Error), (status = 422, body = Error)))]
 pub async fn save(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    OldBody(Body(input)): OldBody<Body<BioInput>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    Body(input): Body<BioInput>,
 ) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
@@ -262,10 +262,10 @@ pub async fn save(
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
 pub async fn remove(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Old(q): Old<Result<Query<SetQuery>, QueryRejection>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    q: Result<Query<SetQuery>, QueryRejection>,
 ) -> Response {
     let Ok(Query(q)) = q else {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
@@ -331,8 +331,8 @@ async fn moved(db: &impl ConnectionTrait, handle: &str) -> Result<Option<String>
             headers(("Cache-Control" = String, description = "`public, max-age=60`"))),
         (status = 404, body = Error), (status = 429, body = Error)))]
 pub async fn public(
-    Old(State(app)): Old<State<AppState>>,
-    Old(ClientIp(ip)): Old<ClientIp>,
+    State(app): State<AppState>,
+    ClientIp(ip): ClientIp,
     headers: HeaderMap,
     Path(handle): Path<String>,
 ) -> Response {
@@ -398,8 +398,8 @@ pub async fn public(
     responses((status = 302, headers(("Location" = String, description = "The button's link"))),
         (status = 404, body = Error), (status = 429, body = Error)))]
 pub async fn go(
-    Old(State(app)): Old<State<AppState>>,
-    Old(ClientIp(ip)): Old<ClientIp>,
+    State(app): State<AppState>,
+    ClientIp(ip): ClientIp,
     method: Method,
     headers: HeaderMap,
     Path((handle, link)): Path<(String, Uuid)>,

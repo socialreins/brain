@@ -7,11 +7,11 @@
 //! `mode=login` a Google account without an account here lands on `/signup?error=no_account`,
 //! or on `/login?error=registration_disabled` when sign-up would refuse it.
 //! `GET /auth/providers` says whether Google is set up.
-use crate::bridge::Old;
 use crate::database::SqlErr;
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement};
+use crate::http::extract::State;
 use axum::{
-    extract::{Query, State},
+    extract::Query,
     http::{header, HeaderMap, StatusCode},
     response::{AppendHeaders, IntoResponse, Redirect, Response},
     Json,
@@ -51,7 +51,7 @@ fn not_configured() -> Response {
 /// (`open`, `closed`, `domains`; `null` when it cannot be read) so the sign-up page can say when
 /// it is closed. `mail` says sign-in links are emailed (not only written to the server's log), so the
 /// sign-in page can say when they are not. The domain list stays private.
-pub async fn providers(Old(State(app)): Old<State<AppState>>) -> Json<serde_json::Value> {
+pub async fn providers(State(app): State<AppState>) -> Json<serde_json::Value> {
     let turnstile_site_key = app.site.turnstile.as_ref().map(|t| &t.site_key);
     let signup = crate::http::handlers::auth::signup_rules(&app)
         .await
@@ -67,8 +67,8 @@ pub async fn providers(Old(State(app)): Old<State<AppState>>) -> Json<serde_json
 
 /// `GET /auth/google/start?next=/path`: `next` must be a path on the web app, else `/app`.
 pub async fn start(
-    Old(State(app)): Old<State<AppState>>,
-    Old(ClientIp(ip)): Old<ClientIp>,
+    State(app): State<AppState>,
+    ClientIp(ip): ClientIp,
     Query(q): Query<Start>,
 ) -> Response {
     let Some(google) = app.connectors.google.get() else {
@@ -235,8 +235,8 @@ async fn account_for(
 
 /// `GET /auth/google/callback`: Google sends the browser here with `code` and `state`.
 pub async fn callback(
-    Old(State(app)): Old<State<AppState>>,
-    Old(ClientIp(ip)): Old<ClientIp>,
+    State(app): State<AppState>,
+    ClientIp(ip): ClientIp,
     headers: HeaderMap,
     Query(q): Query<Callback>,
 ) -> Response {

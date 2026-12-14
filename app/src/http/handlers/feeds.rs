@@ -2,10 +2,10 @@
 //! social set (`crate::services::feeds`). A feed posts on its own, so only owners, admins and full tokens
 //! write them; every member and a read-only token read. A set token sees and writes its own
 //! set's feeds only. Creates take a per-team advisory lock, so the cap holds.
-use crate::bridge::{Old, OldBody};
 use crate::database::DbErr;
+use crate::http::extract::State;
 use axum::{
-    extract::{Path, State},
+    extract::Path,
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -161,7 +161,7 @@ async fn checked(
 #[utoipa::path(get, path = "/feeds", tag = "feeds",
     security(("session" = []), ("api_token" = [])),
     responses((status = 200, body = [Feed]), (status = 401, body = Error)))]
-pub async fn index(Old(a): Old<Actor>) -> Response {
+pub async fn index(a: Actor) -> Response {
     list_feeds(&a).await
 }
 
@@ -189,9 +189,9 @@ pub async fn list_feeds(a: &Actor) -> Response {
     responses((status = 201, body = Feed), (status = 401, body = Error),
         (status = 403, body = Error), (status = 422, body = Error)))]
 pub async fn create(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    OldBody(Body(input)): OldBody<Body<FeedInput>>,
+    State(app): State<AppState>,
+    a: Actor,
+    Body(input): Body<FeedInput>,
 ) -> Response {
     add_feed(&app, &a, input).await
 }
@@ -264,7 +264,7 @@ pub async fn add_feed(app: &AppState, a: &Actor, input: FeedInput) -> Response {
     security(("session" = []), ("api_token" = [])),
     responses((status = 200, body = Feed), (status = 401, body = Error),
         (status = 404, body = Error)))]
-pub async fn show(Old(a): Old<Actor>, Path(id): Path<Uuid>) -> Response {
+pub async fn show(a: Actor, Path(id): Path<Uuid>) -> Response {
     match find(&a, id).await {
         Ok(Some(f)) => Json(feed_json(f)).into_response(),
         Ok(None) => not_found(),
@@ -280,10 +280,10 @@ pub async fn show(Old(a): Old<Actor>, Path(id): Path<Uuid>) -> Response {
     responses((status = 200, body = Feed), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
 pub async fn update(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
+    State(app): State<AppState>,
+    a: Actor,
     Path(id): Path<Uuid>,
-    OldBody(Body(input)): OldBody<Body<FeedInput>>,
+    Body(input): Body<FeedInput>,
 ) -> Response {
     if !a.role.manages() {
         return forbidden();
@@ -350,7 +350,7 @@ pub async fn update(
     security(("session" = []), ("api_token" = [])),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-pub async fn destroy(Old(a): Old<Actor>, Path(id): Path<Uuid>) -> Response {
+pub async fn destroy(a: Actor, Path(id): Path<Uuid>) -> Response {
     remove_feed(&a, id).await
 }
 
@@ -380,11 +380,7 @@ pub async fn remove_feed(a: &Actor, id: Uuid) -> Response {
     security(("session" = []), ("api_token" = [])),
     responses((status = 200, body = Feed), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 429, body = Error)))]
-pub async fn check(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Path(id): Path<Uuid>,
-) -> Response {
+pub async fn check(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>) -> Response {
     if !a.role.manages() {
         return forbidden();
     }

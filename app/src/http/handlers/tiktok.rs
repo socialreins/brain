@@ -5,10 +5,10 @@
 //! default set. The refresh token is kept sealed in `meta`; `fresh_token` renews the access
 //! token under a lock on the account row whenever a call is about to be made with one near its
 //! end, and saves the refresh token TikTok sends back with it in the same transaction.
-use crate::bridge::Old;
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
+use crate::http::extract::State;
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Path, Query},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -36,10 +36,7 @@ const PROVIDER: &str = "tiktok";
 const RENEW_WITHIN: Duration = Duration::minutes(10);
 
 /// `GET /connections/tiktok/redirect`: owners and admins of the current team only.
-pub async fn start(
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<Result<InTeam, Reply>>,
-) -> Response {
+pub async fn start(State(app): State<AppState>, t: Result<InTeam, Reply>) -> Response {
     let how = (PROVIDER, app.connectors.tiktok.configured());
     oauth::start(&app, t, how, |uri, state| {
         app.connectors.tiktok.authorize_url(uri, state)
@@ -165,7 +162,7 @@ fn log(e: &PostError, step: &str) {
 /// `GET /connect/tiktok/callback`: TikTok sends the browser here with `code` and `state`, or
 /// with `error` when the user said no.
 pub async fn callback(
-    Old(State(app)): Old<State<AppState>>,
+    State(app): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<Callback>,
 ) -> Response {
@@ -258,11 +255,7 @@ pub async fn callback(
     security(("session" = []), ("api_token" = [])), params(("id" = Uuid, Path)),
     responses((status = 200, body = Creator), (status = 401, body = Error),
         (status = 404, body = Error), (status = 409, body = Error), (status = 502, body = Error)))]
-pub async fn creator(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Path(id): Path<Uuid>,
-) -> Response {
+pub async fn creator(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>) -> Response {
     let account = match SocialAccount::of_team(a.team.id, id, PROVIDER, a.set_id()).await {
         Ok(Some(account)) => account,
         Ok(None) => return error(StatusCode::NOT_FOUND, "not_found").into_response(),

@@ -7,7 +7,6 @@
 //! creates one post per platform in one go, tied by a `group_id`; `POST /posts/{id}/retry` and
 //! `POST /post-groups/{group_id}/retry` publish the targets that failed again, and
 //! `POST /post-groups/{group_id}/takedown` takes the whole group down.
-use crate::bridge::{Old, OldBody};
 use std::collections::{HashMap, HashSet};
 
 use crate::database::{
@@ -16,7 +15,7 @@ use crate::database::{
 };
 use axum::{
     body::{to_bytes, Bytes},
-    extract::{rejection::QueryRejection, FromRequestParts, Path, Query, State},
+    extract::{rejection::QueryRejection, FromRequestParts, Path, Query},
     http::{request::Parts, StatusCode, Uri},
     response::{IntoResponse, Response},
     Json,
@@ -26,6 +25,7 @@ use chrono::{DateTime, FixedOffset, SecondsFormat, Utc};
 use socialreins_core::post;
 use uuid::Uuid;
 
+use crate::http::extract::State;
 use crate::http::handlers::api_tokens::{validate_only, Actor};
 use crate::http::handlers::auth::{internal, Body};
 use crate::http::handlers::idempotency::IDEMPOTENCY;
@@ -66,10 +66,13 @@ pub struct PostId(pub Uuid);
 
 pub(crate) const ID_PARAM: &str = "The post's `id` (UUID) or its `number`.";
 
-impl FromRequestParts<AppState> for PostId {
+impl<S: Send + Sync> FromRequestParts<S> for PostId {
     type Rejection = Response;
 
-    async fn from_request_parts(parts: &mut Parts, app: &AppState) -> Result<Self, Response> {
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Response> {
+        let app = &crate::http::extract::app_of()
+            .await
+            .map_err(axum::response::IntoResponse::into_response)?;
         let Path(raw) = Path::<String>::from_request_parts(parts, app)
             .await
             .map_err(IntoResponse::into_response)?;
@@ -896,9 +899,9 @@ pub(crate) async fn narrowed(a: &Actor, set: Option<Uuid>) -> Result<Option<Uuid
     responses((status = 200, body = [Post]), (status = 401, body = Error),
         (status = 422, body = Error)))]
 pub async fn list(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Old(q): Old<Result<Query<PostQuery>, QueryRejection>>,
+    State(app): State<AppState>,
+    a: Actor,
+    q: Result<Query<PostQuery>, QueryRejection>,
 ) -> Response {
     let Ok(Query(q)) = q else {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
@@ -986,11 +989,7 @@ pub async fn list_posts(app: &AppState, a: &Actor, q: PostQuery) -> Response {
     security(("session" = []), ("api_token" = [])), params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 200, body = Post), (status = 401, body = Error),
         (status = 404, body = Error)))]
-pub async fn show(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Old(PostId(id)): Old<PostId>,
-) -> Response {
+pub async fn show(State(app): State<AppState>, a: Actor, PostId(id): PostId) -> Response {
     get_post(&app, &a, id).await
 }
 
@@ -1248,10 +1247,10 @@ fn flag_in_body() -> Response {
         (status = 401, body = Error), (status = 403, body = Error), (status = 409, body = Error),
         (status = 422, body = Problem)))]
 pub async fn create(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
+    State(app): State<AppState>,
+    a: Actor,
     uri: Uri,
-    OldBody(Body(body)): OldBody<Body<Creating<PostInput>>>,
+    Body(body): Body<Creating<PostInput>>,
 ) -> Response {
     match validate_only(&uri) {
         Some(_) if body.validate_only => flag_in_body(),
@@ -1461,10 +1460,10 @@ async fn store(
         (status = 401, body = Error), (status = 403, body = Error), (status = 404, body = Error),
         (status = 409, body = Error), (status = 422, body = Problem)))]
 pub async fn create_group(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
+    State(app): State<AppState>,
+    a: Actor,
     uri: Uri,
-    OldBody(Body(body)): OldBody<Body<Creating<PostGroupInput>>>,
+    Body(body): Body<Creating<PostGroupInput>>,
 ) -> Response {
     match validate_only(&uri) {
         Some(_) if body.validate_only => flag_in_body(),
@@ -1729,8 +1728,8 @@ async fn group_rows(
     responses((status = 200, body = PostGroup), (status = 401, body = Error),
         (status = 404, body = Error)))]
 pub async fn show_group(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
+    State(app): State<AppState>,
+    a: Actor,
     Path(group_id): Path<Uuid>,
 ) -> Response {
     let found = async {
@@ -1785,10 +1784,10 @@ async fn naming(res: Response, platform: &str) -> Response {
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error)))]
 pub async fn update(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Old(PostId(id)): Old<PostId>,
-    OldBody(Body(input)): OldBody<Body<PostInput>>,
+    State(app): State<AppState>,
+    a: Actor,
+    PostId(id): PostId,
+    Body(input): Body<PostInput>,
 ) -> Response {
     update_post(&app, &a, id, input).await
 }
@@ -1935,11 +1934,7 @@ pub async fn update_post(app: &AppState, a: &Actor, id: Uuid, mut input: PostInp
     responses((status = 202, body = Post), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 429, body = Error)))]
-pub async fn publish_now(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Old(PostId(id)): Old<PostId>,
-) -> Response {
+pub async fn publish_now(State(app): State<AppState>, a: Actor, PostId(id): PostId) -> Response {
     if !app.limiters.post.hit(&app.db, a.key()).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
@@ -2124,10 +2119,10 @@ pub async fn set_repeat(app: &AppState, a: &Actor, id: Uuid, rule: Option<Repeat
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error)))]
 pub async fn put_repeat(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Old(PostId(id)): Old<PostId>,
-    OldBody(Body(rule)): OldBody<Body<Repeat>>,
+    State(app): State<AppState>,
+    a: Actor,
+    PostId(id): PostId,
+    Body(rule): Body<Repeat>,
 ) -> Response {
     set_repeat(&app, &a, id, Some(rule)).await
 }
@@ -2139,11 +2134,7 @@ pub async fn put_repeat(
     params(("id" = String, Path, description = ID_PARAM), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 200, body = Post), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error)))]
-pub async fn delete_repeat(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Old(PostId(id)): Old<PostId>,
-) -> Response {
+pub async fn delete_repeat(State(app): State<AppState>, a: Actor, PostId(id): PostId) -> Response {
     set_repeat(&app, &a, id, None).await
 }
 
@@ -2156,11 +2147,7 @@ pub async fn delete_repeat(
     responses((status = 204), (status = 200, body = Post), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error), (status = 429, body = Error)))]
-pub async fn destroy(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Old(PostId(id)): Old<PostId>,
-) -> Response {
+pub async fn destroy(State(app): State<AppState>, a: Actor, PostId(id): PostId) -> Response {
     delete_post(&app, &a, id).await
 }
 
@@ -2187,8 +2174,8 @@ async fn take_down(app: &AppState, post: &PostRow) -> Result<Result<(), String>,
     responses((status = 200, body = GroupTakedown), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 429, body = Error)))]
 pub async fn takedown_group(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
+    State(app): State<AppState>,
+    a: Actor,
     Path(group_id): Path<Uuid>,
 ) -> Response {
     takedown_post_group(&app, &a, group_id).await
@@ -2462,11 +2449,7 @@ fn publish_in_background(app: &AppState, ids: Vec<Uuid>) {
     responses((status = 202, body = PostRetry), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 429, body = Error)))]
-pub async fn retry_post(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Old(PostId(id)): Old<PostId>,
-) -> Response {
+pub async fn retry_post(State(app): State<AppState>, a: Actor, PostId(id): PostId) -> Response {
     if !app.limiters.post.hit(&app.db, a.key()).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
@@ -2510,8 +2493,8 @@ pub async fn retry_post(
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 429, body = Error)))]
 pub async fn retry_group(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
+    State(app): State<AppState>,
+    a: Actor,
     Path(group_id): Path<Uuid>,
 ) -> Response {
     if !app.limiters.post.hit(&app.db, a.key()).await {
@@ -2696,9 +2679,9 @@ async fn decide_group(
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error)))]
 pub async fn approve(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Old(PostId(id)): Old<PostId>,
+    State(app): State<AppState>,
+    a: Actor,
+    PostId(id): PostId,
     body: Bytes,
 ) -> Response {
     match decision(&body) {
@@ -2716,9 +2699,9 @@ pub async fn approve(
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error)))]
 pub async fn reject(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Old(PostId(id)): Old<PostId>,
+    State(app): State<AppState>,
+    a: Actor,
+    PostId(id): PostId,
     body: Bytes,
 ) -> Response {
     match decision(&body) {
@@ -2737,8 +2720,8 @@ pub async fn reject(
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error)))]
 pub async fn approve_group(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
+    State(app): State<AppState>,
+    a: Actor,
     Path(group_id): Path<Uuid>,
     body: Bytes,
 ) -> Response {
@@ -2753,8 +2736,8 @@ pub async fn approve_group(
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error)))]
 pub async fn reject_group(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
+    State(app): State<AppState>,
+    a: Actor,
     Path(group_id): Path<Uuid>,
     body: Bytes,
 ) -> Response {
@@ -2772,9 +2755,9 @@ const REFRESH_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
     responses((status = 200, body = Post), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 429, body = Error)))]
 pub async fn refresh_metrics(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Old(PostId(id)): Old<PostId>,
+    State(app): State<AppState>,
+    a: Actor,
+    PostId(id): PostId,
 ) -> Response {
     let done = async {
         let Some(post) = find(&app.db, &a, id).await? else {
@@ -2822,10 +2805,10 @@ fn event_after(cursor: &str) -> Option<(DateTime<FixedOffset>, Uuid)> {
     responses((status = 200, body = PostEventPage), (status = 401, body = Error),
         (status = 404, body = Error), (status = 422, body = Error)))]
 pub async fn events(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Old(PostId(id)): Old<PostId>,
-    Old(q): Old<Result<Query<EventQuery>, QueryRejection>>,
+    State(app): State<AppState>,
+    a: Actor,
+    PostId(id): PostId,
+    q: Result<Query<EventQuery>, QueryRejection>,
 ) -> Response {
     let Ok(Query(q)) = q else {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");

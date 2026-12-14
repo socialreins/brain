@@ -113,10 +113,11 @@ macro_rules! numbered {
         $(#[$doc])*
         pub struct $name(pub Uuid);
 
-        impl FromRequestParts<AppState> for $name {
+        impl<S: Send + Sync> FromRequestParts<S> for $name {
             type Rejection = Response;
 
-            async fn from_request_parts(p: &mut Parts, app: &AppState) -> Result<Self, Response> {
+            async fn from_request_parts(p: &mut Parts, _: &S) -> Result<Self, Response> {
+                let app = &crate::http::extract::app_of().await.map_err(IntoResponse::into_response)?;
                 param(p, app, "id", $table).await.map(Self)
             }
         }
@@ -145,11 +146,11 @@ macro_rules! plain {
     ($($name:ident => $key:literal,)*) => {$(
         pub struct $name(pub Uuid);
 
-        impl FromRequestParts<AppState> for $name {
+        impl<S: Send + Sync> FromRequestParts<S> for $name {
             type Rejection = Response;
 
-            async fn from_request_parts(p: &mut Parts, app: &AppState) -> Result<Self, Response> {
-                let Path(all) = Path::<HashMap<String, String>>::from_request_parts(p, app)
+            async fn from_request_parts(p: &mut Parts, _: &S) -> Result<Self, Response> {
+                let Path(all) = Path::<HashMap<String, String>>::from_request_parts(p, &())
                     .await
                     .map_err(IntoResponse::into_response)?;
                 let id = all.get($key).and_then(|v| Uuid::parse_str(v).ok());

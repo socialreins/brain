@@ -2,10 +2,10 @@
 //! assignee from the team, an optional due date and, when it came from one, a link to the comment,
 //! message or post it was made from. Tasks belong to the team: every member reads, creates, edits
 //! and completes them; only the member who made one, an owner or an admin deletes it.
-use crate::bridge::{Old, OldBody};
 use crate::database::{ConnectionTrait, DbBackend, Statement};
+use crate::http::extract::State;
 use axum::{
-    extract::{rejection::QueryRejection, Path, Query, State},
+    extract::{rejection::QueryRejection, Path, Query},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -136,9 +136,9 @@ async fn counts_of(
     responses((status = 200, body = TaskCounts), (status = 401, body = Error),
         (status = 403, body = Error), (status = 422, body = Error)))]
 pub async fn counts(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Old(q): Old<Result<Query<CountsQuery>, QueryRejection>>,
+    State(app): State<AppState>,
+    a: Actor,
+    q: Result<Query<CountsQuery>, QueryRejection>,
 ) -> Response {
     if let Some(res) = refuses_set_token(&a) {
         return res;
@@ -168,10 +168,7 @@ pub async fn counts(
     security(("session" = []), ("api_token" = [])), params(TaskQuery),
     responses((status = 200, body = TaskPage), (status = 401, body = Error),
         (status = 403, body = Error), (status = 422, body = Error)))]
-pub async fn index(
-    Old(a): Old<Actor>,
-    Old(q): Old<Result<Query<TaskQuery>, QueryRejection>>,
-) -> Response {
+pub async fn index(a: Actor, q: Result<Query<TaskQuery>, QueryRejection>) -> Response {
     if let Some(res) = refuses_set_token(&a) {
         return res;
     }
@@ -294,10 +291,7 @@ pub async fn index(
     responses((status = 201, body = Task), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error),
         (status = 422, body = Error)))]
-pub async fn create(
-    Old(a): Old<Actor>,
-    OldBody(Body(input)): OldBody<Body<TaskInput>>,
-) -> Response {
+pub async fn create(a: Actor, Body(input): Body<TaskInput>) -> Response {
     if let Some(res) = refuses_set_token(&a) {
         return res;
     }
@@ -377,11 +371,7 @@ async fn member(team: Uuid, user: Uuid) -> bool {
     responses((status = 200, body = Task), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error),
         (status = 422, body = Error)))]
-pub async fn update(
-    Old(a): Old<Actor>,
-    Path(id): Path<Uuid>,
-    OldBody(Body(input)): OldBody<Body<TaskChange>>,
-) -> Response {
+pub async fn update(a: Actor, Path(id): Path<Uuid>, Body(input): Body<TaskChange>) -> Response {
     if let Some(res) = refuses_set_token(&a) {
         return res;
     }
@@ -457,7 +447,7 @@ pub async fn update(
         ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-pub async fn destroy(Old(a): Old<Actor>, Path(id): Path<Uuid>) -> Response {
+pub async fn destroy(a: Actor, Path(id): Path<Uuid>) -> Response {
     if let Some(res) = refuses_set_token(&a) {
         return res;
     }

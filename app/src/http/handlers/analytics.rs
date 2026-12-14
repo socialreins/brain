@@ -1,11 +1,11 @@
 //! Analytics of the current team: the metrics `metrics.rs` keeps for published posts, summed
 //! over a range of days. Any member reads it, and so does a token (a set token for its set).
-use crate::bridge::Old;
+use crate::http::extract::State;
 use std::collections::{BTreeMap, HashMap};
 
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement};
 use axum::{
-    extract::{rejection::QueryRejection, Query, State},
+    extract::{rejection::QueryRejection, Query},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -71,9 +71,9 @@ fn range(q: &AnalyticsQuery) -> Option<(NaiveDate, NaiveDate)> {
     responses((status = 200, body = Analytics), (status = 401, body = Error),
         (status = 422, body = Error)))]
 pub async fn show(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Old(q): Old<Result<Query<AnalyticsQuery>, QueryRejection>>,
+    State(app): State<AppState>,
+    a: Actor,
+    q: Result<Query<AnalyticsQuery>, QueryRejection>,
 ) -> Response {
     let Ok(Query(q)) = q else {
         return error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query").into_response();
@@ -269,9 +269,9 @@ fn best_slots(rows: &[(DateTime<Utc>, f64)], zone: Tz) -> Vec<Slot> {
     responses((status = 200, body = BestTimes), (status = 401, body = Error),
         (status = 422, body = Error)))]
 pub async fn best_times(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Old(q): Old<Result<Query<BestTimesQuery>, QueryRejection>>,
+    State(app): State<AppState>,
+    a: Actor,
+    q: Result<Query<BestTimesQuery>, QueryRejection>,
 ) -> Response {
     let Ok(Query(q)) = q else {
         return error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query").into_response();

@@ -1,7 +1,6 @@
 //! The posting queue of a social set: a weekly schedule of posting times in an IANA zone. Every
 //! member reads and replaces it, as with posts; a set token only its own set's. `POST /posts`
 //! and `POST /post-groups` with `queue: true` take the earliest free slot (`pick`).
-use crate::bridge::{Old, OldBody};
 use std::collections::HashSet;
 
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement};
@@ -247,7 +246,7 @@ fn minute_of_day(time: &str) -> Option<i32> {
     params(("id" = Uuid, Path)), security(("session" = []), ("api_token" = [])),
     responses((status = 200, body = Queue), (status = 401, body = Error),
         (status = 404, body = Error)))]
-pub async fn show(Old(a): Old<Actor>, Path(id): Path<Uuid>) -> Response {
+pub async fn show(a: Actor, Path(id): Path<Uuid>) -> Response {
     get_queue(&a, id).await
 }
 
@@ -270,11 +269,7 @@ pub async fn get_queue(a: &Actor, id: Uuid) -> Response {
     security(("session" = []), ("api_token" = [])),
     responses((status = 200, body = Queue), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
-pub async fn replace(
-    Old(a): Old<Actor>,
-    Path(id): Path<Uuid>,
-    OldBody(Body(body)): OldBody<Body<QueueInput>>,
-) -> Response {
+pub async fn replace(a: Actor, Path(id): Path<Uuid>, Body(body): Body<QueueInput>) -> Response {
     set_queue(&a, id, body).await
 }
 

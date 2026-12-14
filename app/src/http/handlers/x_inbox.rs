@@ -2,10 +2,10 @@
 //! costs money, so `PUT /connections/{id}/x-inbox` is where a team turns it on for one account
 //! and sets how often it is read and what it may spend a month (`x_inbox`). Owners and admins
 //! change settings; every member can read them and act on items.
-use crate::bridge::{Old, OldBody};
 use crate::database::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
+use crate::http::extract::State;
 use axum::{
-    extract::{Path, State},
+    extract::Path,
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -85,11 +85,7 @@ async fn account_of(team: Uuid, id: Uuid) -> Result<Option<SocialAccount>, crate
     security(("session" = []), ("api_token" = [])), params(("id" = Uuid, Path)),
     responses((status = 200, body = XInbox), (status = 401, body = Error),
         (status = 404, body = Error)))]
-pub async fn show(
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Path(id): Path<Uuid>,
-) -> Response {
+pub async fn show(State(app): State<AppState>, t: InTeam, Path(id): Path<Uuid>) -> Response {
     let found = async {
         let Some(account) = account_of(t.team.id, id).await? else {
             return Ok(None);
@@ -115,11 +111,11 @@ pub async fn show(
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error)))]
 pub async fn update(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
     Path(id): Path<Uuid>,
-    OldBody(Body(input)): OldBody<Body<XInboxInput>>,
+    Body(input): Body<XInboxInput>,
 ) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
@@ -173,9 +169,9 @@ pub async fn update(
     responses((status = 200, body = XInbox), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error)))]
 pub async fn resume(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
     Path(id): Path<Uuid>,
 ) -> Response {
     if !t.role.manages() {
@@ -207,11 +203,11 @@ pub async fn resume(
     responses((status = 204), (status = 401, body = Error), (status = 404, body = Error),
         (status = 409, body = Error), (status = 422, body = Error), (status = 429, body = Error)))]
 pub async fn act(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Old(ItemId(id)): Old<ItemId>,
-    OldBody(Body(input)): OldBody<Body<ActionInput>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    ItemId(id): ItemId,
+    Body(input): Body<ActionInput>,
 ) -> Response {
     let Some(action) = Action::parse(&input.action) else {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_action");

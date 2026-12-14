@@ -8,12 +8,11 @@
 //! `Idempotency-Key` header (see `idempotency`). On a network with playlists a list is also a
 //! playlist of each account its posts publish on (`crate::services::playlists`): `playlists` of a list and
 //! of each `lists` entry of a post say how that stands.
-use crate::bridge::{Old, OldBody};
+use crate::http::extract::State;
 use std::collections::HashMap;
 
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
 use axum::{
-    extract::State,
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -327,7 +326,7 @@ async fn detail_reply(app: &AppState, a: &Actor, id: Uuid, what: &str) -> Respon
 #[utoipa::path(get, path = "/lists", tag = "lists",
     security(("session" = []), ("api_token" = [])),
     responses((status = 200, body = [PostList]), (status = 401, body = Error)))]
-pub async fn list(Old(State(app)): Old<State<AppState>>, Old(a): Old<Actor>) -> Response {
+pub async fn list(State(app): State<AppState>, a: Actor) -> Response {
     list_lists(&app, &a).await
 }
 
@@ -353,9 +352,9 @@ pub async fn list_lists(app: &AppState, a: &Actor) -> Response {
     responses((status = 201, body = ListDetail), (status = 401, body = Error),
         (status = 403, body = Error), (status = 422, body = Error)))]
 pub async fn create(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    OldBody(Body(input)): OldBody<Body<ListInput>>,
+    State(app): State<AppState>,
+    a: Actor,
+    Body(input): Body<ListInput>,
 ) -> Response {
     create_list(&app, &a, input).await
 }
@@ -411,11 +410,7 @@ pub async fn create_list(app: &AppState, a: &Actor, input: ListInput) -> Respons
     security(("session" = []), ("api_token" = [])), params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 200, body = ListDetail), (status = 401, body = Error),
         (status = 404, body = Error)))]
-pub async fn show(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Old(ListId(id)): Old<ListId>,
-) -> Response {
+pub async fn show(State(app): State<AppState>, a: Actor, ListId(id): ListId) -> Response {
     get_list(&app, &a, id).await
 }
 
@@ -437,10 +432,10 @@ fn may_edit(a: &Actor, l: &ListRow) -> bool {
     responses((status = 200, body = ListDetail), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
 pub async fn rename(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Old(ListId(id)): Old<ListId>,
-    OldBody(Body(input)): OldBody<Body<ListEdit>>,
+    State(app): State<AppState>,
+    a: Actor,
+    ListId(id): ListId,
+    Body(input): Body<ListEdit>,
 ) -> Response {
     let done = async {
         let Some(l) = find(&app.db, &a, id, false).await? else {
@@ -494,10 +489,10 @@ pub async fn rename(
     responses((status = 200, body = ListDetail), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error)))]
 pub async fn retry_playlist(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Old(ListId(id)): Old<ListId>,
-    Old(AccountParam(account)): Old<AccountParam>,
+    State(app): State<AppState>,
+    a: Actor,
+    ListId(id): ListId,
+    AccountParam(account): AccountParam,
 ) -> Response {
     let done = async {
         match find(&app.db, &a, id, false).await? {
@@ -533,11 +528,7 @@ pub async fn retry_playlist(
     params(("id" = String, Path, description = ID_PARAM), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-pub async fn destroy(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Old(ListId(id)): Old<ListId>,
-) -> Response {
+pub async fn destroy(State(app): State<AppState>, a: Actor, ListId(id): ListId) -> Response {
     let done = async {
         let Some(l) = find(&app.db, &a, id, false).await? else {
             return Ok(Err(not_found()));
@@ -574,10 +565,10 @@ pub async fn destroy(
     responses((status = 200, body = ListDetail), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
 pub async fn add(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Old(ListId(id)): Old<ListId>,
-    OldBody(Body(input)): OldBody<Body<AddPost>>,
+    State(app): State<AppState>,
+    a: Actor,
+    ListId(id): ListId,
+    Body(input): Body<AddPost>,
 ) -> Response {
     add_post(&app, &a, id, input).await
 }
@@ -609,10 +600,10 @@ pub async fn add_post(app: &AppState, a: &Actor, id: Uuid, input: AddPost) -> Re
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
 pub async fn remove(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Old(ListId(id)): Old<ListId>,
-    Old(PostParam(post_id)): Old<PostParam>,
+    State(app): State<AppState>,
+    a: Actor,
+    ListId(id): ListId,
+    PostParam(post_id): PostParam,
 ) -> Response {
     remove_post(&app, &a, id, post_id).await
 }
@@ -651,10 +642,10 @@ pub async fn remove_post(app: &AppState, a: &Actor, id: Uuid, post_id: Uuid) -> 
     responses((status = 200, body = ListDetail), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
 pub async fn reorder(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Old(ListId(id)): Old<ListId>,
-    OldBody(Body(input)): OldBody<Body<Order>>,
+    State(app): State<AppState>,
+    a: Actor,
+    ListId(id): ListId,
+    Body(input): Body<Order>,
 ) -> Response {
     reorder_list(&app, &a, id, input).await
 }

@@ -3,12 +3,12 @@
 //! of a group share one page (`post_pages.subject`). `GET /public/pages/{code}` serves it to
 //! anyone once a post of it is `published`, and never shows ids, errors, first comments or
 //! unpublished versions.
-use crate::bridge::{Old, OldBody};
+use crate::http::extract::State;
 use std::collections::HashMap;
 
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement};
 use axum::{
-    extract::{Path, State},
+    extract::Path,
     http::{header, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -150,11 +150,7 @@ fn answer(found: Result<Option<Page>, DbErr>, what: &str) -> Response {
     security(("session" = []), ("api_token" = [])), params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 200, body = Page), (status = 401, body = Error),
         (status = 404, body = Error)))]
-pub async fn show(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Old(PostId(id)): Old<PostId>,
-) -> Response {
+pub async fn show(State(app): State<AppState>, a: Actor, PostId(id): PostId) -> Response {
     let found = async {
         let Some(post) = posts_api::find(&app.db, &a, id).await? else {
             return Ok(None);
@@ -180,10 +176,10 @@ pub async fn show(
         (status = 403, body = Error), (status = 404, body = Error),
         (status = 422, body = Error)))]
 pub async fn save(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Old(PostId(id)): Old<PostId>,
-    OldBody(Body(input)): OldBody<Body<PageInput>>,
+    State(app): State<AppState>,
+    a: Actor,
+    PostId(id): PostId,
+    Body(input): Body<PageInput>,
 ) -> Response {
     let post = match posts_api::find(&app.db, &a, id).await {
         Ok(Some(post)) => post,
@@ -230,8 +226,8 @@ pub async fn save(
             headers(("Cache-Control" = String, description = "`public, max-age=60`"))),
         (status = 404, body = Error), (status = 429, body = Error)))]
 pub async fn public(
-    Old(State(app)): Old<State<AppState>>,
-    Old(ClientIp(ip)): Old<ClientIp>,
+    State(app): State<AppState>,
+    ClientIp(ip): ClientIp,
     Path(code): Path<String>,
 ) -> Response {
     if !app.limiters.page.allow(&app.db, ip).await {
@@ -333,8 +329,8 @@ pub(crate) fn checked_report(body: &NewReport) -> Result<(String, Option<String>
         (status = 422, body = Error), (status = 429, body = Error), (status = 500, body = Error),
         (status = 503, body = Error)))]
 pub async fn report(
-    Old(State(app)): Old<State<AppState>>,
-    Old(ClientIp(ip)): Old<ClientIp>,
+    State(app): State<AppState>,
+    ClientIp(ip): ClientIp,
     Path(code): Path<String>,
     request: axum::extract::Request,
 ) -> Response {

@@ -5,10 +5,10 @@
 //! `X-Team` header or in `?team=` (see `InTeam`). Without one it acts in the current team:
 //! `users.current_team_id` when the user still belongs to it, else their oldest membership. A
 //! user with no team gets a personal one with its default set, on sign-in or on first use.
-use crate::bridge::{Old, OldBody};
 use crate::database::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement};
+use crate::http::extract::State;
 use axum::{
-    extract::{FromRequestParts, Path, Query, State},
+    extract::{FromRequestParts, Path, Query},
     http::{request::Parts, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -309,10 +309,11 @@ pub struct InTeam {
     pub role: Role,
 }
 
-impl FromRequestParts<AppState> for InTeam {
+impl<S: Send + Sync> FromRequestParts<S> for InTeam {
     type Rejection = Reply;
 
-    async fn from_request_parts(parts: &mut Parts, app: &AppState) -> Result<Self, Reply> {
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Reply> {
+        let app = &crate::http::extract::app_of().await?;
         let current = CurrentUser::from_request_parts(parts, app).await?;
         let failed = |e: DbErr| {
             tracing::error!(error = %e, "team lookup failed");
@@ -356,10 +357,10 @@ pub(crate) async fn invited(db: &DatabaseConnection, email: &str) -> Result<bool
         (status = 403, body = Error), (status = 409, body = Error), (status = 422, body = Error),
         (status = 429, body = Error)))]
 pub async fn create(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(CurrentUser(user, _)): Old<CurrentUser>,
-    OldBody(Body(body)): OldBody<Body<TeamName>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    CurrentUser(user, _): CurrentUser,
+    Body(body): Body<TeamName>,
 ) -> Response {
     let Some(name) = team::name(&body.name) else {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_name");
@@ -416,10 +417,7 @@ pub async fn create(
 /// The caller's teams, oldest membership first.
 #[utoipa::path(get, path = "/teams", tag = "teams",
     responses((status = 200, body = [Team]), (status = 401, body = Error)))]
-pub async fn list(
-    Old(State(app)): Old<State<AppState>>,
-    Old(CurrentUser(user, _)): Old<CurrentUser>,
-) -> Response {
+pub async fn list(State(app): State<AppState>, CurrentUser(user, _): CurrentUser) -> Response {
     if let Err(e) = current_team(&app, &user).await {
         return internal(e, "current team lookup");
     }
@@ -454,9 +452,9 @@ pub async fn list(
     responses((status = 200, body = Team), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error)))]
 pub async fn switch(
-    Old(_): Old<FromWeb>,
-    Old(CurrentUser(user, _)): Old<CurrentUser>,
-    OldBody(Body(body)): OldBody<Body<SwitchTeam>>,
+    _: FromWeb,
+    CurrentUser(user, _): CurrentUser,
+    Body(body): Body<SwitchTeam>,
 ) -> Response {
     let found = async {
         let Some(row) = membership(body.team_id, user.id).await? else {
@@ -476,7 +474,7 @@ pub async fn switch(
 /// The team the request names (see `InTeam`), else the caller's current team.
 #[utoipa::path(get, path = "/team", tag = "teams",
     responses((status = 200, body = Team), (status = 401, body = Error)))]
-pub async fn show(Old(t): Old<InTeam>) -> Response {
+pub async fn show(t: InTeam) -> Response {
     Json(team_json(&t.team, t.role)).into_response()
 }
 
@@ -486,10 +484,10 @@ pub async fn show(Old(t): Old<InTeam>) -> Response {
     responses((status = 200, body = UtmPreview), (status = 401, body = Error),
         (status = 422, body = Error)))]
 pub async fn utm_preview(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    OldBody(Body(body)): OldBody<Body<UtmPreviewInput>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    Body(body): Body<UtmPreviewInput>,
 ) -> Response {
     use crate::services::utm::{params, tagged, Template};
     if body.text.chars().count() > 20_000 || body.platforms.len() > 12 {
@@ -544,10 +542,10 @@ pub async fn utm_preview(
     responses((status = 200, body = Team), (status = 401, body = Error),
         (status = 403, body = Error), (status = 422, body = Error)))]
 pub async fn rename(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    OldBody(Body(body)): OldBody<Body<TeamChange>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    Body(body): Body<TeamChange>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -648,10 +646,10 @@ pub(crate) fn names(team: &TeamRow, named: &str) -> bool {
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 409, body = Error), (status = 422, body = Error), (status = 502, body = Error)))]
 pub async fn destroy(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    OldBody(Body(body)): OldBody<Body<TeamNamed>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    Body(body): Body<TeamNamed>,
 ) -> Response {
     if t.role != Role::Owner {
         return forbidden();
@@ -733,7 +731,7 @@ pub async fn destroy(
 /// The current team's members, in the order they joined.
 #[utoipa::path(get, path = "/team/members", tag = "teams",
     responses((status = 200, body = [Member]), (status = 401, body = Error)))]
-pub async fn members(Old(t): Old<InTeam>) -> Response {
+pub async fn members(t: InTeam) -> Response {
     let listed = async {
         let rows = TeamUser::query()
             .filter(TeamUser::team_id.eq(t.team.id))
@@ -876,11 +874,11 @@ fn change_reply(change: laravel::Result<Change>) -> Response {
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error)))]
 pub async fn set_role(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
     Path(user_id): Path<Uuid>,
-    OldBody(Body(body)): OldBody<Body<RoleChange>>,
+    Body(body): Body<RoleChange>,
 ) -> Response {
     let Some(role) = Role::parse(&body.role) else {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_role");
@@ -908,9 +906,9 @@ pub async fn set_role(
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error), (status = 409, body = Error)))]
 pub async fn remove(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
     Path(user_id): Path<Uuid>,
 ) -> Response {
     // Leaving needs no fresh sign-in; removing someone else does.
@@ -932,11 +930,11 @@ pub async fn remove(
         (status = 403, body = Error), (status = 409, body = Error), (status = 422, body = Error),
         (status = 429, body = Error), (status = 502, body = Error)))]
 pub async fn invite(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(ClientIp(ip)): Old<ClientIp>,
-    Old(t): Old<InTeam>,
-    OldBody(Body(body)): OldBody<Body<NewInvitation>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    ClientIp(ip): ClientIp,
+    t: InTeam,
+    Body(body): Body<NewInvitation>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -1101,7 +1099,7 @@ async fn send_invitation(app: &AppState, t: &InTeam, email: String, role: Role) 
 #[utoipa::path(get, path = "/team/invitations", tag = "teams",
     responses((status = 200, body = [Invitation]), (status = 401, body = Error),
         (status = 403, body = Error)))]
-pub async fn invitations(Old(t): Old<InTeam>) -> Response {
+pub async fn invitations(t: InTeam) -> Response {
     if !t.role.manages() {
         return forbidden();
     }
@@ -1124,7 +1122,7 @@ pub async fn invitations(Old(t): Old<InTeam>) -> Response {
     params(("id" = Uuid, Path)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-pub async fn revoke(Old(_): Old<FromWeb>, Old(t): Old<InTeam>, Path(id): Path<Uuid>) -> Response {
+pub async fn revoke(_: FromWeb, t: InTeam, Path(id): Path<Uuid>) -> Response {
     if !t.role.manages() {
         return forbidden();
     }
@@ -1204,9 +1202,9 @@ pub async fn preview(Path(secret): Path<String>) -> Response {
     responses((status = 200, body = Team), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error)))]
 pub async fn accept(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(CurrentUser(user, _)): Old<CurrentUser>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    CurrentUser(user, _): CurrentUser,
     Path(secret): Path<String>,
 ) -> Response {
     let inv = match live_invitation(&secret).await {

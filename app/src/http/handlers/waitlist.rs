@@ -2,11 +2,10 @@
 //! web app, which posts its token to `POST /v1/waitlist/verify`, `POST /v1/waitlist/name` adds an
 //! optional name for the signup that just joined, `GET /v1/waitlist/count` counts every
 //! signup, verified or not, and `GET /v1/admin/waitlist` lists them for `ADMIN_EMAILS` (approve and delete: `admin.rs`).
-use crate::bridge::Old;
 use std::time::{Duration as StdDuration, Instant};
 
 use axum::{
-    extract::{rejection::QueryRejection, FromRequest, Query, Request, State},
+    extract::{rejection::QueryRejection, FromRequest, Query, Request},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -17,6 +16,7 @@ use laravel::time::{Timestamp, ToSpan};
 use socialreins_core::token;
 use uuid::Uuid;
 
+use crate::http::extract::State;
 use crate::http::handlers::auth::{internal, CurrentUser};
 use crate::http::requests::waitlist::{AdminQuery, NameBody, NewSignup, VerifyBody};
 use crate::http::resources::waitlist::{
@@ -58,11 +58,7 @@ pub(crate) use crate::http::reply::{error, rejected, Reply};
     responses((status = 200, body = Joined), (status = 400, body = Error),
         (status = 413, body = Error), (status = 415, body = Error), (status = 422, body = Error),
         (status = 429, body = Error), (status = 500, body = Error)))]
-pub async fn join(
-    Old(State(app)): Old<State<AppState>>,
-    Old(ClientIp(ip)): Old<ClientIp>,
-    request: Request,
-) -> Reply {
+pub async fn join(State(app): State<AppState>, ClientIp(ip): ClientIp, request: Request) -> Reply {
     // Counted before the body is read, so malformed requests use up the limit too.
     if !app.limiters.waitlist.allow(&app.db, ip).await {
         return error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
@@ -247,8 +243,8 @@ async fn unclaim(secret: &str) {
         (status = 413, body = Error), (status = 415, body = Error), (status = 422, body = Error),
         (status = 429, body = Error), (status = 500, body = Error)))]
 pub async fn verify(
-    Old(State(app)): Old<State<AppState>>,
-    Old(ClientIp(ip)): Old<ClientIp>,
+    State(app): State<AppState>,
+    ClientIp(ip): ClientIp,
     request: Request,
 ) -> Reply {
     if !app.limiters.waitlist.allow(&app.db, ip).await {
@@ -294,8 +290,8 @@ pub async fn verify(
         (status = 413, body = Error), (status = 415, body = Error), (status = 422, body = Error),
         (status = 429, body = Error), (status = 500, body = Error)))]
 pub async fn set_name(
-    Old(State(app)): Old<State<AppState>>,
-    Old(ClientIp(ip)): Old<ClientIp>,
+    State(app): State<AppState>,
+    ClientIp(ip): ClientIp,
     request: Request,
 ) -> Reply {
     if !app.limiters.waitlist.allow(&app.db, ip).await {
@@ -348,7 +344,7 @@ fn clean_name(name: &str) -> Option<String> {
 /// The number of signups (verified or not), for the landing page. Cached in memory for 30 seconds.
 #[utoipa::path(get, path = "/waitlist/count", tag = "waitlist",
     responses((status = 200, body = Count), (status = 500, body = Error)))]
-pub async fn count(Old(State(app)): Old<State<AppState>>) -> Response {
+pub async fn count(State(app): State<AppState>) -> Response {
     match counted(&app).await {
         Ok(n) => Json(Count { count: n }).into_response(),
         Err(e) => internal(e, "waitlist count"),
@@ -426,9 +422,9 @@ pub(crate) async fn is_admin(app: &AppState, email: &str) -> bool {
     responses((status = 200, body = AdminWaitlist), (status = 401, body = Error),
         (status = 403, body = Error), (status = 422, body = Error), (status = 500, body = Error)))]
 pub async fn admin_list(
-    Old(State(app)): Old<State<AppState>>,
-    Old(CurrentUser(user, _)): Old<CurrentUser>,
-    Old(q): Old<Result<Query<AdminQuery>, QueryRejection>>,
+    State(app): State<AppState>,
+    CurrentUser(user, _): CurrentUser,
+    q: Result<Query<AdminQuery>, QueryRejection>,
 ) -> Response {
     if !is_admin(&app, &user.email).await {
         return error(StatusCode::FORBIDDEN, "forbidden").into_response();

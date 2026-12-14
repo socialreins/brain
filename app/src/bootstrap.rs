@@ -102,9 +102,7 @@ pub fn configure(state: AppState, config: &Config) -> ApplicationBuilder {
 /// The choice is made here, by one lookup, and not by an axum `Router` of the paths: a router in front
 /// of Laravel's would put the path parameters on the request a second time, and a handler's `Path`
 /// would then see twice as many.
-pub fn compose(laravel: Router, state: AppState) -> Router {
-    // The old extractors that handlers use (`bridge::Old`) read `AppState` from here.
-    let laravel = laravel.layer(axum::Extension(state));
+pub fn compose(laravel: Router) -> Router {
     let mut methods: BTreeMap<&str, Vec<Method>> = BTreeMap::new();
     for (method, path) in crate::routes::all() {
         methods
@@ -172,7 +170,7 @@ pub async fn front(state: AppState, config: &Config) -> Result<Router, String> {
     // The scheduler's rounds and the services called outside a request run in its scope.
     let _ = state.laravel.set(laravel.clone());
     Ok(crate::http::middleware::wrap::wrap(
-        compose(laravel.into_router(), state),
+        compose(laravel.into_router()),
         config,
     ))
 }

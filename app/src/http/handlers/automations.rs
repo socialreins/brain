@@ -1,10 +1,10 @@
 //! Automations of the current team: trigger, conditions and actions (see `crate::services::automations`).
 //! Members read them and their runs; owners and admins create, change, switch and delete them,
 //! as with inboxes and sets.
-use crate::bridge::{Old, OldBody};
 use crate::database::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement};
+use crate::http::extract::State;
 use axum::{
-    extract::{rejection::QueryRejection, Query, State},
+    extract::{rejection::QueryRejection, Query},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -325,7 +325,7 @@ async fn run_stats(
 /// The team's automations, oldest first, each with its run counts by status and last run.
 #[utoipa::path(get, path = "/automations", tag = "automations",
     responses((status = 200, body = [Automation]), (status = 401, body = Error)))]
-pub async fn list(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) -> Response {
+pub async fn list(State(app): State<AppState>, t: InTeam) -> Response {
     let found = async {
         let rows = AutomationRow::query()
             .filter(AutomationRow::team_id.eq(t.team.id))
@@ -360,9 +360,9 @@ pub async fn list(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) ->
     responses((status = 200, body = Automation), (status = 401, body = Error),
         (status = 404, body = Error)))]
 pub async fn show(
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Old(AutomationId(id)): Old<AutomationId>,
+    State(app): State<AppState>,
+    t: InTeam,
+    AutomationId(id): AutomationId,
 ) -> Response {
     let found = async {
         let Some(a) = find(t.team.id, id).await? else {
@@ -392,10 +392,10 @@ pub async fn show(
     responses((status = 201, body = Automation), (status = 401, body = Error),
         (status = 403, body = Error), (status = 409, body = Error), (status = 422, body = Error)))]
 pub async fn create(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    OldBody(Body(input)): OldBody<Body<AutomationInput>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    Body(input): Body<AutomationInput>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -490,11 +490,11 @@ async fn switch(team_id: Uuid, id: Uuid, active: bool) -> laravel::Result<Option
     responses((status = 200, body = Automation), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
 pub async fn update(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Old(AutomationId(id)): Old<AutomationId>,
-    OldBody(Body(input)): OldBody<Body<AutomationInput>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    AutomationId(id): AutomationId,
+    Body(input): Body<AutomationInput>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -626,10 +626,10 @@ async fn set_active(app: &AppState, t: &InTeam, id: Uuid, active: bool) -> Respo
     responses((status = 200, body = Automation), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error)))]
 pub async fn enable(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Old(AutomationId(id)): Old<AutomationId>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    AutomationId(id): AutomationId,
 ) -> Response {
     set_active(&app, &t, id, true).await
 }
@@ -641,10 +641,10 @@ pub async fn enable(
     responses((status = 200, body = Automation), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error)))]
 pub async fn disable(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Old(AutomationId(id)): Old<AutomationId>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    AutomationId(id): AutomationId,
 ) -> Response {
     set_active(&app, &t, id, false).await
 }
@@ -656,10 +656,10 @@ pub async fn disable(
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
 pub async fn destroy(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Old(AutomationId(id)): Old<AutomationId>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    AutomationId(id): AutomationId,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -685,10 +685,10 @@ pub async fn destroy(
     responses((status = 200, body = RunPage), (status = 401, body = Error),
         (status = 404, body = Error), (status = 422, body = Error)))]
 pub async fn runs(
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Old(AutomationId(id)): Old<AutomationId>,
-    Old(q): Old<Result<Query<RunQuery>, QueryRejection>>,
+    State(app): State<AppState>,
+    t: InTeam,
+    AutomationId(id): AutomationId,
+    q: Result<Query<RunQuery>, QueryRejection>,
 ) -> Response {
     let Ok(Query(q)) = q else {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
@@ -743,11 +743,11 @@ pub async fn runs(
     responses((status = 200, body = Run), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error)))]
 pub async fn retry(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Old(AutomationId(id)): Old<AutomationId>,
-    Old(RunId(run_id)): Old<RunId>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    AutomationId(id): AutomationId,
+    RunId(run_id): RunId,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -794,10 +794,10 @@ pub async fn retry(
     responses((status = 200, body = Outcome), (status = 401, body = Error),
         (status = 403, body = Error), (status = 422, body = Error), (status = 429, body = Error)))]
 pub async fn test(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    OldBody(Body(input)): OldBody<Body<TestInput>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    Body(input): Body<TestInput>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -887,9 +887,9 @@ pub async fn test(
     responses((status = 200, body = MissList), (status = 401, body = Error),
         (status = 404, body = Error)))]
 pub async fn misses(
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Old(AutomationId(id)): Old<AutomationId>,
+    State(app): State<AppState>,
+    t: InTeam,
+    AutomationId(id): AutomationId,
 ) -> Response {
     let found = async {
         if find(t.team.id, id).await?.is_none() {
@@ -911,11 +911,7 @@ pub async fn misses(
     params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 200, body = VerdictList), (status = 401, body = Error),
         (status = 404, body = Error)))]
-pub async fn item_verdicts(
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Old(ItemId(id)): Old<ItemId>,
-) -> Response {
+pub async fn item_verdicts(State(app): State<AppState>, t: InTeam, ItemId(id): ItemId) -> Response {
     let found = async {
         let item = InboxItem::of_team(t.team.id, id).await.map_err(db_err)?;
         if item.is_none() {
@@ -938,10 +934,10 @@ pub async fn item_verdicts(
     responses((status = 200, body = Estimate), (status = 401, body = Error),
         (status = 403, body = Error)))]
 pub async fn estimate(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    OldBody(Body(input)): OldBody<Body<AutomationInput>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    Body(input): Body<AutomationInput>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -970,7 +966,7 @@ pub async fn estimate(
 /// an account that is not `ready`.
 #[utoipa::path(get, path = "/automations/linkedin", tag = "automations",
     responses((status = 200, body = LinkedInStatus), (status = 401, body = Error)))]
-pub async fn linkedin(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) -> Response {
+pub async fn linkedin(State(app): State<AppState>, t: InTeam) -> Response {
     let found = SocialAccount::query()
         .filter(SocialAccount::team_id.eq(t.team.id))
         .filter(SocialAccount::provider.eq("linkedin"))

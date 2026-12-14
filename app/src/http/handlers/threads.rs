@@ -2,16 +2,12 @@
 //! `GET /connections/threads/redirect`, then `GET /connect/threads/callback` (path registered with
 //! Threads, fixed) swaps the code for a 60-day token, reads the profile and saves it as a
 //! `threads` account in that team's default set.
-use crate::bridge::Old;
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
-use axum::{
-    extract::{Query, State},
-    http::HeaderMap,
-    response::Response,
-};
+use axum::{extract::Query, http::HeaderMap, response::Response};
 use chrono::{Duration, Utc};
 use uuid::Uuid;
 
+use crate::http::extract::State;
 use crate::http::handlers::connections::{save_account, AccountColumn, NewAccount};
 use crate::http::handlers::{teams::InTeam, waitlist::Reply};
 use crate::services::connectors::bluesky::PostError;
@@ -23,10 +19,7 @@ const PROVIDER: &str = "threads";
 const REFRESH_LOCK: i64 = 0x0054_4852_4541_4453;
 
 /// `GET /connections/threads/redirect`: owners and admins of the current team only.
-pub async fn start(
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<Result<InTeam, Reply>>,
-) -> Response {
+pub async fn start(State(app): State<AppState>, t: Result<InTeam, Reply>) -> Response {
     let how = (PROVIDER, app.connectors.threads.configured());
     oauth::start(&app, t, how, |uri, state| {
         app.connectors.threads.authorize_url(uri, state)
@@ -37,7 +30,7 @@ pub async fn start(
 /// `GET /connect/threads/callback`: Threads sends the browser here with `code` and `state`, or
 /// with `error` when the user said no.
 pub async fn callback(
-    Old(State(app)): Old<State<AppState>>,
+    State(app): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<Callback>,
 ) -> Response {

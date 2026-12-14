@@ -5,14 +5,14 @@
 //! them and writes their notes and tags, as with inbox items; owners and admins delete one.
 //! `opted_out` keeps a contact out of broadcasts (`crate::services::broadcasts`). Like the inbox,
 //! these routes take a session only.
-use crate::bridge::{Old, OldBody};
+use crate::http::extract::State;
 use std::collections::HashSet;
 
 use crate::database::{
     ConnectionTrait, DbBackend, DbErr, QueryResult, Statement, TransactionTrait, Value,
 };
 use axum::{
-    extract::{rejection::QueryRejection, Query, State},
+    extract::{rejection::QueryRejection, Query},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -182,9 +182,9 @@ pub fn contacts_sql(team: Uuid, n: &Narrow<'_>, limit: u64) -> Statement {
     responses((status = 200, body = ContactPage), (status = 401, body = Error),
         (status = 422, body = Error)))]
 pub async fn list(
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Old(q): Old<Result<Query<ContactQuery>, QueryRejection>>,
+    State(app): State<AppState>,
+    t: InTeam,
+    q: Result<Query<ContactQuery>, QueryRejection>,
 ) -> Response {
     let bad = || reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
     let Ok(Query(q)) = q else {
@@ -250,11 +250,7 @@ pub async fn list(
 #[utoipa::path(get, path = "/contacts/{id}", tag = "contacts", params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 200, body = ContactDetail), (status = 401, body = Error),
         (status = 404, body = Error)))]
-pub async fn show(
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Old(ContactId(id)): Old<ContactId>,
-) -> Response {
+pub async fn show(State(app): State<AppState>, t: InTeam, ContactId(id): ContactId) -> Response {
     let found = async {
         let Some(contact) = find(&app.db, t.team.id, id).await? else {
             return Ok(None);
@@ -286,11 +282,11 @@ pub async fn show(
     responses((status = 200, body = Contact), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
 pub async fn change(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Old(ContactId(id)): Old<ContactId>,
-    OldBody(Body(input)): OldBody<Body<ContactChange>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    ContactId(id): ContactId,
+    Body(input): Body<ContactChange>,
 ) -> Response {
     // Opting someone back in widens who a broadcast reaches.
     if input.opted_out == Some(false) && !t.role.manages() {
@@ -351,10 +347,10 @@ pub async fn change(
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
 pub async fn destroy(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Old(ContactId(id)): Old<ContactId>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    ContactId(id): ContactId,
 ) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
@@ -371,7 +367,7 @@ pub async fn destroy(
 /// The tags the team's contacts have, the most used first, then by name.
 #[utoipa::path(get, path = "/contact-tags", tag = "contacts",
     responses((status = 200, body = [TagCount]), (status = 401, body = Error)))]
-pub async fn tags(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) -> Response {
+pub async fn tags(State(app): State<AppState>, t: InTeam) -> Response {
     let sql = "SELECT t.tag, count(*) AS count FROM contact_tags t \
                JOIN contacts c ON c.id = t.contact_id WHERE c.team_id = $1 \
                GROUP BY t.tag ORDER BY count DESC, t.tag";
@@ -577,10 +573,10 @@ async fn import_rows(
         (status = 402, body = Error), (status = 403, body = Error),
         (status = 422, body = Error), (status = 429, body = Error)))]
 pub async fn import(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    OldBody(Body(body)): OldBody<Body<ContactImport>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    Body(body): Body<ContactImport>,
 ) -> Response {
     if body.rows.len() > MAX_IMPORT {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "too_many_rows");

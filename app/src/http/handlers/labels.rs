@@ -7,14 +7,13 @@
 //! everywhere. Labels are a table of their own, so none of this writes to a post: a label made,
 //! renamed, recoloured or deleted changes no post's text, time or status, and a label on a
 //! post changes nothing about how it publishes.
-use crate::bridge::{Old, OldBody};
 use std::collections::HashMap;
 
 use crate::database::{
     ConnectionTrait, DbBackend, DbErr, QueryResult, Statement, TransactionTrait,
 };
 use axum::{
-    extract::{Path, State},
+    extract::Path,
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -22,6 +21,7 @@ use axum::{
 use serde_json::json;
 use uuid::Uuid;
 
+use crate::http::extract::State;
 use crate::http::handlers::api_tokens::{refuses_set_token, Actor};
 use crate::http::handlers::auth::{internal, Body};
 use crate::http::handlers::idempotency::IDEMPOTENCY;
@@ -145,7 +145,7 @@ pub(crate) async fn copy(db: &impl ConnectionTrait, from: Uuid, to: Uuid) -> Res
 #[utoipa::path(get, path = "/labels", tag = "labels",
     security(("session" = []), ("api_token" = [])),
     responses((status = 200, body = Vec<Label>), (status = 401, body = Error)))]
-pub async fn index(Old(State(app)): Old<State<AppState>>, Old(a): Old<Actor>) -> Response {
+pub async fn index(State(app): State<AppState>, a: Actor) -> Response {
     list_labels(&app, &a).await
 }
 
@@ -179,9 +179,9 @@ fn refuses_member(a: &Actor) -> Option<Response> {
     responses((status = 201, body = Label), (status = 401, body = Error),
         (status = 403, body = Error), (status = 409, body = Error), (status = 422, body = Error)))]
 pub async fn create(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    OldBody(Body(input)): OldBody<Body<LabelInput>>,
+    State(app): State<AppState>,
+    a: Actor,
+    Body(input): Body<LabelInput>,
 ) -> Response {
     if let Some(res) = refuses_member(&a) {
         return res;
@@ -245,10 +245,10 @@ pub async fn create(
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error)))]
 pub async fn update(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
+    State(app): State<AppState>,
+    a: Actor,
     Path(id): Path<Uuid>,
-    OldBody(Body(input)): OldBody<Body<LabelInput>>,
+    Body(input): Body<LabelInput>,
 ) -> Response {
     if let Some(res) = refuses_member(&a) {
         return res;
@@ -299,11 +299,7 @@ pub async fn update(
     params(("id" = Uuid, Path), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-pub async fn destroy(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Path(id): Path<Uuid>,
-) -> Response {
+pub async fn destroy(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>) -> Response {
     if let Some(res) = refuses_member(&a) {
         return res;
     }
@@ -329,10 +325,10 @@ pub async fn destroy(
     responses((status = 200, body = crate::http::resources::posts::Post), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
 pub async fn put_post_labels(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Old(PostId(id)): Old<PostId>,
-    OldBody(Body(input)): OldBody<Body<PostLabels>>,
+    State(app): State<AppState>,
+    a: Actor,
+    PostId(id): PostId,
+    Body(input): Body<PostLabels>,
 ) -> Response {
     let done = async {
         let txn = app.db.begin().await?;

@@ -74,7 +74,7 @@ async fn the_openapi_document_is_unchanged() {
     let (state, config) = state().await;
     let laravel = bootstrap::configure(state.clone(), &config).create();
     laravel.boot().await.expect("laravel boots");
-    let server = TestServer::new(bootstrap::compose(laravel.into_router(), state));
+    let server = TestServer::new(bootstrap::compose(laravel.into_router()));
     let res = server.get("/openapi.json").await;
     res.assert_status_ok();
     let doc: serde_json::Value = res.json();

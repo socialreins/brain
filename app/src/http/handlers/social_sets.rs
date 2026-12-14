@@ -3,12 +3,12 @@
 //! cannot be deleted; it can be renamed. A deleted set keeps its account links and can be
 //! restored for 30 days, then `scheduler` purges it. The list takes an API token too; a set token
 //! sees only its own set. Deleting a set revokes its set tokens for good.
-use crate::bridge::{Old, OldBody};
+use crate::http::extract::State;
 use std::collections::HashMap;
 
 use crate::database::{ConnectionTrait, DbErr};
 use axum::{
-    extract::{rejection::QueryRejection, Path, Query, State},
+    extract::{rejection::QueryRejection, Path, Query},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -107,9 +107,9 @@ async fn live_count_locked(team_id: Uuid) -> laravel::Result<u64> {
     responses((status = 200, body = [SocialSet]), (status = 401, body = Error),
         (status = 422, body = Error)))]
 pub async fn list(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Old(q): Old<Result<Query<ListQuery>, QueryRejection>>,
+    State(app): State<AppState>,
+    a: Actor,
+    q: Result<Query<ListQuery>, QueryRejection>,
 ) -> Response {
     let Ok(Query(q)) = q else {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
@@ -149,10 +149,10 @@ pub async fn list_sets(app: &AppState, a: &Actor, q: ListQuery) -> Response {
     responses((status = 201, body = SocialSet), (status = 401, body = Error),
         (status = 403, body = Error), (status = 409, body = Error), (status = 422, body = Error)))]
 pub async fn create(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    OldBody(Body(body)): OldBody<Body<SetName>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    Body(body): Body<SetName>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -192,11 +192,11 @@ pub async fn create(
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error)))]
 pub async fn rename(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
     Path(id): Path<Uuid>,
-    OldBody(Body(body)): OldBody<Body<SetName>>,
+    Body(body): Body<SetName>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
@@ -237,7 +237,7 @@ pub async fn rename(
     params(("id" = Uuid, Path)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error), (status = 409, body = Error)))]
-pub async fn destroy(Old(_): Old<FromWeb>, Old(t): Old<InTeam>, Path(id): Path<Uuid>) -> Response {
+pub async fn destroy(_: FromWeb, t: InTeam, Path(id): Path<Uuid>) -> Response {
     if !t.role.manages() {
         return forbidden();
     }
@@ -288,9 +288,9 @@ pub async fn destroy(Old(_): Old<FromWeb>, Old(t): Old<InTeam>, Path(id): Path<U
     responses((status = 200, body = SocialSet), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error)))]
 pub async fn restore(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
     Path(id): Path<Uuid>,
 ) -> Response {
     if !t.role.manages() {

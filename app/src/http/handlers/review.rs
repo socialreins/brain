@@ -11,14 +11,13 @@
 //! A client's answer is advice, not the team's approval (`posts.approval` is untouched): a member
 //! can make a link, so letting it approve would let a member release a post their team holds back
 //! for an owner or admin.
-use crate::bridge::{Old, OldBody};
 use std::collections::HashMap;
 
 use crate::database::{
     ConnectionTrait, DbBackend, DbErr, QueryResult, Statement, TransactionTrait,
 };
 use axum::{
-    extract::{Path, State},
+    extract::Path,
     http::{header, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -27,6 +26,7 @@ use chrono::{DateTime, Duration, FixedOffset, Utc};
 use socialreins_core::token;
 use uuid::Uuid;
 
+use crate::http::extract::State;
 use crate::http::handlers::api_tokens::{refuses_set_token, Actor};
 use crate::http::handlers::auth::{internal, Body};
 use crate::http::handlers::idempotency::IDEMPOTENCY;
@@ -179,9 +179,9 @@ pub(crate) async fn reviews_of(
     responses((status = 201, body = NewReviewLink), (status = 401, body = Error),
         (status = 403, body = Error), (status = 422, body = Error), (status = 429, body = Error)))]
 pub async fn create(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    OldBody(Body(input)): OldBody<Body<NewLinkInput>>,
+    State(app): State<AppState>,
+    a: Actor,
+    Body(input): Body<NewLinkInput>,
 ) -> Response {
     if let Some(res) = refuses_set_token(&a) {
         return res;
@@ -277,7 +277,7 @@ pub async fn create(
     security(("session" = []), ("api_token" = [])),
     responses((status = 200, body = Vec<ReviewLink>), (status = 401, body = Error),
         (status = 403, body = Error)))]
-pub async fn index(Old(State(app)): Old<State<AppState>>, Old(a): Old<Actor>) -> Response {
+pub async fn index(State(app): State<AppState>, a: Actor) -> Response {
     if let Some(res) = refuses_set_token(&a) {
         return res;
     }
@@ -293,11 +293,7 @@ pub async fn index(Old(State(app)): Old<State<AppState>>, Old(a): Old<Actor>) ->
     security(("session" = []), ("api_token" = [])), params(("id" = Uuid, Path)),
     responses((status = 200, body = ReviewLinkDetail), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error)))]
-pub async fn show(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Path(id): Path<Uuid>,
-) -> Response {
+pub async fn show(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>) -> Response {
     if let Some(res) = refuses_set_token(&a) {
         return res;
     }
@@ -350,11 +346,7 @@ pub async fn show(
         ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-pub async fn revoke(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Path(id): Path<Uuid>,
-) -> Response {
+pub async fn revoke(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>) -> Response {
     if let Some(res) = refuses_set_token(&a) {
         return res;
     }
@@ -418,8 +410,8 @@ async fn open_link(
             headers(("Cache-Control" = String, description = "`no-store`"))),
         (status = 404, body = Error), (status = 429, body = Error)))]
 pub async fn public(
-    Old(State(app)): Old<State<AppState>>,
-    Old(ClientIp(ip)): Old<ClientIp>,
+    State(app): State<AppState>,
+    ClientIp(ip): ClientIp,
     Path(secret): Path<String>,
 ) -> Response {
     if !app.limiters.review_read.allow(&app.db, ip).await {
@@ -522,10 +514,10 @@ pub async fn public(
     responses((status = 200, body = Decided), (status = 404, body = Error),
         (status = 409, body = Error), (status = 422, body = Error), (status = 429, body = Error)))]
 pub async fn decide(
-    Old(State(app)): Old<State<AppState>>,
-    Old(ClientIp(ip)): Old<ClientIp>,
+    State(app): State<AppState>,
+    ClientIp(ip): ClientIp,
     Path((secret, item)): Path<(String, Uuid)>,
-    OldBody(Body(input)): OldBody<Body<DecisionInput>>,
+    Body(input): Body<DecisionInput>,
 ) -> Response {
     private(decide_in(&app, ip, &secret, item, input).await)
 }

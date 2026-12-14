@@ -5,10 +5,10 @@
 //! stored, or deliberately skipped (`telegram_inbox::parse`), is answered `200`; a database
 //! failure is a `500`, so Telegram sends it again (storing is idempotent, and Telegram keeps an
 //! unconfirmed update for 24 hours). The automations run after the `200`.
-use crate::bridge::Old;
+use crate::http::extract::State;
 use axum::{
     body::Bytes,
-    extract::{Path, State},
+    extract::Path,
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
@@ -30,7 +30,7 @@ fn reply(status: StatusCode, code: &str) -> Response {
 /// `404` for an account that is not a Telegram account with its inbox on, `401` when the secret
 /// is not the one given to Telegram.
 pub async fn receive(
-    Old(State(app)): Old<State<AppState>>,
+    State(app): State<AppState>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
     body: Bytes,

@@ -1,16 +1,16 @@
 //! The current team's Slack and Discord alert channels (see `crate::services::chat`): owners and admins
 //! list, connect, change, test and remove them with a session. The channel's incoming webhook
 //! URL is sealed and never answered: the API shows its host and last 4 characters.
-use crate::bridge::{Old, OldBody};
 use crate::database::{ConnectionTrait, DbBackend, QueryResult, Statement};
 use axum::{
-    extract::{Path, State},
+    extract::Path,
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
 };
 use uuid::Uuid;
 
+use crate::http::extract::State;
 use crate::http::handlers::auth::{internal, Body, FromWeb};
 use crate::http::handlers::teams::InTeam;
 use crate::http::handlers::waitlist::error;
@@ -50,7 +50,7 @@ fn channel_json(r: &QueryResult) -> Result<ChatChannel, crate::database::DbErr> 
 #[utoipa::path(get, path = "/team/chat-channels", tag = "chat-channels",
     responses((status = 200, body = Vec<ChatChannel>), (status = 401, body = Error),
         (status = 403, body = Error)))]
-pub async fn list(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) -> Response {
+pub async fn list(State(app): State<AppState>, t: InTeam) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
@@ -90,10 +90,10 @@ pub async fn list(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) ->
     responses((status = 201, body = ChatChannel), (status = 401, body = Error),
         (status = 403, body = Error), (status = 409, body = Error), (status = 422, body = Error)))]
 pub async fn create(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    OldBody(Body(body)): OldBody<Body<NewChannel>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    Body(body): Body<NewChannel>,
 ) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
@@ -176,11 +176,11 @@ pub async fn create(
     responses((status = 200, body = ChatChannel), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
 pub async fn change(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
     Path(id): Path<Uuid>,
-    OldBody(Body(body)): OldBody<Body<ChannelPatch>>,
+    Body(body): Body<ChannelPatch>,
 ) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
@@ -219,9 +219,9 @@ pub async fn change(
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
 pub async fn destroy(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
     Path(id): Path<Uuid>,
 ) -> Response {
     if !t.role.manages() {
@@ -248,9 +248,9 @@ pub async fn destroy(
     responses((status = 200, body = ChannelTest), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 429, body = Error)))]
 pub async fn test(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
     Path(id): Path<Uuid>,
 ) -> Response {
     if !t.role.manages() {

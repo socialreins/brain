@@ -5,7 +5,6 @@
 //! (`api_tokens::refuses_set_token`); a read-only token only reads (the `Actor` extractor and
 //! `/mcp` refuse its writes). Each create runs under a per-team advisory lock, so the caps and
 //! the duplicate checks hold under concurrent calls.
-use crate::bridge::{Old, OldBody};
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement};
 use axum::{
     extract::{rejection::QueryRejection, Path, Query},
@@ -145,10 +144,7 @@ fn default_name(url: &str) -> String {
     security(("session" = []), ("api_token" = [])), params(MediaQuery),
     responses((status = 200, body = MediaPage), (status = 401, body = Error),
         (status = 403, body = Error), (status = 422, body = Error)))]
-pub async fn media_index(
-    Old(a): Old<Actor>,
-    Old(q): Old<Result<Query<MediaQuery>, QueryRejection>>,
-) -> Response {
+pub async fn media_index(a: Actor, q: Result<Query<MediaQuery>, QueryRejection>) -> Response {
     match q {
         Ok(Query(q)) => list_media(&a, q).await,
         Err(_) => reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query"),
@@ -203,10 +199,7 @@ pub async fn list_media(a: &Actor, q: MediaQuery) -> Response {
     params(("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 201, body = MediaItem), (status = 401, body = Error),
         (status = 403, body = Error), (status = 409, body = Error), (status = 422, body = Error)))]
-pub async fn media_create(
-    Old(a): Old<Actor>,
-    OldBody(Body(input)): OldBody<Body<MediaInput>>,
-) -> Response {
+pub async fn media_create(a: Actor, Body(input): Body<MediaInput>) -> Response {
     add_media(&a, input).await
 }
 
@@ -277,9 +270,9 @@ pub async fn add_media(a: &Actor, input: MediaInput) -> Response {
     responses((status = 200, body = MediaItem), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
 pub async fn media_rename(
-    Old(a): Old<Actor>,
+    a: Actor,
     Path(id): Path<Uuid>,
-    OldBody(Body(input)): OldBody<Body<MediaName>>,
+    Body(input): Body<MediaName>,
 ) -> Response {
     if let Some(res) = refuses_set_token(&a) {
         return res;
@@ -310,7 +303,7 @@ pub async fn media_rename(
     params(("id" = Uuid, Path), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-pub async fn media_destroy(Old(a): Old<Actor>, Path(id): Path<Uuid>) -> Response {
+pub async fn media_destroy(a: Actor, Path(id): Path<Uuid>) -> Response {
     if let Some(res) = refuses_set_token(&a) {
         return res;
     }
@@ -330,10 +323,7 @@ pub async fn media_destroy(Old(a): Old<Actor>, Path(id): Path<Uuid>) -> Response
     security(("session" = []), ("api_token" = [])), params(SnippetQuery),
     responses((status = 200, body = SnippetList), (status = 401, body = Error),
         (status = 403, body = Error), (status = 422, body = Error)))]
-pub async fn snippet_index(
-    Old(a): Old<Actor>,
-    Old(q): Old<Result<Query<SnippetQuery>, QueryRejection>>,
-) -> Response {
+pub async fn snippet_index(a: Actor, q: Result<Query<SnippetQuery>, QueryRejection>) -> Response {
     match q {
         Ok(Query(q)) => list_snippets(&a, q).await,
         Err(_) => reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query"),
@@ -395,10 +385,7 @@ fn name_taken_reply() -> Response {
     params(("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 201, body = Snippet), (status = 401, body = Error),
         (status = 403, body = Error), (status = 409, body = Error), (status = 422, body = Error)))]
-pub async fn snippet_create(
-    Old(a): Old<Actor>,
-    OldBody(Body(input)): OldBody<Body<SnippetInput>>,
-) -> Response {
+pub async fn snippet_create(a: Actor, Body(input): Body<SnippetInput>) -> Response {
     create_snippet(&a, input).await
 }
 
@@ -452,9 +439,9 @@ pub async fn create_snippet(a: &Actor, input: SnippetInput) -> Response {
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error)))]
 pub async fn snippet_update(
-    Old(a): Old<Actor>,
+    a: Actor,
     Path(id): Path<Uuid>,
-    OldBody(Body(input)): OldBody<Body<SnippetInput>>,
+    Body(input): Body<SnippetInput>,
 ) -> Response {
     update_snippet(&a, id, input).await
 }
@@ -503,7 +490,7 @@ pub async fn update_snippet(a: &Actor, id: Uuid, input: SnippetInput) -> Respons
     params(("id" = Uuid, Path), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-pub async fn snippet_destroy(Old(a): Old<Actor>, Path(id): Path<Uuid>) -> Response {
+pub async fn snippet_destroy(a: Actor, Path(id): Path<Uuid>) -> Response {
     delete_snippet(&a, id).await
 }
 

@@ -3,16 +3,16 @@
 //! person and team: a view is never shown to another member and another team's id is `404`, the
 //! same as one that does not exist. The page owns the meaning of `filters` (a map of short strings,
 //! its own query); brain checks only its shape and size.
-use crate::bridge::{Old, OldBody};
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait, Value};
 use axum::{
-    extract::{rejection::QueryRejection, Path, Query, State},
+    extract::{rejection::QueryRejection, Path, Query},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
 };
 use uuid::Uuid;
 
+use crate::http::extract::State;
 use crate::http::handlers::auth::{internal, Body, FromWeb};
 use crate::http::handlers::teams::InTeam;
 use crate::http::handlers::waitlist::error;
@@ -51,9 +51,9 @@ const COLS: &str = "id, scope, name, filters, is_default, created_at, updated_at
     responses((status = 200, body = [View]), (status = 401, body = Error),
         (status = 422, body = Error)))]
 pub async fn list(
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Old(q): Old<Result<Query<ViewQuery>, QueryRejection>>,
+    State(app): State<AppState>,
+    t: InTeam,
+    q: Result<Query<ViewQuery>, QueryRejection>,
 ) -> Response {
     let Ok(Query(q)) = q else {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
@@ -92,10 +92,10 @@ fn is_unique(e: &DbErr) -> bool {
     responses((status = 201, body = View), (status = 401, body = Error),
         (status = 409, body = Error), (status = 422, body = Error)))]
 pub async fn create(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    OldBody(Body(input)): OldBody<Body<ViewInput>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    Body(input): Body<ViewInput>,
 ) -> Response {
     let name = match input.validated() {
         Ok(name) => name,
@@ -174,11 +174,11 @@ pub async fn create(
     responses((status = 200, body = View), (status = 401, body = Error),
         (status = 404, body = Error), (status = 409, body = Error), (status = 422, body = Error)))]
 pub async fn update(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
     Path(id): Path<String>,
-    OldBody(Body(input)): OldBody<Body<ViewChange>>,
+    Body(input): Body<ViewChange>,
 ) -> Response {
     let Ok(id) = id.parse::<Uuid>() else {
         return reply(StatusCode::NOT_FOUND, "not_found");
@@ -252,9 +252,9 @@ pub async fn update(
     params(("id" = Uuid, Path, description = "The view's id.")),
     responses((status = 204), (status = 401, body = Error), (status = 404, body = Error)))]
 pub async fn destroy(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
     Path(id): Path<String>,
 ) -> Response {
     let Ok(id) = id.parse::<Uuid>() else {

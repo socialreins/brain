@@ -5,7 +5,6 @@
 //! bytes: `206` with `Content-Range`, or `416` for a range past the end.
 //!
 //! `GET /pictures/{name}` serves a kept picture (`picture` below), which is not temporary.
-use crate::bridge::Old;
 use std::ops::Range;
 
 use object_store::ObjectStoreExt;
@@ -13,11 +12,12 @@ use object_store::ObjectStoreExt;
 use crate::database::{ConnectionTrait, DbBackend, Statement};
 use axum::{
     body::Body,
-    extract::{Path, State},
+    extract::Path,
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 
+use crate::http::extract::State;
 use crate::state::AppState;
 
 use crate::services::media;
@@ -55,7 +55,7 @@ fn byte_range(header: Option<&str>, size: u64) -> Option<Result<Range<u64>, ()>>
 }
 
 pub async fn serve(
-    Old(State(app)): Old<State<AppState>>,
+    State(app): State<AppState>,
     Path(name): Path<String>,
     headers: HeaderMap,
 ) -> Response {
@@ -147,7 +147,7 @@ pub async fn serve(
 /// unguessable name. Small (`pictures::copy` shrinks it), so it is read whole; a name is written
 /// once and never changes, so it may be cached for good. A name whose file the store no longer
 /// has loses its record, and the next sync copies the picture again.
-pub async fn picture(Old(State(app)): Old<State<AppState>>, Path(name): Path<String>) -> Response {
+pub async fn picture(State(app): State<AppState>, Path(name): Path<String>) -> Response {
     let Some((key, content_type)) = crate::services::pictures::stored(&name) else {
         return StatusCode::NOT_FOUND.into_response();
     };

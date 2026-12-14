@@ -4,10 +4,10 @@
 //! it to `POST /auth/magic`, which uses it once and sets the session cookie, `GET /auth/me` returns the signed-in user, `PATCH /auth/me` renames them, `POST /auth/terms` records their
 //! agreement to the Terms of Service and the Privacy Policy (`TERMS_VERSION`), `POST /auth/logout` ends the session.
 //! Every sign-in gives a user without a team a personal one (see `teams::ensure_team`).
-use crate::bridge::{Old, OldBody};
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement};
+use crate::http::extract::State;
 use axum::{
-    extract::{Form, FromRequest, FromRequestParts, Path, Request, State},
+    extract::{Form, FromRequest, FromRequestParts, Path, Request},
     http::{header, request::Parts, HeaderMap, StatusCode},
     response::{Html, IntoResponse, Redirect, Response},
     Json,
@@ -61,8 +61,8 @@ pub fn internal(e: impl std::fmt::Display, what: &str) -> Response {
 /// `send_link`): the lookup, insert and mail all run after the reply, so neither the body nor
 /// the timing says whether an account exists.
 pub async fn request_link(
-    Old(State(app)): Old<State<AppState>>,
-    Old(ClientIp(ip)): Old<ClientIp>,
+    State(app): State<AppState>,
+    ClientIp(ip): ClientIp,
     req: Request,
 ) -> Response {
     if !app.limiters.magic_link.allow(&app.db, ip).await {
@@ -100,10 +100,10 @@ pub async fn request_link(
 /// action that needs a fresh sign-in (`reauth_required`). No body and no captcha: the session
 /// names the email. The same per-IP limit and live-link cap as `POST /auth/link`.
 pub async fn request_own_link(
-    Old(State(app)): Old<State<AppState>>,
-    Old(ClientIp(ip)): Old<ClientIp>,
-    Old(_): Old<FromWeb>,
-    Old(CurrentUser(user, _)): Old<CurrentUser>,
+    State(app): State<AppState>,
+    ClientIp(ip): ClientIp,
+    _: FromWeb,
+    CurrentUser(user, _): CurrentUser,
 ) -> Response {
     if !app.limiters.magic_link.allow(&app.db, ip).await {
         return error(StatusCode::TOO_MANY_REQUESTS, "rate_limited").into_response();
@@ -417,7 +417,7 @@ pub(crate) fn refused(app: &AppState, code: &str) -> Response {
 /// already signed in as someone else gets no button: a forwarded link must not silently replace
 /// the account in use.
 pub async fn confirm_page(
-    Old(State(app)): Old<State<AppState>>,
+    State(app): State<AppState>,
     headers: HeaderMap,
     Path(secret): Path<String>,
 ) -> Response {
@@ -519,8 +519,8 @@ fn magic_token(secret: &str) -> bool {
 /// in to an account of its choosing (login CSRF), and a browser already signed in as a different
 /// account is refused instead of switched.
 pub async fn redeem(
-    Old(State(app)): Old<State<AppState>>,
-    Old(ClientIp(ip)): Old<ClientIp>,
+    State(app): State<AppState>,
+    ClientIp(ip): ClientIp,
     headers: HeaderMap,
     Form(Redeem { token: secret }): Form<Redeem>,
 ) -> Response {
@@ -628,10 +628,11 @@ fn from_brain(app: &AppState, headers: &HeaderMap) -> bool {
 /// another site cannot drive a signed-in browser (CSRF) or sign it in (login CSRF).
 pub struct FromWeb;
 
-impl FromRequestParts<AppState> for FromWeb {
+impl<S: Send + Sync> FromRequestParts<S> for FromWeb {
     type Rejection = Reply;
 
-    async fn from_request_parts(parts: &mut Parts, app: &AppState) -> Result<Self, Reply> {
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Reply> {
+        let app = &crate::http::extract::app_of().await?;
         let sent = sent_origin(&parts.headers);
         if sent.is_some_and(|o| app.site.web_origins.iter().any(|w| w == o)) {
             Ok(Self)
@@ -729,10 +730,11 @@ impl CurrentUser {
     }
 }
 
-impl FromRequestParts<AppState> for CurrentUser {
+impl<S: Send + Sync> FromRequestParts<S> for CurrentUser {
     type Rejection = Reply;
 
-    async fn from_request_parts(parts: &mut Parts, app: &AppState) -> Result<Self, Reply> {
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Reply> {
+        let app = &crate::http::extract::app_of().await?;
         match signed_in(app, &parts.headers).await {
             Ok(Some(current)) => Ok(current),
             Ok(None) => Err(error(StatusCode::UNAUTHORIZED, "unauthorized")),
@@ -817,11 +819,7 @@ pub(crate) fn user_json(app: &AppState, user: &User) -> Json<serde_json::Value> 
 /// the web app's origins may send the header.
 ///
 /// The answer of `GET /auth/me`.
-pub async fn me(
-    Old(State(app)): Old<State<AppState>>,
-    headers: HeaderMap,
-    Old(t): Old<teams::InTeam>,
-) -> Response {
+pub async fn me(State(app): State<AppState>, headers: HeaderMap, t: teams::InTeam) -> Response {
     me_response(&app, &headers, &t).await
 }
 
@@ -850,10 +848,10 @@ async fn me_json(app: &AppState, user: &User, t: &teams::InTeam) -> Response {
     responses((status = 200, body = serde_json::Value, description = "As `GET /auth/me`"),
         (status = 401, body = Error), (status = 403, body = Error), (status = 422, body = Error)))]
 pub async fn rename(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<teams::InTeam>,
-    OldBody(Body(body)): OldBody<Body<NewName>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: teams::InTeam,
+    Body(body): Body<NewName>,
 ) -> Response {
     let user = &t.current.0;
     let Some(name) = team::name_up_to(&body.name, MAX_USER_NAME_CHARS) else {
@@ -882,10 +880,10 @@ pub async fn rename(
             description = "As `terms` in `GET /auth/me`"),
         (status = 401, body = Error), (status = 403, body = Error), (status = 422, body = Error)))]
 pub async fn accept_terms(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(CurrentUser(user, _)): Old<CurrentUser>,
-    OldBody(Body(body)): OldBody<Body<AcceptedTerms>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    CurrentUser(user, _): CurrentUser,
+    Body(body): Body<AcceptedTerms>,
 ) -> Response {
     if body.version != TERMS_VERSION {
         return error(StatusCode::UNPROCESSABLE_ENTITY, "stale_terms").into_response();
@@ -912,11 +910,7 @@ pub async fn accept_terms(
 }
 
 /// `POST /auth/logout`: only the web app's origins, so another site cannot sign a user out.
-pub async fn logout(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    headers: HeaderMap,
-) -> Response {
+pub async fn logout(_: FromWeb, State(app): State<AppState>, headers: HeaderMap) -> Response {
     if let Some(secret) = session_token(&headers) {
         let deleted = Session::query()
             .filter(Session::token_hash.eq(token::hash(secret)))

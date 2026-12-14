@@ -2,11 +2,10 @@
 //! repost, follow, mute, block, hide a reply, delete our reply, report. Confirmed in the body and
 //! logged. Members like, repost, follow and mute; owners and admins block, hide, delete a reply
 //! and report.
-use crate::bridge::{Old, OldBody};
 use crate::database::FromQueryResult;
 use crate::database::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
+use crate::http::extract::State;
 use axum::{
-    extract::State,
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -58,11 +57,7 @@ fn failed(e: &InboxError) -> Response {
     params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 200, body = Actions), (status = 401, body = crate::http::resources::waitlist::Error),
         (status = 404, body = crate::http::resources::waitlist::Error)))]
-pub async fn list(
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Old(ItemId(id)): Old<ItemId>,
-) -> Response {
+pub async fn list(State(app): State<AppState>, t: InTeam, ItemId(id): ItemId) -> Response {
     if !app.limiters.live.hit(&app.db, t.current.0.id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
@@ -127,11 +122,11 @@ pub async fn list(
         (status = 403, body = crate::http::resources::waitlist::Error), (status = 404, body = crate::http::resources::waitlist::Error),
         (status = 422, body = crate::http::resources::waitlist::Error), (status = 429, body = crate::http::resources::waitlist::Error)))]
 pub async fn act(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Old(ItemId(id)): Old<ItemId>,
-    OldBody(Body(input)): OldBody<Body<ActionInput>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    ItemId(id): ItemId,
+    Body(input): Body<ActionInput>,
 ) -> Response {
     if input.action.manages() && !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");

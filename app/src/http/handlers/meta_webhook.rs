@@ -4,17 +4,17 @@
 //! Messenger messages) and Instagram (`comments`, `messages`): the signature of the raw body is
 //! checked before anything is read, then the items are stored (`meta_inbox`) and the rest of
 //! the work (names, links, automations) runs after the `200`.
-use crate::bridge::Old;
 use std::collections::HashMap;
 
 use axum::{
     body::Bytes,
-    extract::{Query, State},
+    extract::Query,
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 use serde_json::Value;
 
+use crate::http::extract::State;
 use crate::http::handlers::auth::internal;
 use crate::http::handlers::waitlist::error;
 use crate::services::meta_inbox;
@@ -31,7 +31,7 @@ fn reply(status: StatusCode, code: &str) -> Response {
 /// `META_WEBHOOK_VERIFY_TOKEN` (or the one saved in the admin console) get `hub.challenge` back as plain text; `403` otherwise, `404`
 /// while neither is set.
 pub async fn verify(
-    Old(State(app)): Old<State<AppState>>,
+    State(app): State<AppState>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     let Some(token) = app.connectors.meta.verify_token() else {
@@ -58,11 +58,7 @@ static FOLLOW_UPS: std::sync::LazyLock<tokio::sync::Semaphore> =
 /// under `META_APP_SECRET` (`404` while Meta is not set up). A signed delivery is answered
 /// `200` once its items are stored, whatever it holds; a database failure is a `500`, so Meta
 /// sends it again (storing is idempotent).
-pub async fn receive(
-    Old(State(app)): Old<State<AppState>>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
+pub async fn receive(State(app): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
     if !app.connectors.meta.configured() {
         return reply(StatusCode::NOT_FOUND, "not_found");
     }

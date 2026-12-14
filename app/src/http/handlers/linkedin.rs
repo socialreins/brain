@@ -4,17 +4,13 @@
 //! profile and saves it as a `linkedin` account in that team's default set. A refresh token, which
 //! only partner apps get, is kept sealed in `meta`; without one the account shows as expired
 //! after its 60 days and the member signs in again.
-use crate::bridge::Old;
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
-use axum::{
-    extract::{Query, State},
-    http::HeaderMap,
-    response::Response,
-};
+use axum::{extract::Query, http::HeaderMap, response::Response};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{Duration, Utc};
 use uuid::Uuid;
 
+use crate::http::extract::State;
 use crate::http::handlers::connections::{save_account, AccountColumn, NewAccount};
 use crate::http::handlers::{teams::InTeam, waitlist::Reply};
 use crate::services::connectors::{bluesky::PostError, linkedin::Token};
@@ -26,10 +22,7 @@ const PROVIDER: &str = "linkedin";
 const REFRESH_LOCK: i64 = 0x004c_4b44_5245_4652;
 
 /// `GET /connections/linkedin/redirect`: owners and admins of the current team only.
-pub async fn start(
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<Result<InTeam, Reply>>,
-) -> Response {
+pub async fn start(State(app): State<AppState>, t: Result<InTeam, Reply>) -> Response {
     let how = (PROVIDER, app.connectors.linkedin.configured());
     oauth::start(&app, t, how, |uri, state| {
         app.connectors.linkedin.authorize_url(uri, state)
@@ -57,7 +50,7 @@ fn meta_of(app: &AppState, token: &Token) -> serde_json::Value {
 /// `GET /connect/linkedin/callback`: LinkedIn sends the browser here with `code` and `state`, or
 /// with `error` when the user said no.
 pub async fn callback(
-    Old(State(app)): Old<State<AppState>>,
+    State(app): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<Callback>,
 ) -> Response {

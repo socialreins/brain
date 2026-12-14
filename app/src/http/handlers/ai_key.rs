@@ -3,12 +3,12 @@
 //! source is `own` (`http::handlers::ai_settings`); saving one makes it so. Owners and admins set,
 //! test, read and delete it; it is sealed with the app cipher and never answered again, only
 //! its last 4 characters.
-use crate::bridge::{Old, OldBody};
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement};
-use axum::{extract::State, http::StatusCode, response::IntoResponse, response::Response, Json};
+use axum::{http::StatusCode, response::IntoResponse, response::Response, Json};
 use chrono::{DateTime, FixedOffset};
 use uuid::Uuid;
 
+use crate::http::extract::State;
 use crate::http::handlers::auth::{internal, Body, FromWeb};
 use crate::http::handlers::teams::InTeam;
 use crate::http::handlers::waitlist::error;
@@ -108,7 +108,7 @@ pub async fn shown(db: &impl ConnectionTrait, team: Uuid) -> Result<Option<AiKey
 #[utoipa::path(get, path = "/team/ai-key", tag = "billing",
     responses((status = 200, body = Option<AiKey>), (status = 401, body = Error),
         (status = 403, body = Error)))]
-pub async fn show(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) -> Response {
+pub async fn show(State(app): State<AppState>, t: InTeam) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
@@ -127,10 +127,10 @@ pub async fn show(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) ->
     responses((status = 200, body = AiKey), (status = 401, body = Error),
         (status = 403, body = Error), (status = 422, body = Error)))]
 pub async fn set(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    OldBody(Body(body)): OldBody<Body<AiKeyInput>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    Body(body): Body<AiKeyInput>,
 ) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
@@ -198,11 +198,7 @@ pub async fn set(
 #[utoipa::path(delete, path = "/team/ai-key", tag = "billing",
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-pub async fn destroy(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-) -> Response {
+pub async fn destroy(_: FromWeb, State(app): State<AppState>, t: InTeam) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
@@ -226,11 +222,7 @@ pub async fn destroy(
 #[utoipa::path(post, path = "/team/ai-key/test", tag = "billing",
     responses((status = 200, body = AiKeyTest), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 429, body = Error)))]
-pub async fn test(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-) -> Response {
+pub async fn test(_: FromWeb, State(app): State<AppState>, t: InTeam) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }

@@ -7,11 +7,9 @@
 //! then as long as a post of the team that may still publish names it: one not published yet,
 //! or published with a failed target to retry (`media::sweep`). Uploads belong to the team, not
 //! a set, so a set-scoped token is `403 team_token_required`.
-use crate::bridge::{Old, OldBody};
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
 use axum::{
     body::Body,
-    extract::State,
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -19,6 +17,7 @@ use axum::{
 use object_store::ObjectStoreExt;
 use uuid::Uuid;
 
+use crate::http::extract::State;
 use crate::http::handlers::api_tokens::{refuses_set_token, Actor};
 use crate::http::handlers::auth::internal;
 use crate::http::handlers::library::lock;
@@ -150,11 +149,7 @@ pub async fn release_pending(app: &AppState, id: Uuid) {
     responses((status = 201, body = Upload), (status = 401, body = Error),
         (status = 402, body = Error), (status = 403, body = Error), (status = 409, body = Error),
         (status = 413, body = Error), (status = 422, body = Error), (status = 429, body = Error)))]
-pub async fn create(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    OldBody(body): OldBody<Body>,
-) -> Response {
+pub async fn create(State(app): State<AppState>, a: Actor, body: Body) -> Response {
     if let Some(res) = refuses_set_token(&a) {
         return res;
     }

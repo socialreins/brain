@@ -2,9 +2,9 @@
 //! 10,000 units a day are shared by every team), so `PUT /connections/{id}/youtube-inbox` is where
 //! a team turns it on for one channel and sets how often it is read and how many units a day it
 //! may spend (`youtube_inbox`). Owners and admins change settings; every member can read them.
-use crate::bridge::{Old, OldBody};
+use crate::http::extract::State;
 use axum::{
-    extract::{Path, State},
+    extract::Path,
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -77,11 +77,7 @@ async fn account_of(team: Uuid, id: Uuid) -> Result<Option<SocialAccount>, crate
     security(("session" = []), ("api_token" = [])), params(("id" = Uuid, Path)),
     responses((status = 200, body = YouTubeInbox), (status = 401, body = Error),
         (status = 404, body = Error)))]
-pub async fn show(
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Path(id): Path<Uuid>,
-) -> Response {
+pub async fn show(State(app): State<AppState>, t: InTeam, Path(id): Path<Uuid>) -> Response {
     let found = async {
         let Some(account) = account_of(t.team.id, id).await? else {
             return Ok(None);
@@ -108,11 +104,11 @@ pub async fn show(
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error)))]
 pub async fn update(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
     Path(id): Path<Uuid>,
-    OldBody(Body(input)): OldBody<Body<YouTubeInboxInput>>,
+    Body(input): Body<YouTubeInboxInput>,
 ) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
@@ -158,9 +154,9 @@ pub async fn update(
     responses((status = 200, body = YouTubeInbox), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error)))]
 pub async fn resume(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
     Path(id): Path<Uuid>,
 ) -> Response {
     if !t.role.manages() {

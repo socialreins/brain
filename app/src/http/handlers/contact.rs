@@ -8,7 +8,6 @@ use axum::{
 use laravel::prelude::*;
 
 use crate::{
-    bridge::Old,
     http::{reply::error, request, requests::contact::NewMessage},
     state::AppState,
 };
@@ -23,11 +22,7 @@ use crate::services::turnstile;
         (status = 413, body = crate::http::resources::waitlist::Error), (status = 415, body = crate::http::resources::waitlist::Error),
         (status = 422, body = crate::http::resources::waitlist::Error), (status = 429, body = crate::http::resources::waitlist::Error),
         (status = 500, body = crate::http::resources::waitlist::Error), (status = 503, body = crate::http::resources::waitlist::Error)))]
-pub async fn send(
-    app: Inject<AppState>,
-    Old(ClientIp(ip)): Old<ClientIp>,
-    req: Request,
-) -> Response {
+pub async fn send(app: Inject<AppState>, ClientIp(ip): ClientIp, req: Request) -> Response {
     let Some(to) = app.site.contact_to.clone() else {
         return error(StatusCode::SERVICE_UNAVAILABLE, "contact_unavailable").into_response();
     };

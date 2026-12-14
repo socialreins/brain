@@ -11,11 +11,11 @@
 //! hand a secret out. Sessions ignore the header. A request this layer answers itself counts once against
 //! the token's rate limit, as the route would have. `GET /idempotency/{key}` answers what a key
 //! stored, for a caller that lost the response.
-use crate::bridge::Old;
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
+use crate::http::extract::State;
 use axum::{
     body::{to_bytes, Body},
-    extract::{Path, Request, State},
+    extract::{Path, Request},
     http::{header, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -307,11 +307,7 @@ async fn forget(app: &AppState, team: Uuid, key: &str) {
     security(("session" = []), ("api_token" = [])), params(("key" = String, Path)),
     responses((status = 200, body = Record), (status = 401, body = Error),
         (status = 404, body = Error)))]
-pub async fn lookup(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Path(key): Path<String>,
-) -> Response {
+pub async fn lookup(State(app): State<AppState>, a: Actor, Path(key): Path<String>) -> Response {
     let found = app
         .db
         .query_one_raw(sql(

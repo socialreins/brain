@@ -32,14 +32,13 @@
 //! skipped or failed is so tried again a day later. With billing on, Weekly needs a live
 //! plan and Daily the top plan (`plans.learn_daily`); a self-hosted install and a team on its
 //! own AI key pick freely (`allowed`).
-use crate::bridge::{Old, OldBody};
 use std::{sync::LazyLock, time::Duration};
 
 use crate::database::{
     ConnectionTrait, DatabaseConnection, DbBackend, DbErr, QueryResult, Statement, TransactionTrait,
 };
 use axum::{
-    extract::{Path, State},
+    extract::Path,
     http::{header, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -47,6 +46,7 @@ use axum::{
 use chrono::{DateTime, FixedOffset, Utc};
 use uuid::Uuid;
 
+use crate::http::extract::State;
 use crate::http::handlers::ai_settings::{row_of, Row};
 use crate::http::handlers::auth::{internal, Body, FromWeb};
 use crate::http::handlers::billing::plan_limit;
@@ -1185,7 +1185,7 @@ async fn learning_of(app: &AppState, team: Uuid, set: Option<Uuid>) -> Result<Le
 /// what a run costs, and the sets that have lines of their own. Every member.
 #[utoipa::path(get, path = "/team/ai/learning", tag = "billing",
     responses((status = 200, body = Learning), (status = 401, body = Error)))]
-pub async fn show_team(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) -> Response {
+pub async fn show_team(State(app): State<AppState>, t: InTeam) -> Response {
     match learning_of(&app, t.team.id, None).await {
         Ok(l) => Json(l).into_response(),
         Err(e) => internal(e, "reply learning read"),
@@ -1200,11 +1200,7 @@ pub async fn show_team(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam
     params(("id" = Uuid, Path)),
     responses((status = 200, body = Learning), (status = 401, body = Error),
         (status = 404, body = Error)))]
-pub async fn show_set(
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Path(id): Path<Uuid>,
-) -> Response {
+pub async fn show_set(State(app): State<AppState>, t: InTeam, Path(id): Path<Uuid>) -> Response {
     let found = async {
         if !reply_setup::live(&app.db, t.team.id, id).await? {
             return Ok(None);
@@ -1254,11 +1250,11 @@ async fn find(
     responses((status = 200, body = Learning), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
 pub async fn update_line(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
     Path(id): Path<Uuid>,
-    OldBody(Body(input)): OldBody<Body<LineInput>>,
+    Body(input): Body<LineInput>,
 ) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
@@ -1355,9 +1351,9 @@ async fn answer(app: &AppState, team: Uuid, set: Option<Uuid>) -> Response {
     responses((status = 200, body = Learning), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error)))]
 pub async fn destroy_line(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
     Path(id): Path<Uuid>,
 ) -> Response {
     if !t.role.manages() {
@@ -1392,9 +1388,9 @@ pub async fn destroy_line(
     responses((status = 200, body = MadeRule), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
 pub async fn make_rule(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
     Path(id): Path<Uuid>,
 ) -> Response {
     if !t.role.manages() {
@@ -1486,10 +1482,10 @@ pub async fn make_rule(
     responses((status = 200, body = Schedule), (status = 401, body = Error),
         (status = 402, body = Error), (status = 403, body = Error), (status = 422, body = Error)))]
 pub async fn update_schedule(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    OldBody(Body(input)): OldBody<Body<ScheduleInput>>,
+    _: FromWeb,
+    State(app): State<AppState>,
+    t: InTeam,
+    Body(input): Body<ScheduleInput>,
 ) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
@@ -1553,11 +1549,7 @@ pub async fn update_schedule(
     responses((status = 202, body = Learning), (status = 401, body = Error),
         (status = 403, body = Error), (status = 409, body = SetupNeeded),
         (status = 422, body = Error), (status = 429, body = Error)))]
-pub async fn run_now(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-) -> Response {
+pub async fn run_now(_: FromWeb, State(app): State<AppState>, t: InTeam) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
