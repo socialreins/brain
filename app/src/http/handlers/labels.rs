@@ -18,7 +18,6 @@ use axum::{
 };
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, QueryResult, Statement, TransactionTrait};
 use serde_json::json;
-use socialreins_core::team::name_up_to;
 use uuid::Uuid;
 
 use crate::http::handlers::api_tokens::{refuses_set_token, Actor};
@@ -38,11 +37,6 @@ use crate::state::AppState;
 const MAX_LABELS: i64 = 100;
 /// Most labels one post carries.
 pub const MAX_PER_POST: usize = 10;
-const MAX_NAME: usize = 30;
-/// The colours a label can have. Names, not values: the web app draws each in both themes.
-const COLORS: [&str; 8] = [
-    "gray", "red", "orange", "yellow", "green", "teal", "blue", "purple",
-];
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()
@@ -166,17 +160,6 @@ pub async fn list_labels(app: &AppState, a: &Actor) -> Response {
     }
 }
 
-/// The name and the colour of an input (`None`: not sent), or the field that is wrong.
-fn checked(input: LabelInput) -> Result<(String, Option<String>), &'static str> {
-    let Some(name) = name_up_to(&input.name, MAX_NAME) else {
-        return Err("name");
-    };
-    match input.color {
-        Some(c) if !COLORS.contains(&c.as_str()) => Err("color"),
-        c => Ok((name, c)),
-    }
-}
-
 /// Owners and admins, and a whole-team token; anyone else is `403`.
 fn refuses_member(a: &Actor) -> Option<Response> {
     if let Some(res) = refuses_set_token(a) {
@@ -201,9 +184,9 @@ pub async fn create(
     if let Some(res) = refuses_member(&a) {
         return res;
     }
-    let (name, color) = match checked(input) {
+    let (name, color) = match input.validated() {
         Ok(v) => v,
-        Err(field) => return invalid("invalid_label", field),
+        Err(invalid) => return invalid.into_response(),
     };
     let team = a.team.id;
     let done = async {
@@ -268,9 +251,9 @@ pub async fn update(
     if let Some(res) = refuses_member(&a) {
         return res;
     }
-    let (name, color) = match checked(input) {
+    let (name, color) = match input.validated() {
         Ok(v) => v,
-        Err(field) => return invalid("invalid_label", field),
+        Err(invalid) => return invalid.into_response(),
     };
     let team = a.team.id;
     let done = async {

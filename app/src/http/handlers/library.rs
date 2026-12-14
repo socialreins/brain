@@ -24,7 +24,7 @@ use crate::http::handlers::auth::{internal, Body};
 use crate::http::handlers::idempotency::IDEMPOTENCY;
 use crate::http::handlers::waitlist::{error, like};
 use crate::http::requests::library::{
-    MediaInput, MediaName, MediaQuery, SnippetInput, SnippetQuery,
+    kind_ok, MediaInput, MediaName, MediaQuery, SnippetInput, SnippetQuery,
 };
 use crate::http::resources::library::{MediaItem, MediaPage, Snippet, SnippetList};
 use crate::http::resources::waitlist::Error;
@@ -35,8 +35,6 @@ pub const MAX_MEDIA: u64 = 1000;
 /// Most snippets a team keeps, of all kinds.
 pub const MAX_SNIPPETS: u64 = 500;
 const MAX_MEDIA_NAME: usize = 100;
-const MAX_SNIPPET_NAME: usize = 80;
-const MAX_SNIPPET_BODY: usize = 5000;
 /// Longest `q`, in characters: a whole URL fits.
 const MAX_QUERY: usize = 2048;
 const PAGE: u64 = 50;
@@ -342,10 +340,6 @@ pub async fn snippet_index(
     }
 }
 
-fn kind_ok(kind: &str) -> bool {
-    matches!(kind, "caption" | "hashtags" | "reply")
-}
-
 /// The body of `GET /snippets`, shared with the MCP `list-snippets` tool.
 pub async fn list_snippets(a: &Actor, q: SnippetQuery) -> Response {
     if let Some(res) = refuses_set_token(a) {
@@ -371,20 +365,6 @@ pub async fn list_snippets(a: &Actor, q: SnippetQuery) -> Response {
         }
         Err(e) => internal(e, "snippet list"),
     }
-}
-
-/// A checked snippet: `(kind, name, body)`, or the field to name in `422 invalid_snippet`.
-fn checked(input: SnippetInput) -> Result<(String, String, String), &'static str> {
-    if !kind_ok(&input.kind) {
-        return Err("kind");
-    }
-    let Some(name) = name_up_to(&input.name, MAX_SNIPPET_NAME) else {
-        return Err("name");
-    };
-    if input.body.trim().is_empty() || input.body.chars().count() > MAX_SNIPPET_BODY {
-        return Err("body");
-    }
-    Ok((input.kind, name, input.body))
 }
 
 /// Whether another snippet of the team (not `except`) has this kind and name, ignoring case.
@@ -427,9 +407,9 @@ pub async fn create_snippet(a: &Actor, input: SnippetInput) -> Response {
     if let Some(res) = refuses_set_token(a) {
         return res;
     }
-    let (kind, name, body) = match checked(input) {
+    let (kind, name, body) = match input.validated() {
         Ok(s) => s,
-        Err(field) => return invalid("invalid_snippet", field),
+        Err(invalid) => return invalid.into_response(),
     };
     let team = a.team.id;
     let done = db::transaction(async |_| {
@@ -484,9 +464,9 @@ pub async fn update_snippet(a: &Actor, id: Uuid, input: SnippetInput) -> Respons
     if let Some(res) = refuses_set_token(a) {
         return res;
     }
-    let (kind, name, body) = match checked(input) {
+    let (kind, name, body) = match input.validated() {
         Ok(s) => s,
-        Err(field) => return invalid("invalid_snippet", field),
+        Err(invalid) => return invalid.into_response(),
     };
     let team = a.team.id;
     let done = db::transaction(async |_| {

@@ -16,40 +16,16 @@ use uuid::Uuid;
 use crate::http::handlers::auth::{internal, Body, FromWeb};
 use crate::http::handlers::teams::InTeam;
 use crate::http::handlers::waitlist::error;
-use crate::http::requests::views::{ViewChange, ViewInput, ViewQuery};
+use crate::http::requests::views::{ViewChange, ViewInput, ViewQuery, SCOPES};
 use crate::http::resources::views::View;
 use crate::http::resources::waitlist::Error;
 use crate::state::AppState;
 
 /// Most views a person keeps per team and page.
 const MAX_VIEWS: i64 = 20;
-const SCOPES: [&str; 2] = ["comments", "inbox"];
-const MAX_KEYS: usize = 24;
-const MAX_VALUE: usize = 600;
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()
-}
-
-fn name_ok(name: &str) -> Option<String> {
-    let name = name.trim();
-    (1..=60)
-        .contains(&name.chars().count())
-        .then(|| name.to_owned())
-}
-
-/// `filters` as an object of at most 24 keys (lower case letters and `_`) holding strings of at
-/// most 600 characters.
-fn filters_ok(v: &serde_json::Value) -> bool {
-    let Some(map) = v.as_object() else {
-        return false;
-    };
-    map.len() <= MAX_KEYS
-        && map.iter().all(|(k, v)| {
-            (1..=32).contains(&k.len())
-                && k.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
-                && v.as_str().is_some_and(|s| s.chars().count() <= MAX_VALUE)
-        })
 }
 
 fn view_of(r: &sea_orm::QueryResult) -> Result<View, DbErr> {
@@ -121,12 +97,9 @@ pub async fn create(
     Old(t): Old<InTeam>,
     OldBody(Body(input)): OldBody<Body<ViewInput>>,
 ) -> Response {
-    let (Some(name), true, true) = (
-        name_ok(&input.name),
-        SCOPES.contains(&input.scope.as_str()),
-        filters_ok(&input.filters),
-    ) else {
-        return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_view");
+    let name = match input.validated() {
+        Ok(name) => name,
+        Err(invalid) => return invalid.into_response(),
     };
     let made = async {
         let txn = app.db.begin().await?;
@@ -210,10 +183,10 @@ pub async fn update(
     let Ok(id) = id.parse::<Uuid>() else {
         return reply(StatusCode::NOT_FOUND, "not_found");
     };
-    let name = input.name.as_deref().map(name_ok);
-    if name == Some(None) || input.filters.as_ref().is_some_and(|f| !filters_ok(f)) {
-        return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_view");
-    }
+    let name = match input.validated() {
+        Ok(name) => name,
+        Err(invalid) => return invalid.into_response(),
+    };
     let saved = async {
         let txn = app.db.begin().await?;
         // The same lock as a save takes, so two changes of the default (or one and a save) cannot cross.
@@ -255,7 +228,7 @@ pub async fn update(
                 ),
                 vec![
                     id.into(),
-                    name.flatten().into(),
+                    name.into(),
                     input.filters.into(),
                     input.is_default.into(),
                 ],
