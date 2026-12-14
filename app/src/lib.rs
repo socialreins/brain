@@ -2,6 +2,7 @@ pub mod bootstrap;
 mod bridge;
 pub mod config;
 pub mod console;
+pub mod database;
 pub mod http;
 pub mod jobs;
 pub mod mail;
