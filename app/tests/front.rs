@@ -636,3 +636,37 @@ async fn unknown_paths_and_wrong_methods_answer_bare_404_and_405() {
     }
     assert!(checked > 200, "only {checked} wrong methods checked");
 }
+
+/// Work that is not a request (a scheduler round, a test that calls a service) runs in the
+/// application's scope through `AppState::within`, so the Laravel models work in it.
+#[tokio::test]
+async fn work_outside_a_request_runs_in_the_application_scope() {
+    use laravel::context::Context;
+
+    let config = Config::from_env().expect("test config");
+    let db = connect_when_ready(&config, Duration::from_secs(30), Duration::from_secs(1))
+        .await
+        .expect("database");
+    let state = AppState::new(db, &config);
+    // Before the application is built there is no scope, and the work runs as it is.
+    assert!(state.within(async { Context::current().is_none() }).await);
+    bootstrap::front(state.clone(), &config)
+        .await
+        .expect("front builds");
+    assert!(Context::current().is_none());
+    let (inside, rows) = state
+        .within(async {
+            (
+                Context::current().is_some(),
+                app::models::MediaLibraryItem::query().count().await,
+            )
+        })
+        .await;
+    assert!(inside, "no context inside `within`");
+    assert!(rows.is_ok(), "a model query failed in the scope");
+    // Inside a scope `within` keeps the caller's context.
+    let nested = state
+        .within(async { state.within(async { Context::current().is_some() }).await })
+        .await;
+    assert!(nested);
+}

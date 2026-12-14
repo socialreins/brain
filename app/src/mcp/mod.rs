@@ -357,11 +357,11 @@ async fn run(app: &AppState, a: &Actor, name: &str, v: Value) -> Option<Response
             None => invalid("invalid_body"),
         },
         "list-media" => match args(v) {
-            Some(q) => library::list_media(app, a, q).await,
+            Some(q) => library::list_media(a, q).await,
             None => invalid("invalid_query"),
         },
         "add-media" => match args(v) {
-            Some(m) => library::add_media(app, a, m).await,
+            Some(m) => library::add_media(a, m).await,
             None => invalid("invalid_body"),
         },
         "list-labels" => labels::list_labels(app, a).await,

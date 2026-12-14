@@ -12,10 +12,11 @@ use axum::{
 };
 use chrono::{DateTime, Datelike, Duration, NaiveTime, TimeZone, Utc};
 use chrono_tz::Tz;
+use laravel::db;
 use schemars::JsonSchema;
 use sea_orm::{
-    sea_query::OnConflict, ActiveValue::Set, ColumnTrait, ConnectionTrait, DbBackend, DbErr,
-    EntityTrait, QueryFilter, QuerySelect, Statement,
+    ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter, QuerySelect,
+    Statement,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -28,7 +29,7 @@ use crate::http::requests::queue::QueueInput;
 use crate::http::resources::queue::Queue;
 use crate::http::resources::waitlist::Error;
 use crate::{
-    models::{posts, queue_schedules, social_sets},
+    models::{db_err, posts, social_sets, QueueSchedule},
     state::AppState,
 };
 
@@ -125,11 +126,11 @@ async fn taken(
     Ok(times.into_iter().flatten().map(|t| t.to_utc()).collect())
 }
 
-fn stored_slots(row: &queue_schedules::Model) -> Vec<i32> {
+fn stored_slots(row: &QueueSchedule) -> Vec<i32> {
     serde_json::from_value(row.slots.clone()).unwrap_or_default()
 }
 
-fn stored_secondary(row: &queue_schedules::Model) -> HashSet<i32> {
+fn stored_secondary(row: &QueueSchedule) -> HashSet<i32> {
     serde_json::from_value(row.secondary.clone()).unwrap_or_default()
 }
 
@@ -148,8 +149,8 @@ fn of_kind(slots: &[i32], secondary: &HashSet<i32>, kind: Option<SlotKind>) -> V
 
 type Stored = (Tz, Vec<i32>, HashSet<i32>);
 
-async fn schedule(db: &impl ConnectionTrait, set: Uuid) -> Result<Option<Stored>, DbErr> {
-    let row = queue_schedules::Entity::find_by_id(set).one(db).await?;
+async fn schedule(set: Uuid) -> Result<Option<Stored>, DbErr> {
+    let row = QueueSchedule::find(set).await.map_err(db_err)?;
     Ok(row.and_then(|r| {
         Some((
             r.time_zone.parse().ok()?,
@@ -160,12 +161,8 @@ async fn schedule(db: &impl ConnectionTrait, set: Uuid) -> Result<Option<Stored>
 }
 
 /// Whether the set's queue has a slot, of `kind` or of either.
-pub(crate) async fn has_slots(
-    db: &impl ConnectionTrait,
-    set: Uuid,
-    kind: Option<SlotKind>,
-) -> Result<bool, DbErr> {
-    Ok(schedule(db, set)
+pub(crate) async fn has_slots(set: Uuid, kind: Option<SlotKind>) -> Result<bool, DbErr> {
+    Ok(schedule(set)
         .await?
         .is_some_and(|(_, s, sec)| !of_kind(&s, &sec, kind).is_empty()))
 }
@@ -186,7 +183,7 @@ pub(crate) async fn pick(
         [key.into()],
     ))
     .await?;
-    let Some((tz, slots, secondary)) = schedule(txn, set).await? else {
+    let Some((tz, slots, secondary)) = schedule(set).await? else {
         return Ok(None);
     };
     let now = Utc::now();
@@ -209,7 +206,7 @@ async fn set_of(app: &AppState, a: &Actor, id: Uuid) -> Result<bool, DbErr> {
 }
 
 async fn queue_json(db: &impl ConnectionTrait, set: Uuid) -> Result<Queue, DbErr> {
-    let row = queue_schedules::Entity::find_by_id(set).one(db).await?;
+    let row = QueueSchedule::find(set).await.map_err(db_err)?;
     let (zone, slots, secondary) = match &row {
         Some(r) => (r.time_zone.clone(), stored_slots(r), stored_secondary(r)),
         None => ("UTC".to_owned(), Vec::new(), HashSet::new()),
@@ -329,26 +326,17 @@ pub async fn set_queue(app: &AppState, a: &Actor, id: Uuid, input: QueueInput) -
         if !set_of(app, a, id).await? {
             return Ok(reply(StatusCode::NOT_FOUND, "not_found"));
         }
-        let row = queue_schedules::ActiveModel {
-            social_set_id: Set(id),
-            team_id: Set(a.team.id),
-            time_zone: Set(zone),
-            slots: Set(serde_json::json!(slots)),
-            secondary: Set(serde_json::json!(secondary)),
-            updated_at: Set(Utc::now().fixed_offset()),
-        };
-        let upsert = OnConflict::column(queue_schedules::Column::SocialSetId)
-            .update_columns([
-                queue_schedules::Column::TimeZone,
-                queue_schedules::Column::Slots,
-                queue_schedules::Column::Secondary,
-                queue_schedules::Column::UpdatedAt,
-            ])
-            .to_owned();
-        queue_schedules::Entity::insert(row)
-            .on_conflict(upsert)
-            .exec_without_returning(&app.db)
-            .await?;
+        let team = a.team.id;
+        let (slots, secondary) = (serde_json::json!(slots), serde_json::json!(secondary));
+        db::query!(
+            "INSERT INTO queue_schedules (social_set_id, team_id, time_zone, slots, secondary, updated_at) \
+             VALUES ({id}, {team}, {zone}, {slots}, {secondary}, now()) \
+             ON CONFLICT (social_set_id) DO UPDATE SET time_zone = EXCLUDED.time_zone, \
+             slots = EXCLUDED.slots, secondary = EXCLUDED.secondary, updated_at = EXCLUDED.updated_at"
+        )
+        .insert()
+        .await
+        .map_err(db_err)?;
         Ok::<_, DbErr>(Json(queue_json(&app.db, id).await?).into_response())
     };
     saved.await.unwrap_or_else(|e| internal(e, "queue save"))

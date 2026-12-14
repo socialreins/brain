@@ -1601,7 +1601,7 @@ pub async fn create_post(
             }
             Err(res) => return Ok(res),
         };
-        if queued && !queue::has_slots(&app.db, set, queue_slot).await? {
+        if queued && !queue::has_slots(set, queue_slot).await? {
             return Ok(queue_empty());
         }
         let mut checks = examine(app, a, set, vec![input], validate_only).await?;
@@ -1808,7 +1808,7 @@ pub(crate) async fn create_group_guarded(
             Ok(set) => set,
             Err(res) => return Ok(stop(res).await),
         };
-        if input.queue && !queue::has_slots(&app.db, set, input.queue_slot).await? {
+        if input.queue && !queue::has_slots(set, input.queue_slot).await? {
             return Ok(queue_empty());
         }
         let chosen = match input.account_ids.as_ref().filter(|ids| !ids.is_empty()) {

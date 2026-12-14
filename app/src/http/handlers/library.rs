@@ -7,17 +7,14 @@
 //! the duplicate checks hold under concurrent calls.
 use crate::bridge::{Old, OldBody};
 use axum::{
-    extract::{rejection::QueryRejection, Path, Query, State},
+    extract::{rejection::QueryRejection, Path, Query},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
 };
 use laravel::db;
 use laravel::model::{create, update};
-use sea_orm::{
-    ActiveValue::Set, ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, PaginatorTrait,
-    QueryFilter, Statement, TransactionTrait, Value,
-};
+use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
 use serde_json::json;
 use socialreins_core::{post::https_url, team::name_up_to};
 use uuid::Uuid;
@@ -31,10 +28,7 @@ use crate::http::requests::library::{
 };
 use crate::http::resources::library::{MediaItem, MediaPage, Snippet, SnippetList};
 use crate::http::resources::waitlist::Error;
-use crate::{
-    models::{chrono_of, media_library, Snippet as SnippetRow},
-    state::AppState,
-};
+use crate::models::{chrono_of, db_err, MediaLibraryItem, Snippet as SnippetRow};
 
 /// Most media items a team keeps.
 pub const MAX_MEDIA: u64 = 1000;
@@ -62,12 +56,12 @@ fn invalid(code: &str, field: &str) -> Response {
     (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
 }
 
-fn media_json(m: media_library::Model) -> MediaItem {
+fn media_json(m: MediaLibraryItem) -> MediaItem {
     MediaItem {
         id: m.id,
         url: m.url,
         name: m.name,
-        created_at: m.created_at,
+        created_at: chrono_of(m.created_at),
         created_by: m.created_by,
     }
 }
@@ -154,18 +148,17 @@ fn default_name(url: &str) -> String {
     responses((status = 200, body = MediaPage), (status = 401, body = Error),
         (status = 403, body = Error), (status = 422, body = Error)))]
 pub async fn media_index(
-    Old(State(app)): Old<State<AppState>>,
     Old(a): Old<Actor>,
     Old(q): Old<Result<Query<MediaQuery>, QueryRejection>>,
 ) -> Response {
     match q {
-        Ok(Query(q)) => list_media(&app, &a, q).await,
+        Ok(Query(q)) => list_media(&a, q).await,
         Err(_) => reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query"),
     }
 }
 
 /// The body of `GET /media-library`, shared with the MCP `list-media` tool.
-pub async fn list_media(app: &AppState, a: &Actor, q: MediaQuery) -> Response {
+pub async fn list_media(a: &Actor, q: MediaQuery) -> Response {
     if let Some(res) = refuses_set_token(a) {
         return res;
     }
@@ -174,30 +167,23 @@ pub async fn list_media(app: &AppState, a: &Actor, q: MediaQuery) -> Response {
     if !(1..=MAX_PAGE).contains(&limit) || search.is_some_and(|s| s.chars().count() > MAX_QUERY) {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
     }
-    let mut values: Vec<Value> = vec![a.team.id.into()];
-    let mut sql = String::from("SELECT m.* FROM media_library m WHERE m.team_id = $1");
+    let team = a.team.id;
+    let mut list = MediaLibraryItem::query().filter(MediaLibraryItem::team_id.eq(team));
     if let Some(s) = search {
-        values.push(like(s).into());
-        let p = values.len();
-        sql += &format!(" AND (m.name ILIKE ${p} OR m.url ILIKE ${p})");
+        let pattern = like(s);
+        list = list.filter(db::raw!("(name ILIKE {pattern} OR url ILIKE {pattern})"));
     }
     if let Some(c) = q.cursor {
-        values.push(c.into());
-        let p = values.len();
-        sql += &format!(
-            " AND (m.created_at, m.id) < \
-             (SELECT c.created_at, c.id FROM media_library c WHERE c.id = ${p} AND c.team_id = $1)"
-        );
+        list = list.filter(db::raw!(
+            "(created_at, id) < (SELECT c.created_at, c.id FROM media_library c \
+             WHERE c.id = {c} AND c.team_id = {team})"
+        ));
     }
-    values.push(((limit + 1) as i64).into());
-    sql += &format!(
-        " ORDER BY m.created_at DESC, m.id DESC LIMIT ${}",
-        values.len()
-    );
-    let stmt = Statement::from_sql_and_values(DbBackend::Postgres, sql, values);
-    match media_library::Entity::find()
-        .from_raw_sql(stmt)
-        .all(&app.db)
+    match list
+        .order_by(MediaLibraryItem::created_at.desc())
+        .order_by(MediaLibraryItem::id.desc())
+        .limit(limit + 1)
+        .get()
         .await
     {
         Ok(mut rows) => {
@@ -207,7 +193,7 @@ pub async fn list_media(app: &AppState, a: &Actor, q: MediaQuery) -> Response {
             let items = rows.into_iter().map(media_json).collect();
             Json(MediaPage { items, next_cursor }).into_response()
         }
-        Err(e) => internal(e, "media list"),
+        Err(e) => internal(db_err(e), "media list"),
     }
 }
 
@@ -220,15 +206,14 @@ pub async fn list_media(app: &AppState, a: &Actor, q: MediaQuery) -> Response {
     responses((status = 201, body = MediaItem), (status = 401, body = Error),
         (status = 403, body = Error), (status = 409, body = Error), (status = 422, body = Error)))]
 pub async fn media_create(
-    Old(State(app)): Old<State<AppState>>,
     Old(a): Old<Actor>,
     OldBody(Body(input)): OldBody<Body<MediaInput>>,
 ) -> Response {
-    add_media(&app, &a, input).await
+    add_media(&a, input).await
 }
 
 /// The body of `POST /media-library`, shared with the MCP `add-media` tool.
-pub async fn add_media(app: &AppState, a: &Actor, input: MediaInput) -> Response {
+pub async fn add_media(a: &Actor, input: MediaInput) -> Response {
     if let Some(res) = refuses_set_token(a) {
         return res;
     }
@@ -248,44 +233,42 @@ pub async fn add_media(app: &AppState, a: &Actor, input: MediaInput) -> Response
         },
     };
     let team = a.team.id;
-    let done = async {
-        let txn = app.db.begin().await?;
-        lock(&txn, "media_library", team).await?;
-        let mine = media_library::Column::TeamId.eq(team);
-        let existing = media_library::Entity::find()
-            .filter(mine.clone())
-            .filter(media_library::Column::Url.eq(input.url.as_str()))
-            .one(&txn)
+    let url = input.url;
+    let done = db::transaction(async |_| {
+        lock_team("media_library", team).await?;
+        let existing = MediaLibraryItem::query()
+            .filter(MediaLibraryItem::team_id.eq(team) & MediaLibraryItem::url.eq(url.as_str()))
+            .first()
             .await?;
         if let Some(m) = existing {
             let body = json!({"error": "already_in_library", "id": m.id});
             return Ok(Err((StatusCode::CONFLICT, Json(body)).into_response()));
         }
-        let count = media_library::Entity::find()
-            .filter(mine)
-            .count(&txn)
+        let count = MediaLibraryItem::query()
+            .filter(MediaLibraryItem::team_id.eq(team))
+            .count()
             .await?;
         if count >= MAX_MEDIA {
             return Ok(Err(reply(StatusCode::UNPROCESSABLE_ENTITY, "library_full")));
         }
-        let row = media_library::ActiveModel {
-            id: Set(Uuid::now_v7()),
-            team_id: Set(team),
-            url: Set(input.url),
-            name: Set(name),
-            created_by: Set(a.user_id),
-            ..Default::default()
-        };
-        let m = media_library::Entity::insert(row)
-            .exec_with_returning(&txn)
-            .await?;
-        txn.commit().await?;
-        Ok::<_, DbErr>(Ok(m))
-    };
+        let id = Uuid::now_v7();
+        create!(MediaLibraryItem {
+            id,
+            team_id: team,
+            url,
+            name,
+            created_by: a.user_id,
+        })
+        .await?;
+        match MediaLibraryItem::find(id).await? {
+            Some(m) => Ok(Ok(m)),
+            None => Ok(Err(not_found())),
+        }
+    });
     match done.await {
         Ok(Ok(m)) => (StatusCode::CREATED, Json(media_json(m))).into_response(),
         Ok(Err(res)) => res,
-        Err(e) => internal(e, "media insert"),
+        Err(e) => internal(db_err(e), "media insert"),
     }
 }
 
@@ -296,7 +279,6 @@ pub async fn add_media(app: &AppState, a: &Actor, input: MediaInput) -> Response
     responses((status = 200, body = MediaItem), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
 pub async fn media_rename(
-    Old(State(app)): Old<State<AppState>>,
     Old(a): Old<Actor>,
     Path(id): Path<Uuid>,
     OldBody(Body(input)): OldBody<Body<MediaName>>,
@@ -307,16 +289,20 @@ pub async fn media_rename(
     let Some(name) = name_up_to(&input.name, MAX_MEDIA_NAME) else {
         return invalid("invalid_media", "name");
     };
-    let done = media_library::Entity::update_many()
-        .col_expr(media_library::Column::Name, name.into())
-        .filter(media_library::Column::Id.eq(id))
-        .filter(media_library::Column::TeamId.eq(a.team.id))
-        .exec_with_returning(&app.db)
-        .await;
-    match done.map(|rows| rows.into_iter().next()) {
+    let team = a.team.id;
+    let done = async {
+        let renamed = update!(MediaLibraryItem::query()
+            .filter(MediaLibraryItem::id.eq(id) & MediaLibraryItem::team_id.eq(team)) { name })
+        .await?;
+        if renamed == 0 {
+            return Ok(None);
+        }
+        MediaLibraryItem::find(id).await
+    };
+    match done.await {
         Ok(Some(m)) => Json(media_json(m)).into_response(),
         Ok(None) => not_found(),
-        Err(e) => internal(e, "media rename"),
+        Err(e) => internal(db_err(e), "media rename"),
     }
 }
 
@@ -326,23 +312,18 @@ pub async fn media_rename(
     params(("id" = Uuid, Path), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-pub async fn media_destroy(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Path(id): Path<Uuid>,
-) -> Response {
+pub async fn media_destroy(Old(a): Old<Actor>, Path(id): Path<Uuid>) -> Response {
     if let Some(res) = refuses_set_token(&a) {
         return res;
     }
-    let done = media_library::Entity::delete_many()
-        .filter(media_library::Column::Id.eq(id))
-        .filter(media_library::Column::TeamId.eq(a.team.id))
-        .exec(&app.db)
+    let done = MediaLibraryItem::query()
+        .filter(MediaLibraryItem::id.eq(id) & MediaLibraryItem::team_id.eq(a.team.id))
+        .delete()
         .await;
     match done {
-        Ok(r) if r.rows_affected > 0 => StatusCode::NO_CONTENT.into_response(),
+        Ok(n) if n > 0 => StatusCode::NO_CONTENT.into_response(),
         Ok(_) => not_found(),
-        Err(e) => internal(e, "media delete"),
+        Err(e) => internal(db_err(e), "media delete"),
     }
 }
 

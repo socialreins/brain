@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use crate::{
     http::handlers::posts::{live_posts, MAX_POSTS},
-    models::{posts, queue_schedules},
+    models::{db_err, posts, QueueSchedule},
 };
 
 use crate::mail::post_mail;
@@ -155,8 +155,8 @@ fn on_clock(zone: Tz, local: NaiveDateTime) -> Option<DateTime<Utc>> {
 }
 
 /// The set's queue time zone, UTC without one (or with one chrono-tz does not know).
-async fn zone(txn: &DatabaseTransaction, set: Uuid) -> Result<Tz, DbErr> {
-    let row = queue_schedules::Entity::find_by_id(set).one(txn).await?;
+async fn zone(set: Uuid) -> Result<Tz, DbErr> {
+    let row = QueueSchedule::find(set).await.map_err(db_err)?;
     Ok(row
         .and_then(|r| r.time_zone.parse().ok())
         .unwrap_or(Tz::UTC))
@@ -217,7 +217,7 @@ async fn copy(
         .map_err(|e| DbErr::Custom(format!("stored repeat rule: {e}")))?;
     // TikTok wants a person to confirm every post.
     let next = from.or(p.scheduled_at).filter(|_| p.platform != "tiktok");
-    let zone = zone(txn, p.social_set_id).await?;
+    let zone = zone(p.social_set_id).await?;
     let Some((at, rule)) = next.and_then(|at| rule.next(at.to_utc(), now, zone)) else {
         return Ok(());
     };

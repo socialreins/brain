@@ -168,6 +168,8 @@ pub async fn front(state: AppState, config: &Config) -> Result<Router, String> {
         .boot()
         .await
         .map_err(|e| format!("laravel did not boot: {e}"))?;
+    // The scheduler's rounds and the services called outside a request run in its scope.
+    let _ = state.laravel.set(laravel.clone());
     Ok(crate::http::middleware::wrap::wrap(
         compose(laravel.into_router(), state),
         config,

@@ -12,6 +12,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use laravel::db;
 use sea_orm::{
     ColumnTrait, Condition, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter,
     QueryOrder, Statement,
@@ -31,7 +32,7 @@ use crate::http::resources::pages::{Page, PageLink, PublicPage};
 use crate::http::resources::waitlist::Error;
 use crate::services::rate_limit::ClientIp;
 use crate::{
-    models::{post_pages, post_targets, posts, teams},
+    models::{db_err, post_targets, posts, teams, PostPage},
     state::AppState,
 };
 
@@ -74,13 +75,16 @@ async fn published(
 pub(crate) async fn live(
     db: &impl ConnectionTrait,
     code: String,
-) -> Result<Option<(post_pages::Model, teams::Model, Vec<posts::Model>)>, DbErr> {
-    let page = post_pages::Entity::find()
-        .filter(post_pages::Column::Code.eq(code))
-        .filter(post_pages::Column::Enabled.eq(true))
-        .filter(post_pages::Column::TakenDownAt.is_null())
-        .one(db)
-        .await?;
+) -> Result<Option<(PostPage, teams::Model, Vec<posts::Model>)>, DbErr> {
+    let page = PostPage::query()
+        .filter(
+            PostPage::code.eq(code)
+                & PostPage::enabled.eq(true)
+                & PostPage::taken_down_at.is_null(),
+        )
+        .first()
+        .await
+        .map_err(db_err)?;
     let Some(page) = page else { return Ok(None) };
     let team = teams::Entity::find_by_id(page.team_id)
         .filter(teams::Column::PublicPages.eq(true))
@@ -95,7 +99,7 @@ async fn page_json(
     db: &impl ConnectionTrait,
     team: &teams::Model,
     subject: Uuid,
-    row: Option<post_pages::Model>,
+    row: Option<PostPage>,
 ) -> Result<Page, DbErr> {
     let on = team.public_pages
         && row
@@ -129,12 +133,15 @@ pub async fn address(
         .await?;
     let Some(post) = post else { return Ok(None) };
     let subject = subject(&post);
-    let page = post_pages::Entity::find()
-        .filter(post_pages::Column::Subject.eq(subject))
-        .filter(post_pages::Column::Enabled.eq(true))
-        .filter(post_pages::Column::TakenDownAt.is_null())
-        .one(db)
-        .await?;
+    let page = PostPage::query()
+        .filter(
+            PostPage::subject.eq(subject)
+                & PostPage::enabled.eq(true)
+                & PostPage::taken_down_at.is_null(),
+        )
+        .first()
+        .await
+        .map_err(db_err)?;
     let Some(page) = page else { return Ok(None) };
     let on = teams::Entity::find_by_id(team_id)
         .filter(teams::Column::PublicPages.eq(true))
@@ -172,10 +179,11 @@ pub async fn show(
             return Ok(None);
         };
         let subject = subject(&post);
-        let row = post_pages::Entity::find()
-            .filter(post_pages::Column::Subject.eq(subject))
-            .one(&app.db)
-            .await?;
+        let row = PostPage::query()
+            .filter(PostPage::subject.eq(subject))
+            .first()
+            .await
+            .map_err(db_err)?;
         page_json(&app.db, &a.team, subject, row).await.map(Some)
     };
     answer(found.await, "post page read")
@@ -209,24 +217,25 @@ pub async fn save(
     let subject = subject(&post);
     // shortcut: a new code that is taken (one in 31^10 per page) fails the save with a 500 and
     // the next try draws another; loop like `teams::insert_team` if that ever shows up.
-    let sql = "INSERT INTO post_pages (id, team_id, subject, code, details, enabled) \
-               VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (subject) DO UPDATE \
-               SET details = EXCLUDED.details, enabled = EXCLUDED.enabled, updated_at = now() \
-               RETURNING *";
-    let values = [
-        Uuid::now_v7().into(),
-        a.team.id.into(),
-        subject.into(),
-        team::random_code(CODE_CHARS).into(),
-        input.details.into(),
-        input.enabled.into(),
-    ];
-    let stmt = Statement::from_sql_and_values(DbBackend::Postgres, sql, values);
+    let id = Uuid::now_v7();
+    let team_id = a.team.id;
+    let code = team::random_code(CODE_CHARS);
+    let (details, enabled) = (input.details, input.enabled);
     let saved = async {
-        let row = post_pages::Entity::find()
-            .from_raw_sql(stmt)
-            .one(&app.db)
-            .await?;
+        db::query!(
+            "INSERT INTO post_pages (id, team_id, subject, code, details, enabled) \
+             VALUES ({id}, {team_id}, {subject}, {code}, {details}, {enabled}) \
+             ON CONFLICT (subject) DO UPDATE \
+             SET details = EXCLUDED.details, enabled = EXCLUDED.enabled, updated_at = now()"
+        )
+        .insert()
+        .await
+        .map_err(db_err)?;
+        let row = PostPage::query()
+            .filter(PostPage::subject.eq(subject))
+            .first()
+            .await
+            .map_err(db_err)?;
         page_json(&app.db, &a.team, subject, row).await.map(Some)
     };
     answer(saved.await, "post page save")

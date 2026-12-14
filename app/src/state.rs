@@ -123,6 +123,10 @@ pub struct AppState {
     pub review_login_token: Option<String>,
     /// `GET /v1/waitlist/count`'s last answer and when it was read from the database.
     pub waitlist_count: Arc<std::sync::Mutex<Option<(std::time::Instant, u64)>>>,
+    /// The Laravel application these services run in, set once it is built (`bootstrap::front`).
+    /// Work that is not a request (the scheduler's rounds, a test calling a service) runs in its
+    /// scope with `within`, so the Laravel models and database helpers have a context.
+    pub laravel: Arc<std::sync::OnceLock<laravel::Application>>,
     /// Post media while a post publishes (`media.rs`).
     pub media: crate::services::media::Media,
     /// The client that reads RSS and Atom feeds (`feeds.rs`).
@@ -204,6 +208,20 @@ impl AppState {
             ("mastodon", true),
             ("telegram", true),
         ]
+    }
+
+    /// Runs `work` with an application context: the caller's when it has one (a request, a job),
+    /// else a fresh one of the Laravel application, which is how a scheduler round or a test
+    /// that calls a service directly reaches the Laravel models. Before the application is
+    /// built there is none and `work` runs as it is.
+    pub async fn within<T>(&self, work: impl std::future::Future<Output = T>) -> T {
+        if laravel::context::Context::current().is_some() {
+            return work.await;
+        }
+        match self.laravel.get() {
+            Some(app) => app.scope(async || work.await).await,
+            None => work.await,
+        }
     }
 
     pub fn new(db: DatabaseConnection, config: &Config) -> Self {
@@ -307,6 +325,7 @@ impl AppState {
             admin_emails: config.admin_emails.clone(),
             review_login_token: config.review_login_token.clone(),
             waitlist_count: Arc::default(),
+            laravel: Arc::default(),
             media: config
                 .media
                 .clone()

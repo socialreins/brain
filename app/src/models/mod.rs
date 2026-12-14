@@ -1,15 +1,18 @@
-//! Tables as models. `inbox_reaction`, `magic_link`, `newsletter_subscriber`, `passkey_challenge`, `post_metric`, `session`, `snippet`, `stored_passkey`, `testimonial` and `waitlist_signup` are Laravel models
+//! Tables as models. `inbox_reaction`, `magic_link`, `media_library_item`, `newsletter_subscriber`, `passkey_challenge`, `post_metric`, `post_page`, `queue_schedule`, `session`, `snippet`, `stored_passkey`, `testimonial` and `waitlist_signup` are Laravel models
 //! (`#[model]`, on the connection of `config::database`); the other modules are SeaORM entities that
-//! move one table at a time (decision 0051). A Laravel model is used from a handler, which runs in
-//! the application's context.
+//! move one table at a time (decision 0051). A Laravel model is used from a handler (which runs in the
+//! application's context) or from work run with `AppState::within`, such as a scheduler round.
 use chrono::{DateTime, FixedOffset};
 use laravel::time::Timestamp;
 
 mod inbox_reaction;
 mod magic_link;
+mod media_library_item;
 mod newsletter_subscriber;
 mod passkey_challenge;
 mod post_metric;
+mod post_page;
+mod queue_schedule;
 mod session;
 mod snippet;
 mod stored_passkey;
@@ -18,9 +21,12 @@ mod waitlist_signup;
 
 pub use inbox_reaction::InboxReaction;
 pub use magic_link::MagicLink;
+pub use media_library_item::MediaLibraryItem;
 pub use newsletter_subscriber::NewsletterSubscriber;
 pub use passkey_challenge::PasskeyChallenge;
 pub use post_metric::PostMetric;
+pub use post_page::PostPage;
+pub use queue_schedule::QueueSchedule;
 pub use session::Session;
 pub use snippet::Snippet;
 pub use stored_passkey::StoredPasskey;
@@ -47,12 +53,9 @@ pub mod feeds;
 pub mod inbox_items;
 pub mod inbox_replies;
 pub mod inboxes;
-pub mod media_library;
 pub mod post_lists;
-pub mod post_pages;
 pub mod post_targets;
 pub mod posts;
-pub mod queue_schedules;
 pub mod social_account_social_set;
 pub mod social_accounts;
 pub mod social_sets;

@@ -94,7 +94,27 @@ where
 {
     static STARTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    tokio::spawn(every(name, (stagger(n), period), app.clone(), round));
+    tokio::spawn(every(
+        name,
+        (stagger(n), period),
+        app.clone(),
+        in_scope(round),
+    ));
+}
+
+/// A round that runs in the Laravel application's scope (`AppState::within`), so the Laravel
+/// models and database helpers work in it as they do in a request.
+fn in_scope<F, Fut>(
+    round: F,
+) -> impl Fn(AppState) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+where
+    F: Fn(AppState) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    move |app: AppState| {
+        let work = round(app.clone());
+        Box::pin(async move { app.within(work).await })
+    }
 }
 
 /// How long the `n`-th job started waits before its first round: 2 seconds each, back to none
@@ -342,7 +362,7 @@ pub fn spawn(app: AppState) {
             "publish",
             (Duration::ZERO, min),
             publish_app,
-            |app| async move {
+            in_scope(|app| async move {
                 // Before `begin`, so the round already judges lateness without our own downtime.
                 if let Err(e) = publish::note_tick(&app.db).await {
                     tracing::warn!(error = %e, "publish tick not recorded");
@@ -352,7 +372,7 @@ pub fn spawn(app: AppState) {
                 if let Err(e) = publish::begin(&app).await {
                     tracing::warn!(error = %e, "publish tick failed");
                 }
-            },
+            }),
         )
         .await
     });
