@@ -24,7 +24,7 @@ use crate::services::bluesky_actions::{self as actions, Action, Extra};
 use crate::services::connectors::bluesky::InboxError;
 use crate::services::numbered::{ItemId, ID_PARAM};
 use crate::{
-    models::{inbox_items, inbox_replies, social_accounts},
+    models::{inbox_items, social_accounts, InboxReply},
     state::AppState,
 };
 
@@ -159,14 +159,14 @@ pub async fn act(
         Err(e) => return internal(e, "inbox item read"),
     };
     let reply_row = match input.reply_id {
-        Some(rid) => match inbox_replies::Entity::find_by_id(rid)
-            .filter(inbox_replies::Column::InboxItemId.eq(item.id))
-            .one(&app.db)
+        Some(rid) => match InboxReply::query()
+            .filter(InboxReply::id.eq(rid) & InboxReply::inbox_item_id.eq(item.id))
+            .first()
             .await
         {
             Ok(Some(r)) => Some(r),
             Ok(None) => return reply(StatusCode::NOT_FOUND, "not_found"),
-            Err(e) => return internal(e, "inbox reply read"),
+            Err(e) => return internal(crate::models::db_err(e), "inbox reply read"),
         },
         None => None,
     };

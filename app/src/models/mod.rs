@@ -1,4 +1,4 @@
-//! Tables as models. `api_token`, `automation`, `automation_run`, `feed`, `feed_item`, `inbox`, `inbox_reaction`, `magic_link`, `media_library_item`, `newsletter_subscriber`, `passkey_challenge`, `post_metric`, `post_page`, `queue_schedule`, `session`, `snippet`, `stored_passkey`, `task`, `testimonial` and `waitlist_signup` are Laravel models
+//! Tables as models. `api_token`, `automation`, `automation_run`, `feed`, `feed_item`, `inbox`, `inbox_reaction`, `inbox_reply`, `magic_link`, `media_library_item`, `newsletter_subscriber`, `passkey_challenge`, `post_metric`, `post_page`, `queue_schedule`, `session`, `snippet`, `stored_passkey`, `task`, `testimonial` and `waitlist_signup` are Laravel models
 //! (`#[model]`, on the connection of `config::database`); the other modules are SeaORM entities that
 //! move one table at a time (decision 0051). A Laravel model is used from a handler (which runs in the
 //! application's context) or from work run with `AppState::within`, such as a scheduler round.
@@ -12,6 +12,7 @@ mod feed;
 mod feed_item;
 mod inbox;
 mod inbox_reaction;
+mod inbox_reply;
 mod magic_link;
 mod media_library_item;
 mod newsletter_subscriber;
@@ -33,6 +34,7 @@ pub use feed::Feed;
 pub use feed_item::FeedItem;
 pub use inbox::Inbox;
 pub use inbox_reaction::InboxReaction;
+pub use inbox_reply::InboxReply;
 pub use magic_link::MagicLink;
 pub use media_library_item::MediaLibraryItem;
 pub use newsletter_subscriber::NewsletterSubscriber;
@@ -66,7 +68,6 @@ pub fn timestamp_of<Z: chrono::TimeZone>(at: DateTime<Z>) -> Timestamp {
 }
 
 pub mod inbox_items;
-pub mod inbox_replies;
 pub mod post_lists;
 pub mod post_targets;
 pub mod posts;

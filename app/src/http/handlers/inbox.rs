@@ -53,8 +53,8 @@ use crate::services::numbered::{self, InboxId, ItemId, ID_PARAM};
 use crate::services::youtube_inbox;
 use crate::{
     models::{
-        chrono_of, db_err, inbox_items, inbox_replies, social_accounts, team_user, users,
-        Inbox as InboxRow,
+        chrono_of, db_err, inbox_items, social_accounts, team_user, users, Inbox as InboxRow,
+        InboxReply,
     },
     state::AppState,
 };
@@ -510,12 +510,13 @@ pub(crate) async fn items_json(
         .into_iter()
         .map(|u| (u.id, u.name))
         .collect();
-    let replies = inbox_replies::Entity::find()
-        .filter(inbox_replies::Column::InboxItemId.is_in(rows.iter().map(|i| i.id)))
-        .order_by_asc(inbox_replies::Column::CreatedAt)
-        .order_by_asc(inbox_replies::Column::Id)
-        .all(db)
-        .await?;
+    let replies = InboxReply::query()
+        .filter(InboxReply::inbox_item_id.is_in(rows.iter().map(|i| i.id).collect::<Vec<_>>()))
+        .order_by(InboxReply::created_at.asc())
+        .order_by(InboxReply::id.asc())
+        .get()
+        .await
+        .map_err(db_err)?;
     let reactions = InboxReaction::query()
         .filter(InboxReaction::inbox_item_id.is_in(rows.iter().map(|i| i.id).collect::<Vec<_>>()))
         .order_by(InboxReaction::reacted_at.asc())
@@ -549,7 +550,7 @@ pub(crate) async fn items_json(
             remote_id: r.remote_id,
             sent_by: r.sent_by,
             automation_id: r.automation_id,
-            created_at: r.created_at,
+            created_at: chrono_of(r.created_at),
             elsewhere: r.elsewhere,
             origin: r.origin,
             edit_ratio: r.edit_ratio,

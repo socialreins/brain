@@ -27057,10 +27057,39 @@ mod teams {
 
                 // The Meta webhook: handshake, signatures, ingest, replies, subscriptions.
 
-                use app::models::{inbox_items, inbox_replies};
+                use app::models::inbox_items;
 
                 use app::services::inbox::{self, Via};
                 use sea_orm::QueryOrder;
+
+                /// The `(text, remote_id)` of every reply kept on these items, oldest first.
+                async fn replies_on(
+                    db: &DatabaseConnection,
+                    items: &[uuid::Uuid],
+                ) -> Vec<(String, Option<String>)> {
+                    let ids = items
+                        .iter()
+                        .map(|i| format!("'{i}'"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    db.query_all_raw(Statement::from_string(
+                        DbBackend::Postgres,
+                        format!(
+                            "SELECT text, remote_id FROM inbox_replies WHERE inbox_item_id IN ({ids}) \
+                             ORDER BY created_at, id"
+                        ),
+                    ))
+                    .await
+                    .unwrap()
+                    .iter()
+                    .map(|r| {
+                        (
+                            r.try_get::<String>("", "text").unwrap(),
+                            r.try_get::<Option<String>>("", "remote_id").unwrap(),
+                        )
+                    })
+                    .collect()
+                }
 
                 /// Meta accounts left by earlier tests would take part in these deliveries.
                 async fn clean(db: &DatabaseConnection) {
@@ -28178,17 +28207,12 @@ mod teams {
                     .json(&json!({"text": "Look", "images": [{"url": jpg}, {"url": jpg}]}))
                     .await;
                     assert_eq!(res.status_code(), 201, "{}", res.text());
-                    let row = inbox_replies::Entity::find()
-                        .filter(inbox_replies::Column::InboxItemId.eq(id))
-                        .one(&db)
-                        .await
-                        .unwrap()
-                        .unwrap();
+                    let row = replies_on(&db, &[id]).await.remove(0);
                     let sent = messages_since(0);
                     assert_eq!(sent.len(), 3);
-                    assert_eq!(row.text, "Look");
-                    assert_eq!(row.remote_id.as_deref(), Some(sent[2].2["mid"].as_str()));
-                    assert_ne!(row.remote_id.as_deref(), Some(sent[1].2["mid"].as_str()));
+                    assert_eq!(row.0, "Look");
+                    assert_eq!(row.1.as_deref(), Some(sent[2].2["mid"].as_str()));
+                    assert_ne!(row.1.as_deref(), Some(sent[1].2["mid"].as_str()));
                 }
 
                 /// A Facebook comment reply takes one picture, in the comment edge's `attachment_url`.
@@ -28350,14 +28374,7 @@ mod teams {
                         .iter()
                         .all(|(path, _)| path != "101_9_5/comments"));
                     // Nothing was kept as a reply.
-                    let replies = inbox_replies::Entity::find()
-                        .filter(
-                            inbox_replies::Column::InboxItemId
-                                .is_in([item("m_1"), item("101_9_5")]),
-                        )
-                        .all(&db)
-                        .await
-                        .unwrap();
+                    let replies = replies_on(&db, &[item("m_1"), item("101_9_5")]).await;
                     assert!(replies.is_empty());
                 }
 
@@ -28381,14 +28398,7 @@ mod teams {
                         )
                         .json(&json!({"text": "With a picture", "images": [{"url": jpg}]}))
                     };
-                    let kept = || async {
-                        inbox_replies::Entity::find()
-                            .filter(inbox_replies::Column::InboxItemId.eq(id))
-                            .all(&db)
-                            .await
-                            .unwrap()
-                            .len()
-                    };
+                    let kept = || async { replies_on(&db, &[id]).await.len() };
 
                     // Meta refuses the picture: its error, nothing after it.
                     IMAGE_MODE.store(1, Ordering::SeqCst);
@@ -29142,11 +29152,7 @@ mod teams {
                     let res = reply(item("101_9_5"), "Second thanks").await;
                     assert_eq!(res.status_code(), 422);
                     res.assert_json_contains(&json!({"error": "meta_reconnect_required"}));
-                    let sent = inbox_replies::Entity::find()
-                        .filter(inbox_replies::Column::InboxItemId.eq(item("101_9_5")))
-                        .all(&db)
-                        .await
-                        .unwrap();
+                    let sent = replies_on(&db, &[item("101_9_5")]).await;
                     assert_eq!(sent.len(), 1, "only the first reply went out");
                 }
 

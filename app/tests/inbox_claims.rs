@@ -21,6 +21,8 @@ async fn the_tick_stamps_what_it_claims_and_skips_what_is_paused_or_fresh() {
     .await
     .unwrap();
     let state = AppState::new(db.clone(), &config);
+    // The application the models run in; the router itself is not used.
+    let _router = app::bootstrap::front_blocking(state.clone(), &config);
     let team = Uuid::now_v7();
     db.execute_unprepared(&format!(
         "INSERT INTO teams (id, name, code) VALUES ('{team}', 't', '{}')",

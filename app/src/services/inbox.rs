@@ -6,6 +6,7 @@
 use std::{sync::LazyLock, time::Instant};
 
 use chrono::{DateTime, Duration, FixedOffset, Timelike, Utc};
+use laravel::model::create;
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, DbErr, EntityTrait, QueryFilter,
     Statement, TransactionTrait, Value,
@@ -17,7 +18,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::{
-    models::{inbox_items, inbox_replies, social_accounts},
+    models::{db_err, inbox_items, social_accounts, InboxReply},
     state::AppState,
 };
 
@@ -331,6 +332,10 @@ pub(crate) fn secret(app: &AppState, account: &social_accounts::Model) -> Option
 /// claims its accounts by stamping `inbox_read_at`, so a second instance skips them and a crash
 /// costs one interval, then reads them 16 at a time and runs the automations on what was new.
 pub async fn tick(app: &AppState) -> Result<(), DbErr> {
+    app.within(tick_in_scope(app)).await
+}
+
+async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
     if let Err(e) = automations::recover_stuck(&app.db).await {
         tracing::warn!(error = %e, "stuck automation run recovery failed");
     }
@@ -1556,7 +1561,7 @@ pub async fn send(
     skip: &[std::ops::Range<usize>],
     sent_by: Option<Uuid>,
     automation_id: Option<Uuid>,
-) -> Result<Result<inbox_replies::Model, InboxError>, DbErr> {
+) -> Result<Result<InboxReply, InboxError>, DbErr> {
     let from = (sent_by, automation_id);
     send_with(app, account, item, via, text, skip, from, &[]).await
 }
@@ -1573,7 +1578,7 @@ pub async fn send_with(
     skip: &[std::ops::Range<usize>],
     from: (Option<Uuid>, Option<Uuid>),
     buttons: &[Button],
-) -> Result<Result<inbox_replies::Model, InboxError>, DbErr> {
+) -> Result<Result<InboxReply, InboxError>, DbErr> {
     send_inner(
         app,
         account,
@@ -1668,7 +1673,7 @@ pub async fn send_as_person(
     text: &str,
     (user, images): (Uuid, &Attached),
     origin: Origin,
-) -> Result<Result<inbox_replies::Model, InboxError>, DbErr> {
+) -> Result<Result<InboxReply, InboxError>, DbErr> {
     let from = (Some(user), None);
     send_inner(
         app,
@@ -1693,7 +1698,7 @@ async fn send_inner(
     skip: &[std::ops::Range<usize>],
     (sent_by, automation_id): (Option<Uuid>, Option<Uuid>),
     (buttons, human, images, origin): (&[Button], bool, &Attached, Origin),
-) -> Result<Result<inbox_replies::Model, InboxError>, DbErr> {
+) -> Result<Result<InboxReply, InboxError>, DbErr> {
     let meta = matches!(account.provider.as_str(), "facebook" | "instagram");
     let lined = numbered(text, buttons);
     // `skip` still holds: the lines come after everything it names.
@@ -1802,24 +1807,32 @@ async fn send_inner(
         );
         app.db.execute_raw(stmt).await?;
     }
-    let reply = inbox_replies::ActiveModel {
-        id: sea_orm::ActiveValue::Set(Uuid::now_v7()),
-        inbox_item_id: sea_orm::ActiveValue::Set(item.id),
-        kind: sea_orm::ActiveValue::Set(via.as_str().into()),
-        text: sea_orm::ActiveValue::Set(text.to_owned()),
-        remote_id: sea_orm::ActiveValue::Set(Some(remote_id).filter(|r| !r.is_empty())),
-        sent_by: sea_orm::ActiveValue::Set(sent_by),
-        automation_id: sea_orm::ActiveValue::Set(automation_id),
-        created_at: sea_orm::ActiveValue::Set(Utc::now().fixed_offset()),
-        elsewhere: sea_orm::ActiveValue::Set(false),
-        origin: sea_orm::ActiveValue::Set(origin.kind.map(str::to_owned)),
-        suggestion_set_id: sea_orm::ActiveValue::Set(origin.suggestion.map(|s| s.0)),
-        suggestion_index: sea_orm::ActiveValue::Set(origin.suggestion.map(|s| s.1)),
-        edit_ratio: sea_orm::ActiveValue::Set(origin.edit_ratio),
-    };
-    let reply = inbox_replies::Entity::insert(reply)
-        .exec_with_returning(&app.db)
-        .await?;
+    let id = Uuid::now_v7();
+    let kind = via.as_str().to_owned();
+    let remote_id = Some(remote_id).filter(|r| !r.is_empty());
+    let (origin_kind, suggestion) = (origin.kind.map(str::to_owned), origin.suggestion);
+    let reply = app
+        .within(async {
+            create!(InboxReply {
+                id,
+                inbox_item_id: item.id,
+                kind,
+                text: text.to_owned(),
+                remote_id,
+                sent_by,
+                automation_id,
+                origin: origin_kind,
+                suggestion_set_id: suggestion.map(|s| s.0),
+                suggestion_index: suggestion.map(|s| s.1),
+                edit_ratio: origin.edit_ratio,
+            })
+            .await?;
+            InboxReply::find(id)
+                .await?
+                .ok_or_else(|| laravel::Error::msg("reply vanished"))
+        })
+        .await
+        .map_err(db_err)?;
     // A comment or mention answered from here is done, as one answered on the network is
     // (`answered_elsewhere`); a DM's conversation is closed by the caller.
     let stmt = sql(

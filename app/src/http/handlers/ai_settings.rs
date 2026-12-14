@@ -38,7 +38,7 @@ use crate::services::automations::{self as rules, Action, AiAccess, Conditions};
 use crate::services::inbox::{self, Via};
 use crate::services::numbered::{ItemId, ID_PARAM};
 use crate::{
-    models::{inbox_items, inbox_replies, posts, social_accounts, Automation},
+    models::{inbox_items, posts, social_accounts, Automation, InboxReply},
     state::AppState,
 };
 
@@ -476,16 +476,20 @@ async fn context_of(
     earlier.reverse();
     let mut ids: Vec<Uuid> = earlier.iter().map(|i| i.id).collect();
     ids.push(item.id);
-    let ours = inbox_replies::Entity::find()
-        .filter(inbox_replies::Column::InboxItemId.is_in(ids))
-        .filter(inbox_replies::Column::Kind.eq(if dm { "dm" } else { "public" }))
-        .order_by_asc(inbox_replies::Column::CreatedAt)
-        .all(db)
-        .await?;
+    let ours = InboxReply::query()
+        .filter(InboxReply::inbox_item_id.is_in(ids))
+        .filter(InboxReply::kind.eq(if dm { "dm" } else { "public" }))
+        .order_by(InboxReply::created_at.asc())
+        .get()
+        .await
+        .map_err(crate::models::db_err)?;
     let mut thread: Vec<(chrono::DateTime<chrono::FixedOffset>, bool, String)> = earlier
         .into_iter()
         .map(|i| (i.received_at, false, i.text))
-        .chain(ours.into_iter().map(|r| (r.created_at, true, r.text)))
+        .chain(
+            ours.into_iter()
+                .map(|r| (crate::models::chrono_of(r.created_at), true, r.text)),
+        )
         .collect();
     thread.sort_by_key(|m| m.0);
     ctx.thread = thread.into_iter().map(|(_, o, t)| (o, t)).collect();

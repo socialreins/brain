@@ -10,7 +10,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::{
-    models::{inbox_items, inbox_replies, social_accounts},
+    models::{inbox_items, social_accounts, InboxReply},
     state::AppState,
 };
 
@@ -146,7 +146,7 @@ pub const REPORT_REASONS: [(&str, &str); 6] = [
 #[derive(Default)]
 pub struct Extra<'a> {
     /// `delete_reply`: the reply (an `inbox_replies` row of the item) to delete.
-    pub reply: Option<&'a inbox_replies::Model>,
+    pub reply: Option<&'a InboxReply>,
     /// `report`: `spam`, `violation`, `misleading`, `sexual`, `rude` or `other`.
     pub reason_type: Option<&'a str>,
     /// `report`: what the reporter says, up to 2000 characters.
