@@ -25,6 +25,59 @@ pub use error::{DbErr, SqlErr};
 pub use row::{QueryResult, TryGetable};
 pub use value::Value;
 
+/// What a struct of the columns of a row implements: `from_query_result!` writes it.
+pub trait FromQueryResult: Sized {
+    fn from_query_result(row: &QueryResult, prefix: &str) -> Result<Self>;
+
+    /// The statement's rows as this type.
+    fn find_by_statement(stmt: Statement) -> Selector<Self> {
+        Selector {
+            stmt,
+            row: std::marker::PhantomData,
+        }
+    }
+}
+
+/// A statement whose rows become `T`.
+pub struct Selector<T> {
+    stmt: Statement,
+    row: std::marker::PhantomData<T>,
+}
+
+impl<T: FromQueryResult> Selector<T> {
+    pub async fn one(self, db: &impl ConnectionTrait) -> Result<Option<T>> {
+        db.query_one_raw(self.stmt)
+            .await?
+            .map(|r| T::from_query_result(&r, ""))
+            .transpose()
+    }
+
+    pub async fn all(self, db: &impl ConnectionTrait) -> Result<Vec<T>> {
+        db.query_all_raw(self.stmt)
+            .await?
+            .iter()
+            .map(|r| T::from_query_result(r, ""))
+            .collect()
+    }
+}
+
+/// `from_query_result!(Type: a, b)` reads `Type` from the columns `a` and `b`, each as the type
+/// of the field of the same name.
+#[macro_export]
+macro_rules! from_query_result {
+    ($type:ident: $($field:ident),+ $(,)?) => {
+        impl $crate::database::FromQueryResult for $type {
+            fn from_query_result(
+                row: &$crate::database::QueryResult,
+                _prefix: &str,
+            ) -> $crate::database::Result<Self> {
+                Ok(Self { $($field: row.try_get("", stringify!($field))?),+ })
+            }
+        }
+    };
+}
+pub use from_query_result;
+
 /// How a pool of the application connects.
 pub struct Settings<'a> {
     pub url: &'a str,
@@ -122,27 +175,36 @@ impl DatabaseConnection {
         Self { connection }
     }
 
+    /// Closes the pool: it waits for the connections in use, and every query after it fails.
+    pub async fn close(&self) -> Result<()> {
+        self.connection.close().await;
+        Ok(())
+    }
+
     /// The Laravel connection underneath, for the models and `db::query!`.
     pub fn laravel(&self) -> &Connection {
         &self.connection
     }
 }
 
-/// A transaction on one connection. It rolls back when it is dropped without `commit`.
+/// A transaction on one connection, or a savepoint inside one. Dropped without `commit`, it
+/// rolls back (a savepoint rolls back to where it began, which leaves the transaction around it
+/// usable even when a statement on the savepoint failed). Until a savepoint ends, only it can run
+/// statements.
 pub struct DatabaseTransaction {
-    tx: Mutex<Option<Transaction<'static>>>,
+    tx: Arc<Mutex<Option<Transaction<'static>>>>,
 }
 
 impl DatabaseTransaction {
     pub async fn commit(self) -> Result<()> {
-        match self.tx.into_inner() {
+        match self.tx.lock().await.take() {
             Some(tx) => tx.commit().await.map_err(DbErr::from),
             None => Ok(()),
         }
     }
 
     pub async fn rollback(self) -> Result<()> {
-        match self.tx.into_inner() {
+        match self.tx.lock().await.take() {
             Some(tx) => tx.rollback().await.map_err(DbErr::from),
             None => Ok(()),
         }
@@ -226,10 +288,13 @@ pub trait ConnectionTrait: Send + Sync {
     async fn execute_raw(&self, stmt: Statement) -> Result<ExecResult>;
     /// SQL without bindings, which may be several statements.
     async fn execute_unprepared(&self, sql: &str) -> Result<ExecResult>;
+    /// A savepoint when this is a transaction, none on a pool: work that must not poison the
+    /// transaction around it runs on the savepoint and ends it with `commit` or `rollback`.
+    async fn savepoint(&self) -> Option<DatabaseTransaction>;
 }
 
 macro_rules! connection_trait {
-    ($type:ty) => {
+    ($type:ty, |$this:ident| $savepoint:expr) => {
         #[async_trait]
         impl ConnectionTrait for $type {
             async fn query_one_raw(&self, stmt: Statement) -> Result<Option<QueryResult>> {
@@ -260,12 +325,19 @@ macro_rules! connection_trait {
                     _ => unreachable!("a statement run"),
                 }
             }
+
+            async fn savepoint(&self) -> Option<DatabaseTransaction> {
+                let $this = self;
+                $savepoint
+            }
         }
     };
 }
 
-connection_trait!(DatabaseConnection);
-connection_trait!(DatabaseTransaction);
+connection_trait!(DatabaseConnection, |_db| None);
+connection_trait!(DatabaseTransaction, |tx| TransactionTrait::begin(tx)
+    .await
+    .ok());
 
 /// Where a transaction can start.
 #[async_trait]
@@ -278,7 +350,26 @@ impl TransactionTrait for DatabaseConnection {
     async fn begin(&self) -> Result<DatabaseTransaction> {
         let tx = self.connection.begin().await.map_err(DbErr::from)?;
         Ok(DatabaseTransaction {
-            tx: Mutex::new(Some(tx)),
+            tx: Arc::new(Mutex::new(Some(tx))),
+        })
+    }
+}
+
+#[async_trait]
+impl TransactionTrait for DatabaseTransaction {
+    /// A savepoint: what runs on it can be undone alone.
+    async fn begin(&self) -> Result<DatabaseTransaction> {
+        let mut guard = self.tx.lock().await;
+        let outer = guard
+            .as_mut()
+            .ok_or_else(|| DbErr::Custom("the transaction is closed".into()))?;
+        let inner = outer.begin().await.map_err(DbErr::from)?;
+        // SAFETY: the lifetime of a nested transaction is a `PhantomData` marker and no
+        // reference: it holds its own handle on the connection. The framework checks at run
+        // time that the outer transaction is not used while the savepoint is open.
+        let inner: Transaction<'static> = unsafe { std::mem::transmute(inner) };
+        Ok(DatabaseTransaction {
+            tx: Arc::new(Mutex::new(Some(inner))),
         })
     }
 }

@@ -1,8 +1,8 @@
 //! What a disconnect keeps (decision 0041 in ArchBoss): the account's inbox history for 30
 //! days, put back when the same account (provider and the network's own id) is connected to the
 //! same team again, and deleted for good after that.
+use app::database::TransactionTrait;
 use app::services::account_archive;
-use sea_orm::TransactionTrait;
 use serde_json::json;
 
 use serial_test::serial;

@@ -18,8 +18,8 @@
 //! webhook's address). An update is stored under the account of the same team and bot that holds
 //! its chat (a group by its id, a discussion group by `meta.inbox.linked_chat`), and a private
 //! chat under the owner. Only accounts whose own switch is on take items.
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, Value as Sql};
 use chrono::{DateTime, FixedOffset, Utc};
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, Value as Sql};
 use serde_json::Value;
 use uuid::Uuid;
 

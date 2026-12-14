@@ -2,8 +2,10 @@
 //! `DATABASE_URL` (the user must be able to create databases, as in CI).
 use std::collections::{BTreeMap, BTreeSet};
 
+use app::database::{ConnectionTrait, DatabaseConnection};
 use migration::{Migrator, MigratorTrait};
-use sea_orm::{ConnectionTrait, Database, DatabaseConnection};
+use sea_orm::ConnectionTrait as _;
+use sea_orm::Database;
 use serde_json::{json, Value};
 
 const NAME: &str = "m20261217_000001_inbox_accounts";
@@ -11,8 +13,8 @@ const NAME: &str = "m20261217_000001_inbox_accounts";
 /// Each inbox, by "team/name", with its accounts (by external id).
 async fn held(db: &DatabaseConnection) -> BTreeMap<String, BTreeSet<String>> {
     let rows = db
-        .query_all_raw(sea_orm::Statement::from_string(
-            sea_orm::DbBackend::Postgres,
+        .query_all_raw(app::database::Statement::from_string(
+            app::database::DbBackend::Postgres,
             "SELECT t.name || '/' || b.name AS inbox, a.external_id FROM inboxes b \
              JOIN teams t ON t.id = b.team_id \
              LEFT JOIN inbox_accounts ia ON ia.inbox_id = b.id \
@@ -32,8 +34,8 @@ async fn held(db: &DatabaseConnection) -> BTreeMap<String, BTreeSet<String>> {
 
 async fn filters(db: &DatabaseConnection) -> BTreeMap<String, Value> {
     let rows = db
-        .query_all_raw(sea_orm::Statement::from_string(
-            sea_orm::DbBackend::Postgres,
+        .query_all_raw(app::database::Statement::from_string(
+            app::database::DbBackend::Postgres,
             "SELECT t.name || '/' || b.name AS inbox, b.filters FROM inboxes b \
              JOIN teams t ON t.id = b.team_id",
         ))
@@ -49,17 +51,29 @@ async fn filters(db: &DatabaseConnection) -> BTreeMap<String, Value> {
         .collect()
 }
 
+async fn shim(url: &str) -> DatabaseConnection {
+    app::database::connect(app::database::Settings {
+        url,
+        max_connections: 2,
+        statement_timeout: 0,
+        idle_in_transaction_timeout: 0,
+    })
+    .await
+    .expect("a connection")
+}
+
 #[tokio::test]
 async fn backfill_keeps_each_old_scope_and_down_restores_it() {
     let url = std::env::var("DATABASE_URL").expect("DATABASE_URL");
     let (server, _) = url.rsplit_once('/').unwrap();
     let name = format!("backfill_{}", uuid::Uuid::now_v7().simple());
-    let admin = Database::connect(&url).await.unwrap();
+    let admin = shim(&url).await;
     admin
         .execute_unprepared(&format!("CREATE DATABASE {name}"))
         .await
         .unwrap();
     let db = Database::connect(format!("{server}/{name}")).await.unwrap();
+    let app_db = shim(&format!("{server}/{name}")).await;
 
     let before = Migrator::migrations()
         .iter()
@@ -106,7 +120,7 @@ async fn backfill_keeps_each_old_scope_and_down_restores_it() {
     )
     .await
     .unwrap();
-    let old = filters(&db).await;
+    let old = filters(&app_db).await;
 
     Migrator::up(&db, Some(1)).await.unwrap();
     let set = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
@@ -125,8 +139,8 @@ async fn backfill_keeps_each_old_scope_and_down_restores_it() {
     .into_iter()
     .map(|(k, v)| (k.to_owned(), v))
     .collect();
-    assert_eq!(held(&db).await, want);
-    let now = filters(&db).await;
+    assert_eq!(held(&app_db).await, want);
+    let now = filters(&app_db).await;
     assert_eq!(now["t1/set"], json!({}));
     assert_eq!(now["t1/both"], json!({}));
     assert_eq!(now["t1/platforms"], json!({"kinds": ["dm"]}));
@@ -138,7 +152,7 @@ async fn backfill_keeps_each_old_scope_and_down_restores_it() {
     .await
     .unwrap();
     Migrator::down(&db, Some(1)).await.unwrap();
-    let mut back = filters(&db).await;
+    let mut back = filters(&app_db).await;
     assert_eq!(
         back.remove("t1/platforms").unwrap(),
         json!({"platforms": ["instagram", "x"], "kinds": ["comment"]})

@@ -13,10 +13,10 @@ use std::{
 
 use tokio::sync::Semaphore;
 
-use async_trait::async_trait;
-use sea_orm::{
+use crate::database::{
     ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, TransactionTrait, Value,
 };
+use async_trait::async_trait;
 use uuid::Uuid;
 
 use crate::jobs::expiry;

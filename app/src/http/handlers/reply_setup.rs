@@ -27,6 +27,7 @@
 //! the ones a person marked wrong, and only while the team learns (`team_ai.learn`). The
 //! preview shows them as `kind: "learned"` and names the ones a checked rule keeps out.
 use crate::bridge::{Old, OldBody};
+use crate::database::{ConnectionTrait, DbBackend, DbErr, QueryResult, Statement};
 use axum::{
     extract::{rejection::QueryRejection, Path, Query, State},
     http::StatusCode,
@@ -34,7 +35,6 @@ use axum::{
     Json,
 };
 use chrono::{DateTime, FixedOffset};
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, QueryResult, Statement};
 use uuid::Uuid;
 
 use crate::http::handlers::ai_settings::{row_of, Row};
@@ -62,7 +62,7 @@ fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()
 }
 
-fn stmt(sql: &str, values: Vec<sea_orm::Value>) -> Statement {
+fn stmt(sql: &str, values: Vec<crate::database::Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
 

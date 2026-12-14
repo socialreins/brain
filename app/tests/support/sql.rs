@@ -1,7 +1,7 @@
 //! Fixture rows written with plain SQL, for tables that are Laravel models in the app (the tests
 //! hold a SeaORM connection to the same database).
 #![allow(dead_code)]
-use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
+use app::database::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 
 /// A sign-in link of `email` that `secret` opens, valid for `seconds` more.
 pub async fn magic_link(

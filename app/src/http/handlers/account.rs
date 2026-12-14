@@ -7,6 +7,9 @@
 //! `DELETE /v1/account` deletes the user and the teams they alone belong to in one transaction
 //! (see `erase`). Both only touch the caller's own rows.
 use crate::bridge::{Old, OldBody};
+use crate::database::{
+    ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, TransactionTrait, Value,
+};
 use axum::{
     body::Body,
     extract::State,
@@ -15,9 +18,6 @@ use axum::{
     Json,
 };
 use bytes::Bytes;
-use sea_orm::{
-    ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, TransactionTrait, Value,
-};
 use socialreins_core::email;
 use tokio::sync::mpsc;
 use uuid::Uuid;

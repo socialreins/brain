@@ -214,3 +214,67 @@ async fn a_statement_with_returning_gives_its_rows_and_a_long_one_is_cut() {
     let why = format!("{:?}", slow.expect_err("cut after five seconds"));
     assert!(why.contains("statement timeout"), "{why}");
 }
+
+async fn count(tx: &app::database::DatabaseTransaction, table: &str) -> i64 {
+    let row = tx
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            format!("SELECT count(*) AS n FROM {table}"),
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    row.try_get::<i64>("", "n").unwrap()
+}
+
+/// A savepoint ends alone: a failed statement on it leaves the transaction around it usable,
+/// a committed one keeps its writes, one dropped or rolled back undoes them.
+#[tokio::test]
+#[serial]
+async fn a_savepoint_ends_alone() {
+    let db = pool().await;
+    let table = format!("sp_{}", Uuid::now_v7().simple());
+    db.execute_unprepared(&format!("CREATE TABLE {table} (n int PRIMARY KEY)"))
+        .await
+        .unwrap();
+    let tx = db.begin().await.unwrap();
+    tx.execute_unprepared(&format!("INSERT INTO {table} VALUES (1)"))
+        .await
+        .unwrap();
+    // A failure on a savepoint, then its drop: the outer transaction goes on.
+    let failing = tx.begin().await.unwrap();
+    assert!(failing
+        .execute_unprepared(&format!("INSERT INTO {table} VALUES (1)"))
+        .await
+        .is_err());
+    drop(failing);
+    tx.execute_unprepared(&format!("INSERT INTO {table} VALUES (2)"))
+        .await
+        .unwrap();
+    // Rolled back, it takes its writes with it; committed, it keeps them.
+    let undone = tx.begin().await.unwrap();
+    undone
+        .execute_unprepared(&format!("INSERT INTO {table} VALUES (3)"))
+        .await
+        .unwrap();
+    undone.rollback().await.unwrap();
+    let kept = tx.begin().await.unwrap();
+    kept.execute_unprepared(&format!("INSERT INTO {table} VALUES (4)"))
+        .await
+        .unwrap();
+    kept.commit().await.unwrap();
+    assert_eq!(count(&tx, &table).await, 3, "1, 2 and 4");
+    tx.commit().await.unwrap();
+    let row = db
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            format!("SELECT count(*) AS n FROM {table}"),
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.try_get::<i64>("", "n").unwrap(), 3);
+    db.execute_unprepared(&format!("DROP TABLE {table}"))
+        .await
+        .unwrap();
+}

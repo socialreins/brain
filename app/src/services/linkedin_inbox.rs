@@ -17,8 +17,8 @@
 //! for the app, so a Page reads at most `READ_CALLS` a day and writes (replies, likes) up to
 //! `DAILY_CALLS`, counted in `meta.linkedin_inbox`. A first read stores what it finds as already
 //! automated. A failed round waits for the next interval and is never retried.
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
 use chrono::DateTime;
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
 use uuid::Uuid;
 
 use crate::{

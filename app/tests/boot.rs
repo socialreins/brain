@@ -3,8 +3,8 @@
 //! after a few seconds instead of hanging.
 use std::time::{Duration, Instant};
 
+use app::database::{ConnectionTrait, TransactionTrait};
 use app::{config::Config, connect, connect_when_ready};
-use sea_orm::{ConnectionTrait, Database, TransactionTrait};
 use serial_test::serial;
 
 /// `DATABASE_URL` with its database name replaced.
@@ -18,9 +18,14 @@ fn url_for(config: &Config, name: &str) -> String {
 async fn boot_waits_for_a_database_that_comes_up_late() {
     let mut config = Config::from_env().expect("DATABASE_URL must point at a test Postgres");
     let name = format!("boot_{}", uuid::Uuid::now_v7().simple());
-    let admin = Database::connect(&url_for(&config, "postgres"))
-        .await
-        .expect("a postgres database to create test databases in");
+    let admin = app::database::connect(app::database::Settings {
+        url: &url_for(&config, "postgres"),
+        max_connections: 2,
+        statement_timeout: 0,
+        idle_in_transaction_timeout: 0,
+    })
+    .await
+    .expect("a postgres database to create test databases in");
     config.database_url = url_for(&config, &name);
     // The database does not exist yet: one try fails at once, so a process that only tried
     // once would exit here.

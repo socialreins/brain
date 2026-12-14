@@ -4,13 +4,13 @@
 //! same as one that does not exist. The page owns the meaning of `filters` (a map of short strings,
 //! its own query); brain checks only its shape and size.
 use crate::bridge::{Old, OldBody};
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait, Value};
 use axum::{
     extract::{rejection::QueryRejection, Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
 };
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait, Value};
 use uuid::Uuid;
 
 use crate::http::handlers::auth::{internal, Body, FromWeb};
@@ -28,7 +28,7 @@ fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()
 }
 
-fn view_of(r: &sea_orm::QueryResult) -> Result<View, DbErr> {
+fn view_of(r: &crate::database::QueryResult) -> Result<View, DbErr> {
     Ok(View {
         id: r.try_get("", "id")?,
         scope: r.try_get("", "scope")?,

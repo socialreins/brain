@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
 use uuid::Uuid;
 
 /// The pivot of accounts and sets (`social_account_social_set`): which of a team's connected

@@ -9,8 +9,8 @@
 //!
 //! shortcut: Threads only; Bluesky, Facebook and Instagram could be listed the same way. A post
 //! left as it is is looked at every round for `WITHIN_DAYS`, a few cheap calls per account.
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement};
 use chrono::{DateTime, FixedOffset};
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -185,7 +185,11 @@ async fn tick_in_scope(app: &AppState) -> Result<(u64, u64), DbErr> {
     Ok((up, down))
 }
 
-async fn update(app: &AppState, q: &str, values: Vec<sea_orm::Value>) -> Result<bool, DbErr> {
+async fn update(
+    app: &AppState,
+    q: &str,
+    values: Vec<crate::database::Value>,
+) -> Result<bool, DbErr> {
     let stmt = Statement::from_sql_and_values(DbBackend::Postgres, q, values);
     Ok(app.db.execute_raw(stmt).await?.rows_affected() == 1)
 }

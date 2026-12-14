@@ -8,8 +8,8 @@
 //! `no_public_page` and `stopped_by_other` (an earlier automation on the item had "stop the
 //! others"). Rows go after 14 days, and past the newest 100 of each kind per automation, so the
 //! rows that only say the item was another trigger's, account's or set's go sooner on a busy account.
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
 use chrono::{DateTime, FixedOffset};
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
 use serde::Serialize;
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -126,7 +126,7 @@ pub async fn for_item(
     let rows = db
         .query_all_raw(sql(
             "SELECT a.id, a.number, a.name, r.status AS run_status, r.reason AS run_reason, \
-             m.reasons AS miss FROM automations a \
+             to_jsonb(m.reasons) AS miss FROM automations a \
              LEFT JOIN automation_runs r ON r.automation_id = a.id AND r.inbox_item_id = $2 \
              LEFT JOIN automation_misses m ON m.automation_id = a.id AND m.inbox_item_id = $2 \
              WHERE a.team_id = $1 AND (r.id IS NOT NULL OR m.inbox_item_id IS NOT NULL) \
@@ -182,7 +182,7 @@ pub async fn for_automation(
     let rows = db
         .query_all_raw(sql(
             &format!(
-                "SELECT m.inbox_item_id, i.number AS inbox_item_number, m.reasons, m.created_at, i.kind, i.platform, \
+                "SELECT m.inbox_item_id, i.number AS inbox_item_number, to_jsonb(m.reasons) AS reasons, m.created_at, i.kind, i.platform, \
              COALESCE(i.author_name, i.author_handle) AS author, left(i.text, 200) AS text \
              FROM automation_misses m JOIN inbox_items i ON i.id = m.inbox_item_id \
              WHERE m.team_id = $1 AND m.automation_id = $2 AND NOT m.{NOISE} \

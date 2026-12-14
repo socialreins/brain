@@ -6,6 +6,7 @@
 use crate::bridge::{Old, OldBody};
 use std::collections::HashMap;
 
+use crate::database::{ConnectionTrait, DbErr};
 use axum::{
     extract::{rejection::QueryRejection, Path, Query, State},
     http::StatusCode,
@@ -16,7 +17,6 @@ use chrono::{Duration, Utc};
 use laravel::db;
 use laravel::model::{create, update};
 use laravel::time::Timestamp;
-use sea_orm::{ConnectionTrait, DbErr};
 use socialreins_core::team;
 use uuid::Uuid;
 

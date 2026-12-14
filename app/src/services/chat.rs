@@ -7,8 +7,8 @@
 //! URL is sealed like every secret and never answered, and a message carries no token: post
 //! errors and snippets go through `operator_digest::clean`, and a snippet of a comment or note
 //! is only stored when the channel asked for snippets.
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
 use reqwest::Url;
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
 use serde_json::{json, Value as Json};
 use uuid::Uuid;
 
@@ -113,19 +113,21 @@ pub async fn queue_approval(
     post: Uuid,
     decided: Option<(bool, Option<Uuid>, Option<&str>)>,
 ) {
-    // Outside a transaction a savepoint is refused, which is harmless: nothing is poisoned.
-    let saved = db.execute_unprepared("SAVEPOINT chat_queue").await.is_ok();
-    let done = try_queue_approval(db, post, decided).await;
+    // On a pool there is no transaction to poison, so the work runs as it is.
+    let done = match db.savepoint().await {
+        Some(sp) => {
+            let done = try_queue_approval(&sp, post, decided).await;
+            let ended = if done.is_ok() {
+                sp.commit().await
+            } else {
+                sp.rollback().await
+            };
+            done.and(ended)
+        }
+        None => try_queue_approval(db, post, decided).await,
+    };
     if let Err(e) = &done {
         tracing::warn!(error = %e, %post, "approval chat alert not queued");
-        if saved {
-            let _ = db
-                .execute_unprepared("ROLLBACK TO SAVEPOINT chat_queue")
-                .await;
-        }
-    }
-    if saved {
-        let _ = db.execute_unprepared("RELEASE SAVEPOINT chat_queue").await;
     }
 }
 

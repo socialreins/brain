@@ -1,5 +1,5 @@
 //! The conditions and actions every network shares, on Facebook against the mock Graph API.
-use sea_orm::{ConnectionTrait, DbBackend, Statement};
+use app::database::{ConnectionTrait, DbBackend, Statement};
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 

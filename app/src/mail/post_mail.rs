@@ -11,7 +11,7 @@
 //! team's owners and admins (`queue_awaiting`), and a decision tells the post's author
 //! (`queue_decision`). One row per post and kind, so saving again while it still waits, or
 //! deciding again, sends nothing new.
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
 use uuid::Uuid;
 
 use crate::state::AppState;

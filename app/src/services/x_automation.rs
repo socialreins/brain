@@ -8,7 +8,7 @@
 //! inbox (`x_inbox.budget_micros`) pays for reads and for these writes, so an account whose
 //! budget is used up runs no automation until the 1st (UTC) or a higher budget. With billing on,
 //! each write is also 1 `x` credit, and a team with none runs none. Nothing here calls X.
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement};
 use serde::Serialize;
 use socialreins_core::post::{x_weight, X_MAX_LONG_WEIGHT, X_MAX_WEIGHT};
 use utoipa::ToSchema;

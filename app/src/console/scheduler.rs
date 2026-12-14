@@ -5,7 +5,9 @@
 //! shortcut: no job queue; move to one if jobs need retries or exact times.
 use std::time::Duration;
 
-use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, TransactionTrait};
+use crate::database::{
+    ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, TransactionTrait,
+};
 
 use crate::{
     http::handlers::idempotency,

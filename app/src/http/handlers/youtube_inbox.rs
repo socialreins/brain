@@ -34,7 +34,7 @@ async fn json(
     app: &AppState,
     account: &SocialAccount,
     s: &Settings,
-) -> Result<YouTubeInbox, sea_orm::DbErr> {
+) -> Result<YouTubeInbox, crate::database::DbErr> {
     Ok(YouTubeInbox {
         enabled: s.enabled,
         poll_minutes: s.poll_minutes,
@@ -64,7 +64,7 @@ async fn json(
     })
 }
 
-async fn account_of(team: Uuid, id: Uuid) -> Result<Option<SocialAccount>, sea_orm::DbErr> {
+async fn account_of(team: Uuid, id: Uuid) -> Result<Option<SocialAccount>, crate::database::DbErr> {
     SocialAccount::of_team(team, id, "youtube", None)
         .await
         .map_err(crate::models::db_err)
@@ -88,7 +88,7 @@ pub async fn show(
         let s = youtube_inbox::load(&app.db, id)
             .await?
             .unwrap_or_else(Settings::off);
-        Ok::<_, sea_orm::DbErr>(Some(json(&app, &account, &s).await?))
+        Ok::<_, crate::database::DbErr>(Some(json(&app, &account, &s).await?))
     };
     match found.await {
         Ok(Some(j)) => Json(j).into_response(),
@@ -144,7 +144,7 @@ pub async fn update(
         let s = youtube_inbox::load(&app.db, id)
             .await?
             .unwrap_or_else(Settings::off);
-        Ok::<_, sea_orm::DbErr>(Json(json(&app, &account, &s).await?).into_response())
+        Ok::<_, crate::database::DbErr>(Json(json(&app, &account, &s).await?).into_response())
     };
     done.await
         .unwrap_or_else(|e| internal(e, "youtube inbox save"))
@@ -173,7 +173,7 @@ pub async fn resume(
         let s = youtube_inbox::load(&app.db, id)
             .await?
             .unwrap_or_else(Settings::off);
-        Ok::<_, sea_orm::DbErr>(Some(json(&app, &account, &s).await?))
+        Ok::<_, crate::database::DbErr>(Some(json(&app, &account, &s).await?))
     };
     match done.await {
         Ok(Some(j)) => Json(j).into_response(),

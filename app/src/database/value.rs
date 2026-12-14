@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use chrono::{DateTime, FixedOffset, Utc};
+use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, Utc};
 use regex::{Captures, Regex};
 use uuid::Uuid;
 
@@ -20,10 +20,13 @@ pub enum Value {
     Uuid(Option<Uuid>),
     Time(Option<DateTime<Utc>>),
     Json(Option<serde_json::Value>),
+    Date(Option<NaiveDate>),
     /// Sent as one JSON array; see the module docs.
-    UuidArray(Vec<Uuid>),
+    UuidArray(Option<Vec<Uuid>>),
     /// Sent as one JSON array; see the module docs.
-    TextArray(Vec<String>),
+    TextArray(Option<Vec<String>>),
+    /// Sent as one JSON array; see the module docs.
+    IntArray(Option<Vec<i32>>),
 }
 
 macro_rules! from_value {
@@ -53,6 +56,10 @@ from_value!(
     Uuid => Uuid,
     DateTime<Utc> => Time,
     serde_json::Value => Json,
+    NaiveDate => Date,
+    Vec<Uuid> => UuidArray,
+    Vec<String> => TextArray,
+    Vec<i32> => IntArray,
 );
 
 impl From<&str> for Value {
@@ -109,27 +116,15 @@ impl From<Option<DateTime<FixedOffset>>> for Value {
     }
 }
 
-impl From<Vec<Uuid>> for Value {
-    fn from(v: Vec<Uuid>) -> Self {
-        Self::UuidArray(v)
-    }
-}
-
-impl From<Vec<String>> for Value {
-    fn from(v: Vec<String>) -> Self {
-        Self::TextArray(v)
-    }
-}
-
 impl From<&[Uuid]> for Value {
     fn from(v: &[Uuid]) -> Self {
-        Self::UuidArray(v.to_vec())
+        Self::UuidArray(Some(v.to_vec()))
     }
 }
 
 impl From<&[String]> for Value {
     fn from(v: &[String]) -> Self {
-        Self::TextArray(v.to_vec())
+        Self::TextArray(Some(v.to_vec()))
     }
 }
 
@@ -148,8 +143,20 @@ impl Value {
             Self::Uuid(v) => (L::Uuid(v), None),
             Self::Time(v) => (L::Timestamp(v.map(timestamp_of)), None),
             Self::Json(v) => (v.map_or(L::Json(None), L::json), None),
-            Self::UuidArray(v) => (L::json(v), Some("uuid")),
-            Self::TextArray(v) => (L::json(v), Some("text")),
+            Self::Date(v) => (
+                L::Date(v.and_then(|d| {
+                    laravel::time::civil::Date::new(
+                        i16::try_from(d.year()).ok()?,
+                        i8::try_from(d.month()).ok()?,
+                        i8::try_from(d.day()).ok()?,
+                    )
+                    .ok()
+                })),
+                None,
+            ),
+            Self::UuidArray(v) => (v.map_or(L::Json(None), L::json), Some("uuid")),
+            Self::TextArray(v) => (v.map_or(L::Json(None), L::json), Some("text")),
+            Self::IntArray(v) => (v.map_or(L::Json(None), L::json), Some("int")),
         }
     }
 }
@@ -174,7 +181,10 @@ fn expand(sql: &str, n: usize, element: &str) -> Result<String> {
     // The character after `$n` is matched so that `$1` is not the start of `$10`.
     let placeholder =
         Regex::new(&format!(r"\${n}(\D|$)")).map_err(|e| DbErr::Custom(e.to_string()))?;
-    let read = format!("ARRAY(SELECT jsonb_array_elements_text(${n}::jsonb)::{element})");
+    let read = format!(
+        "(CASE WHEN ${n}::jsonb IS NULL THEN NULL \
+         ELSE ARRAY(SELECT jsonb_array_elements_text(${n}::jsonb)::{element}) END)"
+    );
     Ok(placeholder
         .replace_all(sql, |found: &Captures| format!("{read}{}", &found[1]))
         .into_owned())

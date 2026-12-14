@@ -1,10 +1,10 @@
 //! MCP sign-in with OAuth (`mcp::oauth`) against a real Postgres at `DATABASE_URL` (see README).
 #[path = "support/sql.rs"]
 mod sql;
+use app::database::{ConnectionTrait, DatabaseConnection};
 use app::{config::Config, connect, state::AppState};
 use axum_test::TestServer;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use sea_orm::{ConnectionTrait, DatabaseConnection};
 use serde_json::{json, Value};
 use serial_test::serial;
 use socialreins_core::token;

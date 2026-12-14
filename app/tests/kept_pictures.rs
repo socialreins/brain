@@ -24,6 +24,7 @@ use app::services::meta_inbox;
 
 use app::services::pictures;
 
+use app::database::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use app::services::threads_inbox;
 use axum::{
     body::Bytes,
@@ -35,7 +36,6 @@ use axum::{
 use axum_test::TestServer;
 use chrono::Utc;
 use object_store::{memory::InMemory, path::Path, ObjectStoreExt};
-use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use serde_json::{json, Value};
 use serial_test::serial;
 use socialreins_core::token;
@@ -747,11 +747,11 @@ async fn a_picture_the_store_lost_is_copied_again() {
 }
 
 /// The stored item `id`, as the model the application passes around.
-async fn stored_item(db: &sea_orm::DatabaseConnection, id: Uuid) -> app::models::InboxItem {
-    use sea_orm::ConnectionTrait;
+async fn stored_item(db: &app::database::DatabaseConnection, id: Uuid) -> app::models::InboxItem {
+    use app::database::ConnectionTrait;
     let row = db
-        .query_one_raw(sea_orm::Statement::from_sql_and_values(
-            sea_orm::DbBackend::Postgres,
+        .query_one_raw(app::database::Statement::from_sql_and_values(
+            app::database::DbBackend::Postgres,
             "SELECT * FROM inbox_items WHERE id = $1",
             [id.into()],
         ))

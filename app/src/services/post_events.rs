@@ -5,7 +5,7 @@
 //! words or a code the caller chose, never post text, never a URL with a query and never a
 //! token: it goes through the same cleaning the operator digest gives a post's error.
 //! Rows go with their post (cascade), so there is no purge of its own.
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
 use uuid::Uuid;
 
 /// The kinds, the whole list the table accepts. Adding one is a migration and a line in

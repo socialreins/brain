@@ -117,7 +117,7 @@ pub(crate) const SIGN_UP_CLOSED: &str = "Sign-ups are closed for now. We've adde
 pub(crate) async fn add(
     email: &str,
     source: Option<String>,
-) -> Result<Option<String>, sea_orm::DbErr> {
+) -> Result<Option<String>, crate::database::DbErr> {
     join_row(email, source, None).await
 }
 
@@ -126,7 +126,7 @@ async fn join_row(
     email: &str,
     source: Option<String>,
     name_token_hash: Option<String>,
-) -> Result<Option<String>, sea_orm::DbErr> {
+) -> Result<Option<String>, crate::database::DbErr> {
     // A known email keeps its first row (and its source): the reply is the same.
     WaitlistSignup::first_or_create(
         WaitlistSignup::email.eq(email),
@@ -144,7 +144,7 @@ async fn join_row(
 
 /// Puts `email` on the list as verified, for a mailbox Google vouches for. A known email keeps
 /// its row and source and becomes verified if it was not.
-pub(crate) async fn add_verified(email: &str, source: &str) -> Result<(), sea_orm::DbErr> {
+pub(crate) async fn add_verified(email: &str, source: &str) -> Result<(), crate::database::DbErr> {
     let id = Uuid::now_v7();
     db::query!(
         "INSERT INTO waitlist_signups (id, email, source, verified_at) VALUES ({id}, {email}, {source}, now()) \
@@ -160,7 +160,7 @@ pub(crate) async fn add_verified(email: &str, source: &str) -> Result<(), sea_or
 /// Gives the unverified `email` a new link token unless one went out in the last hour, and
 /// returns it. One UPDATE checks and stamps, so concurrent signups cannot both send. A resend
 /// replaces the token, so only the newest email's link works.
-async fn claim_confirmation(email: &str) -> Result<Option<String>, sea_orm::DbErr> {
+async fn claim_confirmation(email: &str) -> Result<Option<String>, crate::database::DbErr> {
     let now = laravel::now().timestamp();
     let secret = token::new();
     let hash = token::hash(&secret);
@@ -353,7 +353,7 @@ pub async fn count(Old(State(app)): Old<State<AppState>>) -> Response {
 
 /// How many signups there are, from the 30 second cache or a fresh count. Shared by the old
 /// route and the Laravel one (`socialreins-brain-laravel`).
-pub async fn counted(app: &AppState) -> Result<u64, sea_orm::DbErr> {
+pub async fn counted(app: &AppState) -> Result<u64, crate::database::DbErr> {
     let cached = *app
         .waitlist_count
         .lock()
@@ -392,7 +392,7 @@ pub(crate) fn like(q: &str) -> String {
 }
 
 /// An admin approved `email` on the waitlist, so it may sign up whatever the sign-up rules say.
-pub(crate) async fn approved(email: &str) -> Result<bool, sea_orm::DbErr> {
+pub(crate) async fn approved(email: &str) -> Result<bool, crate::database::DbErr> {
     let found = WaitlistSignup::query()
         .filter(WaitlistSignup::email.eq(email))
         .filter(WaitlistSignup::approved_at.is_not_null())
@@ -482,7 +482,7 @@ pub async fn admin_list(
             .get()
             .await
             .map_err(db_err)?;
-        Ok::<_, sea_orm::DbErr>((total, verified, matched, rows))
+        Ok::<_, crate::database::DbErr>((total, verified, matched, rows))
     };
     let (total, verified, matched, rows) = match found.await {
         Ok(found) => found,

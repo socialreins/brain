@@ -45,7 +45,7 @@ pub struct SocialAccount {
 impl SocialAccount {
     /// The account in a row a SeaORM statement returned (`SELECT *` or `RETURNING *`), for the
     /// statements that run in a SeaORM transaction.
-    pub fn from_result(r: &sea_orm::QueryResult) -> Result<Self, sea_orm::DbErr> {
+    pub fn from_result(r: &crate::database::QueryResult) -> Result<Self, crate::database::DbErr> {
         Ok(Self {
             id: r.try_get("", "id")?,
             team_id: r.try_get("", "team_id")?,

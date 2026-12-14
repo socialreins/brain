@@ -8,6 +8,8 @@
 //! or on `/login?error=registration_disabled` when sign-up would refuse it.
 //! `GET /auth/providers` says whether Google is set up.
 use crate::bridge::Old;
+use crate::database::SqlErr;
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement};
 use axum::{
     extract::{Query, State},
     http::{header, HeaderMap, StatusCode},
@@ -15,7 +17,6 @@ use axum::{
     Json,
 };
 use chrono::{Duration, Utc};
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, SqlErr, Statement};
 use serde_json::json;
 use socialreins_core::{email, oauth, team, token};
 

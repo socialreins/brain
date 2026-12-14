@@ -2,13 +2,13 @@
 //! list, connect, change, test and remove them with a session. The channel's incoming webhook
 //! URL is sealed and never answered: the API shows its host and last 4 characters.
 use crate::bridge::{Old, OldBody};
+use crate::database::{ConnectionTrait, DbBackend, QueryResult, Statement};
 use axum::{
     extract::{Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
 };
-use sea_orm::{ConnectionTrait, DbBackend, QueryResult, Statement};
 use uuid::Uuid;
 
 use crate::http::handlers::auth::{internal, Body, FromWeb};
@@ -25,14 +25,14 @@ fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()
 }
 
-fn stmt(sql: &str, values: Vec<sea_orm::Value>) -> Statement {
+fn stmt(sql: &str, values: Vec<crate::database::Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
 
 const COLUMNS: &str =
-    "id, kind, name, host, last4, events, snippets, dead_at IS NOT NULL AS needs_reconnect, created_at";
+    "id, kind, name, host, last4, to_jsonb(events) AS events, snippets, dead_at IS NOT NULL AS needs_reconnect, created_at";
 
-fn channel_json(r: &QueryResult) -> Result<ChatChannel, sea_orm::DbErr> {
+fn channel_json(r: &QueryResult) -> Result<ChatChannel, crate::database::DbErr> {
     Ok(ChatChannel {
         id: r.try_get("", "id")?,
         kind: r.try_get("", "kind")?,

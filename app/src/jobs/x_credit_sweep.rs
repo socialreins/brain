@@ -20,7 +20,7 @@
 //! (`recover_stuck`), which is not told from a crash before the first call, so its credits
 //! stay spent; a thread that failed with parts out keeps them too. Settle those by hand with
 //! `POST /v1/admin/teams/{id}/credits` after looking at the account.
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement};
 use uuid::Uuid;
 
 use crate::state::AppState;

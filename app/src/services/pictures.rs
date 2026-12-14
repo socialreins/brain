@@ -22,8 +22,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
 use object_store::{path::Path, ObjectStoreExt};
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
 use uuid::Uuid;
 
 use crate::{models::SocialAccount, state::AppState};

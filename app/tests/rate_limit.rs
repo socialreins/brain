@@ -7,9 +7,9 @@ use std::{
 
 use app::{config::Config, connect, state::AppState};
 
+use app::database::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use app::services::rate_limit::RateLimiter;
 use chrono::{DateTime, Utc};
-use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use serial_test::serial;
 use uuid::Uuid;
 

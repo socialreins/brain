@@ -17,7 +17,7 @@ fn an_array_placeholder_reads_the_json_back() {
     assert_eq!(values.len(), 3);
     assert_eq!(
         sql,
-        "SELECT id FROM t WHERE a = $1 AND id = ANY(ARRAY(SELECT jsonb_array_elements_text($2::jsonb)::uuid)) AND b = $3 AND c = ANY($20)"
+        "SELECT id FROM t WHERE a = $1 AND id = ANY((CASE WHEN $2::jsonb IS NULL THEN NULL ELSE ARRAY(SELECT jsonb_array_elements_text($2::jsonb)::uuid) END)) AND b = $3 AND c = ANY($20)"
     );
 }
 
@@ -34,7 +34,7 @@ fn a_cast_after_an_array_placeholder_stays() {
     .unwrap();
     assert_eq!(
         sql,
-        "SELECT * FROM unnest(ARRAY(SELECT jsonb_array_elements_text($1::jsonb)::text)::text[]), t WHERE x = ARRAY(SELECT jsonb_array_elements_text($2::jsonb)::uuid)::uuid[]"
+        "SELECT * FROM unnest((CASE WHEN $1::jsonb IS NULL THEN NULL ELSE ARRAY(SELECT jsonb_array_elements_text($1::jsonb)::text) END)::text[]), t WHERE x = (CASE WHEN $2::jsonb IS NULL THEN NULL ELSE ARRAY(SELECT jsonb_array_elements_text($2::jsonb)::uuid) END)::uuid[]"
     );
 }
 

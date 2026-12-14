@@ -10,13 +10,15 @@
 use crate::bridge::{Old, OldBody};
 use std::collections::HashMap;
 
+use crate::database::{
+    ConnectionTrait, DbBackend, DbErr, QueryResult, Statement, TransactionTrait,
+};
 use axum::{
     extract::{Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
 };
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, QueryResult, Statement, TransactionTrait};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -48,7 +50,7 @@ fn invalid(code: &str, field: &str) -> Response {
     (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
 }
 
-fn stmt(sql: &str, values: Vec<sea_orm::Value>) -> Statement {
+fn stmt(sql: &str, values: Vec<crate::database::Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
 

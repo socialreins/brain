@@ -14,6 +14,7 @@ use app::{config::Config, connect, state::AppState};
 
 use app::services::connectors::youtube::YouTube;
 
+use app::database::{ConnectionTrait, DatabaseConnection};
 use app::services::playlists;
 use axum::{
     body::Bytes,
@@ -24,7 +25,6 @@ use axum::{
 };
 use axum_test::TestServer;
 use chrono::Utc;
-use sea_orm::{ConnectionTrait, DatabaseConnection};
 use serde_json::{json, Value};
 use serial_test::serial;
 use socialreins_core::token;
@@ -689,8 +689,8 @@ async fn writes_keep_to_the_team_and_project_budgets_and_wait_for_the_reset() {
     // no call at all, however many rounds pass.
     assert_eq!(e.playlist().await["status"], "created");
     let waits =
-        e.db.query_one_raw(sea_orm::Statement::from_string(
-            sea_orm::DbBackend::Postgres,
+        e.db.query_one_raw(app::database::Statement::from_string(
+            app::database::DbBackend::Postgres,
             format!(
                 "SELECT retry_at > now() + interval '1 minute' AS w FROM list_playlists \
                  WHERE list_id = '{}'",

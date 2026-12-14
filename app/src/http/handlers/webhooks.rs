@@ -1,9 +1,9 @@
 //! The current team's outbound webhook (see `crate::services::webhooks`): owners and admins read, set,
 //! delete and test it with a session. The signing secret is answered once, when it is made.
 use crate::bridge::{Old, OldBody};
+use crate::database::{ConnectionTrait, DbBackend, QueryResult, Statement};
 use axum::{extract::State, http::StatusCode, response::IntoResponse, response::Response, Json};
 use chrono::Utc;
-use sea_orm::{ConnectionTrait, DbBackend, QueryResult, Statement};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -20,11 +20,11 @@ fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()
 }
 
-fn stmt(sql: &str, values: Vec<sea_orm::Value>) -> Statement {
+fn stmt(sql: &str, values: Vec<crate::database::Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
 
-fn webhook_json(r: &QueryResult) -> Result<Webhook, sea_orm::DbErr> {
+fn webhook_json(r: &QueryResult) -> Result<Webhook, crate::database::DbErr> {
     Ok(Webhook {
         url: r.try_get("", "url")?,
         created_at: r.try_get("", "created_at")?,

@@ -9,14 +9,14 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use tokio::time::Instant;
 
+use crate::database::{
+    ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, TransactionTrait, Value,
+};
 use object_store::{
     path::Path, MultipartUpload, ObjectStore, ObjectStoreExt, PutPayload, PutResult, UploadPart,
     WriteMultipart,
 };
 use reqwest::{header::CONTENT_TYPE, StatusCode, Url};
-use sea_orm::{
-    ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, TransactionTrait, Value,
-};
 use uuid::Uuid;
 
 use crate::state::AppState;
@@ -1643,7 +1643,7 @@ fn sql(sql: &str, values: Vec<Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
 
-fn stored(row: &sea_orm::QueryResult) -> Result<Stored, DbErr> {
+fn stored(row: &crate::database::QueryResult) -> Result<Stored, DbErr> {
     Ok(Stored {
         key: row.try_get("", "storage_key")?,
         content_type: row.try_get("", "content_type")?,

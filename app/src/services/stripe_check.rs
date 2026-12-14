@@ -12,8 +12,8 @@
 //! digest no longer lists it), and a mismatch that appears and mends inside a day is not seen.
 use std::collections::{HashMap, HashSet};
 
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement};
 use chrono::{DateTime, Duration, Utc};
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
 use uuid::Uuid;
 
 use crate::state::AppState;

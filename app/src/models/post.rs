@@ -81,7 +81,7 @@ pub struct Post {
 impl Post {
     /// The row a SeaORM statement returned (`SELECT *` or `RETURNING *`), for the statements that
     /// run in a SeaORM transaction.
-    pub fn from_result(r: &sea_orm::QueryResult) -> Result<Self, sea_orm::DbErr> {
+    pub fn from_result(r: &crate::database::QueryResult) -> Result<Self, crate::database::DbErr> {
         Ok(Self {
             id: r.try_get("", "id")?,
             number: r.try_get("", "number")?,
@@ -146,11 +146,11 @@ impl Post {
     /// gives it one), and returns the stored row.
     pub async fn insert_on(
         &self,
-        db: &impl sea_orm::ConnectionTrait,
-    ) -> Result<Self, sea_orm::DbErr> {
+        db: &impl crate::database::ConnectionTrait,
+    ) -> Result<Self, crate::database::DbErr> {
         let row = db
-            .query_one_raw(sea_orm::Statement::from_sql_and_values(
-                sea_orm::DbBackend::Postgres,
+            .query_one_raw(crate::database::Statement::from_sql_and_values(
+                crate::database::DbBackend::Postgres,
                 "INSERT INTO posts (id, team_id, social_set_id, platform, body, media, media_alt, status, scheduled_at, published_at, error, quota_reserved, created_by, group_id, thread, first_comment, cover, tiktok, youtube, pinterest, instagram, utm, short_links, fanned_out, approval, approval_note, approval_by, approval_at, repeat, account_ids, lease_until, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33) RETURNING *",
                 [
             self.id.into(),
@@ -189,7 +189,7 @@ impl Post {
                 ],
             ))
             .await?
-            .ok_or_else(|| sea_orm::DbErr::RecordNotInserted)?;
+            .ok_or_else(|| crate::database::DbErr::RecordNotInserted)?;
         Self::from_result(&row)
     }
 }
@@ -207,12 +207,12 @@ impl Post {
     /// The rows of a `SELECT * FROM posts ...` statement run on a SeaORM connection or
     /// transaction, for the statements that must see the transaction's own writes.
     pub async fn select_on(
-        db: &impl sea_orm::ConnectionTrait,
+        db: &impl crate::database::ConnectionTrait,
         sql: &str,
-        values: Vec<sea_orm::Value>,
-    ) -> Result<Vec<Self>, sea_orm::DbErr> {
-        db.query_all_raw(sea_orm::Statement::from_sql_and_values(
-            sea_orm::DbBackend::Postgres,
+        values: Vec<crate::database::Value>,
+    ) -> Result<Vec<Self>, crate::database::DbErr> {
+        db.query_all_raw(crate::database::Statement::from_sql_and_values(
+            crate::database::DbBackend::Postgres,
             sql,
             values,
         ))

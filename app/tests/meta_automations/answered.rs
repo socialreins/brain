@@ -1,7 +1,7 @@
 //! Every reply SocialReins sends answers the comment it answers: a public reply, a private reply
 //! (a comment answered by DM) and an AI-written one of either kind all set `replied_at`, so the
 //! comment leaves Unanswered. A held AI draft is not an answer (`draft.rs`).
-use sea_orm::ConnectionTrait;
+use app::database::ConnectionTrait;
 use serde_json::json;
 
 use serial_test::serial;
@@ -9,8 +9,8 @@ use serial_test::serial;
 use super::support::*;
 
 async fn replied(e: &Env, item: uuid::Uuid) -> bool {
-    let stmt = sea_orm::Statement::from_sql_and_values(
-        sea_orm::DbBackend::Postgres,
+    let stmt = app::database::Statement::from_sql_and_values(
+        app::database::DbBackend::Postgres,
         "SELECT replied_at IS NOT NULL AS ok FROM inbox_items WHERE id = $1",
         [item.into()],
     );

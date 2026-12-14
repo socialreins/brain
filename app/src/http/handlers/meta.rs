@@ -12,13 +12,13 @@ use std::{
     sync::Arc,
 };
 
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement};
 use axum::{
     extract::{Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
 use tokio::{sync::Semaphore, task::JoinSet};
 use uuid::Uuid;
 
@@ -118,7 +118,7 @@ pub async fn unsubscribe(app: &AppState, gone: &SocialAccount) {
         [page.into()],
     );
     match app.db.query_one_raw(used).await {
-        Ok(Some(r)) if r.try_get("", "used") == Ok(false) => {}
+        Ok(Some(r)) if r.try_get::<bool>("", "used").is_ok_and(|used| !used) => {}
         Ok(_) => return,
         Err(e) => return tracing::warn!(error = %e, "meta page use check failed"),
     }

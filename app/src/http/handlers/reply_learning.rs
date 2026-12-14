@@ -35,6 +35,9 @@
 use crate::bridge::{Old, OldBody};
 use std::{sync::LazyLock, time::Duration};
 
+use crate::database::{
+    ConnectionTrait, DatabaseConnection, DbBackend, DbErr, QueryResult, Statement, TransactionTrait,
+};
 use axum::{
     extract::{Path, State},
     http::{header, StatusCode},
@@ -42,9 +45,6 @@ use axum::{
     Json,
 };
 use chrono::{DateTime, FixedOffset, Utc};
-use sea_orm::{
-    ConnectionTrait, DatabaseConnection, DbBackend, DbErr, QueryResult, Statement, TransactionTrait,
-};
 use uuid::Uuid;
 
 use crate::http::handlers::ai_settings::{row_of, Row};
@@ -101,7 +101,7 @@ fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()
 }
 
-fn stmt(sql: &str, values: Vec<sea_orm::Value>) -> Statement {
+fn stmt(sql: &str, values: Vec<crate::database::Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
 

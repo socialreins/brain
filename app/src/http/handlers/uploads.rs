@@ -8,6 +8,7 @@
 //! or published with a failed target to retry (`media::sweep`). Uploads belong to the team, not
 //! a set, so a set-scoped token is `403 team_token_required`.
 use crate::bridge::{Old, OldBody};
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
 use axum::{
     body::Body,
     extract::State,
@@ -16,7 +17,6 @@ use axum::{
     Json,
 };
 use object_store::ObjectStoreExt;
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
 use uuid::Uuid;
 
 use crate::http::handlers::api_tokens::{refuses_set_token, Actor};
@@ -49,7 +49,7 @@ fn storage_full(used: i64, budget: i64) -> Response {
         .into_response()
 }
 
-fn sql(sql: &str, values: Vec<sea_orm::Value>) -> Statement {
+fn sql(sql: &str, values: Vec<crate::database::Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
 

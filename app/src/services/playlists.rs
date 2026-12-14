@@ -9,7 +9,7 @@
 //! same playlist; a create whose answer was lost is looked up before it is sent again, and a video
 //! is looked up in the playlist before it is added, so nothing is made twice. A list or a post
 //! taken out of SocialReins never removes anything on the network.
-use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, Value};
+use crate::database::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, Value};
 use serde::Serialize;
 use serde_json::json;
 use utoipa::ToSchema;

@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use sea_orm::{
+use crate::database::{
     ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, TransactionTrait, Value,
 };
 use serde::Serialize;

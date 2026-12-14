@@ -4,12 +4,13 @@
 //! tests; the backfill test makes a database of its own from it.
 #[path = "support/entities.rs"]
 mod entities;
+use app::database::{ConnectionTrait, DatabaseConnection};
 use app::services::connectors::bluesky::Author;
 use app::services::inbox::{self, Fresh};
 use app::{config::Config, connect};
 use chrono::{DateTime, Duration, FixedOffset, Utc};
 use migration::{Migrator, MigratorTrait};
-use sea_orm::{ConnectionTrait, Database, DatabaseConnection};
+use sea_orm::Database;
 use serial_test::serial;
 use uuid::Uuid;
 
@@ -73,8 +74,8 @@ async fn item(
 /// State, whether answered, and how many replies written elsewhere, of `account`'s `remote`.
 async fn seen(db: &DatabaseConnection, account: Uuid, remote: &str) -> (String, bool, i64) {
     let r = db
-        .query_one_raw(sea_orm::Statement::from_string(
-            sea_orm::DbBackend::Postgres,
+        .query_one_raw(app::database::Statement::from_string(
+            app::database::DbBackend::Postgres,
             format!(
                 "SELECT i.state, i.replied_at IS NOT NULL AS answered, (SELECT count(*) \
                  FROM inbox_replies r WHERE r.inbox_item_id = i.id AND r.elsewhere) AS n \
@@ -198,14 +199,15 @@ async fn backfill_marks_answered_comments_done_once() {
     let url = std::env::var("DATABASE_URL").expect("DATABASE_URL");
     let (server, _) = url.rsplit_once('/').unwrap();
     let name = format!("answered_{}", Uuid::now_v7().simple());
-    let admin = Database::connect(&url).await.unwrap();
+    let admin = entities::admin(&url).await;
     exec(&admin, &format!("CREATE DATABASE {name}")).await;
-    let db = Database::connect(format!("{server}/{name}")).await.unwrap();
+    let mig = Database::connect(format!("{server}/{name}")).await.unwrap();
+    let db = entities::admin(format!("{server}/{name}")).await;
     let before = Migrator::migrations()
         .iter()
         .position(|m| m.name() == NAME)
         .unwrap();
-    Migrator::up(&db, Some(before as u32)).await.unwrap();
+    Migrator::up(&mig, Some(before as u32)).await.unwrap();
 
     let (team, a, b) = team(&db).await;
     let elsewhere = |item: &str, remote: &str, mins: i64| {
@@ -243,9 +245,10 @@ async fn backfill_marks_answered_comments_done_once() {
         assert_eq!(seen(&db, a, "c4").await, ("open".into(), false, 0));
     }
     // The migration itself runs the same statement.
-    Migrator::up(&db, None).await.unwrap();
+    Migrator::up(&mig, None).await.unwrap();
     assert_eq!(seen(&db, a, "c3").await, ("done".into(), true, 1));
     drop(db);
+    drop(mig);
     exec(&admin, &format!("DROP DATABASE {name} WITH (FORCE)")).await;
 }
 
@@ -256,14 +259,15 @@ async fn backfill_marks_every_answered_comment_done() {
     let url = std::env::var("DATABASE_URL").expect("DATABASE_URL");
     let (server, _) = url.rsplit_once('/').unwrap();
     let name = format!("replied_{}", Uuid::now_v7().simple());
-    let admin = Database::connect(&url).await.unwrap();
+    let admin = entities::admin(&url).await;
     exec(&admin, &format!("CREATE DATABASE {name}")).await;
-    let db = Database::connect(format!("{server}/{name}")).await.unwrap();
+    let mig = Database::connect(format!("{server}/{name}")).await.unwrap();
+    let db = entities::admin(format!("{server}/{name}")).await;
     let before = Migrator::migrations()
         .iter()
         .position(|m| m.name() == "m20270158_000001_replied_is_done")
         .unwrap();
-    Migrator::up(&db, Some(before as u32)).await.unwrap();
+    Migrator::up(&mig, Some(before as u32)).await.unwrap();
 
     let (team, a, _) = team(&db).await;
     // c1 answered from here; c2 answered, then an open follow-up; c3 not answered.
@@ -284,9 +288,10 @@ async fn backfill_marks_every_answered_comment_done() {
         assert_eq!(seen(&db, a, "c2f").await.0, "open");
         assert_eq!(seen(&db, a, "c3").await.0, "open");
     }
-    Migrator::up(&db, None).await.unwrap();
+    Migrator::up(&mig, None).await.unwrap();
     assert_eq!(seen(&db, a, "c3").await.0, "open");
     drop(db);
+    drop(mig);
     exec(&admin, &format!("DROP DATABASE {name} WITH (FORCE)")).await;
 }
 

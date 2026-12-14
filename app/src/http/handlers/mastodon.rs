@@ -11,6 +11,7 @@
 //! server and `meta.limits` its limits, refreshed daily (`refresh_limits`). Mastodon tokens do
 //! not expire: there is no renewal, and a revoked one fails a post with "reconnect".
 use crate::bridge::Old;
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
 use axum::{
     extract::{Query, State},
     http::HeaderMap,
@@ -19,7 +20,6 @@ use axum::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::Utc;
 use futures_util::StreamExt;
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use socialreins_core::{oauth::pkce_challenge, token};
 use uuid::Uuid;
@@ -47,7 +47,7 @@ const REFRESH_BATCH: i64 = 500;
 const REFRESH_AT_ONCE: usize = 8;
 const LIMITS_LOCK: i64 = 0x004d_4153_544f_444e;
 
-fn stmt(sql: &str, values: Vec<sea_orm::Value>) -> Statement {
+fn stmt(sql: &str, values: Vec<crate::database::Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
 

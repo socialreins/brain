@@ -7,7 +7,7 @@
 //! scheduler), and a change made here applies at once on this replica.
 use std::collections::HashSet;
 
-use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement};
+use crate::database::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement};
 use uuid::Uuid;
 
 use crate::services::provider_apps::Live;

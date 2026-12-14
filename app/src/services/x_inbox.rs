@@ -26,8 +26,8 @@
 //! @s the account, which the mentions read then brings in.
 use std::sync::LazyLock;
 
+use crate::database::{ConnectionTrait, DbBackend, DbErr, QueryResult, Statement, Value};
 use chrono::{DateTime, Datelike, Duration, Utc};
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, QueryResult, Statement, Value};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 

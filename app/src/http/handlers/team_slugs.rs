@@ -5,13 +5,13 @@
 //! `team::SLUG_WINDOW_DAYS` (400 days) no other team may take it, and its old links are
 //! redirected for the same window, so an old link never opens another team's address.
 use crate::bridge::{Old, OldBody};
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement};
 use axum::{
     extract::{rejection::QueryRejection, Path, Query, State},
     http::{header, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
 use socialreins_core::team::{self, Role, SLUG_WINDOW_DAYS};
 use uuid::Uuid;
 

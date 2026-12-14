@@ -14,6 +14,9 @@
 use crate::bridge::{Old, OldBody};
 use std::collections::HashMap;
 
+use crate::database::{
+    ConnectionTrait, DbBackend, DbErr, QueryResult, Statement, TransactionTrait,
+};
 use axum::{
     extract::{Path, State},
     http::{header, HeaderValue, StatusCode},
@@ -21,7 +24,6 @@ use axum::{
     Json,
 };
 use chrono::{DateTime, Duration, FixedOffset, Utc};
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, QueryResult, Statement, TransactionTrait};
 use socialreins_core::token;
 use uuid::Uuid;
 
@@ -68,7 +70,7 @@ fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()
 }
 
-fn stmt(sql: &str, values: Vec<sea_orm::Value>) -> Statement {
+fn stmt(sql: &str, values: Vec<crate::database::Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
 

@@ -6,6 +6,7 @@
 use crate::bridge::{Old, OldBody};
 use std::collections::BTreeMap;
 
+use crate::database::{ConnectionTrait, DbBackend, DbErr, QueryResult, Statement};
 use axum::{
     extract::{rejection::QueryRejection, FromRequestParts, Path, Query, State},
     http::{request::Parts, StatusCode},
@@ -14,7 +15,6 @@ use axum::{
 };
 use laravel::model::update;
 use laravel::time::Timestamp;
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, QueryResult, Statement};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -74,7 +74,7 @@ fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()
 }
 
-fn stmt(sql: &str, values: impl IntoIterator<Item = sea_orm::Value>) -> Statement {
+fn stmt(sql: &str, values: impl IntoIterator<Item = crate::database::Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
 

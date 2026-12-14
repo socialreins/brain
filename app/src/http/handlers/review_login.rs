@@ -60,7 +60,7 @@ pub async fn review_login(
     }
 }
 
-async fn demo_user(app: &AppState) -> Result<User, sea_orm::DbErr> {
+async fn demo_user(app: &AppState) -> Result<User, crate::database::DbErr> {
     if let Some(user) = find_user(app, DEMO_EMAIL).await? {
         return Ok(user);
     }
@@ -76,9 +76,9 @@ async fn demo_user(app: &AppState) -> Result<User, sea_orm::DbErr> {
     })
     .await
     .map_err(crate::models::db_err)?;
-    find_user(app, DEMO_EMAIL)
-        .await?
-        .ok_or_else(|| sea_orm::DbErr::RecordNotFound("demo user vanished after insert".into()))
+    find_user(app, DEMO_EMAIL).await?.ok_or_else(|| {
+        crate::database::DbErr::RecordNotFound("demo user vanished after insert".into())
+    })
 }
 
 /// Whether `email` is the demo user's. The demo user (App Review) may not make what outlives its
@@ -103,8 +103,8 @@ pub async fn is_demo_now(user_id: uuid::Uuid) -> laravel::Result<bool> {
 /// out goes too. A session from it lasts 30 days, and a passkey or API token made in one would
 /// last for ever, so removing the variable alone would leave the demo team open to anyone who
 /// once had the link.
-pub async fn close(db: &sea_orm::DatabaseConnection) -> Result<(), sea_orm::DbErr> {
-    use sea_orm::{ConnectionTrait, DbBackend, Statement};
+pub async fn close(db: &crate::database::DatabaseConnection) -> Result<(), crate::database::DbErr> {
+    use crate::database::{ConnectionTrait, DbBackend, Statement};
     const DEMO: &str = "(SELECT id FROM users WHERE email = $1)";
     // Every team the demo user is in, whatever its role there: a token or invitation of theirs
     // is a way back in whoever made it, since anyone signed in as the demo user could have added

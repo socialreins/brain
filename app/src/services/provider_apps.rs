@@ -12,7 +12,7 @@ use std::{
     sync::{Arc, RwLock},
 };
 
-use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement};
+use crate::database::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement};
 use socialreins_core::crypto::Cipher;
 use uuid::Uuid;
 

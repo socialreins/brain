@@ -280,13 +280,13 @@ pub mod social_accounts {
 
 /// The stored account `id`, as the model the application passes around.
 pub async fn account(
-    db: &sea_orm::DatabaseConnection,
+    db: &app::database::DatabaseConnection,
     id: uuid::Uuid,
 ) -> app::models::SocialAccount {
-    use sea_orm::ConnectionTrait;
+    use app::database::ConnectionTrait;
     let row = db
-        .query_one_raw(sea_orm::Statement::from_sql_and_values(
-            sea_orm::DbBackend::Postgres,
+        .query_one_raw(app::database::Statement::from_sql_and_values(
+            app::database::DbBackend::Postgres,
             "SELECT * FROM social_accounts WHERE id = $1",
             [id.into()],
         ))
@@ -298,14 +298,14 @@ pub async fn account(
 
 /// The team's first account of `provider`, as the model the application passes around.
 pub async fn account_of(
-    db: &sea_orm::DatabaseConnection,
+    db: &app::database::DatabaseConnection,
     team: uuid::Uuid,
     provider: &str,
 ) -> app::models::SocialAccount {
-    use sea_orm::ConnectionTrait;
+    use app::database::ConnectionTrait;
     let row = db
-        .query_one_raw(sea_orm::Statement::from_sql_and_values(
-            sea_orm::DbBackend::Postgres,
+        .query_one_raw(app::database::Statement::from_sql_and_values(
+            app::database::DbBackend::Postgres,
             "SELECT * FROM social_accounts WHERE team_id = $1 AND provider = $2 \
              ORDER BY created_at, id LIMIT 1",
             [team.into(), provider.to_owned().into()],
@@ -318,14 +318,14 @@ pub async fn account_of(
 
 /// The team's account of `provider` with the platform's id `external`, as the application's model.
 pub async fn account_ext(
-    db: &sea_orm::DatabaseConnection,
+    db: &app::database::DatabaseConnection,
     team: uuid::Uuid,
     (provider, external): (&str, &str),
 ) -> app::models::SocialAccount {
-    use sea_orm::ConnectionTrait;
+    use app::database::ConnectionTrait;
     let row = db
-        .query_one_raw(sea_orm::Statement::from_sql_and_values(
-            sea_orm::DbBackend::Postgres,
+        .query_one_raw(app::database::Statement::from_sql_and_values(
+            app::database::DbBackend::Postgres,
             "SELECT * FROM social_accounts WHERE team_id = $1 AND provider = $2 \
              AND external_id = $3",
             [
@@ -509,4 +509,26 @@ pub mod social_account_social_set {
     pub enum Relation {}
 
     impl ActiveModelBehavior for ActiveModel {}
+}
+
+/// A connection for the fixtures that read and write rows through the test-only entities above
+/// (SeaORM is a dev-dependency for these alone). The application's own connection is the one
+/// each test hands to the code it tests.
+pub async fn fx() -> sea_orm::DatabaseConnection {
+    let url = std::env::var("DATABASE_URL").expect("DATABASE_URL must point at a test Postgres");
+    sea_orm::Database::connect(url)
+        .await
+        .expect("fixtures pool")
+}
+
+/// A connection for creating and dropping databases, which runs on the application's own layer.
+pub async fn admin(url: impl AsRef<str>) -> app::database::DatabaseConnection {
+    app::database::connect(app::database::Settings {
+        url: url.as_ref(),
+        max_connections: 2,
+        statement_timeout: 0,
+        idle_in_transaction_timeout: 0,
+    })
+    .await
+    .expect("admin connection")
 }

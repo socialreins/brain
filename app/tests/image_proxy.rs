@@ -10,6 +10,7 @@ use app::{config::Config, connect, state::AppState};
 
 use app::services::media::Media;
 
+use app::database::DatabaseConnection;
 use app::services::rate_limit::RateLimiter;
 use axum::{
     body::Body,
@@ -21,7 +22,6 @@ use axum::{
 };
 use axum_test::TestServer;
 use object_store::memory::InMemory;
-use sea_orm::DatabaseConnection;
 use serial_test::serial;
 
 /// A PNG signature and a few bytes: `sniff` reads the type from the first eight.

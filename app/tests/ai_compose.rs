@@ -102,7 +102,7 @@ async fn env(own_key: Option<&str>, daily_cap: i64) -> Env {
         .as_str()
         .unwrap()
         .to_owned();
-    sea_orm::ConnectionTrait::execute_unprepared(
+    app::database::ConnectionTrait::execute_unprepared(
         &db,
         &format!("INSERT INTO team_ai (team_id, source) VALUES ('{team}', 'ours')"),
     )

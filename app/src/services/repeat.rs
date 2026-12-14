@@ -5,15 +5,15 @@
 //! mailed that the series stopped (`post_mail::Kind::RepeatEnded`). Steps are taken in the set's
 //! queue time zone (`queue_schedules`, UTC without one), so a daily 9:00 post stays at 9:00
 //! across a daylight saving change.
+use crate::database::{
+    ConnectionTrait, DatabaseTransaction, DbBackend, DbErr, Statement, TransactionTrait,
+};
 use chrono::{
     DateTime, Datelike, Duration, FixedOffset, Months, NaiveDate, NaiveDateTime, NaiveTime,
     TimeZone, Utc,
 };
 use chrono_tz::Tz;
 use schemars::JsonSchema;
-use sea_orm::{
-    ConnectionTrait, DatabaseTransaction, DbBackend, DbErr, Statement, TransactionTrait,
-};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;

@@ -145,7 +145,7 @@ pub fn bearer_secret(auth: &HeaderValue) -> Option<&str> {
 pub async fn find_live(
     app: &AppState,
     secret: &str,
-) -> Result<Option<ApiTokenRow>, sea_orm::DbErr> {
+) -> Result<Option<ApiTokenRow>, crate::database::DbErr> {
     app.within(async {
         ApiTokenRow::query()
             .filter(ApiTokenRow::token_hash.eq(token::hash(secret)))
@@ -316,7 +316,7 @@ pub(crate) async fn mint(
     set: Option<Uuid>,
     read_only: bool,
     expires_at: Option<chrono::DateTime<chrono::FixedOffset>>,
-) -> Result<Result<(ApiTokenRow, String), Response>, sea_orm::DbErr> {
+) -> Result<Result<(ApiTokenRow, String), Response>, crate::database::DbErr> {
     let kind = if set.is_some() { "set" } else { "team" };
     let prefix = format!("sr_{kind}_live_");
     let secret = format!("{prefix}{}", &token::new()[..SECRET_CHARS]);

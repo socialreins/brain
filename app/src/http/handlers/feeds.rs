@@ -3,6 +3,7 @@
 //! write them; every member and a read-only token read. A set token sees and writes its own
 //! set's feeds only. Creates take a per-team advisory lock, so the cap holds.
 use crate::bridge::{Old, OldBody};
+use crate::database::DbErr;
 use axum::{
     extract::{Path, State},
     http::StatusCode,
@@ -11,7 +12,6 @@ use axum::{
 };
 use laravel::db;
 use laravel::model::{create, update};
-use sea_orm::DbErr;
 use serde_json::json;
 use uuid::Uuid;
 

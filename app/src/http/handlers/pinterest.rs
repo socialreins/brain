@@ -8,6 +8,7 @@
 //! sit unused until their refresh token ran out. The account's default board (the one a pin
 //! goes to when the post names none) is `meta.default_board_id`, kept across a reconnect.
 use crate::bridge::{Old, OldBody};
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
@@ -16,7 +17,6 @@ use axum::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{DateTime, Duration, Utc};
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
 use uuid::Uuid;
 
 use crate::http::handlers::api_tokens::Actor;
@@ -59,7 +59,7 @@ fn seal(app: &AppState, refresh_token: &str) -> String {
     URL_SAFE_NO_PAD.encode(app.cipher.encrypt(refresh_token.as_bytes()))
 }
 
-fn stmt(sql: &str, values: Vec<sea_orm::Value>) -> Statement {
+fn stmt(sql: &str, values: Vec<crate::database::Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
 

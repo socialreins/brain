@@ -1,7 +1,6 @@
 //! What `inbox_actions` answers: the shapes its handlers serialise.
 use crate::services::bluesky_actions::{self as actions, Action, Viewer};
 use chrono::{DateTime, FixedOffset};
-use sea_orm::FromQueryResult;
 use serde::Serialize;
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -13,7 +12,7 @@ pub struct ActionDone {
     pub remote_id: Option<String>,
 }
 
-#[derive(Serialize, ToSchema, FromQueryResult)]
+#[derive(Serialize, ToSchema)]
 pub struct LogEntry {
     pub id: Uuid,
     pub action: String,
@@ -28,6 +27,8 @@ pub struct LogEntry {
     pub done_by: Option<Uuid>,
     pub created_at: DateTime<FixedOffset>,
 }
+
+crate::database::from_query_result!(LogEntry: id, action, status, target, error, reply_id, done_by, created_at);
 
 #[derive(Serialize, ToSchema)]
 pub struct Actions {

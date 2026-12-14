@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
+use crate::database::DatabaseConnection;
 use axum::http::HeaderValue;
-use sea_orm::DatabaseConnection;
 use socialreins_core::crypto::Cipher;
 use webauthn_rs::Webauthn;
 

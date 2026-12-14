@@ -14,8 +14,8 @@
 //!
 //! A notice whose mail reached nobody (the provider is down) goes back and is tried again,
 //! `RETRIES` times at growing waits (`send_one`, `send_digest`), as a post notice is.
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
 use chrono::{DateTime, NaiveDate, Timelike, Utc};
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
 use uuid::Uuid;
 
 use crate::state::AppState;

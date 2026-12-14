@@ -2,9 +2,10 @@
 use app::{config::Config, connect, state::AppState};
 #[path = "support/entities.rs"]
 mod entities;
+use app::database::DatabaseConnection;
 use axum_test::TestServer;
 use entities::{social_sets, team_invitations, team_user};
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter};
+use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
 use serde_json::{json, Value};
 use serial_test::serial;
 
@@ -29,10 +30,10 @@ struct Demo {
 }
 
 async fn demo(db: &DatabaseConnection) -> Option<Demo> {
-    use sea_orm::ConnectionTrait;
+    use app::database::ConnectionTrait;
     let row = db
-        .query_one_raw(sea_orm::Statement::from_sql_and_values(
-            sea_orm::DbBackend::Postgres,
+        .query_one_raw(app::database::Statement::from_sql_and_values(
+            app::database::DbBackend::Postgres,
             "SELECT id FROM users WHERE email = $1",
             [EMAIL.into()],
         ))
@@ -45,7 +46,7 @@ async fn demo(db: &DatabaseConnection) -> Option<Demo> {
 
 /// A live API token of `team` made by `by`, written straight in: the demo user cannot make one.
 async fn seed_token(db: &DatabaseConnection, team: &str, by: uuid::Uuid) -> String {
-    use sea_orm::ConnectionTrait;
+    use app::database::ConnectionTrait;
     let secret = format!("sr_team_live_{}", uuid::Uuid::now_v7().simple());
     db.execute_unprepared(&format!(
         "INSERT INTO api_tokens (id, team_id, name, token_hash, prefix_hint, created_by) \
@@ -60,7 +61,7 @@ async fn seed_token(db: &DatabaseConnection, team: &str, by: uuid::Uuid) -> Stri
 
 /// An invitation to `team` made by `by`, written straight in.
 async fn seed_invitation(db: &DatabaseConnection, team: &str, by: uuid::Uuid) {
-    use sea_orm::ConnectionTrait;
+    use app::database::ConnectionTrait;
     let id = uuid::Uuid::now_v7();
     db.execute_unprepared(&format!(
         "INSERT INTO team_invitations (id, team_id, email, role, token_hash, invited_by, expires_at) \
@@ -75,10 +76,10 @@ async fn demo_sessions(db: &DatabaseConnection) -> u64 {
     let Some(user) = demo(db).await else {
         return 0;
     };
-    use sea_orm::ConnectionTrait;
+    use app::database::ConnectionTrait;
     let row = db
-        .query_one_raw(sea_orm::Statement::from_sql_and_values(
-            sea_orm::DbBackend::Postgres,
+        .query_one_raw(app::database::Statement::from_sql_and_values(
+            app::database::DbBackend::Postgres,
             "SELECT count(*) AS n FROM sessions WHERE user_id = $1",
             [user.id.into()],
         ))
@@ -139,14 +140,14 @@ async fn right_token_signs_in_as_the_demo_user_and_reuses_it() {
     let user = demo(&db).await.unwrap();
     let memberships = team_user::Entity::find()
         .filter(team_user::Column::UserId.eq(user.id))
-        .count(&db)
+        .count(&crate::entities::fx().await)
         .await
         .unwrap();
     assert_eq!(memberships, 1);
     let team_id: uuid::Uuid = teams[0].as_str().unwrap().parse().unwrap();
     let sets = social_sets::Entity::find()
         .filter(social_sets::Column::TeamId.eq(team_id))
-        .all(&db)
+        .all(&crate::entities::fx().await)
         .await
         .unwrap();
     assert_eq!(sets.len(), 1);
@@ -179,7 +180,7 @@ async fn switching_the_link_off_ends_its_sessions_and_tokens() {
     let invitations = || async {
         team_invitations::Entity::find()
             .filter(team_invitations::Column::InvitedBy.eq(user_id))
-            .count(&db)
+            .count(&crate::entities::fx().await)
             .await
             .unwrap()
     };
@@ -187,7 +188,7 @@ async fn switching_the_link_off_ends_its_sessions_and_tokens() {
 
     // A second team, where the demo user is only an admin and someone else made the token and
     // the invitation: its role there and who made them must not matter.
-    use sea_orm::ConnectionTrait;
+    use app::database::ConnectionTrait;
     db.execute_unprepared("DELETE FROM rate_limit_hits WHERE bucket LIKE 'team:create:%'")
         .await
         .unwrap();
@@ -218,7 +219,7 @@ async fn switching_the_link_off_ends_its_sessions_and_tokens() {
     let second_invitations = || async {
         team_invitations::Entity::find()
             .filter(team_invitations::Column::TeamId.eq(second_id))
-            .count(&db)
+            .count(&crate::entities::fx().await)
             .await
             .unwrap()
     };
@@ -251,7 +252,7 @@ async fn switching_the_link_off_ends_its_sessions_and_tokens() {
 #[tokio::test]
 #[serial]
 async fn the_demo_user_cannot_be_demoted_or_removed_from_its_team() {
-    use sea_orm::ConnectionTrait;
+    use app::database::ConnectionTrait;
     let (s, db) = enabled().await;
     let res = s.get(&format!("/review-login/{TOKEN}")).await;
     let cookie = res.header("set-cookie").to_str().unwrap().to_owned();
@@ -295,7 +296,7 @@ async fn the_demo_user_cannot_be_demoted_or_removed_from_its_team() {
     assert_eq!(removed.status_code(), 403);
     let role: Option<String> = team_user::Entity::find()
         .filter(team_user::Column::UserId.eq(demo_id))
-        .one(&db)
+        .one(&crate::entities::fx().await)
         .await
         .unwrap()
         .map(|m| m.role);

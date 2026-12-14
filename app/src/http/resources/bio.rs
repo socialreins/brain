@@ -1,11 +1,10 @@
 //! What `bio` answers: the shapes its handlers serialise.
 use chrono::{DateTime, FixedOffset};
-use sea_orm::FromQueryResult;
 use serde::Serialize;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-#[derive(Serialize, ToSchema, FromQueryResult)]
+#[derive(Serialize, ToSchema)]
 pub struct BioLink {
     pub id: Uuid,
     pub label: String,
@@ -18,6 +17,8 @@ pub struct BioLink {
     /// Visits through the page's redirect, all time. A count only: nothing about who.
     pub clicks: i64,
 }
+
+crate::database::from_query_result!(BioLink: id, label, url, image_url, enabled, clicks);
 
 #[derive(Serialize, ToSchema)]
 pub struct BioPage {
@@ -35,7 +36,7 @@ pub struct BioPage {
     pub updated_at: DateTime<FixedOffset>,
 }
 
-#[derive(Serialize, ToSchema, FromQueryResult)]
+#[derive(Serialize, ToSchema)]
 pub struct PublicLink {
     pub id: Uuid,
     pub label: String,
@@ -44,6 +45,8 @@ pub struct PublicLink {
     pub url: String,
     pub image_url: Option<String>,
 }
+
+crate::database::from_query_result!(PublicLink: id, label, url, image_url);
 
 #[derive(Serialize, ToSchema)]
 pub struct PublicBio {

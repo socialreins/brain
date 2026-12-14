@@ -6,6 +6,7 @@
 use crate::bridge::{Old, OldBody};
 use std::collections::{HashMap, HashSet};
 
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
 use axum::{
     extract::{Path, State},
     http::StatusCode,
@@ -13,7 +14,6 @@ use axum::{
     Json,
 };
 use chrono::Utc;
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
 use uuid::Uuid;
 
 use crate::http::handlers::api_tokens::Actor;
@@ -674,8 +674,8 @@ pub async fn disconnect(
             // made, with nothing left, go.
             let orphans = "DELETE FROM contacts c WHERE c.team_id = $1 AND c.platform <> 'import' \
                            AND NOT EXISTS (SELECT 1 FROM inbox_items i WHERE i.contact_id = c.id)";
-            txn.execute_raw(sea_orm::Statement::from_sql_and_values(
-                sea_orm::DbBackend::Postgres,
+            txn.execute_raw(crate::database::Statement::from_sql_and_values(
+                crate::database::DbBackend::Postgres,
                 orphans,
                 [t.team.id.into()],
             ))

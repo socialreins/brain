@@ -1,6 +1,5 @@
 //! What `short_links` answers: the shapes its handlers serialise.
 use chrono::{DateTime, FixedOffset};
-use sea_orm::FromQueryResult;
 use serde::Serialize;
 use utoipa::ToSchema;
 
@@ -13,7 +12,7 @@ pub struct Destination {
 }
 
 /// One short link of a post.
-#[derive(Serialize, ToSchema, FromQueryResult)]
+#[derive(Serialize, ToSchema)]
 pub struct ShortLink {
     /// The 7 characters after `/l/`.
     pub code: String,
@@ -27,6 +26,8 @@ pub struct ShortLink {
     pub disabled: bool,
     pub created_at: DateTime<FixedOffset>,
 }
+
+crate::database::from_query_result!(ShortLink: code, short_url, url, clicks, disabled, created_at);
 
 #[derive(Serialize, ToSchema)]
 pub struct ShortLinks {

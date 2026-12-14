@@ -12,6 +12,7 @@ use app::{config::Config, connect, state::AppState};
 
 use app::services::connectors::{bluesky::InboxError, linkedin::LinkedIn};
 
+use app::database::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use app::services::linkedin_inbox;
 use axum::{
     body::Bytes,
@@ -22,7 +23,6 @@ use axum::{
 };
 use axum_test::TestServer;
 use chrono::{Duration, Utc};
-use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use serde_json::{json, Value};
 use serial_test::serial;
 use socialreins_core::token;
@@ -227,8 +227,8 @@ impl Env {
     }
     async fn items(&self) -> Vec<app::models::InboxItem> {
         self.db
-            .query_all_raw(sea_orm::Statement::from_sql_and_values(
-                sea_orm::DbBackend::Postgres,
+            .query_all_raw(app::database::Statement::from_sql_and_values(
+                app::database::DbBackend::Postgres,
                 "SELECT * FROM inbox_items WHERE social_account_id = $1",
                 [self.account.into()],
             ))

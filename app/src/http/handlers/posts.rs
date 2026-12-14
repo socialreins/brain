@@ -10,6 +10,10 @@
 use crate::bridge::{Old, OldBody};
 use std::collections::{HashMap, HashSet};
 
+use crate::database::{
+    ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, DbErr, Statement,
+    TransactionTrait,
+};
 use axum::{
     body::{to_bytes, Bytes},
     extract::{rejection::QueryRejection, FromRequestParts, Path, Query, State},
@@ -19,10 +23,6 @@ use axum::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{DateTime, FixedOffset, SecondsFormat, Utc};
-use sea_orm::{
-    ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, DbErr, Statement,
-    TransactionTrait,
-};
 use socialreins_core::post;
 use uuid::Uuid;
 
@@ -398,7 +398,7 @@ pub(crate) async fn one_json(
 /// Posts a set token may touch: its set's. Re-checked in writes, so a concurrent move of the
 /// post to another set cannot widen the token's reach. `NULL` for no limit, so a statement binds
 /// it as `$n::uuid IS NULL OR social_set_id = $n`.
-fn scope_of(a: &Actor) -> sea_orm::Value {
+fn scope_of(a: &Actor) -> crate::database::Value {
     a.set_id().into()
 }
 
@@ -1346,8 +1346,8 @@ async fn insert(
         return Ok(Err(refusal(&input.platform, &p)));
     }
     // The team row lock keeps concurrent creates under the cap.
-    txn.execute_raw(sea_orm::Statement::from_sql_and_values(
-        sea_orm::DbBackend::Postgres,
+    txn.execute_raw(crate::database::Statement::from_sql_and_values(
+        crate::database::DbBackend::Postgres,
         "SELECT 1 FROM teams WHERE id = $1 FOR UPDATE",
         [a.team.id.into()],
     ))

@@ -3,6 +3,7 @@
 //! with the checkout. With `BILLING_ENABLED` off, `GET /team/billing` says `enabled: false` and
 //! everything is allowed.
 use crate::bridge::Old;
+use crate::database::{ConnectionTrait, DbBackend, Statement};
 use axum::{
     extract::State,
     http::StatusCode,
@@ -10,7 +11,6 @@ use axum::{
     Json,
 };
 use chrono::{DateTime, Utc};
-use sea_orm::{ConnectionTrait, DbBackend, Statement};
 
 use crate::http::handlers::auth::internal;
 use crate::http::handlers::teams::InTeam;
@@ -31,7 +31,11 @@ fn limits(l: Limits) -> PlanLimits {
     }
 }
 
-async fn count(app: &AppState, table: &str, team: uuid::Uuid) -> Result<i64, sea_orm::DbErr> {
+async fn count(
+    app: &AppState,
+    table: &str,
+    team: uuid::Uuid,
+) -> Result<i64, crate::database::DbErr> {
     // `table` is one of the literals below, never input.
     let sql = format!("SELECT count(*)::bigint AS n FROM {table} WHERE team_id = $1");
     let row = app

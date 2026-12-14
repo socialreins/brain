@@ -88,13 +88,13 @@ pub async fn receive(
             let _turn = FOLLOW_UPS.acquire().await;
             // The sweep may have taken some while this waited: they are not run a second time.
             let ids: Vec<uuid::Uuid> = fresh.iter().map(|i| i.1.id).collect();
-            let waiting = sea_orm::Statement::from_sql_and_values(
-                sea_orm::DbBackend::Postgres,
+            let waiting = crate::database::Statement::from_sql_and_values(
+                crate::database::DbBackend::Postgres,
                 "SELECT id FROM inbox_items WHERE id = ANY($1) AND automated_at IS NULL",
                 [ids.into()],
             );
             let still: std::collections::HashSet<uuid::Uuid> =
-                match sea_orm::ConnectionTrait::query_all_raw(&later.db, waiting).await {
+                match crate::database::ConnectionTrait::query_all_raw(&later.db, waiting).await {
                     Ok(rows) => rows
                         .iter()
                         .filter_map(|r| r.try_get("", "id").ok())

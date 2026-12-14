@@ -5,12 +5,12 @@
 //! state once, and checks the same user is signed in and still manages that team. Both land on
 //! `{WEB_URL}/app/connections`: `?connected=<provider>`, or
 //! `?connect_error=<code>&provider=<provider>` with no details.
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement};
 use axum::{
     http::{header, HeaderMap},
     response::{IntoResponse, Redirect, Response},
 };
 use chrono::{Duration, Utc};
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
 use serde::Deserialize;
 use socialreins_core::token;
 use uuid::Uuid;

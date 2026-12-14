@@ -7,13 +7,13 @@
 //! (`crate::services::newsletters`) and sets `unsubscribed_at`, which keeps the address out of every send
 //! until the person signs up again and confirms.
 use crate::bridge::Old;
+use crate::database::{ConnectionTrait, DbBackend, Statement};
 use axum::{
     extract::{rejection::QueryRejection, FromRequest, Path, Query, Request, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
 };
-use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use socialreins_core::{email, token};
 use uuid::Uuid;
 
@@ -121,7 +121,7 @@ async fn claim(
     team_id: Uuid,
     address: &str,
     code: &str,
-) -> Result<Option<String>, sea_orm::DbErr> {
+) -> Result<Option<String>, crate::database::DbErr> {
     let secret = token::new();
     let sql = format!(
         "INSERT INTO subscribers (id, team_id, email, page_code, verify_token_hash, \
@@ -156,7 +156,7 @@ async fn reserve(
     app: &AppState,
     ip: &str,
     team_id: Uuid,
-) -> Result<Option<Vec<i64>>, sea_orm::DbErr> {
+) -> Result<Option<Vec<i64>>, crate::database::DbErr> {
     let caps = [
         (
             format!("{CONFIRMATIONS_BUCKET}:ip:{ip}"),

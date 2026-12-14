@@ -3,6 +3,7 @@
 //! and sets how often it is read and what it may spend a month (`x_inbox`). Owners and admins
 //! change settings; every member can read them and act on items.
 use crate::bridge::{Old, OldBody};
+use crate::database::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
 use axum::{
     extract::{Path, State},
     http::StatusCode,
@@ -10,7 +11,6 @@ use axum::{
     Json,
 };
 use chrono::Utc;
-use sea_orm::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
 use uuid::Uuid;
 
 use crate::http::handlers::auth::{internal, Body, FromWeb};
@@ -74,7 +74,7 @@ fn json(account: &SocialAccount, s: &Settings, billing: bool) -> XInbox {
     }
 }
 
-async fn account_of(team: Uuid, id: Uuid) -> Result<Option<SocialAccount>, sea_orm::DbErr> {
+async fn account_of(team: Uuid, id: Uuid) -> Result<Option<SocialAccount>, crate::database::DbErr> {
     SocialAccount::of_team(team, id, "x", None)
         .await
         .map_err(crate::models::db_err)
@@ -97,7 +97,7 @@ pub async fn show(
         let s = x_inbox::load(&app.db, id)
             .await?
             .unwrap_or_else(Settings::off);
-        Ok::<_, sea_orm::DbErr>(Some(json(&account, &s, app.billing_enabled)))
+        Ok::<_, crate::database::DbErr>(Some(json(&account, &s, app.billing_enabled)))
     };
     match found.await {
         Ok(Some(j)) => Json(j).into_response(),
@@ -158,7 +158,9 @@ pub async fn update(
         let s = x_inbox::load(&app.db, id)
             .await?
             .unwrap_or_else(Settings::off);
-        Ok::<_, sea_orm::DbErr>(Json(json(&account, &s, app.billing_enabled)).into_response())
+        Ok::<_, crate::database::DbErr>(
+            Json(json(&account, &s, app.billing_enabled)).into_response(),
+        )
     };
     done.await.unwrap_or_else(|e| internal(e, "x inbox save"))
 }
@@ -187,7 +189,7 @@ pub async fn resume(
         let s = x_inbox::load(&app.db, id)
             .await?
             .unwrap_or_else(Settings::off);
-        Ok::<_, sea_orm::DbErr>(Some(json(&account, &s, app.billing_enabled)))
+        Ok::<_, crate::database::DbErr>(Some(json(&account, &s, app.billing_enabled)))
     };
     match done.await {
         Ok(Some(j)) => Json(j).into_response(),
@@ -226,7 +228,7 @@ pub async fn act(
         let account = SocialAccount::find(item.social_account_id)
             .await
             .map_err(crate::models::db_err)?;
-        Ok::<_, sea_orm::DbErr>(account.map(|a| (item, a)))
+        Ok::<_, crate::database::DbErr>(account.map(|a| (item, a)))
     };
     let (item, account) = match found.await {
         Ok(Some(found)) => found,
@@ -249,7 +251,7 @@ pub async fn act(
             Some(r) => r.try_get("", "ok")?,
             None => false,
         };
-        Ok::<_, sea_orm::DbErr>(ok.then_some(txn))
+        Ok::<_, crate::database::DbErr>(ok.then_some(txn))
     };
     let guard = match guard.await {
         Ok(Some(txn)) => txn,

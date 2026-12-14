@@ -6,9 +6,9 @@
 //! off.
 use std::{net::IpAddr, sync::Arc, time::Duration};
 
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait, Value};
 use chrono::Utc;
 use reqwest::{header::CONTENT_TYPE, Url};
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait, Value};
 use socialreins_core::{token, webhook};
 use uuid::Uuid;
 

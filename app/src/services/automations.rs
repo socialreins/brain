@@ -40,10 +40,10 @@
 //! team. `like_comment` (also on Bluesky), `repost_comment` and `follow_back` go through
 //! `automation_effects::bluesky`, the inbox buttons' own code. Why an automation did not run on
 //! an item is kept by `automation_misses`.
-use laravel::db;
-use sea_orm::{
+use crate::database::{
     ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, TransactionTrait, Value,
 };
+use laravel::db;
 use std::{
     ops::Range,
     time::{Duration, Instant},

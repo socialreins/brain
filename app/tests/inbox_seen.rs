@@ -15,6 +15,7 @@ use std::{
 
 use app::{config::Config, connect, state::AppState};
 
+use app::database::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use app::services::inbox;
 use axum::{
     body::Bytes,
@@ -25,7 +26,6 @@ use axum::{
 };
 use axum_test::TestServer;
 use chrono::Utc;
-use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use serde_json::{json, Value};
 use serial_test::serial;
 use socialreins_core::token;

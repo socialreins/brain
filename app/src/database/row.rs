@@ -1,4 +1,4 @@
-use chrono::{DateTime, FixedOffset, Utc};
+use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
 use laravel::db::{Decode, Row};
 use uuid::Uuid;
 
@@ -95,5 +95,27 @@ impl<T: TryGetable> TryGetable for Option<T> {
 
     fn convert(raw: Self::Raw) -> Result<Self> {
         raw.map(T::convert).transpose()
+    }
+}
+
+impl TryGetable for NaiveDate {
+    type Raw = laravel::time::civil::Date;
+
+    fn convert(raw: Self::Raw) -> Result<Self> {
+        NaiveDate::from_ymd_opt(
+            i32::from(raw.year()),
+            u32::try_from(raw.month()).unwrap_or(1),
+            u32::try_from(raw.day()).unwrap_or(1),
+        )
+        .ok_or_else(|| DbErr::Custom("a date out of range".into()))
+    }
+}
+
+/// A `text[]` or `jsonb` column of strings; select an array as `to_jsonb(column)`.
+impl TryGetable for Vec<String> {
+    type Raw = serde_json::Value;
+
+    fn convert(raw: Self::Raw) -> Result<Self> {
+        serde_json::from_value(raw).map_err(|e| DbErr::Custom(e.to_string()))
     }
 }

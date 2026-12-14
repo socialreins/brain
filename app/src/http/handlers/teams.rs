@@ -6,6 +6,7 @@
 //! `users.current_team_id` when the user still belongs to it, else their oldest membership. A
 //! user with no team gets a personal one with its default set, on sign-in or on first use.
 use crate::bridge::{Old, OldBody};
+use crate::database::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement};
 use axum::{
     extract::{FromRequestParts, Path, Query, State},
     http::{request::Parts, StatusCode},
@@ -15,7 +16,6 @@ use axum::{
 use chrono::{Duration, Utc};
 use laravel::db;
 use laravel::model::{create, update};
-use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement};
 use socialreins_core::{
     email,
     team::{self, Role},

@@ -9,7 +9,7 @@
 
 use std::{borrow::Cow, collections::HashMap};
 
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
 use socialreins_core::{
     post, short,
     utm::{self, Params},

@@ -12,6 +12,7 @@
 //! the token's rate limit, as the route would have. `GET /idempotency/{key}` answers what a key
 //! stored, for a caller that lost the response.
 use crate::bridge::Old;
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
 use axum::{
     body::{to_bytes, Body},
     extract::{Path, Request, State},
@@ -19,7 +20,6 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
 use socialreins_core::token;
 use uuid::Uuid;
 

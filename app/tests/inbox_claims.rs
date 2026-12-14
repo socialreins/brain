@@ -2,10 +2,10 @@
 //! they are not due again at once, a paused account is left alone, and one tick reaches every
 //! account that is due, not a few. Needs `DATABASE_URL` like the request
 //! tests. The accounts hold no usable password, so nothing is read from a network.
+use app::database::{ConnectionTrait, DbBackend, Statement};
 use app::services::inbox;
 use app::services::meta_inbox;
 use app::{config::Config, connect, state::AppState};
-use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serial_test::serial;
 use uuid::Uuid;
 

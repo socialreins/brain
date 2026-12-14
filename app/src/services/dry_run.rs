@@ -4,7 +4,7 @@
 //! and AI step (`automations::ai_write`, the same key choice, allowance and checks) as a real
 //! run. Only the send, the run row and the daily cap hit are left out. A sample is always from a
 //! stranger: the guard against the team's own accounts is not part of it.
-use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement};
+use crate::database::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;

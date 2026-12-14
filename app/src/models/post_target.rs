@@ -47,7 +47,7 @@ pub struct PostTarget {
 impl PostTarget {
     /// The row a SeaORM statement returned (`SELECT *` or `RETURNING *`), for the statements that
     /// run in a SeaORM transaction.
-    pub fn from_result(r: &sea_orm::QueryResult) -> Result<Self, sea_orm::DbErr> {
+    pub fn from_result(r: &crate::database::QueryResult) -> Result<Self, crate::database::DbErr> {
         Ok(Self {
             id: r.try_get("", "id")?,
             post_id: r.try_get("", "post_id")?,
@@ -82,12 +82,12 @@ impl PostTarget {
     /// The rows of a `SELECT * FROM post_targets ...` statement run on a SeaORM connection or
     /// transaction, for the statements that must see the transaction's own writes.
     pub async fn select_on(
-        db: &impl sea_orm::ConnectionTrait,
+        db: &impl crate::database::ConnectionTrait,
         sql: &str,
-        values: Vec<sea_orm::Value>,
-    ) -> Result<Vec<Self>, sea_orm::DbErr> {
-        db.query_all_raw(sea_orm::Statement::from_sql_and_values(
-            sea_orm::DbBackend::Postgres,
+        values: Vec<crate::database::Value>,
+    ) -> Result<Vec<Self>, crate::database::DbErr> {
+        db.query_all_raw(crate::database::Statement::from_sql_and_values(
+            crate::database::DbBackend::Postgres,
             sql,
             values,
         ))

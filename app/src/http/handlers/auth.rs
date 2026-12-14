@@ -5,6 +5,7 @@
 //! agreement to the Terms of Service and the Privacy Policy (`TERMS_VERSION`), `POST /auth/logout` ends the session.
 //! Every sign-in gives a user without a team a personal one (see `teams::ensure_team`).
 use crate::bridge::{Old, OldBody};
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement};
 use axum::{
     extract::{Form, FromRequest, FromRequestParts, Path, Request, State},
     http::{header, request::Parts, HeaderMap, StatusCode},
@@ -15,7 +16,6 @@ use chrono::{DateTime, Duration, FixedOffset, Utc};
 use laravel::db;
 use laravel::model::{create, update};
 use laravel::time::ToSpan;
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
 use serde::de::DeserializeOwned;
 use serde_json::json;
 use socialreins_core::{email, team, token};
@@ -272,7 +272,10 @@ async fn insert_capped_link(email: &str, name: Option<String>) -> Result<Option<
     .map_err(db_err)
 }
 
-pub(crate) async fn find_user(app: &AppState, email: &str) -> Result<Option<User>, sea_orm::DbErr> {
+pub(crate) async fn find_user(
+    app: &AppState,
+    email: &str,
+) -> Result<Option<User>, crate::database::DbErr> {
     app.within(User::query().filter(User::email.eq(email)).first())
         .await
         .map_err(db_err)

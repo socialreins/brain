@@ -3,13 +3,14 @@
 //! logged. Members like, repost, follow and mute; owners and admins block, hide, delete a reply
 //! and report.
 use crate::bridge::{Old, OldBody};
+use crate::database::FromQueryResult;
+use crate::database::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
 use axum::{
     extract::State,
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
 };
-use sea_orm::{ConnectionTrait, DbBackend, FromQueryResult, Statement, TransactionTrait};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -29,7 +30,10 @@ fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()
 }
 
-async fn find(team: Uuid, id: Uuid) -> Result<Option<(InboxItem, SocialAccount)>, sea_orm::DbErr> {
+async fn find(
+    team: Uuid,
+    id: Uuid,
+) -> Result<Option<(InboxItem, SocialAccount)>, crate::database::DbErr> {
     let Some(item) = InboxItem::of_team(team, id).await.map_err(db_err)? else {
         return Ok(None);
     };
@@ -175,7 +179,7 @@ pub async fn act(
             Some(r) => r.try_get("", "ok")?,
             None => false,
         };
-        Ok::<_, sea_orm::DbErr>(ok.then_some(txn))
+        Ok::<_, crate::database::DbErr>(ok.then_some(txn))
     };
     let guard = match guard.await {
         Ok(Some(txn)) => txn,

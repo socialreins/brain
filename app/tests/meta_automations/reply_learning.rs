@@ -3,8 +3,8 @@
 //! run writes lines from the team's own replies, a person's lines survive it, a line marked
 //! wrong goes for good, learned lines are the weakest part of the prompt and never go against
 //! a checked rule, and a run is paid like one suggestion a level, capped at ten.
+use app::database::{ConnectionTrait, TransactionTrait};
 use axum::http::StatusCode;
-use sea_orm::{ConnectionTrait, TransactionTrait};
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 use uuid::Uuid;

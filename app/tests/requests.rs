@@ -12,11 +12,11 @@ use serde_json::{json, Value};
 use serial_test::serial;
 
 /// A fresh app (fresh rate limiter) over the migrated test database.
-async fn server() -> (TestServer, sea_orm::DatabaseConnection) {
+async fn server() -> (TestServer, app::database::DatabaseConnection) {
     server_with(false).await
 }
 
-async fn server_with(trust_proxy: bool) -> (TestServer, sea_orm::DatabaseConnection) {
+async fn server_with(trust_proxy: bool) -> (TestServer, app::database::DatabaseConnection) {
     let mut config = Config::from_env().expect("DATABASE_URL must point at a test Postgres");
     config.git_commit = "dev".into();
     config.trust_proxy = trust_proxy;
@@ -31,7 +31,7 @@ fn unique_email() -> String {
 
 /// A waitlist row, read with plain SQL (the table is a Laravel model in the app).
 #[allow(dead_code)]
-#[derive(Debug, sea_orm::FromQueryResult)]
+#[derive(Debug)]
 struct Signup {
     id: uuid::Uuid,
     email: String,
@@ -45,11 +45,13 @@ struct Signup {
     name_token_hash: Option<String>,
 }
 
+app::database::from_query_result!(Signup: id, email, source, created_at, verified_at, verify_token_hash, verify_sent_at, approved_at, name, name_token_hash);
+
 /// The signup of `email`, if there is one.
-async fn signup(db: &sea_orm::DatabaseConnection, email: &str) -> Option<Signup> {
-    use sea_orm::FromQueryResult;
-    Signup::find_by_statement(sea_orm::Statement::from_sql_and_values(
-        sea_orm::DbBackend::Postgres,
+async fn signup(db: &app::database::DatabaseConnection, email: &str) -> Option<Signup> {
+    use app::database::FromQueryResult;
+    Signup::find_by_statement(app::database::Statement::from_sql_and_values(
+        app::database::DbBackend::Postgres,
         "SELECT * FROM waitlist_signups WHERE email = $1",
         [email.into()],
     ))
@@ -59,11 +61,11 @@ async fn signup(db: &sea_orm::DatabaseConnection, email: &str) -> Option<Signup>
 }
 
 /// How many waitlist rows `condition` (SQL, `true` for all) matches.
-async fn signups(db: &sea_orm::DatabaseConnection, condition: &str) -> u64 {
-    use sea_orm::ConnectionTrait;
+async fn signups(db: &app::database::DatabaseConnection, condition: &str) -> u64 {
+    use app::database::ConnectionTrait;
     let row = db
-        .query_one_raw(sea_orm::Statement::from_string(
-            sea_orm::DbBackend::Postgres,
+        .query_one_raw(app::database::Statement::from_string(
+            app::database::DbBackend::Postgres,
             format!("SELECT count(*) AS n FROM waitlist_signups WHERE {condition}"),
         ))
         .await
@@ -72,7 +74,7 @@ async fn signups(db: &sea_orm::DatabaseConnection, condition: &str) -> u64 {
     u64::try_from(row.try_get::<i64>("", "n").unwrap()).unwrap()
 }
 
-async fn rows(db: &sea_orm::DatabaseConnection, email: &str) -> u64 {
+async fn rows(db: &app::database::DatabaseConnection, email: &str) -> u64 {
     signups(db, &format!("email = '{email}'")).await
 }
 
@@ -239,7 +241,7 @@ async fn trusted_proxy_without_forwarded_for_falls_back_to_the_peer() {
 #[tokio::test]
 #[serial]
 async fn signups_are_rate_limited_per_ip() {
-    use sea_orm::ConnectionTrait;
+    use app::database::ConnectionTrait;
     let (s, db) = server_with(true).await;
     // The window is in Postgres now: a rerun against the same database starts clean.
     db.execute_unprepared(
@@ -306,7 +308,7 @@ async fn openapi_documents_the_waitlist() {
 
 /// An application around `db`, so a Laravel model or helper can be called from a test (through
 /// `AppState::within`). The router goes with it: keep both alive.
-fn in_app(db: &sea_orm::DatabaseConnection) -> (AppState, axum::Router) {
+fn in_app(db: &app::database::DatabaseConnection) -> (AppState, axum::Router) {
     let config = Config::from_env().expect("test config");
     let state = AppState::new(db.clone(), &config);
     let router = app::bootstrap::front_blocking(state.clone(), &config);
@@ -314,7 +316,7 @@ fn in_app(db: &sea_orm::DatabaseConnection) -> (AppState, axum::Router) {
 }
 
 /// A row of `users`, read straight from the table.
-#[derive(Debug, sea_orm::FromQueryResult)]
+#[derive(Debug)]
 struct UserRow {
     id: uuid::Uuid,
     name: String,
@@ -324,15 +326,17 @@ struct UserRow {
     terms_version: Option<String>,
 }
 
+app::database::from_query_result!(UserRow: id, name, google_sub, current_team_id, terms_accepted_at, terms_version);
+
 /// The user whose `column` is `value`.
 async fn user_row(
-    db: &sea_orm::DatabaseConnection,
+    db: &app::database::DatabaseConnection,
     column: &str,
-    value: sea_orm::Value,
+    value: app::database::Value,
 ) -> Option<UserRow> {
-    use sea_orm::FromQueryResult;
-    UserRow::find_by_statement(sea_orm::Statement::from_sql_and_values(
-        sea_orm::DbBackend::Postgres,
+    use app::database::FromQueryResult;
+    UserRow::find_by_statement(app::database::Statement::from_sql_and_values(
+        app::database::DbBackend::Postgres,
         format!("SELECT * FROM users WHERE {column} = $1"),
         [value],
     ))
@@ -343,8 +347,9 @@ async fn user_row(
 
 mod auth {
     use super::*;
+    use app::database::{ConnectionTrait, DatabaseConnection};
     use chrono::{Duration, Utc};
-    use sea_orm::{ActiveValue::Set, ConnectionTrait, DatabaseConnection};
+    use sea_orm::ActiveValue::Set;
     use socialreins_core::token;
 
     async fn server_where(edit: impl FnOnce(&mut Config)) -> (TestServer, DatabaseConnection) {
@@ -399,10 +404,10 @@ mod auth {
     }
 
     async fn links(db: &DatabaseConnection, email: &str) -> u64 {
-        use sea_orm::ConnectionTrait;
+        use app::database::ConnectionTrait;
         let row = db
-            .query_one_raw(sea_orm::Statement::from_sql_and_values(
-                sea_orm::DbBackend::Postgres,
+            .query_one_raw(app::database::Statement::from_sql_and_values(
+                app::database::DbBackend::Postgres,
                 "SELECT count(*) AS n FROM magic_links WHERE email = $1",
                 [email.into()],
             ))
@@ -478,7 +483,7 @@ mod auth {
     #[tokio::test]
     #[serial]
     async fn sign_up_links_have_a_daily_allowance_that_never_blocks_an_account() {
-        use sea_orm::ConnectionTrait;
+        use app::database::ConnectionTrait;
         let (s, db) = server_where(|c| c.trust_proxy = true).await;
         let clear = "DELETE FROM rate_limit_hits WHERE bucket LIKE 'signup:link%'";
         db.execute_unprepared(clear).await.unwrap();
@@ -513,7 +518,8 @@ mod auth {
         assert_eq!(links(&db, &capped).await, 0, "the IP used its allowance");
         let counted = || async {
             let sql = "SELECT count(*) AS n FROM rate_limit_hits WHERE bucket = 'signup:link'";
-            let stmt = sea_orm::Statement::from_string(sea_orm::DbBackend::Postgres, sql);
+            let stmt =
+                app::database::Statement::from_string(app::database::DbBackend::Postgres, sql);
             let row = db.query_one_raw(stmt).await.unwrap().unwrap();
             row.try_get::<i64>("", "n").unwrap()
         };
@@ -554,8 +560,8 @@ mod auth {
         assert_eq!(s.post("/auth/link").json(&body).await.status_code(), 202);
         assert_eq!(links_eventually(&db, &email, 1).await, 1);
         let row = db
-            .query_one_raw(sea_orm::Statement::from_sql_and_values(
-                sea_orm::DbBackend::Postgres,
+            .query_one_raw(app::database::Statement::from_sql_and_values(
+                app::database::DbBackend::Postgres,
                 "SELECT name FROM magic_links WHERE email = $1",
                 [email.as_str().into()],
             ))
@@ -1131,10 +1137,10 @@ mod auth {
     async fn empty_db_server(
         edit: impl FnOnce(&mut Config),
     ) -> (TestServer, DatabaseConnection, String) {
-        use sea_orm::ConnectionTrait;
+        use app::database::ConnectionTrait;
         let base = Config::from_env().unwrap().database_url;
         let name = format!("brain_first_{}", uuid::Uuid::now_v7().simple());
-        let admin = sea_orm::Database::connect(&base).await.unwrap();
+        let admin = crate::entities::admin(&base).await;
         admin
             .execute_unprepared(&format!("CREATE DATABASE {name}"))
             .await
@@ -1154,12 +1160,10 @@ mod auth {
     #[tokio::test]
     #[serial]
     async fn servers_starting_at_once_do_not_collide_on_migrations() {
-        use sea_orm::ConnectionTrait;
+        use app::database::ConnectionTrait;
         let mut config = Config::from_env().unwrap();
         let name = format!("brain_race_{}", uuid::Uuid::now_v7().simple());
-        let admin = sea_orm::Database::connect(&config.database_url)
-            .await
-            .unwrap();
+        let admin = crate::entities::admin(&config.database_url).await;
         admin
             .execute_unprepared(&format!("CREATE DATABASE {name}"))
             .await
@@ -1182,11 +1186,9 @@ mod auth {
     }
 
     pub(super) async fn drop_db(db: DatabaseConnection, name: &str) {
-        use sea_orm::ConnectionTrait;
+        use app::database::ConnectionTrait;
         db.close().await.unwrap();
-        let admin = sea_orm::Database::connect(Config::from_env().unwrap().database_url)
-            .await
-            .unwrap();
+        let admin = crate::entities::admin(Config::from_env().unwrap().database_url).await;
         admin
             .execute_unprepared(&format!("DROP DATABASE {name} WITH (FORCE)"))
             .await
@@ -1195,8 +1197,8 @@ mod auth {
 
     async fn users_count(db: &DatabaseConnection) -> u64 {
         let row = db
-            .query_one_raw(sea_orm::Statement::from_string(
-                sea_orm::DbBackend::Postgres,
+            .query_one_raw(app::database::Statement::from_string(
+                app::database::DbBackend::Postgres,
                 "SELECT count(*) AS n FROM users",
             ))
             .await
@@ -1225,7 +1227,7 @@ mod auth {
     #[tokio::test]
     #[serial]
     async fn first_sign_up_waits_for_the_lock() {
-        use sea_orm::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
+        use app::database::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
         let (s, db, name) = empty_db_server(|_| {}).await;
         let secret = link(&db, &unique_email(), Duration::minutes(15)).await;
         let holder = db.begin().await.unwrap();
@@ -1293,12 +1295,12 @@ mod auth {
                 let id = user(&db, &email).await.unwrap().id;
                 let m = team_user::Entity::find()
                     .filter(team_user::Column::UserId.eq(id))
-                    .one(&db)
+                    .one(&crate::entities::fx().await)
                     .await
                     .unwrap()
                     .unwrap();
                 teams::Entity::find_by_id(m.team_id)
-                    .one(&db)
+                    .one(&crate::entities::fx().await)
                     .await
                     .unwrap()
                     .unwrap()
@@ -1405,7 +1407,7 @@ mod auth {
         let inviter = user(&db, &allowed).await.unwrap().id;
         let team = team_user::Entity::find()
             .filter(team_user::Column::UserId.eq(inviter))
-            .one(&db)
+            .one(&crate::entities::fx().await)
             .await
             .unwrap()
             .unwrap()
@@ -1421,7 +1423,7 @@ mod auth {
             expires_at: Set((Utc::now() + Duration::days(7)).fixed_offset()),
             ..Default::default()
         })
-        .exec_without_returning(&db)
+        .exec_without_returning(&crate::entities::fx().await)
         .await
         .unwrap();
         assert!(open(&s, &link(&db, &invited, Duration::minutes(15)).await)
@@ -2168,8 +2170,8 @@ mod auth {
             // The conditional counter update reads this path; it must exist in what we store.
             let made_id: uuid::Uuid = made["body"]["id"].as_str().unwrap().parse().unwrap();
             let stored = db
-                .query_one_raw(sea_orm::Statement::from_sql_and_values(
-                    sea_orm::DbBackend::Postgres,
+                .query_one_raw(app::database::Statement::from_sql_and_values(
+                    app::database::DbBackend::Postgres,
                     "SELECT credential FROM passkeys WHERE id = $1",
                     [made_id.into()],
                 ))
@@ -2252,13 +2254,13 @@ mod auth {
 mod teams {
     use super::*;
     use crate::entities::{social_sets, team_invitations, team_user};
+    use app::database::{
+        ConnectionTrait, DatabaseConnection, DbBackend, Statement, TransactionTrait,
+    };
     use axum::http::Method;
     use axum_test::TestRequest;
     use chrono::{Duration, Utc};
-    use sea_orm::{
-        ActiveValue::Set, ConnectionTrait, DatabaseConnection, DbBackend, Statement,
-        TransactionTrait,
-    };
+    use sea_orm::ActiveValue::Set;
     use socialreins_core::{team, token};
 
     const WEB: &str = "http://localhost:3000";
@@ -2313,17 +2315,17 @@ mod teams {
         res.json()
     }
 
-    async fn memberships(db: &DatabaseConnection, user_id: uuid::Uuid) -> u64 {
+    async fn memberships(_db: &DatabaseConnection, user_id: uuid::Uuid) -> u64 {
         team_user::Entity::find()
             .filter(team_user::Column::UserId.eq(user_id))
-            .count(db)
+            .count(&crate::entities::fx().await)
             .await
             .unwrap()
     }
 
     /// Stores an invitation the way `POST /v1/team/invitations` does and returns its token.
     async fn invitation(
-        db: &DatabaseConnection,
+        _db: &DatabaseConnection,
         team_id: &str,
         email: &str,
         role: &str,
@@ -2342,7 +2344,7 @@ mod teams {
             ..Default::default()
         };
         team_invitations::Entity::insert(row)
-            .exec_without_returning(db)
+            .exec_without_returning(&crate::entities::fx().await)
             .await
             .unwrap();
         secret
@@ -2389,7 +2391,7 @@ mod teams {
         let owner = team_user::Entity::find()
             .filter(team_user::Column::TeamId.eq(team_id.parse::<uuid::Uuid>().unwrap()))
             .filter(team_user::Column::Role.eq("owner"))
-            .one(db)
+            .one(&crate::entities::fx().await)
             .await
             .unwrap()
             .map(|m| m.user_id);
@@ -2425,7 +2427,7 @@ mod teams {
         let team_id: uuid::Uuid = team["id"].as_str().unwrap().parse().unwrap();
         let sets = social_sets::Entity::find()
             .filter(social_sets::Column::TeamId.eq(team_id))
-            .all(&db)
+            .all(&crate::entities::fx().await)
             .await
             .unwrap();
         assert_eq!(sets.len(), 1);
@@ -2439,7 +2441,7 @@ mod teams {
             ..Default::default()
         };
         assert!(social_sets::Entity::insert(second)
-            .exec_without_returning(&db)
+            .exec_without_returning(&crate::entities::fx().await)
             .await
             .is_err());
         let list = s.get("/v1/teams").add_header("cookie", &cookie).await;
@@ -2449,7 +2451,7 @@ mod teams {
     #[tokio::test]
     #[serial]
     async fn a_user_who_left_their_current_team_lands_in_the_oldest_one() {
-        use sea_orm::ConnectionTrait;
+        use app::database::ConnectionTrait;
         let (s, db) = server_where(|_| {}).await;
         let (_, cookie, id) = user(&s, &db).await;
         let personal = current(&s, &cookie).await;
@@ -2460,8 +2462,8 @@ mod teams {
         let acme = made.json::<Value>();
         // The new team is current; the user then leaves it (a row removed, current team kept).
         assert_eq!(current(&s, &cookie).await["id"], acme["id"]);
-        let stmt = sea_orm::Statement::from_string(
-            sea_orm::DbBackend::Postgres,
+        let stmt = app::database::Statement::from_string(
+            app::database::DbBackend::Postgres,
             format!(
                 "DELETE FROM team_user WHERE user_id = '{id}' AND team_id = '{}'",
                 acme["id"].as_str().unwrap()
@@ -2503,7 +2505,7 @@ mod teams {
         let defaults = social_sets::Entity::find()
             .filter(social_sets::Column::TeamId.eq(acme_id))
             .filter(social_sets::Column::IsDefault.eq(true))
-            .count(&db)
+            .count(&crate::entities::fx().await)
             .await
             .unwrap();
         assert_eq!(defaults, 1);
@@ -2573,7 +2575,7 @@ mod teams {
         assert!(made.get("token").is_none() && made.get("token_hash").is_none());
         let row = team_invitations::Entity::find()
             .filter(team_invitations::Column::Email.eq(&invitee))
-            .one(&db)
+            .one(&crate::entities::fx().await)
             .await
             .unwrap()
             .unwrap();
@@ -2587,7 +2589,7 @@ mod teams {
         assert_ne!(again["id"], made["id"]);
         let pending = team_invitations::Entity::find()
             .filter(team_invitations::Column::Email.eq(&invitee))
-            .all(&db)
+            .all(&crate::entities::fx().await)
             .await
             .unwrap();
         assert_eq!(pending.len(), 1);
@@ -2855,7 +2857,7 @@ mod teams {
         assert_eq!(made.code, free);
         assert!(draws.is_empty());
         crate::entities::teams::Entity::delete_by_id(made.id)
-            .exec(&db)
+            .exec(&crate::entities::fx().await)
             .await
             .unwrap();
     }
@@ -2863,7 +2865,7 @@ mod teams {
     #[tokio::test]
     #[serial]
     async fn the_migration_gives_existing_teams_a_code() {
-        use sea_orm::ConnectionTrait;
+        use app::database::ConnectionTrait;
         let (s, db) = server_where(|_| {}).await;
         let (_, cookie, _) = user(&s, &db).await;
         let team = current(&s, &cookie).await;
@@ -2916,7 +2918,7 @@ mod teams {
             .parse()
             .unwrap();
         let set = social_sets::Entity::find_by_id(default)
-            .one(&db)
+            .one(&crate::entities::fx().await)
             .await
             .unwrap()
             .unwrap();
@@ -3017,7 +3019,7 @@ mod teams {
             "UPDATE team_slug_history SET retired_at = now() - interval '{days} days' \
              WHERE slug = '{slug}'"
         );
-        sea_orm::ConnectionTrait::execute_unprepared(db, &sql)
+        app::database::ConnectionTrait::execute_unprepared(db, &sql)
             .await
             .unwrap();
     }
@@ -3276,7 +3278,7 @@ mod teams {
             slug.to_uppercase(),
             own.as_str().unwrap()
         );
-        let refused = sea_orm::ConnectionTrait::execute_unprepared(&db, &sql).await;
+        let refused = app::database::ConnectionTrait::execute_unprepared(&db, &sql).await;
         assert!(refused.unwrap_err().to_string().contains("teams_slug_key"));
 
         // A new team's code is never some team's slug: the draw is made again.
@@ -3292,7 +3294,7 @@ mod teams {
             .unwrap();
         assert_eq!(made.code, free);
         crate::entities::teams::Entity::delete_by_id(made.id)
-            .exec(&db)
+            .exec(&crate::entities::fx().await)
             .await
             .unwrap();
     }
@@ -3334,7 +3336,7 @@ mod teams {
             "UPDATE team_slug_history SET retired_at = now() - interval '31 days' \
              WHERE slug = '{one}'"
         );
-        sea_orm::ConnectionTrait::execute_unprepared(&db, &sql)
+        app::database::ConnectionTrait::execute_unprepared(&db, &sql)
             .await
             .unwrap();
         set_slug(&s, &cookie, Value::Null).await.assert_status_ok();
@@ -3810,10 +3812,10 @@ mod teams {
         assert_eq!(res.json::<Value>()["role"], "member");
     }
 
-    async fn pending(db: &DatabaseConnection, inviter: uuid::Uuid) -> u64 {
+    async fn pending(_db: &DatabaseConnection, inviter: uuid::Uuid) -> u64 {
         team_invitations::Entity::find()
             .filter(team_invitations::Column::InvitedBy.eq(inviter))
-            .count(db)
+            .count(&crate::entities::fx().await)
             .await
             .unwrap()
     }
@@ -3882,7 +3884,10 @@ mod teams {
             role: Set("member".into()),
             ..Default::default()
         };
-        team_user::Entity::update(row).exec(&db).await.unwrap();
+        team_user::Entity::update(row)
+            .exec(&crate::entities::fx().await)
+            .await
+            .unwrap();
         let path = format!("/v1/invitations/{secret}");
         assert_eq!(
             req(&s, Method::POST, &path, &cookie).await.status_code(),
@@ -3899,7 +3904,7 @@ mod teams {
     /// Forgets a limit's minute window for `key`, as a minute passing would: only the daily caps
     /// then decide.
     async fn forget_minute(db: &DatabaseConnection, prefix: &str, key: uuid::Uuid) {
-        use sea_orm::{ConnectionTrait, DbBackend, Statement};
+        use app::database::{ConnectionTrait, DbBackend, Statement};
         let stmt = Statement::from_sql_and_values(
             DbBackend::Postgres,
             "DELETE FROM rate_limit_windows WHERE bucket = $1",
@@ -4029,7 +4034,7 @@ mod teams {
         let owners = team_user::Entity::find()
             .filter(team_user::Column::TeamId.eq(team_id.parse::<uuid::Uuid>().unwrap()))
             .filter(team_user::Column::Role.eq("owner"))
-            .count(&db)
+            .count(&crate::entities::fx().await)
             .await
             .unwrap();
         assert_eq!(owners, 1);
@@ -4118,14 +4123,14 @@ mod teams {
         assert_eq!(blocked, 1, "acceptance waited for the team lock");
         assert_eq!(res.status_code(), 404, "{}", res.text());
         assert!(team_user::Entity::find_by_id((team, invitee_id))
-            .one(&db)
+            .one(&crate::entities::fx().await)
             .await
             .unwrap()
             .is_none());
         assert_eq!(
             team_invitations::Entity::find()
                 .filter(team_invitations::Column::TokenHash.eq(token::hash(&secret)))
-                .count(&db)
+                .count(&crate::entities::fx().await)
                 .await
                 .unwrap(),
             0,
@@ -4155,7 +4160,7 @@ mod teams {
         }
         let rows = team_invitations::Entity::find()
             .filter(team_invitations::Column::Email.eq(&email))
-            .count(&db)
+            .count(&crate::entities::fx().await)
             .await
             .unwrap();
         assert_eq!(rows, 1);
@@ -5044,11 +5049,11 @@ mod teams {
                 .await
         }
 
-        async fn default_set(db: &DatabaseConnection, team_id: &str) -> uuid::Uuid {
+        async fn default_set(_db: &DatabaseConnection, team_id: &str) -> uuid::Uuid {
             social_sets::Entity::find()
                 .filter(social_sets::Column::TeamId.eq(team_id.parse::<uuid::Uuid>().unwrap()))
                 .filter(social_sets::Column::IsDefault.eq(true))
-                .one(db)
+                .one(&crate::entities::fx().await)
                 .await
                 .unwrap()
                 .unwrap()
@@ -5110,7 +5115,7 @@ mod teams {
 
             let id: uuid::Uuid = body["id"].as_str().unwrap().parse().unwrap();
             let row = social_accounts::Entity::find_by_id(id)
-                .one(&db)
+                .one(&crate::entities::fx().await)
                 .await
                 .unwrap()
                 .unwrap();
@@ -5133,7 +5138,7 @@ mod teams {
             assert_eq!(all[0]["set_ids"], json!([set.to_string()]));
             assert!(all[0].get("access_token").is_none());
             let row = social_accounts::Entity::find_by_id(id)
-                .one(&db)
+                .one(&crate::entities::fx().await)
                 .await
                 .unwrap()
                 .unwrap();
@@ -5199,7 +5204,7 @@ mod teams {
         }
 
         async fn hits(db: &DatabaseConnection, bucket: &str) -> i64 {
-            use sea_orm::{ConnectionTrait, DbBackend, Statement};
+            use app::database::{ConnectionTrait, DbBackend, Statement};
             let sql = "SELECT count(*) AS n FROM rate_limit_hits WHERE bucket = $1";
             let stmt = Statement::from_sql_and_values(DbBackend::Postgres, sql, [bucket.into()]);
             let row = db.query_one_raw(stmt).await.unwrap().unwrap();
@@ -5209,7 +5214,7 @@ mod teams {
         #[tokio::test]
         #[serial]
         async fn the_daily_account_cap_is_per_team_and_outages_are_refunded() {
-            use sea_orm::{ConnectionTrait, DbBackend, Statement};
+            use app::database::{ConnectionTrait, DbBackend, Statement};
             let (s, db) = server_on_mock(false).await;
             let (_, cookie, user_id) = user(&s, &db).await;
             let team_id = current(&s, &cookie).await["id"]
@@ -5253,7 +5258,7 @@ mod teams {
         #[tokio::test]
         #[serial]
         async fn handles_that_do_not_resolve_count_against_the_user_cap() {
-            use sea_orm::{ConnectionTrait, DbBackend, Statement};
+            use app::database::{ConnectionTrait, DbBackend, Statement};
             let (s, db) = server_on_mock(false).await;
             let (_, cookie, user_id) = user(&s, &db).await;
             let bucket = format!("bluesky:user:{user_id}");
@@ -5280,7 +5285,7 @@ mod teams {
         #[tokio::test]
         #[serial]
         async fn failures_on_one_account_are_capped_across_teams() {
-            use sea_orm::{ConnectionTrait, DbBackend, Statement};
+            use app::database::{ConnectionTrait, DbBackend, Statement};
             let (s, db) = server_on_mock(false).await;
             let handle = new_handle();
             let (_, holder, _) = user(&s, &db).await;
@@ -5438,7 +5443,7 @@ mod teams {
             res.assert_json(&json!({"error": "not_found"}));
             assert!(list(&s, &stranger).await.is_empty());
             let still = social_accounts::Entity::find_by_id(id.parse::<uuid::Uuid>().unwrap())
-                .one(&db)
+                .one(&crate::entities::fx().await)
                 .await
                 .unwrap();
             assert!(still.is_some());
@@ -5458,7 +5463,7 @@ mod teams {
                 ..Default::default()
             };
             let other = social_sets::Entity::insert(new_set(team_id.parse().unwrap()))
-                .exec_with_returning(&db)
+                .exec_with_returning(&crate::entities::fx().await)
                 .await
                 .unwrap()
                 .id;
@@ -5514,7 +5519,7 @@ mod teams {
                     social_account_social_set::Column::SocialAccountId
                         .eq(id.parse::<uuid::Uuid>().unwrap()),
                 )
-                .count(&db)
+                .count(&crate::entities::fx().await)
                 .await
                 .unwrap();
             assert_eq!(links, 0);
@@ -5586,7 +5591,7 @@ mod teams {
         mod sets {
             use super::*;
             use app::console::scheduler;
-            use sea_orm::{ConnectionTrait, DbBackend, Statement};
+            use app::database::{ConnectionTrait, DbBackend, Statement};
 
             async fn make(s: &TestServer, cookie: &str, name: &str) -> axum_test::TestResponse {
                 req(s, Method::POST, "/v1/social-sets", cookie)
@@ -5616,20 +5621,23 @@ mod teams {
                 sql::age_session(db, row).await;
             }
 
-            async fn deleted_days_ago(db: &DatabaseConnection, id: &str, days: i64) {
+            async fn deleted_days_ago(_db: &DatabaseConnection, id: &str, days: i64) {
                 let row = social_sets::ActiveModel {
                     id: Set(id.parse().unwrap()),
                     deleted_at: Set(Some((Utc::now() - Duration::days(days)).fixed_offset())),
                     ..Default::default()
                 };
-                social_sets::Entity::update(row).exec(db).await.unwrap();
+                social_sets::Entity::update(row)
+                    .exec(&crate::entities::fx().await)
+                    .await
+                    .unwrap();
             }
 
             /// The "All sets" migration renames only a default set still named exactly "Default".
             #[tokio::test]
             #[serial]
             async fn migration_renames_default_sets_named_default() {
-                use sea_orm::ConnectionTrait;
+                use app::database::ConnectionTrait;
                 let (s, db) = server_where(|_| {}).await;
                 let rename = |cookie: String, id: String, name: &'static str| {
                     req(&s, Method::PATCH, &format!("/v1/social-sets/{id}"), &cookie)
@@ -5872,7 +5880,7 @@ mod teams {
                 );
                 assert!(scheduler::purge_deleted_sets(&db).await.unwrap() >= 1);
                 let gone = social_sets::Entity::find_by_id(id.parse::<uuid::Uuid>().unwrap())
-                    .one(&db)
+                    .one(&crate::entities::fx().await)
                     .await
                     .unwrap();
                 assert!(gone.is_none());
@@ -5881,12 +5889,12 @@ mod teams {
                         social_account_social_set::Column::SocialSetId
                             .eq(id.parse::<uuid::Uuid>().unwrap()),
                     )
-                    .count(&db)
+                    .count(&crate::entities::fx().await)
                     .await
                     .unwrap();
                 assert_eq!(links, 0);
                 let kept = social_sets::Entity::find_by_id(twin.parse::<uuid::Uuid>().unwrap())
-                    .one(&db)
+                    .one(&crate::entities::fx().await)
                     .await
                     .unwrap();
                 assert!(kept.is_some(), "29 days old stays restorable");
@@ -6087,9 +6095,12 @@ mod teams {
                 config.media.max_bytes = cap;
                 let db = app::connect(&config).await.expect("database reachable");
                 // No downtime on record (`publish::note_tick`): lateness is plain.
-                sea_orm::ConnectionTrait::execute_unprepared(&db, "DELETE FROM scheduler_ticks")
-                    .await
-                    .unwrap();
+                app::database::ConnectionTrait::execute_unprepared(
+                    &db,
+                    "DELETE FROM scheduler_ticks",
+                )
+                .await
+                .unwrap();
                 let mut state = AppState::new(db.clone(), &config);
                 // Upload links only: sign-in still checks the real brain URL.
                 if let Some(url) = brain_url {
@@ -6122,8 +6133,13 @@ mod teams {
                     v
                 };
                 let count = || {
-                    let db = &db;
-                    async move { posts::Entity::find().count(db).await.unwrap() }
+                    let _db = &db;
+                    async move {
+                        posts::Entity::find()
+                            .count(&crate::entities::fx().await)
+                            .await
+                            .unwrap()
+                    }
                 };
                 let before = count().await;
                 // Only a size problem has a `limit` and an `actual`.
@@ -6246,29 +6262,35 @@ mod teams {
             }
 
             /// Points a post's media at the mock (http on loopback, which only tests allow).
-            async fn set_media(db: &DatabaseConnection, s_base: &str, id: &str, paths: &[&str]) {
+            async fn set_media(_db: &DatabaseConnection, s_base: &str, id: &str, paths: &[&str]) {
                 let urls: Vec<String> = paths.iter().map(|p| format!("{s_base}{p}")).collect();
                 let row = posts::ActiveModel {
                     id: Set(id.parse().unwrap()),
                     media: Set(json!(urls)),
                     ..Default::default()
                 };
-                posts::Entity::update(row).exec(db).await.unwrap();
+                posts::Entity::update(row)
+                    .exec(&crate::entities::fx().await)
+                    .await
+                    .unwrap();
             }
 
             /// Points a post's cover at the mock (http on loopback, which only tests allow).
-            async fn set_cover_url(db: &DatabaseConnection, base: &str, id: &str, path: &str) {
+            async fn set_cover_url(_db: &DatabaseConnection, base: &str, id: &str, path: &str) {
                 let row = posts::ActiveModel {
                     id: Set(id.parse().unwrap()),
                     cover: Set(Some(format!("{base}{path}"))),
                     ..Default::default()
                 };
-                posts::Entity::update(row).exec(db).await.unwrap();
+                posts::Entity::update(row)
+                    .exec(&crate::entities::fx().await)
+                    .await
+                    .unwrap();
             }
 
             /// A published post put back as `queued` with its targets `pending` and unsent, as if a
             /// publish started again. Their `comment_status` is left as it is.
-            async fn requeue_unsent(db: &DatabaseConnection, id: &str) {
+            async fn requeue_unsent(_db: &DatabaseConnection, id: &str) {
                 let id: uuid::Uuid = id.parse().unwrap();
                 let post = posts::ActiveModel {
                     id: Set(id),
@@ -6276,10 +6298,13 @@ mod teams {
                     quota_reserved: Set(true),
                     ..Default::default()
                 };
-                posts::Entity::update(post).exec(db).await.unwrap();
+                posts::Entity::update(post)
+                    .exec(&crate::entities::fx().await)
+                    .await
+                    .unwrap();
                 let targets = post_targets::Entity::find()
                     .filter(post_targets::Column::PostId.eq(id))
-                    .all(db)
+                    .all(&crate::entities::fx().await)
                     .await
                     .unwrap();
                 for t in targets {
@@ -6290,16 +6315,19 @@ mod teams {
                         remote_url: Set(None),
                         ..Default::default()
                     };
-                    post_targets::Entity::update(back).exec(db).await.unwrap();
+                    post_targets::Entity::update(back)
+                        .exec(&crate::entities::fx().await)
+                        .await
+                        .unwrap();
                 }
             }
 
-            async fn pds_of(db: &DatabaseConnection, team_id: &str) -> String {
+            async fn pds_of(_db: &DatabaseConnection, team_id: &str) -> String {
                 let a = social_accounts::Entity::find()
                     .filter(
                         social_accounts::Column::TeamId.eq(team_id.parse::<uuid::Uuid>().unwrap()),
                     )
-                    .one(db)
+                    .one(&crate::entities::fx().await)
                     .await
                     .unwrap()
                     .unwrap();
@@ -6480,8 +6508,13 @@ mod teams {
                     }
                 };
                 let count = || {
-                    let db = &db;
-                    async move { posts::Entity::find().count(db).await.unwrap() }
+                    let _db = &db;
+                    async move {
+                        posts::Entity::find()
+                            .count(&crate::entities::fx().await)
+                            .await
+                            .unwrap()
+                    }
                 };
 
                 // No platforms: the set's connected ones, with each override applied.
@@ -6571,21 +6604,21 @@ mod teams {
                 // An account on a platform brain cannot publish to stays out of the default;
                 // naming that platform still fails.
                 let x = uuid::Uuid::now_v7();
-                let copy = sea_orm::Statement::from_sql_and_values(
-                    sea_orm::DbBackend::Postgres,
+                let copy = app::database::Statement::from_sql_and_values(
+                    app::database::DbBackend::Postgres,
                     "INSERT INTO social_accounts (id, team_id, provider, external_id, \
                      access_token) SELECT $1, team_id, 'myspace', external_id, access_token \
                      FROM social_accounts WHERE id = $2",
                     [x.into(), account.parse::<uuid::Uuid>().unwrap().into()],
                 );
-                sea_orm::ConnectionTrait::execute_raw(&db, copy)
+                app::database::ConnectionTrait::execute_raw(&db, copy)
                     .await
                     .unwrap();
                 social_account_social_set::Entity::insert(social_account_social_set::ActiveModel {
                     social_account_id: Set(x),
                     social_set_id: Set(set.parse().unwrap()),
                 })
-                .exec_without_returning(&db)
+                .exec_without_returning(&crate::entities::fx().await)
                 .await
                 .unwrap();
                 let res = group(json!({"social_set_id": set, "body": "hi"})).await;
@@ -7236,7 +7269,7 @@ mod teams {
             #[tokio::test]
             #[serial]
             async fn uploads_are_typed_capped_owned_and_published_without_a_download() {
-                use sea_orm::ConnectionTrait;
+                use app::database::ConnectionTrait;
                 const BRAIN: &str = "https://brain.test";
                 let (s, db, state) = on_mock_at(1000, Some(BRAIN)).await;
                 let (cookie, team_id, _) = owner_with_account(&s, &db).await;
@@ -7270,8 +7303,8 @@ mod teams {
                     let (db, team) = (db.clone(), team_id.clone());
                     async move {
                         let row = db
-                            .query_one_raw(sea_orm::Statement::from_string(
-                                sea_orm::DbBackend::Postgres,
+                            .query_one_raw(app::database::Statement::from_string(
+                                app::database::DbBackend::Postgres,
                                 format!("SELECT count(*) AS n FROM media_uploads WHERE team_id = '{team}'"),
                             ))
                             .await
@@ -7396,7 +7429,7 @@ mod teams {
             #[tokio::test]
             #[serial]
             async fn uploads_outlive_failed_posts_count_running_ones_and_are_swept_safely() {
-                use sea_orm::{ConnectionTrait, TransactionTrait};
+                use app::database::{ConnectionTrait, TransactionTrait};
                 const BRAIN: &str = "https://brain.test";
                 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
                 let (s, db, state) = on_mock_at(media::MAX_BYTES, Some(BRAIN)).await;
@@ -7412,8 +7445,8 @@ mod teams {
                     let db = db.clone();
                     async move {
                         let q = format!("SELECT 1 AS ok FROM media_uploads WHERE url = '{url}'");
-                        db.query_one_raw(sea_orm::Statement::from_string(
-                            sea_orm::DbBackend::Postgres,
+                        db.query_one_raw(app::database::Statement::from_string(
+                            app::database::DbBackend::Postgres,
                             q,
                         ))
                         .await
@@ -7556,8 +7589,8 @@ mod teams {
                 run(pending(media::PENDING_HOURS + 1)).await;
                 state.media.release_uploads(&db, 24, false).await.unwrap();
                 let left = db
-                    .query_one_raw(sea_orm::Statement::from_string(
-                        sea_orm::DbBackend::Postgres,
+                    .query_one_raw(app::database::Statement::from_string(
+                        app::database::DbBackend::Postgres,
                         format!(
                             "SELECT count(*) AS n FROM media_uploads \
                              WHERE team_id = '{team_id}' AND pending"
@@ -7608,7 +7641,7 @@ mod teams {
             #[tokio::test]
             #[serial]
             async fn uploads_go_when_the_plan_ends() {
-                use sea_orm::ConnectionTrait;
+                use app::database::ConnectionTrait;
                 const BRAIN: &str = "https://brain.test";
                 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
                 let (s, db, state) = on_mock_at(media::MAX_BYTES, Some(BRAIN)).await;
@@ -7623,8 +7656,8 @@ mod teams {
                 let kept = |url: String| {
                     let db = db.clone();
                     async move {
-                        db.query_one_raw(sea_orm::Statement::from_sql_and_values(
-                            sea_orm::DbBackend::Postgres,
+                        db.query_one_raw(app::database::Statement::from_sql_and_values(
+                            app::database::DbBackend::Postgres,
                             "SELECT 1 AS ok FROM media_uploads WHERE url = $1",
                             [url.into()],
                         ))
@@ -7703,7 +7736,7 @@ mod teams {
             #[tokio::test]
             #[serial]
             async fn a_dropped_uploads_cleanup_spares_one_that_finished() {
-                use sea_orm::ConnectionTrait;
+                use app::database::ConnectionTrait;
                 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
                 let (s, db, state) = on_mock_at(media::MAX_BYTES, Some("https://brain.test")).await;
                 let (_, team_id, _) = owner_with_account(&s, &db).await;
@@ -7741,7 +7774,7 @@ mod teams {
             #[tokio::test]
             #[serial]
             async fn uploads_count_against_the_teams_own_storage_budget() {
-                use sea_orm::ConnectionTrait;
+                use app::database::ConnectionTrait;
                 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
                 // What an upload in progress reserves, whatever the file's own size.
                 const RESERVE: i64 = 100_000_000;
@@ -7819,7 +7852,7 @@ mod teams {
             #[tokio::test]
             #[serial]
             async fn two_parallel_uploads_cannot_both_pass_the_budget() {
-                use sea_orm::ConnectionTrait;
+                use app::database::ConnectionTrait;
                 const MP4: &[u8] = b"\0\0\0\x18ftypmp42\0\0\0\0";
                 const FILE: usize = 51_000_000;
                 // Two files that fit one at a time (each reserves the 100 MB a still may take)
@@ -7848,8 +7881,8 @@ mod teams {
                     "{a:?} and {b:?}"
                 );
                 let sum = db
-                    .query_one_raw(sea_orm::Statement::from_string(
-                        sea_orm::DbBackend::Postgres,
+                    .query_one_raw(app::database::Statement::from_string(
+                        app::database::DbBackend::Postgres,
                         format!(
                             "SELECT coalesce(sum(size), 0)::bigint AS n FROM media_uploads \
                              WHERE team_id = '{team_id}'"
@@ -7904,7 +7937,10 @@ mod teams {
                     thread: Set(json!([{"body": "two", "media": [format!("{base}{}", slow[4])]}])),
                     ..Default::default()
                 };
-                posts::Entity::update(row).exec(&db).await.unwrap();
+                posts::Entity::update(row)
+                    .exec(&crate::entities::fx().await)
+                    .await
+                    .unwrap();
                 let started = std::time::Instant::now();
                 publish::tick(&state).await.unwrap();
                 assert!(
@@ -7925,7 +7961,7 @@ mod teams {
             }
 
             async fn media_rows(db: &DatabaseConnection, post: &str) -> i64 {
-                use sea_orm::{ConnectionTrait, DbBackend, Statement};
+                use app::database::{ConnectionTrait, DbBackend, Statement};
                 let stmt = Statement::from_sql_and_values(
                     DbBackend::Postgres,
                     "SELECT count(*) AS n FROM post_media WHERE post_id = $1",
@@ -7938,7 +7974,7 @@ mod teams {
             #[tokio::test]
             #[serial]
             async fn media_is_stored_once_and_swept_when_no_post_needs_it() {
-                use sea_orm::{ConnectionTrait, DbBackend, Statement};
+                use app::database::{ConnectionTrait, DbBackend, Statement};
                 let (s, db, state) = on_mock().await;
                 let (cookie, team_id, _) = owner_with_account(&s, &db).await;
                 let set = default_set(&db, &team_id).await.to_string();
@@ -8018,7 +8054,10 @@ mod teams {
                         status: Set("published".into()),
                         ..Default::default()
                     };
-                    posts::Entity::update(row).exec(&db).await.unwrap();
+                    posts::Entity::update(row)
+                        .exec(&crate::entities::fx().await)
+                        .await
+                        .unwrap();
                 }
                 // `done` settled and `fresh` too, but only `done`'s files are a week old.
                 assert_eq!(media::sweep(&state).await.unwrap(), 3);
@@ -8081,7 +8120,10 @@ mod teams {
                         group_id: Set(grouped.then_some(group)),
                         ..Default::default()
                     };
-                    posts::Entity::update(row).exec(&db).await.unwrap();
+                    posts::Entity::update(row)
+                        .exec(&crate::entities::fx().await)
+                        .await
+                        .unwrap();
                     ids.push(id);
                 }
                 let ingest = |id: &str, group: Option<uuid::Uuid>| {
@@ -8123,7 +8165,10 @@ mod teams {
                     };
                     let (db, media, id) = (db.clone(), state.media.clone(), id.parse().unwrap());
                     async move {
-                        posts::Entity::update(row).exec(&db).await.unwrap();
+                        posts::Entity::update(row)
+                            .exec(&crate::entities::fx().await)
+                            .await
+                            .unwrap();
                         media.release_post(&db, id).await;
                     }
                 };
@@ -8211,7 +8256,7 @@ mod teams {
                     ..Default::default()
                 };
                 social_accounts::Entity::update(row)
-                    .exec(&db)
+                    .exec(&crate::entities::fx().await)
                     .await
                     .unwrap();
                 let res = req(&s, Method::DELETE, &format!("/v1/posts/{id}"), &cookie).await;
@@ -8283,7 +8328,7 @@ mod teams {
                 }
                 // A past time is saved as the app's "now", and the claim compares it with the
                 // database's clock, which may run behind (a Docker VM): make them due for sure.
-                sea_orm::ConnectionTrait::execute_unprepared(
+                app::database::ConnectionTrait::execute_unprepared(
                     &db,
                     &format!(
                         "UPDATE posts SET scheduled_at = scheduled_at - interval '1 minute' \
@@ -8320,7 +8365,7 @@ mod teams {
                 assert_eq!(sent(), 1);
                 let targets = post_targets::Entity::find()
                     .filter(post_targets::Column::PostId.eq(mine[0]))
-                    .all(&db)
+                    .all(&crate::entities::fx().await)
                     .await
                     .unwrap();
                 assert_eq!(targets.len(), 1);
@@ -8330,7 +8375,10 @@ mod teams {
                     status: Set("pending".into()),
                     ..Default::default()
                 };
-                post_targets::Entity::update(reset).exec(&db).await.unwrap();
+                post_targets::Entity::update(reset)
+                    .exec(&crate::entities::fx().await)
+                    .await
+                    .unwrap();
                 let (p, q) = tokio::join!(
                     publish::claim_target(&db, target),
                     publish::claim_target(&db, target)
@@ -8344,7 +8392,7 @@ mod teams {
             #[tokio::test]
             #[serial]
             async fn the_daily_quota_holds_back_publishes_and_past_times_mean_now() {
-                use sea_orm::{ConnectionTrait, DbBackend, Statement};
+                use app::database::{ConnectionTrait, DbBackend, Statement};
                 let (s, db, state) = on_mock().await;
                 let (cookie, team_id, _) = owner_with_account(&s, &db).await;
                 let set = default_set(&db, &team_id).await.to_string();
@@ -8412,12 +8460,12 @@ mod teams {
                     ..Default::default()
                 };
                 post_targets::Entity::insert(row)
-                    .exec_without_returning(&db)
+                    .exec_without_returning(&crate::entities::fx().await)
                     .await
                     .unwrap();
                 publish::recover_stuck(&state).await.unwrap();
                 let t = post_targets::Entity::find_by_id(id)
-                    .one(&db)
+                    .one(&crate::entities::fx().await)
                     .await
                     .unwrap()
                     .unwrap();
@@ -8427,7 +8475,7 @@ mod teams {
                     Some(format!("https://bsky.app/profile/{did}/post/r3stuck").as_str())
                 );
                 let p = posts::Entity::find_by_id(post)
-                    .one(&db)
+                    .one(&crate::entities::fx().await)
                     .await
                     .unwrap()
                     .unwrap();
@@ -8560,7 +8608,7 @@ mod teams {
                 assert_eq!(reply(2)["parent"]["uri"], parts[0]["remote_id"]);
                 let row = post_targets::Entity::find()
                     .filter(post_targets::Column::PostId.eq(id.parse::<uuid::Uuid>().unwrap()))
-                    .one(&db)
+                    .one(&crate::entities::fx().await)
                     .await
                     .unwrap()
                     .unwrap();
@@ -8649,14 +8697,17 @@ mod teams {
                 format!("/v1/posts/{id}/retry")
             }
 
-            async fn set_body(db: &DatabaseConnection, id: &str, body: &str, thread: Value) {
+            async fn set_body(_db: &DatabaseConnection, id: &str, body: &str, thread: Value) {
                 let row = posts::ActiveModel {
                     id: Set(id.parse().unwrap()),
                     body: Set(body.into()),
                     thread: Set(thread),
                     ..Default::default()
                 };
-                posts::Entity::update(row).exec(db).await.unwrap();
+                posts::Entity::update(row)
+                    .exec(&crate::entities::fx().await)
+                    .await
+                    .unwrap();
             }
 
             #[tokio::test]
@@ -8737,21 +8788,24 @@ mod teams {
                     ..Default::default()
                 };
                 post_targets::Entity::insert(up)
-                    .exec_without_returning(&db)
+                    .exec_without_returning(&crate::entities::fx().await)
                     .await
                     .unwrap();
                 set_body(&db, &id, "fine", json!([])).await;
 
                 // A target mid-publish holds the whole retry back.
                 let mid = |status: &'static str| {
-                    let db = &db;
+                    let _db = &db;
                     async move {
                         let row = post_targets::ActiveModel {
                             id: Set(other),
                             status: Set(status.into()),
                             ..Default::default()
                         };
-                        post_targets::Entity::update(row).exec(db).await.unwrap();
+                        post_targets::Entity::update(row)
+                            .exec(&crate::entities::fx().await)
+                            .await
+                            .unwrap();
                     }
                 };
                 mid("publishing").await;
@@ -8813,7 +8867,7 @@ mod teams {
                 posts::Entity::update_many()
                     .col_expr(posts::Column::GroupId, gid.into())
                     .filter(posts::Column::Id.is_in(ids))
-                    .exec(&db)
+                    .exec(&crate::entities::fx().await)
                     .await
                     .unwrap();
                 let url = format!("/v1/post-groups/{gid}/takedown");
@@ -8896,7 +8950,7 @@ mod teams {
                     .unwrap();
                 set_body(&db, &id, "fine", json!([])).await;
                 let fail_with = |error: String| {
-                    let db = &db;
+                    let _db = &db;
                     async move {
                         let row = post_targets::ActiveModel {
                             id: Set(target),
@@ -8904,7 +8958,10 @@ mod teams {
                             error: Set(Some(error)),
                             ..Default::default()
                         };
-                        post_targets::Entity::update(row).exec(db).await.unwrap();
+                        post_targets::Entity::update(row)
+                            .exec(&crate::entities::fx().await)
+                            .await
+                            .unwrap();
                     }
                 };
                 // Each kind of failure that may already have posted.
@@ -8937,7 +8994,10 @@ mod teams {
                     ),
                     ..Default::default()
                 };
-                post_targets::Entity::update(cut).exec(&db).await.unwrap();
+                post_targets::Entity::update(cut)
+                    .exec(&crate::entities::fx().await)
+                    .await
+                    .unwrap();
                 publish::recover_stuck(&state).await.unwrap();
                 let url = format!("/v1/post-groups/{gid}/retry");
                 let res = req(&s, Method::POST, &url, &cookie).await;
@@ -8956,7 +9016,7 @@ mod teams {
                     ..Default::default()
                 };
                 post_targets::Entity::insert(row)
-                    .exec_without_returning(&db)
+                    .exec_without_returning(&crate::entities::fx().await)
                     .await
                     .unwrap();
                 let res = req(
@@ -8974,7 +9034,7 @@ mod teams {
                 assert_eq!(skipped[0]["reason"], "outcome_unknown");
                 settled(&s, &cookie, &id).await;
                 let row = post_targets::Entity::find_by_id(target)
-                    .one(&db)
+                    .one(&crate::entities::fx().await)
                     .await
                     .unwrap()
                     .unwrap();
@@ -9007,7 +9067,7 @@ mod teams {
             #[tokio::test]
             #[serial]
             async fn chosen_accounts_are_checked_and_only_they_get_the_post() {
-                use sea_orm::ConnectionTrait;
+                use app::database::ConnectionTrait;
                 let (s, db, state) = on_mock().await;
                 let (cookie, team_id, a1) = owner_with_account(&s, &db).await;
                 let set = default_set(&db, &team_id).await.to_string();
@@ -9259,7 +9319,7 @@ mod teams {
                 set_body(&db, &post, "REJECT again", json!([])).await;
                 let row = post_targets::Entity::find()
                     .filter(post_targets::Column::PostId.eq(post.parse::<uuid::Uuid>().unwrap()))
-                    .one(&db)
+                    .one(&crate::entities::fx().await)
                     .await
                     .unwrap()
                     .unwrap();
@@ -9269,7 +9329,7 @@ mod teams {
                     ..Default::default()
                 };
                 post_targets::Entity::update(failed)
-                    .exec(&db)
+                    .exec(&crate::entities::fx().await)
                     .await
                     .unwrap();
                 for path in [retry_url(&post), url.clone()] {
@@ -9280,13 +9340,13 @@ mod teams {
                     assert_eq!(res.status_code(), 404, "{path}");
                 }
                 let row = post_targets::Entity::find_by_id(row.id)
-                    .one(&db)
+                    .one(&crate::entities::fx().await)
                     .await
                     .unwrap()
                     .unwrap();
                 assert_eq!(row.status, "failed", "untouched");
                 let kept = posts::Entity::find_by_id(post.parse::<uuid::Uuid>().unwrap())
-                    .one(&db)
+                    .one(&crate::entities::fx().await)
                     .await
                     .unwrap()
                     .unwrap();
@@ -9355,7 +9415,10 @@ mod teams {
                     thread: Set(json!([{"body": "a"}, {"body": "b"}])),
                     ..Default::default()
                 };
-                posts::Entity::update(row).exec(&db).await.unwrap();
+                posts::Entity::update(row)
+                    .exec(&crate::entities::fx().await)
+                    .await
+                    .unwrap();
                 let id = uuid::Uuid::now_v7();
                 let row = post_targets::ActiveModel {
                     id: Set(id),
@@ -9373,12 +9436,12 @@ mod teams {
                     ..Default::default()
                 };
                 post_targets::Entity::insert(row)
-                    .exec_without_returning(&db)
+                    .exec_without_returning(&crate::entities::fx().await)
                     .await
                     .unwrap();
                 publish::recover_stuck(&state).await.unwrap();
                 let t = post_targets::Entity::find_by_id(id)
-                    .one(&db)
+                    .one(&crate::entities::fx().await)
                     .await
                     .unwrap()
                     .unwrap();
@@ -9639,7 +9702,7 @@ mod teams {
             #[tokio::test]
             #[serial]
             async fn recovered_queued_posts_never_skip_the_quota() {
-                use sea_orm::{ConnectionTrait, DbBackend, Statement};
+                use app::database::{ConnectionTrait, DbBackend, Statement};
                 let (s, db, state) = on_mock().await;
                 let (_, team_id, _) = owner_with_account(&s, &db).await;
                 let set = default_set(&db, &team_id).await.to_string();
@@ -9653,11 +9716,14 @@ mod teams {
                     ..Default::default()
                 };
                 let first = queued_post(&db, &team_id, &set).await;
-                posts::Entity::update(stale(first)).exec(&db).await.unwrap();
+                posts::Entity::update(stale(first))
+                    .exec(&crate::entities::fx().await)
+                    .await
+                    .unwrap();
                 let before = RECORDS.lock().unwrap().len();
                 publish::tick(&state).await.unwrap();
                 let p = posts::Entity::find_by_id(first)
-                    .one(&db)
+                    .one(&crate::entities::fx().await)
                     .await
                     .unwrap()
                     .unwrap();
@@ -9678,12 +9744,12 @@ mod teams {
                 }
                 let second = queued_post(&db, &team_id, &set).await;
                 posts::Entity::update(stale(second))
-                    .exec(&db)
+                    .exec(&crate::entities::fx().await)
                     .await
                     .unwrap();
                 publish::tick(&state).await.unwrap();
                 let p = posts::Entity::find_by_id(second)
-                    .one(&db)
+                    .one(&crate::entities::fx().await)
                     .await
                     .unwrap()
                     .unwrap();
@@ -9698,7 +9764,7 @@ mod teams {
                 );
                 let none = post_targets::Entity::find()
                     .filter(post_targets::Column::PostId.eq(second))
-                    .count(&db)
+                    .count(&crate::entities::fx().await)
                     .await
                     .unwrap();
                 assert_eq!(none, 0);
@@ -9718,7 +9784,10 @@ mod teams {
                         status: Set("scheduled".into()),
                         ..Default::default()
                     };
-                    posts::Entity::update(row).exec(&db).await.unwrap();
+                    posts::Entity::update(row)
+                        .exec(&crate::entities::fx().await)
+                        .await
+                        .unwrap();
                     mine.push(id);
                 }
                 // A team gets its places a round (`TEAM_AT_ONCE`), never more than 50 in all.
@@ -9735,7 +9804,7 @@ mod teams {
                 // Each claimed post goes out and frees its place (`lease_until`), as a round's
                 // tasks do; a lease left live would hold the team's places for two minutes.
                 let free = |ids: &[(uuid::Uuid, uuid::Uuid)]| {
-                    let db = &db;
+                    let _db = &db;
                     let ids: Vec<uuid::Uuid> = ids.iter().map(|c| c.0).collect();
                     async move {
                         let row = posts::ActiveModel {
@@ -9746,7 +9815,7 @@ mod teams {
                         posts::Entity::update_many()
                             .set(row)
                             .filter(posts::Column::Id.is_in(ids))
-                            .exec(db)
+                            .exec(&crate::entities::fx().await)
                             .await
                             .unwrap();
                     }
@@ -9765,7 +9834,7 @@ mod teams {
                 }
             }
 
-            async fn queued_post(db: &DatabaseConnection, team: &str, set: &str) -> uuid::Uuid {
+            async fn queued_post(_db: &DatabaseConnection, team: &str, set: &str) -> uuid::Uuid {
                 let id = uuid::Uuid::now_v7();
                 let row = posts::ActiveModel {
                     id: Set(id),
@@ -9779,14 +9848,14 @@ mod teams {
                     ..Default::default()
                 };
                 posts::Entity::insert(row)
-                    .exec_without_returning(db)
+                    .exec_without_returning(&crate::entities::fx().await)
                     .await
                     .unwrap();
                 id
             }
 
             async fn target(
-                db: &DatabaseConnection,
+                _db: &DatabaseConnection,
                 post: uuid::Uuid,
                 account: Option<uuid::Uuid>,
                 status: &str,
@@ -9802,7 +9871,7 @@ mod teams {
                     ..Default::default()
                 };
                 post_targets::Entity::insert(row)
-                    .exec_without_returning(db)
+                    .exec_without_returning(&crate::entities::fx().await)
                     .await
                     .unwrap();
             }
@@ -9821,7 +9890,7 @@ mod teams {
                 a.unwrap();
                 b.unwrap();
                 let p = posts::Entity::find_by_id(post)
-                    .one(&db)
+                    .one(&crate::entities::fx().await)
                     .await
                     .unwrap()
                     .unwrap();
@@ -9848,14 +9917,14 @@ mod teams {
                 publish::recover_stuck(&state).await.unwrap();
                 publish::tick(&state).await.unwrap();
                 let p = posts::Entity::find_by_id(stuck)
-                    .one(&db)
+                    .one(&crate::entities::fx().await)
                     .await
                     .unwrap()
                     .unwrap();
                 assert_eq!(p.status, "failed");
                 assert!(p.error.unwrap().contains("Unknown, check the account"));
                 let f = posts::Entity::find_by_id(fresh)
-                    .one(&db)
+                    .one(&crate::entities::fx().await)
                     .await
                     .unwrap()
                     .unwrap();
@@ -9888,7 +9957,7 @@ mod teams {
                 .await;
                 publish::tick(&state).await.unwrap();
                 let p = posts::Entity::find_by_id(id.parse::<uuid::Uuid>().unwrap())
-                    .one(&db)
+                    .one(&crate::entities::fx().await)
                     .await
                     .unwrap()
                     .unwrap();
@@ -9901,20 +9970,23 @@ mod teams {
                     error: Set(None),
                     ..Default::default()
                 };
-                posts::Entity::update(row).exec(&db).await.unwrap();
+                posts::Entity::update(row)
+                    .exec(&crate::entities::fx().await)
+                    .await
+                    .unwrap();
                 publish::publish_post(&state, p.id).await.unwrap();
                 let p = posts::Entity::find_by_id(p.id)
-                    .one(&db)
+                    .one(&crate::entities::fx().await)
                     .await
                     .unwrap()
                     .unwrap();
                 assert_eq!(p.status, "failed");
                 assert_eq!(p.error.as_deref(), Some(publish::SET_DELETED));
                 // The user's own delete is not mailed as a failure, claimed or not.
-                use sea_orm::ConnectionTrait as _;
+                use app::database::ConnectionTrait as _;
                 let notices: i64 = db
-                    .query_one_raw(sea_orm::Statement::from_string(
-                        sea_orm::DbBackend::Postgres,
+                    .query_one_raw(app::database::Statement::from_string(
+                        app::database::DbBackend::Postgres,
                         format!(
                             "SELECT count(*) AS n FROM post_notices WHERE post_id = '{}'",
                             p.id
@@ -10000,13 +10072,18 @@ mod teams {
             #[tokio::test]
             #[serial]
             async fn validate_only_reports_every_problem_and_creates_nothing() {
-                use sea_orm::{ConnectionTrait, DbBackend, Statement};
+                use app::database::{ConnectionTrait, DbBackend, Statement};
                 let (s, db, _) = on_mock().await;
                 let (cookie, team_id, account) = owner_with_account(&s, &db).await;
                 let set = default_set(&db, &team_id).await.to_string();
                 let count = || {
-                    let db = &db;
-                    async move { posts::Entity::find().count(db).await.unwrap() }
+                    let _db = &db;
+                    async move {
+                        posts::Entity::find()
+                            .count(&crate::entities::fx().await)
+                            .await
+                            .unwrap()
+                    }
                 };
                 let before = count().await;
                 let check = |path: &str, body: Value| {
@@ -10191,9 +10268,9 @@ mod teams {
                 let run = |sql: String| {
                     let db = db.clone();
                     async move {
-                        use sea_orm::ConnectionTrait;
-                        db.execute_raw(sea_orm::Statement::from_string(
-                            sea_orm::DbBackend::Postgres,
+                        use app::database::ConnectionTrait;
+                        db.execute_raw(app::database::Statement::from_string(
+                            app::database::DbBackend::Postgres,
                             sql,
                         ))
                         .await
@@ -10388,8 +10465,13 @@ mod teams {
                 let group =
                     |body: Value| req(&s, Method::POST, "/v1/post-groups", &cookie).json(&body);
                 let count = || {
-                    let db = &db;
-                    async move { posts::Entity::find().count(db).await.unwrap() }
+                    let _db = &db;
+                    async move {
+                        posts::Entity::find()
+                            .count(&crate::entities::fx().await)
+                            .await
+                            .unwrap()
+                    }
                 };
                 let before = count().await;
                 // 290 characters fit Bluesky and LinkedIn, not X.
@@ -10485,10 +10567,10 @@ mod teams {
                 short: bool,
                 texts: &[(impl AsRef<str>, impl AsRef<str>)],
             ) -> HashMap<String, String> {
-                use sea_orm::ConnectionTrait;
+                use app::database::ConnectionTrait;
                 let rows = db
-                    .query_all_raw(sea_orm::Statement::from_string(
-                        sea_orm::DbBackend::Postgres,
+                    .query_all_raw(app::database::Statement::from_string(
+                        app::database::DbBackend::Postgres,
                         format!("SELECT url, code FROM short_links WHERE post_id = '{id}'"),
                     ))
                     .await
@@ -10532,7 +10614,7 @@ mod teams {
 
             mod short_links_api {
                 use super::*;
-                use sea_orm::ConnectionTrait;
+                use app::database::ConnectionTrait;
 
                 const BROWSER: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) \
                     AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
@@ -10565,8 +10647,8 @@ mod teams {
 
                 async fn count(db: &DatabaseConnection, sql: String) -> i64 {
                     let row = db
-                        .query_one_raw(sea_orm::Statement::from_string(
-                            sea_orm::DbBackend::Postgres,
+                        .query_one_raw(app::database::Statement::from_string(
+                            app::database::DbBackend::Postgres,
                             sql,
                         ))
                         .await
@@ -11155,7 +11237,7 @@ mod teams {
 
             mod schedule_rules {
                 use super::*;
-                use sea_orm::{ConnectionTrait, TransactionTrait};
+                use app::database::{ConnectionTrait, TransactionTrait};
 
                 async fn exec(db: &DatabaseConnection, sql: String) {
                     db.execute_unprepared(&sql).await.unwrap();
@@ -11204,10 +11286,10 @@ mod teams {
 
                 /// The posts whose live lease holds one of `team_id`'s places now.
                 async fn leased(db: &DatabaseConnection, team_id: &str) -> Vec<String> {
-                    let rows = sea_orm::ConnectionTrait::query_all_raw(
+                    let rows = app::database::ConnectionTrait::query_all_raw(
                         db,
-                        sea_orm::Statement::from_string(
-                            sea_orm::DbBackend::Postgres,
+                        app::database::Statement::from_string(
+                            app::database::DbBackend::Postgres,
                             format!(
                                 "SELECT id FROM posts WHERE team_id = '{team_id}' \
                                  AND status = 'queued' AND lease_until > now() ORDER BY id"
@@ -11452,10 +11534,10 @@ mod teams {
                         let db = &db;
                         let team = team.to_owned();
                         async move {
-                            let row = sea_orm::ConnectionTrait::query_one_raw(
+                            let row = app::database::ConnectionTrait::query_one_raw(
                                 db,
-                                sea_orm::Statement::from_string(
-                                    sea_orm::DbBackend::Postgres,
+                                app::database::Statement::from_string(
+                                    app::database::DbBackend::Postgres,
                                     format!(
                                         "SELECT count(*)::int AS n FROM rate_limit_hits \
                                          WHERE bucket = 'publish:team:{team}'"
@@ -11682,8 +11764,8 @@ mod teams {
                     txn.commit().await.unwrap();
                     assert!(!claim.await.unwrap(), "a draft's target is never claimed");
                     let status: String = db
-                        .query_one_raw(sea_orm::Statement::from_string(
-                            sea_orm::DbBackend::Postgres,
+                        .query_one_raw(app::database::Statement::from_string(
+                            app::database::DbBackend::Postgres,
                             format!("SELECT status FROM post_targets WHERE id = '{target}'"),
                         ))
                         .await
@@ -11737,8 +11819,8 @@ mod teams {
                     assert!(!drafted.iter().any(|d| d.to_string() == id), "{drafted:?}");
                     assert_eq!(get_post(&s, &cookie, &id).await["status"], "queued");
                     let kept: Option<String> = db
-                        .query_one_raw(sea_orm::Statement::from_string(
-                            sea_orm::DbBackend::Postgres,
+                        .query_one_raw(app::database::Statement::from_string(
+                            app::database::DbBackend::Postgres,
                             format!("SELECT remote_id FROM post_targets WHERE id = '{target}'"),
                         ))
                         .await
@@ -11764,8 +11846,8 @@ mod teams {
                         req(&s, Method::POST, &format!("/v1/posts/{id}/retry"), &cookie).await;
                     assert_eq!(res.status_code(), 202, "{}", res.text());
                     let left: i64 = db
-                        .query_one_raw(sea_orm::Statement::from_string(
-                            sea_orm::DbBackend::Postgres,
+                        .query_one_raw(app::database::Statement::from_string(
+                            app::database::DbBackend::Postgres,
                             format!(
                                 "SELECT count(*) AS n FROM post_targets \
                                  WHERE post_id = '{id}' AND retry_at IS NOT NULL"
@@ -11841,7 +11923,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn a_team_never_has_more_claimed_than_its_places_when_posts_end_together() {
-                    use sea_orm::ConnectionTrait as _;
+                    use app::database::ConnectionTrait as _;
                     let (s, db, state) = on_mock().await;
                     let (cookie, team_id, _) = owner_with_account(&s, &db).await;
                     let set = default_set(&db, &team_id).await.to_string();
@@ -11862,8 +11944,8 @@ mod teams {
                     let mut most = 0;
                     while !tick.is_finished() {
                         let n: i64 = db
-                            .query_one_raw(sea_orm::Statement::from_string(
-                                sea_orm::DbBackend::Postgres,
+                            .query_one_raw(app::database::Statement::from_string(
+                                app::database::DbBackend::Postgres,
                                 format!(
                                     "SELECT count(*) AS n FROM posts \
                                      WHERE team_id = '{team_id}' AND status = 'queued'"
@@ -12033,7 +12115,7 @@ mod teams {
                     let wait = post_targets::Entity::find_by_id(
                         t["id"].as_str().unwrap().parse::<uuid::Uuid>().unwrap(),
                     )
-                    .one(&db)
+                    .one(&crate::entities::fx().await)
                     .await
                     .unwrap()
                     .unwrap()
@@ -12146,12 +12228,12 @@ mod teams {
                         "published_at": "2026-01-01T00:00:00Z"});
                     for _ in 0..3 {
                         let stmt = publish::part_saved(target, part.clone(), None, 0);
-                        sea_orm::ConnectionTrait::execute_raw(&db, stmt)
+                        app::database::ConnectionTrait::execute_raw(&db, stmt)
                             .await
                             .unwrap();
                     }
                     let row = post_targets::Entity::find_by_id(target)
-                        .one(&db)
+                        .one(&crate::entities::fx().await)
                         .await
                         .unwrap()
                         .unwrap();
@@ -12160,11 +12242,11 @@ mod teams {
                     let next = json!({"remote_id": "p2", "cid": "", "remote_url": null,
                         "published_at": "2026-01-01T00:00:01Z"});
                     let stmt = publish::part_saved(target, next, None, 1);
-                    sea_orm::ConnectionTrait::execute_raw(&db, stmt)
+                    app::database::ConnectionTrait::execute_raw(&db, stmt)
                         .await
                         .unwrap();
                     let row = post_targets::Entity::find_by_id(target)
-                        .one(&db)
+                        .one(&crate::entities::fx().await)
                         .await
                         .unwrap()
                         .unwrap();
@@ -12315,8 +12397,8 @@ mod teams {
                         let db = &db;
                         async move {
                             let row = db
-                                .query_one_raw(sea_orm::Statement::from_string(
-                                    sea_orm::DbBackend::Postgres,
+                                .query_one_raw(app::database::Statement::from_string(
+                                    app::database::DbBackend::Postgres,
                                     sql,
                                 ))
                                 .await
@@ -12476,8 +12558,8 @@ mod teams {
                     let row = |sql: String| {
                         let db = &db;
                         async move {
-                            db.query_one_raw(sea_orm::Statement::from_string(
-                                sea_orm::DbBackend::Postgres,
+                            db.query_one_raw(app::database::Statement::from_string(
+                                app::database::DbBackend::Postgres,
                                 sql,
                             ))
                             .await
@@ -12596,8 +12678,8 @@ mod teams {
                     // A task notice in the same window belongs to its own table, so the digest
                     // never counts it.
                     let owner_id = db
-                        .query_one_raw(sea_orm::Statement::from_string(
-                            sea_orm::DbBackend::Postgres,
+                        .query_one_raw(app::database::Statement::from_string(
+                            app::database::DbBackend::Postgres,
                             format!(
                                 "SELECT user_id::text AS v FROM team_user \
                                  WHERE team_id = '{team_id}' AND role = 'owner'"
@@ -12627,8 +12709,8 @@ mod teams {
                     )
                     .await;
                     let code = db
-                        .query_one_raw(sea_orm::Statement::from_string(
-                            sea_orm::DbBackend::Postgres,
+                        .query_one_raw(app::database::Statement::from_string(
+                            app::database::DbBackend::Postgres,
                             format!(
                                 "SELECT COALESCE(slug, code) AS v FROM teams WHERE id = '{team_id}'"
                             ),
@@ -12771,9 +12853,9 @@ mod teams {
                     assert_eq!(digests().len(), 4);
                 }
 
-                async fn status_of(db: &DatabaseConnection, id: &str) -> String {
+                async fn status_of(_db: &DatabaseConnection, id: &str) -> String {
                     posts::Entity::find_by_id(id.parse::<uuid::Uuid>().unwrap())
-                        .one(db)
+                        .one(&crate::entities::fx().await)
                         .await
                         .unwrap()
                         .unwrap()
@@ -12861,7 +12943,7 @@ mod teams {
                     let copies = posts::Entity::find()
                         .filter(posts::Column::TeamId.eq(team_id.parse::<uuid::Uuid>().unwrap()))
                         .filter(posts::Column::Status.eq("scheduled"))
-                        .all(&db)
+                        .all(&crate::entities::fx().await)
                         .await
                         .unwrap();
                     assert_eq!(copies.len(), 1);
@@ -12895,7 +12977,7 @@ mod teams {
                     .await
                     .assert_status(axum::http::StatusCode::NO_CONTENT);
                     let p = posts::Entity::find_by_id(id.parse::<uuid::Uuid>().unwrap())
-                        .one(&db)
+                        .one(&crate::entities::fx().await)
                         .await
                         .unwrap()
                         .unwrap();
@@ -12920,8 +13002,8 @@ mod teams {
                     publish::tick(&state).await.unwrap();
                     assert_eq!(status_of(&db, &id).await, "published");
                     let row = db
-                        .query_one_raw(sea_orm::Statement::from_string(
-                            sea_orm::DbBackend::Postgres,
+                        .query_one_raw(app::database::Statement::from_string(
+                            app::database::DbBackend::Postgres,
                             format!(
                                 "SELECT count(*) AS n FROM post_notices \
                                  WHERE post_id = '{id}' AND kind = 'repeat_ended'"
@@ -12951,7 +13033,7 @@ mod teams {
 
             mod approvals {
                 use super::*;
-                use sea_orm::ConnectionTrait;
+                use app::database::ConnectionTrait;
 
                 /// An owner with an account, a member and an admin of the team, and its set.
                 struct Team {
@@ -12983,8 +13065,8 @@ mod teams {
 
                 async fn one(db: &DatabaseConnection, sql: String) -> String {
                     let row = db
-                        .query_one_raw(sea_orm::Statement::from_string(
-                            sea_orm::DbBackend::Postgres,
+                        .query_one_raw(app::database::Statement::from_string(
+                            app::database::DbBackend::Postgres,
                             sql,
                         ))
                         .await
@@ -14194,8 +14276,8 @@ mod teams {
                     assert_eq!(res.json::<Value>()["posts"][0]["short_links"], false);
                     // Nothing is made before a post publishes.
                     let made = db
-                        .query_one_raw(sea_orm::Statement::from_string(
-                            sea_orm::DbBackend::Postgres,
+                        .query_one_raw(app::database::Statement::from_string(
+                            app::database::DbBackend::Postgres,
                             format!(
                                 "SELECT count(*) AS n FROM short_links WHERE team_id = '{}'",
                                 t.team_id
@@ -14808,7 +14890,7 @@ mod teams {
 
             mod review_links {
                 use super::*;
-                use sea_orm::ConnectionTrait;
+                use app::database::ConnectionTrait;
 
                 struct Team {
                     owner: String,
@@ -14880,8 +14962,8 @@ mod teams {
                     assert_eq!(token.len(), 64);
                     // Only the token's hash is kept.
                     let kept = db
-                        .query_one_raw(sea_orm::Statement::from_string(
-                            sea_orm::DbBackend::Postgres,
+                        .query_one_raw(app::database::Statement::from_string(
+                            app::database::DbBackend::Postgres,
                             format!("SELECT token_hash FROM review_links WHERE id = '{id}'"),
                         ))
                         .await
@@ -15113,8 +15195,8 @@ mod teams {
                     );
                     // Each answer is logged with its link and time.
                     let n = db
-                        .query_one_raw(sea_orm::Statement::from_string(
-                            sea_orm::DbBackend::Postgres,
+                        .query_one_raw(app::database::Statement::from_string(
+                            app::database::DbBackend::Postgres,
                             format!("SELECT count(*) AS n FROM review_decisions WHERE link_id = '{id}' AND created_at IS NOT NULL"),
                         ))
                         .await
@@ -15279,8 +15361,8 @@ mod teams {
 
             mod repeats {
                 use super::*;
+                use app::database::ConnectionTrait;
                 use chrono::{DateTime, Datelike, Months, SubsecRound};
-                use sea_orm::ConnectionTrait;
 
                 fn soon() -> String {
                     (Utc::now() + Duration::hours(1)).to_rfc3339()
@@ -15447,8 +15529,8 @@ mod teams {
                         .json::<Vec<Value>>();
                     assert_eq!(all.len(), 1, "no copy was made: {all:?}");
                     let notices = db
-                        .query_one_raw(sea_orm::Statement::from_string(
-                            sea_orm::DbBackend::Postgres,
+                        .query_one_raw(app::database::Statement::from_string(
+                            app::database::DbBackend::Postgres,
                             format!(
                                 "SELECT count(*) AS n FROM post_notices WHERE post_id = '{id}'"
                             ),
@@ -16165,7 +16247,7 @@ mod teams {
 
                 /// Marks the account as the platform refusing it, the way a dead token does.
                 pub(super) async fn set_flag(db: &DatabaseConnection, account: uuid::Uuid) {
-                    use sea_orm::{ConnectionTrait, DbBackend, Statement};
+                    use app::database::{ConnectionTrait, DbBackend, Statement};
                     db.execute_raw(Statement::from_sql_and_values(
                         DbBackend::Postgres,
                         "UPDATE social_accounts SET meta = meta || '{\"reconnect\": true}' \
@@ -16181,7 +16263,7 @@ mod teams {
                     user: uuid::Uuid,
                     role: &str,
                 ) {
-                    use sea_orm::{ConnectionTrait, DbBackend, Statement};
+                    use app::database::{ConnectionTrait, DbBackend, Statement};
                     db.execute_raw(Statement::from_sql_and_values(
                         DbBackend::Postgres,
                         "UPDATE team_user SET role = $2 WHERE user_id = $1",
@@ -16593,7 +16675,7 @@ mod teams {
                         ..Default::default()
                     };
                     social_accounts::Entity::update(row)
-                        .exec(&db)
+                        .exec(&crate::entities::fx().await)
                         .await
                         .unwrap();
                     let id =
@@ -16645,7 +16727,11 @@ mod teams {
                             )),
                             ..Default::default()
                         };
-                        social_accounts::Entity::update(row).exec(&db)
+                        async move {
+                            social_accounts::Entity::update(row)
+                                .exec(&crate::entities::fx().await)
+                                .await
+                        }
                     };
                     // Over 30 days left, or already expired: left alone.
                     for days in [40, -1] {
@@ -17125,7 +17211,7 @@ mod teams {
 
                 /// Sets the account's token and expiry.
                 async fn set_token(
-                    db: &DatabaseConnection,
+                    _db: &DatabaseConnection,
                     account: uuid::Uuid,
                     token: &str,
                     days: i64,
@@ -17138,7 +17224,10 @@ mod teams {
                         )),
                         ..Default::default()
                     };
-                    social_accounts::Entity::update(row).exec(db).await.unwrap();
+                    social_accounts::Entity::update(row)
+                        .exec(&crate::entities::fx().await)
+                        .await
+                        .unwrap();
                 }
 
                 fn linkedin_post(set: &str, body: &str) -> Value {
@@ -17440,7 +17529,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn a_target_is_published_and_claimed_for_its_comment_in_one_statement() {
-                    use sea_orm::ConnectionTrait;
+                    use app::database::ConnectionTrait;
                     let (s, db, state, _, cookie, _, set) = team().await;
                     // A published target of a post with a first comment must never exist with
                     // no comment_status: this trigger refuses a statement that leaves one.
@@ -17474,14 +17563,14 @@ mod teams {
                 #[serial]
                 async fn recovery_fails_a_cut_off_first_comment_and_never_sends_it() {
                     use crate::entities::post_targets;
-                    let (s, db, state, _, cookie, _, set) = team().await;
+                    let (s, _db, state, _, cookie, _, set) = team().await;
                     let mut body = linkedin_post(&set, "Hello");
                     body["first_comment"] = json!("Sources");
                     let id = id_of(&create(&s, &cookie, body).await);
                     publish::tick(&state).await.unwrap();
                     let target = post_targets::Entity::find()
                         .filter(post_targets::Column::PostId.eq(id.parse::<uuid::Uuid>().unwrap()))
-                        .one(&db)
+                        .one(&crate::entities::fx().await)
                         .await
                         .unwrap()
                         .unwrap();
@@ -17497,7 +17586,10 @@ mod teams {
                         updated_at: Set(old),
                         ..Default::default()
                     };
-                    post_targets::Entity::update(cut).exec(&db).await.unwrap();
+                    post_targets::Entity::update(cut)
+                        .exec(&crate::entities::fx().await)
+                        .await
+                        .unwrap();
                     publish::recover_stuck(&state).await.unwrap();
                     let t = &get_post(&s, &cookie, &id).await["targets"][0].clone();
                     assert_eq!(t["comment_status"], "failed");
@@ -17513,7 +17605,10 @@ mod teams {
                         updated_at: Set(old),
                         ..Default::default()
                     };
-                    post_targets::Entity::update(cut).exec(&db).await.unwrap();
+                    post_targets::Entity::update(cut)
+                        .exec(&crate::entities::fx().await)
+                        .await
+                        .unwrap();
                     publish::recover_stuck(&state).await.unwrap();
                     let t = &get_post(&s, &cookie, &id).await["targets"][0].clone();
                     assert_eq!(t["status"], "published");
@@ -17710,7 +17805,10 @@ mod teams {
                         body: Set("  \n ".into()),
                         ..Default::default()
                     };
-                    posts::Entity::update(blank).exec(&db).await.unwrap();
+                    posts::Entity::update(blank)
+                        .exec(&crate::entities::fx().await)
+                        .await
+                        .unwrap();
                     let posts = POSTS.lock().unwrap().len();
                     publish::tick(&state).await.unwrap();
                     assert_eq!(get_post(&s, &cookie, &id2).await["status"], "published");
@@ -17952,7 +18050,7 @@ mod teams {
                             ..Default::default()
                         };
                         social_accounts::Entity::update(back)
-                            .exec(&db)
+                            .exec(&crate::entities::fx().await)
                             .await
                             .unwrap();
                     }
@@ -18060,7 +18158,7 @@ mod teams {
 
                 /// Adds a user to the team with `role`; returns its email.
                 async fn add_user(db: &DatabaseConnection, team_id: &str, role: &str) -> String {
-                    use sea_orm::{ConnectionTrait, DbBackend, Statement};
+                    use app::database::{ConnectionTrait, DbBackend, Statement};
                     let (email, id) = (unique_email(), uuid::Uuid::now_v7());
                     let team = team_id.parse::<uuid::Uuid>().unwrap();
                     for (sql, values) in [
@@ -18128,7 +18226,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn chat_channels_hear_of_an_account_that_needs_reconnecting_once() {
-                    use sea_orm::{ConnectionTrait, DbBackend, Statement};
+                    use app::database::{ConnectionTrait, DbBackend, Statement};
                     let (s, db, state, _) = on_linkedin(true).await;
                     let (_, cookie, _) = user(&s, &db).await;
                     let team_id = current(&s, &cookie).await["id"]
@@ -18660,7 +18758,7 @@ mod teams {
 
                 /// Sets the account's access token and the seconds it has left.
                 async fn set_token(
-                    db: &DatabaseConnection,
+                    _db: &DatabaseConnection,
                     account: uuid::Uuid,
                     token: &str,
                     secs: i64,
@@ -18673,12 +18771,15 @@ mod teams {
                         )),
                         ..Default::default()
                     };
-                    social_accounts::Entity::update(row).exec(db).await.unwrap();
+                    social_accounts::Entity::update(row)
+                        .exec(&crate::entities::fx().await)
+                        .await
+                        .unwrap();
                 }
 
                 /// Sets the account's sealed refresh token, or removes it.
                 async fn set_refresh(
-                    db: &DatabaseConnection,
+                    _db: &DatabaseConnection,
                     account: uuid::Uuid,
                     token: Option<&str>,
                 ) {
@@ -18693,7 +18794,10 @@ mod teams {
                         meta: Set(meta),
                         ..Default::default()
                     };
-                    social_accounts::Entity::update(row).exec(db).await.unwrap();
+                    social_accounts::Entity::update(row)
+                        .exec(&crate::entities::fx().await)
+                        .await
+                        .unwrap();
                 }
 
                 fn youtube_post(set: &str, body: &str) -> Value {
@@ -19223,7 +19327,7 @@ mod teams {
                     let id = p["id"].as_str().unwrap().to_owned();
                     let target = post_targets::Entity::find()
                         .filter(post_targets::Column::PostId.eq(id.parse::<uuid::Uuid>().unwrap()))
-                        .one(&db)
+                        .one(&crate::entities::fx().await)
                         .await
                         .unwrap()
                         .unwrap();
@@ -19236,7 +19340,10 @@ mod teams {
                         .fixed_offset()),
                         ..Default::default()
                     };
-                    post_targets::Entity::update(cut).exec(&db).await.unwrap();
+                    post_targets::Entity::update(cut)
+                        .exec(&crate::entities::fx().await)
+                        .await
+                        .unwrap();
                     let thumbs = THUMBS.lock().unwrap().len();
                     publish::recover_stuck(&state).await.unwrap();
                     let t = &get_post(&s, &cookie, &id).await["targets"][0].clone();
@@ -19843,7 +19950,7 @@ mod teams {
                 }
 
                 /// Sets the account's access token and the seconds it has left.
-                async fn set_token(db: &DatabaseConnection, account: uuid::Uuid, secs: i64) {
+                async fn set_token(_db: &DatabaseConnection, account: uuid::Uuid, secs: i64) {
                     let row = social_accounts::ActiveModel {
                         id: Set(account),
                         access_token: Set(cipher().encrypt(b"old")),
@@ -19852,7 +19959,10 @@ mod teams {
                         )),
                         ..Default::default()
                     };
-                    social_accounts::Entity::update(row).exec(db).await.unwrap();
+                    social_accounts::Entity::update(row)
+                        .exec(&crate::entities::fx().await)
+                        .await
+                        .unwrap();
                 }
 
                 fn tiktok_post(set: &str, body: &str, media: &[&str]) -> Value {
@@ -19923,7 +20033,10 @@ mod teams {
                             tiktok: Set(None),
                             ..Default::default()
                         };
-                        posts::Entity::update(row).exec(db).await.unwrap();
+                        posts::Entity::update(row)
+                            .exec(&crate::entities::fx().await)
+                            .await
+                            .unwrap();
                     }
                     publish::tick(state).await.unwrap();
                     get_post(s, cookie, &id).await
@@ -19986,7 +20099,7 @@ mod teams {
 
                     // The same @username under another TikTok app (another open_id) is the
                     // same account: it keeps its row, whatever case the handle was saved in.
-                    sea_orm::ConnectionTrait::execute_unprepared(
+                    app::database::ConnectionTrait::execute_unprepared(
                         &db,
                         &format!(
                             "UPDATE social_accounts SET external_id = 'sandbox-openid', \
@@ -20310,7 +20423,7 @@ mod teams {
                         ..Default::default()
                     };
                     social_accounts::Entity::update(row)
-                        .exec(&db)
+                        .exec(&crate::entities::fx().await)
                         .await
                         .unwrap();
                     let ctx = (&db, &state, base.as_str());
@@ -20691,7 +20804,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn a_post_group_gives_the_settings_to_its_tiktok_post() {
-                    let (s, db, _, _, cookie, _, set) = team().await;
+                    let (s, _db, _, _, cookie, _, set) = team().await;
                     let group = |extra: Value| {
                         let mut v = json!({"social_set_id": set, "body": "hi",
                             "media": ["https://a.example/clip.mp4"], "platforms": ["tiktok"]});
@@ -20715,7 +20828,12 @@ mod teams {
                     assert_eq!(res.status_code(), 422);
                     res.assert_json(&json!({"error": "tiktok_privacy_required", "platform": "tiktok", "field": "tiktok"}));
                     // No settings at all never means the most public level: refused, nothing made.
-                    let count = || async { posts::Entity::find().count(&db).await.unwrap() };
+                    let count = || async {
+                        posts::Entity::find()
+                            .count(&crate::entities::fx().await)
+                            .await
+                            .unwrap()
+                    };
                     let before = count().await;
                     let res = make(group(json!({}))).await;
                     assert_eq!(res.status_code(), 422);
@@ -20825,7 +20943,7 @@ mod teams {
                         ..Default::default()
                     };
                     social_accounts::Entity::insert(row)
-                        .exec(&db)
+                        .exec(&crate::entities::fx().await)
                         .await
                         .unwrap();
                     let other_url = format!("/v1/connections/{other}/tiktok");
@@ -20850,7 +20968,10 @@ mod teams {
                         tiktok: Set(Some(json!({"privacy_level": 5}))),
                         ..Default::default()
                     };
-                    posts::Entity::update(row).exec(&db).await.unwrap();
+                    posts::Entity::update(row)
+                        .exec(&crate::entities::fx().await)
+                        .await
+                        .unwrap();
                     publish::tick(&state).await.unwrap();
                     let p = get_post(&s, &cookie, &id).await;
                     assert_eq!(p["status"], "failed", "{p}");
@@ -20875,7 +20996,7 @@ mod teams {
                         ..Default::default()
                     };
                     social_accounts::Entity::update(row)
-                        .exec(&db)
+                        .exec(&crate::entities::fx().await)
                         .await
                         .unwrap();
                     let res = s
@@ -21245,7 +21366,7 @@ mod teams {
                 }
 
                 /// Sets the account's access token and the seconds it has left.
-                async fn set_token(db: &DatabaseConnection, account: uuid::Uuid, secs: i64) {
+                async fn set_token(_db: &DatabaseConnection, account: uuid::Uuid, secs: i64) {
                     let row = social_accounts::ActiveModel {
                         id: Set(account),
                         access_token: Set(cipher().encrypt(b"old")),
@@ -21254,7 +21375,10 @@ mod teams {
                         )),
                         ..Default::default()
                     };
-                    social_accounts::Entity::update(row).exec(db).await.unwrap();
+                    social_accounts::Entity::update(row)
+                        .exec(&crate::entities::fx().await)
+                        .await
+                        .unwrap();
                 }
 
                 fn pin_post(set: &str, body: &str, media: &[&str]) -> Value {
@@ -21857,7 +21981,7 @@ mod teams {
                         ..Default::default()
                     };
                     social_accounts::Entity::update(bad)
-                        .exec(&db)
+                        .exec(&crate::entities::fx().await)
                         .await
                         .unwrap();
                     app::http::handlers::pinterest::refresh_tokens(&state)
@@ -21880,7 +22004,7 @@ mod teams {
                         ..Default::default()
                     };
                     social_accounts::Entity::update(row)
-                        .exec(&db)
+                        .exec(&crate::entities::fx().await)
                         .await
                         .unwrap();
                     let ctx = (&db, &state, base.as_str());
@@ -21920,7 +22044,7 @@ mod teams {
                     let p =
                         publish_with(&s, ctx, (&cookie, &set), ("a", &["/a.jpg"]), json!({})).await;
                     let id = p["id"].as_str().unwrap();
-                    sea_orm::ConnectionTrait::execute_unprepared(
+                    app::database::ConnectionTrait::execute_unprepared(
                         &db,
                         &format!(
                             "UPDATE post_targets SET remote_id = '999' WHERE post_id = '{id}'"
@@ -22348,7 +22472,7 @@ mod teams {
                 }
 
                 async fn apps_on(db: &DatabaseConnection, host: &str) -> Vec<(String, Vec<u8>)> {
-                    use sea_orm::{ConnectionTrait, DbBackend, Statement};
+                    use app::database::{ConnectionTrait, DbBackend, Statement};
                     let rows = db
                         .query_all_raw(Statement::from_sql_and_values(
                             DbBackend::Postgres,
@@ -22660,7 +22784,7 @@ mod teams {
 
                     let p = publish_with(&s, ctx, (&cookie, &set), ("Gone", &[]), json!({})).await;
                     let id = p["id"].as_str().unwrap();
-                    sea_orm::ConnectionTrait::execute_unprepared(
+                    app::database::ConnectionTrait::execute_unprepared(
                         &db,
                         &format!(
                             "UPDATE post_targets SET remote_id = '999' WHERE post_id = '{id}'"
@@ -22732,7 +22856,7 @@ mod teams {
                     let ctx = (&db, &state, base.as_str());
                     // The daily job reads the server's limits again, the least recently read first.
                     let account = mastodon_account(&db, &team_id).await.id;
-                    sea_orm::ConnectionTrait::execute_unprepared(
+                    app::database::ConnectionTrait::execute_unprepared(
                         &db,
                         &format!(
                             "UPDATE social_accounts SET meta = meta - 'limits_at' WHERE id = '{account}'"
@@ -22805,6 +22929,7 @@ mod teams {
             mod x_api {
                 use super::threads_api::{location, set_role};
                 use super::*;
+                use app::database::ConnectionTrait;
                 use app::http::handlers::x;
                 use app::services::connectors::x::X;
                 use axum::{
@@ -22815,7 +22940,6 @@ mod teams {
                     Json, Router,
                 };
                 use base64::engine::general_purpose::STANDARD;
-                use sea_orm::ConnectionTrait;
                 use std::sync::{
                     atomic::{AtomicU64, Ordering},
                     Arc, Mutex,
@@ -23278,7 +23402,7 @@ mod teams {
 
                 /// Sets the account's access token and how many seconds it has left.
                 async fn set_token(
-                    db: &DatabaseConnection,
+                    _db: &DatabaseConnection,
                     account: uuid::Uuid,
                     token: &str,
                     secs: i64,
@@ -23291,16 +23415,22 @@ mod teams {
                         )),
                         ..Default::default()
                     };
-                    social_accounts::Entity::update(row).exec(db).await.unwrap();
+                    social_accounts::Entity::update(row)
+                        .exec(&crate::entities::fx().await)
+                        .await
+                        .unwrap();
                 }
 
-                async fn set_meta(db: &DatabaseConnection, account: uuid::Uuid, meta: Value) {
+                async fn set_meta(_db: &DatabaseConnection, account: uuid::Uuid, meta: Value) {
                     let row = social_accounts::ActiveModel {
                         id: Set(account),
                         meta: Set(meta),
                         ..Default::default()
                     };
-                    social_accounts::Entity::update(row).exec(db).await.unwrap();
+                    social_accounts::Entity::update(row)
+                        .exec(&crate::entities::fx().await)
+                        .await
+                        .unwrap();
                 }
 
                 /// Other tests left X accounts behind; the renewal job would renew those too.
@@ -23359,8 +23489,8 @@ mod teams {
 
                     // The verifier waits in the database, sealed, and matches the challenge.
                     let row = db
-                        .query_one_raw(sea_orm::Statement::from_sql_and_values(
-                            sea_orm::DbBackend::Postgres,
+                        .query_one_raw(app::database::Statement::from_sql_and_values(
+                            app::database::DbBackend::Postgres,
                             "SELECT verifier FROM oauth_states WHERE state_hash = $1",
                             [socialreins_core::token::hash(&state).into()],
                         ))
@@ -23711,10 +23841,14 @@ mod teams {
                 }
 
                 /// Gives the team a plan in `status`.
-                async fn on_plan(db: &sea_orm::DatabaseConnection, team: uuid::Uuid, status: &str) {
-                    use sea_orm::ConnectionTrait;
-                    db.execute_raw(sea_orm::Statement::from_sql_and_values(
-                        sea_orm::DbBackend::Postgres,
+                async fn on_plan(
+                    db: &app::database::DatabaseConnection,
+                    team: uuid::Uuid,
+                    status: &str,
+                ) {
+                    use app::database::ConnectionTrait;
+                    db.execute_raw(app::database::Statement::from_sql_and_values(
+                        app::database::DbBackend::Postgres,
                         "INSERT INTO subscriptions (team_id, plan_id, status) VALUES ($1, 'automation', $2)
                          ON CONFLICT (team_id) DO UPDATE SET status = $2",
                         [team.into(), status.into()],
@@ -23754,13 +23888,13 @@ mod teams {
                     publish::tick(&state).await.unwrap();
                     assert_eq!(get_post(&s, &cookie, &rejected).await["status"], "failed");
                     on_plan(&db, team, "canceled").await;
-                    use sea_orm::ConnectionTrait;
+                    use app::database::ConnectionTrait;
                     for q in [
                         "UPDATE post_targets SET status = 'pending', error = NULL WHERE post_id = $1",
                         "UPDATE posts SET status = 'queued' WHERE id = $1",
                     ] {
-                        db.execute_raw(sea_orm::Statement::from_sql_and_values(
-                            sea_orm::DbBackend::Postgres,
+                        db.execute_raw(app::database::Statement::from_sql_and_values(
+                            app::database::DbBackend::Postgres,
                             q,
                             [rejected.parse::<uuid::Uuid>().unwrap().into()],
                         ))
@@ -23828,10 +23962,10 @@ mod teams {
                     assert_eq!(get_post(&s, &cookie, &id).await["status"], "published");
                     assert_eq!(billing::balance(&db, team, Kind::X).await.unwrap(), 0);
                     // Every spend that stayed spent says so, so the sweep leaves it alone.
-                    use sea_orm::ConnectionTrait;
+                    use app::database::ConnectionTrait;
                     let row = db
-                        .query_one_raw(sea_orm::Statement::from_sql_and_values(
-                            sea_orm::DbBackend::Postgres,
+                        .query_one_raw(app::database::Statement::from_sql_and_values(
+                            app::database::DbBackend::Postgres,
                             "SELECT count(*) FILTER (WHERE reason = 'x post') AS open, \
                              count(*) FILTER (WHERE reason = 'x post kept') AS kept \
                              FROM credit_ledger WHERE team_id = $1 AND amount < 0",
@@ -24130,7 +24264,7 @@ mod teams {
                     assert_eq!(p["targets"][0]["status"], "pending");
                     assert_eq!(mock.attempts.load(Ordering::SeqCst), attempts + 2);
                     let db = &state.db;
-                    sea_orm::ConnectionTrait::execute_unprepared(
+                    app::database::ConnectionTrait::execute_unprepared(
                         db,
                         &format!("UPDATE post_targets SET retry_at = now() WHERE post_id = '{id}'"),
                     )
@@ -25090,7 +25224,7 @@ mod teams {
                         ..Default::default()
                     };
                     social_accounts::Entity::update(flagged)
-                        .exec(&db)
+                        .exec(&crate::entities::fx().await)
                         .await
                         .unwrap();
                     assert_eq!(list(&s, &cookie).await[0]["status"], "reconnect");
@@ -25228,7 +25362,7 @@ mod teams {
                     assert_eq!(res.status_code(), 201, "{}", res.text());
 
                     // 30 attempts a day per user, refused ones included.
-                    use sea_orm::{ConnectionTrait, DbBackend, Statement};
+                    use app::database::{ConnectionTrait, DbBackend, Statement};
                     let (_, cookie, user_id) = user(&s, &db).await;
                     let bucket = format!("telegram:user:{user_id}");
                     let res = connect(&s, &cookie, TOKEN, "@sr_nowhere").await;
@@ -25555,7 +25689,7 @@ mod teams {
                     // Due again once Telegram lets up: sent once more, and it is up.
                     MODE.store(0, Ordering::SeqCst);
                     let id = p["id"].as_str().unwrap();
-                    sea_orm::ConnectionTrait::execute_unprepared(
+                    app::database::ConnectionTrait::execute_unprepared(
                         &db,
                         &format!(
                             "UPDATE post_targets SET retry_at = now() - interval '1 second' \
@@ -25589,7 +25723,7 @@ mod teams {
                     no_token(&p.to_string());
 
                     // Every row of the team: the account, its posts and their targets.
-                    use sea_orm::{ConnectionTrait, DbBackend, Statement};
+                    use app::database::{ConnectionTrait, DbBackend, Statement};
                     for sql in [
                         "SELECT (to_jsonb(a) - 'access_token')::text AS row FROM social_accounts a \
                          WHERE a.team_id = $1::uuid",
@@ -26358,7 +26492,7 @@ mod teams {
                         ..Default::default()
                     };
                     social_accounts::Entity::update(row)
-                        .exec(&db)
+                        .exec(&crate::entities::fx().await)
                         .await
                         .unwrap();
                     assert_eq!(connect_meta(&s, &cookie, "good").await["pick"], "meta");
@@ -26608,7 +26742,7 @@ mod teams {
                         ..Default::default()
                     };
                     social_accounts::Entity::update(dead)
-                        .exec(&db)
+                        .exec(&crate::entities::fx().await)
                         .await
                         .unwrap();
                     let post = meta_post(&set, "facebook", "again");
@@ -26704,7 +26838,10 @@ mod teams {
                         first_comment: Set(Some("fine now".into())),
                         ..Default::default()
                     };
-                    posts::Entity::update(fine).exec(&db).await.unwrap();
+                    posts::Entity::update(fine)
+                        .exec(&crate::entities::fx().await)
+                        .await
+                        .unwrap();
                     requeue_unsent(&db, id).await;
                     let before = CALLS.lock().unwrap().len();
                     publish::publish_post(&state, id.parse().unwrap())
@@ -27042,7 +27179,7 @@ mod teams {
                         ..Default::default()
                     };
                     social_accounts::Entity::update(row)
-                        .exec(&db)
+                        .exec(&crate::entities::fx().await)
                         .await
                         .unwrap();
                     let post = meta_post(&set, "instagram", "x");
@@ -27088,10 +27225,10 @@ mod teams {
                 }
 
                 /// Meta accounts left by earlier tests would take part in these deliveries.
-                async fn clean(db: &DatabaseConnection) {
+                async fn clean(_db: &DatabaseConnection) {
                     social_accounts::Entity::delete_many()
                         .filter(social_accounts::Column::Provider.is_in(["facebook", "instagram"]))
-                        .exec(db)
+                        .exec(&crate::entities::fx().await)
                         .await
                         .unwrap();
                     CALLS.lock().unwrap().clear();
@@ -27152,13 +27289,16 @@ mod teams {
                          "timestamp": now() * 1000, "message": message}]}]})
                 }
 
-                async fn stored(db: &DatabaseConnection, team_id: &str) -> Vec<inbox_items::Model> {
+                async fn stored(
+                    _db: &DatabaseConnection,
+                    team_id: &str,
+                ) -> Vec<inbox_items::Model> {
                     inbox_items::Entity::find()
                         .filter(
                             inbox_items::Column::TeamId.eq(team_id.parse::<uuid::Uuid>().unwrap()),
                         )
                         .order_by_asc(inbox_items::Column::RemoteId)
-                        .all(db)
+                        .all(&crate::entities::fx().await)
                         .await
                         .unwrap()
                 }
@@ -27456,7 +27596,7 @@ mod teams {
                          VALUES (gen_random_uuid(), '{post}', '{}', 'published', '{video}')",
                         fb.id
                     );
-                    sea_orm::ConnectionTrait::execute_unprepared(db, &published)
+                    app::database::ConnectionTrait::execute_unprepared(db, &published)
                         .await
                         .unwrap();
                     post
@@ -27563,7 +27703,10 @@ mod teams {
                     // The sender's name comes from a lookup after the 200.
                     let id = dm.id;
                     let named = until(|| async {
-                        let row = inbox_items::Entity::find_by_id(id).one(&db).await.unwrap();
+                        let row = inbox_items::Entity::find_by_id(id)
+                            .one(&crate::entities::fx().await)
+                            .await
+                            .unwrap();
                         row.filter(|r| r.author_name.is_some())
                     })
                     .await;
@@ -27794,7 +27937,7 @@ mod teams {
                         ..Default::default()
                     };
                     social_accounts::Entity::update(row)
-                        .exec(&db)
+                        .exec(&crate::entities::fx().await)
                         .await
                         .unwrap();
                     let res = moderate(item("101_9_6"), "hide").await;
@@ -27962,8 +28105,13 @@ mod teams {
                             received_at: Set(at),
                             ..Default::default()
                         };
-                        let db = db.clone();
-                        async move { inbox_items::Entity::update(row).exec(&db).await.unwrap() }
+                        let _db = db.clone();
+                        async move {
+                            inbox_items::Entity::update(row)
+                                .exec(&crate::entities::fx().await)
+                                .await
+                                .unwrap()
+                        }
                     };
                     for agent in [false, true] {
                         HUMAN_AGENT.store(agent, Ordering::SeqCst);
@@ -28414,7 +28562,10 @@ mod teams {
                         received_at: Set(at),
                         ..Default::default()
                     };
-                    inbox_items::Entity::update(row).exec(&db).await.unwrap();
+                    inbox_items::Entity::update(row)
+                        .exec(&crate::entities::fx().await)
+                        .await
+                        .unwrap();
                     let before = calls_since(0).len();
                     let res = reply().await;
                     assert_eq!(res.status_code(), 422);
@@ -28451,11 +28602,11 @@ mod teams {
                     assert_eq!(deliver(&s, &old).await.status_code(), 200);
                     assert_eq!(stored(&db, &team_id).await.len(), 5);
                     // The accounts were connected a month ago.
-                    let stmt = sea_orm::Statement::from_string(
-                        sea_orm::DbBackend::Postgres,
+                    let stmt = app::database::Statement::from_string(
+                        app::database::DbBackend::Postgres,
                         "UPDATE social_accounts SET created_at = now() - interval '30 days'",
                     );
-                    sea_orm::ConnectionTrait::execute_raw(&db, stmt)
+                    app::database::ConnectionTrait::execute_raw(&db, stmt)
                         .await
                         .unwrap();
                     let fb = account(&db, &team_id, "facebook", "101").await;
@@ -28509,12 +28660,12 @@ mod teams {
                         ("ig9", "@Kim it is free"),
                     ] {
                         assert!(by(id).replied_at.is_some(), "{id}");
-                        let stmt = sea_orm::Statement::from_sql_and_values(
-                            sea_orm::DbBackend::Postgres,
+                        let stmt = app::database::Statement::from_sql_and_values(
+                            app::database::DbBackend::Postgres,
                             "SELECT text, elsewhere FROM inbox_replies WHERE inbox_item_id = $1",
                             [by(id).id.into()],
                         );
-                        let rows = sea_orm::ConnectionTrait::query_all_raw(&db, stmt)
+                        let rows = app::database::ConnectionTrait::query_all_raw(&db, stmt)
                             .await
                             .unwrap();
                         assert_eq!(rows.len(), 1, "{id}");
@@ -28526,41 +28677,41 @@ mod teams {
                     assert!(by("ig8").replied_at.is_none());
                     // A tagged reply kept under the top comment before (as the first release did)
                     // moves, once, to the replies it names (the migration's repair).
-                    let stmt = sea_orm::Statement::from_sql_and_values(
-                        sea_orm::DbBackend::Postgres,
+                    let stmt = app::database::Statement::from_sql_and_values(
+                        app::database::DbBackend::Postgres,
                         "WITH m AS (UPDATE inbox_replies SET inbox_item_id = $1 \
                          WHERE inbox_item_id = $2 RETURNING 1) \
                          UPDATE inbox_items SET replied_at = NULL WHERE id = $2",
                         [by("101_9_5").id.into(), by("101_9_9").id.into()],
                     );
-                    sea_orm::ConnectionTrait::execute_raw(&db, stmt)
+                    app::database::ConnectionTrait::execute_raw(&db, stmt)
                         .await
                         .unwrap();
                     let repair = migration::m20270140_000001_answered_threads::REPAIR;
-                    sea_orm::ConnectionTrait::execute_unprepared(&db, repair)
+                    app::database::ConnectionTrait::execute_unprepared(&db, repair)
                         .await
                         .unwrap();
                     let again = stored(&db, &team_id).await;
                     let nine = again.iter().find(|i| i.remote_id == "101_9_9").unwrap();
                     assert!(nine.replied_at.is_some());
-                    let stmt = sea_orm::Statement::from_sql_and_values(
-                        sea_orm::DbBackend::Postgres,
+                    let stmt = app::database::Statement::from_sql_and_values(
+                        app::database::DbBackend::Postgres,
                         "SELECT text FROM inbox_replies WHERE inbox_item_id = $1",
                         [by("101_9_5").id.into()],
                     );
-                    let left = sea_orm::ConnectionTrait::query_all_raw(&db, stmt)
+                    let left = app::database::ConnectionTrait::query_all_raw(&db, stmt)
                         .await
                         .unwrap();
                     assert_eq!(left.len(), 1, "only the Page's own answer to Ada stays");
                     // Read again: nothing is kept twice.
                     meta_inbox::backfill(&state, &ig, false).await.unwrap();
-                    let stmt = sea_orm::Statement::from_sql_and_values(
-                        sea_orm::DbBackend::Postgres,
+                    let stmt = app::database::Statement::from_sql_and_values(
+                        app::database::DbBackend::Postgres,
                         "SELECT count(*) AS n FROM inbox_replies r JOIN inbox_items i ON i.id = r.inbox_item_id \
                          WHERE r.elsewhere AND i.team_id = $1",
                         [team_id.parse::<uuid::Uuid>().unwrap().into()],
                     );
-                    let n: i64 = sea_orm::ConnectionTrait::query_one_raw(&db, stmt)
+                    let n: i64 = app::database::ConnectionTrait::query_one_raw(&db, stmt)
                         .await
                         .unwrap()
                         .unwrap()
@@ -28595,22 +28746,22 @@ mod teams {
                     assert_eq!(dm.convo_id.as_deref(), Some("777"));
                     assert_eq!(by("ig_m1").platform, "instagram");
                     // The old `stop` is stored, but it did not opt the person out over their `start`.
-                    let stmt = sea_orm::Statement::from_sql_and_values(
-                        sea_orm::DbBackend::Postgres,
+                    let stmt = app::database::Statement::from_sql_and_values(
+                        app::database::DbBackend::Postgres,
                         "SELECT count(*) AS n FROM contact_opt_outs WHERE team_id = $1 AND external_id = '777'",
                         [team_id.parse::<uuid::Uuid>().unwrap().into()],
                     );
-                    let row = sea_orm::ConnectionTrait::query_one_raw(&db, stmt)
+                    let row = app::database::ConnectionTrait::query_one_raw(&db, stmt)
                         .await
                         .unwrap()
                         .unwrap();
                     assert_eq!(row.try_get::<i64>("", "n").unwrap(), 0);
-                    let stmt = sea_orm::Statement::from_sql_and_values(
-                        sea_orm::DbBackend::Postgres,
+                    let stmt = app::database::Statement::from_sql_and_values(
+                        app::database::DbBackend::Postgres,
                         "SELECT count(*) AS n FROM contact_opt_outs WHERE team_id = $1 AND external_id = '666'",
                         [team_id.parse::<uuid::Uuid>().unwrap().into()],
                     );
-                    let row = sea_orm::ConnectionTrait::query_one_raw(&db, stmt)
+                    let row = app::database::ConnectionTrait::query_one_raw(&db, stmt)
                         .await
                         .unwrap()
                         .unwrap();
@@ -28623,7 +28774,7 @@ mod teams {
                         ..Default::default()
                     };
                     social_accounts::Entity::update(row)
-                        .exec(&db)
+                        .exec(&crate::entities::fx().await)
                         .await
                         .unwrap();
                     let fb = account(&db, &team_id, "facebook", "101").await;
@@ -28652,7 +28803,7 @@ mod teams {
                     remote: &str,
                     answered: bool,
                 ) {
-                    use sea_orm::ConnectionTrait;
+                    use app::database::ConnectionTrait;
                     let sql = format!(
                         "INSERT INTO inbox_items (id, team_id, social_account_id, platform, kind, \
                          remote_id, parent_remote_id, root_remote_id, author_id, text, received_at, \
@@ -28726,10 +28877,10 @@ mod teams {
                             "90406/comments"
                         ]
                     );
-                    let row = sea_orm::ConnectionTrait::query_one_raw(
+                    let row = app::database::ConnectionTrait::query_one_raw(
                         &db,
-                        sea_orm::Statement::from_sql_and_values(
-                            sea_orm::DbBackend::Postgres,
+                        app::database::Statement::from_sql_and_values(
+                            app::database::DbBackend::Postgres,
                             "SELECT older_cursor FROM social_accounts WHERE id = $1",
                             [fb.id.into()],
                         ),
@@ -28745,10 +28896,10 @@ mod teams {
                     READS.lock().unwrap().clear();
                     meta_inbox::backfill(&state, &fb, false).await.unwrap();
                     assert_eq!(older_reads(), ["90407/comments", "90408/comments"]);
-                    let row = sea_orm::ConnectionTrait::query_one_raw(
+                    let row = app::database::ConnectionTrait::query_one_raw(
                         &db,
-                        sea_orm::Statement::from_sql_and_values(
-                            sea_orm::DbBackend::Postgres,
+                        app::database::Statement::from_sql_and_values(
+                            app::database::DbBackend::Postgres,
                             "SELECT older_cursor FROM social_accounts WHERE id = $1",
                             [fb.id.into()],
                         ),
@@ -28767,16 +28918,16 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn backfill_runs_on_connect_and_then_hourly() {
+                    use app::database::ConnectionTrait;
                     use app::services::meta_inbox;
-                    use sea_orm::ConnectionTrait;
                     let (s, db, state, _) = on_meta(true).await;
                     clean(&db).await;
                     let (_, team_id) = owner_connected(&s, &db).await;
                     let synced = |id: uuid::Uuid| {
                         let db = db.clone();
                         async move {
-                            let stmt = sea_orm::Statement::from_sql_and_values(
-                                sea_orm::DbBackend::Postgres,
+                            let stmt = app::database::Statement::from_sql_and_values(
+                                app::database::DbBackend::Postgres,
                                 "SELECT meta_synced_at IS NOT NULL AS ok FROM social_accounts WHERE id = $1",
                                 [id.into()],
                             );
@@ -28800,8 +28951,8 @@ mod teams {
                     let age = |mins: i32| {
                         let db = db.clone();
                         async move {
-                            let stmt = sea_orm::Statement::from_sql_and_values(
-                                sea_orm::DbBackend::Postgres,
+                            let stmt = app::database::Statement::from_sql_and_values(
+                                app::database::DbBackend::Postgres,
                                 "UPDATE social_accounts SET meta_synced_at = now() - make_interval(mins => $1)",
                                 [mins.into()],
                             );
@@ -28811,8 +28962,8 @@ mod teams {
                     let reads = || {
                         let db = db.clone();
                         async move {
-                            let stmt = sea_orm::Statement::from_string(
-                                sea_orm::DbBackend::Postgres,
+                            let stmt = app::database::Statement::from_string(
+                                app::database::DbBackend::Postgres,
                                 "SELECT count(*) AS n FROM social_accounts WHERE meta_synced_at > now() - interval '5 minutes'",
                             );
                             let row = db.query_one_raw(stmt).await.unwrap().unwrap();
@@ -28861,7 +29012,10 @@ mod teams {
                         items.iter().find(|i| i.kind == "dm").unwrap().id,
                     );
                     let linked = until(|| async {
-                        let row = inbox_items::Entity::find_by_id(cid).one(&db).await.unwrap();
+                        let row = inbox_items::Entity::find_by_id(cid)
+                            .one(&crate::entities::fx().await)
+                            .await
+                            .unwrap();
                         row.filter(|r| r.permalink.is_some())
                     })
                     .await;
@@ -28870,7 +29024,10 @@ mod teams {
                         Some("https://www.instagram.com/p/X17900000/")
                     );
                     let named = until(|| async {
-                        let row = inbox_items::Entity::find_by_id(mid).one(&db).await.unwrap();
+                        let row = inbox_items::Entity::find_by_id(mid)
+                            .one(&crate::entities::fx().await)
+                            .await
+                            .unwrap();
                         row.filter(|r| r.author_name.is_some())
                     })
                     .await;
@@ -29124,7 +29281,10 @@ mod teams {
                             received_at: Set(old),
                             ..Default::default()
                         };
-                        inbox_items::Entity::update(row).exec(&db).await.unwrap();
+                        inbox_items::Entity::update(row)
+                            .exec(&crate::entities::fx().await)
+                            .await
+                            .unwrap();
                     }
                     let before = calls_since(0).len();
                     let res = reply(item("m_1"), "Late hello").await;
@@ -29142,7 +29302,7 @@ mod teams {
                         ..Default::default()
                     };
                     social_accounts::Entity::update(row)
-                        .exec(&db)
+                        .exec(&crate::entities::fx().await)
                         .await
                         .unwrap();
                     let res = reply(item("101_9_5"), "Second thanks").await;
@@ -29603,7 +29763,7 @@ mod teams {
                     }
 
                     async fn exec(db: &DatabaseConnection, sql: &str) {
-                        sea_orm::ConnectionTrait::execute_unprepared(db, sql)
+                        app::database::ConnectionTrait::execute_unprepared(db, sql)
                             .await
                             .unwrap();
                     }
@@ -30161,7 +30321,7 @@ mod teams {
                         // It shows in the inbox conversation as our message, like a reply sent by hand.
                         let item = inbox_items::Entity::find()
                             .filter(inbox_items::Column::ContactId.eq(ann))
-                            .one(&db)
+                            .one(&crate::entities::fx().await)
                             .await
                             .unwrap()
                             .unwrap();
@@ -30482,7 +30642,7 @@ mod teams {
                         };
                         let dead = token(cipher().encrypt(b"dead"));
                         social_accounts::Entity::update(dead)
-                            .exec(&db)
+                            .exec(&crate::entities::fx().await)
                             .await
                             .unwrap();
                         assert_eq!(start(&s, &t.cookie, &id, 3).await.status_code(), 200);
@@ -30529,7 +30689,7 @@ mod teams {
                         // Reconnected (the token works again), an owner or admin resumes it.
                         let alive = token(t.fb.access_token.clone());
                         social_accounts::Entity::update(alive)
-                            .exec(&db)
+                            .exec(&crate::entities::fx().await)
                             .await
                             .unwrap();
                         let clear = format!(
@@ -30748,12 +30908,12 @@ mod teams {
 
                     /// The team's hits of the daily cap of broadcast messages.
                     async fn hits(db: &DatabaseConnection, team_id: &str) -> i64 {
-                        let stmt = sea_orm::Statement::from_sql_and_values(
-                            sea_orm::DbBackend::Postgres,
+                        let stmt = app::database::Statement::from_sql_and_values(
+                            app::database::DbBackend::Postgres,
                             "SELECT count(*) AS n FROM rate_limit_hits WHERE bucket = $1",
                             [format!("broadcast:team:{team_id}").into()],
                         );
-                        let row = sea_orm::ConnectionTrait::query_one_raw(db, stmt).await;
+                        let row = app::database::ConnectionTrait::query_one_raw(db, stmt).await;
                         row.unwrap().unwrap().try_get::<i64>("", "n").unwrap()
                     }
 
@@ -31118,7 +31278,7 @@ mod teams {
         /// Saved views (`/v1/views`) and the Comments filters of the item list and count.
         mod comments_api {
             use super::*;
-            use sea_orm::{ConnectionTrait, DbBackend, Statement};
+            use app::database::{ConnectionTrait, DbBackend, Statement};
 
             fn code(team: &Value) -> String {
                 team["code"].as_str().unwrap().to_owned()
@@ -32258,7 +32418,7 @@ mod teams {
                 let (_, cookie, _) = user(s, db).await;
                 let team_id = current(s, &cookie).await["id"].as_str().unwrap().to_owned();
                 // AI is off until a team turns it on; these teams use ours.
-                sea_orm::ConnectionTrait::execute_unprepared(
+                app::database::ConnectionTrait::execute_unprepared(
                     db,
                     &format!("INSERT INTO team_ai (team_id, source) VALUES ('{team_id}', 'ours')"),
                 )
@@ -32336,7 +32496,7 @@ mod teams {
 
             /// Where each counter stands: inbox items, contacts, inboxes.
             async fn counters(db: &DatabaseConnection) -> (i64, i64, i64) {
-                use sea_orm::{ConnectionTrait, DbBackend, Statement};
+                use app::database::{ConnectionTrait, DbBackend, Statement};
                 let mut last = Vec::new();
                 for table in ["inbox_items", "contacts", "inboxes"] {
                     let sql = format!("SELECT last_value FROM {table}_number_seq");
@@ -32541,7 +32701,7 @@ mod teams {
                 let team: uuid::Uuid = team_id.parse().unwrap();
                 let stored = inbox_items::Entity::find()
                     .filter(inbox_items::Column::TeamId.eq(team))
-                    .count(&db)
+                    .count(&crate::entities::fx().await)
                     .await
                     .unwrap();
                 assert_eq!(
@@ -32708,7 +32868,7 @@ mod teams {
                     .unwrap()
                     .to_owned();
                 let theirs = uuid::Uuid::now_v7();
-                sea_orm::ConnectionTrait::execute_unprepared(
+                app::database::ConnectionTrait::execute_unprepared(
                     &db,
                     &format!(
                         "INSERT INTO social_accounts (id, team_id, provider, external_id, \
@@ -32718,7 +32878,7 @@ mod teams {
                 )
                 .await
                 .unwrap();
-                sea_orm::ConnectionTrait::execute_unprepared(
+                app::database::ConnectionTrait::execute_unprepared(
                     &db,
                     &format!(
                         "INSERT INTO social_accounts (id, team_id, provider, external_id, \
@@ -32920,13 +33080,13 @@ mod teams {
                 // A comment of twenty days ago, marked done but never answered, answered in the app
                 // today: the read still looks that far back, whatever its state.
                 let mine: uuid::Uuid = account.parse().unwrap();
-                let stmt = sea_orm::Statement::from_sql_and_values(
-                    sea_orm::DbBackend::Postgres,
+                let stmt = app::database::Statement::from_sql_and_values(
+                    app::database::DbBackend::Postgres,
                     "UPDATE inbox_items SET received_at = now() - interval '20 days', \
                      state = 'done' WHERE remote_id LIKE '%/a2' AND social_account_id = $1",
                     [mine.into()],
                 );
-                sea_orm::ConnectionTrait::execute_raw(&db, stmt)
+                app::database::ConnectionTrait::execute_raw(&db, stmt)
                     .await
                     .unwrap();
                 set_inbox(
@@ -32935,13 +33095,13 @@ mod teams {
                         ours("r2", "at://did:plc:two/app.bsky.feed.post/a2")]}),
                 );
                 ingest(&db, &state, &account).await;
-                let stmt = sea_orm::Statement::from_sql_and_values(
-                    sea_orm::DbBackend::Postgres,
+                let stmt = app::database::Statement::from_sql_and_values(
+                    app::database::DbBackend::Postgres,
                     "SELECT replied_at IS NOT NULL AS ok FROM inbox_items \
                      WHERE remote_id LIKE '%/a2' AND social_account_id = $1",
                     [mine.into()],
                 );
-                let row = sea_orm::ConnectionTrait::query_one_raw(&db, stmt)
+                let row = app::database::ConnectionTrait::query_one_raw(&db, stmt)
                     .await
                     .unwrap()
                     .unwrap();
@@ -32954,8 +33114,8 @@ mod teams {
             /// Our reply to the comment whose remote id ends with `rkey`, as the inbox keeps it
             /// while the comment still waits for an answer.
             async fn our_reply(db: &DatabaseConnection, account: &str, rkey: &str, remote: &str) {
-                let stmt = sea_orm::Statement::from_sql_and_values(
-                    sea_orm::DbBackend::Postgres,
+                let stmt = app::database::Statement::from_sql_and_values(
+                    app::database::DbBackend::Postgres,
                     "INSERT INTO inbox_replies (id, inbox_item_id, kind, text, remote_id, \
                      created_at) SELECT $1, i.id, 'public', 'Thanks!', $2, now() \
                      FROM inbox_items i WHERE i.social_account_id = $3 \
@@ -32967,7 +33127,7 @@ mod teams {
                         format!("%/{rkey}").into(),
                     ],
                 );
-                sea_orm::ConnectionTrait::execute_raw(db, stmt)
+                app::database::ConnectionTrait::execute_raw(db, stmt)
                     .await
                     .unwrap();
             }
@@ -33074,13 +33234,13 @@ mod teams {
                     .await;
                 res.assert_status_ok();
                 assert_eq!(res.json::<Value>()["likes_answer"], false);
-                let stmt = sea_orm::Statement::from_sql_and_values(
-                    sea_orm::DbBackend::Postgres,
+                let stmt = app::database::Statement::from_sql_and_values(
+                    app::database::DbBackend::Postgres,
                     "UPDATE inbox_items SET replied_at = NULL \
                      WHERE social_account_id = $1 AND remote_id LIKE '%/a1'",
                     [account.parse::<uuid::Uuid>().unwrap().into()],
                 );
-                sea_orm::ConnectionTrait::execute_raw(&db, stmt)
+                app::database::ConnectionTrait::execute_raw(&db, stmt)
                     .await
                     .unwrap();
                 set_inbox(
@@ -33132,10 +33292,10 @@ mod teams {
                     json!({"notifications": [reply("m2", &at(5))], "posts": {}}),
                 );
                 ingest(&db, &state, &account).await;
-                use sea_orm::ConnectionTrait;
+                use app::database::ConnectionTrait;
                 let n: i64 = db
-                    .query_one_raw(sea_orm::Statement::from_string(
-                        sea_orm::DbBackend::Postgres,
+                    .query_one_raw(app::database::Statement::from_string(
+                        app::database::DbBackend::Postgres,
                         format!("SELECT count(*) AS n FROM inbox_posts WHERE social_account_id = '{account}'"),
                     ))
                     .await
@@ -33378,7 +33538,7 @@ mod teams {
                     ..Default::default()
                 };
                 social_accounts::Entity::update(row)
-                    .exec(&db)
+                    .exec(&crate::entities::fx().await)
                     .await
                     .unwrap();
                 let res = req(
@@ -33687,7 +33847,7 @@ mod teams {
             #[tokio::test]
             #[serial]
             async fn automations_refuse_accounts_that_cannot_fire_them() {
-                use sea_orm::ConnectionTrait;
+                use app::database::ConnectionTrait;
                 let (s, db, _) = on_mock().await;
                 let (cookie, team_id, account, _) = owner(&s, &db).await;
                 let x = uuid::Uuid::now_v7();
@@ -33718,7 +33878,7 @@ mod teams {
             #[tokio::test]
             #[serial]
             async fn the_sweep_runs_items_automations_never_finished() {
-                use sea_orm::ConnectionTrait;
+                use app::database::ConnectionTrait;
                 let (s, db, state) = on_mock().await;
                 let (cookie, _, account, me) = owner(&s, &db).await;
                 set_inbox(
@@ -33874,12 +34034,12 @@ mod teams {
 
                 // Past the daily cap a run is skipped, never sent later.
                 let bucket = format!("automation:team:{team_id}");
-                let stmt = sea_orm::Statement::from_sql_and_values(
-                    sea_orm::DbBackend::Postgres,
+                let stmt = app::database::Statement::from_sql_and_values(
+                    app::database::DbBackend::Postgres,
                     "INSERT INTO rate_limit_hits (bucket) SELECT $1 FROM generate_series(1, 500)",
                     [bucket.clone().into()],
                 );
-                sea_orm::ConnectionTrait::execute_raw(&db, stmt)
+                app::database::ConnectionTrait::execute_raw(&db, stmt)
                     .await
                     .unwrap();
                 set_inbox(
@@ -33892,12 +34052,12 @@ mod teams {
                 assert_eq!(got.len(), 3);
                 assert_eq!(got[0]["status"], "skipped");
                 assert_eq!(got[0]["reason"], "daily_cap");
-                let stmt = sea_orm::Statement::from_sql_and_values(
-                    sea_orm::DbBackend::Postgres,
+                let stmt = app::database::Statement::from_sql_and_values(
+                    app::database::DbBackend::Postgres,
                     "DELETE FROM rate_limit_hits WHERE bucket = $1",
                     [bucket.into()],
                 );
-                sea_orm::ConnectionTrait::execute_raw(&db, stmt)
+                app::database::ConnectionTrait::execute_raw(&db, stmt)
                     .await
                     .unwrap();
 
@@ -33949,7 +34109,7 @@ mod teams {
                      VALUES (gen_random_uuid(), '{post}', '{account}', 'published', \
                      'at://{me}/app.bsky.feed.post/root')"
                 );
-                sea_orm::ConnectionTrait::execute_unprepared(&db, &published)
+                app::database::ConnectionTrait::execute_unprepared(&db, &published)
                     .await
                     .unwrap();
                 let res = req(&s, Method::PATCH, "/v1/team", &cookie)
@@ -34119,7 +34279,7 @@ mod teams {
                     let sql = format!(
                         "INSERT INTO team_ai (team_id, source) VALUES ('{team}', 'ours') ON CONFLICT DO NOTHING"
                     );
-                    sea_orm::ConnectionTrait::execute_unprepared(db, &sql)
+                    app::database::ConnectionTrait::execute_unprepared(db, &sql)
                         .await
                         .unwrap();
                 }
@@ -34486,7 +34646,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn a_draft_dropped_by_an_answer_gives_its_call_back() {
-                    use sea_orm::ConnectionTrait;
+                    use app::database::ConnectionTrait;
                     let (s, db, state) = on_ai_capped(false, Some(OUR_KEY), 1).await;
                     let (cookie, _, account, me) = owner(&s, &db).await;
                     let id = automation(
@@ -34534,15 +34694,15 @@ mod teams {
                     cookie: &str,
                     credits: i64,
                 ) -> uuid::Uuid {
-                    use sea_orm::ConnectionTrait;
+                    use app::database::ConnectionTrait;
                     let team: uuid::Uuid = current(s, cookie).await["id"]
                         .as_str()
                         .unwrap()
                         .parse()
                         .unwrap();
-                    let sql = |q: &str, values: Vec<sea_orm::Value>| {
-                        sea_orm::Statement::from_sql_and_values(
-                            sea_orm::DbBackend::Postgres,
+                    let sql = |q: &str, values: Vec<app::database::Value>| {
+                        app::database::Statement::from_sql_and_values(
+                            app::database::DbBackend::Postgres,
                             q,
                             values,
                         )
@@ -34598,9 +34758,9 @@ mod teams {
                     team: uuid::Uuid,
                     reference: &str,
                 ) -> Vec<(i64, String)> {
-                    use sea_orm::ConnectionTrait;
-                    let stmt = sea_orm::Statement::from_sql_and_values(
-                        sea_orm::DbBackend::Postgres,
+                    use app::database::ConnectionTrait;
+                    let stmt = app::database::Statement::from_sql_and_values(
+                        app::database::DbBackend::Postgres,
                         "SELECT amount, reason FROM credit_ledger WHERE team_id = $1 \
                          AND kind IN ('ai', 'ai_plan') AND ref = $2 ORDER BY amount",
                         [team.into(), reference.into()],
@@ -34624,7 +34784,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn a_draft_dropped_by_an_answer_gives_its_credit_back() {
-                    use sea_orm::ConnectionTrait;
+                    use app::database::ConnectionTrait;
                     let (s, db, state) = on_ai(true, Some(OUR_KEY)).await;
                     let (cookie, team, account, me) = owner_on_credits(&s, &db, 2).await;
                     let id = automation(
@@ -34745,7 +34905,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn a_second_draft_on_one_item_takes_no_second_credit() {
-                    use sea_orm::ConnectionTrait;
+                    use app::database::ConnectionTrait;
                     let (s, db, state) = on_ai(true, Some(OUR_KEY)).await;
                     let (cookie, team, account, me) = owner_on_credits(&s, &db, 2).await;
                     let first = automation(
@@ -34793,8 +34953,8 @@ mod teams {
                         "one credit, one spend"
                     );
                     let spends: i64 = db
-                        .query_one_raw(sea_orm::Statement::from_sql_and_values(
-                            sea_orm::DbBackend::Postgres,
+                        .query_one_raw(app::database::Statement::from_sql_and_values(
+                            app::database::DbBackend::Postgres,
                             "SELECT count(*) AS n FROM credit_ledger \
                              WHERE team_id = $1 AND kind = 'ai' AND amount < 0",
                             [team.into()],
@@ -34878,7 +35038,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn without_a_team_key_ai_steps_use_the_allowance_then_credits() {
-                    use sea_orm::ConnectionTrait;
+                    use app::database::ConnectionTrait;
                     let (s, db, state) = on_ai(true, Some(OUR_KEY)).await;
                     // With billing on, the plan comes before the account.
                     let (_, cookie, _) = user(&s, &db).await;
@@ -34889,8 +35049,8 @@ mod teams {
                         .to_owned();
                     let team: uuid::Uuid = team_id.parse().unwrap();
                     let sql = |q: &str| {
-                        sea_orm::Statement::from_sql_and_values(
-                            sea_orm::DbBackend::Postgres,
+                        app::database::Statement::from_sql_and_values(
+                            app::database::DbBackend::Postgres,
                             q,
                             [team.into()],
                         )
@@ -34980,7 +35140,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn an_ai_provider_that_does_not_answer_is_tried_again_by_the_flow() {
-                    use sea_orm::ConnectionTrait;
+                    use app::database::ConnectionTrait;
                     let (s, db, state) = on_ai(true, Some(OUR_KEY)).await;
                     let (_, cookie, _) = user(&s, &db).await;
                     ai_on(&s, &db, &cookie).await;
@@ -34989,8 +35149,8 @@ mod teams {
                         .unwrap()
                         .parse()
                         .unwrap();
-                    db.execute_raw(sea_orm::Statement::from_sql_and_values(
-                        sea_orm::DbBackend::Postgres,
+                    db.execute_raw(app::database::Statement::from_sql_and_values(
+                        app::database::DbBackend::Postgres,
                         "INSERT INTO subscriptions (team_id, plan_id, status, provider) \
                          VALUES ($1, 'automation', 'active', 'comp') \
                          ON CONFLICT (team_id) DO NOTHING",
@@ -35068,7 +35228,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn an_ai_provider_that_does_not_answer_is_tried_again_by_the_action_list() {
-                    use sea_orm::ConnectionTrait;
+                    use app::database::ConnectionTrait;
                     let (s, db, state) = on_ai(true, Some(OUR_KEY)).await;
                     let (_, cookie, _) = user(&s, &db).await;
                     ai_on(&s, &db, &cookie).await;
@@ -35077,8 +35237,8 @@ mod teams {
                         .unwrap()
                         .parse()
                         .unwrap();
-                    db.execute_raw(sea_orm::Statement::from_sql_and_values(
-                        sea_orm::DbBackend::Postgres,
+                    db.execute_raw(app::database::Statement::from_sql_and_values(
+                        app::database::DbBackend::Postgres,
                         "INSERT INTO subscriptions (team_id, plan_id, status, provider) \
                          VALUES ($1, 'automation', 'active', 'comp') \
                          ON CONFLICT (team_id) DO NOTHING",
@@ -35275,7 +35435,8 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn testing_an_automation_sends_and_stores_nothing() {
-                    use sea_orm::{ColumnTrait, ConnectionTrait, PaginatorTrait, QueryFilter};
+                    use app::database::ConnectionTrait;
+                    use sea_orm::{ColumnTrait, PaginatorTrait, QueryFilter};
                     let (s, db, state) = on_ai(false, Some(OUR_KEY)).await;
                     let (cookie, team, account, _) = owner(&s, &db).await;
                     let try_it = |automation: Value, sample: Value| {
@@ -35293,10 +35454,11 @@ mod teams {
                             "conditions": {"keywords": ["guide"]}, "steps": steps})
                     };
                     let team: uuid::Uuid = team.parse().unwrap();
-                    let items = || {
+                    let items = || async move {
                         crate::entities::inbox_items::Entity::find()
                             .filter(crate::entities::inbox_items::Column::TeamId.eq(team))
-                            .count(&db)
+                            .count(&crate::entities::fx().await)
+                            .await
                     };
                     let runs = || {
                         state.within(async {
@@ -35376,8 +35538,8 @@ mod teams {
                     // The team's 500 runs a day used: a send would be skipped.
                     let bucket = format!("automation:team:{team}");
                     let hits = |q: &str| {
-                        sea_orm::Statement::from_sql_and_values(
-                            sea_orm::DbBackend::Postgres,
+                        app::database::Statement::from_sql_and_values(
+                            app::database::DbBackend::Postgres,
                             q,
                             [bucket.clone().into()],
                         )
@@ -35429,8 +35591,8 @@ mod teams {
                     assert_eq!(out["steps"][0]["text"], "Thanks for asking");
 
                     // An account without DM access: the DM would be skipped, the rest not reached.
-                    db.execute_raw(sea_orm::Statement::from_sql_and_values(
-                        sea_orm::DbBackend::Postgres,
+                    db.execute_raw(app::database::Statement::from_sql_and_values(
+                        app::database::DbBackend::Postgres,
                         "UPDATE social_accounts SET dm_access = false WHERE id = $1::uuid",
                         [account.clone().into()],
                     ))
@@ -35484,7 +35646,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn testing_counts_against_the_ai_allowance_and_is_limited() {
-                    use sea_orm::ConnectionTrait;
+                    use app::database::ConnectionTrait;
                     let (s, db, _) = on_ai(true, Some(OUR_KEY)).await;
                     let (_, cookie, _) = user(&s, &db).await;
                     ai_on(&s, &db, &cookie).await;
@@ -35494,8 +35656,8 @@ mod teams {
                         .parse()
                         .unwrap();
                     let sql = |q: &str| {
-                        sea_orm::Statement::from_sql_and_values(
-                            sea_orm::DbBackend::Postgres,
+                        app::database::Statement::from_sql_and_values(
+                            app::database::DbBackend::Postgres,
                             q,
                             [team.into()],
                         )
@@ -35720,7 +35882,7 @@ mod teams {
                 let follows = inbox_items::Entity::find()
                     .filter(inbox_items::Column::TeamId.eq(team))
                     .filter(inbox_items::Column::AuthorId.eq("did:plc:follower"))
-                    .count(&db)
+                    .count(&crate::entities::fx().await)
                     .await
                     .unwrap();
                 assert_eq!(follows, 2);
@@ -35868,7 +36030,7 @@ mod teams {
             }
 
             async fn exec(db: &DatabaseConnection, sql: &str) {
-                sea_orm::ConnectionTrait::execute_unprepared(db, sql)
+                app::database::ConnectionTrait::execute_unprepared(db, sql)
                     .await
                     .unwrap();
             }
@@ -36532,12 +36694,12 @@ mod teams {
                 assert_eq!(sent_to(&convo), ["One", "Two"]);
                 let bucket = format!("automation:team:{team_id}");
                 let hits = || async {
-                    let stmt = sea_orm::Statement::from_sql_and_values(
-                        sea_orm::DbBackend::Postgres,
+                    let stmt = app::database::Statement::from_sql_and_values(
+                        app::database::DbBackend::Postgres,
                         "SELECT count(*) AS n FROM rate_limit_hits WHERE bucket = $1",
                         [bucket.clone().into()],
                     );
-                    let row = sea_orm::ConnectionTrait::query_one_raw(&db, stmt).await;
+                    let row = app::database::ConnectionTrait::query_one_raw(&db, stmt).await;
                     row.unwrap().unwrap().try_get::<i64>("", "n").unwrap()
                 };
                 assert_eq!(hits().await, 2, "one per send, none for the wait");
@@ -36564,14 +36726,14 @@ mod teams {
                 db: &DatabaseConnection,
                 account: &str,
             ) -> (Option<String>, bool, bool, bool) {
-                let stmt = sea_orm::Statement::from_sql_and_values(
-                    sea_orm::DbBackend::Postgres,
+                let stmt = app::database::Statement::from_sql_and_values(
+                    app::database::DbBackend::Postgres,
                     "SELECT notifications_cursor, notifications_seen_at IS NOT NULL AS n, \
                      messages_seen_at IS NOT NULL AS m, messages_resume_at IS NOT NULL AS r \
                      FROM social_accounts WHERE id = $1",
                     [account.parse::<uuid::Uuid>().unwrap().into()],
                 );
-                let row = sea_orm::ConnectionTrait::query_one_raw(db, stmt)
+                let row = app::database::ConnectionTrait::query_one_raw(db, stmt)
                     .await
                     .unwrap()
                     .unwrap();
@@ -36583,10 +36745,10 @@ mod teams {
                 )
             }
 
-            async fn stored_count(db: &DatabaseConnection, team: &str) -> u64 {
+            async fn stored_count(_db: &DatabaseConnection, team: &str) -> u64 {
                 inbox_items::Entity::find()
                     .filter(inbox_items::Column::TeamId.eq(team.parse::<uuid::Uuid>().unwrap()))
-                    .count(db)
+                    .count(&crate::entities::fx().await)
                     .await
                     .unwrap()
             }
@@ -36677,7 +36839,7 @@ mod teams {
                 set_inbox(&me, json!({"page": 2, "notifications": notes}));
                 ingest(&db, &state, &account).await;
                 assert_eq!(marks(&db, &account).await.0, Some("2".into()));
-                sea_orm::ConnectionTrait::execute_unprepared(
+                app::database::ConnectionTrait::execute_unprepared(
                     &db,
                     &format!(
                     "UPDATE social_accounts SET notifications_cursor = 'stale' WHERE id = '{account}'"),
@@ -36731,9 +36893,12 @@ mod teams {
                     let retry = format!(
                         "SELECT inbox_retry_at IS NOT NULL AS h FROM social_accounts WHERE id = '{account}'"
                     );
-                    let row = sea_orm::ConnectionTrait::query_one_raw(
+                    let row = app::database::ConnectionTrait::query_one_raw(
                         &db,
-                        sea_orm::Statement::from_string(sea_orm::DbBackend::Postgres, retry),
+                        app::database::Statement::from_string(
+                            app::database::DbBackend::Postgres,
+                            retry,
+                        ),
                     )
                     .await
                     .unwrap()
@@ -36746,7 +36911,7 @@ mod teams {
                         json!({"notifications": [], "convos": convos, "messages": messages,
                             "fail_convo": "cvB", "fail_status": status}),
                     );
-                    sea_orm::ConnectionTrait::execute_unprepared(
+                    app::database::ConnectionTrait::execute_unprepared(
                         &db,
                         &format!("UPDATE social_accounts SET notifications_cursor = NULL, \
                             notifications_pending_at = NULL, inbox_retry_at = NULL WHERE id = '{account}'"),
@@ -36943,8 +37108,8 @@ mod teams {
                 assert_eq!(res.json::<Value>()["error"], "not_a_thread");
                 // Likers are not contacts; people who wrote are.
                 let contacts = |who: &str| {
-                    let stmt = sea_orm::Statement::from_sql_and_values(
-                        sea_orm::DbBackend::Postgres,
+                    let stmt = app::database::Statement::from_sql_and_values(
+                        app::database::DbBackend::Postgres,
                         "SELECT count(*) AS n FROM contacts WHERE external_id = $1 \
                          AND team_id = $2",
                         [
@@ -36954,7 +37119,7 @@ mod teams {
                     );
                     let db = db.clone();
                     async move {
-                        sea_orm::ConnectionTrait::query_one_raw(&db, stmt)
+                        app::database::ConnectionTrait::query_one_raw(&db, stmt)
                             .await
                             .unwrap()
                             .unwrap()
@@ -37236,11 +37401,11 @@ mod teams {
 
                 // One attempt at a time per item and action: while another holds it, this waits out.
                 let key = format!("{c1_id}:like");
-                let holder = sea_orm::TransactionTrait::begin(&db).await.unwrap();
-                sea_orm::ConnectionTrait::execute_raw(
+                let holder = app::database::TransactionTrait::begin(&db).await.unwrap();
+                app::database::ConnectionTrait::execute_raw(
                     &holder,
-                    sea_orm::Statement::from_sql_and_values(
-                        sea_orm::DbBackend::Postgres,
+                    app::database::Statement::from_sql_and_values(
+                        app::database::DbBackend::Postgres,
                         "SELECT pg_advisory_xact_lock(hashtextextended($1, 2))",
                         [key.into()],
                     ),
@@ -38091,7 +38256,7 @@ mod teams {
                             inbox_items::Column::TeamId.eq(team_id.parse::<uuid::Uuid>().unwrap()),
                         )
                         .filter(inbox_items::Column::ContactId.is_null())
-                        .count(&db)
+                        .count(&crate::entities::fx().await)
                         .await
                         .unwrap()
                 };
@@ -38388,7 +38553,7 @@ mod teams {
 
             /// The notices a team's assignments queued (not sent yet, or sent).
             async fn notices(db: &DatabaseConnection, team_id: &str) -> i64 {
-                use sea_orm::{ConnectionTrait, DbBackend, Statement};
+                use app::database::{ConnectionTrait, DbBackend, Statement};
                 let stmt = Statement::from_sql_and_values(
                     DbBackend::Postgres,
                     "SELECT count(*) AS n FROM inbox_notices WHERE team_id = $1::uuid",
@@ -38485,7 +38650,7 @@ mod teams {
             #[tokio::test]
             #[serial]
             async fn a_comment_lists_its_replies_at_any_depth() {
-                use sea_orm::ConnectionTrait;
+                use app::database::ConnectionTrait;
                 let (s, db, state) = on_mock().await;
                 let (cookie, team_id, account, me) = owner(&s, &db).await;
                 let (ids, _) = two_conversations(&s, &db, &state, &cookie, &account, &me).await;
@@ -38904,12 +39069,12 @@ mod teams {
                 );
                 let bucket = format!("automation:team:{team_id}");
                 let hits = || async {
-                    let stmt = sea_orm::Statement::from_sql_and_values(
-                        sea_orm::DbBackend::Postgres,
+                    let stmt = app::database::Statement::from_sql_and_values(
+                        app::database::DbBackend::Postgres,
                         "SELECT count(*) AS n FROM rate_limit_hits WHERE bucket = $1",
                         [bucket.clone().into()],
                     );
-                    let row = sea_orm::ConnectionTrait::query_one_raw(&db, stmt).await;
+                    let row = app::database::ConnectionTrait::query_one_raw(&db, stmt).await;
                     row.unwrap().unwrap().try_get::<i64>("", "n").unwrap()
                 };
                 assert_eq!(hits().await, 2, "one per send, none for a tag");
@@ -38950,12 +39115,12 @@ mod teams {
             }
 
             async fn count_hits(db: &DatabaseConnection, bucket: String) -> i64 {
-                let stmt = sea_orm::Statement::from_sql_and_values(
-                    sea_orm::DbBackend::Postgres,
+                let stmt = app::database::Statement::from_sql_and_values(
+                    app::database::DbBackend::Postgres,
                     "SELECT count(*) AS n FROM rate_limit_hits WHERE bucket = $1",
                     [bucket.into()],
                 );
-                let row = sea_orm::ConnectionTrait::query_one_raw(db, stmt).await;
+                let row = app::database::ConnectionTrait::query_one_raw(db, stmt).await;
                 row.unwrap().unwrap().try_get::<i64>("", "n").unwrap()
             }
 
@@ -39298,8 +39463,8 @@ mod teams {
                 );
                 // Logged like a person's click, but by nobody.
                 let n = {
-                    let stmt = sea_orm::Statement::from_string(
-                        sea_orm::DbBackend::Postgres,
+                    let stmt = app::database::Statement::from_string(
+                        app::database::DbBackend::Postgres,
                         format!(
                             "SELECT count(*) AS n FROM inbox_actions WHERE team_id = \
                              (SELECT team_id FROM social_accounts WHERE id = '{account}') \
@@ -39307,7 +39472,7 @@ mod teams {
                              AND action IN ('like', 'repost')"
                         ),
                     );
-                    let row = sea_orm::ConnectionTrait::query_one_raw(&db, stmt).await;
+                    let row = app::database::ConnectionTrait::query_one_raw(&db, stmt).await;
                     row.unwrap().unwrap().try_get::<i64>("", "n").unwrap()
                 };
                 assert_eq!(n, 2);
@@ -39743,7 +39908,7 @@ mod teams {
         /// Mail about the inbox: an assignment to a teammate, and the team's daily waiting digest.
         mod inbox_mail_api {
             use super::*;
-            use sea_orm::{ConnectionTrait, DbBackend, Statement};
+            use app::database::{ConnectionTrait, DbBackend, Statement};
 
             async fn on_mock() -> (TestServer, DatabaseConnection, AppState) {
                 let base = mock_bluesky().await;
@@ -41135,7 +41300,7 @@ mod teams {
 
             mod pages {
                 use super::*;
-                use sea_orm::ConnectionTrait;
+                use app::database::ConnectionTrait;
 
                 async fn sql(db: &DatabaseConnection, sql: String) {
                     db.execute_unprepared(&sql).await.unwrap();
@@ -41570,8 +41735,8 @@ mod teams {
                             && mail.contains("reporter@example.com")
                     );
                     let n = db
-                        .query_one_raw(sea_orm::Statement::from_sql_and_values(
-                            sea_orm::DbBackend::Postgres,
+                        .query_one_raw(app::database::Statement::from_sql_and_values(
+                            app::database::DbBackend::Postgres,
                             "SELECT count(*)::bigint AS n FROM page_reports r JOIN post_pages p \
                              ON p.id = r.page_id WHERE p.code = $1",
                             [code.clone().into()],
@@ -41725,8 +41890,8 @@ mod teams {
                         "{mail}"
                     );
                     async fn count(db: &DatabaseConnection, target: &str) -> i64 {
-                        db.query_one_raw(sea_orm::Statement::from_sql_and_values(
-                            sea_orm::DbBackend::Postgres,
+                        db.query_one_raw(app::database::Statement::from_sql_and_values(
+                            app::database::DbBackend::Postgres,
                             "SELECT count(*)::bigint AS n FROM page_reports \
                              WHERE kind = 'wall' AND target = $1",
                             [target.to_owned().into()],
@@ -41834,8 +41999,8 @@ mod teams {
                         .unwrap();
                     assert_eq!(row["taken_down"], true);
                     let row = db
-                        .query_one_raw(sea_orm::Statement::from_sql_and_values(
-                            sea_orm::DbBackend::Postgres,
+                        .query_one_raw(app::database::Statement::from_sql_and_values(
+                            app::database::DbBackend::Postgres,
                             "SELECT wall_hidden, wall_hidden_at IS NOT NULL AS dated \
                              FROM teams WHERE code = $1",
                             [code.clone().into()],
@@ -41849,8 +42014,8 @@ mod teams {
                     assert_eq!(takedown(&admin, false).await.status_code(), 204);
                     assert_eq!(wall_status(&s, &code).await, 200);
                     let row = db
-                        .query_one_raw(sea_orm::Statement::from_sql_and_values(
-                            sea_orm::DbBackend::Postgres,
+                        .query_one_raw(app::database::Statement::from_sql_and_values(
+                            app::database::DbBackend::Postgres,
                             "SELECT wall_hidden, wall_hidden_at IS NOT NULL AS dated \
                              FROM teams WHERE code = $1",
                             [code.clone().into()],
@@ -42078,7 +42243,7 @@ mod teams {
                     );
                     let mut unclaimed = 0;
                     for _ in 0..100 {
-                        use sea_orm::{ConnectionTrait, DbBackend, Statement};
+                        use app::database::{ConnectionTrait, DbBackend, Statement};
                         let row = db
                             .query_one_raw(Statement::from_string(
                                 DbBackend::Postgres,
@@ -42099,7 +42264,7 @@ mod teams {
                         "SELECT verify_token_hash AS h FROM subscribers WHERE email = '{who}'"
                     );
                     let read = || async {
-                        use sea_orm::{ConnectionTrait, DbBackend, Statement};
+                        use app::database::{ConnectionTrait, DbBackend, Statement};
                         let stmt = Statement::from_string(DbBackend::Postgres, hash.clone());
                         let row = db.query_one_raw(stmt).await.unwrap().unwrap();
                         row.try_get::<String>("", "h").unwrap()
@@ -43444,7 +43609,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn validate_only_writes_nothing_so_read_only_tokens_may_call_it() {
-                    use sea_orm::{ConnectionTrait, DbBackend, Statement};
+                    use app::database::{ConnectionTrait, DbBackend, Statement};
                     let (s, db) = on_mock(120).await;
                     let (owner, team_id, _) = owner_with_account(&s, &db).await;
                     let default = default_set(&db, &team_id).await.to_string();
@@ -43774,7 +43939,7 @@ mod teams {
                         let group = uuid::Uuid::now_v7();
                         let set_group =
                             format!("UPDATE posts SET group_id = '{group}' WHERE id = '{id}'");
-                        sea_orm::ConnectionTrait::execute_unprepared(&db, &set_group)
+                        app::database::ConnectionTrait::execute_unprepared(&db, &set_group)
                             .await
                             .unwrap();
                         groups.push((group.to_string(), id));
@@ -44013,7 +44178,7 @@ mod teams {
             /// Post lists: order, scope and the `lists` of every post.
             mod lists {
                 use super::*;
-                use sea_orm::{ConnectionTrait, DbBackend, Statement};
+                use app::database::{ConnectionTrait, DbBackend, Statement};
 
                 /// Owner cookie, Default set, a "Clients" set, a team token and a Clients token.
                 async fn setup(
@@ -44927,7 +45092,7 @@ mod teams {
             /// `/v1/media-library` and `/v1/snippets`: team assets.
             mod library {
                 use super::*;
-                use sea_orm::{ConnectionTrait, DbBackend, Statement};
+                use app::database::{ConnectionTrait, DbBackend, Statement};
 
                 async fn add(s: &TestServer, cookie: &str, body: Value) -> axum_test::TestResponse {
                     req(s, Method::POST, "/v1/media-library", cookie)
@@ -45617,7 +45782,7 @@ mod teams {
             /// permission tracked, copied so a purged item leaves it whole.
             mod testimonials_api {
                 use super::*;
-                use sea_orm::ConnectionTrait;
+                use app::database::ConnectionTrait;
 
                 async fn exec(db: &DatabaseConnection, sql: &str) {
                     db.execute_unprepared(sql).await.unwrap();
@@ -46088,11 +46253,11 @@ mod teams {
             mod feeds {
                 use super::mcp::call;
                 use super::*;
+                use app::database::{ConnectionTrait, DbBackend, Statement};
                 use app::services::feeds as reader;
                 use app::services::media::Media;
                 use axum::http::{header, HeaderMap, StatusCode};
                 use chrono::DateTime;
-                use sea_orm::{ConnectionTrait, DbBackend, Statement};
                 use std::sync::Mutex;
 
                 type Docs = Arc<Mutex<HashMap<String, String>>>;
@@ -46282,7 +46447,7 @@ mod teams {
 
                 /// Puts an account of `provider` in the set, as a connect would.
                 async fn account(
-                    db: &DatabaseConnection,
+                    _db: &DatabaseConnection,
                     team_id: &str,
                     set: &str,
                     provider: &str,
@@ -46298,7 +46463,7 @@ mod teams {
                         ..Default::default()
                     };
                     social_accounts::Entity::insert(row)
-                        .exec_without_returning(db)
+                        .exec_without_returning(&crate::entities::fx().await)
                         .await
                         .unwrap();
                     let link = social_account_social_set::ActiveModel {
@@ -46306,7 +46471,7 @@ mod teams {
                         social_set_id: Set(set.parse().unwrap()),
                     };
                     social_account_social_set::Entity::insert(link)
-                        .exec_without_returning(db)
+                        .exec_without_returning(&crate::entities::fx().await)
                         .await
                         .unwrap();
                 }
@@ -46961,12 +47126,12 @@ mod teams {
             mod analytics {
                 use super::mcp::call;
                 use super::*;
+                use app::database::{ConnectionTrait, DbBackend, Statement};
                 use app::services::metrics;
                 use axum::{
                     extract::RawQuery,
                     http::{HeaderMap, StatusCode},
                 };
-                use sea_orm::{ConnectionTrait, DbBackend, Statement};
                 use std::sync::{
                     atomic::{AtomicBool, Ordering},
                     Mutex,
@@ -48265,13 +48430,13 @@ mod teams {
 
             mod idempotency {
                 use super::*;
+                use app::database::{ConnectionTrait, DbBackend, Statement};
                 use app::http::handlers::idempotency;
                 use axum::{
                     http::{HeaderValue, StatusCode},
                     middleware::from_fn_with_state,
                     routing::post,
                 };
-                use sea_orm::{ConnectionTrait, DbBackend, Statement};
                 use std::future::IntoFuture;
                 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -48688,7 +48853,7 @@ mod teams {
             /// `/v1/tasks`: a team's to-do list, with its filters, its roles and its source links.
             mod tasks_api {
                 use super::*;
-                use sea_orm::ConnectionTrait;
+                use app::database::ConnectionTrait;
 
                 async fn exec(db: &DatabaseConnection, sql: &str) {
                     db.execute_unprepared(sql).await.unwrap();
@@ -49279,8 +49444,8 @@ mod teams {
 
                 /// One string out of one row of `sql` (`SELECT ... AS v`).
                 async fn value_of(db: &DatabaseConnection, sql: String) -> String {
-                    db.query_one_raw(sea_orm::Statement::from_string(
-                        sea_orm::DbBackend::Postgres,
+                    db.query_one_raw(app::database::Statement::from_string(
+                        app::database::DbBackend::Postgres,
                         sql,
                     ))
                     .await
@@ -49861,8 +50026,8 @@ mod teams {
 
         mod chat_channels_api {
             use super::*;
+            use app::database::{ConnectionTrait, DbBackend, Statement};
             use app::services::webhooks;
-            use sea_orm::{ConnectionTrait, DbBackend, Statement};
 
             /// Every request the receiver took: (path, body).
             static HITS: std::sync::Mutex<Vec<(String, String)>> =
@@ -50630,7 +50795,7 @@ mod teams {
             #[tokio::test]
             #[serial]
             async fn every_approval_round_posts_and_a_chat_failure_never_breaks_approval() {
-                use sea_orm::TransactionTrait;
+                use app::database::TransactionTrait;
                 let (s, _, db, _) = servers().await;
                 let hook = receiver().await;
                 let (cookie, team_id, _) = owner_with_account(&s, &db).await;
@@ -50717,9 +50882,9 @@ mod teams {
 
         mod webhooks_api {
             use super::*;
+            use app::database::{ConnectionTrait, DbBackend, Statement};
             use app::services::webhooks;
             use axum::http::HeaderMap;
-            use sea_orm::{ConnectionTrait, DbBackend, Statement};
 
             /// Every request the receiver took: (path, headers, body).
             static HITS: std::sync::Mutex<Vec<(String, HeaderMap, String)>> =
@@ -51211,7 +51376,7 @@ mod teams {
 
         /// A post of a team that has no account, and a target on it.
         async fn seeded_post(db: &DatabaseConnection, team: &str) -> (String, String) {
-            use sea_orm::ConnectionTrait;
+            use app::database::ConnectionTrait;
             let set = default_set(db, team).await;
             let post = uuid::Uuid::now_v7();
             let target = uuid::Uuid::now_v7();
@@ -51233,7 +51398,7 @@ mod teams {
         #[tokio::test]
         #[serial]
         async fn a_timeline_lists_every_kind_newest_first_and_another_team_gets_404() {
-            use sea_orm::ConnectionTrait;
+            use app::database::ConnectionTrait;
             let (s, db) = server().await;
             let (_, cookie, _) = user(&s, &db).await;
             let team = current(&s, &cookie).await["id"]
@@ -51330,8 +51495,8 @@ mod teams {
 
     mod billing_api {
         use super::*;
+        use app::database::{ConnectionTrait, DbBackend, Statement};
         use app::services::billing::{self, Kind, Spent};
-        use sea_orm::{ConnectionTrait, DbBackend, Statement};
 
         async fn team_of(s: &TestServer, cookie: &str) -> uuid::Uuid {
             current(s, cookie).await["id"]
@@ -51498,7 +51663,7 @@ mod teams {
 
     mod ai_key_api {
         use super::*;
-        use sea_orm::{ConnectionTrait, DbBackend, Statement};
+        use app::database::{ConnectionTrait, DbBackend, Statement};
 
         const KEY: &str = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz";
 
@@ -51658,7 +51823,7 @@ mod teams {
 
     mod plan_limits_api {
         use super::*;
-        use sea_orm::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
+        use app::database::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
 
         async fn subscribe(db: &DatabaseConnection, team: &str, plan: &str) {
             db.execute_raw(Statement::from_sql_and_values(
@@ -52000,7 +52165,7 @@ mod teams {
             assert_eq!(codes, [200, 402]);
             let members = team_user::Entity::find()
                 .filter(team_user::Column::TeamId.eq(team_id))
-                .count(&db)
+                .count(&crate::entities::fx().await)
                 .await
                 .unwrap();
             assert_eq!(members, 3);
@@ -52087,6 +52252,7 @@ mod teams {
 
     mod stripe_api {
         use super::*;
+        use app::database::{ConnectionTrait, DbBackend, Statement};
         use app::services::stripe::Stripe;
         use axum::{
             extract::{Form, RawQuery},
@@ -52094,7 +52260,6 @@ mod teams {
             routing::post as route,
             Json as AxJson, Router,
         };
-        use sea_orm::{ConnectionTrait, DbBackend, Statement};
         use std::sync::Mutex;
 
         const WHSEC: &str = "whsec_testsecret";
@@ -52703,7 +52868,7 @@ mod teams {
                 assert_eq!(deliver(&s, &bad, WHSEC, now).await.status_code(), 200);
             }
             assert_eq!(x_credits(&s, &owner).await, 600);
-            let kept: Option<sea_orm::QueryResult> = db
+            let kept: Option<app::database::QueryResult> = db
                 .query_one_raw(Statement::from_sql_and_values(
                     DbBackend::Postgres,
                     "SELECT 1 FROM stripe_events WHERE id = $1",
@@ -53840,6 +54005,7 @@ mod teams {
     /// Self-serve export and deletion (`http::handlers::account`, decision 0019).
     mod account_api {
         use super::*;
+        use app::database::{ConnectionTrait, DbBackend, Statement, Value as DbValue};
         use app::services::stripe::Stripe;
         use app::{
             http::handlers::account::{MEMBER, NOT_EXPORTED, OWN, TEAM_PARTS},
@@ -53849,7 +54015,6 @@ mod teams {
             extract::Path, http::StatusCode, routing::delete as route_delete, Json as AxJson,
             Router,
         };
-        use sea_orm::{ConnectionTrait, DbBackend, Statement, Value as DbValue};
         use std::{collections::BTreeSet, sync::Mutex};
 
         /// The subscriptions the mock Stripe was asked to cancel.
@@ -54764,10 +54929,10 @@ mod teams {
 /// passes the token `good` sent with the secret `sec`) and a fake Resend.
 mod captcha_and_contact {
     use super::*;
+    use app::database::DatabaseConnection;
     use app::mail::Mailer;
     use app::services::turnstile::Turnstile;
     use axum::{routing::post, Form, Json, Router};
-    use sea_orm::DatabaseConnection;
     use std::{
         collections::HashMap,
         sync::{Arc, Mutex},
@@ -55055,7 +55220,7 @@ mod captcha_and_contact {
     #[tokio::test]
     #[serial]
     async fn contact_allows_5_an_hour_per_ip() {
-        use sea_orm::ConnectionTrait;
+        use app::database::ConnectionTrait;
         let (s, db, _) = app(None).await;
         // The window is in Postgres now: a rerun against the same database starts clean.
         db.execute_unprepared("DELETE FROM rate_limit_windows WHERE bucket LIKE 'contact:%'")
@@ -55089,9 +55254,9 @@ mod captcha_and_contact {
 mod waitlist_confirm {
     use super::captcha_and_contact::{resend, Seen};
     use super::*;
+    use app::database::{ConnectionTrait, DatabaseConnection};
     use app::mail::Mailer;
     use chrono::{Duration, Utc};
-    use sea_orm::{ConnectionTrait, DatabaseConnection};
 
     const ADMIN: &str = "boss@example.com";
 
@@ -55389,8 +55554,8 @@ mod waitlist_confirm {
         assert_eq!(mails(&seen, &other).await.len(), 1, "other IPs unaffected");
         let global = "SELECT count(*) AS n FROM rate_limit_hits WHERE bucket = 'waitlist:confirm'";
         let n: i64 = db
-            .query_one_raw(sea_orm::Statement::from_string(
-                db.get_database_backend(),
+            .query_one_raw(app::database::Statement::from_string(
+                app::database::DbBackend::Postgres,
                 global,
             ))
             .await
@@ -55885,11 +56050,11 @@ mod waitlist_confirm {
 mod admin_console {
     use super::captcha_and_contact::{resend, Seen};
     use super::*;
+    use app::database::{ConnectionTrait, DatabaseConnection};
     use app::mail::Mailer;
     use axum::http::Method;
     use axum_test::TestRequest;
     use chrono::Duration;
-    use sea_orm::{ConnectionTrait, DatabaseConnection};
     use socialreins_core::token;
 
     const ADMIN: &str = "console-boss@example.com";
@@ -55907,9 +56072,7 @@ mod admin_console {
     async fn console(edit: impl FnOnce(&mut Config)) -> Console {
         let mut config = Config::from_env().expect("DATABASE_URL must point at a test Postgres");
         let name = format!("brain_admin_{}", uuid::Uuid::now_v7().simple());
-        let base = sea_orm::Database::connect(&config.database_url)
-            .await
-            .unwrap();
+        let base = crate::entities::admin(&config.database_url).await;
         base.execute_unprepared(&format!("CREATE DATABASE {name}"))
             .await
             .unwrap();
@@ -56955,8 +57118,8 @@ mod admin_console {
 
     async fn approved_rows(c: &Console) -> i64 {
         let n =
-            c.db.query_one_raw(sea_orm::Statement::from_string(
-                sea_orm::DbBackend::Postgres,
+            c.db.query_one_raw(app::database::Statement::from_string(
+                app::database::DbBackend::Postgres,
                 "SELECT count(*) AS n FROM waitlist_signups WHERE approved_at IS NOT NULL",
             ))
             .await
@@ -57054,8 +57217,8 @@ mod admin_console {
 
     async fn stored(c: &Console, provider: &str) -> Option<Vec<u8>> {
         let row =
-            c.db.query_one_raw(sea_orm::Statement::from_sql_and_values(
-                sea_orm::DbBackend::Postgres,
+            c.db.query_one_raw(app::database::Statement::from_sql_and_values(
+                app::database::DbBackend::Postgres,
                 "SELECT client_secret FROM provider_apps WHERE provider = $1",
                 [provider.into()],
             ))
@@ -57979,8 +58142,8 @@ mod admin_console {
             assert_eq!(error_of(&res), (status, code.into()), "{body}");
         }
         let rows =
-            c.db.query_all_raw(sea_orm::Statement::from_string(
-                sea_orm::DbBackend::Postgres,
+            c.db.query_all_raw(app::database::Statement::from_string(
+                app::database::DbBackend::Postgres,
                 "SELECT key FROM app_settings",
             ))
             .await
@@ -58309,8 +58472,8 @@ mod admin_console {
             assert_eq!(error_of(&res), (422, "invalid_value".into()), "{body}");
         }
         let rows =
-            c.db.query_all_raw(sea_orm::Statement::from_string(
-                sea_orm::DbBackend::Postgres,
+            c.db.query_all_raw(app::database::Statement::from_string(
+                app::database::DbBackend::Postgres,
                 "SELECT key FROM app_settings",
             ))
             .await
@@ -58533,8 +58696,8 @@ mod admin_console {
 
         // Sealed at rest: the key is not readable in the database, the from address is plain.
         let rows =
-            c.db.query_all_raw(sea_orm::Statement::from_string(
-                sea_orm::DbBackend::Postgres,
+            c.db.query_all_raw(app::database::Statement::from_string(
+                app::database::DbBackend::Postgres,
                 "SELECT key, value, sealed FROM app_settings ORDER BY key",
             ))
             .await
@@ -58627,8 +58790,8 @@ mod admin_console {
             "a refused save changes nothing"
         );
         let rows =
-            c.db.query_all_raw(sea_orm::Statement::from_string(
-                sea_orm::DbBackend::Postgres,
+            c.db.query_all_raw(app::database::Statement::from_string(
+                app::database::DbBackend::Postgres,
                 "SELECT key FROM app_settings",
             ))
             .await
@@ -58784,11 +58947,14 @@ fn every_async_test_is_serial() {
 }
 
 /// The stored inbox item `id`, as the model the application passes around.
-async fn item_model(db: &sea_orm::DatabaseConnection, id: uuid::Uuid) -> app::models::InboxItem {
-    use sea_orm::ConnectionTrait;
+async fn item_model(
+    db: &app::database::DatabaseConnection,
+    id: uuid::Uuid,
+) -> app::models::InboxItem {
+    use app::database::ConnectionTrait;
     let row = db
-        .query_one_raw(sea_orm::Statement::from_sql_and_values(
-            sea_orm::DbBackend::Postgres,
+        .query_one_raw(app::database::Statement::from_sql_and_values(
+            app::database::DbBackend::Postgres,
             "SELECT * FROM inbox_items WHERE id = $1",
             [id.into()],
         ))

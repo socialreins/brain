@@ -72,8 +72,8 @@ pub use user::User;
 pub use waitlist_signup::WaitlistSignup;
 
 /// A framework error as the `DbErr` the handlers still answer with while SeaORM goes.
-pub fn db_err(e: laravel::Error) -> sea_orm::DbErr {
-    sea_orm::DbErr::Custom(e.to_string())
+pub fn db_err(e: laravel::Error) -> crate::database::DbErr {
+    crate::database::DbErr::Query(e)
 }
 
 /// A model's `Timestamp` as the `chrono` time the rest of brain uses.

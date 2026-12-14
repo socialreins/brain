@@ -2,8 +2,8 @@
 //! The cool-down and daily cap hold the flow as they hold a reply, an item someone answered
 //! first pays nothing, a call whose text had no home gives its slot back, and the queue the
 //! scheduler runs takes a waiting flow to its end.
+use app::database::ConnectionTrait;
 use app::services::automations;
-use sea_orm::ConnectionTrait;
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 

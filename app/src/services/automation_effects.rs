@@ -4,7 +4,7 @@
 //! `inbox_actions` with nobody as `done_by`), under the same per-item lock, so an automation and
 //! a click, or two automations, never make two records. The caller (`automations::effect`)
 //! claims the action first, like a send, and turns what comes back into a result.
-use sea_orm::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
+use crate::database::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
 use serde_json::json;
 
 use crate::{

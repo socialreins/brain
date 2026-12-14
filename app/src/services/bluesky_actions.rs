@@ -639,8 +639,8 @@ pub async fn log(
     action: Action,
     outcome: &Result<Option<String>, InboxError>,
     detail: Value,
-) -> Result<(), sea_orm::DbErr> {
-    use sea_orm::ConnectionTrait;
+) -> Result<(), crate::database::DbErr> {
+    use crate::database::ConnectionTrait;
     let (status, remote, error) = match outcome {
         Ok(remote) => ("done", remote.clone(), None),
         Err(e) => ("failed", None, Some(e.code())),
@@ -650,8 +650,8 @@ pub async fn log(
     } else {
         item.author_id.clone()
     };
-    let stmt = sea_orm::Statement::from_sql_and_values(
-        sea_orm::DbBackend::Postgres,
+    let stmt = crate::database::Statement::from_sql_and_values(
+        crate::database::DbBackend::Postgres,
         "INSERT INTO inbox_actions (id, team_id, inbox_item_id, social_account_id, action, \
          target, status, remote_id, detail, error, done_by) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",

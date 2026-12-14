@@ -3,6 +3,8 @@
 //! redirect take no sign-in; a click is one counter bump and keeps nothing about the visitor.
 use crate::bridge::{Old, OldBody};
 
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
+use crate::database::{FromQueryResult, SqlErr};
 use axum::{
     extract::{rejection::QueryRejection, Path, Query, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
@@ -10,9 +12,6 @@ use axum::{
     Json,
 };
 use chrono::{DateTime, FixedOffset};
-use sea_orm::{
-    ConnectionTrait, DbBackend, DbErr, FromQueryResult, SqlErr, Statement, TransactionTrait,
-};
 use socialreins_core::{bio, team::SLUG_WINDOW_DAYS};
 use uuid::Uuid;
 
@@ -34,7 +33,6 @@ fn invalid(field: &str) -> Response {
     Invalid::at("invalid_bio", field.to_owned()).into_response()
 }
 
-#[derive(FromQueryResult)]
 struct PageRow {
     id: Uuid,
     social_set_id: Uuid,
@@ -46,9 +44,11 @@ struct PageRow {
     updated_at: DateTime<FixedOffset>,
 }
 
+crate::database::from_query_result!(PageRow: id, social_set_id, handle, title, bio, avatar_url, enabled, updated_at);
+
 const PAGE_COLS: &str = "id, social_set_id, handle, title, bio, avatar_url, enabled, updated_at";
 
-fn sql(text: &str, values: Vec<sea_orm::Value>) -> Statement {
+fn sql(text: &str, values: Vec<crate::database::Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, text, values)
 }
 

@@ -9,8 +9,8 @@ use std::{
     time::Duration,
 };
 
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement};
 use axum::body::to_bytes;
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
 use uuid::Uuid;
 
 use crate::{
@@ -61,7 +61,7 @@ pub async fn drain(limit: Duration) {
     }
 }
 
-fn stmt(sql: &str, values: impl IntoIterator<Item = sea_orm::Value>) -> Statement {
+fn stmt(sql: &str, values: impl IntoIterator<Item = crate::database::Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
 

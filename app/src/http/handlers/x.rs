@@ -10,6 +10,7 @@
 //! the user connects the account again. A process that dies between X's answer and the commit
 //! loses the new refresh token, and the account then asks for a reconnect.
 use crate::bridge::Old;
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
 use axum::{
     extract::{Query, State},
     http::HeaderMap,
@@ -17,7 +18,6 @@ use axum::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{DateTime, Duration, Utc};
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
 use socialreins_core::{oauth::pkce_challenge, token};
 use uuid::Uuid;
 
@@ -187,7 +187,7 @@ pub async fn callback(
     oauth::landed(&app, PROVIDER, &[("connected", PROVIDER)])
 }
 
-fn stmt(sql: &str, values: Vec<sea_orm::Value>) -> Statement {
+fn stmt(sql: &str, values: Vec<crate::database::Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
 

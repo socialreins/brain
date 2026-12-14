@@ -7,6 +7,7 @@ use app::{config::Config, connect, state::AppState};
 
 use app::services::stripe::Stripe;
 
+use app::database::ConnectionTrait;
 use app::services::stripe_check::{self, Mismatch};
 use axum::{
     extract::{Query, State},
@@ -16,7 +17,6 @@ use axum::{
     Json, Router,
 };
 use chrono::Utc;
-use sea_orm::ConnectionTrait;
 use serde_json::{json, Value};
 use serial_test::serial;
 use uuid::Uuid;
@@ -222,7 +222,7 @@ async fn each_difference_is_found_and_nothing_is_written() {
 }
 
 async fn rows(app: &AppState) -> i64 {
-    use sea_orm::{DbBackend, Statement};
+    use app::database::{DbBackend, Statement};
     let row = app
         .db
         .query_one_raw(Statement::from_string(

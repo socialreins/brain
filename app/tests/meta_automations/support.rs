@@ -9,6 +9,7 @@ use app::{config::Config, connect, state::AppState};
 
 use app::services::connectors::{bluesky::Author, meta::Meta};
 
+use app::database::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use app::services::inbox::{self, Fresh};
 use axum::{
     body::Bytes,
@@ -19,7 +20,6 @@ use axum::{
 };
 use axum_test::TestServer;
 use chrono::{Duration, Utc};
-use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use serde_json::{json, Value};
 use socialreins_core::token;
 use uuid::Uuid;
@@ -518,7 +518,7 @@ impl Env {
     /// sorted; empty when it reached the item and ran.
     pub async fn misses(&self, automation: &str, item: Uuid) -> Vec<String> {
         let sql = format!(
-            "SELECT reasons FROM automation_misses WHERE automation_id = '{automation}' \
+            "SELECT to_jsonb(reasons) AS reasons FROM automation_misses WHERE automation_id = '{automation}' \
              AND inbox_item_id = '{item}'"
         );
         let r = self

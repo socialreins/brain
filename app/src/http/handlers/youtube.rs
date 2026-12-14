@@ -6,6 +6,7 @@
 //! signs anyone in. The refresh token is kept sealed in `meta`; `fresh_token` renews the access
 //! token whenever a call is about to be made with one near its end.
 use crate::bridge::Old;
+use crate::database::{ConnectionTrait, DbBackend, Statement};
 use axum::{
     extract::{Query, State},
     http::HeaderMap,
@@ -13,7 +14,6 @@ use axum::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{Duration, Utc};
-use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use uuid::Uuid;
 
 use crate::http::handlers::connections::{save_account, AccountColumn, NewAccount};

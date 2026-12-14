@@ -9,7 +9,7 @@
 //! savepoint: a snapshot or a restore that fails (a row that points at something deleted since)
 //! leaves the disconnect or the connect as it was before this existed, and the history is gone
 //! as it was. `purge` deletes the archives past their days.
-use sea_orm::{
+use crate::database::{
     ConnectionTrait, DatabaseTransaction, DbBackend, DbErr, Statement, TransactionTrait,
 };
 use uuid::Uuid;
@@ -38,7 +38,7 @@ const TABLES: [(&str, &str); 9] = [
     ("automation_misses", "inbox_item_id IN ITEMS"),
 ];
 
-fn stmt(sql: &str, values: impl IntoIterator<Item = sea_orm::Value>) -> Statement {
+fn stmt(sql: &str, values: impl IntoIterator<Item = crate::database::Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
 

@@ -5,6 +5,7 @@
 //! so it has the same bearer path, limits and revocation (Settings, API tokens) as a pasted one;
 //! the consent page picks the team and whether it can only read. Codes live 10 minutes, are stored
 //! as a hash and used once, and only `S256` challenges are taken. A pasted token works as before.
+use crate::database::{ConnectionTrait, DbBackend, Statement};
 use axum::{
     extract::{rejection::FormRejection, rejection::JsonRejection, Path, Query, State},
     http::{header, StatusCode},
@@ -13,7 +14,6 @@ use axum::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use reqwest::Url;
-use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde_json::{json, Value};
 use socialreins_core::{team, token};
 use uuid::Uuid;
@@ -214,7 +214,7 @@ pub async fn register(
 async fn find_client(
     db: &impl ConnectionTrait,
     id: Uuid,
-) -> Result<Option<(String, Vec<String>)>, sea_orm::DbErr> {
+) -> Result<Option<(String, Vec<String>)>, crate::database::DbErr> {
     let row = db
         .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,

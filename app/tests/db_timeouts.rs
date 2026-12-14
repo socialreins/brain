@@ -3,8 +3,8 @@
 //! Needs `DATABASE_URL` like the request tests.
 use std::time::Duration;
 
+use app::database::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, TransactionTrait};
 use app::{config::Config, connect};
-use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, TransactionTrait};
 use serial_test::serial;
 
 async fn show(db: &DatabaseConnection, setting: &str) -> String {
@@ -70,6 +70,11 @@ async fn migrations_time_out_on_a_table_lock() {
     let db = app::migrating_pool(&config)
         .await
         .expect("database reachable");
-    assert_eq!(show(&db, "lock_timeout").await, "15s");
+    let stmt = sea_orm::Statement::from_string(sea_orm::DbBackend::Postgres, "SHOW lock_timeout");
+    let row = sea_orm::ConnectionTrait::query_one_raw(&db, stmt)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.try_get_by_index::<String>(0).unwrap(), "15s");
     db.close().await.unwrap();
 }

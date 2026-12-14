@@ -7,7 +7,7 @@
 //! An account or person Meta refuses is left as it is; the web shows the initial when a picture
 //! does not load. People who commented on a Page are not refreshed here: brain keeps its own
 //! copy of their photo, which does not expire (`pictures::avatars`).
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement};
 
 use crate::{models::SocialAccount, services::inbox, state::AppState};
 

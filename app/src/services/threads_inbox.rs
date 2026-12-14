@@ -27,8 +27,8 @@ use std::{
     time::{Duration as Wait, Instant},
 };
 
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, Value as Param};
 use chrono::{DateTime, Duration, FixedOffset, Utc};
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, Value as Param};
 use serde_json::Value;
 use tokio::sync::Semaphore;
 use uuid::Uuid;

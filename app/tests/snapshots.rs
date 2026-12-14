@@ -12,10 +12,10 @@
 //! of code, which is every PR of the migration, must leave all three files as they are.
 use std::{fs, path::PathBuf, time::Duration};
 
+use app::database::{ConnectionTrait, DbBackend, Statement};
 use app::{bootstrap, moved_routes};
 use app::{config::Config, connect_when_ready, state::AppState};
 use axum_test::TestServer;
-use sea_orm::{ConnectionTrait, DbBackend, Statement};
 
 fn path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

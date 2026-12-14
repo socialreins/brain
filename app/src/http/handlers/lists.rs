@@ -11,6 +11,7 @@
 use crate::bridge::{Old, OldBody};
 use std::collections::HashMap;
 
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
 use axum::{
     extract::State,
     http::StatusCode,
@@ -18,7 +19,6 @@ use axum::{
     Json,
 };
 use chrono::Utc;
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
 use uuid::Uuid;
 
 use crate::http::handlers::api_tokens::Actor;
@@ -71,8 +71,8 @@ const VISIBLE: &str = "l.team_id = $1 AND l.deleted_at IS NULL \
     AND ($2::uuid IS NULL OR l.social_set_id IS NULL OR l.social_set_id = $2)";
 
 /// The values of `VISIBLE`, then those a statement adds.
-fn visible(a: &Actor, more: Vec<sea_orm::Value>) -> Vec<sea_orm::Value> {
-    let mut values: Vec<sea_orm::Value> = vec![a.team.id.into(), a.set_id().into()];
+fn visible(a: &Actor, more: Vec<crate::database::Value>) -> Vec<crate::database::Value> {
+    let mut values: Vec<crate::database::Value> = vec![a.team.id.into(), a.set_id().into()];
     values.extend(more);
     values
 }
@@ -210,7 +210,7 @@ async fn order_of(
 
 /// Replaces a list's items with `ids`, numbered from 1. Run under the list row lock.
 async fn rewrite(db: &impl ConnectionTrait, list: Uuid, ids: &[Uuid]) -> Result<(), DbErr> {
-    let pg = |sql: &str, v: Vec<sea_orm::Value>| {
+    let pg = |sql: &str, v: Vec<crate::database::Value>| {
         Statement::from_sql_and_values(DbBackend::Postgres, sql, v)
     };
     db.execute_raw(pg(

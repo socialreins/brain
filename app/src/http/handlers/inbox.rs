@@ -6,6 +6,9 @@
 use crate::bridge::{Old, OldBody};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use crate::database::{
+    ConnectionTrait, DatabaseTransaction, DbBackend, DbErr, Statement, TransactionTrait, Value,
+};
 use axum::{
     extract::{rejection::QueryRejection, Query, State},
     http::StatusCode,
@@ -16,10 +19,6 @@ use chrono::{DateTime, FixedOffset, NaiveDate, TimeZone, Utc};
 use chrono_tz::Tz;
 use laravel::db;
 use laravel::model::{create, update};
-use sea_orm::{
-    sea_query::{Alias, Expr, ExprTrait, Order, Query as UpdateQuery},
-    ConnectionTrait, DatabaseTransaction, DbBackend, DbErr, Statement, TransactionTrait, Value,
-};
 use serde::{Deserialize, Serialize};
 use socialreins_core::team;
 use utoipa::ToSchema;
@@ -701,37 +700,73 @@ async fn find_item(
     row.map(|r| InboxItem::from_result(&r)).transpose()
 }
 
-/// The items of `item`'s conversation: every DM of its account and contact, or `item` alone when
-/// it is no DM or has no contact.
-fn conversation_of(item: &InboxItem) -> sea_orm::Condition {
-    let col = |name: &'static str| Expr::col(sea_orm::sea_query::Alias::new(name));
-    let own = sea_orm::Condition::all().add(col("team_id").eq(item.team_id));
-    match item.contact_id {
-        Some(contact) if item.kind == "dm" => own
-            .add(col("kind").eq("dm"))
-            .add(col("social_account_id").eq(item.social_account_id))
-            .add(col("contact_id").eq(contact)),
-        _ => own.add(col("id").eq(item.id)),
+/// A `WHERE` built at run time: conditions joined by `AND`, each with its own values, numbered
+/// from wherever the statement it goes into has got to.
+#[derive(Default)]
+struct Cond {
+    parts: Vec<String>,
+    values: Vec<Value>,
+}
+
+impl Cond {
+    /// Adds `sql`, whose `?`s take `values` in order.
+    fn and(mut self, sql: &str, values: Vec<Value>) -> Self {
+        self.parts.push(sql.to_owned());
+        self.values.extend(values);
+        self
+    }
+
+    /// The condition with its `?`s numbered from `$first`.
+    fn sql(&self, first: usize) -> String {
+        let mut next = first;
+        let mut out = String::new();
+        for (i, part) in self.parts.iter().enumerate() {
+            if i > 0 {
+                out.push_str(" AND ");
+            }
+            for c in part.chars() {
+                if c == '?' {
+                    out.push_str(&format!("${next}"));
+                    next += 1;
+                } else {
+                    out.push(c);
+                }
+            }
+        }
+        out
     }
 }
 
-/// A read of the items that match `cond`, on `db` (a transaction as well as the pool).
+/// The items of `item`'s conversation: every DM of its account and contact, or `item` alone when
+/// it is no DM or has no contact.
+fn conversation_of(item: &InboxItem) -> Cond {
+    let own = Cond::default().and("team_id = ?", vec![item.team_id.into()]);
+    match item.contact_id {
+        Some(contact) if item.kind == "dm" => own
+            .and("kind = 'dm'", vec![])
+            .and("social_account_id = ?", vec![item.social_account_id.into()])
+            .and("contact_id = ?", vec![contact.into()]),
+        _ => own.and("id = ?", vec![item.id.into()]),
+    }
+}
+
+/// A read of the items that match `cond`, on `db` (a transaction as well as the pool); `tail` is
+/// what follows (`ORDER BY`, `LIMIT`).
 async fn items_where(
     db: &impl ConnectionTrait,
-    cond: sea_orm::Condition,
-    tail: impl FnOnce(&mut sea_orm::sea_query::SelectStatement),
+    cond: Cond,
+    tail: &str,
 ) -> Result<Vec<InboxItem>, DbErr> {
-    let mut q = sea_orm::sea_query::Query::select();
-    q.column(sea_orm::sea_query::Asterisk)
-        .from(sea_orm::sea_query::Alias::new("inbox_items"))
-        .cond_where(cond);
-    tail(&mut q);
-    let stmt = db.get_database_backend().build(&q);
-    db.query_all_raw(stmt)
-        .await?
-        .iter()
-        .map(InboxItem::from_result)
-        .collect()
+    let sql = format!("SELECT * FROM inbox_items WHERE {} {tail}", cond.sql(1));
+    db.query_all_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        sql,
+        cond.values,
+    ))
+    .await?
+    .iter()
+    .map(InboxItem::from_result)
+    .collect()
 }
 
 /// A checked inbox input.
@@ -1850,18 +1885,14 @@ pub async fn conversation(
         }
         let mut cond = conversation_of(&item);
         if let Some(before) = q.before {
-            cond = cond.add(Expr::cust_with_values(
+            cond = cond.and(
                 "(received_at, id) < (SELECT c.received_at, c.id FROM inbox_items c \
-                 WHERE c.id = $1 AND c.team_id = $2)",
-                [before, t.team.id],
-            ));
+                 WHERE c.id = ? AND c.team_id = ?)",
+                vec![before.into(), t.team.id.into()],
+            );
         }
-        let mut rows = items_where(&app.db, cond, |q| {
-            q.order_by(Alias::new("received_at"), Order::Desc)
-                .order_by(Alias::new("id"), Order::Desc)
-                .limit(limit + 1);
-        })
-        .await?;
+        let tail = format!("ORDER BY received_at DESC, id DESC LIMIT {}", limit + 1);
+        let mut rows = items_where(&app.db, cond, &tail).await?;
         let has_more = rows.len() as u64 > limit;
         rows.truncate(limit as usize);
         rows.reverse();
@@ -2083,8 +2114,8 @@ pub async fn change_item(
         // Held to the commit, so a removal of the member waits and then clears this too.
         if let Some(Some(user)) = input.assigned_to {
             let member = txn
-                .query_one_raw(sea_orm::Statement::from_sql_and_values(
-                    sea_orm::DbBackend::Postgres,
+                .query_one_raw(crate::database::Statement::from_sql_and_values(
+                    crate::database::DbBackend::Postgres,
                     "SELECT 1 AS found FROM team_user WHERE team_id = $1 AND user_id = $2 FOR SHARE",
                     [t.team.id.into(), user.into()],
                 ))
@@ -2134,12 +2165,9 @@ async fn change_one(
     let notice = match input.assigned_to {
         Some(Some(user)) => {
             let candidates = if input.conversation {
-                let cond = conversation_of(&item)
-                    .add(Expr::col(Alias::new("kind")).is_in(["comment", "mention", "dm"]));
-                items_where(txn, cond, |q| {
-                    q.order_by(Alias::new("received_at"), Order::Asc);
-                })
-                .await?
+                let cond =
+                    conversation_of(&item).and("kind IN ('comment', 'mention', 'dm')", vec![]);
+                items_where(txn, cond, "ORDER BY received_at ASC").await?
             } else if matches!(item.kind.as_str(), "comment" | "mention" | "dm") {
                 vec![item.clone()]
             } else {
@@ -2152,31 +2180,43 @@ async fn change_one(
         }
         _ => None,
     };
-    let mut change = UpdateQuery::update();
-    change.table(Alias::new("inbox_items"));
-    if input.conversation {
-        change.cond_where(conversation_of(&item));
-    } else {
-        change
-            .and_where(Expr::col(Alias::new("id")).eq(id))
-            .and_where(Expr::col(Alias::new("team_id")).eq(team));
-    }
-    let mut set = false;
+    let mut sets: Vec<&str> = Vec::new();
+    let mut values: Vec<Value> = Vec::new();
     if let Some(state) = &input.state {
-        change.value(Alias::new("state"), state.clone());
-        set = true;
+        sets.push("state");
+        values.push(state.clone().into());
     }
     if let Some(user) = input.assigned_to {
-        change.value(Alias::new("assigned_to"), user);
-        set = true;
+        sets.push("assigned_to");
+        values.push(user.into());
     }
     if input.discard_draft {
-        change.value(Alias::new("ai_draft"), Option::<String>::None);
-        set = true;
+        sets.push("ai_draft");
+        values.push(None::<String>.into());
     }
-    if set {
-        txn.execute_raw(txn.get_database_backend().build(&change))
-            .await?;
+    if !sets.is_empty() {
+        let cond = if input.conversation {
+            conversation_of(&item)
+        } else {
+            Cond::default().and("id = ? AND team_id = ?", vec![id.into(), team.into()])
+        };
+        let set = sets
+            .iter()
+            .enumerate()
+            .map(|(i, c)| format!("{c} = ${}", i + 1))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "UPDATE inbox_items SET {set} WHERE {}",
+            cond.sql(sets.len() + 1)
+        );
+        values.extend(cond.values);
+        txn.execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            sql,
+            values,
+        ))
+        .await?;
     }
     // Queued after the change, so the notice reads the new assignee; the guard above means only
     // an item that was not already theirs is mailed about.
@@ -2253,8 +2293,8 @@ pub async fn bulk_change(
         // Held to the commit, so a removal of the member waits and then clears this too.
         if let Some(Some(user)) = one.assigned_to {
             let member = txn
-                .query_one_raw(sea_orm::Statement::from_sql_and_values(
-                    sea_orm::DbBackend::Postgres,
+                .query_one_raw(crate::database::Statement::from_sql_and_values(
+                    crate::database::DbBackend::Postgres,
                     "SELECT 1 AS found FROM team_user WHERE team_id = $1 AND user_id = $2 FOR SHARE",
                     [t.team.id.into(), user.into()],
                 ))
@@ -2424,15 +2464,17 @@ pub(crate) async fn reply_now(
         Err(e) => return internal(e, "inbox reply"),
     }
     if input.conversation && item.kind == "dm" {
-        let mut change = UpdateQuery::update();
-        change
-            .table(Alias::new("inbox_items"))
-            .value(Alias::new("state"), "done")
-            .cond_where(conversation_of(&item))
-            .and_where(Expr::col(Alias::new("state")).eq("open"));
+        let cond = conversation_of(&item).and("state = 'open'", vec![]);
         let done = app
             .db
-            .execute_raw(app.db.get_database_backend().build(&change))
+            .execute_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                format!(
+                    "UPDATE inbox_items SET state = 'done' WHERE {}",
+                    cond.sql(1)
+                ),
+                cond.values,
+            ))
             .await;
         if let Err(e) = done {
             return internal(e, "inbox conversation done");
@@ -3125,7 +3167,7 @@ mod tests {
              (SELECT c.received_at, c.id FROM inbox_items c WHERE c.id = $6 AND c.team_id = $1) \
              ORDER BY i.received_at DESC, i.id DESC LIMIT $7"
         );
-        let values = stmt.values.unwrap().0;
+        let values = stmt.values;
         assert_eq!(values.len(), 7);
         assert_eq!(values[6], Value::from(51i64));
         // No kind: follows are left out. A search is one bound, escaped pattern.
@@ -3140,10 +3182,7 @@ mod tests {
              AND (i.text ILIKE $2 OR i.author_name ILIKE $2 OR i.author_handle ILIKE $2) \
              ORDER BY i.received_at DESC, i.id DESC LIMIT $3"
         );
-        assert_eq!(
-            stmt.values.unwrap().0[1],
-            Value::from("%50\\%\\_off%".to_owned())
-        );
+        assert_eq!(stmt.values[1], Value::from("%50\\%\\_off%".to_owned()));
         // A contact tag and an assignee each narrow further.
         let n = Narrow {
             tag: Some("vip"),
@@ -3186,7 +3225,7 @@ mod tests {
             "{}",
             stmt.sql
         );
-        assert_eq!(stmt.values.unwrap().0[1], Value::from("bluesky".to_owned()));
+        assert_eq!(stmt.values[1], Value::from("bluesky".to_owned()));
         let n = Narrow {
             account: Some(Uuid::nil()),
             platform: Some("bluesky"),
@@ -3224,10 +3263,7 @@ mod tests {
         let where_of = list.sql.split_once(" ORDER BY").unwrap().0;
         assert_eq!(count.sql, where_of.replace("SELECT i.*", "SELECT COUNT(*)"));
         // One bound value fewer: the page's `limit`.
-        assert_eq!(
-            count.values.unwrap().0.len() + 1,
-            list.values.unwrap().0.len()
-        );
+        assert_eq!(count.values.len() + 1, list.values.len());
         // A grouped page narrows its conversations; a count never groups, so the grouped
         // spelling (`conv_open`, `conv_hit`) never reaches it.
         let count = count_sql(team, None, &Filters::default(), &Narrow::default());

@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use app::{config::Config, connect, state::AppState};
 use entities::inbox_items;
 
+use app::database::{ConnectionTrait, DbBackend, Statement};
 use app::services::connectors::telegram::Telegram;
 use axum::{
     body::Bytes,
@@ -19,10 +20,7 @@ use axum::{
     Json, Router,
 };
 use axum_test::TestServer;
-use sea_orm::{
-    ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, QueryFilter,
-    Statement,
-};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serde_json::{json, Value};
 use serial_test::serial;
 use socialreins_core::token;
@@ -70,7 +68,6 @@ async fn handler(State(m): State<Arc<Mock>>, _: Method, uri: Uri, body: Bytes) -
 
 struct Env {
     s: TestServer,
-    db: DatabaseConnection,
     cookie: String,
     mock: Arc<Mock>,
     /// A private chat's owner, a channel and a group of the same bot.
@@ -137,7 +134,7 @@ async fn env(brain_url: &str) -> Env {
     }
     Env {
         s,
-        db,
+
         cookie,
         mock,
         owner,
@@ -189,7 +186,7 @@ impl Env {
     async fn items(&self, account: Uuid) -> Vec<inbox_items::Model> {
         inbox_items::Entity::find()
             .filter(inbox_items::Column::SocialAccountId.eq(account))
-            .all(&self.db)
+            .all(&crate::entities::fx().await)
             .await
             .unwrap()
     }

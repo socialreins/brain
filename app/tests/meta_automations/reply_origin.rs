@@ -55,7 +55,7 @@ async fn send(e: &Env, item: uuid::Uuid, body: Value) -> Value {
 
 /// The origin columns of the item's newest reply, as stored: (origin, set, index, ratio).
 async fn stored(e: &Env, item: uuid::Uuid) -> Value {
-    use sea_orm::{ConnectionTrait, DbBackend, Statement};
+    use app::database::{ConnectionTrait, DbBackend, Statement};
     let sql = format!(
         "SELECT to_jsonb(r) AS j FROM (SELECT origin, suggestion_set_id, suggestion_index, \
          edit_ratio FROM inbox_replies WHERE inbox_item_id = '{item}' \

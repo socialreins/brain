@@ -8,6 +8,7 @@
 //! automations and, unless `skip_handled` is off, never on a comment one of them handled).
 //! Every AI call of a team is paid and gated in one place, `automations::ai_pay`.
 use crate::bridge::{Old, OldBody};
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
 use axum::{
     extract::State,
     http::StatusCode,
@@ -15,7 +16,6 @@ use axum::{
     Json,
 };
 use chrono::{Duration, Utc};
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -52,7 +52,7 @@ fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()
 }
 
-fn stmt(sql: &str, values: Vec<sea_orm::Value>) -> Statement {
+fn stmt(sql: &str, values: Vec<crate::database::Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
 
@@ -786,7 +786,7 @@ async fn examples_of(
 /// produced it (decision 0037), so a later run can tell the picked suggestion from the ones
 /// passed over; the answer is that row's id. Both writes are one transaction.
 async fn shown(
-    db: &sea_orm::DatabaseConnection,
+    db: &crate::database::DatabaseConnection,
     item: &InboxItem,
     via: Via,
     suggested: &[String],

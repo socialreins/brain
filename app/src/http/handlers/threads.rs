@@ -3,13 +3,13 @@
 //! Threads, fixed) swaps the code for a 60-day token, reads the profile and saves it as a
 //! `threads` account in that team's default set.
 use crate::bridge::Old;
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
 use axum::{
     extract::{Query, State},
     http::HeaderMap,
     response::Response,
 };
 use chrono::{Duration, Utc};
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
 use uuid::Uuid;
 
 use crate::http::handlers::connections::{save_account, AccountColumn, NewAccount};

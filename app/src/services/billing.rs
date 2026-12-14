@@ -5,7 +5,7 @@
 //! nothing. Credits cover what costs money per use (`x` posts, `ai` calls). `credit_ledger` holds
 //! signed amounts; a balance is their sum. `grant` and `spend` take a `reference`, an idempotency
 //! key unique per team, kind and direction (a refund may reuse the ref of its spend), so a retry after a lost answer never counts twice.
-use sea_orm::{
+use crate::database::{
     ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, TransactionTrait, Value,
 };
 use uuid::Uuid;
@@ -132,7 +132,7 @@ pub async fn subscription(
 }
 
 /// The limits in a `plans` row (`max_accounts` and the other columns).
-fn limits_of_row(r: &sea_orm::QueryResult) -> Result<Limits, DbErr> {
+fn limits_of_row(r: &crate::database::QueryResult) -> Result<Limits, DbErr> {
     let count = |c: &str| -> Result<Option<i64>, DbErr> {
         Ok(r.try_get::<Option<i32>>("", c)?.map(i64::from))
     };

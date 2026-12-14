@@ -10,8 +10,8 @@
 //! The first run mails for every account already flagged or past due. A data import that brings
 //! such accounts in must set `meta.expiry_notice` (`expired` or `expiring`) on them first, or
 //! their teams get a burst of mail.
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait, Value};
 use chrono::{DateTime, Duration, Utc};
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait, Value};
 use serde::Serialize;
 use socialreins_core::team::inert;
 use utoipa::ToSchema;

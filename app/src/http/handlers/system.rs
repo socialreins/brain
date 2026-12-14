@@ -2,9 +2,9 @@
 //! the two icons and `/openapi.json`.
 use std::{sync::OnceLock, time::Duration};
 
+use crate::database::ConnectionTrait;
 use axum::http::header;
 use laravel::prelude::*;
-use sea_orm::ConnectionTrait;
 use serde_json::{json, Value};
 
 use crate::state::AppState;

@@ -8,6 +8,9 @@
 use crate::bridge::{Old, OldBody};
 use std::collections::HashSet;
 
+use crate::database::{
+    ConnectionTrait, DbBackend, DbErr, QueryResult, Statement, TransactionTrait, Value,
+};
 use axum::{
     extract::{rejection::QueryRejection, Query, State},
     http::StatusCode,
@@ -16,7 +19,6 @@ use axum::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{DateTime, FixedOffset, SecondsFormat};
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, QueryResult, Statement, TransactionTrait, Value};
 use uuid::Uuid;
 
 use crate::services::numbered::{ContactId, ID_PARAM};
@@ -395,8 +397,9 @@ pub async fn tags(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) ->
 
 /// Every contact of `team` with `handle` as a lowercased, `@`-stripped comparison, and the tags
 /// each already has.
-const MATCHES: &str = "SELECT c.id, COALESCE(array_agg(t.tag) FILTER (WHERE t.tag IS NOT NULL), \
-    '{}') AS tags FROM contacts c LEFT JOIN contact_tags t ON t.contact_id = c.id \
+const MATCHES: &str =
+    "SELECT c.id, to_jsonb(COALESCE(array_agg(t.tag) FILTER (WHERE t.tag IS NOT NULL), \
+    '{}')) AS tags FROM contacts c LEFT JOIN contact_tags t ON t.contact_id = c.id \
     WHERE c.team_id = $1 AND c.handle IS NOT NULL \
     AND lower(btrim(c.handle, '@')) = $2 GROUP BY c.id ORDER BY c.id";
 
@@ -621,7 +624,7 @@ mod tests {
              AND c.platform = $4 AND (c.last_seen_at, c.id) < ($5, $6) \
              ORDER BY c.last_seen_at DESC, c.id DESC LIMIT $7"
         ));
-        let values = got.values.unwrap().0;
+        let values = got.values;
         assert_eq!(values[1], Value::from("%50\\%\\_off%".to_owned()));
         assert_eq!(values[6], Value::from(51i64));
     }

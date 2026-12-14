@@ -32,8 +32,8 @@ use std::{
     time::{Duration as Wait, Instant},
 };
 
+use crate::database::{ConnectionTrait, DbBackend, DbErr, QueryResult, Statement, Value};
 use chrono::{DateTime, Duration, FixedOffset, Utc};
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, QueryResult, Statement, Value};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 

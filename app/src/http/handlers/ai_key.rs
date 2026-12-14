@@ -4,9 +4,9 @@
 //! test, read and delete it; it is sealed with the app cipher and never answered again, only
 //! its last 4 characters.
 use crate::bridge::{Old, OldBody};
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement};
 use axum::{extract::State, http::StatusCode, response::IntoResponse, response::Response, Json};
 use chrono::{DateTime, FixedOffset};
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
 use uuid::Uuid;
 
 use crate::http::handlers::auth::{internal, Body, FromWeb};
@@ -24,7 +24,7 @@ fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()
 }
 
-fn stmt(sql: &str, values: Vec<sea_orm::Value>) -> Statement {
+fn stmt(sql: &str, values: Vec<crate::database::Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
 
@@ -91,7 +91,7 @@ pub async fn shown(db: &impl ConnectionTrait, team: Uuid) -> Result<Option<AiKey
             vec![team.into()],
         ))
         .await?;
-    let read = |r: sea_orm::QueryResult| -> Result<AiKey, DbErr> {
+    let read = |r: crate::database::QueryResult| -> Result<AiKey, DbErr> {
         Ok(AiKey {
             provider: r.try_get("", "provider")?,
             base_url: r.try_get("", "base_url")?,

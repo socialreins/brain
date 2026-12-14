@@ -24,8 +24,8 @@ use std::{
     time::{Duration as Wait, Instant},
 };
 
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement};
 use chrono::{DateTime, Duration, FixedOffset, Utc};
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
 use serde_json::Value;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
@@ -747,7 +747,7 @@ async fn is_ours(app: &AppState, account: &SocialAccount, event: &Fresh) -> Resu
     }
 }
 
-fn sql(sql: &str, values: Vec<sea_orm::Value>) -> Statement {
+fn sql(sql: &str, values: Vec<crate::database::Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
 

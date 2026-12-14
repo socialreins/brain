@@ -67,7 +67,7 @@ impl InboxItem {
 impl InboxItem {
     /// The item in a row a SeaORM statement returned (`SELECT i.*`), for the statements that run in
     /// a SeaORM transaction or are assembled at run time.
-    pub fn from_result(r: &sea_orm::QueryResult) -> Result<Self, sea_orm::DbErr> {
+    pub fn from_result(r: &crate::database::QueryResult) -> Result<Self, crate::database::DbErr> {
         Ok(Self {
             id: r.try_get("", "id")?,
             number: r.try_get("", "number")?,

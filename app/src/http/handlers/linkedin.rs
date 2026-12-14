@@ -5,6 +5,7 @@
 //! only partner apps get, is kept sealed in `meta`; without one the account shows as expired
 //! after its 60 days and the member signs in again.
 use crate::bridge::Old;
+use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
 use axum::{
     extract::{Query, State},
     http::HeaderMap,
@@ -12,7 +13,6 @@ use axum::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{Duration, Utc};
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
 use uuid::Uuid;
 
 use crate::http::handlers::connections::{save_account, AccountColumn, NewAccount};

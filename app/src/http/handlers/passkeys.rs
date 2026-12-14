@@ -2,13 +2,13 @@
 //! `start` stores the ceremony state server side for 5 minutes and returns its `challenge_id`
 //! with the options for `navigator.credentials`; the matching `finish` uses it once.
 use crate::bridge::{Old, OldBody};
+use crate::database::{ConnectionTrait, DbBackend, Statement};
 use axum::{
     extract::{Path, State},
     http::{header, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
-use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::json;
 use uuid::Uuid;

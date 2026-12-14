@@ -3,6 +3,7 @@
 //! message or post it was made from. Tasks belong to the team: every member reads, creates, edits
 //! and completes them; only the member who made one, an owner or an admin deletes it.
 use crate::bridge::{Old, OldBody};
+use crate::database::{ConnectionTrait, DbBackend, Statement};
 use axum::{
     extract::{rejection::QueryRejection, Path, Query, State},
     http::StatusCode,
@@ -13,7 +14,6 @@ use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
 use chrono_tz::Tz;
 use laravel::db;
 use laravel::model::create;
-use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use socialreins_core::team::Role;
 use uuid::Uuid;
 
@@ -110,13 +110,15 @@ async fn counts_of(
     from: DateTime<Utc>,
     to: DateTime<Utc>,
     mine: Option<Uuid>,
-) -> Result<TaskCounts, sea_orm::DbErr> {
+) -> Result<TaskCounts, crate::database::DbErr> {
     let Some(row) = app
         .db
         .query_one_raw(counts_sql(team, now, from, to, mine))
         .await?
     else {
-        return Err(sea_orm::DbErr::RecordNotFound("task counts".to_owned()));
+        return Err(crate::database::DbErr::RecordNotFound(
+            "task counts".to_owned(),
+        ));
     };
     Ok(TaskCounts {
         open: row.try_get("", "open")?,
@@ -348,7 +350,10 @@ pub async fn create(
     .await;
     match saved {
         Ok(Some(t)) => (StatusCode::CREATED, Json(task_json(t))).into_response(),
-        Ok(None) => internal(sea_orm::DbErr::RecordNotFound("task".into()), "task insert"),
+        Ok(None) => internal(
+            crate::database::DbErr::RecordNotFound("task".into()),
+            "task insert",
+        ),
         Err(e) => internal(db_err(e), "task insert"),
     }
 }
@@ -496,6 +501,6 @@ mod tests {
         let sql = stmt.sql.as_str();
         assert_eq!(sql.matches("SELECT").count(), 1);
         assert!(!sql.contains(';'));
-        assert_eq!(stmt.values.as_ref().map(|v| v.0.len()), Some(5));
+        assert_eq!(stmt.values.len(), 5);
     }
 }
