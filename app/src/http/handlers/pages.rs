@@ -122,37 +122,41 @@ async fn page_json(
 /// serves it now: the page is enabled, the team has public pages on and a post of it is
 /// published in a live set.
 pub async fn address(
+    app: &AppState,
     db: &impl ConnectionTrait,
-    web_url: &str,
     team_id: Uuid,
     post_id: Uuid,
 ) -> Result<Option<String>, DbErr> {
-    let post = posts::Entity::find_by_id(post_id)
-        .filter(posts::Column::TeamId.eq(team_id))
-        .one(db)
-        .await?;
-    let Some(post) = post else { return Ok(None) };
-    let subject = subject(&post);
-    let page = PostPage::query()
-        .filter(
-            PostPage::subject.eq(subject)
-                & PostPage::enabled.eq(true)
-                & PostPage::taken_down_at.is_null(),
-        )
-        .first()
-        .await
-        .map_err(db_err)?;
-    let Some(page) = page else { return Ok(None) };
-    let on = teams::Entity::find_by_id(team_id)
-        .filter(teams::Column::PublicPages.eq(true))
-        .one(db)
-        .await?
-        .is_some();
-    if !on || published(db, team_id, subject).await?.is_empty() {
-        return Ok(None);
-    }
-    let base = web_url.trim_end_matches('/');
-    Ok(Some(format!("{base}/p/{}", page.code)))
+    // Called from the scheduler and the automations, which are not a request.
+    app.within(async {
+        let post = posts::Entity::find_by_id(post_id)
+            .filter(posts::Column::TeamId.eq(team_id))
+            .one(db)
+            .await?;
+        let Some(post) = post else { return Ok(None) };
+        let subject = subject(&post);
+        let page = PostPage::query()
+            .filter(
+                PostPage::subject.eq(subject)
+                    & PostPage::enabled.eq(true)
+                    & PostPage::taken_down_at.is_null(),
+            )
+            .first()
+            .await
+            .map_err(db_err)?;
+        let Some(page) = page else { return Ok(None) };
+        let on = teams::Entity::find_by_id(team_id)
+            .filter(teams::Column::PublicPages.eq(true))
+            .one(db)
+            .await?
+            .is_some();
+        if !on || published(db, team_id, subject).await?.is_empty() {
+            return Ok(None);
+        }
+        let base = app.web_url.trim_end_matches('/');
+        Ok(Some(format!("{base}/p/{}", page.code)))
+    })
+    .await
 }
 
 fn answer(found: Result<Option<Page>, DbErr>, what: &str) -> Response {
