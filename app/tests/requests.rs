@@ -55789,6 +55789,101 @@ mod waitlist_confirm {
             .unwrap();
     }
 
+    /// `?limit=&offset=` page the list in the same order, with `matched` and `total` unchanged
+    /// by the page; no `limit` keeps the old behaviour (the newest 1000), and a bad value is a 422.
+    #[tokio::test]
+    #[serial]
+    async fn the_admin_list_pages_with_limit_and_offset() {
+        let (s, db, _, _) = app().await;
+        let salt = &uuid::Uuid::now_v7().simple().to_string()[..8];
+        db.execute_unprepared(&format!(
+            "INSERT INTO waitlist_signups (id, email, source, created_at) \
+             SELECT gen_random_uuid(), 'wl-page-{salt}-' || g || '@x.test', 'web', \
+             now() - g * interval '1 minute' FROM generate_series(1, 5) g"
+        ))
+        .await
+        .unwrap();
+        let in_all = signups(&db, "true").await;
+        let admin = signed_in(&s, &db, ADMIN).await;
+        let list = |query: String| {
+            let admin = admin.clone();
+            let s = &s;
+            async move {
+                s.get(&format!("/v1/admin/waitlist?q=wl-page-{salt}-{query}"))
+                    .add_header("cookie", &admin)
+                    .await
+            }
+        };
+        let emails = |body: &Value| -> Vec<String> {
+            body["signups"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["email"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let at = |n: u8| format!("wl-page-{salt}-{n}@x.test");
+
+        let first = list("&limit=2".to_owned()).await.json::<Value>();
+        assert_eq!(emails(&first), [at(1), at(2)], "newest first");
+        assert_eq!(
+            first["matched"], 5,
+            "matched counts every match, not the page"
+        );
+        assert_eq!(first["total"], in_all, "total stays overall");
+        let second = list("&limit=2&offset=2".to_owned()).await.json::<Value>();
+        assert_eq!(emails(&second), [at(3), at(4)]);
+        assert_eq!(second["matched"], 5);
+        let last = list("&limit=2&offset=4".to_owned()).await.json::<Value>();
+        assert_eq!(emails(&last), [at(5)], "the last page is short");
+        let past = list("&limit=2&offset=50".to_owned()).await.json::<Value>();
+        assert!(
+            emails(&past).is_empty(),
+            "past the end is empty, not an error"
+        );
+        assert_eq!(past["matched"], 5, "and still says how many match");
+
+        // No `limit`: the old behaviour, every match up to 1000; an offset alone still skips.
+        let all = list(String::new()).await.json::<Value>();
+        assert_eq!(emails(&all).len(), 5);
+        let skipped = list("&offset=3".to_owned()).await.json::<Value>();
+        assert_eq!(emails(&skipped), [at(4), at(5)]);
+
+        // The filters and the page work together: none of these rows is verified.
+        let none = list("&verified=true&limit=2".to_owned())
+            .await
+            .json::<Value>();
+        assert_eq!(
+            (none["matched"].as_u64(), emails(&none).len()),
+            (Some(0), 0)
+        );
+        let unverified = list("&verified=false&limit=2&offset=1".to_owned())
+            .await
+            .json::<Value>();
+        assert_eq!(emails(&unverified), [at(2), at(3)]);
+        assert_eq!(unverified["matched"], 5);
+
+        // 1 to 200 only; anything else is refused, never clamped.
+        assert_eq!(list("&limit=200".to_owned()).await.status_code(), 200);
+        assert_eq!(list("&limit=1".to_owned()).await.status_code(), 200);
+        for bad in [
+            "limit=0",
+            "limit=201",
+            "limit=-1",
+            "limit=x",
+            "offset=-1",
+            "offset=x",
+        ] {
+            let res = list(format!("&{bad}")).await;
+            assert_eq!(res.status_code(), 422, "{bad}");
+            res.assert_json(&json!({"error": "invalid_query"}));
+        }
+
+        db.execute_unprepared("DELETE FROM waitlist_signups WHERE email LIKE 'wl-page-%'")
+            .await
+            .unwrap();
+    }
+
     #[tokio::test]
     #[serial]
     async fn openapi_documents_the_new_routes() {

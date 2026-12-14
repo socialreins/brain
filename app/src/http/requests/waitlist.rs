@@ -33,4 +33,8 @@ pub struct AdminQuery {
     pub q: Option<String>,
     /// `true` leaves out unverified, unapproved signups older than 30 days.
     pub hide_stale: Option<bool>,
+    /// Rows per page, 1 to 200. Without it the list is the newest 1000, as before paging.
+    pub limit: Option<u64>,
+    /// Rows to skip, in the same newest-first order. 0 when absent.
+    pub offset: Option<u64>,
 }
