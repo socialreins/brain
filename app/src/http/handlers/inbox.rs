@@ -14,10 +14,12 @@ use axum::{
 };
 use chrono::{DateTime, FixedOffset, NaiveDate, TimeZone, Utc};
 use chrono_tz::Tz;
+use laravel::db;
+use laravel::model::{create, update};
 use sea_orm::{
-    sea_query::Expr, ActiveValue::Set, ColumnTrait, ConnectionTrait, DatabaseTransaction,
-    DbBackend, DbErr, EntityTrait, FromQueryResult, PaginatorTrait, QueryFilter, QueryOrder,
-    QuerySelect, Statement, TransactionTrait, Value,
+    sea_query::Expr, ColumnTrait, ConnectionTrait, DatabaseTransaction, DbBackend, DbErr,
+    EntityTrait, FromQueryResult, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Statement,
+    TransactionTrait, Value,
 };
 use serde::{Deserialize, Serialize};
 use socialreins_core::team;
@@ -50,7 +52,10 @@ use crate::services::meta_inbox;
 use crate::services::numbered::{self, InboxId, ItemId, ID_PARAM};
 use crate::services::youtube_inbox;
 use crate::{
-    models::{inbox_items, inbox_replies, inboxes, social_accounts, team_user, users},
+    models::{
+        chrono_of, db_err, inbox_items, inbox_replies, social_accounts, team_user, users,
+        Inbox as InboxRow,
+    },
     state::AppState,
 };
 
@@ -123,7 +128,7 @@ fn not_found() -> Response {
     reply(StatusCode::NOT_FOUND, "not_found")
 }
 
-fn inbox_json(i: inboxes::Model, account_ids: Vec<Uuid>) -> Inbox {
+fn inbox_json(i: InboxRow, account_ids: Vec<Uuid>) -> Inbox {
     Inbox {
         id: i.id,
         number: i.number,
@@ -131,8 +136,8 @@ fn inbox_json(i: inboxes::Model, account_ids: Vec<Uuid>) -> Inbox {
         is_all: i.is_all,
         account_ids,
         filters: serde_json::from_value(i.filters).unwrap_or_default(),
-        created_at: i.created_at,
-        updated_at: i.updated_at,
+        created_at: chrono_of(i.created_at),
+        updated_at: chrono_of(i.updated_at),
         open_count: None,
         open_dm_count: None,
         open_comment_count: None,
@@ -140,7 +145,7 @@ fn inbox_json(i: inboxes::Model, account_ids: Vec<Uuid>) -> Inbox {
 }
 
 /// The inbox whose accounts hold its items: `None` for "All", which holds every one.
-fn accounts_of(i: &inboxes::Model) -> Option<Uuid> {
+fn accounts_of(i: &InboxRow) -> Option<Uuid> {
     (!i.is_all).then_some(i.id)
 }
 
@@ -172,24 +177,19 @@ async fn accounts_by_inbox(
     Ok(out)
 }
 
-/// Makes `accounts` (checked by `checked`) the inbox's accounts.
-async fn set_accounts(
-    db: &impl ConnectionTrait,
-    inbox: Uuid,
-    accounts: &[Uuid],
-) -> Result<(), DbErr> {
-    db.execute_raw(sql(
-        "DELETE FROM inbox_accounts WHERE inbox_id = $1",
-        vec![inbox.into()],
-    ))
-    .await?;
-    let mut values: Vec<Value> = vec![inbox.into()];
-    let p = inbox::placeholders(&mut values, accounts.iter().map(|&a| a.into()));
-    let insert = format!(
+/// Makes `accounts` (checked by `checked`) the inbox's accounts. Run in a `db::transaction`.
+async fn set_accounts(inbox: Uuid, accounts: &[Uuid]) -> laravel::Result<()> {
+    db::query!("DELETE FROM inbox_accounts WHERE inbox_id = {inbox}")
+        .update()
+        .await?;
+    let ids = serde_json::to_string(accounts).unwrap_or_else(|_| "[]".to_owned());
+    db::query!(
         "INSERT INTO inbox_accounts (inbox_id, social_account_id) \
-         SELECT $1, id FROM social_accounts WHERE id IN ({p})"
-    );
-    db.execute_raw(sql(&insert, values)).await?;
+         SELECT {inbox}, id FROM social_accounts \
+         WHERE id IN (SELECT jsonb_array_elements_text({ids}::jsonb)::uuid)"
+    )
+    .insert()
+    .await?;
     Ok(())
 }
 
@@ -219,17 +219,14 @@ pub(crate) async fn tags_of(
 }
 
 /// The team's custom inboxes, each with its filters, oldest first.
-async fn custom_inboxes(
-    db: &impl ConnectionTrait,
-    team_id: Uuid,
-) -> Result<Vec<(Uuid, Filters)>, DbErr> {
-    let rows = inboxes::Entity::find()
-        .filter(inboxes::Column::TeamId.eq(team_id))
-        .filter(inboxes::Column::IsAll.eq(false))
-        .order_by_asc(inboxes::Column::CreatedAt)
-        .order_by_asc(inboxes::Column::Id)
-        .all(db)
-        .await?;
+async fn custom_inboxes(team_id: Uuid) -> Result<Vec<(Uuid, Filters)>, DbErr> {
+    let rows = InboxRow::query()
+        .filter(InboxRow::team_id.eq(team_id) & InboxRow::is_all.eq(false))
+        .order_by(InboxRow::created_at.asc())
+        .order_by(InboxRow::id.asc())
+        .get()
+        .await
+        .map_err(db_err)?;
     Ok(rows
         .into_iter()
         .map(|i| {
@@ -265,7 +262,7 @@ async fn held_by(
     let Some(first) = items.first() else {
         return Ok(out);
     };
-    let inboxes = custom_inboxes(db, first.team_id).await?;
+    let inboxes = custom_inboxes(first.team_id).await?;
     if inboxes.is_empty() {
         return Ok(out);
     }
@@ -676,15 +673,12 @@ async fn item_json(
         .ok_or_else(|| DbErr::RecordNotFound("item vanished".into()))
 }
 
-async fn find_inbox(
-    db: &impl ConnectionTrait,
-    team_id: Uuid,
-    id: Uuid,
-) -> Result<Option<inboxes::Model>, DbErr> {
-    inboxes::Entity::find_by_id(id)
-        .filter(inboxes::Column::TeamId.eq(team_id))
-        .one(db)
+async fn find_inbox(team_id: Uuid, id: Uuid) -> Result<Option<InboxRow>, DbErr> {
+    InboxRow::query()
+        .filter(InboxRow::id.eq(id) & InboxRow::team_id.eq(team_id))
+        .first()
         .await
+        .map_err(db_err)
 }
 
 async fn find_item(
@@ -797,22 +791,24 @@ pub fn open_counts_sql(team_id: Uuid, inboxes: &[(Option<Uuid>, Filters)]) -> St
     responses((status = 200, body = [Inbox]), (status = 401, body = Error)))]
 pub async fn list(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) -> Response {
     let found = async {
-        let stmt = Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            // `WHERE NOT EXISTS`: a proposed row takes a number from the identity, kept or not.
-            "INSERT INTO inboxes (id, team_id, name, is_all) SELECT $1, $2, 'All', true \
-             WHERE NOT EXISTS (SELECT 1 FROM inboxes WHERE team_id = $2 AND is_all) \
-             ON CONFLICT (team_id) WHERE is_all DO NOTHING",
-            [Uuid::now_v7().into(), t.team.id.into()],
-        );
-        app.db.execute_raw(stmt).await?;
-        let rows = inboxes::Entity::find()
-            .filter(inboxes::Column::TeamId.eq(t.team.id))
-            .order_by_desc(inboxes::Column::IsAll)
-            .order_by_asc(inboxes::Column::CreatedAt)
-            .order_by_asc(inboxes::Column::Id)
-            .all(&app.db)
-            .await?;
+        // `WHERE NOT EXISTS`: a proposed row takes a number from the identity, kept or not.
+        let (all_id, team) = (Uuid::now_v7(), t.team.id);
+        db::query!(
+            "INSERT INTO inboxes (id, team_id, name, is_all) SELECT {all_id}, {team}, 'All', true \
+             WHERE NOT EXISTS (SELECT 1 FROM inboxes WHERE team_id = {team} AND is_all) \
+             ON CONFLICT (team_id) WHERE is_all DO NOTHING"
+        )
+        .insert()
+        .await
+        .map_err(db_err)?;
+        let rows = InboxRow::query()
+            .filter(InboxRow::team_id.eq(team))
+            .order_by(InboxRow::is_all.desc())
+            .order_by(InboxRow::created_at.asc())
+            .order_by(InboxRow::id.asc())
+            .get()
+            .await
+            .map_err(db_err)?;
         let mut accounts = accounts_by_inbox(&app.db, t.team.id).await?;
         let filtered: Vec<(Option<Uuid>, Filters)> = rows
             .iter()
@@ -875,39 +871,46 @@ pub async fn create(
             Ok(v) => v,
             Err(res) => return Ok(Err(res)),
         };
-        let txn = app.db.begin().await?;
-        // The team row lock keeps concurrent creates under the caps.
-        txn.execute_raw(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            "SELECT 1 FROM teams WHERE id = $1 FOR NO KEY UPDATE",
-            [t.team.id.into()],
-        ))
-        .await?;
-        let all = inboxes::Entity::find().filter(inboxes::Column::TeamId.eq(t.team.id));
-        let custom = all.clone().filter(inboxes::Column::IsAll.eq(false));
-        let limits = billing::limits_of(app.billing_enabled, &txn, t.team.id).await?;
-        if let Some(max) = limits.inboxes {
-            if custom.count(&txn).await? as i64 >= max {
-                return Ok(Err(plan_limit(Limit::Inboxes)));
+        let team = t.team.id;
+        let limits = billing::limits_of(app.billing_enabled, &app.db, team).await?;
+        let (id, name, filters) = (Uuid::now_v7(), c.name, serde_json::json!(c.filters));
+        let account_ids = c.account_ids;
+        let ids = account_ids.clone();
+        let made = db::transaction(async |_| {
+            // The team row lock keeps concurrent creates under the caps.
+            db::query!("SELECT 1 FROM teams WHERE id = {team} FOR NO KEY UPDATE")
+                .select()
+                .await?;
+            let all = InboxRow::query().filter(InboxRow::team_id.eq(team));
+            if let Some(max) = limits.inboxes {
+                let custom = InboxRow::query()
+                    .filter(InboxRow::team_id.eq(team) & InboxRow::is_all.eq(false))
+                    .count()
+                    .await?;
+                if custom as i64 >= max {
+                    return Ok(Err(plan_limit(Limit::Inboxes)));
+                }
             }
-        }
-        if all.count(&txn).await? >= MAX_INBOXES {
-            return Ok(Err(reply(StatusCode::CONFLICT, "too_many_inboxes")));
-        }
-        let row = inboxes::ActiveModel {
-            id: Set(Uuid::now_v7()),
-            team_id: Set(t.team.id),
-            name: Set(c.name),
-            is_all: Set(false),
-            filters: Set(serde_json::json!(c.filters)),
-            ..Default::default()
-        };
-        let made = inboxes::Entity::insert(row)
-            .exec_with_returning(&txn)
+            if all.count().await? >= MAX_INBOXES {
+                return Ok(Err(reply(StatusCode::CONFLICT, "too_many_inboxes")));
+            }
+            create!(InboxRow {
+                id,
+                team_id: team,
+                name,
+                is_all: false,
+                filters,
+            })
             .await?;
-        set_accounts(&txn, made.id, &c.account_ids).await?;
-        txn.commit().await?;
-        Ok::<_, DbErr>(Ok(inbox_json(made, c.account_ids)))
+            set_accounts(id, &ids).await?;
+            let row = InboxRow::find(id)
+                .await?
+                .ok_or_else(|| laravel::Error::msg("inbox vanished"))?;
+            Ok(Ok(row))
+        })
+        .await
+        .map_err(db_err)?;
+        Ok::<_, DbErr>(made.map(|row| inbox_json(row, account_ids)))
     };
     match made.await {
         Ok(Ok(i)) => (StatusCode::CREATED, Json(i)).into_response(),
@@ -933,7 +936,7 @@ pub async fn update(
         return forbidden();
     }
     let saved = async {
-        let Some(found) = find_inbox(&app.db, t.team.id, id).await? else {
+        let Some(found) = find_inbox(t.team.id, id).await? else {
             return Ok(Err(not_found()));
         };
         if found.is_all {
@@ -943,18 +946,20 @@ pub async fn update(
             Ok(v) => v,
             Err(res) => return Ok(Err(res)),
         };
-        let row = inboxes::ActiveModel {
-            id: Set(id),
-            name: Set(c.name),
-            filters: Set(serde_json::json!(c.filters)),
-            updated_at: Set(Utc::now().fixed_offset()),
-            ..Default::default()
-        };
-        let txn = app.db.begin().await?;
-        let saved = inboxes::Entity::update(row).exec(&txn).await?;
-        set_accounts(&txn, id, &c.account_ids).await?;
-        txn.commit().await?;
-        Ok::<_, DbErr>(Ok(inbox_json(saved, c.account_ids)))
+        let (name, filters) = (c.name, serde_json::json!(c.filters));
+        let account_ids = c.account_ids;
+        let ids = account_ids.clone();
+        let saved = db::transaction(async |_| {
+            update!(InboxRow::query().filter(InboxRow::id.eq(id)) { name, filters }).await?;
+            set_accounts(id, &ids).await?;
+            InboxRow::find(id).await
+        })
+        .await
+        .map_err(db_err)?;
+        Ok::<_, DbErr>(match saved {
+            Some(row) => Ok(inbox_json(row, account_ids)),
+            None => Err(not_found()),
+        })
     };
     match saved.await {
         Ok(Ok(i)) => Json(i).into_response(),
@@ -970,14 +975,13 @@ pub async fn update(
         (status = 404, body = Error), (status = 409, body = Error)))]
 pub async fn destroy(
     Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
     Old(t): Old<InTeam>,
     Old(InboxId(id)): Old<InboxId>,
 ) -> Response {
     if !t.role.manages() {
         return forbidden();
     }
-    let found = match find_inbox(&app.db, t.team.id, id).await {
+    let found = match find_inbox(t.team.id, id).await {
         Ok(Some(i)) => i,
         Ok(None) => return not_found(),
         Err(e) => return internal(e, "inbox read"),
@@ -985,9 +989,9 @@ pub async fn destroy(
     if found.is_all {
         return reply(StatusCode::CONFLICT, "not_deletable");
     }
-    match inboxes::Entity::delete_by_id(id).exec(&app.db).await {
+    match InboxRow::query().filter(InboxRow::id.eq(id)).delete().await {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => internal(e, "inbox delete"),
+        Err(e) => internal(db_err(e), "inbox delete"),
     }
 }
 
@@ -1468,7 +1472,7 @@ pub async fn items(
         Some(_) => return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query"),
     };
     let found = async {
-        let Some(found) = find_inbox(&app.db, t.team.id, id).await? else {
+        let Some(found) = find_inbox(t.team.id, id).await? else {
             return Ok(None);
         };
         let filters: Filters = serde_json::from_value(found.filters.clone()).unwrap_or_default();
@@ -1627,7 +1631,7 @@ pub async fn count(
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
     };
     let found = async {
-        let Some(found) = find_inbox(&app.db, t.team.id, id).await? else {
+        let Some(found) = find_inbox(t.team.id, id).await? else {
             return Ok(None);
         };
         let filters: Filters = serde_json::from_value(found.filters.clone()).unwrap_or_default();
