@@ -14,7 +14,6 @@ use chrono_tz::Tz;
 use laravel::db;
 use laravel::model::create;
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
-use serde_json::json;
 use socialreins_core::team::Role;
 use uuid::Uuid;
 
@@ -22,7 +21,7 @@ use crate::http::handlers::api_tokens::{refuses_set_token, Actor};
 use crate::http::handlers::auth::{internal, Body};
 use crate::http::handlers::idempotency::IDEMPOTENCY;
 use crate::http::handlers::waitlist::error;
-use crate::http::requests::tasks::{CountsQuery, TaskChange, TaskInput, TaskQuery};
+use crate::http::requests::tasks::{CountsQuery, TaskChange, TaskInput, TaskQuery, STATUSES};
 use crate::http::resources::tasks::{Task, TaskCounts, TaskPage};
 use crate::http::resources::waitlist::Error;
 use crate::{
@@ -30,14 +29,8 @@ use crate::{
     state::AppState,
 };
 
-/// Longest title kept, in characters.
-const MAX_TITLE: usize = 200;
-/// Longest note kept, in characters.
-const MAX_NOTES: usize = 5000;
 const PAGE: u64 = 50;
 const MAX_PAGE: u64 = 100;
-/// The statuses a task is kept in.
-const STATUSES: [&str; 2] = ["open", "done"];
 /// The due filters, as the web page's chips and the API's own words.
 const DUES: [&str; 4] = ["overdue", "today", "week", "none"];
 const ORDERS: [&str; 2] = ["due", "newest"];
@@ -48,12 +41,6 @@ fn reply(status: StatusCode, code: &str) -> Response {
 
 fn not_found() -> Response {
     reply(StatusCode::NOT_FOUND, "not_found")
-}
-
-/// `422 {"error": code, "field": field}`.
-fn invalid(code: &str, field: &str) -> Response {
-    let body = json!({"error": code, "field": field});
-    (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
 }
 
 fn task_json(t: TaskRow) -> Task {
@@ -71,21 +58,6 @@ fn task_json(t: TaskRow) -> Task {
         updated_at: chrono_of(t.updated_at),
         completed_at: t.completed_at.map(chrono_of),
     }
-}
-
-/// A title, trimmed, 1 to 200 characters.
-fn title(raw: &str) -> Option<String> {
-    let title = raw.trim();
-    (!title.is_empty() && title.chars().count() <= MAX_TITLE).then(|| title.to_owned())
-}
-
-/// A note, trimmed; blank is none, and anything over the limit is refused.
-fn notes(raw: &str) -> Option<Option<String>> {
-    let note = raw.trim();
-    if note.is_empty() {
-        return Some(None);
-    }
-    (note.chars().count() <= MAX_NOTES).then(|| Some(note.to_owned()))
 }
 
 /// Whether `a` may remove `t`: the member who made it, an owner, an admin, or a token.
@@ -327,11 +299,9 @@ pub async fn create(
     if let Some(res) = refuses_set_token(&a) {
         return res;
     }
-    let Some(title) = title(&input.title) else {
-        return invalid("invalid_task", "title");
-    };
-    let Some(notes) = input.notes.as_deref().map(notes).unwrap_or(Some(None)) else {
-        return invalid("invalid_task", "notes");
+    let (title, notes) = match input.validated() {
+        Ok(clean) => clean,
+        Err(invalid) => return invalid.into_response(),
     };
     if let Some(user) = input.assignee_id {
         if !member(a.team.id, user).await {
@@ -423,16 +393,14 @@ pub async fn update(
     let (was_assignee, was_status) = (found.assignee_id, found.status.clone());
     let mut found = found;
     let mut row = found.update();
-    if let Some(raw) = input.title.as_deref() {
-        let Some(title) = title(raw) else {
-            return invalid("invalid_task", "title");
-        };
+    let clean = match input.validated() {
+        Ok(clean) => clean,
+        Err(invalid) => return invalid.into_response(),
+    };
+    if let Some(title) = clean.title {
         row = row.title(title);
     }
-    if let Some(raw) = input.notes.as_ref() {
-        let Some(notes) = raw.as_deref().map(notes).unwrap_or(Some(None)) else {
-            return invalid("invalid_task", "notes");
-        };
+    if let Some(notes) = clean.notes {
         row = row.notes(notes);
     }
     // The new person hears about it once, when the assignee really changes to them; assigning
@@ -452,10 +420,7 @@ pub async fn update(
     if let Some(due) = input.due_at {
         row = row.due_at(due.map(timestamp_of));
     }
-    if let Some(status) = input.status.as_deref() {
-        if !STATUSES.contains(&status) {
-            return invalid("invalid_task", "status");
-        }
+    if let Some(status) = clean.status {
         row = row.status(status.to_owned());
         // Completing records when; opening it again takes the stamp away. A task that stays
         // done keeps the time it was completed at.

@@ -19,7 +19,6 @@ use axum::{
 };
 use chrono::Utc;
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
-use socialreins_core::team;
 use uuid::Uuid;
 
 use crate::http::handlers::api_tokens::Actor;
@@ -37,26 +36,6 @@ use crate::{
     models::{chrono_of, db_err, Post as PostRow, PostList as ListRow},
     state::AppState,
 };
-
-/// A playlist description: trimmed, at most `MAX_DESCRIPTION_CHARS`, no `<` or `>` (YouTube
-/// refuses them) and no control character but a line break.
-fn description(raw: &str) -> Option<String> {
-    let d = raw.trim();
-    let ok = d.chars().count() <= playlists::MAX_DESCRIPTION_CHARS
-        && !d
-            .chars()
-            .any(|c| "<>".contains(c) || (c.is_control() && c != '\n'));
-    ok.then(|| d.to_owned())
-}
-
-/// A list name the networks take as a playlist title too.
-fn list_name(raw: &str) -> Option<String> {
-    team::name(raw).filter(|n| !n.contains(['<', '>']))
-}
-
-fn privacy(raw: &str) -> Option<String> {
-    playlists::PRIVACIES.contains(&raw).then(|| raw.to_owned())
-}
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()
@@ -383,15 +362,11 @@ pub async fn create(
 
 /// The body of `POST /lists`, shared with the MCP `create-list` tool.
 pub async fn create_list(app: &AppState, a: &Actor, input: ListInput) -> Response {
-    let Some(name) = list_name(&input.name) else {
-        return invalid("invalid_name");
+    let clean = match input.validated() {
+        Ok(clean) => clean,
+        Err(invalid) => return invalid.into_response(),
     };
-    let Some(about) = description(input.description.as_deref().unwrap_or_default()) else {
-        return invalid("invalid_description");
-    };
-    let Some(privacy) = privacy(input.privacy.as_deref().unwrap_or("public")) else {
-        return invalid("invalid_privacy");
-    };
+    let (name, about, privacy) = (clean.name, clean.description, clean.privacy);
     let set = match (a.set_id(), input.social_set_id) {
         (Some(own), None) => Some(own),
         (Some(own), Some(id)) if id == own => Some(own),
@@ -474,18 +449,13 @@ pub async fn rename(
         if !may_edit(&a, &l) {
             return Ok(Err(reply(StatusCode::FORBIDDEN, "forbidden")));
         }
-        let Some(name) = input.name.map_or(Some(l.name), |n| list_name(&n)) else {
-            return Ok(Err(invalid("invalid_name")));
+        let edited = match input.validated() {
+            Ok(edited) => edited,
+            Err(invalid) => return Ok(Err(invalid.into_response())),
         };
-        let Some(about) = input
-            .description
-            .map_or(Some(l.description), |d| description(&d))
-        else {
-            return Ok(Err(invalid("invalid_description")));
-        };
-        let Some(privacy) = input.privacy.map_or(Some(l.privacy), |p| privacy(&p)) else {
-            return Ok(Err(invalid("invalid_privacy")));
-        };
+        let name = edited.name.unwrap_or(l.name);
+        let about = edited.description.unwrap_or(l.description);
+        let privacy = edited.privacy.unwrap_or(l.privacy);
         app.db
             .execute_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,

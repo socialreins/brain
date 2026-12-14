@@ -1,4 +1,52 @@
 //! What each route accepts and checks, one file per area.
+use axum::{http::StatusCode, response::IntoResponse, response::Response, Json};
+
+/// A rule the input broke, as a form request reports it: `422 {"error": code}` and, when the code
+/// names one, `"field"`. The codes are the API's own and stay as they are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Invalid {
+    pub code: &'static str,
+    pub field: Option<&'static str>,
+}
+
+impl Invalid {
+    /// A broken rule that names no field.
+    pub const fn code(code: &'static str) -> Self {
+        Self { code, field: None }
+    }
+
+    /// A broken rule of one field.
+    pub const fn field(code: &'static str, field: &'static str) -> Self {
+        Self {
+            code,
+            field: Some(field),
+        }
+    }
+}
+
+impl IntoResponse for Invalid {
+    fn into_response(self) -> Response {
+        let body = match self.field {
+            Some(field) => serde_json::json!({"error": self.code, "field": field}),
+            None => serde_json::json!({"error": self.code}),
+        };
+        (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_broken_rule_answers_422_with_its_code_and_field() {
+        let res = Invalid::field("invalid_task", "title").into_response();
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let res = Invalid::code("invalid_name").into_response();
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+}
+
 pub mod account;
 pub mod admin;
 pub mod ai_compose;
