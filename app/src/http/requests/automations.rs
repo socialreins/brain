@@ -1,9 +1,12 @@
 //! What `automations` accepts: the bodies and queries its handlers read.
-use crate::services::automations::{Action, Conditions, Step};
+use crate::services::automations::{self as rules, Action, Conditions, Step};
 use crate::services::dry_run::Sample;
 use serde::Deserialize;
+use socialreins_core::team;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
+
+use super::Invalid;
 
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -87,4 +90,127 @@ fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<u32>>
 
 fn yes() -> bool {
     true
+}
+
+/// The most minutes of cool-down: a week.
+const MAX_COOLDOWN_MINUTES: u32 = 10_080;
+
+impl AutomationInput {
+    /// The name, cool-down, daily cap, fallback and the shape of the actions or steps checked
+    /// against the trigger, with the fallback trimmed (blank is none). What needs the database
+    /// (the accounts, the assignees, the plan) is checked by the handler after this.
+    pub fn normalised(mut self) -> Result<(String, Self), Invalid> {
+        let name = team::name(&self.name).ok_or(Invalid::code("invalid_name"))?;
+        let in_range = |v: Option<u32>, max: u32| v.is_none_or(|v| (1..=max).contains(&v));
+        // 0 is "no cool-down", asked for on purpose.
+        if self
+            .cooldown_minutes
+            .flatten()
+            .is_some_and(|v| v > MAX_COOLDOWN_MINUTES)
+        {
+            return Err(Invalid::code("invalid_cooldown"));
+        }
+        if !in_range(self.daily_cap, rules::RUNS_PER_DAY as u32) {
+            return Err(Invalid::code("invalid_daily_cap"));
+        }
+        self.fallback_public_reply = self
+            .fallback_public_reply
+            .take()
+            .map(|f| f.trim().to_owned())
+            .filter(|f| !f.is_empty());
+        let fallback = self.fallback_public_reply.as_deref();
+        let (trigger, conditions) = (self.trigger.as_str(), &mut self.conditions);
+        let shape = match (&self.actions, &mut self.steps) {
+            (Some(_), Some(_)) => Err("actions_and_steps"),
+            (_, Some(_)) if fallback.is_some() => Err("invalid_fallback"),
+            (_, Some(steps)) => rules::validate_steps(trigger, conditions, steps),
+            (actions, None) => {
+                let actions = actions.as_deref().unwrap_or_default();
+                rules::validate(trigger, conditions, actions, fallback)
+            }
+        };
+        shape.map_err(Invalid::code)?;
+        Ok((name, self))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input(trigger: &str) -> AutomationInput {
+        serde_json::from_value(serde_json::json!({
+            "name": " Welcome ",
+            "trigger": trigger,
+            "actions": [{"type": "notify_team"}],
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_name_is_trimmed_and_needs_text() {
+        let (name, _) = input("new_follower").normalised().unwrap();
+        assert_eq!(name, "Welcome");
+        let mut blank = input("new_follower");
+        blank.name = "  ".into();
+        assert_eq!(
+            blank.normalised().err(),
+            Some(Invalid::code("invalid_name"))
+        );
+    }
+
+    #[test]
+    fn the_cooldown_may_be_zero_to_a_week_and_the_cap_one_to_the_daily_run_limit() {
+        let mut a = input("new_follower");
+        a.cooldown_minutes = Some(Some(10_081));
+        assert_eq!(
+            a.normalised().err(),
+            Some(Invalid::code("invalid_cooldown"))
+        );
+        let mut a = input("new_follower");
+        a.cooldown_minutes = Some(Some(0));
+        assert!(a.normalised().is_ok());
+        let mut a = input("new_follower");
+        a.daily_cap = Some(0);
+        assert_eq!(
+            a.normalised().err(),
+            Some(Invalid::code("invalid_daily_cap"))
+        );
+        let mut a = input("new_follower");
+        a.daily_cap = Some(rules::RUNS_PER_DAY as u32 + 1);
+        assert_eq!(
+            a.normalised().err(),
+            Some(Invalid::code("invalid_daily_cap"))
+        );
+    }
+
+    #[test]
+    fn actions_and_steps_are_one_or_the_other_and_a_flow_takes_no_fallback() {
+        let mut both = input("new_follower");
+        both.steps = Some(vec![]);
+        assert_eq!(
+            both.normalised().err(),
+            Some(Invalid::code("actions_and_steps"))
+        );
+        let mut flow: AutomationInput = serde_json::from_value(serde_json::json!({
+            "name": "n", "trigger": "comment_received",
+            "steps": [{"type": "notify_team"}],
+            "fallback_public_reply": "hi",
+        }))
+        .unwrap();
+        assert_eq!(flow.fallback_public_reply.as_deref(), Some("hi"));
+        assert_eq!(
+            flow.normalised().err(),
+            Some(Invalid::code("invalid_fallback"))
+        );
+        // A blank fallback is none, so it does not count against a flow.
+        flow = serde_json::from_value(serde_json::json!({
+            "name": "n", "trigger": "new_follower",
+            "steps": [{"type": "notify_team"}],
+            "fallback_public_reply": "   ",
+        }))
+        .unwrap();
+        let (_, kept) = flow.normalised().unwrap();
+        assert_eq!(kept.fallback_public_reply, None);
+    }
 }

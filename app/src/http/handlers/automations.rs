@@ -11,7 +11,6 @@ use axum::{
 use laravel::db;
 use laravel::model::{create, update};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement};
-use socialreins_core::team;
 use uuid::Uuid;
 
 use crate::http::handlers::auth::{internal, Body, FromWeb};
@@ -133,43 +132,12 @@ const DEFAULT_COOLDOWN_MINUTES: i32 = 10;
 async fn checked(
     db: &DatabaseConnection,
     (team_id, linkedin_on): (Uuid, Option<bool>),
-    mut input: AutomationInput,
+    input: AutomationInput,
 ) -> Result<Result<(String, AutomationInput), Response>, DbErr> {
-    let Some(name) = team::name(&input.name) else {
-        return Ok(Err(reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_name")));
+    let (name, input) = match input.normalised() {
+        Ok(v) => v,
+        Err(invalid) => return Ok(Err(invalid.into_response())),
     };
-    let in_range = |v: Option<u32>, max: u32| v.is_none_or(|v| (1..=max).contains(&v));
-    // 0 is "no cool-down", asked for on purpose.
-    if input.cooldown_minutes.flatten().is_some_and(|v| v > 10_080) {
-        return Ok(Err(reply(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "invalid_cooldown",
-        )));
-    }
-    if !in_range(input.daily_cap, rules::RUNS_PER_DAY as u32) {
-        return Ok(Err(reply(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "invalid_daily_cap",
-        )));
-    }
-    input.fallback_public_reply = input
-        .fallback_public_reply
-        .map(|f| f.trim().to_owned())
-        .filter(|f| !f.is_empty());
-    let fallback = input.fallback_public_reply.as_deref();
-    let (trigger, conditions) = (input.trigger.as_str(), &mut input.conditions);
-    let shape = match (&input.actions, &mut input.steps) {
-        (Some(_), Some(_)) => Err("actions_and_steps"),
-        (_, Some(_)) if fallback.is_some() => Err("invalid_fallback"),
-        (_, Some(steps)) => rules::validate_steps(trigger, conditions, steps),
-        (actions, None) => {
-            let actions = actions.as_deref().unwrap_or_default();
-            rules::validate(trigger, conditions, actions, fallback)
-        }
-    };
-    if let Err(code) = shape {
-        return Ok(Err(reply(StatusCode::UNPROCESSABLE_ENTITY, code)));
-    }
     let c = &input.conditions;
     if !inbox::owned(team_id, c.social_set_id, &c.account_ids).await? {
         return Ok(Err(reply(
