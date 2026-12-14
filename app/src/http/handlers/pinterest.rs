@@ -31,12 +31,12 @@ use crate::http::handlers::{
     teams::InTeam,
     waitlist::{error, Error, Reply},
 };
+use crate::services::connectors::{
+    bluesky::PostError,
+    pinterest::{Board, Profile, Token},
+};
 use crate::services::oauth::{self, Callback};
 use crate::{
-    connectors::{
-        bluesky::PostError,
-        pinterest::{Board, Profile, Token},
-    },
     models::{social_account_social_set as membership, social_accounts},
     state::AppState,
 };
@@ -316,7 +316,7 @@ pub async fn callback(
         social_accounts::Column::UpdatedAt,
     ];
     if let Err(e) = save_account(&app, (team_id, new_id), row, refresh).await {
-        if crate::billing::is_account_limit(&e) {
+        if crate::services::billing::is_account_limit(&e) {
             return fail("plan_limit");
         }
         tracing::error!(error = %e, "pinterest account save failed");

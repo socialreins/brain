@@ -13,7 +13,8 @@ use socialreins_core::token;
 
 use crate::http::handlers::auth::{find_user, internal, start_session};
 use crate::http::handlers::waitlist::error;
-use crate::{models::users, rate_limit::ClientIp, state::AppState};
+use crate::services::rate_limit::ClientIp;
+use crate::{models::users, state::AppState};
 
 const DEMO_EMAIL: &str = "review@socialreins.com";
 const DEMO_NAME: &str = "App Review Demo";

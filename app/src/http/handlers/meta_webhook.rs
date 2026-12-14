@@ -17,7 +17,8 @@ use serde_json::Value;
 
 use crate::http::handlers::auth::internal;
 use crate::http::handlers::waitlist::error;
-use crate::{meta_inbox, state::AppState};
+use crate::services::meta_inbox;
+use crate::state::AppState;
 
 /// Largest delivery taken. Meta batches events; a few hundred fit in this.
 pub(crate) const MAX_BODY_BYTES: usize = 256 * 1024;

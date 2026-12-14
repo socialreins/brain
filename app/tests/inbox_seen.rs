@@ -11,10 +11,12 @@ use std::{
 
 use app::{
     config::Config,
-    connect, inbox,
+    connect,
     models::{magic_links, social_accounts},
     state::AppState,
 };
+
+use app::services::inbox;
 use axum::{
     body::Bytes,
     extract::State,
@@ -212,7 +214,7 @@ impl Env {
                 (None, None)
             },
             convo_id: (kind == "dm").then(|| author.to_owned()),
-            author: app::connectors::bluesky::Author {
+            author: app::services::connectors::bluesky::Author {
                 did: author.to_owned(),
                 ..Default::default()
             },

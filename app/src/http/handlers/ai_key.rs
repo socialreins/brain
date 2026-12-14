@@ -86,13 +86,16 @@ fn plausible(provider: &str, key: &str, custom: bool) -> bool {
 
 /// A model name: 1 to `MAX_MODEL_CHARS` visible ASCII characters.
 fn plausible_model(model: &str) -> bool {
-    (1..=crate::ai::MAX_MODEL_CHARS).contains(&model.len())
+    (1..=crate::services::ai::MAX_MODEL_CHARS).contains(&model.len())
         && model.bytes().all(|b| b.is_ascii_graphic())
 }
 
 /// The team's key for AI calls, the key in clear. `None` when the team has none. The caller
 /// must never log or answer the key.
-pub async fn key_of(app: &AppState, team: Uuid) -> Result<Option<crate::ai::Target>, DbErr> {
+pub async fn key_of(
+    app: &AppState,
+    team: Uuid,
+) -> Result<Option<crate::services::ai::Target>, DbErr> {
     let row = app
         .db
         .query_one_raw(stmt(
@@ -110,7 +113,7 @@ pub async fn key_of(app: &AppState, team: Uuid) -> Result<Option<crate::ai::Targ
         .decrypt(&sealed)
         .and_then(|b| String::from_utf8(b).ok())
         .ok_or_else(|| DbErr::Custom("ai key not readable".into()))?;
-    Ok(Some(crate::ai::Target {
+    Ok(Some(crate::services::ai::Target {
         provider,
         key,
         base_url,
@@ -276,7 +279,7 @@ pub async fn test(
         Err(e) => return internal(e, "ai key read"),
     };
     let cap = [(format!("ai-key-test:team:{}", t.team.id), TESTS_PER_DAY)];
-    match crate::rate_limit::daily_reserve(&app.db, &cap).await {
+    match crate::services::rate_limit::daily_reserve(&app.db, &cap).await {
         Ok(Some(_)) => {}
         Ok(None) => return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
         Err(e) => return internal(e, "ai key test cap"),

@@ -14,11 +14,20 @@ use std::{
 
 use app::{
     config::Config,
-    connect, inbox, linkedin_inbox, meta_inbox,
+    connect,
     models::{magic_links, social_accounts},
     state::AppState,
-    threads_inbox, youtube_inbox,
 };
+
+use app::services::inbox;
+
+use app::services::linkedin_inbox;
+
+use app::services::meta_inbox;
+
+use app::services::threads_inbox;
+
+use app::services::youtube_inbox;
 use axum::{
     body::Bytes,
     extract::State,
@@ -205,7 +214,7 @@ impl Env {
             parent: Some(root.to_owned()),
             root: (Some(root.to_owned()), None),
             convo_id: None,
-            author: app::connectors::bluesky::Author {
+            author: app::services::connectors::bluesky::Author {
                 did: format!("who-{id}"),
                 ..Default::default()
             },

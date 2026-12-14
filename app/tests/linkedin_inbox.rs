@@ -7,11 +7,13 @@ use std::sync::{Arc, Mutex};
 use app::{
     config::Config,
     connect,
-    connectors::{bluesky::InboxError, linkedin::LinkedIn},
-    linkedin_inbox,
     models::{inbox_items, magic_links, social_accounts},
     state::AppState,
 };
+
+use app::services::connectors::{bluesky::InboxError, linkedin::LinkedIn};
+
+use app::services::linkedin_inbox;
 use axum::{
     body::Bytes,
     extract::State,

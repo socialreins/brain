@@ -6,9 +6,11 @@ use std::sync::{
     Arc, Mutex,
 };
 
-use app::{
-    config::Config, connect, connectors::x::X, models::magic_links, state::AppState, x_inbox,
-};
+use app::{config::Config, connect, models::magic_links, state::AppState};
+
+use app::services::connectors::x::X;
+
+use app::services::x_inbox;
 use axum::{
     body::Bytes,
     extract::State,
@@ -352,7 +354,7 @@ impl Env {
             .await
     }
     async fn credits(&self) -> i64 {
-        app::billing::balance(&self.db, self.team, app::billing::Kind::X)
+        app::services::billing::balance(&self.db, self.team, app::services::billing::Kind::X)
             .await
             .unwrap()
     }
@@ -756,9 +758,16 @@ async fn an_account_without_the_scopes_is_told_to_reconnect() {
 #[serial]
 async fn with_billing_replies_and_reads_spend_team_credits() {
     let e = env(ALL, true).await;
-    app::billing::grant(&e.db, e.team, app::billing::Kind::X, 3, "test", Some("g"))
-        .await
-        .unwrap();
+    app::services::billing::grant(
+        &e.db,
+        e.team,
+        app::services::billing::Kind::X,
+        3,
+        "test",
+        Some("g"),
+    )
+    .await
+    .unwrap();
     e.put(json!({"enabled": true})).await.assert_status_ok();
     // Billing on without a live plan: nothing is read.
     e.tick().await;
@@ -993,7 +1002,7 @@ impl Env {
             .await
             .unwrap()
             .unwrap();
-        app::automations::run(&self.state, &account, &item)
+        app::services::automations::run(&self.state, &account, &item)
             .await
             .unwrap();
         item.id
@@ -1213,7 +1222,7 @@ async fn a_pause_ends_waiting_flows_and_a_cooldown_holds_a_flow() {
     pause(true).await;
     e.sql("UPDATE automation_runs SET resume_at = now() - interval '1 minute' WHERE status = 'waiting'")
         .await;
-    app::automations::resume_due(&e.state, app::automations::ROUND)
+    app::services::automations::resume_due(&e.state, app::services::automations::ROUND)
         .await
         .unwrap();
     assert_eq!(
@@ -1472,9 +1481,16 @@ async fn a_used_up_budget_or_no_credits_stop_automations_with_their_own_reason()
     );
     assert_eq!(e.mock.seen("POST", "/2/tweets").len(), 0);
     // A credit pays for the send and the write counts against the account's budget.
-    app::billing::grant(&e.db, e.team, app::billing::Kind::X, 20, "test", Some("t1"))
-        .await
-        .unwrap();
+    app::services::billing::grant(
+        &e.db,
+        e.team,
+        app::services::billing::Kind::X,
+        20,
+        "test",
+        Some("t1"),
+    )
+    .await
+    .unwrap();
     e.arrive(&who(), "hello").await;
     assert_eq!(e.mock.seen("POST", "/2/tweets").len(), 1);
     let spent = || async {

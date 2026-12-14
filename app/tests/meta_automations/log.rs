@@ -1,5 +1,5 @@
 //! The run log: why runs were skipped, counted, and a retry that can never send twice.
-use app::automations;
+use app::services::automations;
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 

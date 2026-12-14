@@ -33,11 +33,11 @@ use crate::http::handlers::{
     teams::InTeam,
     waitlist::{error, Error},
 };
+use crate::services::ai;
+use crate::services::automations::{self as rules, Action, AiAccess, Conditions};
+use crate::services::inbox::{self, Via};
 use crate::services::numbered::{ItemId, ID_PARAM};
 use crate::{
-    ai,
-    automations::{self as rules, Action, AiAccess, Conditions},
-    inbox::{self, Via},
     models::{automations, inbox_items, inbox_replies, posts, social_accounts},
     state::AppState,
 };
@@ -232,8 +232,12 @@ async fn answer(app: &AppState, t: &InTeam) -> Result<AiSettings, DbErr> {
     let usage = if r.source == "ours" && !app.billing_enabled {
         let now = Utc::now();
         let bucket = rules::ai_cap_bucket(t.team.id);
-        let used = crate::rate_limit::count_since(&app.db, &bucket, (now - Duration::days(1), now))
-            .await?;
+        let used = crate::services::rate_limit::count_since(
+            &app.db,
+            &bucket,
+            (now - Duration::days(1), now),
+        )
+        .await?;
         Some(Usage {
             used,
             cap: app.ai.cap(),
@@ -576,10 +580,16 @@ async fn dm_refusal(
         "youtube" => Some("youtube_no_dm"),
         "linkedin" => Some("linkedin_no_dm"),
         "bluesky" if !account.dm_access => Some("no_dm_access"),
-        "x" if !crate::connectors::x::inbox::Granted::of(account.meta["scope"].as_str()).dms => {
+        "x" if !crate::services::connectors::x::inbox::Granted::of(
+            account.meta["scope"].as_str(),
+        )
+        .dms =>
+        {
             Some("x_reconnect_required")
         }
-        "facebook" | "instagram" => crate::meta_inbox::dm_refusal(app, account, item).await?,
+        "facebook" | "instagram" => {
+            crate::services::meta_inbox::dm_refusal(app, account, item).await?
+        }
         "bluesky" | "x" => None,
         _ => Some("unsupported_platform"),
     };

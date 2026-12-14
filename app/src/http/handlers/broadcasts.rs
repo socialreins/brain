@@ -1,5 +1,5 @@
 //! Broadcasts of the current team: one DM to every reachable contact with a tag
-//! (`crate::broadcasts`). Members list and read them; owners and admins write, preview, send,
+//! (`crate::services::broadcasts`). Members list and read them; owners and admins write, preview, send,
 //! cancel and read recipients. Like contacts, these routes take a session only.
 use crate::bridge::{Old, OldBody};
 use axum::{
@@ -20,13 +20,11 @@ use crate::http::handlers::{
     teams::InTeam,
     waitlist::{error, Error},
 };
+use crate::services::automations::MAX_NAME_CHARS;
+use crate::services::broadcasts::{self, Preview, Resume, Start};
+use crate::services::inbox;
 use crate::services::numbered::{BroadcastId, ID_PARAM};
-use crate::{
-    automations::MAX_NAME_CHARS,
-    broadcasts::{self, Preview, Resume, Start},
-    inbox,
-    state::AppState,
-};
+use crate::state::AppState;
 
 const MAX_NAME: usize = 80;
 const MAX_TEXT: usize = 1000;

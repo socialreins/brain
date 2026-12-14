@@ -14,10 +14,11 @@ use laravel::prelude::*;
 use serde::Deserialize;
 use utoipa::ToSchema;
 
-use crate::{
-    bridge::Old, http::handlers::waitlist::Error, http::reply::error, media::ImageFail,
-    rate_limit::ClientIp, state::AppState,
-};
+use crate::{bridge::Old, http::handlers::waitlist::Error, http::reply::error, state::AppState};
+
+use crate::services::media::ImageFail;
+
+use crate::services::rate_limit::ClientIp;
 
 /// Longest URL served: brain's own media links and the author's share links stay under it.
 const MAX_URL_CHARS: usize = 2048;

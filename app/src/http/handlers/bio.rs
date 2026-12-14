@@ -24,7 +24,8 @@ use crate::http::handlers::{
     teams::InTeam,
     waitlist::{error, Error},
 };
-use crate::{rate_limit::ClientIp, state::AppState};
+use crate::services::rate_limit::ClientIp;
+use crate::state::AppState;
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()

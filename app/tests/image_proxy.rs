@@ -6,7 +6,11 @@ use std::sync::{
     Arc, Mutex,
 };
 
-use app::{config::Config, connect, media::Media, rate_limit::RateLimiter, state::AppState};
+use app::{config::Config, connect, state::AppState};
+
+use app::services::media::Media;
+
+use app::services::rate_limit::RateLimiter;
 use axum::{
     body::Body,
     extract::State,

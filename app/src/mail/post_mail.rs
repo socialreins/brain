@@ -14,7 +14,9 @@
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
 use uuid::Uuid;
 
-use crate::{rate_limit, state::AppState};
+use crate::state::AppState;
+
+use crate::services::rate_limit;
 
 /// Notices a team is mailed a day.
 pub const PER_DAY: i64 = 10;
@@ -98,7 +100,7 @@ pub async fn queue_awaiting(db: &impl ConnectionTrait, post: Uuid) -> Result<(),
         vec![post.into(), Kind::Awaiting.as_str().into()],
     );
     db.execute_raw(stmt).await?;
-    crate::chat::queue_approval(db, post, None).await;
+    crate::services::chat::queue_approval(db, post, None).await;
     Ok(())
 }
 
@@ -129,7 +131,7 @@ pub async fn queue_decision(
         ],
     );
     db.execute_raw(stmt).await?;
-    crate::chat::queue_approval(db, post, Some((approve, by, note))).await;
+    crate::services::chat::queue_approval(db, post, Some((approve, by, note))).await;
     Ok(())
 }
 

@@ -7,10 +7,11 @@ use std::sync::{
     Arc, Mutex,
 };
 
-use app::{
-    config::Config, connect, connectors::youtube::YouTube, models::magic_links, state::AppState,
-    youtube_inbox,
-};
+use app::{config::Config, connect, models::magic_links, state::AppState};
+
+use app::services::connectors::youtube::YouTube;
+
+use app::services::youtube_inbox;
 use axum::{
     body::Bytes,
     extract::State,

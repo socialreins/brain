@@ -18,12 +18,9 @@ use uuid::Uuid;
 
 use crate::http::handlers::connections::save_account;
 use crate::http::handlers::{teams::InTeam, waitlist::Reply};
+use crate::services::connectors::{bluesky::PostError, youtube::Token};
 use crate::services::oauth::{self, Callback};
-use crate::{
-    connectors::{bluesky::PostError, youtube::Token},
-    models::social_accounts,
-    state::AppState,
-};
+use crate::{models::social_accounts, state::AppState};
 
 const PROVIDER: &str = "youtube";
 /// An access token with less than this left is renewed before a call: more than the longest
@@ -98,7 +95,7 @@ pub async fn fresh_token(
 async fn fetch(
     app: &AppState,
     code: &str,
-) -> Result<(Token, String, crate::connectors::youtube::Channel), &'static str> {
+) -> Result<(Token, String, crate::services::connectors::youtube::Channel), &'static str> {
     let exchanged = app
         .youtube
         .exchange(code, &oauth::redirect_uri(app, PROVIDER))
@@ -196,7 +193,7 @@ pub async fn callback(
         social_accounts::Column::UpdatedAt,
     ];
     if let Err(e) = save_account(&app, (team_id, new_id), row, refresh).await {
-        if crate::billing::is_account_limit(&e) {
+        if crate::services::billing::is_account_limit(&e) {
             return fail("plan_limit");
         }
         tracing::error!(error = %e, "youtube account save failed");

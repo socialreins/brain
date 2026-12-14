@@ -1,5 +1,5 @@
 //! RSS and Atom feeds of a team (`/v1/feeds`): each posts its new items to the platforms of one
-//! social set (`crate::feeds`). A feed posts on its own, so only owners, admins and full tokens
+//! social set (`crate::services::feeds`). A feed posts on its own, so only owners, admins and full tokens
 //! write them; every member and a read-only token read. A set token sees and writes its own
 //! set's feeds only. Creates take a per-team advisory lock, so the cap holds.
 use crate::bridge::{Old, OldBody};
@@ -27,10 +27,10 @@ use crate::http::handlers::{
     idempotency::IDEMPOTENCY,
     waitlist::{error, Error},
 };
+use crate::services::feeds::{self as reader, Item};
+use crate::services::publish;
 use crate::{
-    feeds::{self as reader, Item},
     models::{feeds, social_sets},
-    publish,
     state::AppState,
 };
 

@@ -16,7 +16,8 @@ use serde_json::Value;
 
 use crate::http::handlers::auth::internal;
 use crate::http::handlers::waitlist::error;
-use crate::{state::AppState, threads_inbox};
+use crate::services::threads_inbox;
+use crate::state::AppState;
 
 /// Largest delivery taken.
 pub(crate) const MAX_BODY_BYTES: usize = 256 * 1024;

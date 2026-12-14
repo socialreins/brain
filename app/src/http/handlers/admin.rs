@@ -23,15 +23,11 @@ use uuid::Uuid;
 
 use crate::http::handlers::auth::{internal, signup_rules, Body, CurrentUser, FromWeb};
 use crate::http::handlers::waitlist::{error, is_admin, like, AdminSignup, Error, Reply};
-use crate::{
-    admins::{RemoveError, Source},
-    config::signup_entry,
-    models::waitlist_signups,
-    provider_apps::{Input, SaveError, Status},
-    rate_limit::{daily_refund, daily_reserve},
-    settings::{self, SaveError as SettingsError},
-    state::AppState,
-};
+use crate::services::admins::{RemoveError, Source};
+use crate::services::provider_apps::{Input, SaveError, Status};
+use crate::services::rate_limit::{daily_refund, daily_reserve};
+use crate::services::settings::{self, SaveError as SettingsError};
+use crate::{config::signup_entry, models::waitlist_signups, state::AppState};
 
 const DEFAULT_LIMIT: u64 = 50;
 const MAX_LIMIT: u64 = 200;
@@ -1030,8 +1026,8 @@ pub async fn grant_credits(
         return reply(StatusCode::FORBIDDEN, "reauth_required");
     }
     let kind = match body.kind.as_str() {
-        "x" => crate::billing::Kind::X,
-        "ai" => crate::billing::Kind::Ai,
+        "x" => crate::services::billing::Kind::X,
+        "ai" => crate::services::billing::Kind::Ai,
         _ => return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_credits"),
     };
     if !(1..=1_000_000).contains(&body.amount) {
@@ -1047,8 +1043,9 @@ pub async fn grant_credits(
         Err(e) => return internal(e, "credit grant"),
     }
     let granted = async {
-        crate::billing::grant(&app.db, id, kind, body.amount, "admin grant", None).await?;
-        crate::billing::balance(&app.db, id, kind).await
+        crate::services::billing::grant(&app.db, id, kind, body.amount, "admin grant", None)
+            .await?;
+        crate::services::billing::balance(&app.db, id, kind).await
     };
     match granted.await {
         Ok(balance) => (StatusCode::CREATED, Json(CreditsGranted { balance })).into_response(),
@@ -1209,9 +1206,9 @@ fn social_app(app: &AppState, s: Status) -> SocialApp {
     SocialApp {
         provider: s.network.key.into(),
         name: s.network.name.into(),
-        configured: s.source != crate::provider_apps::Source::None,
+        configured: s.source != crate::services::provider_apps::Source::None,
         source: s.source.as_str().into(),
-        has_secret: s.source != crate::provider_apps::Source::None,
+        has_secret: s.source != crate::services::provider_apps::Source::None,
         client_id: s.client_id,
         id_label: s.network.id_label.into(),
         secret_label: s.network.secret_label.into(),
@@ -1701,7 +1698,7 @@ pub async fn test_storage(
         Ok(None) => (app.media.store.clone(), "disk"),
         Err(code) => return reply(StatusCode::UNPROCESSABLE_ENTITY, code),
     };
-    match crate::media::probe_store(store.as_ref()).await {
+    match crate::services::media::probe_store(store.as_ref()).await {
         Ok(()) => Json(StorageChecked {
             ok: true,
             provider: provider.to_owned(),

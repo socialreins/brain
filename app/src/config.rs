@@ -7,15 +7,16 @@ use webauthn_rs::{prelude::Url, Webauthn, WebauthnBuilder};
 
 use socialreins_core::crypto::Cipher;
 
-use crate::{
-    connectors::{
-        bluesky::Bluesky, google::Google, linkedin::LinkedIn, mastodon::Mastodon, meta,
-        pinterest::Pinterest, threads::Threads, tiktok::TikTok, x::X, youtube::YouTube,
-    },
-    mail::Mailer,
-    media::Media,
-    turnstile::Turnstile,
+use crate::mail::Mailer;
+
+use crate::services::connectors::{
+    bluesky::Bluesky, google::Google, linkedin::LinkedIn, mastodon::Mastodon, meta,
+    pinterest::Pinterest, threads::Threads, tiktok::TikTok, x::X, youtube::YouTube,
 };
+
+use crate::services::media::Media;
+
+use crate::services::turnstile::Turnstile;
 
 /// `TEAM_STORAGE_BYTES`'s default: the uploads a team keeps, 5 GiB.
 const DEFAULT_TEAM_STORAGE_BYTES: i64 = 5 << 30;
@@ -147,7 +148,7 @@ pub struct Config {
     /// Telegram: no app of ours. A team connects a chat with its own bot's token, which is
     /// stored sealed on the account. `TELEGRAM_API_URL` (default `https://api.telegram.org`)
     /// names another Bot API, such as a local Bot API server.
-    pub telegram: crate::connectors::telegram::Telegram,
+    pub telegram: crate::services::connectors::telegram::Telegram,
     /// `PINTEREST_APP_ID` and `PINTEREST_APP_SECRET`: connecting Pinterest accounts, with the
     /// redirect URI `{BRAIN_URL}/connect/pinterest/callback`. Renewing a token needs them too;
     /// posting with a live one does not.
@@ -168,10 +169,10 @@ pub struct Config {
     /// `STRIPE_PRICE_AUTOMATION` with their `_YEARLY` twins, and `STRIPE_PRICE_X100`,
     /// `STRIPE_PRICE_X500` (credit packs): Cloud checkout, the customer portal and `POST /webhooks/stripe`.
     /// Needed only with `BILLING_ENABLED`.
-    pub stripe: crate::stripe::Stripe,
+    pub stripe: crate::services::stripe::Stripe,
     /// `ANTHROPIC_API_KEY`: our key for AI steps in automations when a team has none of its
     /// own. On Cloud each such reply costs 1 `ai` credit; unset, only teams with a key get them.
-    pub ai: crate::ai::Ai,
+    pub ai: crate::services::ai::Ai,
 }
 
 impl Config {
@@ -298,7 +299,7 @@ impl Config {
             signup_domains: signup_domains(var("SIGNUP_DOMAINS"))?,
             mailer,
             resend_endpoint: crate::mail::RESEND_API.into(),
-            settings_env: crate::settings::DEFS
+            settings_env: crate::services::settings::DEFS
                 .iter()
                 .filter_map(|d| var(d.env).map(|v| (d.key.to_owned(), v.trim().to_owned())))
                 .collect(),
@@ -336,10 +337,10 @@ impl Config {
                 youtube
             },
             x: X::new(var("X_CLIENT_ID").zip(var("X_CLIENT_SECRET")))?,
-            telegram: crate::connectors::telegram::Telegram::new(&base_url(
+            telegram: crate::services::connectors::telegram::Telegram::new(&base_url(
                 "TELEGRAM_API_URL",
                 var("TELEGRAM_API_URL"),
-                crate::connectors::telegram::API_URL,
+                crate::services::connectors::telegram::API_URL,
             )?)?,
             tiktok: TikTok::new(var("TIKTOK_CLIENT_KEY").zip(var("TIKTOK_CLIENT_SECRET")))?,
             pinterest: Pinterest::new(var("PINTEREST_APP_ID").zip(var("PINTEREST_APP_SECRET")))?,
@@ -353,7 +354,7 @@ impl Config {
                 meta.human_agent = var("META_HUMAN_AGENT").is_some_and(|v| v == "true");
                 meta
             },
-            stripe: crate::stripe::Stripe::new(
+            stripe: crate::services::stripe::Stripe::new(
                 var("STRIPE_SECRET_KEY"),
                 var("STRIPE_WEBHOOK_SECRET"),
                 [
@@ -372,7 +373,7 @@ impl Config {
                 var("STRIPE_PRICE_AGENCY_YEARLY"),
             )?,
             ai: {
-                let mut ai = crate::ai::Ai::new(var("ANTHROPIC_API_KEY"))?;
+                let mut ai = crate::services::ai::Ai::new(var("ANTHROPIC_API_KEY"))?;
                 ai.daily_cap = ai_daily_cap(var("AI_DAILY_CAP"))?;
                 ai
             },
@@ -461,7 +462,7 @@ fn admin_emails(raw: Option<String>) -> Result<Vec<String>, String> {
 /// `PUBLISH_DRAIN_SECONDS`: 10 to 3000, default 120 (`publish::DRAIN`).
 fn publish_drain(value: Option<String>) -> Result<u64, String> {
     match value.map(|v| v.trim().parse::<u64>()) {
-        None => Ok(crate::publish::DRAIN.as_secs()),
+        None => Ok(crate::services::publish::DRAIN.as_secs()),
         Some(Ok(n)) if (10..=3000).contains(&n) => Ok(n),
         Some(_) => Err("PUBLISH_DRAIN_SECONDS: a number from 10 to 3000".into()),
     }
@@ -473,7 +474,7 @@ fn publish_drain(value: Option<String>) -> Result<u64, String> {
 fn drain_warning(drain: u64, railway: u64) -> Option<&'static str> {
     if railway <= drain {
         Some("RAILWAY_DEPLOYMENT_DRAINING_SECONDS is not above PUBLISH_DRAIN_SECONDS: a deploy kills brain before the posts it is publishing finish, and they fail as may have posted")
-    } else if drain < crate::publish::STUCK_MINUTES as u64 * 60 {
+    } else if drain < crate::services::publish::STUCK_MINUTES as u64 * 60 {
         Some("PUBLISH_DRAIN_SECONDS is under publish::STUCK_MINUTES: a deploy can cut a long upload, which then fails as may have posted")
     } else {
         None
@@ -519,7 +520,7 @@ fn timeout_seconds(value: Option<String>, name: &str, default: u64) -> Result<u6
 /// `MEDIA_MAX_BYTES`: the largest video stored, in bytes. Default and most: 1 GiB
 /// (`media::MAX_BYTES`), which saving a post checks against whatever this says.
 fn media_max_bytes(value: Option<String>) -> Result<usize, String> {
-    let max = crate::media::MAX_BYTES;
+    let max = crate::services::media::MAX_BYTES;
     match value.map(|v| v.trim().parse::<usize>()) {
         None => Ok(max),
         Some(Ok(n)) if (1..=max).contains(&n) => Ok(n),
@@ -548,7 +549,7 @@ fn team_storage_bytes(value: Option<String>) -> Result<i64, String> {
 /// answering comments, 0 to 10,000 (default 4,000 of Google's 10,000 a day).
 fn inbox_units(value: Option<String>) -> Result<i64, String> {
     match value.map(|v| v.trim().parse::<i64>()) {
-        None => Ok(crate::connectors::youtube::DEFAULT_INBOX_UNITS),
+        None => Ok(crate::services::connectors::youtube::DEFAULT_INBOX_UNITS),
         Some(Ok(n)) if (0..=10_000).contains(&n) => Ok(n),
         Some(_) => Err("YOUTUBE_INBOX_UNITS: a number of units from 0 to 10000".into()),
     }
@@ -558,7 +559,7 @@ fn inbox_units(value: Option<String>) -> Result<i64, String> {
 /// (default 200, 0 for none: a self-hoster paying for their own key may want that).
 fn ai_daily_cap(value: Option<String>) -> Result<i64, String> {
     match value.map(|v| v.trim().parse::<i64>()) {
-        None => Ok(crate::ai::DEFAULT_DAILY_CAP),
+        None => Ok(crate::services::ai::DEFAULT_DAILY_CAP),
         Some(Ok(n)) if (0..=100_000).contains(&n) => Ok(n),
         Some(_) => Err("AI_DAILY_CAP: a number of calls from 0 to 100000".into()),
     }
@@ -580,14 +581,14 @@ fn media_store(var: impl Fn(&str) -> Option<String>) -> Result<Arc<dyn ObjectSto
     .map(&var);
     match s3 {
         [Some(bucket), Some(endpoint), Some(key_id), Some(secret)] => s3_store(
-            &crate::settings::S3Params {
+            &crate::services::settings::S3Params {
                 bucket,
                 endpoint,
                 key_id,
                 secret,
                 region: var("S3_REGION").unwrap_or_else(|| "auto".into()),
             },
-            crate::media::STORE_TIMEOUT,
+            crate::services::media::STORE_TIMEOUT,
             None,
         ),
         [None, None, None, None] => {
@@ -608,7 +609,7 @@ fn media_store(var: impl Fn(&str) -> Option<String>) -> Result<Arc<dyn ObjectSto
 /// An S3-compatible bucket as media storage. A request, and its retries, may take `timeout`
 /// (`None` retries as many times as object_store's default, `Some(n)` stops after `n`).
 pub fn s3_store(
-    p: &crate::settings::S3Params,
+    p: &crate::services::settings::S3Params,
     timeout: std::time::Duration,
     max_retries: Option<usize>,
 ) -> Result<Arc<dyn ObjectStore>, String> {
@@ -696,7 +697,7 @@ mod tests {
 
     #[test]
     fn a_drain_shorter_than_the_longest_publish_or_railways_grace_is_warned() {
-        let full = crate::publish::STUCK_MINUTES as u64 * 60;
+        let full = crate::services::publish::STUCK_MINUTES as u64 * 60;
         assert_eq!(super::drain_warning(full, full + 60), None);
         assert!(super::drain_warning(full, 0)
             .unwrap()

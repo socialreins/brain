@@ -1,4 +1,46 @@
-//! Services: what the handlers call for the work that is not about a request (short numbers, the OAuth
-//! callback shared by the connectors).
+//! Services: the work the handlers, jobs and mails call, one module a feature (publishing, the
+//! inbox and its networks, automations, billing, media), and `connectors/`, one client a network.
+pub mod account_archive;
+pub mod admins;
+pub mod ai;
+pub mod automation_effects;
+pub mod automation_misses;
+pub mod automations;
+pub mod billing;
+pub mod bluesky_actions;
+pub mod broadcasts;
+pub mod chat;
+pub mod connectors;
+pub mod dry_run;
+pub mod error_tracking;
+pub mod feeds;
+pub mod inbox;
+pub mod linkedin_inbox;
+pub mod media;
+pub mod meta_inbox;
+pub mod meta_rules;
+pub mod metrics;
+pub mod newsletters;
 pub mod numbered;
 pub mod oauth;
+pub mod pictures;
+pub mod playlists;
+pub mod post_events;
+pub mod provider_apps;
+pub mod publish;
+pub mod rate_limit;
+pub mod repeat;
+pub mod reply_learning;
+pub mod reply_rules;
+pub mod settings;
+pub mod short_links;
+pub mod stripe;
+pub mod stripe_check;
+pub mod telegram_inbox;
+pub mod threads_inbox;
+pub mod turnstile;
+pub mod utm;
+pub mod webhooks;
+pub mod x_automation;
+pub mod x_inbox;
+pub mod youtube_inbox;

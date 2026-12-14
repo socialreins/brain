@@ -1,4 +1,4 @@
-//! Automations of the current team: trigger, conditions and actions (see `crate::automations`).
+//! Automations of the current team: trigger, conditions and actions (see `crate::services::automations`).
 //! Members read them and their runs; owners and admins create, change, switch and delete them,
 //! as with inboxes and sets.
 use crate::bridge::{Old, OldBody};
@@ -23,15 +23,15 @@ use crate::http::handlers::{
     teams::InTeam,
     waitlist::{error, Error},
 };
+use crate::services::automation_misses::{self, Miss, Verdict};
+use crate::services::automations::{self as rules, Action, ActionResult, Conditions, Step};
+use crate::services::dry_run::{self, Outcome, Sample};
+use crate::services::inbox;
 use crate::services::numbered::{self, AutomationId, ItemId, RunId, ID_PARAM};
+use crate::services::x_automation;
 use crate::{
-    automation_misses::{self, Miss, Verdict},
-    automations::{self as rules, Action, ActionResult, Conditions, Step},
-    dry_run::{self, Outcome, Sample},
-    inbox,
     models::{automation_runs, automations, inbox_items, social_accounts, team_user, teams},
     state::AppState,
-    x_automation,
 };
 
 /// Most automations one team holds.
@@ -464,10 +464,10 @@ async fn scope_limits(
         .iter()
         .filter(|(p, _)| p == "linkedin")
         .filter_map(|(_, meta)| {
-            linkedin_on.map(|on| crate::linkedin_inbox::capability_of(on, meta))
+            linkedin_on.map(|on| crate::services::linkedin_inbox::capability_of(on, meta))
         })
-        .find(|c| *c != crate::linkedin_inbox::Capability::Ready);
-    Ok(blocked.map(crate::linkedin_inbox::Capability::code))
+        .find(|c| *c != crate::services::linkedin_inbox::Capability::Ready);
+    Ok(blocked.map(crate::services::linkedin_inbox::Capability::code))
 }
 
 /// Run counts by status and the last run, per automation of the team (or of `only` that one).
@@ -1059,7 +1059,7 @@ pub async fn test(
             + usize::from(!input.conditions.sentiment.is_empty());
         let bucket = (dry_run::quota_bucket(t.team.id), dry_run::TESTS_PER_DAY);
         let caps = vec![bucket; 1 + ai];
-        if crate::rate_limit::daily_reserve(&app.db, &caps)
+        if crate::services::rate_limit::daily_reserve(&app.db, &caps)
             .await?
             .is_none()
         {
@@ -1243,7 +1243,7 @@ pub async fn linkedin(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>
             accounts: rows
                 .iter()
                 .map(|a| {
-                    let c = crate::linkedin_inbox::capability(&app, a);
+                    let c = crate::services::linkedin_inbox::capability(&app, a);
                     LinkedInAccount {
                         id: a.id,
                         status: c.code().into(),

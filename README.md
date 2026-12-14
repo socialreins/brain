@@ -646,7 +646,7 @@ Threads ones.
 
 A LinkedIn post (3000 characters, up to 20 JPEG, PNG or GIF images, one MP4 video, or one PDF; no
 threads) goes out with the Posts API (`POST /rest/posts`, `LinkedIn-Version` `202610`, see
-`connectors/linkedin.rs`): text only, one image as `content.media`, several as
+`services/connectors/linkedin.rs`): text only, one image as `content.media`, several as
 `content.multiImage`, a video or a document as `content.media`. Images go through `POST /rest/images?action=
 initializeUpload` and a `PUT` of the bytes; a video through the Videos API (initialize, a `PUT`
 per part, finalize, poll until `AVAILABLE`). The text is escaped for LinkedIn's "little" format
@@ -915,7 +915,7 @@ and the commit, the new refresh token is lost and the account asks for a reconne
 
 An X post (280 weighted characters, up to 4 JPEG, PNG or WebP images, or one GIF, or one MP4 or
 MOV video, not a mix; threads of up to 25 follow-up posts) goes out with API v2
-(`connectors/x.rs`). Length is counted the X way (`socialreins_core::post::x_weight`): most
+(`services/connectors/x.rs`). Length is counted the X way (`socialreins_core::post::x_weight`): most
 Latin, Greek and Cyrillic characters count 1, CJK and emoji 2, every link 23. The count is
 conservative: a bare domain counts as a link even where X would not, so a post may be refused
 (`too_long`) that X would take, never the reverse. A text over 280 is held to an account's plan: the
@@ -1002,7 +1002,7 @@ looked up after. Both fetch media from brain's `/media/` link, take no thread pa
 (`thread_not_supported`), and come down with `DELETE /{id}` on the Page token. One post may take
 up to 7 minutes.
 
-Meta's inbox (`POST /webhooks/meta`, `app/src/meta_inbox.rs`): Facebook Page comments (`feed`,
+Meta's inbox (`POST /webhooks/meta`, `app/src/services/meta_inbox.rs`): Facebook Page comments (`feed`,
 `item=comment`, `verb=add`, replies to comments included) and Messenger messages
 (`entry.messaging`), and Instagram `comments` and `messages`, are stored in `inbox_items` for
 every connected account named by the entry (a Page id for `facebook`, the Instagram account id
@@ -1039,7 +1039,7 @@ Permissions: `pages_manage_metadata` (subscribe), `pages_read_user_content` and
 `pages_messaging` (Messenger messages and private replies), `instagram_manage_comments`
 (Instagram comments and replies), `instagram_manage_messages` (Instagram messages).
 
-Threads' inbox (`app/src/threads_inbox.rs`): replies to a connected profile's posts (`comment`) and
+Threads' inbox (`app/src/services/threads_inbox.rs`): replies to a connected profile's posts (`comment`) and
 public posts that tag it (`mention`) are polled into `inbox_items` (unique on the account and the
 reply's id), since Threads delivers webhooks only to an approved app. A fast pass every 5 minutes
 reads the last 2 days of the profile's posts that have replies (`/{user}/threads`, then

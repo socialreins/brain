@@ -1,5 +1,5 @@
 //! The learning run and learned lines for AI replies (decision 0037 in ArchBoss, step 3).
-//! `crate::reply_learning` has the parts with no database (the evidence, the prompt, how an
+//! `crate::services::reply_learning` has the parts with no database (the evidence, the prompt, how an
 //! answer becomes changes, the cost); this module has the tables, the run, the schedule and
 //! the endpoints.
 //!
@@ -59,20 +59,17 @@ use crate::http::handlers::{
     teams::InTeam,
     waitlist::{error, Error},
 };
-use crate::{
-    automations::{ai_pay_as, ai_refund, AiAccess},
-    billing::{self, Limit},
-    rate_limit::RateLimiter,
-    reply_learning::{
-        cost, decide, line_ok, parse, prompt, Ask, Changes, Edited, Evidence, EvidenceCounts,
-        Existing, LearningCost, Picked, Plan, Typed, Verdict, MAX_NOTES, MAX_PICKS, MAX_REPLIES,
-        RUN_COST_CAP,
-    },
-    reply_rules::{
-        combine, Layer, Learned, Level, Rule, MAX_LEARNED, MAX_LEARNED_CHARS, MAX_RULES,
-    },
-    state::AppState,
+use crate::services::automations::{ai_pay_as, ai_refund, AiAccess};
+use crate::services::billing::{self, Limit};
+use crate::services::rate_limit::RateLimiter;
+use crate::services::reply_learning::{
+    cost, decide, line_ok, parse, prompt, Ask, Changes, Edited, Evidence, EvidenceCounts, Existing,
+    LearningCost, Picked, Plan, Typed, Verdict, MAX_NOTES, MAX_PICKS, MAX_REPLIES, RUN_COST_CAP,
 };
+use crate::services::reply_rules::{
+    combine, Layer, Learned, Level, Rule, MAX_LEARNED, MAX_LEARNED_CHARS, MAX_RULES,
+};
+use crate::state::AppState;
 
 /// What a team may pick, in the order shown.
 pub const SCHEDULES: [&str; 3] = ["off", "weekly", "daily"];
@@ -716,7 +713,7 @@ async fn apply(
         if done.rows_affected() == 1 {
             changes
                 .reworded
-                .push(crate::reply_learning::Reworded { from, to });
+                .push(crate::services::reply_learning::Reworded { from, to });
         }
     }
     // A line marked right stayed: its word is used up, and the next run may look at it again.

@@ -332,7 +332,7 @@ pub async fn destroy(
             .col_expr(posts::Column::Status, "failed".into())
             .col_expr(
                 posts::Column::Error,
-                Some(crate::publish::SET_DELETED.to_owned()).into(),
+                Some(crate::services::publish::SET_DELETED.to_owned()).into(),
             )
             .col_expr(
                 posts::Column::Repeat,

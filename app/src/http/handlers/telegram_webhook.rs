@@ -18,7 +18,8 @@ use uuid::Uuid;
 
 use crate::http::handlers::auth::internal;
 use crate::http::handlers::waitlist::error;
-use crate::{models::social_accounts, state::AppState, telegram_inbox};
+use crate::services::telegram_inbox;
+use crate::{models::social_accounts, state::AppState};
 
 /// Largest delivery taken: Telegram sends one update, and a message is at most 4096 characters.
 pub(crate) const MAX_BODY_BYTES: usize = 128 * 1024;

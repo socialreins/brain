@@ -2,7 +2,11 @@ use std::{process::ExitCode, time::Duration};
 
 use axum::Router;
 
-use crate::{config::Config, connect_when_ready, error_tracking, mail, publish, state::AppState};
+use crate::{config::Config, connect_when_ready, mail, state::AppState};
+
+use crate::services::error_tracking;
+
+use crate::services::publish;
 
 use crate::jobs::reply_jobs;
 

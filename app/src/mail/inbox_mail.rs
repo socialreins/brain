@@ -23,7 +23,9 @@ use chrono::{DateTime, NaiveDate, Timelike, Utc};
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
 use uuid::Uuid;
 
-use crate::{rate_limit, state::AppState};
+use crate::state::AppState;
+
+use crate::services::rate_limit;
 
 /// How many more times a notice is tried after a round where no recipient got it.
 pub const RETRIES: i32 = 5;
@@ -411,7 +413,7 @@ async fn send_digest(app: &AppState, queued: Digest) -> Result<(), DbErr> {
         .iter()
         .map(|(platform, text, _)| serde_json::json!({"platform": platform.to_lowercase(), "text": text}))
         .collect();
-    if let Err(e) = crate::chat::queue(
+    if let Err(e) = crate::services::chat::queue(
         &app.db,
         team,
         "inbox_digest",

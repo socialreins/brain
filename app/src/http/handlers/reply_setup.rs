@@ -46,15 +46,12 @@ use crate::http::handlers::{
     teams::InTeam,
     waitlist::{error, Error},
 };
-use crate::{
-    ai,
-    models::inbox_items,
-    reply_rules::{
-        combine, recognise, Check, Kind, Languages, Layer, Learned, Level, Rule, Saved,
-        LANGUAGE_NAMES, MAX_INSTRUCTIONS_CHARS, MAX_RULES, MAX_RULE_CHARS,
-    },
-    state::AppState,
+use crate::services::ai;
+use crate::services::reply_rules::{
+    combine, recognise, Check, Kind, Languages, Layer, Learned, Level, Rule, Saved, LANGUAGE_NAMES,
+    MAX_INSTRUCTIONS_CHARS, MAX_RULES, MAX_RULE_CHARS,
 };
+use crate::{models::inbox_items, state::AppState};
 
 /// What a set may say about Comment replies for itself; null follows the team.
 pub const SET_MODES: [&str; 2] = ["off", "suggest"];

@@ -6,9 +6,10 @@ use app::{
     config::Config,
     connect,
     mail::{Mailer, SIGNIN_FAILED},
-    rate_limit,
     state::AppState,
 };
+
+use app::services::rate_limit;
 use axum::{routing::post, Json, Router};
 use axum_test::TestServer;
 use chrono::Utc;

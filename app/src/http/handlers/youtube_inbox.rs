@@ -20,11 +20,8 @@ use crate::http::handlers::{
     teams::InTeam,
     waitlist::{error, Error},
 };
-use crate::{
-    models::social_accounts,
-    state::AppState,
-    youtube_inbox::{self, Choice, Settings},
-};
+use crate::services::youtube_inbox::{self, Choice, Settings};
+use crate::{models::social_accounts, state::AppState};
 
 #[derive(Serialize, ToSchema)]
 pub struct Limits {

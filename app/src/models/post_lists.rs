@@ -13,7 +13,7 @@ pub struct Model {
     pub social_set_id: Option<Uuid>,
     #[sea_orm(column_type = "Text")]
     pub name: String,
-    /// Unused: a list's playlists live in `list_playlists` (`crate::playlists`).
+    /// Unused: a list's playlists live in `list_playlists` (`crate::services::playlists`).
     #[sea_orm(column_type = "JsonBinary")]
     pub remote_ids: Json,
     /// The description of the list's playlists; may be empty.

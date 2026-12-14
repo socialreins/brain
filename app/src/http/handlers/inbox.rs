@@ -30,20 +30,20 @@ use crate::http::handlers::{
     teams::{present, InTeam},
     waitlist::{error, Error},
 };
+use crate::services::billing::{self, Limit};
+use crate::services::connectors::{
+    bluesky::{self, InboxError},
+    meta::Moderate,
+};
+use crate::services::inbox::{self, filter_sql, Filters, Via};
+use crate::services::meta_inbox;
 use crate::services::numbered::{self, InboxId, ItemId, ID_PARAM};
+use crate::services::youtube_inbox;
 use crate::{
-    billing::{self, Limit},
-    connectors::{
-        bluesky::{self, InboxError},
-        meta::Moderate,
-    },
-    inbox::{self, filter_sql, Filters, Via},
-    meta_inbox,
     models::{
         inbox_items, inbox_reactions, inbox_replies, inboxes, social_accounts, team_user, users,
     },
     state::AppState,
-    youtube_inbox,
 };
 
 /// Most inboxes one team holds, "All" included.
@@ -775,7 +775,7 @@ async fn thread_context(
         .iter()
         .map(|r| {
             let id: String = r.try_get("", "video_id")?;
-            let url = crate::connectors::youtube::watch_url(&id);
+            let url = crate::services::connectors::youtube::watch_url(&id);
             let video = Video {
                 id: id.clone(),
                 title: r.try_get("", "title")?,
@@ -1016,7 +1016,7 @@ pub(crate) async fn items_json(
                         liked: flag("liked"),
                         deleted: flag(if youtube { "rejected" } else { "deleted" }),
                         can: if youtube {
-                            crate::youtube_inbox::moderations(&i)
+                            crate::services::youtube_inbox::moderations(&i)
                         } else {
                             meta_inbox::moderations(&i)
                         }
@@ -2463,7 +2463,7 @@ async fn threads_thread(app: &AppState, t: &InTeam, item: &inbox_items::Model) -
         Ok(None) => return not_found(),
         Err(e) => return internal(e, "account read"),
     };
-    match crate::threads_inbox::above(app, &account, item).await {
+    match crate::services::threads_inbox::above(app, &account, item).await {
         Ok((posts, truncated)) => Json(ThreadContext {
             truncated,
             posts: posts
@@ -3292,7 +3292,7 @@ pub async fn react_item(
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let done = if item.platform == "telegram" {
-        crate::telegram_inbox::react(&app, &account, &item, emoji).await
+        crate::services::telegram_inbox::react(&app, &account, &item, emoji).await
     } else {
         meta_inbox::react(&app, &account, &item, emoji).await
     };

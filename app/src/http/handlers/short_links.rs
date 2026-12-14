@@ -1,4 +1,4 @@
-//! Short links (`crate::short_links`): where a code goes, for the web app's `/l/<code>`
+//! Short links (`crate::services::short_links`): where a code goes, for the web app's `/l/<code>`
 //! redirect (no sign-in, and the one place a click is counted), and a post's own links with
 //! their clicks. The admin switch for one link is in `admin.rs`.
 use crate::bridge::Old;
@@ -20,7 +20,9 @@ use crate::http::handlers::{
     api_tokens::Actor,
     waitlist::{error, Error},
 };
-use crate::{rate_limit::ClientIp, short_links::VISITOR_AGENT, state::AppState};
+use crate::services::rate_limit::ClientIp;
+use crate::services::short_links::VISITOR_AGENT;
+use crate::state::AppState;
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()

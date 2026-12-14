@@ -4,7 +4,7 @@
 //! `POST /public/newsletter/verify` (never a state-changing GET: mail scanners open links). Owners
 //! and admins read the list (`GET /subscribers`) and remove a row (`DELETE /subscribers/{id}`).
 //! `POST /public/newsletter/unsubscribe` takes the token of a newsletter's unsubscribe links
-//! (`crate::newsletters`) and sets `unsubscribed_at`, which keeps the address out of every send
+//! (`crate::services::newsletters`) and sets `unsubscribed_at`, which keeps the address out of every send
 //! until the person signs up again and confirms.
 use crate::bridge::Old;
 use axum::{
@@ -29,11 +29,8 @@ use crate::http::handlers::{
     teams::InTeam,
     waitlist::{error, rejected, Error, Status, VerifyBody},
 };
-use crate::{
-    models::subscribers,
-    rate_limit::{self, daily_refund, daily_reserve, ClientIp},
-    state::AppState,
-};
+use crate::services::rate_limit::{self, daily_refund, daily_reserve, ClientIp};
+use crate::{models::subscribers, state::AppState};
 
 /// An unconfirmed email gets at most one confirmation email per hour, however often it signs up.
 const RESEND_AFTER_HOURS: i64 = 1;
@@ -114,7 +111,7 @@ pub async fn subscribe(
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_email");
     };
     let token = body.turnstile_token.as_deref();
-    if let Err(r) = crate::turnstile::check(app.turnstile.as_ref(), token, ip).await {
+    if let Err(r) = crate::services::turnstile::check(app.turnstile.as_ref(), token, ip).await {
         return r.into_response();
     }
     let team = match pages::live(&app.db, code.clone()).await {

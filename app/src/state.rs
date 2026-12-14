@@ -5,13 +5,13 @@ use sea_orm::DatabaseConnection;
 use socialreins_core::crypto::Cipher;
 use webauthn_rs::Webauthn;
 
-use crate::{
-    config::Config,
-    connectors::bluesky::Bluesky,
-    mail::Mailer,
-    provider_apps::{Live, ProviderApps, Wiring},
-    rate_limit::RateLimiter,
-};
+use crate::{config::Config, mail::Mailer};
+
+use crate::services::connectors::bluesky::Bluesky;
+
+use crate::services::provider_apps::{Live, ProviderApps, Wiring};
+
+use crate::services::rate_limit::RateLimiter;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -65,26 +65,27 @@ pub struct AppState {
     /// `INBOX_RETENTION_DAYS`: how long inbox items are kept, 0 keeps everything
     /// (`console::scheduler::purge_old_inbox_items`).
     pub inbox_retention_days: i64,
-    pub stripe: crate::stripe::Stripe,
+    pub stripe: crate::services::stripe::Stripe,
     /// AI steps in automations (`ai.rs`).
-    pub ai: crate::ai::Ai,
+    pub ai: crate::services::ai::Ai,
     pub owner_email: Option<String>,
     pub signup_domains: Vec<String>,
     /// Follows the mail settings saved in the console (`settings.rs`).
     pub mailer: Mailer,
     /// The server settings saved in the admin console.
-    pub settings: crate::settings::AppSettings,
+    pub settings: crate::services::settings::AppSettings,
     pub cipher: Arc<Cipher>,
     pub bluesky: Bluesky,
     /// Google sign-in: the Google app, which the admin console can swap while the server runs
     /// (`provider_apps`).
-    pub google: crate::provider_apps::Live<Option<crate::connectors::google::Google>>,
+    pub google:
+        crate::services::provider_apps::Live<Option<crate::services::connectors::google::Google>>,
     /// Who is a site admin (`admins.rs`).
-    pub admins: crate::admins::Admins,
+    pub admins: crate::services::admins::Admins,
     /// The apps saved in the admin console, applied to the connectors (`provider_apps.rs`).
-    pub provider_apps: crate::provider_apps::ProviderApps,
-    pub webhooks: crate::webhooks::Webhooks,
-    pub turnstile: Option<crate::turnstile::Turnstile>,
+    pub provider_apps: crate::services::provider_apps::ProviderApps,
+    pub webhooks: crate::services::webhooks::Webhooks,
+    pub turnstile: Option<crate::services::turnstile::Turnstile>,
     /// `WEB_SERVER_KEY`: the web server's key for `X-Web-Key` (`is_web_server`).
     pub web_server_key: Option<String>,
     pub contact_to: Option<String>,
@@ -123,21 +124,21 @@ pub struct AppState {
     /// `GET /v1/waitlist/count`'s last answer and when it was read from the database.
     pub waitlist_count: Arc<std::sync::Mutex<Option<(std::time::Instant, u64)>>>,
     /// Post media while a post publishes (`media.rs`).
-    pub media: crate::media::Media,
+    pub media: crate::services::media::Media,
     /// The client that reads RSS and Atom feeds (`feeds.rs`).
-    pub feeds: crate::feeds::Fetcher,
-    pub threads: crate::connectors::threads::Threads,
-    pub linkedin: crate::connectors::linkedin::LinkedIn,
-    pub youtube: crate::connectors::youtube::YouTube,
-    pub x: crate::connectors::x::X,
-    pub tiktok: crate::connectors::tiktok::TikTok,
-    pub telegram: crate::connectors::telegram::Telegram,
-    pub pinterest: crate::connectors::pinterest::Pinterest,
-    pub mastodon: crate::connectors::mastodon::Mastodon,
+    pub feeds: crate::services::feeds::Fetcher,
+    pub threads: crate::services::connectors::threads::Threads,
+    pub linkedin: crate::services::connectors::linkedin::LinkedIn,
+    pub youtube: crate::services::connectors::youtube::YouTube,
+    pub x: crate::services::connectors::x::X,
+    pub tiktok: crate::services::connectors::tiktok::TikTok,
+    pub telegram: crate::services::connectors::telegram::Telegram,
+    pub pinterest: crate::services::connectors::pinterest::Pinterest,
+    pub mastodon: crate::services::connectors::mastodon::Mastodon,
     /// The Meta app for connecting, and its two publishers.
-    pub meta: crate::connectors::meta::Meta,
-    pub facebook: crate::connectors::meta::Facebook,
-    pub instagram: crate::connectors::meta::Instagram,
+    pub meta: crate::services::connectors::meta::Meta,
+    pub facebook: crate::services::connectors::meta::Facebook,
+    pub instagram: crate::services::connectors::meta::Instagram,
 }
 
 impl AppState {
@@ -149,7 +150,7 @@ impl AppState {
         if self.settings.group_saved("storage") {
             if let Some(params) = self.settings.storage().map_err(str::to_owned)? {
                 self.media.store =
-                    crate::config::s3_store(&params, crate::media::STORE_TIMEOUT, None)?;
+                    crate::config::s3_store(&params, crate::services::media::STORE_TIMEOUT, None)?;
                 self.media.dir = None;
             }
         }
@@ -221,7 +222,7 @@ impl AppState {
             },
         );
         let (mailer, mailer_cell) = Mailer::shared(config.mailer.clone());
-        let settings = crate::settings::AppSettings::new(
+        let settings = crate::services::settings::AppSettings::new(
             config.cipher.clone(),
             config.settings_env.clone(),
             config.mailer.clone(),
@@ -265,11 +266,11 @@ impl AppState {
             bluesky: config.bluesky.clone(),
             google,
             provider_apps,
-            admins: crate::admins::Admins::new(
+            admins: crate::services::admins::Admins::new(
                 config.admin_emails.clone(),
                 config.owner_email.clone(),
             ),
-            webhooks: crate::webhooks::Webhooks::default(),
+            webhooks: crate::services::webhooks::Webhooks::default(),
             turnstile: config.turnstile.clone(),
             web_server_key: config.web_server_key.clone(),
             contact_to: config.contact_to.clone(),
@@ -310,7 +311,7 @@ impl AppState {
                 .media
                 .clone()
                 .linked(&config.brain_url, config.cipher.clone()),
-            feeds: crate::feeds::Fetcher::new(None),
+            feeds: crate::services::feeds::Fetcher::new(None),
             threads: config.threads.clone(),
             linkedin: config.linkedin.clone(),
             youtube: config.youtube.clone(),
@@ -320,8 +321,8 @@ impl AppState {
             pinterest: config.pinterest.clone(),
             mastodon: config.mastodon.clone(),
             meta: config.meta.clone(),
-            facebook: crate::connectors::meta::Facebook(config.meta.clone()),
-            instagram: crate::connectors::meta::Instagram(config.meta.clone()),
+            facebook: crate::services::connectors::meta::Facebook(config.meta.clone()),
+            instagram: crate::services::connectors::meta::Instagram(config.meta.clone()),
         }
     }
 }

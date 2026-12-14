@@ -24,13 +24,10 @@ use crate::http::handlers::{
     teams::InTeam,
     waitlist::{error, Error},
 };
-use crate::{
-    connectors::telegram::{self, Error as TelegramError},
-    models::social_accounts,
-    rate_limit::{daily_refund, daily_reserve, ClientIp},
-    state::AppState,
-    telegram_inbox::{self, SwitchError},
-};
+use crate::services::connectors::telegram::{self, Error as TelegramError};
+use crate::services::rate_limit::{daily_refund, daily_reserve, ClientIp};
+use crate::services::telegram_inbox::{self, SwitchError};
+use crate::{models::social_accounts, state::AppState};
 
 /// Daily cap on one user's Telegram connect attempts (`rate_limit::daily_reserve`), refused
 /// ones included: each tries a token on Telegram.
@@ -174,8 +171,8 @@ pub async fn connect_telegram(
         social_accounts::Column::UpdatedAt,
     ];
     match save_account(&app, (t.team.id, new_id), row, refresh).await {
-        Err(e) if crate::billing::is_account_limit(&e) => {
-            crate::http::handlers::billing::plan_limit(crate::billing::Limit::Accounts)
+        Err(e) if crate::services::billing::is_account_limit(&e) => {
+            crate::http::handlers::billing::plan_limit(crate::services::billing::Limit::Accounts)
         }
         Ok((true, json)) => (StatusCode::CREATED, Json(json)).into_response(),
         Ok((false, json)) => Json(json).into_response(),

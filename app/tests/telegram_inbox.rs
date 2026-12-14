@@ -6,10 +6,11 @@ use std::sync::{Arc, Mutex};
 use app::{
     config::Config,
     connect,
-    connectors::telegram::Telegram,
     models::{inbox_items, magic_links},
     state::AppState,
 };
+
+use app::services::connectors::telegram::Telegram;
 use axum::{
     body::Bytes,
     extract::State,

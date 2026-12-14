@@ -10,10 +10,11 @@ use std::{
     time::Duration as Wait,
 };
 
-use app::{
-    config::Config, connect, connectors::threads::Threads, models::magic_links, state::AppState,
-    threads_inbox,
-};
+use app::{config::Config, connect, models::magic_links, state::AppState};
+
+use app::services::connectors::threads::Threads;
+
+use app::services::threads_inbox;
 use axum::{
     body::Bytes,
     extract::State,
@@ -1399,7 +1400,7 @@ async fn a_cut_off_post_is_settled_by_looking_at_the_account() {
         let r = read(t).await;
         assert_eq!(r.0.as_deref(), Some("failed"));
         assert_eq!(r.3.as_deref(), Some(unknown_outcome::NOT_POSTED));
-        assert!(!app::publish::outcome_unknown(r.3.as_deref()));
+        assert!(!app::services::publish::outcome_unknown(r.3.as_deref()));
         assert_eq!(r.4.as_deref(), Some("failed"));
     }
     assert!(

@@ -25,7 +25,8 @@ use crate::http::handlers::{
     api_tokens::Actor,
     waitlist::{error, Error},
 };
-use crate::{metrics::SUPPORTED, models::posts as post_rows, state::AppState};
+use crate::services::metrics::SUPPORTED;
+use crate::{models::posts as post_rows, state::AppState};
 
 /// Most days one call covers.
 const MAX_DAYS: i64 = 366;

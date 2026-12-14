@@ -34,15 +34,12 @@ use crate::http::handlers::{
     teams::InTeam,
     waitlist::{error, Error, Reply},
 };
-use crate::services::oauth::{self, Callback};
-use crate::{
-    connectors::{
-        bluesky::PostError,
-        meta::{IgAccount, Meta, Page},
-    },
-    models::social_accounts,
-    state::AppState,
+use crate::services::connectors::{
+    bluesky::PostError,
+    meta::{IgAccount, Meta, Page},
 };
+use crate::services::oauth::{self, Callback};
+use crate::{models::social_accounts, state::AppState};
 
 const PROVIDER: &str = "meta";
 
@@ -483,8 +480,8 @@ pub async fn pick(
     match done.await {
         Ok(Ok(saved)) => (StatusCode::CREATED, Json(saved)).into_response(),
         Ok(Err(res)) => res,
-        Err(e) if crate::billing::is_account_limit(&e) => {
-            crate::http::handlers::billing::plan_limit(crate::billing::Limit::Accounts)
+        Err(e) if crate::services::billing::is_account_limit(&e) => {
+            crate::http::handlers::billing::plan_limit(crate::services::billing::Limit::Accounts)
         }
         Err(e) => internal(e, "meta pick save"),
     }

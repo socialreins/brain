@@ -30,10 +30,10 @@ use crate::http::handlers::{
     waitlist::{error, Error},
 };
 use crate::jobs::expiry::{self, Status};
+use crate::services::connectors::bluesky::{self, Error as BlueskyError};
+use crate::services::rate_limit::{daily_refund, daily_reserve, ClientIp};
 use crate::{
-    connectors::bluesky::{self, Error as BlueskyError},
     models::{social_account_social_set as membership, social_accounts, social_sets},
-    rate_limit::{daily_refund, daily_reserve, ClientIp},
     state::AppState,
 };
 
@@ -95,7 +95,7 @@ pub struct Connection {
     /// Mastodon: the account's server's limits for a status, read at connect and daily. Absent
     /// for other networks.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub mastodon_limits: Option<crate::connectors::mastodon::Limits>,
+    pub mastodon_limits: Option<crate::services::connectors::mastodon::Limits>,
     /// Telegram: whether the inbox is on for the chat (`PUT /connections/{id}/telegram-inbox`).
     /// Absent for other networks.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -202,8 +202,8 @@ async fn set_ids(
 
 fn connection_json(a: social_accounts::Model, set_ids: Vec<Uuid>) -> Connection {
     let status = expiry::status(&a, Utc::now());
-    let mastodon_limits =
-        (a.provider == "mastodon").then(|| crate::connectors::mastodon::Limits::from_meta(&a.meta));
+    let mastodon_limits = (a.provider == "mastodon")
+        .then(|| crate::services::connectors::mastodon::Limits::from_meta(&a.meta));
     let telegram_inbox =
         (a.provider == "telegram").then(|| a.meta["inbox"]["enabled"].as_bool() == Some(true));
     Connection {
@@ -459,8 +459,8 @@ pub async fn connect_bluesky(
         social_accounts::Column::UpdatedAt,
     ];
     match save_account(&app, (t.team.id, new_id), row, refresh).await {
-        Err(e) if crate::billing::is_account_limit(&e) => {
-            crate::http::handlers::billing::plan_limit(crate::billing::Limit::Accounts)
+        Err(e) if crate::services::billing::is_account_limit(&e) => {
+            crate::http::handlers::billing::plan_limit(crate::services::billing::Limit::Accounts)
         }
         Ok((true, json)) => (StatusCode::CREATED, Json(json)).into_response(),
         Ok((false, json)) => Json(json).into_response(),
@@ -510,10 +510,10 @@ pub(crate) async fn save_account(
     let created = account.id == new_id;
     if created {
         // The same account disconnected within 30 days gets its history back (decision 0041).
-        crate::account_archive::restore(&txn, &account).await;
+        crate::services::account_archive::restore(&txn, &account).await;
     }
     if created && app.billing_enabled {
-        let max = crate::billing::limits_of(true, &txn, team_id)
+        let max = crate::services::billing::limits_of(true, &txn, team_id)
             .await?
             .accounts;
         let have = social_accounts::Entity::find()
@@ -522,12 +522,14 @@ pub(crate) async fn save_account(
             .await?;
         if max.is_some_and(|m| i64::try_from(have).unwrap_or(i64::MAX) > m) {
             // Dropping the transaction takes the new account back.
-            return Err(DbErr::Custom(crate::billing::ACCOUNT_LIMIT.into()));
+            return Err(DbErr::Custom(
+                crate::services::billing::ACCOUNT_LIMIT.into(),
+            ));
         }
     }
     if !created {
         // A reconnect mends what made a read fail, a lost permission above all.
-        crate::metrics::reset(&txn, account.id).await?;
+        crate::services::metrics::reset(&txn, account.id).await?;
     }
     let json = one_json(&txn, account).await?;
     txn.commit().await.map(|_| (created, json))
@@ -725,7 +727,7 @@ pub async fn disconnect(
     };
     // Telegram keeps calling the webhook of a bot until told not to.
     if let Some(account) = gone.as_ref().filter(|a| a.provider == "telegram") {
-        if let Err(e) = crate::telegram_inbox::switch_off(&app, account).await {
+        if let Err(e) = crate::services::telegram_inbox::switch_off(&app, account).await {
             tracing::warn!(error = %e.code(), "telegram webhook not removed on disconnect");
         }
     }
@@ -734,7 +736,7 @@ pub async fn disconnect(
         let txn = app.db.begin().await?;
         // Its history is kept for 30 days, for the same account connected again (decision 0041).
         if let Some(account) = &gone {
-            crate::account_archive::archive(&txn, account).await;
+            crate::services::account_archive::archive(&txn, account).await;
         }
         let done = social_accounts::Entity::delete_many()
             .filter(social_accounts::Column::Id.eq(id))

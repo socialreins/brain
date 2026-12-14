@@ -17,7 +17,9 @@ use chrono_tz::Asia::Dhaka;
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
 use uuid::Uuid;
 
-use crate::{rate_limit, state::AppState};
+use crate::state::AppState;
+
+use crate::services::rate_limit;
 
 use crate::jobs::expiry::label;
 
@@ -306,7 +308,7 @@ async fn collect(app: &AppState, from: DateTime<Utc>, now: DateTime<Utc>) -> Res
 
 /// `stripe_check::check` with each team named by its slug (or code). A mismatch is also logged.
 async fn stripe(app: &AppState) -> Option<Result<Vec<(String, String)>, String>> {
-    let found = match crate::stripe_check::check(app).await? {
+    let found = match crate::services::stripe_check::check(app).await? {
         Ok(found) => found,
         Err(why) => {
             tracing::warn!(why, "stripe check failed");

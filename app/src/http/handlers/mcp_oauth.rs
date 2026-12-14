@@ -20,11 +20,11 @@ use socialreins_core::{team, token};
 use uuid::Uuid;
 
 use crate::bridge::{Old, OldBody};
+use crate::services::rate_limit::ClientIp;
 use crate::{
     http::handlers::auth::{internal, Body, FromWeb},
     http::handlers::review_login,
     http::handlers::{api_tokens, teams::InTeam},
-    rate_limit::ClientIp,
     state::AppState,
 };
 

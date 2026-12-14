@@ -8,13 +8,30 @@ use std::time::Duration;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, TransactionTrait};
 
 use crate::{
-    automations, broadcasts, feeds,
     http::handlers::idempotency,
     http::handlers::{linkedin, mastodon, pinterest, threads, x},
-    inbox, media, meta_inbox, metrics, newsletters, publish,
     state::AppState,
-    webhooks,
 };
+
+use crate::services::automations;
+
+use crate::services::broadcasts;
+
+use crate::services::feeds;
+
+use crate::services::inbox;
+
+use crate::services::media;
+
+use crate::services::meta_inbox;
+
+use crate::services::metrics;
+
+use crate::services::newsletters;
+
+use crate::services::publish;
+
+use crate::services::webhooks;
 
 use crate::jobs::expiry;
 
@@ -237,7 +254,7 @@ pub fn spawn(app: AppState) {
         Duration::from_secs(3600),
         &app,
         |app| async move {
-            if let Err(e) = crate::account_archive::purge(&app).await {
+            if let Err(e) = crate::services::account_archive::purge(&app).await {
                 tracing::warn!(error = %e, "account archive purge failed");
             }
         },
@@ -275,32 +292,32 @@ pub fn spawn(app: AppState) {
     });
     // Which X accounts are due, and how often, is the account's own setting (`x_inbox`).
     start("x inbox", min, &app, |app| async move {
-        if let Err(e) = crate::x_inbox::tick(&app).await {
+        if let Err(e) = crate::services::x_inbox::tick(&app).await {
             tracing::warn!(error = %e, "x inbox tick failed");
         }
     });
     // Which Threads accounts are due (every 5 minutes, or at once after a webhook hint) is
     // decided by the account's own stamps (`threads_inbox`).
     start("threads inbox", min, &app, |app| async move {
-        if let Err(e) = crate::threads_inbox::tick(&app).await {
+        if let Err(e) = crate::services::threads_inbox::tick(&app).await {
             tracing::warn!(error = %e, "threads inbox tick failed");
         }
     });
     // Which channels are due, and how often, is the channel's own setting (`youtube_inbox`).
     start("youtube inbox", min, &app, |app| async move {
-        if let Err(e) = crate::youtube_inbox::tick(&app).await {
+        if let Err(e) = crate::services::youtube_inbox::tick(&app).await {
             tracing::warn!(error = %e, "youtube inbox tick failed");
         }
     });
     // A list's playlists: made and filled after its posts publish (`playlists`).
     start("playlists", min, &app, |app| async move {
-        if let Err(e) = crate::playlists::tick(&app).await {
+        if let Err(e) = crate::services::playlists::tick(&app).await {
             tracing::warn!(error = %e, "playlists tick failed");
         }
     });
     // Does nothing until LinkedIn approved the Community Management API (`linkedin_inbox`).
     start("linkedin inbox", min, &app, |app| async move {
-        if let Err(e) = crate::linkedin_inbox::tick(&app).await {
+        if let Err(e) = crate::services::linkedin_inbox::tick(&app).await {
             tracing::warn!(error = %e, "linkedin inbox tick failed");
         }
     });

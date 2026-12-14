@@ -1,4 +1,4 @@
-//! The current team's Slack and Discord alert channels (see `crate::chat`): owners and admins
+//! The current team's Slack and Discord alert channels (see `crate::services::chat`): owners and admins
 //! list, connect, change, test and remove them with a session. The channel's incoming webhook
 //! URL is sealed and never answered: the API shows its host and last 4 characters.
 use crate::bridge::{Old, OldBody};
@@ -19,11 +19,9 @@ use crate::http::handlers::{
     teams::InTeam,
     waitlist::{error, Error},
 };
-use crate::{
-    chat::{self, EVENTS, MAX_CHANNELS},
-    state::AppState,
-    webhooks::MAX_URL_CHARS,
-};
+use crate::services::chat::{self, EVENTS, MAX_CHANNELS};
+use crate::services::webhooks::MAX_URL_CHARS;
+use crate::state::AppState;
 
 #[derive(Serialize, ToSchema)]
 pub struct ChatChannel {

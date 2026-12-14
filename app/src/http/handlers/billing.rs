@@ -16,10 +16,8 @@ use utoipa::ToSchema;
 
 use crate::http::handlers::auth::internal;
 use crate::http::handlers::{teams::InTeam, waitlist::Error};
-use crate::{
-    billing::{self, Kind, Limit, Limits},
-    state::AppState,
-};
+use crate::services::billing::{self, Kind, Limit, Limits};
+use crate::state::AppState;
 
 #[derive(Serialize, ToSchema)]
 pub struct PlanLimits {

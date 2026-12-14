@@ -47,10 +47,11 @@ use crate::{
         posts,
         posts::{Decision, PostGroupInput, PostInput, PostQuery, PostRef},
     },
-    repeat::Repeat,
     services::numbered::Ref,
     state::AppState,
 };
+
+use crate::services::repeat::Repeat;
 
 #[derive(Deserialize, JsonSchema)]
 struct PostId {

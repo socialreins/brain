@@ -22,12 +22,12 @@ use crate::http::handlers::{
     teams::InTeam,
     waitlist::{error, Error},
 };
+use crate::services::connectors::x::inbox::Granted;
 use crate::services::numbered::{ItemId, ID_PARAM};
+use crate::services::x_inbox::{self, Action, Choice, Settings};
 use crate::{
-    connectors::x::inbox::Granted,
     models::{inbox_items, social_accounts},
     state::AppState,
-    x_inbox::{self, Action, Choice, Settings},
 };
 
 #[derive(Serialize, ToSchema)]
@@ -343,7 +343,7 @@ pub async fn act(
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => {
             let status = match e {
-                crate::connectors::bluesky::InboxError::RateLimited => {
+                crate::services::connectors::bluesky::InboxError::RateLimited => {
                     StatusCode::TOO_MANY_REQUESTS
                 }
                 _ => StatusCode::UNPROCESSABLE_ENTITY,

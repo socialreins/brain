@@ -578,7 +578,7 @@ pub async fn export(
         // A reader that leaves keeps its slot used (else dropping the connection would make
         // exports free); only our own failure gives it back.
         if let Err(Stop::Db(e)) = done {
-            crate::rate_limit::daily_refund(&db, &[hit]).await;
+            crate::services::rate_limit::daily_refund(&db, &[hit]).await;
             {
                 tracing::error!(error = %e, "account export failed");
                 let _ = sink

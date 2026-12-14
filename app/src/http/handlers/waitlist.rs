@@ -22,11 +22,8 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::http::handlers::auth::{internal, CurrentUser};
-use crate::{
-    models::waitlist_signups,
-    rate_limit::{self, daily_refund, daily_reserve, ClientIp},
-    state::AppState,
-};
+use crate::services::rate_limit::{self, daily_refund, daily_reserve, ClientIp};
+use crate::{models::waitlist_signups, state::AppState};
 
 const MAX_SOURCE_LEN: usize = 100;
 const MAX_NAME_LEN: usize = 80;

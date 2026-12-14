@@ -27,10 +27,8 @@ use crate::http::handlers::{
     api_tokens::{refuses_set_token, Actor},
     waitlist::{error, Error},
 };
-use crate::{
-    media::{Fail, Stored, MAX_STILL_BYTES},
-    state::AppState,
-};
+use crate::services::media::{Fail, Stored, MAX_STILL_BYTES};
+use crate::state::AppState;
 
 /// Most uploads a team keeps at once.
 pub const MAX_UPLOADS: i64 = 200;

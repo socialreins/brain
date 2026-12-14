@@ -1468,7 +1468,7 @@ mod auth {
     /// `code`; the mock adds issuer, audience and expiry unless the claims set them.
     mod google {
         use super::*;
-        use app::connectors::google::Google;
+        use app::services::connectors::google::Google;
         use axum::{routing::post, Form, Json, Router};
         use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
         use std::collections::HashMap;
@@ -5990,11 +5990,9 @@ mod teams {
         /// `/v1/posts` and the publish pipeline, against the mock PDS.
         mod posts_api {
             use super::*;
-            use app::{
-                media::{self, Media},
-                models::{post_targets, posts},
-                publish,
-            };
+            use app::models::{post_targets, posts};
+            use app::services::media::{self, Media};
+            use app::services::publish;
 
             /// Where the tests' brain stores media: local disk, as by default.
             fn media_dir() -> std::path::PathBuf {
@@ -6010,7 +6008,7 @@ mod teams {
 
             /// A brain on the mock, with its state for driving the publish pipeline directly.
             async fn on_mock() -> (TestServer, DatabaseConnection, AppState) {
-                on_mock_capped(app::media::MAX_BYTES).await
+                on_mock_capped(app::services::media::MAX_BYTES).await
             }
 
             /// `on_mock` with `MEDIA_MAX_BYTES` set to `cap`.
@@ -15895,7 +15893,8 @@ mod teams {
 
             mod threads_api {
                 use super::*;
-                use app::{connectors::threads::Threads, http::handlers::threads};
+                use app::http::handlers::threads;
+                use app::services::connectors::threads::Threads;
                 use axum::{
                     extract::{Form, Path, Query},
                     routing::{delete, get, post},
@@ -16719,10 +16718,8 @@ mod teams {
             mod linkedin_api {
                 use super::threads_api::{location, set_flag, set_role};
                 use super::*;
-                use app::{
-                    connectors::linkedin::{LinkedIn, API_VERSION},
-                    http::handlers::linkedin,
-                };
+                use app::http::handlers::linkedin;
+                use app::services::connectors::linkedin::{LinkedIn, API_VERSION};
                 use axum::{
                     extract::{Form, Path, Query},
                     http::{HeaderMap, StatusCode, Uri},
@@ -18235,7 +18232,7 @@ mod teams {
             mod youtube_api {
                 use super::threads_api::{location, set_role};
                 use super::*;
-                use app::connectors::youtube::YouTube;
+                use app::services::connectors::youtube::YouTube;
                 use axum::{
                     extract::{Form, Query},
                     http::{HeaderMap, StatusCode},
@@ -18981,7 +18978,7 @@ mod teams {
                         if want == "private" {
                             assert_eq!(note, &Value::Null);
                         } else {
-                            assert_eq!(note, app::connectors::youtube::KEPT_PRIVATE);
+                            assert_eq!(note, app::services::connectors::youtube::KEPT_PRIVATE);
                         }
                     }
                 }
@@ -19514,7 +19511,7 @@ mod teams {
             mod tiktok_api {
                 use super::threads_api::{location, set_role};
                 use super::*;
-                use app::connectors::tiktok::TikTok;
+                use app::services::connectors::tiktok::TikTok;
                 use axum::{
                     extract::Form,
                     http::{HeaderMap, StatusCode},
@@ -20147,7 +20144,7 @@ mod teams {
                     assert_eq!(levels, ["PUBLIC_TO_EVERYONE", "SELF_ONLY"]);
                     assert_eq!(
                         p["targets"][0]["visibility_note"],
-                        app::connectors::tiktok::KEPT_PRIVATE
+                        app::services::connectors::tiktok::KEPT_PRIVATE
                     );
                 }
 
@@ -20881,7 +20878,7 @@ mod teams {
             mod pinterest_api {
                 use super::threads_api::{location, set_role};
                 use super::*;
-                use app::connectors::pinterest::Pinterest;
+                use app::services::connectors::pinterest::Pinterest;
                 use axum::{
                     body::Bytes,
                     extract::{Form, Path, Query},
@@ -21968,7 +21965,7 @@ mod teams {
             mod mastodon_api {
                 use super::threads_api::{location, set_role};
                 use super::*;
-                use app::connectors::mastodon::{Mastodon, SCOPES};
+                use app::services::connectors::mastodon::{Mastodon, SCOPES};
                 use axum::{
                     body::Bytes,
                     extract::{Form, Path},
@@ -22799,7 +22796,8 @@ mod teams {
             mod x_api {
                 use super::threads_api::{location, set_role};
                 use super::*;
-                use app::{connectors::x::X, http::handlers::x};
+                use app::http::handlers::x;
+                use app::services::connectors::x::X;
                 use axum::{
                     extract::{Form, Path, Query, State},
                     http::{HeaderMap, StatusCode},
@@ -23730,7 +23728,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn posts_stop_when_the_plan_ends() {
-                    use app::billing::{self, Kind};
+                    use app::services::billing::{self, Kind};
                     let (s, db, mut state, _, mock, cookie, team_id, set) = team().await;
                     state.billing_enabled = true;
                     let team: uuid::Uuid = team_id.parse().unwrap();
@@ -23782,7 +23780,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn x_posts_spend_credits_when_billing_is_on() {
-                    use app::billing::{self, Kind};
+                    use app::services::billing::{self, Kind};
                     let (s, db, mut state, _, mock, cookie, team_id, set) = team().await;
                     state.billing_enabled = true;
                     let team: uuid::Uuid = team_id.parse().unwrap();
@@ -23849,7 +23847,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn credits_for_x_posts_that_failed_come_back() {
-                    use app::billing::{self, Kind};
+                    use app::services::billing::{self, Kind};
                     let (s, db, mut state, _, _, cookie, team_id, set) = team().await;
                     state.billing_enabled = true;
                     let team: uuid::Uuid = team_id.parse().unwrap();
@@ -23879,7 +23877,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn a_database_error_before_the_call_to_x_is_retried_not_stranded() {
-                    use app::billing::{self, Kind};
+                    use app::services::billing::{self, Kind};
                     use futures_util::FutureExt;
                     let (s, db, mut state, _, mock, cookie, team_id, set) = team().await;
                     state.billing_enabled = true;
@@ -23941,7 +23939,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn the_last_x_credit_pays_for_one_post_even_when_posts_are_due_together() {
-                    use app::billing::{self, Kind};
+                    use app::services::billing::{self, Kind};
                     let (s, db, mut state, _, mock, cookie, team_id, set) = team().await;
                     state.billing_enabled = true;
                     let team: uuid::Uuid = team_id.parse().unwrap();
@@ -24554,7 +24552,7 @@ mod teams {
             mod telegram_api {
                 use super::threads_api::set_role;
                 use super::*;
-                use app::connectors::telegram::Telegram;
+                use app::services::connectors::telegram::Telegram;
                 use axum::{
                     body::Bytes,
                     extract::Path,
@@ -25736,7 +25734,7 @@ mod teams {
             mod meta_api {
                 use super::threads_api::{location, set_role};
                 use super::*;
-                use app::connectors::meta::Meta;
+                use app::services::connectors::meta::Meta;
                 use axum::{
                     extract::{Form, Path, Query},
                     routing::{get, post},
@@ -27063,10 +27061,9 @@ mod teams {
 
                 // The Meta webhook: handshake, signatures, ingest, replies, subscriptions.
 
-                use app::{
-                    inbox::{self, Via},
-                    models::{inbox_items, inbox_replies},
-                };
+                use app::models::{inbox_items, inbox_replies};
+
+                use app::services::inbox::{self, Via};
                 use sea_orm::QueryOrder;
 
                 /// Meta accounts left by earlier tests would take part in these deliveries.
@@ -27996,7 +27993,7 @@ mod teams {
                         .unwrap();
                         assert!(matches!(
                             sent,
-                            Err(app::connectors::bluesky::InboxError::Invalid(
+                            Err(app::services::connectors::bluesky::InboxError::Invalid(
                                 "outside_window"
                             ))
                         ));
@@ -28429,7 +28426,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn backfill_reads_what_the_webhook_missed() {
-                    use app::meta_inbox;
+                    use app::services::meta_inbox;
                     let (s, db, state, _) = on_meta(true).await;
                     clean(&db).await;
                     let (_, team_id) = owner_connected(&s, &db).await;
@@ -28674,7 +28671,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn older_posts_and_media_are_read_for_answers_written_elsewhere() {
-                    use app::meta_inbox;
+                    use app::services::meta_inbox;
                     let (s, db, state, _) = on_meta(true).await;
                     clean(&db).await;
                     let (_, team_id) = owner_connected(&s, &db).await;
@@ -28768,7 +28765,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn backfill_runs_on_connect_and_then_hourly() {
-                    use app::meta_inbox;
+                    use app::services::meta_inbox;
                     use sea_orm::ConnectionTrait;
                     let (s, db, state, _) = on_meta(true).await;
                     clean(&db).await;
@@ -29577,11 +29574,9 @@ mod teams {
                 /// (`inbox::store`), rounds driven by hand.
                 mod broadcasts_api {
                     use super::*;
-                    use app::{
-                        broadcasts,
-                        connectors::bluesky::Author,
-                        inbox::{self, Fresh},
-                    };
+                    use app::services::broadcasts;
+                    use app::services::connectors::bluesky::Author;
+                    use app::services::inbox::{self, Fresh};
 
                     /// A brain on both mocks. Broadcasts and Meta accounts other tests left go, so a round
                     /// sends only this test's.
@@ -32241,7 +32236,8 @@ mod teams {
         /// against the mock (notifications, chat proxy, replies).
         mod inbox_api {
             use super::*;
-            use app::{inbox, models::inbox_items};
+            use app::models::inbox_items;
+            use app::services::inbox;
 
             async fn on_mock() -> (TestServer, DatabaseConnection, AppState) {
                 let base = mock_bluesky().await;
@@ -33425,7 +33421,7 @@ mod teams {
                 let disk = object_store::local::LocalFileSystem::new_with_prefix(dir)
                     .unwrap()
                     .with_automatic_cleanup(true);
-                config.media = app::media::Media::new(std::sync::Arc::new(disk), true);
+                config.media = app::services::media::Media::new(std::sync::Arc::new(disk), true);
                 let db = app::connect(&config).await.expect("database reachable");
                 let mut state = AppState::new(db.clone(), &config);
                 state.media = state
@@ -33762,8 +33758,8 @@ mod teams {
                 ))
                 .await;
                 let before = SENT.lock().unwrap().len();
-                app::automations::sweep(&state).await.unwrap();
-                app::automations::sweep(&state).await.unwrap();
+                app::services::automations::sweep(&state).await.unwrap();
+                app::services::automations::sweep(&state).await.unwrap();
                 let sent = SENT.lock().unwrap().clone();
                 assert_eq!(sent.len(), before + 1, "the recent one, once");
                 assert_eq!(sent.last().unwrap()["convoId"], "convo-did:plc:late1");
@@ -34027,7 +34023,7 @@ mod teams {
 
             mod ai_steps {
                 use super::*;
-                use app::billing::{self, Kind};
+                use app::services::billing::{self, Kind};
 
                 const TEAM_KEY: &str = "sk-ant-api03-teamteamteamteamteamteam";
                 const OUR_KEY: &str = "sk-ant-api03-oursoursoursoursoursours";
@@ -34083,7 +34079,7 @@ mod teams {
                     billing: bool,
                     own_key: Option<&str>,
                 ) -> (TestServer, DatabaseConnection, AppState) {
-                    on_ai_capped(billing, own_key, app::ai::DEFAULT_DAILY_CAP).await
+                    on_ai_capped(billing, own_key, app::services::ai::DEFAULT_DAILY_CAP).await
                 }
 
                 async fn on_ai_capped(
@@ -34302,14 +34298,14 @@ mod teams {
                     let result = &run["results"][0];
                     assert_eq!(result["type"], "ai_send_dm");
                     assert_eq!(result["provider"], "anthropic");
-                    assert_eq!(result["model"], app::ai::ANTHROPIC_MODEL);
+                    assert_eq!(result["model"], app::services::ai::ANTHROPIC_MODEL);
                     assert!(!run.to_string().contains("sk-ant"));
                     let last = SENT.lock().unwrap().last().cloned().unwrap();
                     assert_eq!(last["message"]["text"], text);
                     assert_eq!(last["convoId"], "convo-did:plc:ai2");
                     let (key, body) = AI_CALLS.lock().unwrap().last().cloned().unwrap();
                     assert_eq!(key, TEAM_KEY);
-                    assert_eq!(body["model"], app::ai::ANTHROPIC_MODEL);
+                    assert_eq!(body["model"], app::services::ai::ANTHROPIC_MODEL);
                     // A Bluesky DM: 1000 graphemes, with room to spare.
                     assert!(body["system"].as_str().unwrap().contains("at most 900"));
                     let asked = body["messages"][0]["content"].as_str().unwrap();
@@ -35032,7 +35028,7 @@ mod teams {
                             ))
                             .await
                             .unwrap();
-                            app::automations::tick(state).await.unwrap();
+                            app::services::automations::tick(state).await.unwrap();
                         }
                     };
 
@@ -35120,7 +35116,7 @@ mod teams {
                             ))
                             .await
                             .unwrap();
-                            app::automations::tick(state).await.unwrap();
+                            app::services::automations::tick(state).await.unwrap();
                         }
                     };
 
@@ -35132,7 +35128,7 @@ mod teams {
                     assert_eq!(used().await.unwrap(), 0, "paid back");
                     assert_eq!(SENT.lock().unwrap().len(), sent0);
                     // Not due yet: a round leaves it.
-                    app::automations::tick(&state).await.unwrap();
+                    app::services::automations::tick(&state).await.unwrap();
                     assert_eq!(runs(&s, &cookie, &id).await[0]["status"], "waiting");
                     // Back at the next round after the wait: written, sent and paid once.
                     reply("Hi again!");
@@ -35144,7 +35140,7 @@ mod teams {
                     assert_eq!(SENT.lock().unwrap().len(), sent0 + 1);
                     assert_eq!(run["results"].as_array().unwrap().len(), 1, "{run}");
                     // A round after it does nothing more.
-                    app::automations::tick(&state).await.unwrap();
+                    app::services::automations::tick(&state).await.unwrap();
                     assert_eq!(SENT.lock().unwrap().len(), sent0 + 1);
 
                     // Down for good: three more tries, then it ends failed, paid back, nothing sent.
@@ -35228,7 +35224,7 @@ mod teams {
                     let results = run["results"].as_array().unwrap();
                     assert_eq!(results.len(), 2, "{run}");
                     assert_eq!(results[1]["reason"], "ai_failed", "{run}");
-                    app::automations::tick(&state).await.unwrap();
+                    app::services::automations::tick(&state).await.unwrap();
                     let again = runs(&s, &cookie, &id).await[0].clone();
                     assert_eq!(again["status"], "sent", "{again}");
                     assert_eq!(again["results"], run["results"]);
@@ -35366,7 +35362,7 @@ mod teams {
                         "Thanks! The guide: https://shop.example/guide"
                     );
                     assert_eq!(step["provider"], "anthropic");
-                    assert_eq!(step["model"], app::ai::ANTHROPIC_MODEL);
+                    assert_eq!(step["model"], app::services::ai::ANTHROPIC_MODEL);
                     assert_eq!(AI_CALLS.lock().unwrap().len(), calls0 + 1);
                     // The same checks as a run: an invented link is refused.
                     reply("Grab it at evil.example now");
@@ -36173,20 +36169,24 @@ mod teams {
                 assert_eq!(res.json::<Value>()[0]["runs"], counts);
 
                 // Not due yet: a tick leaves it, and a stuck-run sweep does too.
-                app::automations::tick(&state).await.unwrap();
-                app::automations::recover_stuck(&db).await.unwrap();
+                app::services::automations::tick(&state).await.unwrap();
+                app::services::automations::recover_stuck(&db)
+                    .await
+                    .unwrap();
                 exec(
                     &db,
                     "UPDATE automation_runs SET updated_at = now() - interval '1 hour' \
                            WHERE status = 'waiting'",
                 )
                 .await;
-                app::automations::recover_stuck(&db).await.unwrap();
+                app::services::automations::recover_stuck(&db)
+                    .await
+                    .unwrap();
                 assert_eq!(runs(&s, &cookie, &id).await[0]["status"], "waiting");
                 assert_eq!(sent_to(&convo).len(), 1);
 
                 due(&db).await;
-                app::automations::tick(&state).await.unwrap();
+                app::services::automations::tick(&state).await.unwrap();
                 assert_eq!(sent_to(&convo), [first, "Still there, Flo?"]);
                 let got = runs(&s, &cookie, &id).await;
                 assert_eq!(got[0]["status"], "sent", "{got:?}");
@@ -36204,7 +36204,7 @@ mod teams {
                 );
 
                 // Nothing is left to take up.
-                app::automations::tick(&state).await.unwrap();
+                app::services::automations::tick(&state).await.unwrap();
                 assert_eq!(sent_to(&convo).len(), 2);
             }
 
@@ -36229,7 +36229,7 @@ mod teams {
                 ingest(&db, &state, &account).await;
                 assert_eq!(runs(&s, &cookie, &id).await[0]["status"], "waiting");
                 due(&db).await;
-                app::automations::tick(&state).await.unwrap();
+                app::services::automations::tick(&state).await.unwrap();
 
                 let got = runs(&s, &cookie, &id).await;
                 assert_eq!(got[0]["status"], "skipped", "{got:?}");
@@ -36241,7 +36241,7 @@ mod teams {
                 assert_eq!(results[0]["status"], "sent");
                 assert_eq!(results[1]["status"], "skipped");
                 due(&db).await;
-                app::automations::tick(&state).await.unwrap();
+                app::services::automations::tick(&state).await.unwrap();
                 assert_eq!(sent_to(&convo), ["One"]);
                 assert_eq!(stats(&s, &cookie, &id).await["skipped"], 1);
             }
@@ -36315,7 +36315,7 @@ mod teams {
                 .await;
                 res.assert_status_ok();
                 due(&db).await;
-                app::automations::tick(&state).await.unwrap();
+                app::services::automations::tick(&state).await.unwrap();
                 let sent = sent_to(&convo);
                 assert_eq!(sent.len(), 5, "{sent:?}");
                 assert_eq!(sent[4], "renamed second");
@@ -36342,8 +36342,14 @@ mod teams {
                 ingest(&db, &state, &account).await;
                 due(&db).await;
                 let (a, b) = tokio::join!(
-                    app::automations::resume_due(&state, app::automations::ROUND),
-                    app::automations::resume_due(&state, app::automations::ROUND),
+                    app::services::automations::resume_due(
+                        &state,
+                        app::services::automations::ROUND
+                    ),
+                    app::services::automations::resume_due(
+                        &state,
+                        app::services::automations::ROUND
+                    ),
                 );
                 assert_eq!(a.unwrap() + b.unwrap(), 1, "one round took the run");
                 assert_eq!(sent_to(&convo), ["One", "Two"]);
@@ -36358,7 +36364,7 @@ mod teams {
                     "UPDATE automation_runs SET step_index = 4 WHERE status = 'waiting'",
                 )
                 .await;
-                app::automations::resume_due(&state, app::automations::ROUND)
+                app::services::automations::resume_due(&state, app::services::automations::ROUND)
                     .await
                     .unwrap();
                 assert_eq!(sent_to(&convo), ["One", "Two"]);
@@ -36435,10 +36441,12 @@ mod teams {
                 for id in &ids[1..] {
                     let run = run_of(id).await;
                     assert_eq!(run.status, "running");
-                    app::automations::resume(&state, &run).await.unwrap();
+                    app::services::automations::resume(&state, &run)
+                        .await
+                        .unwrap();
                 }
                 due(&db).await;
-                app::automations::tick(&state).await.unwrap();
+                app::services::automations::tick(&state).await.unwrap();
                 assert_eq!(sent_to(&convo).len(), 4, "{:?}", sent_to(&convo));
                 for id in &ids {
                     let got = runs(&s, &cookie, id).await;
@@ -36458,7 +36466,7 @@ mod teams {
                 .await;
                 res.assert_status_ok();
                 due(&db).await;
-                app::automations::tick(&state).await.unwrap();
+                app::services::automations::tick(&state).await.unwrap();
                 assert_eq!(sent_to(&convo).len(), 4);
             }
 
@@ -36481,7 +36489,7 @@ mod teams {
                 ingest(&db, &state, &account).await;
                 due(&db).await;
                 let none = std::time::Duration::ZERO;
-                let took = app::automations::resume_due(&state, none).await;
+                let took = app::services::automations::resume_due(&state, none).await;
                 assert_eq!(took.unwrap(), 1);
                 let got = runs(&s, &cookie, &id).await;
                 assert_eq!(got[0]["status"], "waiting", "{got:?}");
@@ -36495,9 +36503,11 @@ mod teams {
                            updated_at = now() - interval '1 hour' WHERE status = 'waiting'",
                 )
                 .await;
-                app::automations::recover_stuck(&db).await.unwrap();
+                app::services::automations::recover_stuck(&db)
+                    .await
+                    .unwrap();
                 assert_eq!(runs(&s, &cookie, &id).await[0]["status"], "waiting");
-                app::automations::tick(&state).await.unwrap();
+                app::services::automations::tick(&state).await.unwrap();
                 assert_eq!(sent_to(&convo), ["One", "Two"]);
                 assert_eq!(runs(&s, &cookie, &id).await[0]["status"], "sent");
             }
@@ -36538,7 +36548,7 @@ mod teams {
                 );
                 exec(&db, &fill).await;
                 due(&db).await;
-                app::automations::tick(&state).await.unwrap();
+                app::services::automations::tick(&state).await.unwrap();
                 let got = runs(&s, &cookie, &id).await;
                 assert_eq!(got[0]["status"], "skipped", "{got:?}");
                 assert_eq!(got[0]["reason"], "daily_cap");
@@ -39174,7 +39184,7 @@ mod teams {
                      WHERE reasons = ARRAY['wrong_post']",
                 )
                 .await;
-                app::automation_misses::prune(&db).await.unwrap();
+                app::services::automation_misses::prune(&db).await.unwrap();
                 let miss = fetch(&s, &cookie, &format!("/v1/automations/{reposted}/misses")).await;
                 assert_eq!(miss["misses"].as_array().unwrap().len(), 0, "{miss}");
             }
@@ -39464,7 +39474,7 @@ mod teams {
                         parent: Some(root_uri.clone()),
                         root: (Some(root_uri.clone()), Some(root_cid.clone())),
                         convo_id: None,
-                        author: app::connectors::bluesky::Author {
+                        author: app::services::connectors::bluesky::Author {
                             did: "did:plc:livetestauthor".into(),
                             handle: Some("live.test".into()),
                             display_name: Some("Live test".into()),
@@ -39670,7 +39680,7 @@ mod teams {
                         parent: None,
                         root: (None, None),
                         convo_id: convo["id"].as_str().map(str::to_owned),
-                        author: app::connectors::bluesky::Author {
+                        author: app::services::connectors::bluesky::Author {
                             did: "did:plc:livetestauthor".into(),
                             ..Default::default()
                         },
@@ -40429,7 +40439,8 @@ mod teams {
         /// `/v1/api-tokens` and bearer access to `/v1/me`, sets, connections and posts.
         mod api_tokens_api {
             use super::*;
-            use app::{models::api_tokens, rate_limit::RateLimiter};
+            use app::models::api_tokens;
+            use app::services::rate_limit::RateLimiter;
             use std::sync::Arc;
 
             /// A brain on the mock whose API token limit is `per_minute`.
@@ -42121,7 +42132,7 @@ mod teams {
 
                 mod newsletters_api {
                     use super::*;
-                    use app::newsletters;
+                    use app::services::newsletters;
                     use std::sync::atomic::{AtomicU16, Ordering};
 
                     struct Brain {
@@ -43779,7 +43790,7 @@ mod teams {
                             .unwrap();
                         groups.push((group.to_string(), id));
                     }
-                    app::publish::tick(&state).await.unwrap();
+                    app::services::publish::tick(&state).await.unwrap();
                     let status = |id: String| {
                         let (s, owner) = (&s, &owner);
                         async move {
@@ -46088,7 +46099,8 @@ mod teams {
             mod feeds {
                 use super::mcp::call;
                 use super::*;
-                use app::{feeds as reader, media::Media};
+                use app::services::feeds as reader;
+                use app::services::media::Media;
                 use axum::http::{header, HeaderMap, StatusCode};
                 use chrono::DateTime;
                 use sea_orm::{ConnectionTrait, DbBackend, Statement};
@@ -46960,7 +46972,7 @@ mod teams {
             mod analytics {
                 use super::mcp::call;
                 use super::*;
-                use app::metrics;
+                use app::services::metrics;
                 use axum::{
                     extract::RawQuery,
                     http::{HeaderMap, StatusCode},
@@ -49860,7 +49872,7 @@ mod teams {
 
         mod chat_channels_api {
             use super::*;
-            use app::webhooks;
+            use app::services::webhooks;
             use sea_orm::{ConnectionTrait, DbBackend, Statement};
 
             /// Every request the receiver took: (path, body).
@@ -50534,7 +50546,7 @@ mod teams {
                     sql_text(&db, format!("SELECT count(*)::text AS v FROM chat_deliveries WHERE channel_id = '{gone}'")).await,
                     "0"
                 );
-                app::chat::queue(
+                app::services::chat::queue(
                     &db,
                     team_id.parse().unwrap(),
                     "post_failed",
@@ -50716,7 +50728,7 @@ mod teams {
 
         mod webhooks_api {
             use super::*;
-            use app::webhooks;
+            use app::services::webhooks;
             use axum::http::HeaderMap;
             use sea_orm::{ConnectionTrait, DbBackend, Statement};
 
@@ -51242,14 +51254,14 @@ mod teams {
                 .to_owned();
             let (post, target) = seeded_post(&db, &team).await;
             let target_id: uuid::Uuid = target.parse().unwrap();
-            let kinds = app::post_events::KINDS;
+            let kinds = app::services::post_events::KINDS;
             for (i, kind) in kinds.iter().enumerate() {
                 let detail = if *kind == "failed" {
                     "see https://a.test/x?secret=1 Bearer sk-123"
                 } else {
                     "detail"
                 };
-                app::post_events::record(
+                app::services::post_events::record(
                     &db,
                     post.parse().unwrap(),
                     Some(target_id),
@@ -51330,7 +51342,7 @@ mod teams {
 
     mod billing_api {
         use super::*;
-        use app::billing::{self, Kind, Spent};
+        use app::services::billing::{self, Kind, Spent};
         use sea_orm::{ConnectionTrait, DbBackend, Statement};
 
         async fn team_of(s: &TestServer, cookie: &str) -> uuid::Uuid {
@@ -51694,10 +51706,8 @@ mod teams {
         #[tokio::test]
         #[serial]
         async fn a_plans_contact_limit_stops_new_contacts_only() {
-            use app::{
-                connectors::bluesky::Author,
-                inbox::{self, Fresh},
-            };
+            use app::services::connectors::bluesky::Author;
+            use app::services::inbox::{self, Fresh};
             let (s, db) = server_where(|c| c.billing_enabled = true).await;
             let (_, owner, _) = user(&s, &db).await;
             let team = current(&s, &owner).await["id"].as_str().unwrap().to_owned();
@@ -52094,7 +52104,7 @@ mod teams {
 
     mod stripe_api {
         use super::*;
-        use app::stripe::Stripe;
+        use app::services::stripe::Stripe;
         use axum::{
             extract::{Form, RawQuery},
             http::HeaderMap,
@@ -52819,17 +52829,17 @@ mod teams {
             // A pack with 80 spent, then disputed: only the 20 left go, the balance stays at 0,
             // and a later refund of the same payment asks for nothing more.
             send(pack("evt_t5", "cs_t5", &pi("b"))).await;
-            let spent = app::billing::spend(
+            let spent = app::services::billing::spend(
                 &db,
                 team.parse().unwrap(),
-                app::billing::Kind::X,
+                app::services::billing::Kind::X,
                 80,
                 "test",
                 Some("t-spend"),
             )
             .await
             .unwrap();
-            assert_eq!(spent, app::billing::Spent::Taken);
+            assert_eq!(spent, app::services::billing::Spent::Taken);
             assert_eq!(x_credits(&s, &owner).await, 20);
             send(dispute("evt_t6", &pi("b"))).await;
             assert_eq!(x_credits(&s, &owner).await, 0);
@@ -53848,10 +53858,10 @@ mod teams {
     /// Self-serve export and deletion (`http::handlers::account`, decision 0019).
     mod account_api {
         use super::*;
+        use app::services::stripe::Stripe;
         use app::{
             http::handlers::account::{MEMBER, NOT_EXPORTED, OWN, TEAM_PARTS},
             mail::Mailer,
-            stripe::Stripe,
         };
         use axum::{
             extract::Path, http::StatusCode, routing::delete as route_delete, Json as AxJson,
@@ -54776,7 +54786,8 @@ mod teams {
 /// passes the token `good` sent with the secret `sec`) and a fake Resend.
 mod captcha_and_contact {
     use super::*;
-    use app::{mail::Mailer, turnstile::Turnstile};
+    use app::mail::Mailer;
+    use app::services::turnstile::Turnstile;
     use axum::{routing::post, Form, Json, Router};
     use sea_orm::DatabaseConnection;
     use std::{
@@ -56995,8 +57006,8 @@ mod admin_console {
             .unwrap_or_else(|| panic!("{provider} in {list}"))
     }
 
-    fn app_x(id: &str, secret: &str) -> app::connectors::x::X {
-        app::connectors::x::X::new(Some((id.into(), secret.into()))).unwrap()
+    fn app_x(id: &str, secret: &str) -> app::services::connectors::x::X {
+        app::services::connectors::x::X::new(Some((id.into(), secret.into()))).unwrap()
     }
 
     /// Where a connect redirect goes: the network's page, or back to the web app with an error.

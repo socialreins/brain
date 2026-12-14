@@ -11,7 +11,9 @@ use sea_orm::{
     ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter, Statement,
 };
 
-use crate::{inbox, models::social_accounts, state::AppState};
+use crate::{models::social_accounts, state::AppState};
+
+use crate::services::inbox;
 
 /// Most accounts looked at in one run.
 const BATCH: u64 = 1000;

@@ -25,13 +25,13 @@ use crate::http::handlers::{
     teams,
     waitlist::{self, error, rejected, Error, Reply},
 };
+use crate::services::rate_limit::{self, ClientIp};
+use crate::services::turnstile;
 use crate::{
     config::origin,
     mail::escape,
     models::{magic_links, sessions, users},
-    rate_limit::{self, ClientIp},
     state::AppState,
-    turnstile,
 };
 
 pub const SESSION_COOKIE: &str = "sr_session";

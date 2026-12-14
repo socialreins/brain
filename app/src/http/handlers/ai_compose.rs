@@ -16,12 +16,10 @@ use crate::http::handlers::{
     teams::InTeam,
     waitlist::{error, Error},
 };
-use crate::{
-    ai,
-    automations::{ai_pay, ai_refund},
-    rate_limit::RateLimiter,
-    state::AppState,
-};
+use crate::services::ai;
+use crate::services::automations::{ai_pay, ai_refund};
+use crate::services::rate_limit::RateLimiter;
+use crate::state::AppState;
 
 /// Longest draft the model sees, in characters.
 pub const MAX_TEXT_CHARS: usize = 5000;

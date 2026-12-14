@@ -28,7 +28,9 @@ use crate::http::handlers::auth::{
     user_for_sign_in,
 };
 use crate::http::handlers::waitlist::{self, error};
-use crate::{connectors::google::Identity, models::users, rate_limit::ClientIp, state::AppState};
+use crate::services::connectors::google::Identity;
+use crate::services::rate_limit::ClientIp;
+use crate::{models::users, state::AppState};
 
 const STATE_COOKIE: &str = "sr_google";
 const COOKIE_PATH: &str = "/auth/google";

@@ -232,7 +232,7 @@ async fn a_stop_holds_when_the_sweep_runs_the_item_again_and_the_model_is_not_as
     assert!(e.run(&later, item.id).await.is_none());
     assert_eq!(e.mock.ai_calls.load(Ordering::SeqCst), 1);
     // The sweep runs it again: the stop still holds, and nothing is read again.
-    app::automations::run(&e.state, &e.account, &item)
+    app::services::automations::run(&e.state, &e.account, &item)
         .await
         .unwrap();
     assert!(e.run(&later, item.id).await.is_none());

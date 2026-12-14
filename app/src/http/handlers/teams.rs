@@ -30,11 +30,11 @@ use uuid::Uuid;
 use crate::http::handlers::auth::{internal, Body, CurrentUser, FromWeb};
 use crate::http::handlers::team_slugs::RETIRE;
 use crate::http::handlers::waitlist::{error, Error, Reply};
+use crate::services::rate_limit::{daily_refund, daily_reserve, ClientIp};
+use crate::services::turnstile;
 use crate::{
     models::{social_sets, team_invitations, team_user, teams, users},
-    rate_limit::{daily_refund, daily_reserve, ClientIp},
     state::AppState,
-    turnstile,
 };
 
 const INVITATION_DAYS: i64 = 7;
@@ -81,7 +81,7 @@ pub struct Team {
     pub comment_digest: String,
     /// UTM tags for the links of the team's posts; `null` until set, which is off. A post can
     /// carry its own (`utm` of a post) over it.
-    pub utm: Option<crate::utm::Template>,
+    pub utm: Option<crate::services::utm::Template>,
     /// New posts of the team publish their links as short links with click counts
     /// (`short_links` of a post). Off by default; a post already made keeps its own setting.
     pub short_links: bool,
@@ -210,8 +210,8 @@ pub struct TeamChange {
     /// (saved in lower case with dashes); `null` clears it. A value no tag can carry is `422
     /// invalid_utm` with the `field`. Absent: unchanged.
     #[serde(default, deserialize_with = "present")]
-    #[schema(value_type = Option<crate::utm::Template>)]
-    pub utm: Option<Option<crate::utm::Template>>,
+    #[schema(value_type = Option<crate::services::utm::Template>)]
+    pub utm: Option<Option<crate::services::utm::Template>>,
     /// Whether new posts publish their links as short links with click counts (`short_links` of
     /// `POST /posts`). Posts already made keep the setting they were made with. Absent:
     /// unchanged.
@@ -290,7 +290,7 @@ pub(crate) fn team_json(team: &teams::Model, role: Role) -> Team {
         likes_answer: team.likes_answer,
         nav_counts: team.nav_counts,
         comment_digest: team.comment_digest.clone(),
-        utm: crate::utm::Template::stored(team.utm.as_ref()),
+        utm: crate::services::utm::Template::stored(team.utm.as_ref()),
         short_links: team.short_links,
         role: role.as_str().into(),
     }
@@ -700,7 +700,7 @@ pub struct UtmPreviewInput {
     #[serde(default)]
     pub platforms: Vec<String>,
     /// A post's own template over the team's, as in `POST /posts`.
-    pub utm: Option<crate::utm::Template>,
+    pub utm: Option<crate::services::utm::Template>,
     /// A list of the team whose name is the campaign when no template names one.
     pub list_id: Option<Uuid>,
 }
@@ -723,7 +723,7 @@ pub async fn utm_preview(
     Old(t): Old<InTeam>,
     OldBody(Body(body)): OldBody<Body<UtmPreviewInput>>,
 ) -> Response {
-    use crate::utm::{params, tagged, Template};
+    use crate::services::utm::{params, tagged, Template};
     if body.text.chars().count() > 20_000 || body.platforms.len() > 12 {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_preview");
     }
@@ -1234,7 +1234,7 @@ pub async fn invite(
     // Without a known address (no TRUST_PROXY) everyone would share one bucket, so none is counted.
     if let Some(ip) = ip {
         caps.push((
-            format!("invite:ip:{}", crate::rate_limit::bucket(ip)),
+            format!("invite:ip:{}", crate::services::rate_limit::bucket(ip)),
             INVITES_PER_IP,
         ));
     }
@@ -1284,8 +1284,8 @@ async fn send_invitation(app: &AppState, t: &InTeam, email: String, role: Role) 
                 [t.team.id.into()],
             ))
             .await?;
-            if crate::billing::members_full(true, &txn, t.team.id, Some(&email)).await? {
-                return Err(DbErr::Custom(crate::billing::MEMBER_LIMIT.into()));
+            if crate::services::billing::members_full(true, &txn, t.team.id, Some(&email)).await? {
+                return Err(DbErr::Custom(crate::services::billing::MEMBER_LIMIT.into()));
             }
         }
         team_invitations::Entity::delete_many()
@@ -1303,8 +1303,10 @@ async fn send_invitation(app: &AppState, t: &InTeam, email: String, role: Role) 
         Err(e) if matches!(e.sql_err(), Some(SqlErr::UniqueConstraintViolation(_))) => {
             return reply(StatusCode::CONFLICT, "already_invited")
         }
-        Err(e) if crate::billing::is_member_limit(&e) => {
-            return crate::http::handlers::billing::plan_limit(crate::billing::Limit::Members)
+        Err(e) if crate::services::billing::is_member_limit(&e) => {
+            return crate::http::handlers::billing::plan_limit(
+                crate::services::billing::Limit::Members,
+            )
         }
         Err(e) => return internal(e, "invitation insert"),
     };
@@ -1482,7 +1484,8 @@ pub async fn accept(
         // The seat check shares the lock, so two accepts cannot both take the last one. The
         // invitation holds its own seat, so only members count; an existing member takes none.
         if membership(&txn, inv.team_id, user.id).await?.is_none()
-            && crate::billing::members_full(app.billing_enabled, &txn, inv.team_id, None).await?
+            && crate::services::billing::members_full(app.billing_enabled, &txn, inv.team_id, None)
+                .await?
         {
             txn.commit().await?;
             return Ok(Some(None));
@@ -1520,7 +1523,7 @@ pub async fn accept(
     match joined.await {
         Ok(Some(Some(team))) => Json(team).into_response(),
         Ok(Some(None)) => {
-            crate::http::handlers::billing::plan_limit(crate::billing::Limit::Members)
+            crate::http::handlers::billing::plan_limit(crate::services::billing::Limit::Members)
         }
         Ok(None) => not_found(),
         Err(e) => internal(e, "invitation accept"),

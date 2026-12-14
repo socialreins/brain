@@ -34,7 +34,8 @@ use crate::http::handlers::{
     waitlist::{error, Error},
 };
 use crate::http::handlers::{library::lock, posts::ThreadPart};
-use crate::{rate_limit::ClientIp, state::AppState};
+use crate::services::rate_limit::ClientIp;
+use crate::state::AppState;
 
 /// Most posts one link names.
 const MAX_POSTS: usize = 50;

@@ -8,11 +8,13 @@ use std::sync::{
 use app::{
     config::Config,
     connect,
-    connectors::{bluesky::Author, meta::Meta},
-    inbox::{self, Fresh},
     models::{inbox_items, magic_links, social_accounts},
     state::AppState,
 };
+
+use app::services::connectors::{bluesky::Author, meta::Meta};
+
+use app::services::inbox::{self, Fresh};
 use axum::{
     body::Bytes,
     extract::State,
@@ -112,7 +114,7 @@ struct Sent<'a> {
     text: &'a str,
     age_minutes: i64,
     post: &'a str,
-    attachments: Vec<app::inbox::Attachment>,
+    attachments: Vec<app::services::inbox::Attachment>,
 }
 
 impl<'a> Sent<'a> {
@@ -378,7 +380,7 @@ impl Env {
         author: &str,
         text: &str,
         age_minutes: i64,
-        attachments: Vec<app::inbox::Attachment>,
+        attachments: Vec<app::services::inbox::Attachment>,
     ) -> inbox_items::Model {
         let item = self
             .stored(
@@ -393,7 +395,7 @@ impl Env {
                 },
             )
             .await;
-        app::automations::run(&self.state, &self.account, &item)
+        app::services::automations::run(&self.state, &self.account, &item)
             .await
             .unwrap();
         item
@@ -417,7 +419,7 @@ impl Env {
                 },
             )
             .await;
-        app::automations::run(&self.state, account, &item)
+        app::services::automations::run(&self.state, account, &item)
             .await
             .unwrap();
         item

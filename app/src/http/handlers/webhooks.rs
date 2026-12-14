@@ -1,4 +1,4 @@
-//! The current team's outbound webhook (see `crate::webhooks`): owners and admins read, set,
+//! The current team's outbound webhook (see `crate::services::webhooks`): owners and admins read, set,
 //! delete and test it with a session. The signing secret is answered once, when it is made.
 use crate::bridge::{Old, OldBody};
 use axum::{extract::State, http::StatusCode, response::IntoResponse, response::Response, Json};
@@ -14,7 +14,8 @@ use crate::http::handlers::{
     teams::InTeam,
     waitlist::{error, Error},
 };
-use crate::{state::AppState, webhooks::new_secret};
+use crate::services::webhooks::new_secret;
+use crate::state::AppState;
 
 #[derive(Serialize, ToSchema)]
 pub struct Webhook {

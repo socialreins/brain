@@ -25,9 +25,9 @@ use crate::http::handlers::auth::{
     end_other_sessions, internal, start_session, user_json, Body, CurrentUser, FromWeb,
 };
 use crate::http::handlers::waitlist::error;
+use crate::services::rate_limit::ClientIp;
 use crate::{
     models::{passkey_challenges, passkeys, users},
-    rate_limit::ClientIp,
     state::AppState,
 };
 

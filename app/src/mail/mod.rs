@@ -6,7 +6,7 @@ pub mod task_mail;
 
 use std::{sync::Arc, time::Duration};
 
-use crate::provider_apps::Live;
+use crate::services::provider_apps::Live;
 
 use lettre::{
     message::{

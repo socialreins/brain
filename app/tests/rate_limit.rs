@@ -5,7 +5,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use app::{config::Config, connect, rate_limit::RateLimiter, state::AppState};
+use app::{config::Config, connect, state::AppState};
+
+use app::services::rate_limit::RateLimiter;
 use chrono::{DateTime, Utc};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use serial_test::serial;

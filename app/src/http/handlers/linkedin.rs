@@ -17,12 +17,9 @@ use uuid::Uuid;
 
 use crate::http::handlers::connections::save_account;
 use crate::http::handlers::{teams::InTeam, waitlist::Reply};
+use crate::services::connectors::{bluesky::PostError, linkedin::Token};
 use crate::services::oauth::{self, Callback};
-use crate::{
-    connectors::{bluesky::PostError, linkedin::Token},
-    models::social_accounts,
-    state::AppState,
-};
+use crate::{models::social_accounts, state::AppState};
 
 const PROVIDER: &str = "linkedin";
 /// Advisory lock key held by the instance refreshing tokens.
@@ -126,7 +123,7 @@ pub async fn callback(
         social_accounts::Column::UpdatedAt,
     ];
     if let Err(e) = save_account(&app, (team_id, new_id), row, refresh).await {
-        if crate::billing::is_account_limit(&e) {
+        if crate::services::billing::is_account_limit(&e) {
             return fail("plan_limit");
         }
         tracing::error!(error = %e, "linkedin account save failed");

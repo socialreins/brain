@@ -6,7 +6,7 @@
 //! of reach) never leaves a gap. Item writes lock the list row and rewrite every position in one
 //! transaction. Every route takes an API token too (`Actor`), and token writes take an optional
 //! `Idempotency-Key` header (see `idempotency`). On a network with playlists a list is also a
-//! playlist of each account its posts publish on (`crate::playlists`): `playlists` of a list and
+//! playlist of each account its posts publish on (`crate::services::playlists`): `playlists` of a list and
 //! of each `lists` entry of a post say how that stands.
 use crate::bridge::{Old, OldBody};
 use std::collections::HashMap;
@@ -39,9 +39,9 @@ use crate::http::handlers::{
     posts::{self, Post},
 };
 use crate::services::numbered::{AccountParam, ListId, PostParam, ID_PARAM};
+use crate::services::playlists::{self, InPlaylist, Playlist};
 use crate::{
     models::{post_lists, posts as post_rows, social_sets},
-    playlists::{self, InPlaylist, Playlist},
     state::AppState,
 };
 

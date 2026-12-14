@@ -10,10 +10,12 @@ use laravel::prelude::*;
 use crate::{
     bridge::Old,
     http::{reply::error, request, requests::contact::NewMessage},
-    rate_limit::ClientIp,
     state::AppState,
-    turnstile,
 };
+
+use crate::services::rate_limit::ClientIp;
+
+use crate::services::turnstile;
 
 /// `202 {}` once the message is mailed. Each client IP gets 5 an hour.
 #[utoipa::path(post, path = "/contact", tag = "contact", request_body = NewMessage,

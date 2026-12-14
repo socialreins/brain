@@ -18,7 +18,9 @@ use axum::{
 };
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 
-use crate::{media, state::AppState};
+use crate::state::AppState;
+
+use crate::services::media;
 
 /// What a `Range` header asks of a file of `size` bytes: the bytes to send, `Err` when none of
 /// them exist (`416`), and `None` when the whole file goes: no header, a unit other than
@@ -146,7 +148,7 @@ pub async fn serve(
 /// once and never changes, so it may be cached for good. A name whose file the store no longer
 /// has loses its record, and the next sync copies the picture again.
 pub async fn picture(Old(State(app)): Old<State<AppState>>, Path(name): Path<String>) -> Response {
-    let Some((key, content_type)) = crate::pictures::stored(&name) else {
+    let Some((key, content_type)) = crate::services::pictures::stored(&name) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     match app.media.read(&key).await {

@@ -28,10 +28,10 @@ use crate::http::handlers::{
     idempotency::IDEMPOTENCY,
     waitlist::{error, Error},
 };
+use crate::services::connectors::bluesky;
+use crate::services::rate_limit::ClientIp;
 use crate::{
-    connectors::bluesky,
     models::{inbox_items, teams, testimonials},
-    rate_limit::ClientIp,
     state::AppState,
 };
 
@@ -548,8 +548,12 @@ pub async fn report_wall(
         Ok(checked) => checked,
         Err(code) => return reply(StatusCode::UNPROCESSABLE_ENTITY, code),
     };
-    if let Err(r) =
-        crate::turnstile::check(app.turnstile.as_ref(), body.turnstile_token.as_deref(), ip).await
+    if let Err(r) = crate::services::turnstile::check(
+        app.turnstile.as_ref(),
+        body.turnstile_token.as_deref(),
+        ip,
+    )
+    .await
     {
         return r.into_response();
     }
@@ -605,10 +609,10 @@ pub async fn report_wall(
         ("wall-report:all".to_owned(), WALL_REPORTS_PER_DAY),
     ];
     if let Some(ip) = ip {
-        let key = format!("wall-report:ip:{}", crate::rate_limit::bucket(ip));
+        let key = format!("wall-report:ip:{}", crate::services::rate_limit::bucket(ip));
         caps.push((key, WALL_REPORTS_PER_IP));
     }
-    let mailed = match crate::rate_limit::daily_reserve(&app.db, &caps).await {
+    let mailed = match crate::services::rate_limit::daily_reserve(&app.db, &caps).await {
         Ok(slot) => slot.is_some(),
         Err(e) => {
             tracing::error!(error = %e, "wall report cap not read");

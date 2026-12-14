@@ -170,7 +170,8 @@ pub async fn notify(app: &AppState) -> Result<u64, DbErr> {
         });
         let key = format!("reconnect:{}:{level}:{}", a.id, now.format("%Y-%m-%d"));
         if let Err(e) =
-            crate::chat::queue(&app.db, a.team_id, "account_reconnect", &key, lean, None).await
+            crate::services::chat::queue(&app.db, a.team_id, "account_reconnect", &key, lean, None)
+                .await
         {
             tracing::warn!(error = %e, account = %a.id, "reconnect alert not queued");
         }

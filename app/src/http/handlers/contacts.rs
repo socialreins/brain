@@ -3,7 +3,7 @@
 //! spreadsheet (`POST /contacts/import`): a row has no network, so it is one contact of the
 //! platform `import`, matched to an existing contact by handle in any case. Every member reads
 //! them and writes their notes and tags, as with inbox items; owners and admins delete one.
-//! `opted_out` keeps a contact out of broadcasts (`crate::broadcasts`). Like the inbox,
+//! `opted_out` keeps a contact out of broadcasts (`crate::services::broadcasts`). Like the inbox,
 //! these routes take a session only.
 use crate::bridge::{Old, OldBody};
 use std::collections::HashSet;
@@ -34,12 +34,9 @@ use crate::http::handlers::{
     teams::{present, InTeam},
     waitlist::{error, Error},
 };
-use crate::{
-    billing::{self, Limit},
-    inbox::{self, MAX_TAGS},
-    models::inbox_items,
-    state::AppState,
-};
+use crate::services::billing::{self, Limit};
+use crate::services::inbox::{self, MAX_TAGS};
+use crate::{models::inbox_items, state::AppState};
 
 const PAGE: u64 = 50;
 const MAX_PAGE: u64 = 100;

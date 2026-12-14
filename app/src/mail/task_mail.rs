@@ -18,7 +18,9 @@ use chrono::{DateTime, NaiveDate, Timelike, Utc};
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
 use uuid::Uuid;
 
-use crate::{rate_limit, state::AppState};
+use crate::state::AppState;
+
+use crate::services::rate_limit;
 
 /// Task notices a team is mailed a day.
 pub const PER_DAY: i64 = 10;

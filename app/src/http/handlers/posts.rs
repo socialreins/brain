@@ -37,21 +37,21 @@ use crate::http::handlers::{
     waitlist::{error, Error},
 };
 use crate::http::handlers::{connections::live_sets, library};
+use crate::services::connectors::{meta, pinterest, tiktok, youtube};
+use crate::services::media::Probed;
+use crate::services::metrics;
+use crate::services::publish;
+use crate::services::repeat::Repeat;
 use crate::{
-    connectors::{meta, pinterest, tiktok, youtube},
     http::handlers::{
         labels::{self, labels_of, Label},
         lists::{self, lists_of, ListRef},
         queue,
     },
-    media::Probed,
-    metrics,
     models::{
         post_metrics, post_targets, posts, social_account_social_set as membership,
         social_accounts, social_sets, teams,
     },
-    publish,
-    repeat::Repeat,
     state::AppState,
 };
 
@@ -190,7 +190,7 @@ pub struct Post {
     /// Instagram settings of an Instagram post, when it has any (`trial_reel`).
     pub instagram: Option<meta::InstagramOptions>,
     /// The post's own UTM template over its team's (`utm` of `GET /team`), or `null`.
-    pub utm: Option<crate::utm::Template>,
+    pub utm: Option<crate::services::utm::Template>,
     /// Whether the post's links go out as short links with click counts (`short_links` of
     /// `POST /posts`), as settled when the post was saved.
     pub short_links: bool,
@@ -459,7 +459,7 @@ pub struct PostInput {
     /// left as written, the fragment stays, and text the tags would push over the network's
     /// limit goes out without them. A value no tag can carry is `422 invalid_utm`. Absent or
     /// `null` on an update clears the post's own template.
-    pub utm: Option<crate::utm::Template>,
+    pub utm: Option<crate::services::utm::Template>,
     /// Publish the post's links as short links (`<site>/l/<code>`, 7 characters) that count
     /// clicks: when the post publishes, after any UTM tags, each `http` or `https` link in the
     /// body, the thread parts and the first comment is replaced, one code per post and link (a
@@ -580,7 +580,7 @@ pub struct PostGroupInput {
     /// The Instagram post's settings, unless its override has some. Other platforms get none.
     pub instagram: Option<meta::InstagramOptions>,
     /// As in `POST /posts`, for every post unless its override has one.
-    pub utm: Option<crate::utm::Template>,
+    pub utm: Option<crate::services::utm::Template>,
     /// As in `POST /posts`, for every post unless its override has one.
     pub short_links: Option<bool>,
     /// As in `POST /posts`, for every post.
@@ -719,7 +719,7 @@ pub struct Override {
     pub youtube: Option<youtube::Options>,
     pub pinterest: Option<pinterest::Options>,
     pub instagram: Option<meta::InstagramOptions>,
-    pub utm: Option<crate::utm::Template>,
+    pub utm: Option<crate::services::utm::Template>,
     pub short_links: Option<bool>,
 }
 
@@ -858,7 +858,7 @@ fn post_json(
         youtube: p.youtube.and_then(|v| serde_json::from_value(v).ok()),
         pinterest: p.pinterest.and_then(|v| serde_json::from_value(v).ok()),
         instagram: p.instagram.and_then(|v| serde_json::from_value(v).ok()),
-        utm: crate::utm::Template::stored(p.utm.as_ref()),
+        utm: crate::services::utm::Template::stored(p.utm.as_ref()),
         short_links: p.short_links.unwrap_or(false),
         clicks,
         status: p.status,
@@ -989,7 +989,7 @@ pub(crate) async fn posts_json(
     let mut in_lists = lists_of(db, a, &ids).await?;
     let mut labelled = labels_of(db, &ids).await?;
     let mut reviewed = crate::http::handlers::review::reviews_of(db, &ids).await?;
-    let clicked = crate::short_links::clicks_of(db, &ids).await?;
+    let clicked = crate::services::short_links::clicks_of(db, &ids).await?;
     Ok(rows
         .into_iter()
         .map(|p| {
@@ -1066,14 +1066,14 @@ async fn as_problem(res: Response) -> Problem {
 fn rule_problems(input: &PostInput, base: &str) -> Vec<Problem> {
     let platform = input.platform.as_str();
     let base = (input.short_links == Some(true)).then_some(base);
-    let body = crate::short_links::measured(platform, &input.body, base);
+    let body = crate::services::short_links::measured(platform, &input.body, base);
     let mut found = post::check(platform, &body, &input.media);
     let unknown = |p: &post::Problem| p.invalid == post::Invalid::UnsupportedPlatform;
     if !found.first().is_some_and(unknown) {
         let bodies: Vec<_> = input
             .thread
             .iter()
-            .map(|p| crate::short_links::measured(platform, &p.body, base))
+            .map(|p| crate::services::short_links::measured(platform, &p.body, base))
             .collect();
         let parts: Vec<(&str, &[String])> = bodies
             .iter()
@@ -1090,7 +1090,7 @@ fn rule_problems(input: &PostInput, base: &str) -> Vec<Problem> {
             }));
         }
         let comment = post::first_comment(input.first_comment.as_deref())
-            .map(|c| crate::short_links::measured_comment(platform, c, base));
+            .map(|c| crate::services::short_links::measured_comment(platform, c, base));
         found.extend(post::check_first_comment(platform, comment.as_deref()));
         let cover = post::cover(input.cover.as_deref());
         let covered = post::validate_cover(platform, cover, &input.media);
@@ -1117,7 +1117,11 @@ fn rule_problems(input: &PostInput, base: &str) -> Vec<Problem> {
         found.extend(post::check_pinterest(platform, choice));
     }
     let mut found: Vec<Problem> = found.into_iter().map(Problem::from).collect();
-    if let Some(Err(field)) = input.utm.as_ref().map(crate::utm::Template::normal) {
+    if let Some(Err(field)) = input
+        .utm
+        .as_ref()
+        .map(crate::services::utm::Template::normal)
+    {
         found.push(Problem {
             code: "invalid_utm".into(),
             field: Some(format!("utm.{field}")),
@@ -1521,7 +1525,7 @@ fn stored_utm(
     team: Option<&serde_json::Value>,
     kept: Option<&serde_json::Value>,
 ) -> Option<serde_json::Value> {
-    use crate::utm::{snapshot, Template};
+    use crate::services::utm::{snapshot, Template};
     let own = input.utm.as_ref().and_then(|u| u.normal().ok());
     if own.is_none() && kept.is_some() {
         return kept.cloned();

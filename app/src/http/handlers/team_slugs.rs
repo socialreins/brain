@@ -25,7 +25,8 @@ use crate::http::handlers::{
     teams::{names, team_by_code, team_json, InTeam, Team},
     waitlist::{error, Error},
 };
-use crate::{models::teams, rate_limit::ClientIp, state::AppState};
+use crate::services::rate_limit::ClientIp;
+use crate::{models::teams, state::AppState};
 
 /// A team may give up a slug (change it or clear it) this many times in 30 days.
 const CHANGES_PER_30_DAYS: i64 = 3;

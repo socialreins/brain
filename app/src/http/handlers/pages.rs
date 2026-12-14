@@ -31,9 +31,9 @@ use crate::http::handlers::{
     connections::live_sets,
     posts::{self as posts_api, PostId, ThreadPart, ID_PARAM},
 };
+use crate::services::rate_limit::ClientIp;
 use crate::{
     models::{post_pages, post_targets, posts, teams},
-    rate_limit::ClientIp,
     state::AppState,
 };
 
@@ -418,8 +418,12 @@ pub async fn report(
         Ok(checked) => checked,
         Err(code) => return reply(StatusCode::UNPROCESSABLE_ENTITY, code),
     };
-    if let Err(r) =
-        crate::turnstile::check(app.turnstile.as_ref(), body.turnstile_token.as_deref(), ip).await
+    if let Err(r) = crate::services::turnstile::check(
+        app.turnstile.as_ref(),
+        body.turnstile_token.as_deref(),
+        ip,
+    )
+    .await
     {
         return r.into_response();
     }
@@ -458,10 +462,10 @@ pub async fn report(
         ("page-report:all".to_owned(), REPORTS_PER_DAY),
     ];
     if let Some(ip) = ip {
-        let key = format!("page-report:ip:{}", crate::rate_limit::bucket(ip));
+        let key = format!("page-report:ip:{}", crate::services::rate_limit::bucket(ip));
         caps.push((key, REPORTS_PER_IP));
     }
-    let mailed = match crate::rate_limit::daily_reserve(&app.db, &caps).await {
+    let mailed = match crate::services::rate_limit::daily_reserve(&app.db, &caps).await {
         Ok(slot) => slot.is_some(),
         Err(e) => {
             tracing::error!(error = %e, "page report cap not read");

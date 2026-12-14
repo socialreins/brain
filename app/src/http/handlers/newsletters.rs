@@ -1,5 +1,5 @@
 //! Newsletters of the current team: one email to every confirmed subscriber who did not
-//! unsubscribe (`crate::newsletters`). Owners and admins only, reads included, and like
+//! unsubscribe (`crate::services::newsletters`). Owners and admins only, reads included, and like
 //! broadcasts these routes take a session only.
 use crate::bridge::{Old, OldBody};
 use axum::{
@@ -21,12 +21,10 @@ use crate::http::handlers::{
     teams::InTeam,
     waitlist::{error, Error},
 };
+use crate::services::newsletters::{self, Envelope, Start};
 use crate::services::numbered::{NewsletterId, ID_PARAM};
-use crate::{
-    newsletters::{self, Envelope, Start},
-    rate_limit::{daily_refund, daily_reserve},
-    state::AppState,
-};
+use crate::services::rate_limit::{daily_refund, daily_reserve};
+use crate::state::AppState;
 
 /// Newsletters a list holds.
 // shortcut: no paging of the list; add a cursor once a team keeps more than 200.
