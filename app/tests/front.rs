@@ -650,7 +650,7 @@ async fn work_outside_a_request_runs_in_the_application_scope() {
     let state = AppState::new(db, &config);
     // Before the application is built there is no scope, and the work runs as it is.
     assert!(state.within(async { Context::current().is_none() }).await);
-    bootstrap::front(state.clone(), &config)
+    let _router = bootstrap::front(state.clone(), &config)
         .await
         .expect("front builds");
     assert!(Context::current().is_none());
