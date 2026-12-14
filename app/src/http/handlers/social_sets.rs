@@ -15,7 +15,7 @@ use axum::{
 use chrono::{DateTime, Duration, FixedOffset, Utc};
 use sea_orm::{
     ActiveValue::Set, ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, PaginatorTrait,
-    QueryFilter, QueryOrder, QuerySelect, SqlErr, Statement, TransactionTrait,
+    QueryFilter, QueryOrder, SqlErr, Statement, TransactionTrait,
 };
 use socialreins_core::team;
 use uuid::Uuid;
@@ -29,7 +29,7 @@ use crate::http::requests::social_sets::{ListQuery, SetName};
 use crate::http::resources::social_sets::SocialSet;
 use crate::http::resources::waitlist::Error;
 use crate::{
-    models::{posts, social_account_social_set as membership, social_sets, teams},
+    models::{posts, social_account_social_set as membership, social_sets},
     state::AppState,
 };
 
@@ -110,10 +110,12 @@ async fn live_set(
 
 /// Locks the team row, so concurrent creates and restores cannot pass the live set cap.
 async fn live_count_locked(db: &impl ConnectionTrait, team_id: Uuid) -> Result<u64, DbErr> {
-    teams::Entity::find_by_id(team_id)
-        .lock_exclusive()
-        .one(db)
-        .await?;
+    db.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "SELECT 1 FROM teams WHERE id = $1 FOR UPDATE",
+        [team_id.into()],
+    ))
+    .await?;
     social_sets::Entity::find()
         .filter(social_sets::Column::TeamId.eq(team_id))
         .filter(social_sets::Column::DeletedAt.is_null())

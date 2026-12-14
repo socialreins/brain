@@ -1,4 +1,4 @@
-//! Tables as models. `api_token`, `automation`, `automation_run`, `feed`, `feed_item`, `inbox`, `inbox_reaction`, `inbox_reply`, `magic_link`, `media_library_item`, `newsletter_subscriber`, `passkey_challenge`, `post_metric`, `post_page`, `queue_schedule`, `session`, `snippet`, `stored_passkey`, `task`, `testimonial`, `user` and `waitlist_signup` are Laravel models
+//! Tables as models. `api_token`, `automation`, `automation_run`, `feed`, `feed_item`, `inbox`, `inbox_reaction`, `inbox_reply`, `magic_link`, `media_library_item`, `newsletter_subscriber`, `passkey_challenge`, `post_metric`, `post_page`, `queue_schedule`, `session`, `snippet`, `stored_passkey`, `task`, `team`, `team_invitation`, `team_user`, `testimonial`, `user` and `waitlist_signup` are Laravel models
 //! (`#[model]`, on the connection of `config::database`); the other modules are SeaORM entities that
 //! move one table at a time (decision 0051). A Laravel model is used from a handler (which runs in the
 //! application's context) or from work run with `AppState::within`, such as a scheduler round.
@@ -24,6 +24,9 @@ mod session;
 mod snippet;
 mod stored_passkey;
 mod task;
+mod team;
+mod team_invitation;
+mod team_user;
 mod testimonial;
 mod user;
 mod waitlist_signup;
@@ -47,6 +50,9 @@ pub use session::Session;
 pub use snippet::Snippet;
 pub use stored_passkey::StoredPasskey;
 pub use task::Task;
+pub use team::Team;
+pub use team_invitation::TeamInvitation;
+pub use team_user::TeamUser;
 pub use testimonial::Testimonial;
 pub use user::User;
 pub use waitlist_signup::WaitlistSignup;
@@ -76,9 +82,6 @@ pub mod posts;
 pub mod social_account_social_set;
 pub mod social_accounts;
 pub mod social_sets;
-pub mod team_invitations;
-pub mod team_user;
-pub mod teams;
 
 #[cfg(test)]
 mod tests {

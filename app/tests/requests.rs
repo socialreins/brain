@@ -1,5 +1,7 @@
 // Request tests against a real Postgres at `DATABASE_URL` (see README). A plain comment, not `//!`:
 // laravel/tests/requests.rs includes this file to run it against the Laravel front router.
+#[path = "support/entities.rs"]
+mod entities;
 #[path = "support/sql.rs"]
 mod sql;
 use app::{config::Config, connect, state::AppState};
@@ -300,6 +302,15 @@ async fn openapi_documents_the_waitlist() {
     let (s, _) = server().await;
     let doc = s.get("/openapi.json").await.json::<Value>();
     assert!(doc["paths"]["/waitlist"]["post"].is_object(), "{doc}");
+}
+
+/// An application around `db`, so a Laravel model or helper can be called from a test (through
+/// `AppState::within`). The router goes with it: keep both alive.
+fn in_app(db: &sea_orm::DatabaseConnection) -> (AppState, axum::Router) {
+    let config = Config::from_env().expect("test config");
+    let state = AppState::new(db.clone(), &config);
+    let router = app::bootstrap::front_blocking(state.clone(), &config);
+    (state, router)
 }
 
 /// A row of `users`, read straight from the table.
@@ -1274,7 +1285,7 @@ mod auth {
     #[tokio::test]
     #[serial]
     async fn personal_team_is_named_after_the_first_word() {
-        use app::models::{team_user, teams};
+        use crate::entities::{team_user, teams};
         let (s, db) = server_where(|_| {}).await;
         let team_of = |email: String| {
             let db = db.clone();
@@ -1341,7 +1352,7 @@ mod auth {
     #[tokio::test]
     #[serial]
     async fn signup_domains_limit_new_accounts() {
-        use app::models::{team_invitations, team_user};
+        use crate::entities::{team_invitations, team_user};
         let domain = format!("{}.test", uuid::Uuid::now_v7().simple());
         let at = |d: &str| format!("{}@{d}", uuid::Uuid::now_v7());
         let (s, db) = server_where(|c| c.signup_domains = vec![domain.clone()]).await;
@@ -2240,7 +2251,8 @@ mod auth {
 
 mod teams {
     use super::*;
-    use app::models::{social_sets, team_invitations, team_user};
+    use crate::entities::{team_invitations, team_user};
+    use app::models::social_sets;
     use axum::http::Method;
     use axum_test::TestRequest;
     use chrono::{Duration, Utc};
@@ -2834,12 +2846,16 @@ mod teams {
             }
         };
         let mut draws = vec![free.clone(), taken.clone(), taken.clone()];
-        let made = app::http::handlers::teams::insert_team(&db, "Clash", || draws.pop().unwrap())
+        let (state, _router) = in_app(&db);
+        let made = state
+            .within(app::http::handlers::teams::insert_team("Clash", || {
+                draws.pop().unwrap()
+            }))
             .await
             .unwrap();
         assert_eq!(made.code, free);
         assert!(draws.is_empty());
-        app::models::teams::Entity::delete_by_id(made.id)
+        crate::entities::teams::Entity::delete_by_id(made.id)
             .exec(&db)
             .await
             .unwrap();
@@ -3268,11 +3284,15 @@ mod teams {
         let (coded, free) = (team::code(), team::code());
         set_slug(&s, &second, json!(coded)).await.assert_status_ok();
         let mut draws = vec![free.clone(), coded.clone()];
-        let made = app::http::handlers::teams::insert_team(&db, "Clash", || draws.pop().unwrap())
+        let (state, _router) = in_app(&db);
+        let made = state
+            .within(app::http::handlers::teams::insert_team("Clash", || {
+                draws.pop().unwrap()
+            }))
             .await
             .unwrap();
         assert_eq!(made.code, free);
-        app::models::teams::Entity::delete_by_id(made.id)
+        crate::entities::teams::Entity::delete_by_id(made.id)
             .exec(&db)
             .await
             .unwrap();

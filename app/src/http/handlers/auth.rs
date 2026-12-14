@@ -575,7 +575,7 @@ pub async fn redeem(
 /// Stores a new 30-day session for `user_id` and returns its `Set-Cookie` value. Every sign-in
 /// method ends here, so this is where a user without a team gets their personal one.
 pub(crate) async fn start_session(app: &AppState, user_id: uuid::Uuid) -> Result<String, DbErr> {
-    teams::ensure_team(&app.db, user_id).await?;
+    teams::ensure_team(app, user_id).await?;
     let secret = token::new();
     let expired = Session::query()
         .filter(Session::expires_at.is_past())
@@ -825,7 +825,7 @@ pub async fn me(
 pub async fn me_response(app: &AppState, headers: &HeaderMap, t: &teams::InTeam) -> Response {
     let user = &t.current.0;
     if headers.contains_key(teams::TEAM_HEADER) && user.current_team_id != Some(t.team.id) {
-        if let Err(e) = teams::set_current(&app.db, user.id, t.team.id).await {
+        if let Err(e) = teams::set_current(user.id, t.team.id).await {
             return internal(e, "current team update");
         }
     }

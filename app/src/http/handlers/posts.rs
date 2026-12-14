@@ -53,7 +53,6 @@ use crate::http::resources::waitlist::Error;
 use crate::models::PostMetric;
 use crate::models::{
     post_targets, posts, social_account_social_set as membership, social_accounts, social_sets,
-    teams,
 };
 use crate::services::connectors::{pinterest, tiktok};
 use crate::services::media::Probed;
@@ -1648,10 +1647,12 @@ async fn insert(
         return Ok(Err(refusal(&input.platform, &p)));
     }
     // The team row lock keeps concurrent creates under the cap.
-    teams::Entity::find_by_id(a.team.id)
-        .lock_exclusive()
-        .one(txn)
-        .await?;
+    txn.execute_raw(sea_orm::Statement::from_sql_and_values(
+        sea_orm::DbBackend::Postgres,
+        "SELECT 1 FROM teams WHERE id = $1 FOR UPDATE",
+        [a.team.id.into()],
+    ))
+    .await?;
     store(txn, a, set, input, group_id).await
 }
 

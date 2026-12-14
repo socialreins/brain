@@ -32,7 +32,7 @@ use crate::http::resources::pages::{Page, PageLink, PublicPage};
 use crate::http::resources::waitlist::Error;
 use crate::services::rate_limit::ClientIp;
 use crate::{
-    models::{db_err, post_targets, posts, teams, PostPage},
+    models::{db_err, post_targets, posts, PostPage, Team as TeamRow},
     state::AppState,
 };
 
@@ -75,7 +75,7 @@ async fn published(
 pub(crate) async fn live(
     db: &impl ConnectionTrait,
     code: String,
-) -> Result<Option<(PostPage, teams::Model, Vec<posts::Model>)>, DbErr> {
+) -> Result<Option<(PostPage, TeamRow, Vec<posts::Model>)>, DbErr> {
     let page = PostPage::query()
         .filter(
             PostPage::code.eq(code)
@@ -86,10 +86,11 @@ pub(crate) async fn live(
         .await
         .map_err(db_err)?;
     let Some(page) = page else { return Ok(None) };
-    let team = teams::Entity::find_by_id(page.team_id)
-        .filter(teams::Column::PublicPages.eq(true))
-        .one(db)
-        .await?;
+    let team = TeamRow::query()
+        .filter(TeamRow::id.eq(page.team_id) & TeamRow::public_pages.eq(true))
+        .first()
+        .await
+        .map_err(db_err)?;
     let Some(team) = team else { return Ok(None) };
     let rows = published(db, team.id, page.subject).await?;
     Ok((!rows.is_empty()).then_some((page, team, rows)))
@@ -97,7 +98,7 @@ pub(crate) async fn live(
 
 async fn page_json(
     db: &impl ConnectionTrait,
-    team: &teams::Model,
+    team: &TeamRow,
     subject: Uuid,
     row: Option<PostPage>,
 ) -> Result<Page, DbErr> {
@@ -145,10 +146,11 @@ pub async fn address(
             .await
             .map_err(db_err)?;
         let Some(page) = page else { return Ok(None) };
-        let on = teams::Entity::find_by_id(team_id)
-            .filter(teams::Column::PublicPages.eq(true))
-            .one(db)
-            .await?
+        let on = TeamRow::query()
+            .filter(TeamRow::id.eq(team_id) & TeamRow::public_pages.eq(true))
+            .first()
+            .await
+            .map_err(db_err)?
             .is_some();
         if !on || published(db, team_id, subject).await?.is_empty() {
             return Ok(None);

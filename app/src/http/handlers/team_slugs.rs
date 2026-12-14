@@ -11,10 +11,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use sea_orm::{
-    ActiveValue::Set, ConnectionTrait, DbBackend, DbErr, EntityTrait, QuerySelect, SqlErr,
-    Statement, TransactionTrait,
-};
+use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
 use socialreins_core::team::{self, Role, SLUG_WINDOW_DAYS};
 use uuid::Uuid;
 
@@ -26,7 +23,12 @@ use crate::http::resources::team_slugs::{SlugAddress, SlugCheck};
 use crate::http::resources::teams::Team;
 use crate::http::resources::waitlist::Error;
 use crate::services::rate_limit::ClientIp;
-use crate::{models::teams, state::AppState};
+use crate::{
+    models::{db_err, Team as TeamRow},
+    state::AppState,
+};
+use laravel::db;
+use laravel::model::update;
 
 /// A team may give up a slug (change it or clear it) this many times in 30 days.
 const CHANGES_PER_30_DAYS: i64 = 3;
@@ -45,20 +47,19 @@ fn bad_slug(reason: &str) -> Response {
 /// Whether `slug` cannot be taken by team `team` (`None`: one not made yet): it is some team's
 /// code, another team's slug, or another team's slug given up in the last `SLUG_WINDOW_DAYS`
 /// (a deleted team's too). A team may take back its own.
-pub(crate) async fn taken(
-    db: &impl ConnectionTrait,
-    slug: &str,
-    team: Option<Uuid>,
-) -> Result<bool, DbErr> {
-    let sql = "SELECT 1 FROM teams WHERE code = $1 \
-               OR (lower(slug) = $1 AND id IS DISTINCT FROM $2::uuid) \
-               UNION ALL SELECT 1 FROM team_slug_history WHERE slug = $1 \
-               AND team_id IS DISTINCT FROM $2::uuid \
-               AND retired_at > now() - make_interval(days => $3::int) \
-               LIMIT 1";
-    let values = [slug.into(), team.into(), (SLUG_WINDOW_DAYS as i32).into()];
-    let stmt = Statement::from_sql_and_values(DbBackend::Postgres, sql, values);
-    Ok(db.query_one_raw(stmt).await?.is_some())
+pub(crate) async fn taken(slug: &str, team: Option<Uuid>) -> laravel::Result<bool> {
+    let days = SLUG_WINDOW_DAYS as i32;
+    Ok(db::query!(
+        "SELECT 1 FROM teams WHERE code = {slug}::text \
+         OR (lower(slug) = {slug}::text AND id IS DISTINCT FROM {team}::uuid) \
+         UNION ALL SELECT 1 FROM team_slug_history WHERE slug = {slug}::text \
+         AND team_id IS DISTINCT FROM {team}::uuid \
+         AND retired_at > now() - make_interval(days => {days}::int) \
+         LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .is_some())
 }
 
 /// Sets or clears the current team's slug. Owner only, with a sign-in from the last 10 minutes
@@ -95,28 +96,26 @@ pub async fn change(
         Ok(slug) => slug,
         Err(reason) => return bad_slug(reason),
     };
-    let saved = async {
-        let txn = app.db.begin().await?;
-        let id = t.team.id;
+    let id = t.team.id;
+    let saved = app.within(db::transaction(async |_| {
         // Locked, so the slug given up below is the one this change replaces.
-        let Some(before) = teams::Entity::find_by_id(id)
-            .lock_exclusive()
-            .one(&txn)
-            .await?
-        else {
+        db::query!("SELECT 1 FROM teams WHERE id = {id} FOR UPDATE")
+            .select()
+            .await?;
+        let Some(mut before) = TeamRow::find(id).await? else {
             return Ok(Err((StatusCode::NOT_FOUND, "not_found")));
         };
         if before.slug == slug {
             return Ok(Ok(before));
         }
         if before.slug.is_some() {
-            let sql = "SELECT count(*) AS n FROM team_slug_history WHERE team_id = $1 \
-                       AND retired_at > now() - interval '30 days'";
-            let stmt = Statement::from_sql_and_values(DbBackend::Postgres, sql, [id.into()]);
-            let n: i64 = match txn.query_one_raw(stmt).await? {
-                Some(row) => row.try_get("", "n")?,
-                None => 0,
-            };
+            let n = db::query!(
+                "SELECT count(*) FROM team_slug_history WHERE team_id = {id} \
+                 AND retired_at > now() - interval '30 days'"
+            )
+            .scalar::<i64>()
+            .await?
+            .unwrap_or(0);
             if n >= CHANGES_PER_30_DAYS {
                 return Ok(Err((
                     StatusCode::TOO_MANY_REQUESTS,
@@ -125,32 +124,24 @@ pub async fn change(
             }
         }
         if let Some(new) = &slug {
-            if taken(&txn, new, Some(id)).await? {
+            if taken(new, Some(id)).await? {
                 return Ok(Err((StatusCode::CONFLICT, "slug_taken")));
             }
         }
         if let Some(old) = &before.slug {
-            let values = [old.into(), id.into()];
-            let retire = Statement::from_sql_and_values(DbBackend::Postgres, RETIRE, values);
-            txn.execute_raw(retire).await?;
+            db::query!("INSERT INTO team_slug_history (slug, team_id) VALUES ({old}, {id})")
+                .update()
+                .await?;
         }
-        let row = teams::ActiveModel {
-            id: Set(id),
-            slug: Set(slug),
-            updated_at: Set(chrono::Utc::now().fixed_offset()),
-            ..Default::default()
-        };
-        let team = teams::Entity::update(row).exec(&txn).await?;
-        txn.commit().await.map(|()| Ok(team))
-    };
+        update!(before { slug: slug.clone() }).await?;
+        Ok(Ok(before))
+    }));
     match saved.await {
         Ok(Ok(team)) => Json(team_json(&team, t.role)).into_response(),
         Ok(Err((status, code))) => reply(status, code),
         // Two teams took one slug at once: the unique index let the first through.
-        Err(e) if matches!(e.sql_err(), Some(SqlErr::UniqueConstraintViolation(_))) => {
-            reply(StatusCode::CONFLICT, "slug_taken")
-        }
-        Err(e) => internal(e, "team slug change"),
+        Err(e) if db::is_unique_violation(&e) => reply(StatusCode::CONFLICT, "slug_taken"),
+        Err(e) => internal(db_err(e), "team slug change"),
     }
 }
 
@@ -182,7 +173,7 @@ pub async fn check(
     };
     let found = async {
         let own = match q.for_team.as_deref() {
-            Some(named) => match team_by_code(&app.db, user.id, named).await? {
+            Some(named) => match team_by_code(&app, user.id, named).await? {
                 Some((t, _)) => Some(t),
                 None => return Ok(None),
             },
@@ -198,7 +189,12 @@ pub async fn check(
             return Ok(Some(Some(reason)));
         }
         let own = own.map(|t| t.id);
-        Ok::<_, DbErr>(Some(taken(&app.db, &shown, own).await?.then_some("taken")))
+        Ok::<_, DbErr>(Some(
+            app.within(taken(&shown, own))
+                .await
+                .map_err(db_err)?
+                .then_some("taken"),
+        ))
     };
     match found.await {
         Ok(Some(reason)) => answer(reason),

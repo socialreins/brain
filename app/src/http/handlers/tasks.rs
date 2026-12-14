@@ -26,7 +26,7 @@ use crate::http::requests::tasks::{CountsQuery, TaskChange, TaskInput, TaskQuery
 use crate::http::resources::tasks::{Task, TaskCounts, TaskPage};
 use crate::http::resources::waitlist::Error;
 use crate::{
-    models::{chrono_of, db_err, inbox_items, posts, team_user, timestamp_of, Task as TaskRow},
+    models::{chrono_of, db_err, inbox_items, posts, timestamp_of, Task as TaskRow, TeamUser},
     state::AppState,
 };
 
@@ -335,7 +335,7 @@ pub async fn create(
         return invalid("invalid_task", "notes");
     };
     if let Some(user) = input.assignee_id {
-        if !member(&app, a.team.id, user).await {
+        if !member(a.team.id, user).await {
             return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_assignee");
         }
     }
@@ -393,9 +393,10 @@ pub async fn create(
 }
 
 /// Whether `user` is a member of the team.
-async fn member(app: &AppState, team: Uuid, user: Uuid) -> bool {
-    team_user::Entity::find_by_id((team, user))
-        .one(&app.db)
+async fn member(team: Uuid, user: Uuid) -> bool {
+    TeamUser::query()
+        .filter(TeamUser::team_id.eq(team) & TeamUser::user_id.eq(user))
+        .first()
         .await
         .ok()
         .flatten()
@@ -411,7 +412,6 @@ async fn member(app: &AppState, team: Uuid, user: Uuid) -> bool {
         (status = 403, body = Error), (status = 404, body = Error),
         (status = 422, body = Error)))]
 pub async fn update(
-    Old(State(app)): Old<State<AppState>>,
     Old(a): Old<Actor>,
     Path(id): Path<Uuid>,
     OldBody(Body(input)): OldBody<Body<TaskChange>>,
@@ -449,7 +449,7 @@ pub async fn update(
     let mut assigned = None;
     if let Some(who) = input.assignee_id {
         if let Some(user) = who {
-            if !member(&app, a.team.id, user).await {
+            if !member(a.team.id, user).await {
                 return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_assignee");
             }
             if was_assignee != Some(user) && a.user_id != Some(user) {

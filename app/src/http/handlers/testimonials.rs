@@ -31,9 +31,20 @@ use crate::http::resources::waitlist::Error;
 use crate::services::connectors::bluesky;
 use crate::services::rate_limit::ClientIp;
 use crate::{
-    models::{chrono_of, db_err, inbox_items, teams, Testimonial as TestimonialRow},
+    models::{chrono_of, db_err, inbox_items, Team as TeamRow, Testimonial as TestimonialRow},
     state::AppState,
 };
+
+/// The team behind a public wall's `named` code or slug, unless an admin took its wall down.
+/// A slug never equals a code (`insert_team`), and the code wins if one ever did.
+async fn wall_team(named: &str) -> laravel::Result<Option<TeamRow>> {
+    db::query!(
+        "SELECT * FROM teams WHERE (code = {named} OR lower(slug) = {named}) AND NOT wall_hidden \
+         ORDER BY (code = {named}) DESC LIMIT 1"
+    )
+    .select_one_as::<TeamRow>()
+    .await
+}
 
 /// Longest quote kept, in characters.
 const MAX_TEXT: usize = 5000;
@@ -372,14 +383,7 @@ pub async fn wall(
     let found = async {
         // A slug never equals a code (`insert_team`), and the code wins if one ever did. A wall
         // an admin took down is no wall at all.
-        let sql = "SELECT * FROM teams WHERE (code = $1 OR lower(slug) = $1) AND NOT wall_hidden \
-                   ORDER BY (code = $1) DESC LIMIT 1";
-        let stmt = Statement::from_sql_and_values(DbBackend::Postgres, sql, [named.into()]);
-        let Some(row) = teams::Entity::find()
-            .from_raw_sql(stmt)
-            .one(&app.db)
-            .await?
-        else {
+        let Some(row) = wall_team(&named).await.map_err(db_err)? else {
             return Ok(None);
         };
         let rows = TestimonialRow::query()
@@ -467,16 +471,10 @@ pub async fn report_wall(
     if team::parse_code(&named).is_none() && team::slug(&named).is_err() {
         return not_found();
     }
-    let found = async {
-        let sql = "SELECT * FROM teams WHERE (code = $1 OR lower(slug) = $1) AND NOT wall_hidden \
-                   ORDER BY (code = $1) DESC LIMIT 1";
-        let stmt = Statement::from_sql_and_values(DbBackend::Postgres, sql, [named.into()]);
-        teams::Entity::find().from_raw_sql(stmt).one(&app.db).await
-    };
-    let row = match found.await {
+    let row = match wall_team(&named).await {
         Ok(Some(row)) => row,
         Ok(None) => return not_found(),
-        Err(e) => return internal(e, "report wall read"),
+        Err(e) => return internal(db_err(e), "report wall read"),
     };
     let address = row.slug.clone().unwrap_or_else(|| row.code.clone());
     // The same reporter and the same wall is one report: the address is normalised already.

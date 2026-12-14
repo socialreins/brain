@@ -53,8 +53,7 @@ use crate::services::numbered::{self, InboxId, ItemId, ID_PARAM};
 use crate::services::youtube_inbox;
 use crate::{
     models::{
-        chrono_of, db_err, inbox_items, social_accounts, team_user, Inbox as InboxRow, InboxReply,
-        User,
+        chrono_of, db_err, inbox_items, social_accounts, Inbox as InboxRow, InboxReply, User,
     },
     state::AppState,
 };
@@ -2061,9 +2060,12 @@ pub async fn change_item(
         let txn = app.db.begin().await?;
         // Held to the commit, so a removal of the member waits and then clears this too.
         if let Some(Some(user)) = input.assigned_to {
-            let member = team_user::Entity::find_by_id((t.team.id, user))
-                .lock_shared()
-                .one(&txn)
+            let member = txn
+                .query_one_raw(sea_orm::Statement::from_sql_and_values(
+                    sea_orm::DbBackend::Postgres,
+                    "SELECT 1 AS found FROM team_user WHERE team_id = $1 AND user_id = $2 FOR SHARE",
+                    [t.team.id.into(), user.into()],
+                ))
                 .await?;
             if member.is_none() {
                 return Ok(Err(unprocessable("invalid_assignee")));
@@ -2223,9 +2225,12 @@ pub async fn bulk_change(
         let txn = app.db.begin().await?;
         // Held to the commit, so a removal of the member waits and then clears this too.
         if let Some(Some(user)) = one.assigned_to {
-            let member = team_user::Entity::find_by_id((t.team.id, user))
-                .lock_shared()
-                .one(&txn)
+            let member = txn
+                .query_one_raw(sea_orm::Statement::from_sql_and_values(
+                    sea_orm::DbBackend::Postgres,
+                    "SELECT 1 AS found FROM team_user WHERE team_id = $1 AND user_id = $2 FOR SHARE",
+                    [t.team.id.into(), user.into()],
+                ))
                 .await?;
             if member.is_none() {
                 return Ok(Err(unprocessable("invalid_assignee")));

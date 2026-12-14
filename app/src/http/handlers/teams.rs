@@ -14,11 +14,8 @@ use axum::{
 };
 use chrono::{Duration, Utc};
 use laravel::db;
-use sea_orm::{
-    ActiveValue::Set, ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, DbErr,
-    EntityTrait, FromQueryResult, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, SqlErr,
-    Statement, TransactionTrait,
-};
+use laravel::model::{create, update};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement};
 use serde::{Deserialize, Serialize};
 use socialreins_core::{
     email,
@@ -29,7 +26,6 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::http::handlers::auth::{internal, Body, CurrentUser, FromWeb};
-use crate::http::handlers::team_slugs::RETIRE;
 use crate::http::handlers::waitlist::{error, Reply};
 use crate::http::requests::teams::{
     NamedTeam, NewInvitation, RoleChange, SwitchTeam, TeamChange, TeamName, TeamNamed,
@@ -40,11 +36,15 @@ use crate::http::resources::waitlist::Error;
 use crate::services::rate_limit::{daily_refund, daily_reserve, ClientIp};
 use crate::services::turnstile;
 use crate::{
-    models::{db_err, social_sets, team_invitations, team_user, teams, User},
+    models::{chrono_of, db_err, timestamp_of, Team as TeamRow, TeamInvitation, TeamUser, User},
     state::AppState,
 };
 
 const INVITATION_DAYS: i64 = 7;
+/// The error that rolls a team deletion back when Stripe will not cancel its plan.
+/// The error that rolls a new team back when its slug turns out to be taken.
+const SLUG_TAKEN: &str = "slug_taken";
+const STRIPE_FAILED: &str = "stripe_failed";
 /// Daily caps (`rate_limit::daily_allow`).
 const TEAMS_PER_DAY: i64 = 10;
 const INVITES_PER_TEAM_EMAIL: i64 = 3;
@@ -121,12 +121,12 @@ fn forbidden() -> Response {
     reply(StatusCode::FORBIDDEN, "forbidden")
 }
 
-fn role_of(row: &team_user::Model) -> Role {
+fn role_of(row: &TeamUser) -> Role {
     // The CHECK constraint keeps the column to the three roles.
     Role::parse(&row.role).unwrap_or(Role::Member)
 }
 
-pub(crate) fn team_json(team: &teams::Model, role: Role) -> Team {
+pub(crate) fn team_json(team: &TeamRow, role: Role) -> Team {
     Team {
         id: team.id,
         name: team.name.clone(),
@@ -154,176 +154,156 @@ pub(crate) fn team_json(team: &teams::Model, role: Role) -> Team {
     }
 }
 
-fn member_json(row: &team_user::Model, (id, name, email): (Uuid, String, String)) -> Member {
+fn member_json(row: &TeamUser, (id, name, email): (Uuid, String, String)) -> Member {
     Member {
         id,
         name,
         email,
         role: row.role.clone(),
-        joined_at: row.created_at,
+        joined_at: chrono_of(row.created_at),
     }
 }
 
-fn invitation_json(i: team_invitations::Model) -> Invitation {
+fn invitation_json(i: TeamInvitation) -> Invitation {
     Invitation {
         id: i.id,
         email: i.email,
         role: i.role,
         invited_by: i.invited_by,
-        expires_at: i.expires_at,
-        created_at: i.created_at,
+        expires_at: chrono_of(i.expires_at),
+        created_at: chrono_of(i.created_at),
     }
 }
 
-pub(super) async fn membership(
-    db: &impl ConnectionTrait,
-    team_id: Uuid,
-    user_id: Uuid,
-) -> Result<Option<team_user::Model>, DbErr> {
-    team_user::Entity::find_by_id((team_id, user_id))
-        .one(db)
+pub(super) async fn membership(team_id: Uuid, user_id: Uuid) -> laravel::Result<Option<TeamUser>> {
+    TeamUser::query()
+        .filter(TeamUser::team_id.eq(team_id) & TeamUser::user_id.eq(user_id))
+        .first()
         .await
 }
 
-pub(crate) async fn set_current(
-    db: &impl ConnectionTrait,
-    user_id: Uuid,
-    team_id: Uuid,
-) -> Result<(), DbErr> {
-    db.execute_raw(Statement::from_sql_and_values(
-        DbBackend::Postgres,
-        "UPDATE users SET current_team_id = $1, updated_at = now() WHERE id = $2",
-        [team_id.into(), user_id.into()],
-    ))
-    .await
-    .map(|_| ())
+pub(crate) async fn set_current(user_id: Uuid, team_id: Uuid) -> laravel::Result<()> {
+    db::query!(
+        "UPDATE users SET current_team_id = {team_id}, updated_at = now() WHERE id = {user_id}"
+    )
+    .update()
+    .await?;
+    Ok(())
 }
 
 /// Inserts a team under a code from `code`, asking for another while the code is taken (the
 /// unique index decides, so this is safe inside a transaction) or is some team's slug.
-pub async fn insert_team(
-    db: &impl ConnectionTrait,
-    name: &str,
-    mut code: impl FnMut() -> String,
-) -> Result<teams::Model, DbErr> {
-    // Plain SQL: `ON CONFLICT DO NOTHING` returns no row for a taken code, without failing
-    // the surrounding transaction.
-    let sql = "INSERT INTO teams (id, name, code) SELECT $1::uuid, $2::text, $3::text \
-               WHERE NOT EXISTS (SELECT 1 FROM teams WHERE lower(slug) = $3::text) \
-               ON CONFLICT (code) DO NOTHING RETURNING *";
+pub async fn insert_team(name: &str, mut code: impl FnMut() -> String) -> laravel::Result<TeamRow> {
+    // Plain SQL: `ON CONFLICT DO NOTHING` makes no row for a taken code, without failing the
+    // surrounding transaction.
     loop {
-        let values = [Uuid::now_v7().into(), name.into(), code().into()];
-        let stmt = Statement::from_sql_and_values(DbBackend::Postgres, sql, values);
-        if let Some(team) = teams::Entity::find().from_raw_sql(stmt).one(db).await? {
-            return Ok(team);
+        let (id, code) = (Uuid::now_v7(), code());
+        let made = db::query!(
+            "INSERT INTO teams (id, name, code) SELECT {id}::uuid, {name}::text, {code}::text \
+             WHERE NOT EXISTS (SELECT 1 FROM teams WHERE lower(slug) = {code}::text) \
+             ON CONFLICT (code) DO NOTHING"
+        )
+        .update()
+        .await?;
+        if made == 1 {
+            return TeamRow::find(id)
+                .await?
+                .ok_or_else(|| laravel::Error::msg("team vanished after insert"));
         }
     }
 }
 
 /// Makes a team with its default set, `user_id` as owner, and switches the user to it.
-async fn create_team(
-    db: &impl ConnectionTrait,
-    user_id: Uuid,
-    name: &str,
-) -> Result<teams::Model, DbErr> {
-    let team = insert_team(db, name, team::code).await?;
-    let owner = team_user::ActiveModel {
-        team_id: Set(team.id),
-        user_id: Set(user_id),
-        role: Set(Role::Owner.as_str().into()),
-        ..Default::default()
-    };
-    team_user::Entity::insert(owner)
-        .exec_without_returning(db)
-        .await?;
-    let set = social_sets::ActiveModel {
-        id: Set(Uuid::now_v7()),
-        team_id: Set(team.id),
-        name: Set("All sets".into()),
-        is_default: Set(true),
-        ..Default::default()
-    };
-    social_sets::Entity::insert(set)
-        .exec_without_returning(db)
-        .await?;
-    set_current(db, user_id, team.id).await?;
+async fn create_team(user_id: Uuid, name: &str) -> laravel::Result<TeamRow> {
+    let team = insert_team(name, team::code).await?;
+    create!(TeamUser {
+        team_id: team.id,
+        user_id,
+        role: Role::Owner.as_str().to_owned(),
+    })
+    .await?;
+    let (set, team_id) = (Uuid::now_v7(), team.id);
+    db::query!(
+        "INSERT INTO social_sets (id, team_id, name, is_default) VALUES ({set}, {team_id}, 'All sets', true)"
+    )
+    .update()
+    .await?;
+    set_current(user_id, team.id).await?;
     Ok(team)
 }
 
 /// Gives `user_id` a personal team when they belong to none. The user row is locked first, so
 /// concurrent sign-ins of one new user make one team, and a second call is a no-op.
-pub(crate) async fn ensure_team(db: &DatabaseConnection, user_id: Uuid) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    let locked = Statement::from_sql_and_values(
-        DbBackend::Postgres,
-        "SELECT name, email FROM users WHERE id = $1 FOR UPDATE",
-        [user_id.into()],
-    );
-    let Some(user) = txn.query_one_raw(locked).await? else {
-        return Ok(());
-    };
-    let (user_name, user_email): (String, String) =
-        (user.try_get("", "name")?, user.try_get("", "email")?);
-    let teams = team_user::Entity::find()
-        .filter(team_user::Column::UserId.eq(user_id))
-        .count(&txn)
-        .await?;
-    if teams == 0 {
-        // The first word of the name ("Harun R. Rayhan" gives "Harun"), else the email's local part.
-        let first =
-            (user_name.split_whitespace().next()).filter(|w| w.chars().any(char::is_alphanumeric));
-        let name: String = first
-            .unwrap_or_else(|| user_email.split('@').next().unwrap_or_default())
-            .chars()
-            .take(team::MAX_NAME_CHARS)
-            .collect();
-        create_team(&txn, user_id, &name).await?;
-    }
-    txn.commit().await
+pub(crate) async fn ensure_team(app: &AppState, user_id: Uuid) -> Result<(), DbErr> {
+    app.within(db::transaction(async |_| {
+        let found = db::query!("SELECT name, email FROM users WHERE id = {user_id} FOR UPDATE")
+            .select_one()
+            .await?;
+        let Some(user) = found else {
+            return Ok(());
+        };
+        let (user_name, user_email): (String, String) =
+            (user.try_get("name")?, user.try_get("email")?);
+        let teams = TeamUser::query()
+            .filter(TeamUser::user_id.eq(user_id))
+            .count()
+            .await?;
+        if teams == 0 {
+            // The first word of the name ("Harun R. Rayhan" gives "Harun"), else the email's local part.
+            let first = (user_name.split_whitespace().next())
+                .filter(|w| w.chars().any(char::is_alphanumeric));
+            let name: String = first
+                .unwrap_or_else(|| user_email.split('@').next().unwrap_or_default())
+                .chars()
+                .take(team::MAX_NAME_CHARS)
+                .collect();
+            create_team(user_id, &name).await?;
+        }
+        Ok(())
+    }))
+    .await
+    .map_err(db_err)
 }
 
 /// The user's current team and role, without creating one.
-async fn pick_team(
-    db: &DatabaseConnection,
-    user: &User,
-) -> Result<Option<(teams::Model, Role)>, DbErr> {
+async fn pick_team(user: &User) -> laravel::Result<Option<(TeamRow, Role)>> {
     // The current team when the user is still in it, else the oldest membership; one query.
-    let stmt = Statement::from_sql_and_values(
-        DbBackend::Postgres,
+    let (id, current) = (user.id, user.current_team_id);
+    let Some(row) = db::query!(
         "SELECT t.*, m.role AS member_role FROM team_user m JOIN teams t ON t.id = m.team_id \
-         WHERE m.user_id = $1 \
-         ORDER BY COALESCE(m.team_id = $2::uuid, false) DESC, m.created_at, m.team_id LIMIT 1",
-        [user.id.into(), user.current_team_id.into()],
-    );
-    let Some(row) = db.query_one_raw(stmt).await? else {
+         WHERE m.user_id = {id} \
+         ORDER BY COALESCE(m.team_id = {current}::uuid, false) DESC, m.created_at, m.team_id LIMIT 1"
+    )
+    .select_one()
+    .await?
+    else {
         return Ok(None);
     };
     let (team, role) = team_and_role(&row)?;
     if user.current_team_id != Some(team.id) {
-        set_current(db, user.id, team.id).await?;
+        set_current(user.id, team.id).await?;
     }
     Ok(Some((team, role)))
 }
 
 /// The team and the role of a row of `SELECT t.*, m.role AS member_role` over `teams` and `team_user`.
-fn team_and_role(row: &sea_orm::QueryResult) -> Result<(teams::Model, Role), DbErr> {
-    let team = teams::Model::from_query_result(row, "")?;
+fn team_and_role(row: &laravel::db::Row) -> laravel::Result<(TeamRow, Role)> {
+    let team = <TeamRow as laravel::db::FromRow>::from_row(row)?;
     // The CHECK constraint keeps the column to the three roles.
-    let role: String = row.try_get("", "member_role")?;
+    let role: String = row.try_get("member_role")?;
     Ok((team, Role::parse(&role).unwrap_or(Role::Member)))
 }
 
 /// The user's current team and their role in it, making a personal team when they have none.
-pub(crate) async fn current_team(
-    db: &DatabaseConnection,
-    user: &User,
-) -> Result<(teams::Model, Role), DbErr> {
-    if let Some(found) = pick_team(db, user).await? {
+pub(crate) async fn current_team(app: &AppState, user: &User) -> Result<(TeamRow, Role), DbErr> {
+    let found = app.within(pick_team(user)).await.map_err(db_err)?;
+    if let Some(found) = found {
         return Ok(found);
     }
-    ensure_team(db, user.id).await?;
-    pick_team(db, user)
-        .await?
+    ensure_team(app, user.id).await?;
+    app.within(pick_team(user))
+        .await
+        .map_err(db_err)?
         .ok_or_else(|| DbErr::RecordNotFound("no team after ensure_team".into()))
 }
 
@@ -346,25 +326,31 @@ async fn named_team(parts: &mut Parts, app: &AppState) -> Option<String> {
 /// The team with the code or slug `named` (any case) and the user's role in it; `None` when
 /// there is no such team or the user is not in it, so the two look the same to the caller.
 pub(crate) async fn team_by_code(
-    db: &DatabaseConnection,
+    app: &AppState,
     user_id: Uuid,
     named: &str,
-) -> Result<Option<(teams::Model, Role)>, DbErr> {
+) -> Result<Option<(TeamRow, Role)>, DbErr> {
     let named = named.trim().to_ascii_lowercase();
     if team::parse_code(&named).is_none() && team::slug(&named).is_err() {
         return Ok(None);
     }
     // A slug never equals a code (`set_slug`, `insert_team`); the code would win if one did. The
     // user's membership is joined in, so a team they are not in is not found (one query).
-    let sql = "SELECT t.*, m.role AS member_role FROM teams t \
-               JOIN team_user m ON m.team_id = t.id AND m.user_id = $2 \
-               WHERE t.code = $1 OR lower(t.slug) = $1 ORDER BY (t.code = $1) DESC LIMIT 1";
-    let stmt =
-        Statement::from_sql_and_values(DbBackend::Postgres, sql, [named.into(), user_id.into()]);
-    db.query_one_raw(stmt)
-        .await?
-        .map(|row| team_and_role(&row))
-        .transpose()
+    let found = app
+        .within(async {
+            db::query!(
+                "SELECT t.*, m.role AS member_role FROM teams t \
+                 JOIN team_user m ON m.team_id = t.id AND m.user_id = {user_id} \
+                 WHERE t.code = {named} OR lower(t.slug) = {named} \
+                 ORDER BY (t.code = {named}) DESC LIMIT 1"
+            )
+            .select_one()
+            .await?
+            .map(|row| team_and_role(&row))
+            .transpose()
+        })
+        .await;
+    found.map_err(db_err)
 }
 
 /// The signed-in user inside a team; `401` without a session. The team is the one the request
@@ -373,7 +359,7 @@ pub(crate) async fn team_by_code(
 /// the user's current team, so API tokens and older clients are unaffected.
 pub struct InTeam {
     pub current: CurrentUser,
-    pub team: teams::Model,
+    pub team: TeamRow,
     pub role: Role,
 }
 
@@ -387,11 +373,11 @@ impl FromRequestParts<AppState> for InTeam {
             error(StatusCode::INTERNAL_SERVER_ERROR, "internal")
         };
         let (team, role) = match named_team(parts, app).await {
-            Some(code) => team_by_code(&app.db, current.0.id, &code)
+            Some(code) => team_by_code(app, current.0.id, &code)
                 .await
                 .map_err(failed)?
                 .ok_or_else(|| error(StatusCode::NOT_FOUND, "not_found"))?,
-            None => current_team(&app.db, &current.0).await.map_err(failed)?,
+            None => current_team(app, &current.0).await.map_err(failed)?,
         };
         Ok(Self {
             current,
@@ -453,38 +439,30 @@ pub async fn create(
         Ok(None) => return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
         Err(e) => return internal(e, "team cap"),
     };
-    let made = async {
-        let txn = app.db.begin().await?;
-        let mut team = create_team(&txn, user.id, &name).await?;
-        if let Some(slug) = slug {
-            if crate::http::handlers::team_slugs::taken(&txn, &slug, Some(team.id)).await? {
-                return Ok(None);
+    let made = app.within(db::transaction(async |_| {
+        let mut team = create_team(user.id, &name).await?;
+        if let Some(slug) = &slug {
+            if crate::http::handlers::team_slugs::taken(slug, Some(team.id)).await? {
+                // An error rolls the new team back: a taken slug makes no team.
+                return Err(laravel::Error::msg(SLUG_TAKEN));
             }
-            let row = teams::ActiveModel {
-                id: Set(team.id),
-                slug: Set(Some(slug)),
-                ..Default::default()
-            };
-            team = teams::Entity::update(row).exec(&txn).await?;
+            update!(team {
+                slug: Some(slug.clone())
+            })
+            .await?;
         }
-        txn.commit().await.map(|()| Some(team))
-    };
+        Ok(team)
+    }));
     match made.await {
-        Ok(Some(team)) => {
-            (StatusCode::CREATED, Json(team_json(&team, Role::Owner))).into_response()
-        }
+        Ok(team) => (StatusCode::CREATED, Json(team_json(&team, Role::Owner))).into_response(),
         // Not made: the slug was taken, or two teams took it at once and the index said no.
-        Ok(None) => {
-            daily_refund(&app.db, &reserved).await;
-            reply(StatusCode::CONFLICT, "slug_taken")
-        }
-        Err(e) if matches!(e.sql_err(), Some(SqlErr::UniqueConstraintViolation(_))) => {
+        Err(e) if db::is_unique_violation(&e) || e.to_string() == SLUG_TAKEN => {
             daily_refund(&app.db, &reserved).await;
             reply(StatusCode::CONFLICT, "slug_taken")
         }
         Err(e) => {
             daily_refund(&app.db, &reserved).await;
-            internal(e, "team insert")
+            internal(db_err(e), "team insert")
         }
     }
 }
@@ -496,24 +474,32 @@ pub async fn list(
     Old(State(app)): Old<State<AppState>>,
     Old(CurrentUser(user, _)): Old<CurrentUser>,
 ) -> Response {
-    if let Err(e) = current_team(&app.db, &user).await {
+    if let Err(e) = current_team(&app, &user).await {
         return internal(e, "current team lookup");
     }
-    let rows = team_user::Entity::find()
-        .filter(team_user::Column::UserId.eq(user.id))
-        .order_by_asc(team_user::Column::CreatedAt)
-        .find_also_related(teams::Entity)
-        .all(&app.db)
-        .await;
-    match rows {
-        Ok(rows) => {
-            let teams: Vec<Team> = rows
-                .iter()
-                .filter_map(|(m, t)| t.as_ref().map(|t| team_json(t, role_of(m))))
-                .collect();
-            Json(teams).into_response()
-        }
-        Err(e) => internal(e, "team list"),
+    let listed = async {
+        let rows = TeamUser::query()
+            .filter(TeamUser::user_id.eq(user.id))
+            .order_by(TeamUser::created_at.asc())
+            .get()
+            .await?;
+        let ids: Vec<Uuid> = rows.iter().map(|m| m.team_id).collect();
+        let teams = TeamRow::query()
+            .filter(TeamRow::id.is_in(ids))
+            .get()
+            .await?;
+        let listed: Vec<Team> = rows
+            .iter()
+            .filter_map(|m| {
+                let t = teams.iter().find(|t| t.id == m.team_id)?;
+                Some(team_json(t, role_of(m)))
+            })
+            .collect();
+        Ok::<_, laravel::Error>(listed)
+    };
+    match listed.await {
+        Ok(teams) => Json(teams).into_response(),
+        Err(e) => internal(db_err(e), "team list"),
     }
 }
 
@@ -523,22 +509,21 @@ pub async fn list(
         (status = 403, body = Error), (status = 404, body = Error)))]
 pub async fn switch(
     Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
     Old(CurrentUser(user, _)): Old<CurrentUser>,
     OldBody(Body(body)): OldBody<Body<SwitchTeam>>,
 ) -> Response {
     let found = async {
-        let Some(row) = membership(&app.db, body.team_id, user.id).await? else {
+        let Some(row) = membership(body.team_id, user.id).await? else {
             return Ok(None);
         };
-        let team = teams::Entity::find_by_id(row.team_id).one(&app.db).await?;
-        set_current(&app.db, user.id, row.team_id).await?;
-        Ok::<_, DbErr>(team.map(|t| team_json(&t, role_of(&row))))
+        let team = TeamRow::find(row.team_id).await?;
+        set_current(user.id, row.team_id).await?;
+        Ok::<_, laravel::Error>(team.map(|t| team_json(&t, role_of(&row))))
     };
     match found.await {
         Ok(Some(team)) => Json(team).into_response(),
         Ok(None) => not_found(),
-        Err(e) => internal(e, "team switch"),
+        Err(e) => internal(db_err(e), "team switch"),
     }
 }
 
@@ -621,40 +606,37 @@ pub async fn rename(
     if !t.role.manages() {
         return forbidden();
     }
-    let mut row = teams::ActiveModel {
-        id: Set(t.team.id),
-        updated_at: Set(Utc::now().fixed_offset()),
-        ..Default::default()
-    };
+    let mut team = t.team.clone();
+    let mut row = team.update();
     if let Some(name) = &body.name {
         let Some(name) = team::name(name) else {
             return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_name");
         };
-        row.name = Set(name);
+        row = row.name(name);
     }
     if let Some(on) = body.public_pages {
-        row.public_pages = Set(on);
+        row = row.public_pages(on);
     }
     if let Some(on) = body.newsletter {
-        row.newsletter = Set(on);
+        row = row.newsletter(on);
     }
     if let Some(on) = body.require_approval {
-        row.require_approval = Set(on);
+        row = row.require_approval(on);
     }
     if let Some(on) = body.automations_paused {
-        row.automations_paused = Set(on);
+        row = row.automations_paused(on);
     }
     if let Some(on) = body.likes_answer {
-        row.likes_answer = Set(on);
+        row = row.likes_answer(on);
     }
     if let Some(on) = body.nav_counts {
-        row.nav_counts = Set(on);
+        row = row.nav_counts(on);
     }
     if let Some(how) = &body.comment_digest {
         if !["off", "daily", "weekly"].contains(&how.as_str()) {
             return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_comment_digest");
         }
-        row.comment_digest = Set(how.clone());
+        row = row.comment_digest(how.clone());
     }
     if let Some(utm) = body.utm {
         let utm = match utm.map(|u| u.normal()).transpose() {
@@ -664,10 +646,10 @@ pub async fn rename(
                 return (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response();
             }
         };
-        row.utm = Set(utm.and_then(|u| serde_json::to_value(u).ok()));
+        row = row.utm(utm.and_then(|u| serde_json::to_value(u).ok()));
     }
     if let Some(on) = body.short_links {
-        row.short_links = Set(on);
+        row = row.short_links(on);
     }
     let mut sender_changed = false;
     if let Some(from) = body.newsletter_sender {
@@ -689,33 +671,34 @@ pub async fn rename(
                 &team.newsletter_sender_address,
                 &team.newsletter_sender_logo,
             );
-        row.newsletter_sender_name = Set(name);
-        row.newsletter_sender_address = Set(address);
-        row.newsletter_sender_logo = Set(logo);
+        row = row
+            .newsletter_sender_name(name)
+            .newsletter_sender_address(address)
+            .newsletter_sender_logo(logo);
     }
-    let saved = async {
-        let txn = app.db.begin().await?;
-        let team = teams::Entity::update(row).exec(&txn).await?;
+    let team_id = t.team.id;
+    let saved = app.within(db::transaction(async |_| {
+        row.await?;
         if sender_changed {
             // The test mail showed the old sender: drafts need a new one before they send.
-            let sql = "UPDATE newsletters SET tested_at = NULL \
-                       WHERE team_id = $1 AND status = 'draft'";
-            let untest =
-                Statement::from_sql_and_values(DbBackend::Postgres, sql, [t.team.id.into()]);
-            txn.execute_raw(untest).await?;
+            db::query!(
+                "UPDATE newsletters SET tested_at = NULL WHERE team_id = {team_id} AND status = 'draft'"
+            )
+            .update()
+            .await?;
         }
-        txn.commit().await.map(|()| team)
-    };
+        Ok(())
+    }));
     match saved.await {
-        Ok(team) => Json(team_json(&team, t.role)).into_response(),
-        Err(e) => internal(e, "team rename"),
+        Ok(()) => Json(team_json(&team, t.role)).into_response(),
+        Err(e) => internal(db_err(e), "team rename"),
     }
 }
 
 /// Whether `named` (a body's `team`) is the team the request landed on: its code, its slug or
 /// its id. A call that names another team is one the client sent to the wrong place (a tab that
 /// moved to another team before an old request went out), so it is refused, never guessed at.
-pub(crate) fn names(team: &teams::Model, named: &str) -> bool {
+pub(crate) fn names(team: &TeamRow, named: &str) -> bool {
     let named = named.trim().to_lowercase();
     named == team.code
         || team
@@ -750,54 +733,50 @@ pub async fn destroy(
         return reply(StatusCode::FORBIDDEN, "reauth_required");
     }
     let user_id = t.current.0.id;
-    let deleted = async {
-        let txn = app.db.begin().await?;
+    let team_id = t.team.id;
+    let deleted = app.within(db::transaction(async |_| {
         // The team row lock orders this against role changes (see `change_member`), so the
         // owner check below cannot be stale.
-        let locked = teams::Entity::find_by_id(t.team.id)
-            .lock_exclusive()
-            .one(&txn)
+        let locked = db::query!("SELECT slug FROM teams WHERE id = {team_id} FOR UPDATE")
+            .select_one()
             .await?;
-        let owner = membership(&txn, t.team.id, user_id).await?;
+        let owner = membership(team_id, user_id).await?;
         if !owner.is_some_and(|m| role_of(&m) == Role::Owner) {
             return Ok(Some((StatusCode::FORBIDDEN, "forbidden")));
         }
         // Serializes this user's team deletes, so two at once cannot remove their last team.
-        txn.execute_raw(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            "SELECT id FROM users WHERE id = $1 FOR UPDATE",
-            [user_id.into()],
-        ))
-        .await?;
-        let teams = team_user::Entity::find()
-            .filter(team_user::Column::UserId.eq(user_id))
-            .count(&txn)
+        db::query!("SELECT id FROM users WHERE id = {user_id} FOR UPDATE")
+            .select()
+            .await?;
+        let teams = TeamUser::query()
+            .filter(TeamUser::user_id.eq(user_id))
+            .count()
             .await?;
         if teams < 2 {
             return Ok(Some((StatusCode::CONFLICT, "last_team")));
         }
         // A deleted team's slug is held back like one it gave up: read under the lock, since a
         // change may have landed after this request loaded the team.
-        if let Some(slug) = locked.and_then(|team| team.slug) {
-            let values = [slug.into(), t.team.id.into()];
-            let hold = Statement::from_sql_and_values(DbBackend::Postgres, RETIRE, values);
-            txn.execute_raw(hold).await?;
+        if let Some(slug) = locked.and_then(|row| row.try_get::<Option<String>>("slug").ok().flatten()) {
+            db::query!("INSERT INTO team_slug_history (slug, team_id) VALUES ({slug}, {team_id})")
+                .update()
+                .await?;
         }
         // The Stripe plan, if the team pays for one: read before the rows go with the team.
-        let paid = "SELECT provider_subscription_id AS sub FROM subscriptions WHERE team_id = $1 \
-                    AND provider = 'stripe' AND provider_subscription_id IS NOT NULL \
-                    AND status <> 'canceled'";
-        let sub = txn
-            .query_one_raw(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                paid,
-                [t.team.id.into()],
-            ))
-            .await?
-            .map(|row| row.try_get::<String>("", "sub"))
-            .transpose()?;
+        let sub = db::query!(
+            "SELECT provider_subscription_id AS sub FROM subscriptions WHERE team_id = {team_id} \
+             AND provider = 'stripe' AND provider_subscription_id IS NOT NULL \
+             AND status <> 'canceled'"
+        )
+        .select_one()
+        .await?
+        .map(|row| row.try_get::<String>("sub"))
+        .transpose()?;
         // API tokens go with the team through their cascading foreign key.
-        teams::Entity::delete_by_id(t.team.id).exec(&txn).await?;
+        TeamRow::query()
+            .filter(TeamRow::id.eq(team_id))
+            .delete()
+            .await?;
         // Last, so what can fail in the database fails before the one step that cannot be undone
         // (as in deleting an account). A retry finds the plan ended (`resource_missing`) and goes on.
         if let Some(sub) = sub {
@@ -806,35 +785,33 @@ pub async fn destroy(
                 Err(e) if e.1 == "resource_missing" => {}
                 Err(e) => {
                     tracing::error!(status = ?e.0, code = %e.1, "team delete: stripe cancel failed");
-                    return Ok(Some((StatusCode::BAD_GATEWAY, "stripe_failed")));
+                    // An error rolls the deletion back: a team Stripe still bills is not deleted.
+                    return Err(laravel::Error::msg(STRIPE_FAILED));
                 }
             }
         }
-        txn.commit().await.map(|_| None)
-    };
+        Ok(None)
+    }));
     match deleted.await {
         Ok(None) => StatusCode::NO_CONTENT.into_response(),
         Ok(Some((status, code))) => reply(status, code),
-        Err(e) => internal(e, "team delete"),
+        Err(e) if e.to_string() == STRIPE_FAILED => reply(StatusCode::BAD_GATEWAY, "stripe_failed"),
+        Err(e) => internal(db_err(e), "team delete"),
     }
 }
 
 /// The current team's members, in the order they joined.
 #[utoipa::path(get, path = "/team/members", tag = "teams",
     responses((status = 200, body = [Member]), (status = 401, body = Error)))]
-pub async fn members(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) -> Response {
+pub async fn members(Old(t): Old<InTeam>) -> Response {
     let listed = async {
-        let rows = team_user::Entity::find()
-            .filter(team_user::Column::TeamId.eq(t.team.id))
-            .order_by_asc(team_user::Column::CreatedAt)
-            .all(&app.db)
+        let rows = TeamUser::query()
+            .filter(TeamUser::team_id.eq(t.team.id))
+            .order_by(TeamUser::created_at.asc())
+            .get()
             .await?;
         let ids: Vec<Uuid> = rows.iter().map(|m| m.user_id).collect();
-        let users = User::query()
-            .filter(User::id.is_in(ids))
-            .get()
-            .await
-            .map_err(db_err)?;
+        let users = User::query().filter(User::id.is_in(ids)).get().await?;
         let members: Vec<Member> = rows
             .iter()
             .filter_map(|m| {
@@ -842,11 +819,11 @@ pub async fn members(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>)
                 Some(member_json(m, (u.id, u.name.clone(), u.email.clone())))
             })
             .collect();
-        Ok::<_, DbErr>(members)
+        Ok::<_, laravel::Error>(members)
     };
     match listed.await {
         Ok(members) => Json(members).into_response(),
-        Err(e) => internal(e, "member list"),
+        Err(e) => internal(db_err(e), "member list"),
     }
 }
 
@@ -862,122 +839,101 @@ enum Change {
 /// Runs a role change (`to` is `Some`) or a removal (`None`) of `target` in `team_id`, by
 /// `actor`. The team row is locked, so two changes at once cannot remove the last owner.
 async fn change_member(
-    db: &DatabaseConnection,
     team_id: Uuid,
     actor: Uuid,
     target: Uuid,
     to: Option<Role>,
-) -> Result<Change, DbErr> {
-    let txn = db.begin().await?;
-    teams::Entity::find_by_id(team_id)
-        .lock_exclusive()
-        .one(&txn)
-        .await?;
-    let (Some(me), Some(them)) = (
-        membership(&txn, team_id, actor).await?,
-        membership(&txn, team_id, target).await?,
-    ) else {
-        return Ok(Change::NotFound);
-    };
-    let (mine, from) = (role_of(&me), role_of(&them));
-    // The App Review demo user stays the owner of a team it owns, whoever asks (see `is_demo`).
-    // In a team it was only invited to, it is a member like any other.
-    if from == Role::Owner
-        && to != Some(Role::Owner)
-        && crate::http::handlers::review_login::is_demo(&txn, target).await?
-    {
-        return Ok(Change::Forbidden);
-    }
-    let leaving = to.is_none() && actor == target;
-    if !leaving && !(mine.manages() && mine.may_change(from, to)) {
-        return Ok(Change::Forbidden);
-    }
-    if from == Role::Owner && to != Some(Role::Owner) {
-        let owners = team_user::Entity::find()
-            .filter(team_user::Column::TeamId.eq(team_id))
-            .filter(team_user::Column::Role.eq(Role::Owner.as_str()))
-            .count(&txn)
+) -> laravel::Result<Change> {
+    db::transaction(async |_| {
+        db::query!("SELECT 1 FROM teams WHERE id = {team_id} FOR UPDATE")
+            .select()
             .await?;
-        if owners < 2 {
-            return Ok(Change::LastOwner);
+        let (Some(me), Some(them)) = (
+            membership(team_id, actor).await?,
+            membership(team_id, target).await?,
+        ) else {
+            return Ok(Change::NotFound);
+        };
+        let (mine, from) = (role_of(&me), role_of(&them));
+        // The App Review demo user stays the owner of a team it owns, whoever asks (see `is_demo`).
+        // In a team it was only invited to, it is a member like any other.
+        if from == Role::Owner
+            && to != Some(Role::Owner)
+            && crate::http::handlers::review_login::is_demo_now(target).await?
+        {
+            return Ok(Change::Forbidden);
         }
-    }
-    // An invitation carries its inviter's rights: once they can no longer invite, theirs go.
-    if to.is_none_or(|r| !r.manages()) {
-        team_invitations::Entity::delete_many()
-            .filter(team_invitations::Column::TeamId.eq(team_id))
-            .filter(team_invitations::Column::InvitedBy.eq(target))
-            .exec(&txn)
-            .await?;
-        // So does an API token they made: they may still hold its secret, and only someone
-        // who manages the team may hold one.
-        let revoke = "UPDATE api_tokens SET revoked_at = now() \
-                      WHERE team_id = $1 AND created_by = $2 AND revoked_at IS NULL";
-        txn.execute_raw(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            revoke,
-            [team_id.into(), target.into()],
-        ))
-        .await?;
-    }
-    let done = match to {
-        Some(role) => {
-            let row = team_user::ActiveModel {
-                team_id: Set(team_id),
-                user_id: Set(target),
-                role: Set(role.as_str().into()),
-                ..Default::default()
-            };
-            let row = team_user::Entity::update(row).exec(&txn).await?;
-            let user = txn
-                .query_one_raw(Statement::from_sql_and_values(
-                    DbBackend::Postgres,
-                    "SELECT id, name, email FROM users WHERE id = $1",
-                    [target.into()],
-                ))
+        let leaving = to.is_none() && actor == target;
+        if !leaving && !(mine.manages() && mine.may_change(from, to)) {
+            return Ok(Change::Forbidden);
+        }
+        if from == Role::Owner && to != Some(Role::Owner) {
+            let owners = TeamUser::query()
+                .filter(TeamUser::team_id.eq(team_id) & TeamUser::role.eq(Role::Owner.as_str()))
+                .count()
                 .await?;
-            match user {
-                Some(u) => Some(member_json(
-                    &row,
-                    (
-                        u.try_get("", "id")?,
-                        u.try_get("", "name")?,
-                        u.try_get("", "email")?,
-                    ),
-                )),
-                None => None,
+            if owners < 2 {
+                return Ok(Change::LastOwner);
             }
         }
-        None => {
-            // A stale current_team_id is harmless: `pick_team` skips teams the user left.
-            team_user::Entity::delete_by_id((team_id, target))
-                .exec(&txn)
+        // An invitation carries its inviter's rights: once they can no longer invite, theirs go.
+        if to.is_none_or(|r| !r.manages()) {
+            TeamInvitation::query()
+                .filter(TeamInvitation::team_id.eq(team_id) & TeamInvitation::invited_by.eq(target))
+                .delete()
                 .await?;
-            // Inbox items assigned to them are nobody's again. After the delete: an assignment
-            // made meanwhile holds the membership row, so it is over and seen here.
-            let clear = "UPDATE inbox_items SET assigned_to = NULL \
-                         WHERE team_id = $1 AND assigned_to = $2";
-            txn.execute_raw(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                clear,
-                [team_id.into(), target.into()],
-            ))
+            // So does an API token they made: they may still hold its secret, and only someone
+            // who manages the team may hold one.
+            db::query!(
+                "UPDATE api_tokens SET revoked_at = now() \
+                 WHERE team_id = {team_id} AND created_by = {target} AND revoked_at IS NULL"
+            )
+            .update()
             .await?;
-            None
         }
-    };
-    txn.commit().await?;
-    Ok(Change::Done(done))
+        let done = match to {
+            Some(role) => {
+                update!(TeamUser::query().filter(
+                    TeamUser::team_id.eq(team_id) & TeamUser::user_id.eq(target)
+                ) { role: role.as_str().to_owned() })
+                .await?;
+                let row = membership(team_id, target).await?;
+                let user = User::find(target).await?;
+                match (row, user) {
+                    (Some(row), Some(u)) => Some(member_json(&row, (u.id, u.name, u.email))),
+                    _ => None,
+                }
+            }
+            None => {
+                // A stale current_team_id is harmless: `pick_team` skips teams the user left.
+                TeamUser::query()
+                    .filter(TeamUser::team_id.eq(team_id) & TeamUser::user_id.eq(target))
+                    .delete()
+                    .await?;
+                // Inbox items assigned to them are nobody's again. After the delete: an assignment
+                // made meanwhile holds the membership row, so it is over and seen here.
+                db::query!(
+                    "UPDATE inbox_items SET assigned_to = NULL \
+                     WHERE team_id = {team_id} AND assigned_to = {target}"
+                )
+                .update()
+                .await?;
+                None
+            }
+        };
+        Ok(Change::Done(done))
+    })
+    .await
 }
 
-fn change_reply(change: Result<Change, DbErr>) -> Response {
+fn change_reply(change: laravel::Result<Change>) -> Response {
     match change {
         Ok(Change::Done(Some(member))) => Json(member).into_response(),
         Ok(Change::Done(None)) => StatusCode::NO_CONTENT.into_response(),
         Ok(Change::NotFound) => not_found(),
         Ok(Change::Forbidden) => forbidden(),
         Ok(Change::LastOwner) => reply(StatusCode::CONFLICT, "last_owner"),
-        Err(e) => internal(e, "member change"),
+        Err(e) => internal(db_err(e), "member change"),
     }
 }
 
@@ -1003,7 +959,15 @@ pub async fn set_role(
     if t.role.manages() && !t.current.recent() {
         return reply(StatusCode::FORBIDDEN, "reauth_required");
     }
-    change_reply(change_member(&app.db, t.team.id, t.current.0.id, user_id, Some(role)).await)
+    change_reply(
+        app.within(change_member(
+            t.team.id,
+            t.current.0.id,
+            user_id,
+            Some(role),
+        ))
+        .await,
+    )
 }
 
 /// Removes a member, or leaves the team when `user_id` is the caller. Removing someone else
@@ -1023,7 +987,10 @@ pub async fn remove(
     if user_id != t.current.0.id && t.role.manages() && !t.current.recent() {
         return reply(StatusCode::FORBIDDEN, "reauth_required");
     }
-    change_reply(change_member(&app.db, t.team.id, t.current.0.id, user_id, None).await)
+    change_reply(
+        app.within(change_member(t.team.id, t.current.0.id, user_id, None))
+            .await,
+    )
 }
 
 /// Invites an email to the current team as `admin` or `member` and emails a link to
@@ -1113,61 +1080,61 @@ pub async fn invite(
 /// Stores the invitation (replacing a pending one for the address) and emails its link; `201`
 /// with the invitation, or the error reply.
 async fn send_invitation(app: &AppState, t: &InTeam, email: String, role: Role) -> Response {
-    let now = Utc::now().fixed_offset();
-    let swept = team_invitations::Entity::delete_many()
-        .filter(team_invitations::Column::ExpiresAt.lt(now))
-        .exec(&app.db)
+    let now = Utc::now();
+    let swept = TeamInvitation::query()
+        .filter(TeamInvitation::expires_at.lt(timestamp_of(now)))
+        .delete()
         .await;
     if let Err(e) = swept {
-        return internal(e, "invitation cleanup");
+        return internal(db_err(e), "invitation cleanup");
     }
     let secret = token::new();
-    let row = team_invitations::ActiveModel {
-        id: Set(Uuid::now_v7()),
-        team_id: Set(t.team.id),
-        email: Set(email.clone()),
-        role: Set(role.as_str().into()),
-        token_hash: Set(token::hash(&secret)),
-        invited_by: Set(Some(t.current.0.id)),
-        expires_at: Set(now + Duration::days(INVITATION_DAYS)),
-        ..Default::default()
-    };
+    let (id, team_id, inviter) = (Uuid::now_v7(), t.team.id, t.current.0.id);
+    let (hash, expires) = (
+        token::hash(&secret),
+        timestamp_of(now + Duration::days(INVITATION_DAYS)),
+    );
     // Re-inviting a pending address replaces its invitation, so the old link stops working.
-    let replaced = async {
-        let txn = app.db.begin().await?;
+    let replaced = db::transaction(async |_| {
         if app.billing_enabled {
             // One invitation at a time per team, so two cannot both take the last seat.
-            txn.execute_raw(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                "SELECT 1 FROM teams WHERE id = $1 FOR NO KEY UPDATE",
-                [t.team.id.into()],
-            ))
-            .await?;
-            if crate::services::billing::members_full(true, &txn, t.team.id, Some(&email)).await? {
-                return Err(DbErr::Custom(crate::services::billing::MEMBER_LIMIT.into()));
+            db::query!("SELECT 1 FROM teams WHERE id = {team_id} FOR NO KEY UPDATE")
+                .select()
+                .await?;
+            if crate::services::billing::members_full(true, &app.db, team_id, Some(&email)).await? {
+                return Ok(Err(true));
             }
         }
-        team_invitations::Entity::delete_many()
-            .filter(team_invitations::Column::TeamId.eq(t.team.id))
-            .filter(team_invitations::Column::Email.eq(&email))
-            .exec(&txn)
+        TeamInvitation::query()
+            .filter(TeamInvitation::team_id.eq(team_id) & TeamInvitation::email.eq(email.as_str()))
+            .delete()
             .await?;
-        let row = team_invitations::Entity::insert(row)
-            .exec_with_returning(&txn)
-            .await?;
-        txn.commit().await.map(|_| row)
-    };
+        create!(TeamInvitation {
+            id,
+            team_id,
+            email: email.clone(),
+            role: role.as_str().to_owned(),
+            token_hash: hash.clone(),
+            invited_by: Some(inviter),
+            expires_at: expires,
+        })
+        .await?;
+        let row = TeamInvitation::find(id)
+            .await?
+            .ok_or_else(|| laravel::Error::msg("invitation vanished"))?;
+        Ok(Ok(row))
+    });
     let row = match replaced.await {
-        Ok(row) => row,
-        Err(e) if matches!(e.sql_err(), Some(SqlErr::UniqueConstraintViolation(_))) => {
-            return reply(StatusCode::CONFLICT, "already_invited")
-        }
-        Err(e) if crate::services::billing::is_member_limit(&e) => {
+        Ok(Ok(row)) => row,
+        Ok(Err(_)) => {
             return crate::http::handlers::billing::plan_limit(
                 crate::services::billing::Limit::Members,
             )
         }
-        Err(e) => return internal(e, "invitation insert"),
+        Err(e) if db::is_unique_violation(&e) => {
+            return reply(StatusCode::CONFLICT, "already_invited")
+        }
+        Err(e) => return internal(db_err(e), "invitation insert"),
     };
     let url = format!("{}/invitations/{secret}", app.web_url);
     // Names are user input: quoted and made inert so they cannot pass as links, and kept out
@@ -1184,11 +1151,12 @@ async fn send_invitation(app: &AppState, t: &InTeam, email: String, role: Role) 
     if let Err(e) = app.mailer.send(&email, subject, text, &app.web_url).await {
         tracing::error!(error = %e, "invitation not sent");
         // The link was never delivered, so it should not stay usable.
-        let undo = team_invitations::Entity::delete_by_id(row.id)
-            .exec(&app.db)
+        let undo = TeamInvitation::query()
+            .filter(TeamInvitation::id.eq(row.id))
+            .delete()
             .await;
         if let Err(e) = undo {
-            return internal(e, "invitation delete");
+            return internal(db_err(e), "invitation delete");
         }
         return reply(StatusCode::BAD_GATEWAY, "mail_failed");
     }
@@ -1199,19 +1167,21 @@ async fn send_invitation(app: &AppState, t: &InTeam, email: String, role: Role) 
 #[utoipa::path(get, path = "/team/invitations", tag = "teams",
     responses((status = 200, body = [Invitation]), (status = 401, body = Error),
         (status = 403, body = Error)))]
-pub async fn invitations(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) -> Response {
+pub async fn invitations(Old(t): Old<InTeam>) -> Response {
     if !t.role.manages() {
         return forbidden();
     }
-    let rows = team_invitations::Entity::find()
-        .filter(team_invitations::Column::TeamId.eq(t.team.id))
-        .filter(team_invitations::Column::ExpiresAt.gt(Utc::now().fixed_offset()))
-        .order_by_asc(team_invitations::Column::CreatedAt)
-        .all(&app.db)
+    let rows = TeamInvitation::query()
+        .filter(
+            TeamInvitation::team_id.eq(t.team.id)
+                & TeamInvitation::expires_at.gt(timestamp_of(Utc::now())),
+        )
+        .order_by(TeamInvitation::created_at.asc())
+        .get()
         .await;
     match rows {
         Ok(rows) => Json(rows.into_iter().map(invitation_json).collect::<Vec<_>>()).into_response(),
-        Err(e) => internal(e, "invitation list"),
+        Err(e) => internal(db_err(e), "invitation list"),
     }
 }
 
@@ -1220,50 +1190,44 @@ pub async fn invitations(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTe
     params(("id" = Uuid, Path)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-pub async fn revoke(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Path(id): Path<Uuid>,
-) -> Response {
+pub async fn revoke(Old(_): Old<FromWeb>, Old(t): Old<InTeam>, Path(id): Path<Uuid>) -> Response {
     if !t.role.manages() {
         return forbidden();
     }
-    let deleted = team_invitations::Entity::delete_many()
-        .filter(team_invitations::Column::Id.eq(id))
-        .filter(team_invitations::Column::TeamId.eq(t.team.id))
-        .exec(&app.db)
+    let deleted = TeamInvitation::query()
+        .filter(TeamInvitation::id.eq(id) & TeamInvitation::team_id.eq(t.team.id))
+        .delete()
         .await;
     match deleted {
-        Ok(r) if r.rows_affected == 1 => StatusCode::NO_CONTENT.into_response(),
+        Ok(1) => StatusCode::NO_CONTENT.into_response(),
         Ok(_) => not_found(),
-        Err(e) => internal(e, "invitation delete"),
+        Err(e) => internal(db_err(e), "invitation delete"),
     }
 }
 
 /// The unexpired invitation behind `secret`, while its inviter is still an owner or admin of
 /// the team. One whose inviter lost that right (or their account) is deleted and not returned.
-async fn live_invitation(
-    db: &impl ConnectionTrait,
-    secret: &str,
-) -> Result<Option<team_invitations::Model>, DbErr> {
-    let Some(inv) = team_invitations::Entity::find()
-        .filter(team_invitations::Column::TokenHash.eq(token::hash(secret)))
-        .filter(team_invitations::Column::ExpiresAt.gt(Utc::now().fixed_offset()))
-        .one(db)
+async fn live_invitation(secret: &str) -> laravel::Result<Option<TeamInvitation>> {
+    let Some(inv) = TeamInvitation::query()
+        .filter(
+            TeamInvitation::token_hash.eq(token::hash(secret))
+                & TeamInvitation::expires_at.gt(timestamp_of(Utc::now())),
+        )
+        .first()
         .await?
     else {
         return Ok(None);
     };
     let inviter = match inv.invited_by {
-        Some(id) => membership(db, inv.team_id, id).await?,
+        Some(id) => membership(inv.team_id, id).await?,
         None => None,
     };
     if inviter.is_some_and(|m| role_of(&m).manages()) {
         return Ok(Some(inv));
     }
-    team_invitations::Entity::delete_by_id(inv.id)
-        .exec(db)
+    TeamInvitation::query()
+        .filter(TeamInvitation::id.eq(inv.id))
+        .delete()
         .await?;
     Ok(None)
 }
@@ -1272,33 +1236,30 @@ async fn live_invitation(
 #[utoipa::path(get, path = "/invitations/{token}", tag = "teams",
     params(("token" = String, Path)),
     responses((status = 200, body = InvitationPreview), (status = 404, body = Error)))]
-pub async fn preview(
-    Old(State(app)): Old<State<AppState>>,
-    Path(secret): Path<String>,
-) -> Response {
+pub async fn preview(Path(secret): Path<String>) -> Response {
     let found = async {
-        let Some(inv) = live_invitation(&app.db, &secret).await? else {
+        let Some(inv) = live_invitation(&secret).await? else {
             return Ok(None);
         };
-        let Some(team) = teams::Entity::find_by_id(inv.team_id).one(&app.db).await? else {
+        let Some(team) = TeamRow::find(inv.team_id).await? else {
             return Ok(None);
         };
         let inviter = match inv.invited_by {
-            Some(id) => User::find(id).await.map_err(db_err)?,
+            Some(id) => User::find(id).await?,
             None => None,
         };
-        Ok::<_, DbErr>(Some(InvitationPreview {
+        Ok::<_, laravel::Error>(Some(InvitationPreview {
             team: team.name,
             email: inv.email,
             role: inv.role,
             invited_by: inviter.map(|u| u.name),
-            expires_at: inv.expires_at,
+            expires_at: chrono_of(inv.expires_at),
         }))
     };
     match found.await {
         Ok(Some(p)) => Json(p).into_response(),
         Ok(None) => not_found(),
-        Err(e) => internal(e, "invitation lookup"),
+        Err(e) => internal(db_err(e), "invitation lookup"),
     }
 }
 
@@ -1314,78 +1275,76 @@ pub async fn accept(
     Old(CurrentUser(user, _)): Old<CurrentUser>,
     Path(secret): Path<String>,
 ) -> Response {
-    let inv = match live_invitation(&app.db, &secret).await {
+    let inv = match live_invitation(&secret).await {
         Ok(Some(inv)) => inv,
         Ok(None) => return not_found(),
-        Err(e) => return internal(e, "invitation lookup"),
+        Err(e) => return internal(db_err(e), "invitation lookup"),
     };
     // Both are stored lowercased; a mismatch leaves the invitation for the right account.
     if inv.email != user.email.to_lowercase() {
         return reply(StatusCode::FORBIDDEN, "email_mismatch");
     }
-    let joined = async {
-        let txn = app.db.begin().await?;
+    let joined = db::transaction(async |_| {
         // The same team lock `change_member` takes, before the invitation: a demotion either
         // finishes first and leaves no live invitation, or starts after this member is in.
-        if teams::Entity::find_by_id(inv.team_id)
-            .lock_exclusive()
-            .one(&txn)
+        let team_id = inv.team_id;
+        if db::query!("SELECT 1 FROM teams WHERE id = {team_id} FOR UPDATE")
+            .select_one()
             .await?
             .is_none()
         {
             return Ok(None);
         }
         // Read the invitation again under the lock, so its inviter is checked as the team is now.
-        let Some(inv) = live_invitation(&txn, &secret).await? else {
-            txn.commit().await?;
+        let Some(inv) = live_invitation(&secret).await? else {
             return Ok(None);
         };
         // The seat check shares the lock, so two accepts cannot both take the last one. The
         // invitation holds its own seat, so only members count; an existing member takes none.
-        if membership(&txn, inv.team_id, user.id).await?.is_none()
-            && crate::services::billing::members_full(app.billing_enabled, &txn, inv.team_id, None)
-                .await?
+        if membership(inv.team_id, user.id).await?.is_none()
+            && crate::services::billing::members_full(
+                app.billing_enabled,
+                &app.db,
+                inv.team_id,
+                None,
+            )
+            .await?
         {
-            txn.commit().await?;
             return Ok(Some(None));
         }
         // Whoever deletes the row owns the invitation, so it is used once.
-        let taken = team_invitations::Entity::delete_many()
-            .filter(team_invitations::Column::Id.eq(inv.id))
-            .filter(team_invitations::Column::ExpiresAt.gt(Utc::now().fixed_offset()))
-            .exec(&txn)
+        let taken = TeamInvitation::query()
+            .filter(
+                TeamInvitation::id.eq(inv.id)
+                    & TeamInvitation::expires_at.gt(timestamp_of(Utc::now())),
+            )
+            .delete()
             .await?;
-        if taken.rows_affected != 1 {
-            txn.commit().await?;
+        if taken != 1 {
             return Ok(None);
         }
-        let row = team_user::ActiveModel {
-            team_id: Set(inv.team_id),
-            user_id: Set(user.id),
-            role: Set(inv.role.clone()),
-            ..Default::default()
-        };
-        team_user::Entity::insert(row)
-            .on_conflict_do_nothing_on([team_user::Column::TeamId, team_user::Column::UserId])
-            .exec_without_returning(&txn)
-            .await?;
-        set_current(&txn, user.id, inv.team_id).await?;
-        let member = membership(&txn, inv.team_id, user.id).await?;
-        let team = teams::Entity::find_by_id(inv.team_id).one(&txn).await?;
-        txn.commit().await?;
-        Ok::<_, DbErr>(
-            team.zip(member)
-                .map(|(t, m)| team_json(&t, role_of(&m)))
-                .map(Some),
+        let (team_id, user_id, role) = (inv.team_id, user.id, inv.role.clone());
+        db::query!(
+            "INSERT INTO team_user (team_id, user_id, role) VALUES ({team_id}, {user_id}, {role}) \
+             ON CONFLICT (team_id, user_id) DO NOTHING"
         )
-    };
+        .update()
+        .await?;
+        set_current(user.id, inv.team_id).await?;
+        let member = membership(inv.team_id, user.id).await?;
+        let team = TeamRow::find(inv.team_id).await?;
+        Ok(team
+            .zip(member)
+            .map(|(t, m)| team_json(&t, role_of(&m)))
+            .map(Some))
+    });
     match joined.await {
         Ok(Some(Some(team))) => Json(team).into_response(),
         Ok(Some(None)) => {
             crate::http::handlers::billing::plan_limit(crate::services::billing::Limit::Members)
         }
         Ok(None) => not_found(),
-        Err(e) => internal(e, "invitation accept"),
+        Err(e) => internal(db_err(e), "invitation accept"),
     }
 }
 

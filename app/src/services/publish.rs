@@ -3511,9 +3511,10 @@ async fn utm_tags(
     post: &posts::Model,
 ) -> Result<Option<socialreins_core::utm::Params>, DbErr> {
     use crate::services::utm::{params, Template};
-    let team = crate::models::teams::Entity::find_by_id(post.team_id)
-        .one(&app.db)
-        .await?;
+    let team = app
+        .within(crate::models::Team::find(post.team_id))
+        .await
+        .map_err(crate::models::db_err)?;
     let team = team.and_then(|t| Template::stored(t.utm.as_ref()));
     let own = Template::stored(post.utm.as_ref());
     let tags = params(team.as_ref(), own.as_ref(), &post.platform, None);

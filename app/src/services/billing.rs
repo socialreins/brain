@@ -237,29 +237,29 @@ pub async fn limits_of(
 
 /// Whether the team has no seat left for one more member. `pending` counts open invitations
 /// as seats, except the one for `except_email`, which a new invitation to it would replace.
+/// Meant for a framework transaction: the seats are counted in it, the plan is read from `db`.
 pub async fn members_full(
     enabled: bool,
     db: &impl ConnectionTrait,
     team: Uuid,
     pending: Option<&str>,
-) -> Result<bool, DbErr> {
-    let Some(max) = limits_of(enabled, db, team).await?.members else {
+) -> laravel::Result<bool> {
+    let limits = limits_of(enabled, db, team)
+        .await
+        .map_err(|e| laravel::Error::msg(e.to_string()))?;
+    let Some(max) = limits.members else {
         return Ok(false);
     };
-    let row = db
-        .query_one_raw(stmt(
-            "SELECT (SELECT count(*) FROM team_user WHERE team_id = $1)
-                  + (SELECT CASE WHEN $2 THEN count(*) ELSE 0 END
-                     FROM team_invitations WHERE team_id = $1 AND expires_at > now()
-                       AND email <> $3) AS n",
-            vec![
-                team.into(),
-                pending.is_some().into(),
-                pending.unwrap_or_default().into(),
-            ],
-        ))
-        .await?;
-    let n: i64 = row.map_or(Ok(0), |r| r.try_get("", "n"))?;
+    let (count_pending, email) = (pending.is_some(), pending.unwrap_or_default());
+    let n = laravel::db::query!(
+        "SELECT (SELECT count(*) FROM team_user WHERE team_id = {team}) \
+              + (SELECT CASE WHEN {count_pending}::boolean THEN count(*) ELSE 0 END \
+                 FROM team_invitations WHERE team_id = {team} AND expires_at > now() \
+                   AND email <> {email}::text) AS n"
+    )
+    .scalar::<i64>()
+    .await?
+    .unwrap_or(0);
     Ok(n >= max)
 }
 

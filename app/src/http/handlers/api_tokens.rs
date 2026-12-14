@@ -28,7 +28,9 @@ use crate::http::requests::api_tokens::{NewToken, ValidateOnly};
 use crate::http::resources::api_tokens::{ApiToken, Me, NewTokenReply, SetRef};
 use crate::http::resources::waitlist::Error;
 use crate::{
-    models::{chrono_of, db_err, social_sets, teams, timestamp_of, ApiToken as ApiTokenRow},
+    models::{
+        chrono_of, db_err, social_sets, timestamp_of, ApiToken as ApiTokenRow, Team as TeamRow,
+    },
     state::AppState,
 };
 
@@ -85,7 +87,7 @@ fn token_json(t: ApiTokenRow) -> ApiToken {
 /// (`FromWeb`); token requests carry no cookie, so they skip it.
 #[derive(Clone)]
 pub struct Actor {
-    pub team: teams::Model,
+    pub team: TeamRow,
     pub role: Role,
     /// The signed-in user; `None` for a token.
     pub user_id: Option<Uuid>,
@@ -185,10 +187,10 @@ impl Actor {
             if let Some(res) = limited(app, row.id).await {
                 return Err(res);
             }
-            let team = teams::Entity::find_by_id(row.team_id)
-                .one(&app.db)
+            let team = app
+                .within(TeamRow::find(row.team_id))
                 .await
-                .map_err(|e| internal(e, "api token team"))?
+                .map_err(|e| internal(db_err(e), "api token team"))?
                 .ok_or_else(invalid_token)?;
             touch(app, &row).await;
             Ok::<_, Response>(Self {

@@ -24,7 +24,7 @@ use uuid::Uuid;
 use crate::{
     http::handlers::api_tokens::Actor,
     http::handlers::posts,
-    models::{db_err, social_sets, teams, Feed, FeedItem},
+    models::{db_err, social_sets, Feed, FeedItem, Team as TeamRow},
     state::AppState,
 };
 
@@ -576,7 +576,7 @@ pub async fn check(app: &AppState, feed: Feed) -> Result<(), DbErr> {
         .filter(social_sets::Column::DeletedAt.is_null())
         .one(db)
         .await?;
-    let team = teams::Entity::find_by_id(feed.team_id).one(db).await?;
+    let team = TeamRow::find(feed.team_id).await.map_err(db_err)?;
     let (Some(_), Some(team)) = (set, team) else {
         // Nothing is tried, so no item is used up while the set can still be restored.
         return failed(db, feed.id, "the social set was deleted").await;

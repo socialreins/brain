@@ -91,18 +91,12 @@ pub fn is_demo_email(email: &str) -> bool {
 /// Whether `user_id` is the demo user. `teams::change_member` refuses to demote or remove it
 /// where it is an owner: someone signed in through the link could otherwise make their own
 /// account an owner and take the demo user out, and `close` would no longer find the team.
-pub async fn is_demo(
-    db: &impl sea_orm::ConnectionTrait,
-    user_id: uuid::Uuid,
-) -> Result<bool, sea_orm::DbErr> {
-    let found = db
-        .query_one_raw(sea_orm::Statement::from_sql_and_values(
-            sea_orm::DbBackend::Postgres,
-            "SELECT 1 AS found FROM users WHERE id = $1 AND email = $2",
-            [user_id.into(), DEMO_EMAIL.into()],
-        ))
-        .await?;
-    Ok(found.is_some())
+pub async fn is_demo_now(user_id: uuid::Uuid) -> laravel::Result<bool> {
+    Ok(User::query()
+        .filter(User::id.eq(user_id) & User::email.eq(DEMO_EMAIL))
+        .first()
+        .await?
+        .is_some())
 }
 
 /// Run at start when `REVIEW_LOGIN_TOKEN` is unset: with the link switched off, what it handed

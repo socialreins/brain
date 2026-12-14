@@ -34,8 +34,8 @@ use crate::services::numbered::{self, AutomationId, ItemId, RunId, ID_PARAM};
 use crate::services::x_automation;
 use crate::{
     models::{
-        chrono_of, db_err, inbox_items, social_accounts, team_user, Automation as AutomationRow,
-        AutomationRun,
+        chrono_of, db_err, inbox_items, social_accounts, Automation as AutomationRow,
+        AutomationRun, TeamUser,
     },
     state::AppState,
 };
@@ -193,9 +193,11 @@ async fn checked(
             _ => None,
         }));
     for user in assignees {
-        if team_user::Entity::find_by_id((team_id, user))
-            .one(db)
-            .await?
+        if TeamUser::query()
+            .filter(TeamUser::team_id.eq(team_id) & TeamUser::user_id.eq(user))
+            .first()
+            .await
+            .map_err(db_err)?
             .is_none()
         {
             return Ok(Err(reply(
