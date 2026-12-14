@@ -1,10 +1,12 @@
-//! Tables as models. `feed`, `feed_item`, `inbox`, `inbox_reaction`, `magic_link`, `media_library_item`, `newsletter_subscriber`, `passkey_challenge`, `post_metric`, `post_page`, `queue_schedule`, `session`, `snippet`, `stored_passkey`, `task`, `testimonial` and `waitlist_signup` are Laravel models
+//! Tables as models. `automation`, `automation_run`, `feed`, `feed_item`, `inbox`, `inbox_reaction`, `magic_link`, `media_library_item`, `newsletter_subscriber`, `passkey_challenge`, `post_metric`, `post_page`, `queue_schedule`, `session`, `snippet`, `stored_passkey`, `task`, `testimonial` and `waitlist_signup` are Laravel models
 //! (`#[model]`, on the connection of `config::database`); the other modules are SeaORM entities that
 //! move one table at a time (decision 0051). A Laravel model is used from a handler (which runs in the
 //! application's context) or from work run with `AppState::within`, such as a scheduler round.
 use chrono::{DateTime, FixedOffset};
 use laravel::time::Timestamp;
 
+mod automation;
+mod automation_run;
 mod feed;
 mod feed_item;
 mod inbox;
@@ -23,6 +25,8 @@ mod task;
 mod testimonial;
 mod waitlist_signup;
 
+pub use automation::Automation;
+pub use automation_run::AutomationRun;
 pub use feed::Feed;
 pub use feed_item::FeedItem;
 pub use inbox::Inbox;
@@ -60,8 +64,6 @@ pub fn timestamp_of<Z: chrono::TimeZone>(at: DateTime<Z>) -> Timestamp {
 }
 
 pub mod api_tokens;
-pub mod automation_runs;
-pub mod automations;
 pub mod inbox_items;
 pub mod inbox_replies;
 pub mod post_lists;

@@ -225,6 +225,8 @@ impl AppState {
     /// that calls a service directly reaches the Laravel models. Before the application is
     /// built there is none and `work` runs as it is.
     pub async fn within<T>(&self, work: impl std::future::Future<Output = T>) -> T {
+        // Boxed: the services' futures are large and a test thread's stack is small.
+        let work = Box::pin(work);
         if laravel::context::Context::current().is_some() {
             return work.await;
         }

@@ -16,8 +16,8 @@ use axum::{
 };
 use chrono::{Duration, Utc};
 use sea_orm::{
-    ActiveValue::Set, ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter,
-    QueryOrder, QuerySelect, Statement, TransactionTrait,
+    ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter, QueryOrder,
+    QuerySelect, Statement, TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -38,7 +38,7 @@ use crate::services::automations::{self as rules, Action, AiAccess, Conditions};
 use crate::services::inbox::{self, Via};
 use crate::services::numbered::{ItemId, ID_PARAM};
 use crate::{
-    models::{automations, inbox_items, inbox_replies, posts, social_accounts},
+    models::{inbox_items, inbox_replies, posts, social_accounts, Automation},
     state::AppState,
 };
 
@@ -193,14 +193,10 @@ async fn answer(app: &AppState, t: &InTeam) -> Result<AiSettings, DbErr> {
     };
     let on = r.mode == "auto" && r.source != "off";
     let auto_automation = match r.auto.filter(|_| on) {
-        Some(id) => {
-            automations::Entity::find_by_id(id)
-                .select_only()
-                .column(automations::Column::Number)
-                .into_tuple::<i64>()
-                .one(&app.db)
-                .await?
-        }
+        Some(id) => Automation::find(id)
+            .await
+            .map_err(crate::models::db_err)?
+            .map(|a| a.number),
         None => None,
     };
     let examples = db_count(
@@ -320,62 +316,72 @@ pub async fn update(
             .map(|r| r.try_get::<Option<Uuid>>("", "auto_automation_id"))
             .transpose()?
             .flatten();
-        let found = match old {
-            Some(id) => {
-                automations::Entity::find_by_id(id)
-                    .filter(automations::Column::TeamId.eq(t.team.id))
-                    .lock_exclusive()
-                    .one(&txn)
-                    .await?
-            }
+        // The managed automation, locked: its id, actions and whether it is on.
+        let found: Option<(Uuid, serde_json::Value, bool)> = match old {
+            Some(id) => txn
+                .query_one_raw(stmt(
+                    "SELECT id, actions, active FROM automations \
+                     WHERE id = $1 AND team_id = $2 FOR UPDATE",
+                    vec![id.into(), t.team.id.into()],
+                ))
+                .await?
+                .map(|r| {
+                    Ok::<_, DbErr>((
+                        r.try_get("", "id")?,
+                        r.try_get("", "actions")?,
+                        r.try_get("", "active")?,
+                    ))
+                })
+                .transpose()?,
             None => None,
         };
         let actions = serde_json::json!([Action::AiReplyPublicly {
             prompt: auto_prompt(tone, c.emojis)
         }]);
         let managed = match (auto, found) {
-            (true, Some(a)) => {
+            (true, Some((a_id, a_actions, a_active))) => {
                 // A run waiting on the old prompt (an AI outage) must not send the old text.
-                if a.actions != actions || !a.active {
-                    rules::cancel_waiting(&txn, a.id).await?;
+                if a_actions != actions || !a_active {
+                    rules::cancel_waiting(&txn, a_id).await?;
                 }
                 txn.execute_raw(stmt(
                     "UPDATE automations SET actions = $2, updated_at = now(), active = true, \
                      activated_at = CASE WHEN active THEN activated_at ELSE now() END \
                      WHERE id = $1",
-                    vec![a.id.into(), actions.into()],
+                    vec![a_id.into(), actions.into()],
                 ))
                 .await?;
-                Some(a.id)
+                Some(a_id)
             }
             (true, None) => {
-                let row = automations::ActiveModel {
-                    id: Set(Uuid::now_v7()),
-                    team_id: Set(t.team.id),
-                    name: Set(AUTO_NAME.into()),
-                    active: Set(true),
-                    trigger: Set("comment_received".into()),
-                    conditions: Set(serde_json::json!(Conditions::default())),
-                    actions: Set(actions),
-                    cooldown_minutes: Set(Some(AUTO_COOLDOWN_MINUTES)),
-                    created_by: Set(Some(t.current.0.id)),
-                    ..Default::default()
-                };
-                let a = automations::Entity::insert(row)
-                    .exec_with_returning(&txn)
-                    .await?;
-                Some(a.id)
+                let id = Uuid::now_v7();
+                txn.execute_raw(stmt(
+                    "INSERT INTO automations (id, team_id, name, active, trigger, conditions, \
+                     actions, cooldown_minutes, created_by) \
+                     VALUES ($1, $2, $3, true, 'comment_received', $4, $5, $6, $7)",
+                    vec![
+                        id.into(),
+                        t.team.id.into(),
+                        AUTO_NAME.into(),
+                        serde_json::json!(Conditions::default()).into(),
+                        actions.into(),
+                        AUTO_COOLDOWN_MINUTES.into(),
+                        t.current.0.id.into(),
+                    ],
+                ))
+                .await?;
+                Some(id)
             }
-            (false, Some(a)) => {
-                if a.active {
+            (false, Some((a_id, _, a_active))) => {
+                if a_active {
                     txn.execute_raw(stmt(
                         "UPDATE automations SET active = false, updated_at = now() WHERE id = $1",
-                        vec![a.id.into()],
+                        vec![a_id.into()],
                     ))
                     .await?;
-                    rules::cancel_waiting(&txn, a.id).await?;
+                    rules::cancel_waiting(&txn, a_id).await?;
                 }
-                Some(a.id)
+                Some(a_id)
             }
             (false, None) => None,
         };

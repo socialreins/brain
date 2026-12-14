@@ -40,6 +40,7 @@
 //! team. `like_comment` (also on Bluesky), `repost_comment` and `follow_back` go through
 //! `automation_effects::bluesky`, the inbox buttons' own code. Why an automation did not run on
 //! an item is kept by `automation_misses`.
+use laravel::db;
 use sea_orm::{
     sea_query::Query, ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, DbErr,
     EntityTrait, QueryFilter, QueryOrder, QuerySelect, Statement, TransactionTrait, Value,
@@ -58,8 +59,8 @@ use crate::{
     http::handlers::connections::live_sets,
     http::handlers::pages,
     models::{
-        automation_runs, automations, inbox_items, social_account_social_set as membership,
-        social_accounts,
+        db_err, inbox_items, social_account_social_set as membership, social_accounts,
+        timestamp_of, Automation, AutomationRun,
     },
     state::AppState,
 };
@@ -1299,6 +1300,14 @@ pub async fn run(
     account: &social_accounts::Model,
     item: &inbox_items::Model,
 ) -> Result<(), DbErr> {
+    app.within(run_in_scope(app, account, item)).await
+}
+
+async fn run_in_scope(
+    app: &AppState,
+    account: &social_accounts::Model,
+    item: &inbox_items::Model,
+) -> Result<(), DbErr> {
     // A DM a waiting flow was waiting for belongs to that flow: nothing else answers it. A comment
     // someone already answered on the network itself is answered: no automation replies to it.
     if !answers_waiting(&app.db, item).await? && !inbox::answered_by_hand(&app.db, item.id).await? {
@@ -1443,14 +1452,17 @@ async fn run_matching(
     }
     // The automations this item is not for, or that were off when it came, say why.
     automation_misses::record_unreached(db, item.team_id, item.id, trigger, item.received_at).await;
-    let mut autos = automations::Entity::find()
-        .filter(automations::Column::TeamId.eq(item.team_id))
-        .filter(automations::Column::Active.eq(true))
-        .filter(automations::Column::Trigger.eq(trigger))
-        .filter(automations::Column::ActivatedAt.lte(item.received_at))
-        .order_by_asc(automations::Column::CreatedAt)
-        .all(db)
-        .await?;
+    let mut autos = Automation::query()
+        .filter(
+            Automation::team_id.eq(item.team_id)
+                & Automation::active.eq(true)
+                & Automation::trigger.eq(trigger)
+                & Automation::activated_at.le(timestamp_of(item.received_at)),
+        )
+        .order_by(Automation::created_at.asc())
+        .get()
+        .await
+        .map_err(db_err)?;
     if autos.is_empty() {
         return Ok(());
     }
@@ -1711,7 +1723,7 @@ async fn handled(db: &impl ConnectionTrait, managed: Uuid, item: Uuid) -> Result
 /// Whether `a` has a run on `item`, whatever it came to.
 async fn run_exists(
     db: &impl ConnectionTrait,
-    a: &automations::Model,
+    a: &Automation,
     item: &inbox_items::Model,
 ) -> Result<bool, DbErr> {
     let stmt = sql(
@@ -1728,7 +1740,7 @@ async fn run_exists(
 /// Whether `a` took `item`: it has a run on it that did something (`NOT_ACTED`).
 async fn ran(
     db: &impl ConnectionTrait,
-    a: &automations::Model,
+    a: &Automation,
     item: &inbox_items::Model,
 ) -> Result<bool, DbErr> {
     let stmt = sql(
@@ -1789,7 +1801,7 @@ pub(crate) async fn team_paused(db: &impl ConnectionTrait, team: Uuid) -> Result
 /// automation and item.
 async fn skip_run(
     db: &DatabaseConnection,
-    a: &automations::Model,
+    a: &Automation,
     item: &inbox_items::Model,
     reason: &str,
 ) -> Result<(), DbErr> {
@@ -1812,7 +1824,7 @@ struct Flow<'a> {
     app: &'a AppState,
     account: &'a social_accounts::Model,
     item: &'a inbox_items::Model,
-    a: &'a automations::Model,
+    a: &'a Automation,
     steps: &'a [Step],
     /// The address `{page}` stands for, when the item's post has a live page.
     page: Option<&'a str>,
@@ -1947,7 +1959,7 @@ async fn effect(
     app: &AppState,
     account: &social_accounts::Model,
     item: &inbox_items::Model,
-    a: &automations::Model,
+    a: &Automation,
     action: &Action,
 ) -> ActionResult {
     let done = |kind: &str, why: Option<&str>, failed: bool| ActionResult {
@@ -2119,7 +2131,7 @@ const NOTICES_PER_DAY: i64 = 20;
 async fn notify_team(
     app: &AppState,
     item: &inbox_items::Model,
-    a: &automations::Model,
+    a: &Automation,
 ) -> Result<Option<&'static str>, DbErr> {
     let cap = [(
         format!("automation:notice:{}", item.team_id),
@@ -2274,7 +2286,7 @@ async fn tag_contact(
 async fn claim_step(
     db: &DatabaseConnection,
     run: Uuid,
-    a: &automations::Model,
+    a: &Automation,
     i: usize,
     sends: bool,
     results: &[ActionResult],
@@ -2370,7 +2382,7 @@ async fn retry_later(
 
 /// Whether a person may try a run again: it ended `skipped` or `failed` only because the
 /// platform rate limited a send, so nothing of that send, or of an action list, went out.
-pub fn retryable(run: &automation_runs::Model, a: &automations::Model) -> bool {
+pub fn retryable(run: &AutomationRun, a: &Automation) -> bool {
     let results: Vec<ActionResult> =
         serde_json::from_value(run.results.clone()).unwrap_or_default();
     let sends = |r: &&ActionResult| !matches!(r.kind.as_str(), "tag_contact" | "stop_automations");
@@ -2399,8 +2411,8 @@ pub fn retryable(run: &automation_runs::Model, a: &automations::Model) -> bool {
 /// `not_retryable`, `paused`. The transition is one statement, so two clicks start one retry.
 pub async fn retry(
     app: &AppState,
-    a: &automations::Model,
-    run: &automation_runs::Model,
+    a: &Automation,
+    run: &AutomationRun,
 ) -> Result<Result<(), &'static str>, DbErr> {
     let db = &app.db;
     if !retryable(run, a) {
@@ -2459,11 +2471,7 @@ pub async fn retry(
 }
 /// Runs the action list of `a` for the item of `run`, a run that is `running`, and ends it
 /// (`finish_or_retry`). A run whose item or account is gone ends `skipped`.
-async fn run_list(
-    app: &AppState,
-    a: &automations::Model,
-    run: &automation_runs::Model,
-) -> Result<(), DbErr> {
+async fn run_list(app: &AppState, a: &Automation, run: &AutomationRun) -> Result<(), DbErr> {
     let db = &app.db;
     let item = inbox_items::Entity::find_by_id(run.inbox_item_id)
         .one(db)
@@ -2499,7 +2507,7 @@ async fn run_list(
 async fn park(
     db: &DatabaseConnection,
     run: Uuid,
-    a: &automations::Model,
+    a: &Automation,
     (minutes, for_reply): (u32, bool),
     results: &[ActionResult],
 ) -> Result<(), DbErr> {
@@ -2555,9 +2563,24 @@ pub async fn cancel_waiting(db: &impl ConnectionTrait, automation: Uuid) -> Resu
     db.execute_raw(stmt).await.map(|_| ())
 }
 
+/// `cancel_waiting` for a caller in the application's scope (a `db::transaction` included).
+pub async fn cancel_waiting_now(automation: Uuid) -> laravel::Result<()> {
+    db::query!(
+        "UPDATE automation_runs SET status = 'skipped', reason = 'automation_changed', \
+         resume_at = NULL, updated_at = now() WHERE automation_id = {automation} AND status = 'waiting'"
+    )
+    .update()
+    .await
+    .map(|_| ())
+}
+
 /// One round of flows: takes up the waiting runs that are due. Skips while another instance
 /// is taking its own. The lock and its transaction last for the claim only, never for a send.
 pub async fn tick(app: &AppState) -> Result<(), DbErr> {
+    app.within(round(app)).await
+}
+
+async fn round(app: &AppState) -> Result<(), DbErr> {
     let lock = app.db.begin().await?;
     let row = lock
         .query_one_raw(sql(
@@ -2570,7 +2593,7 @@ pub async fn tick(app: &AppState) -> Result<(), DbErr> {
         None => false,
     };
     let due = if locked {
-        claim_due(&lock).await?
+        claim_due().await?
     } else {
         Vec::new()
     };
@@ -2588,23 +2611,28 @@ pub async fn tick(app: &AppState) -> Result<(), DbErr> {
 /// Moves up to 100 waiting runs whose time has come to `running`, in one statement, so two
 /// callers never take the same run. `resume_at` stays until the run's next step is claimed:
 /// it marks a run taken up and not started.
-async fn claim_due(db: &impl ConnectionTrait) -> Result<Vec<automation_runs::Model>, DbErr> {
-    let stmt = sql(
+async fn claim_due() -> Result<Vec<AutomationRun>, DbErr> {
+    let batch = RESUME_BATCH;
+    let ids = db::query!(
         "UPDATE automation_runs SET status = 'running', updated_at = now() \
          WHERE id IN (SELECT id FROM automation_runs WHERE status = 'waiting' \
-         AND resume_at <= now() ORDER BY resume_at LIMIT $1 FOR UPDATE SKIP LOCKED) \
-         RETURNING *",
-        vec![RESUME_BATCH.into()],
-    );
-    automation_runs::Entity::find()
-        .from_raw_sql(stmt)
-        .all(db)
+         AND resume_at <= now() ORDER BY resume_at LIMIT {batch} FOR UPDATE SKIP LOCKED) \
+         RETURNING id"
+    )
+    .update_returning_all_as::<Uuid>()
+    .await
+    .map_err(db_err)?;
+    AutomationRun::query()
+        .filter(AutomationRun::id.is_in(ids))
+        .order_by(AutomationRun::resume_at.asc())
+        .get()
         .await
+        .map_err(db_err)
 }
 
 /// Goes on with each claimed run, one after another, for `budget`; the runs it did not get
 /// to go back to `waiting` with their `resume_at`, for the next round.
-async fn work(app: &AppState, due: &[automation_runs::Model], budget: Duration) {
+async fn work(app: &AppState, due: &[AutomationRun], budget: Duration) {
     let started = Instant::now();
     for run in due {
         let done = if started.elapsed() < budget {
@@ -2625,13 +2653,20 @@ async fn work(app: &AppState, due: &[automation_runs::Model], budget: Duration) 
 
 /// A round without the lock, with `budget` to start the runs it took; how many it took.
 pub async fn resume_due(app: &AppState, budget: Duration) -> Result<usize, DbErr> {
-    let due = claim_due(&app.db).await?;
-    work(app, &due, budget).await;
-    Ok(due.len())
+    app.within(async {
+        let due = claim_due().await?;
+        work(app, &due, budget).await;
+        Ok(due.len())
+    })
+    .await
 }
 
 /// Goes on with a run a round claimed, from the step after its wait.
-pub async fn resume(app: &AppState, run: &automation_runs::Model) -> Result<(), DbErr> {
+pub async fn resume(app: &AppState, run: &AutomationRun) -> Result<(), DbErr> {
+    app.within(resume_in_scope(app, run)).await
+}
+
+async fn resume_in_scope(app: &AppState, run: &AutomationRun) -> Result<(), DbErr> {
     // An action list waits only to run again after a provider did not answer.
     if run.step_index.is_none() {
         return resume_list(app, run).await;
@@ -2639,9 +2674,7 @@ pub async fn resume(app: &AppState, run: &automation_runs::Model) -> Result<(), 
     let db = &app.db;
     let results: Vec<ActionResult> =
         serde_json::from_value(run.results.clone()).unwrap_or_default();
-    let a = automations::Entity::find_by_id(run.automation_id)
-        .one(db)
-        .await?;
+    let a = Automation::find(run.automation_id).await.map_err(db_err)?;
     let item = inbox_items::Entity::find_by_id(run.inbox_item_id)
         .one(db)
         .await?;
@@ -2712,7 +2745,7 @@ pub async fn resume(app: &AppState, run: &automation_runs::Model) -> Result<(), 
 /// send there is what the hit pays for, and a later one takes its own (`claim_step`).
 async fn claim(
     db: &DatabaseConnection,
-    a: &automations::Model,
+    a: &Automation,
     item: &inbox_items::Model,
     flow: bool,
     sends: bool,
@@ -2791,7 +2824,7 @@ async fn claim(
 /// both get past it.
 async fn limited(
     txn: &impl ConnectionTrait,
-    a: &automations::Model,
+    a: &Automation,
     item: &inbox_items::Model,
     id: Uuid,
 ) -> Result<Option<&'static str>, DbErr> {
@@ -2951,7 +2984,7 @@ async fn act(
     app: &AppState,
     account: &social_accounts::Model,
     item: &inbox_items::Model,
-    a: &automations::Model,
+    a: &Automation,
     actions: &[Action],
     page: Option<&str>,
     run: Uuid,
@@ -3571,7 +3604,7 @@ fn nothing_went_out(results: &[ActionResult]) -> bool {
 /// `resume` takes it up; the list is checked against the actions it started with.
 async fn finish_or_retry(
     db: &DatabaseConnection,
-    a: &automations::Model,
+    a: &Automation,
     id: Uuid,
     results: Vec<ActionResult>,
 ) -> Result<(), DbErr> {
@@ -3595,11 +3628,9 @@ async fn finish_or_retry(
 /// (`finish_or_retry`). Ends `skipped` when the automation is off or its actions changed since,
 /// or the team is paused. `resume_at` is cleared first, so a run cut off in the middle ends
 /// `interrupted` (`recover_stuck`) and is never sent twice.
-async fn resume_list(app: &AppState, run: &automation_runs::Model) -> Result<(), DbErr> {
+async fn resume_list(app: &AppState, run: &AutomationRun) -> Result<(), DbErr> {
     let db = &app.db;
-    let a = automations::Entity::find_by_id(run.automation_id)
-        .one(db)
-        .await?;
+    let a = Automation::find(run.automation_id).await.map_err(db_err)?;
     let Some(a) = a else {
         return settle(db, run.id, "skipped", Some(CHANGED.into()), &[]).await;
     };

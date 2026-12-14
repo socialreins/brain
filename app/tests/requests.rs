@@ -35278,7 +35278,7 @@ mod teams {
                 #[serial]
                 async fn testing_an_automation_sends_and_stores_nothing() {
                     use sea_orm::{ColumnTrait, ConnectionTrait, PaginatorTrait, QueryFilter};
-                    let (s, db, _) = on_ai(false, Some(OUR_KEY)).await;
+                    let (s, db, state) = on_ai(false, Some(OUR_KEY)).await;
                     let (cookie, team, account, _) = owner(&s, &db).await;
                     let try_it = |automation: Value, sample: Value| {
                         let body = json!({"automation": automation, "sample": sample});
@@ -35301,9 +35301,12 @@ mod teams {
                             .count(&db)
                     };
                     let runs = || {
-                        app::models::automation_runs::Entity::find()
-                            .filter(app::models::automation_runs::Column::TeamId.eq(team))
-                            .count(&db)
+                        state.within(async {
+                            app::models::AutomationRun::query()
+                                .filter(app::models::AutomationRun::team_id.eq(team))
+                                .count()
+                                .await
+                        })
                     };
                     let (sent0, calls0) =
                         (SENT.lock().unwrap().len(), AI_CALLS.lock().unwrap().len());
@@ -36371,7 +36374,6 @@ mod teams {
             #[tokio::test]
             #[serial]
             async fn a_run_never_goes_on_after_its_flow_changed() {
-                use app::models::automation_runs;
                 let (s, db, state) = on_mock().await;
                 let (cookie, _, account, me) = owner(&s, &db).await;
                 no_waiting(&db).await;
@@ -36392,14 +36394,18 @@ mod teams {
                 assert_eq!(sent_to(&convo).len(), 4);
                 let run_of = |id: &str| {
                     let id: uuid::Uuid = id.parse().unwrap();
-                    let db = db.clone();
+                    let state = state.clone();
                     async move {
-                        automation_runs::Entity::find()
-                            .filter(automation_runs::Column::AutomationId.eq(id))
-                            .one(&db)
+                        state
+                            .within(async {
+                                app::models::AutomationRun::query()
+                                    .filter(app::models::AutomationRun::automation_id.eq(id))
+                                    .first()
+                                    .await
+                                    .unwrap()
+                                    .unwrap()
+                            })
                             .await
-                            .unwrap()
-                            .unwrap()
                     }
                 };
                 assert!(run_of(&ids[0]).await.steps_hash.is_some());

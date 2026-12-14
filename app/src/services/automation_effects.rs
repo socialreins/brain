@@ -8,7 +8,7 @@ use sea_orm::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
 use serde_json::json;
 
 use crate::{
-    models::{automations, inbox_items, social_accounts},
+    models::{inbox_items, social_accounts, Automation},
     state::AppState,
 };
 
@@ -40,7 +40,7 @@ pub async fn bluesky(
     app: &AppState,
     account: &social_accounts::Model,
     item: &inbox_items::Model,
-    a: &automations::Model,
+    a: &Automation,
     (kind, action): (&str, Action),
 ) -> ActionResult {
     let skipped = |why: &str| result(kind, "skipped", Some(why), None);

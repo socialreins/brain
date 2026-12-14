@@ -8,9 +8,11 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use laravel::db;
+use laravel::model::{create, update};
 use sea_orm::{
-    ActiveValue::Set, ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, DbErr,
-    EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Statement, TransactionTrait,
+    ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, DbErr, EntityTrait, QueryFilter,
+    QueryOrder, QuerySelect, Statement,
 };
 use socialreins_core::team;
 use uuid::Uuid;
@@ -31,7 +33,10 @@ use crate::services::inbox;
 use crate::services::numbered::{self, AutomationId, ItemId, RunId, ID_PARAM};
 use crate::services::x_automation;
 use crate::{
-    models::{automation_runs, automations, inbox_items, social_accounts, team_user, teams},
+    models::{
+        chrono_of, db_err, inbox_items, social_accounts, team_user, Automation as AutomationRow,
+        AutomationRun,
+    },
     state::AppState,
 };
 
@@ -52,14 +57,14 @@ fn not_found() -> Response {
 }
 
 fn run_json(
-    r: automation_runs::Model,
-    a: Option<&automations::Model>,
+    r: AutomationRun,
+    a: Option<&AutomationRow>,
     items: &std::collections::HashMap<Uuid, i64>,
 ) -> Run {
     Run {
         can_retry: a.is_some_and(|a| rules::retryable(&r, a)),
         retries: r.retries,
-        resume_at: r.resume_at.filter(|_| r.status == "waiting"),
+        resume_at: r.resume_at.filter(|_| r.status == "waiting").map(chrono_of),
         id: r.id,
         automation_id: r.automation_id,
         inbox_item_id: r.inbox_item_id,
@@ -68,18 +73,18 @@ fn run_json(
         reason: r.reason,
         results: serde_json::from_value(r.results).unwrap_or_default(),
         step_index: r.step_index,
-        created_at: r.created_at,
-        updated_at: r.updated_at,
+        created_at: chrono_of(r.created_at),
+        updated_at: chrono_of(r.updated_at),
     }
 }
 
-fn automation_json(a: automations::Model) -> Automation {
+fn automation_json(a: AutomationRow) -> Automation {
     Automation {
         id: a.id,
         number: a.number,
         name: a.name,
         active: a.active,
-        activated_at: a.activated_at,
+        activated_at: chrono_of(a.activated_at),
         trigger: a.trigger,
         conditions: serde_json::from_value(a.conditions).unwrap_or_default(),
         actions: serde_json::from_value(a.actions).unwrap_or_default(),
@@ -88,8 +93,8 @@ fn automation_json(a: automations::Model) -> Automation {
         cooldown_minutes: a.cooldown_minutes,
         daily_cap: a.daily_cap,
         created_by: a.created_by,
-        created_at: a.created_at,
-        updated_at: a.updated_at,
+        created_at: chrono_of(a.created_at),
+        updated_at: chrono_of(a.updated_at),
         runs: None,
         managed: false,
     }
@@ -104,15 +109,12 @@ async fn refuse_managed(db: &impl ConnectionTrait, team: Uuid, id: Uuid) -> Opti
     }
 }
 
-async fn find(
-    db: &impl ConnectionTrait,
-    team_id: Uuid,
-    id: Uuid,
-) -> Result<Option<automations::Model>, DbErr> {
-    automations::Entity::find_by_id(id)
-        .filter(automations::Column::TeamId.eq(team_id))
-        .one(db)
+async fn find(team_id: Uuid, id: Uuid) -> Result<Option<AutomationRow>, DbErr> {
+    AutomationRow::query()
+        .filter(AutomationRow::id.eq(id) & AutomationRow::team_id.eq(team_id))
+        .first()
         .await
+        .map_err(db_err)
 }
 
 /// What to store for the input's cool-down: `absent` when it names none, no cool-down for null
@@ -365,12 +367,13 @@ async fn run_stats(
     responses((status = 200, body = [Automation]), (status = 401, body = Error)))]
 pub async fn list(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) -> Response {
     let found = async {
-        let rows = automations::Entity::find()
-            .filter(automations::Column::TeamId.eq(t.team.id))
-            .order_by_asc(automations::Column::CreatedAt)
-            .order_by_asc(automations::Column::Id)
-            .all(&app.db)
-            .await?;
+        let rows = AutomationRow::query()
+            .filter(AutomationRow::team_id.eq(t.team.id))
+            .order_by(AutomationRow::created_at.asc())
+            .order_by(AutomationRow::id.asc())
+            .get()
+            .await
+            .map_err(db_err)?;
         let mut stats = run_stats(&app.db, t.team.id, None).await?;
         let managed = crate::http::handlers::ai_settings::managed_id(&app.db, t.team.id).await?;
         Ok::<_, DbErr>(
@@ -402,7 +405,7 @@ pub async fn show(
     Old(AutomationId(id)): Old<AutomationId>,
 ) -> Response {
     let found = async {
-        let Some(a) = find(&app.db, t.team.id, id).await? else {
+        let Some(a) = find(t.team.id, id).await? else {
             return Ok(None);
         };
         let runs = run_stats(&app.db, t.team.id, Some(id)).await?.remove(&id);
@@ -451,41 +454,48 @@ pub async fn create(
             Ok(v) => v,
             Err(res) => return Ok(Err(res)),
         };
-        let txn = app.db.begin().await?;
-        teams::Entity::find_by_id(t.team.id)
-            .lock_exclusive()
-            .one(&txn)
+        let team = t.team.id;
+        let (id, active, trigger) = (Uuid::now_v7(), input.active, input.trigger);
+        let conditions = serde_json::json!(input.conditions);
+        let actions = serde_json::json!(input.actions.unwrap_or_default());
+        let steps = input.steps.map(|s| serde_json::json!(s));
+        let (fallback, by) = (input.fallback_public_reply, t.current.0.id);
+        let cooldown = cooldown(input.cooldown_minutes, Some(DEFAULT_COOLDOWN_MINUTES));
+        let daily_cap = input.daily_cap.map(|v| v as i32);
+        let made = db::transaction(async |_| {
+            db::query!("SELECT 1 FROM teams WHERE id = {team} FOR UPDATE")
+                .select()
+                .await?;
+            let n = AutomationRow::query()
+                .filter(AutomationRow::team_id.eq(team))
+                .count()
+                .await?;
+            if n >= MAX_AUTOMATIONS {
+                return Ok(Err(reply(StatusCode::CONFLICT, "too_many_automations")));
+            }
+            create!(AutomationRow {
+                id,
+                team_id: team,
+                name,
+                active,
+                trigger,
+                conditions,
+                actions,
+                steps,
+                fallback_public_reply: fallback,
+                cooldown_minutes: cooldown,
+                daily_cap,
+                created_by: Some(by),
+            })
             .await?;
-        let n = automations::Entity::find()
-            .filter(automations::Column::TeamId.eq(t.team.id))
-            .count(&txn)
-            .await?;
-        if n >= MAX_AUTOMATIONS {
-            return Ok(Err(reply(StatusCode::CONFLICT, "too_many_automations")));
-        }
-        let row = automations::ActiveModel {
-            id: Set(Uuid::now_v7()),
-            team_id: Set(t.team.id),
-            name: Set(name),
-            active: Set(input.active),
-            trigger: Set(input.trigger),
-            conditions: Set(serde_json::json!(input.conditions)),
-            actions: Set(serde_json::json!(input.actions.unwrap_or_default())),
-            steps: Set(input.steps.map(|s| serde_json::json!(s))),
-            fallback_public_reply: Set(input.fallback_public_reply),
-            cooldown_minutes: Set(cooldown(
-                input.cooldown_minutes,
-                Some(DEFAULT_COOLDOWN_MINUTES),
-            )),
-            daily_cap: Set(input.daily_cap.map(|v| v as i32)),
-            created_by: Set(Some(t.current.0.id)),
-            ..Default::default()
-        };
-        let a = automations::Entity::insert(row)
-            .exec_with_returning(&txn)
-            .await?;
-        txn.commit().await?;
-        Ok::<_, DbErr>(Ok(automation_json(a)))
+            let row = AutomationRow::find(id)
+                .await?
+                .ok_or_else(|| laravel::Error::msg("automation vanished"))?;
+            Ok(Ok(row))
+        })
+        .await
+        .map_err(db_err)?;
+        Ok::<_, DbErr>(made.map(automation_json))
     };
     match made.await {
         Ok(Ok(a)) => (StatusCode::CREATED, Json(a)).into_response(),
@@ -496,27 +506,21 @@ pub async fn create(
 
 /// Sets `active`, moving `activated_at` to now when it switches on. `None` when not found.
 /// Switching off ends its waiting runs.
-async fn switch(
-    db: &impl ConnectionTrait,
-    team_id: Uuid,
-    id: Uuid,
-    active: bool,
-) -> Result<Option<automations::Model>, DbErr> {
-    let stmt = Statement::from_sql_and_values(
-        DbBackend::Postgres,
-        "UPDATE automations SET active = $3, updated_at = now(), \
-         activated_at = CASE WHEN $3 AND NOT active THEN now() ELSE activated_at END \
-         WHERE id = $1 AND team_id = $2 RETURNING *",
-        [id.into(), team_id.into(), active.into()],
-    );
-    let a = automations::Entity::find()
-        .from_raw_sql(stmt)
-        .one(db)
-        .await?;
-    if a.is_some() && !active {
-        rules::cancel_waiting(db, id).await?;
+async fn switch(team_id: Uuid, id: Uuid, active: bool) -> laravel::Result<Option<AutomationRow>> {
+    let changed = db::query!(
+        "UPDATE automations SET active = {active}, updated_at = now(), \
+         activated_at = CASE WHEN {active} AND NOT active THEN now() ELSE activated_at END \
+         WHERE id = {id} AND team_id = {team_id}"
+    )
+    .update()
+    .await?;
+    if changed == 0 {
+        return Ok(None);
     }
-    Ok(a)
+    if !active {
+        rules::cancel_waiting_now(id).await?;
+    }
+    AutomationRow::find(id).await
 }
 
 /// Replaces an automation. Owners and admins. Its runs stay; changing its steps (or switching
@@ -556,45 +560,49 @@ pub async fn update(
         };
         let steps = input.steps.map(|s| serde_json::json!(s));
         let actions = serde_json::json!(input.actions.unwrap_or_default());
-        let txn = app.db.begin().await?;
-        let Some(old) = find(&txn, t.team.id, id).await? else {
-            return Ok(Err(not_found()));
-        };
-        // A waiting action list (it runs again after an AI outage) holds the actions it started on.
-        if old.steps != steps || old.actions != actions {
-            rules::cancel_waiting(&txn, id).await?;
-        }
-        let done = automations::Entity::update_many()
-            .col_expr(automations::Column::Name, name.into())
-            .col_expr(automations::Column::Trigger, input.trigger.into())
-            .col_expr(
-                automations::Column::Conditions,
-                serde_json::json!(input.conditions).into(),
-            )
-            .col_expr(automations::Column::Actions, actions.into())
-            .col_expr(automations::Column::Steps, steps.into())
-            .col_expr(
-                automations::Column::FallbackPublicReply,
-                input.fallback_public_reply.into(),
-            )
-            .col_expr(
-                automations::Column::CooldownMinutes,
-                cooldown(input.cooldown_minutes, old.cooldown_minutes).into(),
-            )
-            .col_expr(
-                automations::Column::DailyCap,
-                input.daily_cap.map(|v| v as i32).into(),
-            )
-            .filter(automations::Column::Id.eq(id))
-            .filter(automations::Column::TeamId.eq(t.team.id))
-            .exec(&txn)
+        let team = t.team.id;
+        let (trigger, conditions) = (input.trigger, serde_json::json!(input.conditions));
+        let (fallback, daily_cap) = (
+            input.fallback_public_reply,
+            input.daily_cap.map(|v| v as i32),
+        );
+        let (set_cooldown, active) = (input.cooldown_minutes, input.active);
+        let saved = db::transaction(async |_| {
+            let Some(old) = AutomationRow::query()
+                .filter(AutomationRow::id.eq(id) & AutomationRow::team_id.eq(team))
+                .first()
+                .await?
+            else {
+                return Ok(Err(not_found()));
+            };
+            // A waiting action list (it runs again after an AI outage) holds the actions it started on.
+            if old.steps != steps || old.actions != actions {
+                rules::cancel_waiting_now(id).await?;
+            }
+            let cooldown_minutes = cooldown(set_cooldown, old.cooldown_minutes);
+            let done = update!(AutomationRow::query()
+                .filter(AutomationRow::id.eq(id) & AutomationRow::team_id.eq(team)) {
+                name,
+                trigger,
+                conditions,
+                actions,
+                steps,
+                fallback_public_reply: fallback,
+                cooldown_minutes,
+                daily_cap,
+            })
             .await?;
-        if done.rows_affected == 0 {
-            return Ok(Err(not_found()));
-        }
-        let a = switch(&txn, t.team.id, id, input.active).await?;
-        txn.commit().await?;
-        Ok::<_, DbErr>(a.map(automation_json).ok_or_else(not_found))
+            if done == 0 {
+                return Ok(Err(not_found()));
+            }
+            Ok(switch(team, id, active)
+                .await?
+                .map(automation_json)
+                .ok_or_else(not_found))
+        })
+        .await
+        .map_err(db_err)?;
+        Ok::<_, DbErr>(saved)
     };
     match saved.await {
         Ok(Ok(a)) => Json(a).into_response(),
@@ -616,7 +624,7 @@ async fn set_active(app: &AppState, t: &InTeam, id: Uuid, active: bool) -> Respo
         }
         // One saved before a rule existed is checked again before it may run.
         let refused = async {
-            let Some(a) = find(&app.db, t.team.id, id).await? else {
+            let Some(a) = find(t.team.id, id).await? else {
                 return Ok(None);
             };
             let parsed = (
@@ -646,10 +654,10 @@ async fn set_active(app: &AppState, t: &InTeam, id: Uuid, active: bool) -> Respo
             Err(e) => return internal(e, "automation switch"),
         }
     }
-    match switch(&app.db, t.team.id, id, active).await {
+    match switch(t.team.id, id, active).await {
         Ok(Some(a)) => Json(automation_json(a)).into_response(),
         Ok(None) => not_found(),
-        Err(e) => internal(e, "automation switch"),
+        Err(e) => internal(db_err(e), "automation switch"),
     }
 }
 
@@ -700,15 +708,14 @@ pub async fn destroy(
     if let Some(res) = refuse_managed(&app.db, t.team.id, id).await {
         return res;
     }
-    let gone = automations::Entity::delete_many()
-        .filter(automations::Column::Id.eq(id))
-        .filter(automations::Column::TeamId.eq(t.team.id))
-        .exec(&app.db)
+    let gone = AutomationRow::query()
+        .filter(AutomationRow::id.eq(id) & AutomationRow::team_id.eq(t.team.id))
+        .delete()
         .await;
     match gone {
-        Ok(r) if r.rows_affected == 1 => StatusCode::NO_CONTENT.into_response(),
+        Ok(1) => StatusCode::NO_CONTENT.into_response(),
         Ok(_) => not_found(),
-        Err(e) => internal(e, "automation delete"),
+        Err(e) => internal(db_err(e), "automation delete"),
     }
 }
 
@@ -728,27 +735,27 @@ pub async fn runs(
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
     };
     let found = async {
-        if find(&app.db, t.team.id, id).await?.is_none() {
+        if find(t.team.id, id).await?.is_none() {
             return Ok(None);
         }
         // Run ids are v7 UUIDs, so they sort by creation.
-        let mut sel =
-            automation_runs::Entity::find().filter(automation_runs::Column::AutomationId.eq(id));
+        let mut sel = AutomationRun::query().filter(AutomationRun::automation_id.eq(id));
         if let Some(c) = q.cursor {
-            sel = sel.filter(automation_runs::Column::Id.lt(c));
+            sel = sel.filter(AutomationRun::id.lt(c));
         }
         if let Some(status) = &q.status {
-            sel = sel.filter(automation_runs::Column::Status.eq(status));
+            sel = sel.filter(AutomationRun::status.eq(status.as_str()));
         }
         if let Some(reason) = &q.reason {
-            sel = sel.filter(automation_runs::Column::Reason.eq(reason));
+            sel = sel.filter(AutomationRun::reason.eq(reason.as_str()));
         }
-        let automation = find(&app.db, t.team.id, id).await?;
+        let automation = find(t.team.id, id).await?;
         let mut rows = sel
-            .order_by_desc(automation_runs::Column::Id)
+            .order_by(AutomationRun::id.desc())
             .limit(PAGE + 1)
-            .all(&app.db)
-            .await?;
+            .get()
+            .await
+            .map_err(db_err)?;
         let more = rows.len() as u64 > PAGE;
         rows.truncate(PAGE as usize);
         let next_cursor = more.then(|| rows.last().map(|r| r.id)).flatten();
@@ -787,13 +794,14 @@ pub async fn retry(
         return forbidden();
     }
     let done = async {
-        let Some(a) = find(&app.db, t.team.id, id).await? else {
+        let Some(a) = find(t.team.id, id).await? else {
             return Ok(Err(not_found()));
         };
-        let run = automation_runs::Entity::find_by_id(run_id)
-            .filter(automation_runs::Column::AutomationId.eq(id))
-            .one(&app.db)
-            .await?;
+        let run = AutomationRun::query()
+            .filter(AutomationRun::id.eq(run_id) & AutomationRun::automation_id.eq(id))
+            .first()
+            .await
+            .map_err(db_err)?;
         let Some(run) = run else {
             return Ok(Err(not_found()));
         };
@@ -801,9 +809,7 @@ pub async fn retry(
             Ok(()) => {}
             Err(code) => return Ok(Err(reply(StatusCode::CONFLICT, code))),
         }
-        let run = automation_runs::Entity::find_by_id(run_id)
-            .one(&app.db)
-            .await?;
+        let run = AutomationRun::find(run_id).await.map_err(db_err)?;
         let items =
             numbered::numbers(&app.db, "inbox_items", run.iter().map(|r| r.inbox_item_id)).await?;
         Ok::<_, DbErr>(
@@ -928,7 +934,7 @@ pub async fn misses(
     Old(AutomationId(id)): Old<AutomationId>,
 ) -> Response {
     let found = async {
-        if find(&app.db, t.team.id, id).await?.is_none() {
+        if find(t.team.id, id).await?.is_none() {
             return Ok(None);
         }
         let misses = automation_misses::for_automation(&app.db, t.team.id, id).await?;
