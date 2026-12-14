@@ -22,7 +22,7 @@ use axum::{
 };
 use chrono::{DateTime, Duration, FixedOffset, Utc};
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, QueryResult, Statement, TransactionTrait};
-use socialreins_core::{team::name_up_to, token};
+use socialreins_core::token;
 use uuid::Uuid;
 
 use crate::http::handlers::api_tokens::{refuses_set_token, Actor};
@@ -31,6 +31,7 @@ use crate::http::handlers::idempotency::IDEMPOTENCY;
 use crate::http::handlers::library::lock;
 use crate::http::handlers::waitlist::error;
 use crate::http::requests::review::{DecisionInput, NewLinkInput};
+use crate::http::requests::Invalid;
 use crate::http::resources::review::{
     ClientReview, Decided, NewReviewLink, PublicReview, PublicReviewPost, ReviewLink,
     ReviewLinkDetail, ReviewPost,
@@ -40,15 +41,10 @@ use crate::services::rate_limit::ClientIp;
 use crate::state::AppState;
 
 /// Most posts one link names.
-const MAX_POSTS: usize = 50;
 /// Links a team keeps open (not revoked, not expired) at once.
 const MAX_OPEN_LINKS: i64 = 50;
-const MAX_NAME: usize = 60;
-const MAX_COMMENT: usize = 1000;
 /// Answers one post keeps from one link; a client who keeps changing their mind stops here.
 const MAX_ANSWERS_PER_POST: i64 = 20;
-const DEFAULT_DAYS: i64 = 14;
-const MAX_DAYS: i64 = 90;
 /// The answers of `POST /public/review/{token}/posts/{item}/decision` are small; this covers 1000
 /// characters of any script in a JSON body.
 pub(crate) const MAX_BODY_BYTES: usize = 8 * 1024;
@@ -188,23 +184,11 @@ pub async fn create(
     if let Some(res) = refuses_set_token(&a) {
         return res;
     }
-    let invalid = |field: &str| {
-        let body = serde_json::json!({"error": "invalid_link", "field": field});
-        (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
+    let link = match input.validated() {
+        Ok(link) => link,
+        Err(invalid) => return invalid.into_response(),
     };
-    let Some(name) = name_up_to(&input.name, MAX_NAME) else {
-        return invalid("name");
-    };
-    let days = input.expires_in_days.unwrap_or(DEFAULT_DAYS);
-    if !(1..=MAX_DAYS).contains(&days) {
-        return invalid("expires_in_days");
-    }
-    let mut ids = input.post_ids;
-    ids.sort();
-    ids.dedup();
-    if ids.is_empty() || ids.len() > MAX_POSTS {
-        return invalid("post_ids");
-    }
+    let (name, days, ids) = (link.name, link.days, link.post_ids);
     if !app.review_make_limiter.hit(&app.db, a.key()).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
@@ -243,7 +227,9 @@ pub async fn create(
             .transpose()?
             .unwrap_or(0);
         if found != ids.len() as i64 {
-            return Ok(Err(invalid("post_ids")));
+            return Ok(Err(
+                Invalid::field("invalid_link", "post_ids").into_response()
+            ));
         }
         let expires = Utc::now() + Duration::days(days);
         txn.execute_raw(stmt(
@@ -524,22 +510,6 @@ pub async fn public(
     })
 }
 
-/// A comment as saved: trimmed, empty is none, no control characters but a line break or a tab.
-fn comment_of(raw: Option<String>) -> Result<Option<String>, &'static str> {
-    let Some(raw) = raw else {
-        return Ok(None);
-    };
-    let text = raw.trim();
-    if text.chars().count() > MAX_COMMENT
-        || text
-            .chars()
-            .any(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r'))
-    {
-        return Err("invalid_comment");
-    }
-    Ok((!text.is_empty()).then(|| text.replace("\r\n", "\n")))
-}
-
 /// Public: the client's answer on one post of a link (`item` is the `id` the page gave it). It is
 /// recorded only while the post is still open and `version` is the post as it stands, else `409
 /// changed` (the page loads it again). `404` for anything that is not an open link's own post. At
@@ -576,24 +546,10 @@ async fn decide_in(
     if !app.review_link_decide_limiter.hit(&app.db, link).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
-    if !matches!(input.decision.as_str(), "approved" | "changes") {
-        return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_decision");
-    }
-    let version_ok = input.version.len() == 32
-        && input
-            .version
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    if !version_ok {
-        return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_version");
-    }
-    let comment = match comment_of(input.comment) {
-        Ok(c) => c,
-        Err(code) => return reply(StatusCode::UNPROCESSABLE_ENTITY, code),
+    let comment = match input.validated() {
+        Ok(comment) => comment,
+        Err(invalid) => return invalid.into_response(),
     };
-    if input.decision == "changes" && comment.is_none() {
-        return reply(StatusCode::UNPROCESSABLE_ENTITY, "comment_required");
-    }
     // The post must be this link's own and still open, and the version the one the client saw.
     // The answers are counted in the same statement, so one post cannot be flooded.
     let sql = format!(
@@ -660,7 +616,7 @@ async fn decide_in(
 
 #[cfg(test)]
 mod tests {
-    use super::{comment_of, token_ok};
+    use super::token_ok;
 
     #[test]
     fn a_token_is_64_lower_case_hex() {
@@ -669,18 +625,5 @@ mod tests {
         assert!(!token_ok(&"a1".repeat(31)));
         assert!(!token_ok(&format!("{}g", "a".repeat(63))));
         assert!(!token_ok(""));
-    }
-
-    #[test]
-    fn a_comment_is_trimmed_and_plain() {
-        assert_eq!(comment_of(None), Ok(None));
-        assert_eq!(comment_of(Some("  ".into())), Ok(None));
-        assert_eq!(
-            comment_of(Some(" Fix the date\r\nplease ".into())),
-            Ok(Some("Fix the date\nplease".into()))
-        );
-        assert!(comment_of(Some("a\u{0}b".into())).is_err());
-        assert!(comment_of(Some("x".repeat(1001))).is_err());
-        assert!(comment_of(Some("x".repeat(1000))).is_ok());
     }
 }

@@ -17,7 +17,6 @@ use axum::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{DateTime, FixedOffset, SecondsFormat};
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, QueryResult, Statement, TransactionTrait, Value};
-use serde_json::json;
 use uuid::Uuid;
 
 use crate::services::numbered::{ContactId, ID_PARAM};
@@ -27,7 +26,9 @@ use crate::http::handlers::billing::plan_limit;
 use crate::http::handlers::inbox::{items_json, tags_of};
 use crate::http::handlers::teams::InTeam;
 use crate::http::handlers::waitlist::error;
-use crate::http::requests::contacts::{ContactChange, ContactImport, ContactQuery, ImportRow};
+use crate::http::requests::contacts::{
+    import_handle, import_tags, ContactChange, ContactImport, ContactQuery, ImportRow,
+};
 use crate::http::resources::contacts::{
     Contact, ContactDetail, ContactPage, ImportSummary, InvalidRow, TagCount,
 };
@@ -41,12 +42,10 @@ use crate::{
 
 const PAGE: u64 = 50;
 const MAX_PAGE: u64 = 100;
-const MAX_NOTES: usize = 2000;
 /// Items in a contact's `recent`.
 const RECENT: u64 = 20;
 /// Rows one import takes.
 const MAX_IMPORT: usize = 2000;
-const MAX_HANDLE_CHARS: usize = 100;
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()
@@ -54,12 +53,6 @@ fn reply(status: StatusCode, code: &str) -> Response {
 
 fn not_found() -> Response {
     reply(StatusCode::NOT_FOUND, "not_found")
-}
-
-/// `422 {"error": "invalid_contact", "field": field}`.
-fn invalid(field: &str) -> Response {
-    let body = json!({"error": "invalid_contact", "field": field});
-    (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
 }
 
 fn stmt(sql: String, values: Vec<Value>) -> Statement {
@@ -283,18 +276,6 @@ pub async fn show(
     }
 }
 
-/// The tags of a change, checked: trimmed, lowercased, each once, at most 20.
-fn checked_tags(raw: &[String]) -> Option<Vec<String>> {
-    let mut out: Vec<String> = Vec::new();
-    for t in raw {
-        let t = inbox::tag(t)?;
-        if !out.contains(&t) {
-            out.push(t);
-        }
-    }
-    (out.len() <= MAX_TAGS).then_some(out)
-}
-
 /// Sets a contact's notes, replaces its tags, opts it out of broadcasts, or any of them. Every
 /// member, but only owners and admins opt a contact back in (`opted_out: false`, else `403
 /// forbidden`). `422 invalid_contact` names the bad `field` (`notes` or `tags`).
@@ -313,14 +294,9 @@ pub async fn change(
     if input.opted_out == Some(false) && !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
-    let notes = input.notes.map(|n| n.filter(|n| !n.trim().is_empty()));
-    if matches!(&notes, Some(Some(n)) if n.chars().count() > MAX_NOTES) {
-        return invalid("notes");
-    }
-    let tags = match input.tags.as_deref().map(checked_tags) {
-        Some(None) => return invalid("tags"),
-        Some(Some(tags)) => Some(tags),
-        None => None,
+    let (notes, tags) = match input.validated() {
+        Ok(clean) => clean,
+        Err(invalid) => return invalid.into_response(),
     };
     let saved = async {
         let txn = app.db.begin().await?;
@@ -415,29 +391,6 @@ pub async fn tags(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) ->
         Ok(list) => Json(list).into_response(),
         Err(e) => internal(e, "contact tags"),
     }
-}
-
-/// `handle` trimmed and without its leading `@`, for matching; `None` when it cannot be one.
-fn import_handle(raw: &str) -> Option<String> {
-    let handle = raw.trim().strip_prefix('@').unwrap_or(raw.trim()).trim();
-    let ok = (1..=MAX_HANDLE_CHARS).contains(&handle.chars().count())
-        && !handle.chars().any(|c| c.is_control() || c.is_whitespace());
-    ok.then(|| handle.to_owned())
-}
-
-/// A row's tags, checked with `inbox::tag` and each once. `Err` is the row's reason.
-fn import_tags(raw: &[String]) -> Result<Vec<String>, &'static str> {
-    let mut tags: Vec<String> = Vec::new();
-    for raw in raw {
-        let tag = inbox::tag(raw).ok_or("invalid_tag")?;
-        if !tags.contains(&tag) {
-            tags.push(tag);
-        }
-    }
-    if tags.len() > MAX_TAGS {
-        return Err("too_many_tags");
-    }
-    Ok(tags)
 }
 
 /// Every contact of `team` with `handle` as a lowercased, `@`-stripped comparison, and the tags
@@ -685,18 +638,5 @@ mod tests {
             " WHERE c.team_id = $1 AND EXISTS (SELECT 1 FROM inbox_items i WHERE i.contact_id = c.id \
              AND i.social_account_id = ANY($2)) ORDER BY c.last_seen_at DESC, c.id DESC LIMIT $3"
         ));
-    }
-
-    #[test]
-    fn tag_sets_are_checked() {
-        let raw = |t: &[&str]| t.iter().map(|t| (*t).to_owned()).collect::<Vec<_>>();
-        assert_eq!(
-            checked_tags(&raw(&[" VIP ", "vip", "lead"])),
-            Some(raw(&["vip", "lead"]))
-        );
-        assert_eq!(checked_tags(&raw(&["a,b"])), None);
-        let many: Vec<String> = (0..21).map(|n| format!("t{n}")).collect();
-        assert_eq!(checked_tags(&many), None);
-        assert_eq!(checked_tags(&many[..20]).map(|t| t.len()), Some(20));
     }
 }
