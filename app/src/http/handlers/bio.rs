@@ -2,7 +2,6 @@
 //! team edits. Members read, owners and admins write (session only). The public page and its
 //! redirect take no sign-in; a click is one counter bump and keeps nothing about the visitor.
 use crate::bridge::{Old, OldBody};
-use std::collections::HashSet;
 
 use axum::{
     extract::{rejection::QueryRejection, Path, Query, State},
@@ -21,6 +20,7 @@ use crate::http::handlers::auth::{internal, Body, FromWeb};
 use crate::http::handlers::teams::InTeam;
 use crate::http::handlers::waitlist::error;
 use crate::http::requests::bio::{BioInput, SetQuery};
+use crate::http::requests::Invalid;
 use crate::http::resources::bio::{BioLink, BioPage, PublicBio, PublicLink};
 use crate::http::resources::waitlist::Error;
 use crate::services::rate_limit::ClientIp;
@@ -31,8 +31,7 @@ fn reply(status: StatusCode, code: &str) -> Response {
 }
 
 fn invalid(field: &str) -> Response {
-    let body = serde_json::json!({"error": "invalid_bio", "field": field});
-    (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
+    Invalid::at("invalid_bio", field.to_owned()).into_response()
 }
 
 #[derive(FromQueryResult)]
@@ -125,64 +124,6 @@ pub async fn show(
     }
 }
 
-/// A button as saved: its id (when it has one), label, link, picture and switch.
-type Button = (Option<Uuid>, String, String, Option<String>, bool);
-
-/// What a valid input is saved as.
-struct Clean {
-    handle: String,
-    title: String,
-    bio: String,
-    avatar: Option<String>,
-    links: Vec<Button>,
-}
-
-#[allow(clippy::result_large_err)]
-fn picture(url: &Option<String>, field: &str) -> Result<Option<String>, Response> {
-    match url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
-        None => Ok(None),
-        Some(u) if bio::public_https(u) => Ok(Some(u.to_owned())),
-        Some(_) => Err(invalid(field)),
-    }
-}
-
-#[allow(clippy::result_large_err)]
-fn clean(input: &BioInput) -> Result<Clean, Response> {
-    let handle = bio::handle(&input.handle).map_err(|reason| {
-        let body = serde_json::json!({"error": "invalid_handle", "reason": reason});
-        (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
-    })?;
-    let title = bio::line(&input.title, bio::MAX_TITLE, false).ok_or_else(|| invalid("title"))?;
-    let about = bio::about(&input.bio).ok_or_else(|| invalid("bio"))?;
-    let avatar = picture(&input.avatar_url, "avatar_url")?;
-    if input.links.len() > bio::MAX_LINKS {
-        return Err(invalid("links"));
-    }
-    let mut seen = HashSet::new();
-    let mut links = Vec::new();
-    for (i, l) in input.links.iter().enumerate() {
-        let at = |f: &str| format!("links.{}.{f}", i + 1);
-        if l.id.is_some_and(|id| !seen.insert(id)) {
-            return Err(invalid(&at("id")));
-        }
-        let label =
-            bio::line(&l.label, bio::MAX_LABEL, false).ok_or_else(|| invalid(&at("label")))?;
-        let url = l.url.trim();
-        if !bio::public_https(url) {
-            return Err(invalid(&at("url")));
-        }
-        let image = picture(&l.image_url, &at("image_url"))?;
-        links.push((l.id, label, url.to_owned(), image, l.enabled));
-    }
-    Ok(Clean {
-        handle,
-        title,
-        bio: about,
-        avatar,
-        links,
-    })
-}
-
 /// A page that has been off this long loses its handle to anyone who asks for it.
 const STALE_DAYS: i32 = 90;
 
@@ -200,9 +141,9 @@ pub async fn save(
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
-    let clean = match clean(&input) {
+    let clean = match input.validated() {
         Ok(c) => c,
-        Err(res) => return res,
+        Err(invalid) => return invalid.into_response(),
     };
     let saved = async {
         let Some(set) = set_of(&app.db, t.team.id, input.social_set_id).await? else {

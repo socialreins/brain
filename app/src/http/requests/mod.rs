@@ -2,17 +2,26 @@
 use axum::{http::StatusCode, response::IntoResponse, response::Response, Json};
 
 /// A rule the input broke, as a form request reports it: `422 {"error": code}` and, when the code
-/// names one, `"field"`. The codes are the API's own and stay as they are.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// names one, `"field"` (or the `"reason"` the rule gives). The codes are the API's own and stay
+/// as they are.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Invalid {
     pub code: &'static str,
     pub field: Option<&'static str>,
+    /// A field named by its position, such as `links.2.label`.
+    pub at: Option<String>,
+    pub reason: Option<&'static str>,
 }
 
 impl Invalid {
     /// A broken rule that names no field.
     pub const fn code(code: &'static str) -> Self {
-        Self { code, field: None }
+        Self {
+            code,
+            field: None,
+            at: None,
+            reason: None,
+        }
     }
 
     /// A broken rule of one field.
@@ -20,16 +29,41 @@ impl Invalid {
         Self {
             code,
             field: Some(field),
+            at: None,
+            reason: None,
+        }
+    }
+
+    /// A broken rule of a field that is named by its position in a list.
+    pub fn at(code: &'static str, at: String) -> Self {
+        Self {
+            code,
+            field: None,
+            at: Some(at),
+            reason: None,
+        }
+    }
+
+    /// A broken rule with the reason it gives.
+    pub const fn reason(code: &'static str, reason: &'static str) -> Self {
+        Self {
+            code,
+            field: None,
+            at: None,
+            reason: Some(reason),
         }
     }
 }
 
 impl IntoResponse for Invalid {
     fn into_response(self) -> Response {
-        let body = match self.field {
-            Some(field) => serde_json::json!({"error": self.code, "field": field}),
-            None => serde_json::json!({"error": self.code}),
-        };
+        let mut body = serde_json::json!({"error": self.code});
+        if let Some(field) = self.field.map(str::to_owned).or(self.at) {
+            body["field"] = field.into();
+        }
+        if let Some(reason) = self.reason {
+            body["reason"] = reason.into();
+        }
         (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
     }
 }
@@ -44,6 +78,33 @@ mod tests {
         assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let res = Invalid::code("invalid_name").into_response();
         assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    async fn body_of(i: Invalid) -> serde_json::Value {
+        let bytes = axum::body::to_bytes(i.into_response().into_body(), 1024)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_body_carries_the_code_and_what_names_the_rule() {
+        assert_eq!(
+            body_of(Invalid::code("a")).await,
+            serde_json::json!({"error": "a"})
+        );
+        assert_eq!(
+            body_of(Invalid::field("a", "f")).await,
+            serde_json::json!({"error": "a", "field": "f"})
+        );
+        assert_eq!(
+            body_of(Invalid::at("a", "links.2.label".into())).await,
+            serde_json::json!({"error": "a", "field": "links.2.label"})
+        );
+        assert_eq!(
+            body_of(Invalid::reason("a", "blocked")).await,
+            serde_json::json!({"error": "a", "reason": "blocked"})
+        );
     }
 }
 

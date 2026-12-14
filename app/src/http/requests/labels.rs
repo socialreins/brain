@@ -61,8 +61,11 @@ mod tests {
         let ok = input("  Launch ", None).validated().unwrap();
         assert_eq!(ok, ("Launch".to_owned(), None));
         let bad = Invalid::field("invalid_label", "name");
-        assert_eq!(input("", None).validated().err(), Some(bad));
-        assert_eq!(input(&"x".repeat(31), None).validated().err(), Some(bad));
+        assert_eq!(input("", None).validated().err(), Some(bad.clone()));
+        assert_eq!(
+            input(&"x".repeat(31), None).validated().err(),
+            Some(bad.clone())
+        );
         assert!(input(&"x".repeat(30), None).validated().is_ok());
     }
 
