@@ -13,10 +13,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use sea_orm::{
-    ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
-    QuerySelect, Statement,
-};
+use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use socialreins_core::{email, token};
 use uuid::Uuid;
 
@@ -29,7 +26,10 @@ use crate::http::requests::waitlist::VerifyBody;
 use crate::http::resources::subscribers::{Confirmed, Subscriber, Subscribers};
 use crate::http::resources::waitlist::{Error, Status};
 use crate::services::rate_limit::{self, daily_refund, daily_reserve, ClientIp};
-use crate::{models::subscribers, state::AppState};
+use crate::{
+    models::{chrono_of, NewsletterSubscriber},
+    state::AppState,
+};
 
 /// An unconfirmed email gets at most one confirmation email per hour, however often it signs up.
 const RESEND_AFTER_HOURS: i64 = 1;
@@ -296,23 +296,23 @@ pub async fn unsubscribe(
 #[utoipa::path(get, path = "/subscribers", tag = "teams",
     responses((status = 200, body = Subscribers), (status = 401, body = Error),
         (status = 403, body = Error)))]
-pub async fn list(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) -> Response {
+pub async fn list(Old(t): Old<InTeam>) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
     let found = async {
-        let total = subscribers::Entity::find()
-            .filter(subscribers::Column::TeamId.eq(t.team.id))
-            .count(&app.db)
+        let total = NewsletterSubscriber::query()
+            .filter(NewsletterSubscriber::team_id.eq(t.team.id))
+            .count()
             .await?;
-        let rows = subscribers::Entity::find()
-            .filter(subscribers::Column::TeamId.eq(t.team.id))
-            .order_by_desc(subscribers::Column::CreatedAt)
-            .order_by_desc(subscribers::Column::Id)
+        let rows = NewsletterSubscriber::query()
+            .filter(NewsletterSubscriber::team_id.eq(t.team.id))
+            .order_by(NewsletterSubscriber::created_at.desc())
+            .order_by(NewsletterSubscriber::id.desc())
             .limit(LIST_LIMIT)
-            .all(&app.db)
+            .get()
             .await?;
-        Ok::<_, sea_orm::DbErr>((total, rows))
+        Ok::<_, laravel::Error>((total, rows))
     };
     match found.await {
         Ok((total, rows)) => Json(Subscribers {
@@ -322,8 +322,8 @@ pub async fn list(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) ->
                     id: r.id,
                     email: r.email,
                     confirmed: r.verified_at.is_some(),
-                    subscribed_at: r.created_at,
-                    unsubscribed_at: r.unsubscribed_at,
+                    subscribed_at: chrono_of(r.created_at),
+                    unsubscribed_at: r.unsubscribed_at.map(chrono_of),
                 })
                 .collect(),
             total,
@@ -338,22 +338,17 @@ pub async fn list(Old(State(app)): Old<State<AppState>>, Old(t): Old<InTeam>) ->
     params(("id" = Uuid, Path)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-pub async fn remove(
-    Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
-    Old(t): Old<InTeam>,
-    Path(id): Path<Uuid>,
-) -> Response {
+pub async fn remove(Old(_): Old<FromWeb>, Old(t): Old<InTeam>, Path(id): Path<Uuid>) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
-    let deleted = subscribers::Entity::delete_many()
-        .filter(subscribers::Column::TeamId.eq(t.team.id))
-        .filter(subscribers::Column::Id.eq(id))
-        .exec(&app.db)
+    let deleted = NewsletterSubscriber::query()
+        .filter(NewsletterSubscriber::team_id.eq(t.team.id))
+        .filter(NewsletterSubscriber::id.eq(id))
+        .delete()
         .await;
     match deleted {
-        Ok(r) if r.rows_affected == 1 => StatusCode::NO_CONTENT.into_response(),
+        Ok(1) => StatusCode::NO_CONTENT.into_response(),
         Ok(_) => reply(StatusCode::NOT_FOUND, "not_found"),
         Err(e) => internal(e, "subscriber delete"),
     }

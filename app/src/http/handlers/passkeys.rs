@@ -8,11 +8,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::Utc;
-use sea_orm::{
-    ActiveValue::Set, ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter,
-    QueryOrder, SqlErr, Statement,
-};
+use sea_orm::{ConnectionTrait, DbBackend, EntityTrait, Statement};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::json;
 use uuid::Uuid;
@@ -25,10 +21,11 @@ use crate::http::handlers::waitlist::error;
 use crate::http::requests::passkeys::{LoginFinish, RegisterFinish};
 use crate::services::rate_limit::ClientIp;
 use crate::{
-    models::{passkeys, users, PasskeyChallenge},
+    models::{chrono_of, users, PasskeyChallenge, StoredPasskey},
     state::AppState,
 };
-use laravel::model::create;
+use laravel::db;
+use laravel::model::{create, update};
 use laravel::time::ToSpan;
 
 const CHALLENGE_MINUTES: i64 = 5;
@@ -94,7 +91,7 @@ pub async fn register_start(
     if crate::http::handlers::review_login::is_demo_email(&user.email) {
         return reply(StatusCode::FORBIDDEN, "review_account");
     }
-    let existing = match own_passkeys(&app, user.id).await {
+    let existing = match own_passkeys(user.id).await {
         Ok(rows) => rows,
         Err(e) => return internal(e, "passkey list"),
     };
@@ -147,22 +144,17 @@ pub async fn register_finish(
         return internal("serialize failed", "passkey serialize");
     };
     let id = Uuid::now_v7();
-    let row = passkeys::ActiveModel {
-        id: Set(id),
-        user_id: Set(user.id),
-        credential_id: Set(passkey.cred_id().to_vec()),
-        credential: Set(credential),
-        name: Set(name.to_owned()),
-        ..Default::default()
-    };
-    match passkeys::Entity::insert(row)
-        .exec_with_returning(&app.db)
-        .await
+    match create!(StoredPasskey {
+        id,
+        user_id: user.id,
+        credential_id: passkey.cred_id().to_vec(),
+        credential,
+        name: name.to_owned(),
+    })
+    .await
     {
         Ok(row) => (StatusCode::CREATED, Json(listed(&row))).into_response(),
-        Err(e) if matches!(e.sql_err(), Some(SqlErr::UniqueConstraintViolation(_))) => {
-            reply(StatusCode::CONFLICT, "passkey_exists")
-        }
+        Err(e) if db::is_unique_violation(&e) => reply(StatusCode::CONFLICT, "passkey_exists"),
         Err(e) => internal(e, "passkey insert"),
     }
 }
@@ -211,10 +203,10 @@ pub async fn login_finish(
     else {
         return refused();
     };
-    let row = match passkeys::Entity::find()
-        .filter(passkeys::Column::UserId.eq(user_id))
-        .filter(passkeys::Column::CredentialId.eq(cred_id.to_vec()))
-        .one(&app.db)
+    let row = match StoredPasskey::query()
+        .filter(StoredPasskey::user_id.eq(user_id))
+        .filter(StoredPasskey::credential_id.eq(cred_id.to_vec()))
+        .first()
         .await
     {
         Ok(Some(row)) => row,
@@ -235,12 +227,11 @@ pub async fn login_finish(
                 return refused();
             }
         };
-    let touched = passkeys::ActiveModel {
-        id: Set(row.id),
-        last_used_at: Set(Some(Utc::now().fixed_offset())),
-        ..Default::default()
-    };
-    if let Err(e) = passkeys::Entity::update(touched).exec(&app.db).await {
+    let touched = update!(StoredPasskey::query().filter(StoredPasskey::id.eq(row.id)) {
+        last_used_at: laravel::now().timestamp(),
+    })
+    .await;
+    if let Err(e) = touched {
         return internal(e, "passkey update");
     }
     // Stores the new signature counter and backup state, unless a parallel sign-in already
@@ -272,29 +263,26 @@ pub async fn login_finish(
     }
 }
 
-async fn own_passkeys(app: &AppState, user_id: Uuid) -> Result<Vec<passkeys::Model>, DbErr> {
-    passkeys::Entity::find()
-        .filter(passkeys::Column::UserId.eq(user_id))
-        .order_by_asc(passkeys::Column::CreatedAt)
-        .all(&app.db)
+async fn own_passkeys(user_id: Uuid) -> laravel::Result<Vec<StoredPasskey>> {
+    StoredPasskey::query()
+        .filter(StoredPasskey::user_id.eq(user_id))
+        .order_by(StoredPasskey::created_at.asc())
+        .get()
         .await
 }
 
-fn listed(p: &passkeys::Model) -> serde_json::Value {
+fn listed(p: &StoredPasskey) -> serde_json::Value {
     json!({
         "id": p.id,
         "name": p.name,
-        "created_at": p.created_at,
-        "last_used_at": p.last_used_at,
+        "created_at": chrono_of(p.created_at),
+        "last_used_at": p.last_used_at.map(chrono_of),
     })
 }
 
 /// `GET /auth/passkeys`: the signed-in user's passkeys, oldest first.
-pub async fn list(
-    Old(State(app)): Old<State<AppState>>,
-    Old(CurrentUser(user, _)): Old<CurrentUser>,
-) -> Response {
-    match own_passkeys(&app, user.id).await {
+pub async fn list(Old(CurrentUser(user, _)): Old<CurrentUser>) -> Response {
+    match own_passkeys(user.id).await {
         Ok(rows) => Json(rows.iter().map(listed).collect::<Vec<_>>()).into_response(),
         Err(e) => internal(e, "passkey list"),
     }
@@ -306,7 +294,6 @@ pub async fn list(
 /// user ends, in case one was opened with that passkey.
 pub async fn remove(
     Old(_): Old<FromWeb>,
-    Old(State(app)): Old<State<AppState>>,
     Old(current): Old<CurrentUser>,
     Path(id): Path<Uuid>,
 ) -> Response {
@@ -314,13 +301,13 @@ pub async fn remove(
         return reply(StatusCode::FORBIDDEN, "reauth_required");
     }
     let CurrentUser(user, session) = current;
-    let deleted = passkeys::Entity::delete_many()
-        .filter(passkeys::Column::Id.eq(id))
-        .filter(passkeys::Column::UserId.eq(user.id))
-        .exec(&app.db)
+    let deleted = StoredPasskey::query()
+        .filter(StoredPasskey::id.eq(id))
+        .filter(StoredPasskey::user_id.eq(user.id))
+        .delete()
         .await;
     match deleted {
-        Ok(r) if r.rows_affected == 1 => {}
+        Ok(1) => {}
         Ok(_) => return reply(StatusCode::NOT_FOUND, "not_found"),
         Err(e) => return internal(e, "passkey delete"),
     }

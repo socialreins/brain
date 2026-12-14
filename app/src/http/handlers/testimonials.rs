@@ -11,9 +11,11 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use laravel::db;
+use laravel::model::{create, update};
+use laravel::time::Timestamp;
 use sea_orm::{
-    ActiveValue::Set, ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter,
-    QueryOrder, QuerySelect, Statement, TransactionTrait, Value,
+    ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter, Statement,
 };
 use serde_json::json;
 use socialreins_core::team::{self, Role};
@@ -29,7 +31,7 @@ use crate::http::resources::waitlist::Error;
 use crate::services::connectors::bluesky;
 use crate::services::rate_limit::ClientIp;
 use crate::{
-    models::{inbox_items, teams, testimonials},
+    models::{chrono_of, db_err, inbox_items, teams, Testimonial as TestimonialRow},
     state::AppState,
 };
 
@@ -58,7 +60,7 @@ fn invalid(code: &str, field: &str) -> Response {
     (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
 }
 
-fn testimonial_json(t: testimonials::Model) -> Testimonial {
+fn testimonial_json(t: TestimonialRow) -> Testimonial {
     Testimonial {
         id: t.id,
         inbox_item_id: t.inbox_item_id,
@@ -70,11 +72,11 @@ fn testimonial_json(t: testimonials::Model) -> Testimonial {
         source_url: t.source_url,
         permission: t.permission,
         published: t.published,
-        published_at: t.published_at,
+        published_at: t.published_at.map(chrono_of),
         note: t.note,
         created_by: t.created_by,
-        created_at: t.created_at,
-        updated_at: t.updated_at,
+        created_at: chrono_of(t.created_at),
+        updated_at: chrono_of(t.updated_at),
     }
 }
 
@@ -94,7 +96,7 @@ fn note(raw: &str) -> Option<String> {
 }
 
 /// Whether `a` may change or remove `t`: the member who added it, an owner, an admin, or a token.
-fn may_change(a: &Actor, t: &testimonials::Model) -> bool {
+fn may_change(a: &Actor, t: &TestimonialRow) -> bool {
     a.token.is_some() || a.role != Role::Member || t.created_by == a.user_id
 }
 
@@ -104,7 +106,6 @@ fn may_change(a: &Actor, t: &testimonials::Model) -> bool {
     responses((status = 200, body = TestimonialPage), (status = 401, body = Error),
         (status = 403, body = Error), (status = 422, body = Error)))]
 pub async fn index(
-    Old(State(app)): Old<State<AppState>>,
     Old(a): Old<Actor>,
     Old(q): Old<Result<Query<TestimonialQuery>, QueryRejection>>,
 ) -> Response {
@@ -118,25 +119,19 @@ pub async fn index(
     if !(1..=MAX_PAGE).contains(&limit) {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
     }
-    let mut values: Vec<Value> = vec![a.team.id.into()];
-    let mut sql = String::from("SELECT t.* FROM testimonials t WHERE t.team_id = $1");
+    let team = a.team.id;
+    let mut list = TestimonialRow::query().filter(TestimonialRow::team_id.eq(team));
     if let Some(c) = q.cursor {
-        values.push(c.into());
-        let p = values.len();
-        sql += &format!(
-            " AND (t.created_at, t.id) < \
-             (SELECT c.created_at, c.id FROM testimonials c WHERE c.id = ${p} AND c.team_id = $1)"
-        );
+        list = list.filter(db::raw!(
+            "(created_at, id) < (SELECT c.created_at, c.id FROM testimonials c \
+             WHERE c.id = {c} AND c.team_id = {team})"
+        ));
     }
-    values.push(((limit + 1) as i64).into());
-    sql += &format!(
-        " ORDER BY t.created_at DESC, t.id DESC LIMIT ${}",
-        values.len()
-    );
-    let stmt = Statement::from_sql_and_values(DbBackend::Postgres, sql, values);
-    match testimonials::Entity::find()
-        .from_raw_sql(stmt)
-        .all(&app.db)
+    match list
+        .order_by(TestimonialRow::created_at.desc())
+        .order_by(TestimonialRow::id.desc())
+        .limit(limit + 1)
+        .get()
         .await
     {
         Ok(mut rows) => {
@@ -190,41 +185,37 @@ pub async fn create(
     let Some(text) = text else {
         return invalid("invalid_testimonial", "text");
     };
-    let saved = testimonials::Entity::find()
-        .filter(testimonials::Column::TeamId.eq(a.team.id))
-        .filter(testimonials::Column::InboxItemId.eq(item.id))
-        .one(&app.db)
+    let saved = TestimonialRow::query()
+        .filter(TestimonialRow::team_id.eq(a.team.id))
+        .filter(TestimonialRow::inbox_item_id.eq(item.id))
+        .first()
         .await;
     match saved {
         Ok(Some(_)) => return reply(StatusCode::CONFLICT, "already_testimonial"),
         Ok(None) => {}
         Err(e) => return internal(e, "testimonial lookup"),
     }
-    let row = testimonials::ActiveModel {
-        id: Set(Uuid::now_v7()),
-        team_id: Set(a.team.id),
-        inbox_item_id: Set(Some(item.id)),
-        contact_id: Set(item.contact_id),
-        text: Set(text),
-        author_name: Set(item.author_name),
-        author_handle: Set(item.author_handle),
-        platform: Set(Some(item.platform)),
-        source_url: Set(item
-            .permalink
-            .or_else(|| bluesky::post_url(&item.remote_id))),
-        permission: Set("not_asked".into()),
-        note: Set(input.note.as_deref().and_then(note)),
-        created_by: Set(a.user_id),
-        ..Default::default()
-    };
-    match testimonials::Entity::insert(row)
-        .exec_with_returning(&app.db)
-        .await
+    let source_url = item
+        .permalink
+        .or_else(|| bluesky::post_url(&item.remote_id));
+    match create!(TestimonialRow {
+        id: Uuid::now_v7(),
+        team_id: a.team.id,
+        inbox_item_id: item.id,
+        contact_id: item.contact_id,
+        text,
+        author_name: item.author_name,
+        author_handle: item.author_handle,
+        platform: item.platform,
+        source_url,
+        permission: "not_asked",
+        note: input.note.as_deref().and_then(note),
+        created_by: a.user_id,
+    })
+    .await
     {
         // Two saves of one item at once: the second loses on the index.
-        Err(DbErr::Query(e)) if e.to_string().contains("testimonials_one_per_item") => {
-            reply(StatusCode::CONFLICT, "already_testimonial")
-        }
+        Err(e) if db::is_unique_violation(&e) => reply(StatusCode::CONFLICT, "already_testimonial"),
         Err(e) => internal(e, "testimonial insert"),
         Ok(t) => (StatusCode::CREATED, Json(testimonial_json(t))).into_response(),
     }
@@ -239,7 +230,6 @@ pub async fn create(
     responses((status = 200, body = Testimonial), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
 pub async fn update(
-    Old(State(app)): Old<State<AppState>>,
     Old(a): Old<Actor>,
     Path(id): Path<Uuid>,
     OldBody(Body(input)): OldBody<Body<TestimonialChange>>,
@@ -247,9 +237,10 @@ pub async fn update(
     if let Some(res) = refuses_set_token(&a) {
         return res;
     }
-    let found = match testimonials::Entity::find_by_id(id)
-        .filter(testimonials::Column::TeamId.eq(a.team.id))
-        .one(&app.db)
+    let found = match TestimonialRow::query()
+        .filter(TestimonialRow::id.eq(id))
+        .filter(TestimonialRow::team_id.eq(a.team.id))
+        .first()
         .await
     {
         Ok(Some(t)) => t,
@@ -259,22 +250,20 @@ pub async fn update(
     if !may_change(&a, &found) {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
-    let now = chrono::Utc::now().fixed_offset();
-    let mut row = testimonials::ActiveModel {
-        id: Set(found.id),
-        updated_at: Set(now),
-        ..Default::default()
-    };
+    let now = laravel::now().timestamp();
+    let (was_permission, was_published) = (found.permission.clone(), found.published);
+    let mut found = found;
+    let mut row = found.update();
     if let Some(text) = input.text.as_deref() {
         let Some(text) = quote(text) else {
             return invalid("invalid_testimonial", "text");
         };
-        row.text = Set(text);
+        row = row.text(text);
     }
     if let Some(raw) = input.note.as_deref() {
         match note(raw) {
-            Some(n) => row.note = Set(Some(n)),
-            None if raw.trim().is_empty() => row.note = Set(None),
+            Some(n) => row = row.note(Some(n)),
+            None if raw.trim().is_empty() => row = row.note(None::<String>),
             None => return invalid("invalid_testimonial", "note"),
         }
     }
@@ -282,26 +271,32 @@ pub async fn update(
         if !PERMISSIONS.contains(&permission) {
             return invalid("invalid_testimonial", "permission");
         }
-        row.permission = Set(permission.to_owned());
+        row = row.permission(permission.to_owned());
     }
     // Nothing goes on the wall without the person's yes: one that may not be reused cannot be
     // published, and moving the permission away from `granted` takes it off the wall.
     let permission = input
         .permission
         .as_deref()
-        .unwrap_or(found.permission.as_str());
+        .unwrap_or(was_permission.as_str());
     let published = input
         .published
-        .unwrap_or(found.published && permission == "granted");
+        .unwrap_or(was_published && permission == "granted");
     if published && permission != "granted" {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "not_granted");
     }
-    if published != found.published {
-        row.published = Set(published);
-        row.published_at = Set(published.then_some(now));
+    if published != was_published {
+        row = row
+            .published(published)
+            .published_at(published.then_some(now));
     }
-    match testimonials::Entity::update(row).exec(&app.db).await {
-        Ok(t) => Json(testimonial_json(t)).into_response(),
+    let saved = match row.await {
+        Ok(()) => TestimonialRow::find(id).await,
+        Err(e) => Err(e),
+    };
+    match saved {
+        Ok(Some(t)) => Json(testimonial_json(t)).into_response(),
+        Ok(None) => not_found(),
         Err(e) => internal(e, "testimonial update"),
     }
 }
@@ -312,17 +307,14 @@ pub async fn update(
         ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-pub async fn destroy(
-    Old(State(app)): Old<State<AppState>>,
-    Old(a): Old<Actor>,
-    Path(id): Path<Uuid>,
-) -> Response {
+pub async fn destroy(Old(a): Old<Actor>, Path(id): Path<Uuid>) -> Response {
     if let Some(res) = refuses_set_token(&a) {
         return res;
     }
-    let found = match testimonials::Entity::find_by_id(id)
-        .filter(testimonials::Column::TeamId.eq(a.team.id))
-        .one(&app.db)
+    let found = match TestimonialRow::query()
+        .filter(TestimonialRow::id.eq(id))
+        .filter(TestimonialRow::team_id.eq(a.team.id))
+        .first()
         .await
     {
         Ok(Some(t)) => t,
@@ -333,19 +325,20 @@ pub async fn destroy(
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
     // Off the wall first, so a page being read as it is deleted never shows words that are gone.
-    let deleted = async {
-        let txn = app.db.begin().await?;
+    let deleted = db::transaction(async |_| {
         if found.published {
-            let sql = "UPDATE testimonials SET published = false, published_at = NULL \
-                       WHERE id = $1";
-            let stmt = Statement::from_sql_and_values(DbBackend::Postgres, sql, [id.into()]);
-            txn.execute_raw(stmt).await?;
-        }
-        testimonials::Entity::delete_by_id(found.id)
-            .exec(&txn)
+            update!(TestimonialRow::query().filter(TestimonialRow::id.eq(id)) {
+                published: false,
+                published_at: None::<Timestamp>,
+            })
             .await?;
-        txn.commit().await
-    };
+        }
+        TestimonialRow::query()
+            .filter(TestimonialRow::id.eq(found.id))
+            .delete()
+            .await?;
+        Ok(())
+    });
     match deleted.await {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => internal(e, "testimonial delete"),
@@ -389,16 +382,17 @@ pub async fn wall(
         else {
             return Ok(None);
         };
-        let rows = testimonials::Entity::find()
-            .filter(testimonials::Column::TeamId.eq(row.id))
-            .filter(testimonials::Column::Published.eq(true))
-            .filter(testimonials::Column::Permission.eq("granted"))
-            .filter(testimonials::Column::PublishedAt.is_not_null())
-            .order_by_desc(testimonials::Column::PublishedAt)
-            .order_by_desc(testimonials::Column::Id)
+        let rows = TestimonialRow::query()
+            .filter(TestimonialRow::team_id.eq(row.id))
+            .filter(TestimonialRow::published.eq(true))
+            .filter(TestimonialRow::permission.eq("granted"))
+            .filter(TestimonialRow::published_at.is_not_null())
+            .order_by(TestimonialRow::published_at.desc())
+            .order_by(TestimonialRow::id.desc())
             .limit(WALL_MAX)
-            .all(&app.db)
-            .await?;
+            .get()
+            .await
+            .map_err(db_err)?;
         let items = rows
             .into_iter()
             .filter_map(|t| {
@@ -407,7 +401,7 @@ pub async fn wall(
                     author_name: t.author_name,
                     author_handle: t.author_handle,
                     platform: t.platform,
-                    published_at: t.published_at?,
+                    published_at: chrono_of(t.published_at?),
                 })
             })
             .collect();

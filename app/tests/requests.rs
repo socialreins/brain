@@ -2132,12 +2132,17 @@ mod auth {
 
             // The conditional counter update reads this path; it must exist in what we store.
             let made_id: uuid::Uuid = made["body"]["id"].as_str().unwrap().parse().unwrap();
-            let stored = app::models::passkeys::Entity::find_by_id(made_id)
-                .one(&db)
+            let stored = db
+                .query_one_raw(sea_orm::Statement::from_sql_and_values(
+                    sea_orm::DbBackend::Postgres,
+                    "SELECT credential FROM passkeys WHERE id = $1",
+                    [made_id.into()],
+                ))
                 .await
                 .unwrap()
                 .unwrap();
-            assert!(stored.credential["cred"]["counter"].is_number());
+            let credential: Value = stored.try_get("", "credential").unwrap();
+            assert!(credential["cred"]["counter"].is_number());
 
             let id = made["body"]["id"].as_str().unwrap();
             let remove = |c: &str| {
