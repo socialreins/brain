@@ -296,6 +296,19 @@ pub struct TestMailSent {
     pub ok: bool,
 }
 
+/// Sentry took the test error.
+#[derive(Serialize, ToSchema)]
+pub struct ErrorTrackingChecked {
+    pub ok: bool,
+    /// The host the error was sent to.
+    pub host: String,
+    /// The id to look for in Sentry.
+    pub event_id: String,
+    /// The running server already reports to this address; false while a saved change waits for a
+    /// restart.
+    pub running: bool,
+}
+
 #[derive(Serialize, ToSchema)]
 pub struct StorageChecked {
     pub ok: bool,

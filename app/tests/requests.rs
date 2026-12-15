@@ -1649,7 +1649,7 @@ mod auth {
         async fn without_credentials_google_is_off() {
             let (s, _) = server_where(|c| c.google = None).await;
             s.get("/auth/providers").await.assert_json(
-                &json!({"google": false, "turnstile_site_key": null, "signup": "open", "mail": false}),
+                &json!({"google": false, "turnstile_site_key": null, "signup": "open", "mail": false, "error_tracking": null}),
             );
             assert_eq!(s.get("/auth/google/start").await.status_code(), 404);
             assert_eq!(s.get("/auth/google/callback").await.status_code(), 404);
@@ -1674,7 +1674,7 @@ mod auth {
         async fn a_new_google_account_signs_up_and_lands_on_welcome() {
             let (s, db) = google_server(|_| {}).await;
             s.get("/auth/providers").await.assert_json(
-                &json!({"google": true, "turnstile_site_key": null, "signup": "open", "mail": false}),
+                &json!({"google": true, "turnstile_site_key": null, "signup": "open", "mail": false, "error_tracking": null}),
             );
             let st = begin(&s, "?next=/app/team").await;
             let email = unique_email();
@@ -56213,6 +56213,10 @@ mod admin_console {
                 Method::POST,
                 "/v1/admin/server-settings/storage/test".to_owned(),
             ),
+            (
+                Method::POST,
+                "/v1/admin/server-settings/monitoring/test".to_owned(),
+            ),
             (Method::GET, "/v1/admin/admins".to_owned()),
             (Method::POST, "/v1/admin/admins".to_owned()),
             (Method::DELETE, "/v1/admin/admins/a@example.com".to_owned()),
@@ -58252,6 +58256,299 @@ mod admin_console {
         c.done().await;
     }
 
+    /// A fake Sentry ingest that answers every envelope with `status`, and what it was sent: the
+    /// auth header and the body of each. Returns the DSN that points at it.
+    type Envelopes = std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>;
+
+    async fn sentry(status: u16) -> (String, Envelopes) {
+        use axum::{body::Bytes, http::HeaderMap, routing::post, Router};
+        let seen = Envelopes::default();
+        let log = seen.clone();
+        let app = Router::new().route(
+            "/api/7/envelope/",
+            post(move |headers: HeaderMap, body: Bytes| async move {
+                let auth = headers
+                    .get("x-sentry-auth")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or_default()
+                    .to_owned();
+                log.lock()
+                    .unwrap()
+                    .push((auth, String::from_utf8_lossy(&body).into_owned()));
+                axum::http::StatusCode::from_u16(status).unwrap()
+            }),
+        );
+        let base = super::captcha_and_contact::serve(app).await;
+        (base.replace("http://", "http://pubkey@") + "/7", seen)
+    }
+
+    const REAL_DSN: &str = "https://0123456789abcdef@o1234.ingest.de.sentry.io/5678";
+
+    #[tokio::test]
+    #[serial]
+    async fn error_tracking_is_off_by_default_and_sends_nothing() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        let group = group_of(&c.get(SETTINGS, &admin).await, "monitoring");
+        assert_eq!(group["label"], "Error tracking (Sentry)");
+        assert_eq!(group["configured"], false);
+        assert!(group.get("provider").is_none(), "no host while it is off");
+        assert_eq!(group["restart_pending"], false);
+        let dsn = setting_of(&group, "monitoring.sentry_dsn");
+        assert_eq!(
+            (
+                dsn["secret"].clone(),
+                dsn["env"].clone(),
+                dsn["restart"].clone(),
+                dsn["source"].clone(),
+                dsn["has_value"].clone()
+            ),
+            (
+                json!(false),
+                json!("SENTRY_DSN"),
+                json!(true),
+                json!("none"),
+                json!(false)
+            )
+        );
+        // Nothing to give the web app or the browser.
+        let providers = c.s.get("/auth/providers").await.json::<Value>();
+        assert_eq!(providers["error_tracking"], Value::Null);
+        // And nothing to test: the button has no address to send to.
+        let test = c
+            .req(Method::POST, &format!("{SETTINGS}/monitoring/test"), &admin)
+            .await;
+        assert_eq!(error_of(&test), (422, "error_tracking_off".into()));
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn a_saved_dsn_turns_error_tracking_on_and_waits_for_a_restart() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        let saved = save_settings(&c, &admin, json!({"monitoring.sentry_dsn": REAL_DSN})).await;
+        saved.assert_status_ok();
+        let group = group_of(&saved.json::<Value>(), "monitoring");
+        assert_eq!(group["configured"], true);
+        assert_eq!(group["provider"], "o1234.ingest.de.sentry.io");
+        assert_eq!(group["restart_pending"], true);
+        let dsn = setting_of(&group, "monitoring.sentry_dsn");
+        // A DSN is public by design: it is shown back, not hidden like a secret.
+        assert_eq!(
+            (dsn["source"].clone(), dsn["value"].clone()),
+            (json!("saved"), json!(REAL_DSN))
+        );
+        // The web app and the browser follow at once.
+        let providers = c.s.get("/auth/providers").await.json::<Value>();
+        assert_eq!(
+            providers["error_tracking"],
+            json!({"dsn": REAL_DSN, "saved": true})
+        );
+        // Taking it away turns it off again, with nothing left to restart for.
+        let removed = c
+            .req(
+                Method::DELETE,
+                &format!("{SETTINGS}/monitoring.sentry_dsn"),
+                &admin,
+            )
+            .await;
+        removed.assert_status_ok();
+        let group = group_of(&removed.json::<Value>(), "monitoring");
+        assert_eq!(group["configured"], false);
+        assert_eq!(group["restart_pending"], false);
+        let providers = c.s.get("/auth/providers").await.json::<Value>();
+        assert_eq!(providers["error_tracking"], Value::Null);
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn a_dsn_is_checked_before_it_is_saved() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        for bad in [
+            "not a dsn",
+            "https://example.com/1",
+            "https://key@example.com",
+            "http://key@o1.ingest.sentry.io/1",
+            "ftp://key@o1.ingest.sentry.io/1",
+            "https://key@o1.ingest.sentry.io/not-a-number",
+            "https://key@o1.ingest.sentry.io/1\nsecond line",
+        ] {
+            let res = save_settings(&c, &admin, json!({"monitoring.sentry_dsn": bad})).await;
+            assert_eq!(error_of(&res), (422, "invalid_value".into()), "{bad}");
+        }
+        let rows =
+            c.db.query_all_raw(app::database::Statement::from_string(
+                app::database::DbBackend::Postgres,
+                "SELECT key FROM app_settings",
+            ))
+            .await
+            .unwrap();
+        assert!(rows.is_empty(), "a refused save keeps nothing");
+        // An address on this machine may be plain http (a local Sentry-compatible server).
+        save_settings(
+            &c,
+            &admin,
+            json!({"monitoring.sentry_dsn": "http://key@127.0.0.1:9000/1"}),
+        )
+        .await
+        .assert_status_ok();
+        // A blank value clears it.
+        let cleared = save_settings(&c, &admin, json!({"monitoring.sentry_dsn": ""})).await;
+        cleared.assert_status_ok();
+        assert_eq!(
+            group_of(&cleared.json::<Value>(), "monitoring")["configured"],
+            false
+        );
+        c.sql("UPDATE sessions SET created_at = now() - interval '11 minutes'")
+            .await;
+        let stale = save_settings(&c, &admin, json!({"monitoring.sentry_dsn": REAL_DSN})).await;
+        assert_eq!(error_of(&stale), (403, "reauth_required".into()));
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn the_servers_own_dsn_shows_as_env_and_a_saved_one_replaces_it() {
+        let env_dsn = "https://envkey@o9.ingest.sentry.io/9";
+        let c = console(|c| {
+            c.settings_env
+                .insert("monitoring.sentry_dsn".into(), env_dsn.into());
+        })
+        .await;
+        let admin = c.admin().await;
+        let group = group_of(&c.get(SETTINGS, &admin).await, "monitoring");
+        assert_eq!(group["configured"], true);
+        assert_eq!(group["provider"], "o9.ingest.sentry.io");
+        assert_eq!(group["restart_pending"], false);
+        let dsn = setting_of(&group, "monitoring.sentry_dsn");
+        assert_eq!(
+            (dsn["source"].clone(), dsn["value"].clone()),
+            (json!("env"), json!(env_dsn))
+        );
+        let providers = c.s.get("/auth/providers").await.json::<Value>();
+        assert_eq!(
+            providers["error_tracking"],
+            json!({"dsn": env_dsn, "saved": false}),
+            "the web app keeps its own environment unless a DSN is saved"
+        );
+        let saved = save_settings(&c, &admin, json!({"monitoring.sentry_dsn": REAL_DSN})).await;
+        let group = group_of(&saved.json::<Value>(), "monitoring");
+        let dsn = setting_of(&group, "monitoring.sentry_dsn");
+        assert_eq!(
+            (dsn["source"].clone(), dsn["value"].clone()),
+            (json!("saved"), json!(REAL_DSN))
+        );
+        assert_eq!(group["restart_pending"], true);
+        let providers = c.s.get("/auth/providers").await.json::<Value>();
+        assert_eq!(
+            providers["error_tracking"],
+            json!({"dsn": REAL_DSN, "saved": true})
+        );
+        // Taking the saved one away brings the environment's back.
+        let removed = c
+            .req(
+                Method::DELETE,
+                &format!("{SETTINGS}/monitoring.sentry_dsn"),
+                &admin,
+            )
+            .await;
+        let group = group_of(&removed.json::<Value>(), "monitoring");
+        assert_eq!(setting_of(&group, "monitoring.sentry_dsn")["source"], "env");
+        assert_eq!(group["restart_pending"], false);
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn an_environment_value_that_is_not_a_dsn_keeps_error_tracking_off() {
+        let c = console(|c| {
+            c.settings_env
+                .insert("monitoring.sentry_dsn".into(), "garbage".into());
+        })
+        .await;
+        let admin = c.admin().await;
+        let group = group_of(&c.get(SETTINGS, &admin).await, "monitoring");
+        assert_eq!(group["configured"], false);
+        let providers = c.s.get("/auth/providers").await.json::<Value>();
+        assert_eq!(providers["error_tracking"], Value::Null);
+        // It does not stop other settings from being saved.
+        save_settings(&c, &admin, json!({"ai.daily_cap": "5"}))
+            .await
+            .assert_status_ok();
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn the_test_error_reaches_sentry_and_says_where_it_went() {
+        let (dsn, seen) = sentry(200).await;
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        save_settings(&c, &admin, json!({"monitoring.sentry_dsn": dsn}))
+            .await
+            .assert_status_ok();
+        assert!(seen.lock().unwrap().is_empty(), "saving sends nothing");
+        let test = c
+            .req(Method::POST, &format!("{SETTINGS}/monitoring/test"), &admin)
+            .await;
+        test.assert_status_ok();
+        let body = test.json::<Value>();
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["host"], "127.0.0.1");
+        assert_eq!(
+            body["running"], false,
+            "the server still runs with no address until it restarts"
+        );
+        let id = body["event_id"].as_str().unwrap();
+        assert_eq!(id.len(), 32, "{id}");
+        let sent = seen.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].0.contains("sentry_key=pubkey"), "{}", sent[0].0);
+        assert!(sent[0].1.contains("SocialReins test error (brain)"));
+        assert!(sent[0].1.contains(id));
+        // Nothing about the admin or the server's people travels with it.
+        assert!(!sent[0].1.contains(ADMIN));
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn the_test_error_says_when_sentry_refuses_it_or_cannot_be_reached() {
+        let (dsn, seen) = sentry(403).await;
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        save_settings(&c, &admin, json!({"monitoring.sentry_dsn": dsn}))
+            .await
+            .assert_status_ok();
+        let test = || c.req(Method::POST, &format!("{SETTINGS}/monitoring/test"), &admin);
+        let refused = test().await;
+        assert_eq!(error_of(&refused), (502, "sentry_failed".into()));
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        // Nothing is listening here.
+        save_settings(
+            &c,
+            &admin,
+            json!({"monitoring.sentry_dsn": "http://key@127.0.0.1:9/1"}),
+        )
+        .await
+        .assert_status_ok();
+        let started = std::time::Instant::now();
+        let down = test().await;
+        assert_eq!(error_of(&down), (502, "sentry_failed".into()));
+        assert!(started.elapsed() < std::time::Duration::from_secs(30));
+        c.sql("UPDATE sessions SET created_at = now() - interval '11 minutes'")
+            .await;
+        assert_eq!(
+            error_of(&test().await),
+            (403, "reauth_required".into()),
+            "a stale sign-in cannot send it"
+        );
+        c.done().await;
+    }
+
     const AI_KEY: &str = "sk-ant-test-0123456789";
 
     #[tokio::test]
@@ -58955,6 +59252,7 @@ mod admin_console {
             ("/admin/server-settings/{key}", "delete"),
             ("/admin/server-settings/email/test", "post"),
             ("/admin/server-settings/storage/test", "post"),
+            ("/admin/server-settings/monitoring/test", "post"),
             ("/admin/admins", "get"),
             ("/admin/admins", "post"),
             ("/admin/admins/{email}", "delete"),

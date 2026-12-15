@@ -23,7 +23,8 @@ where
     F: FnOnce(AppState, Config) -> Fut,
     Fut: std::future::Future<Output = Result<Router, String>>,
 {
-    // Kept to the end of the process: dropping it flushes what Sentry has not sent yet.
+    // Started from SENTRY_DSN as early as possible; kept to the end of the process, where dropping it flushes
+    // what Sentry has not sent yet. `run` starts it again if the saved settings name another DSN.
     let _error_tracking = error_tracking::init();
     // Every SQL statement is an info line from sqlx unless it is turned down, which buried the lines
     // that matter (789 of 1,102 in a minute). Slow statements still warn. RUST_LOG overrides this.
@@ -31,10 +32,9 @@ where
         .unwrap_or_else(|_| EnvFilter::new("info,sqlx::query=warn"));
     tracing_subscriber::registry()
         .with(tracing_subscriber::fmt::layer().with_filter(filter))
-        // Only the error lines that need a person become Sentry issues; nothing else is sent.
-        .with(error_tracking::enabled().then(|| {
-            sentry::integrations::tracing::ErrorLayer::new().with_filter(LevelFilter::ERROR)
-        }))
+        // Only the error lines that need a person become Sentry issues; nothing else is sent. The layer is always
+        // there (the DSN may come from the saved settings, read after this runs) and does nothing while Sentry is off.
+        .with(sentry::integrations::tracing::ErrorLayer::new().with_filter(LevelFilter::ERROR))
         .init();
     match run(make).await {
         Ok(()) => ExitCode::SUCCESS,
@@ -81,6 +81,10 @@ where
     }
     if let Err(e) = state.settings.load(&state.db).await {
         tracing::warn!(error = %e, "saved settings not read at start");
+    }
+    // The DSN saved in the admin console, else the environment's (already running from `init`).
+    if let Some((dsn, _)) = state.settings.error_tracking() {
+        error_tracking::start(&dsn);
     }
     // A saved bucket replaces the environment's store. When it cannot be built the environment's
     // stays, and the log says so.
