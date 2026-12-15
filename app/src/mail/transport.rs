@@ -78,6 +78,15 @@ impl Mailer {
         (Self::Shared(cell.clone()), cell)
     }
 
+    /// Changes what this mailer sends through, for every clone of it (a test pointing the server
+    /// at a stand-in). Only a shared mailer can change.
+    pub fn swap(&self, inner: Mailer) {
+        match self {
+            Self::Shared(cell) => cell.set(Arc::new(inner)),
+            _ => panic!("only a shared mailer can be swapped"),
+        }
+    }
+
     /// `resend`, `smtp`, `log` or `none`.
     pub fn kind(&self) -> &'static str {
         match self {

@@ -2164,7 +2164,15 @@ async fn notify_team(
     let mut sent = false;
     for r in to {
         let email: String = r.try_get("", "email")?;
-        match crate::mail::send(&email, &subject, text.clone(), &app.site.web_url).await {
+        match app
+            .within(crate::mail::send(
+                &email,
+                &subject,
+                text.clone(),
+                &app.site.web_url,
+            ))
+            .await
+        {
             Ok(()) => sent = true,
             Err(e) => tracing::warn!(error = %e, "automation notice not mailed"),
         }

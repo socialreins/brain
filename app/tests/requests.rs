@@ -12370,9 +12370,10 @@ mod teams {
                     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                     let url = format!("http://{}/emails", listener.local_addr().unwrap());
                     tokio::spawn(async move { axum::serve(listener, app).await });
-                    let mut state = state.clone();
-                    state.mailer =
-                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap();
+                    let state = state.clone();
+                    state.mailer.swap(
+                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap(),
+                    );
                     (state, seen)
                 }
 
@@ -12540,9 +12541,10 @@ mod teams {
                     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                     let url = format!("http://{}/emails", listener.local_addr().unwrap());
                     tokio::spawn(async move { axum::serve(listener, app).await });
-                    let mut state = state.clone();
-                    state.mailer =
-                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap();
+                    let state = state.clone();
+                    state.mailer.swap(
+                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap(),
+                    );
                     let (cookie, team_id, _) = owner_with_account(&s, &db).await;
                     let set = default_set(&db, &team_id).await.to_string();
                     exec(
@@ -14975,9 +14977,10 @@ mod teams {
                     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                     let url = format!("http://{}/emails", listener.local_addr().unwrap());
                     tokio::spawn(async move { axum::serve(listener, app).await });
-                    let mut state = state.clone();
-                    state.mailer =
-                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap();
+                    let state = state.clone();
+                    state.mailer.swap(
+                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap(),
+                    );
                     let t = team(&s, &db, true).await;
                     let res = create(&s, &t.member, input(&t.set, "waits", Some(&soon()))).await;
                     assert_eq!(res.status_code(), 201, "{}", res.text());
@@ -18256,9 +18259,10 @@ mod teams {
                     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                     let url = format!("http://{}/emails", listener.local_addr().unwrap());
                     tokio::spawn(async move { axum::serve(listener, app).await });
-                    let mut state = state.clone();
-                    state.mailer =
-                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap();
+                    let state = state.clone();
+                    state.mailer.swap(
+                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap(),
+                    );
                     (state, seen)
                 }
 
@@ -18309,13 +18313,15 @@ mod teams {
                     let account = linkedin_account(&db, &team_id).await.id;
                     set_token(&db, account, "lin", 3).await;
                     // The mail service is down: nothing went out, so the claim is released.
-                    let mut broken = state.clone();
-                    broken.mailer = app::mail::Mailer::resend_at(
-                        "http://127.0.0.1:9/emails",
-                        "k",
-                        "b@example.com",
-                    )
-                    .unwrap();
+                    let broken = state.clone();
+                    broken.mailer.swap(
+                        app::mail::Mailer::resend_at(
+                            "http://127.0.0.1:9/emails",
+                            "k",
+                            "b@example.com",
+                        )
+                        .unwrap(),
+                    );
                     app::jobs::expiry::notify(&broken).await.unwrap();
                     let row = linkedin_account(&db, &team_id).await;
                     assert!(row.meta.get("expiry_notice").is_none(), "{}", row.meta);
@@ -40131,9 +40137,10 @@ mod teams {
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let url = format!("http://{}/emails", listener.local_addr().unwrap());
                 tokio::spawn(async move { axum::serve(listener, app).await });
-                let mut state = state.clone();
-                state.mailer =
-                    app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap();
+                let state = state.clone();
+                state
+                    .mailer
+                    .swap(app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap());
                 (state, seen)
             }
 
@@ -40335,9 +40342,9 @@ mod teams {
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let url = format!("http://{}/emails", listener.local_addr().unwrap());
                 tokio::spawn(async move { axum::serve(listener, app).await });
-                let mut down = state.clone();
-                down.mailer =
-                    app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap();
+                let down = state.clone();
+                down.mailer
+                    .swap(app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap());
                 let (cookie, team, _code, account) = owner(&s, &db).await;
                 let (_, member) = joined(&s, &db, &team, "member").await;
                 quiet(&db).await;
@@ -49591,9 +49598,10 @@ mod teams {
                     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                     let url = format!("http://{}/emails", listener.local_addr().unwrap());
                     tokio::spawn(async move { axum::serve(listener, app).await });
-                    let mut state = state.clone();
-                    state.mailer =
-                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap();
+                    let state = state.clone();
+                    state.mailer.swap(
+                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap(),
+                    );
                     (state, seen)
                 }
 
@@ -49795,9 +49803,10 @@ mod teams {
                     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                     let url = format!("http://{}/emails", listener.local_addr().unwrap());
                     tokio::spawn(async move { axum::serve(listener, app).await });
-                    let mut state = state.clone();
-                    state.mailer =
-                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap();
+                    let state = state.clone();
+                    state.mailer.swap(
+                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap(),
+                    );
                     let (cookie, team, code) = owner(&s, &db).await;
                     let (_, member_id) = joined(&s, &db, &team, "member").await;
                     quiet(&db).await;
@@ -50078,9 +50087,10 @@ mod teams {
                     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                     let url = format!("http://{}/emails", listener.local_addr().unwrap());
                     tokio::spawn(async move { axum::serve(listener, app).await });
-                    let mut state = state.clone();
-                    state.mailer =
-                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap();
+                    let state = state.clone();
+                    state.mailer.swap(
+                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap(),
+                    );
                     let (cookie, team, code) = owner(&s, &db).await;
                     let (_, member_id) = joined(&s, &db, &team, "member").await;
                     fresh_digests(&db).await;
