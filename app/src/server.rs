@@ -23,7 +23,7 @@ where
     F: FnOnce(AppState, Config) -> Fut,
     Fut: std::future::Future<Output = Result<Router, String>>,
 {
-    // Started from SENTRY_DSN as early as possible; kept to the end of the process, where dropping it flushes
+    // Started from the legacy SENTRY_DSN fallback as early as possible; kept to the end of the process, where dropping it flushes
     // what Sentry has not sent yet. `run` starts it again if the saved settings name another DSN.
     let _error_tracking = error_tracking::init();
     // Every SQL statement is an info line from sqlx unless it is turned down, which buried the lines
