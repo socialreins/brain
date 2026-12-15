@@ -300,6 +300,8 @@ pub const DEFS: &[Def] = &[
         label: "Sentry DSN",
         help: "In Sentry: Settings, Projects, your project, Client Keys (DSN). Copy the DSN, an address like https://abc123@o1.ingest.sentry.io/2, and paste it here. It is made to be public, so it is shown back to you. Leave empty to keep error tracking off.",
         secret: false,
+        // Legacy fallback for SocialReins Cloud's existing deployment: deliberately not documented for self-hosters,
+        // who set the DSN here in the panel. A saved value wins.
         env: "SENTRY_DSN",
         restart: true,
     },

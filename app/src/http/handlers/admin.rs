@@ -1331,7 +1331,7 @@ pub async fn test_storage(
     }
 }
 
-/// Sends one marked test error to the Sentry address in force (saved here, else `SENTRY_DSN`) and
+/// Sends one marked test error to the Sentry address in force (saved here, else the server's own) and
 /// says whether Sentry accepted it, so an admin can see error tracking works. It goes straight to
 /// Sentry rather than through the running client: `running` says whether the server already reports
 /// to that address (a saved change waits for a restart). `422 error_tracking_off` with no address,

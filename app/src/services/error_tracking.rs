@@ -1,4 +1,6 @@
-//! Sentry error tracking, off until a DSN is set: in the admin console (Settings, Error tracking) or in `SENTRY_DSN`.
+//! Sentry error tracking, off until a DSN is set in the admin console (Settings, Error tracking). `SENTRY_DSN` in the
+//! environment is an undocumented legacy fallback for SocialReins Cloud's existing deployment, not something to tell a
+//! self-hoster to set.
 //!
 //! What it sends: panics, and `tracing::error!` events (the lines that need a person), each with a stack
 //! trace, the release (the commit Railway built) and the environment. What it never sends: request bodies,
@@ -55,8 +57,9 @@ pub fn host_of(value: &str) -> Option<String> {
     parse_dsn(value).map(|d| d.host().to_owned())
 }
 
-/// Starts Sentry from the environment's `SENTRY_DSN`, as early as the server runs, so a failure to start is
-/// still reported. `start` replaces it when the saved settings name another DSN.
+/// Starts Sentry from the environment's `SENTRY_DSN` (the legacy fallback, kept for SocialReins Cloud's existing
+/// deployment), as early as the server runs, so a failure to start is still reported. `start` replaces it when
+/// the saved settings name another DSN.
 pub fn init() -> Tracking {
     if let Ok(value) = std::env::var("SENTRY_DSN") {
         let value = value.trim();
@@ -213,6 +216,20 @@ fn scrub(mut event: Event<'static>, limit: &Mutex<Option<Window>>) -> Option<Eve
 mod tests {
     use super::*;
     use sentry::protocol::{Request, User};
+
+    #[test]
+    fn nothing_tells_a_self_hoster_to_set_the_env_variable() {
+        // The DSN is set in the admin panel. `SENTRY_DSN` stays a legacy fallback for SocialReins Cloud and is not documented.
+        for (file, text) in [
+            (".env.example", include_str!("../../../.env.example")),
+            ("README.md", include_str!("../../../README.md")),
+        ] {
+            assert!(
+                !text.contains("SENTRY_DSN"),
+                "{file} must not name SENTRY_DSN"
+            );
+        }
+    }
 
     #[test]
     fn a_dsn_is_a_sentry_address_over_https_or_a_local_one() {
