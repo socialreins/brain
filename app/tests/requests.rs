@@ -88,7 +88,7 @@ async fn health_and_version() {
     assert_eq!(res.header("strict-transport-security"), "max-age=31536000");
     s.get("/version")
         .await
-        .assert_json(&json!({"commit": "dev"}));
+        .assert_json(&json!({"commit": "dev", "version": "dev"}));
     // An API is never a page: crawlers get a blanket disallow, and every answer is noindex.
     let robots = s.get("/robots.txt").await;
     robots.assert_status_ok();
