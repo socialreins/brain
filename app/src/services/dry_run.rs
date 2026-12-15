@@ -458,7 +458,7 @@ pub async fn test(
         room,
         dm_open: sample.author_can_dm,
         meta,
-        human_agent: app.connectors.meta.human_agent,
+        human_agent: app.connectors.meta.human_agent(),
     };
     let (planned, notes) = walk(app, account, &item, &parts, walked).await;
     out.steps = planned;

@@ -96,7 +96,7 @@ pub fn organization(meta: &serde_json::Value) -> Option<&str> {
 }
 
 pub fn capability(app: &AppState, account: &SocialAccount) -> Capability {
-    capability_of(app.connectors.linkedin.community_api, &account.meta)
+    capability_of(app.connectors.linkedin.community_api(), &account.meta)
 }
 
 /// `capability` from the server's approval flag and an account's `meta`.
@@ -373,7 +373,7 @@ pub async fn tick(app: &AppState) -> Result<(), DbErr> {
 }
 
 async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
-    if !app.connectors.linkedin.community_api {
+    if !app.connectors.linkedin.community_api() {
         return Ok(());
     }
     let claimed = app

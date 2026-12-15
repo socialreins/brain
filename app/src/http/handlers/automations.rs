@@ -406,7 +406,7 @@ pub async fn create(
     let made = async {
         let (name, input) = match checked(
             &app.db,
-            (t.team.id, Some(app.connectors.linkedin.community_api)),
+            (t.team.id, Some(app.connectors.linkedin.community_api())),
             input,
         )
         .await?
@@ -510,7 +510,7 @@ pub async fn update(
     let saved = async {
         let (name, input) = match checked(
             &app.db,
-            (t.team.id, Some(app.connectors.linkedin.community_api)),
+            (t.team.id, Some(app.connectors.linkedin.community_api())),
             input,
         )
         .await?
@@ -599,7 +599,7 @@ async fn set_active(app: &AppState, t: &InTeam, id: Uuid, active: bool) -> Respo
                 return Ok(None);
             };
             scope_limits(
-                (t.team.id, Some(app.connectors.linkedin.community_api)),
+                (t.team.id, Some(app.connectors.linkedin.community_api())),
                 &a.trigger,
                 &c,
                 &actions,
@@ -976,7 +976,7 @@ pub async fn linkedin(State(app): State<AppState>, t: InTeam) -> Response {
         .map_err(crate::models::db_err);
     match found {
         Ok(rows) => Json(LinkedInStatus {
-            approved: app.connectors.linkedin.community_api,
+            approved: app.connectors.linkedin.community_api(),
             accounts: rows
                 .iter()
                 .map(|a| {

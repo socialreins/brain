@@ -18,7 +18,7 @@ use crate::services::provider_apps::Creds;
 const AUTH_URL: &str = "https://www.tiktok.com/v2/auth/authorize/";
 const API_URL: &str = "https://open.tiktokapis.com";
 /// Read the profile, and post directly. TikTok joins scopes with commas.
-const SCOPES: &str = "user.info.basic,video.upload,video.publish";
+pub(crate) const SCOPES: &str = "user.info.basic,video.upload,video.publish";
 /// Used when TikTok leaves `expires_in` out.
 const DEFAULT_EXPIRES_IN: i64 = 86_400;
 /// Longest one post (init, TikTok downloading the media, publishing) may take.
