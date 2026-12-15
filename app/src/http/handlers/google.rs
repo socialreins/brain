@@ -52,7 +52,10 @@ fn not_configured() -> Response {
 /// it is closed. `mail` says sign-in links are emailed (not only written to the server's log), so the
 /// sign-in page can say when they are not. `error_tracking` is `null` while Sentry is off, else the DSN (made to
 /// be public: the browser needs it) and whether it was saved in the admin console (`saved`, which the web app
-/// follows over its own environment) or comes from the environment. The domain list stays private.
+/// follows over its own environment) or comes from the environment. `drive` says Google Drive for media is
+/// offered (the Google app, the Picker key and the project number are set): the web app then lets Google's
+/// Picker load on its pages. Whether a team uses it is its own switch (`GET /v1/team/media-drive`). The domain list
+/// stays private.
 pub async fn providers(State(app): State<AppState>) -> Json<serde_json::Value> {
     let turnstile_site_key = app.site.turnstile.as_ref().map(|t| &t.site_key);
     let signup = crate::http::handlers::auth::signup_rules(&app)
@@ -64,6 +67,7 @@ pub async fn providers(State(app): State<AppState>) -> Json<serde_json::Value> {
         "turnstile_site_key": turnstile_site_key,
         "signup": signup,
         "mail": app.settings.mail_sends(),
+        "drive": crate::services::team_drive::offered(&app),
         "error_tracking": app.settings.error_tracking().map(|(dsn, source)| json!({
             "dsn": dsn,
             "saved": source == crate::services::settings::Source::Saved,

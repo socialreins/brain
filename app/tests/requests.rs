@@ -1649,7 +1649,7 @@ mod auth {
         async fn without_credentials_google_is_off() {
             let (s, _) = server_where(|c| c.google = None).await;
             s.get("/auth/providers").await.assert_json(
-                &json!({"google": false, "turnstile_site_key": null, "signup": "open", "mail": false, "error_tracking": null}),
+                &json!({"google": false, "turnstile_site_key": null, "signup": "open", "mail": false, "drive": false, "error_tracking": null}),
             );
             assert_eq!(s.get("/auth/google/start").await.status_code(), 404);
             assert_eq!(s.get("/auth/google/callback").await.status_code(), 404);
@@ -1674,7 +1674,7 @@ mod auth {
         async fn a_new_google_account_signs_up_and_lands_on_welcome() {
             let (s, db) = google_server(|_| {}).await;
             s.get("/auth/providers").await.assert_json(
-                &json!({"google": true, "turnstile_site_key": null, "signup": "open", "mail": false, "error_tracking": null}),
+                &json!({"google": true, "turnstile_site_key": null, "signup": "open", "mail": false, "drive": false, "error_tracking": null}),
             );
             let st = begin(&s, "?next=/app/team").await;
             let email = unique_email();
@@ -57744,12 +57744,13 @@ mod admin_console {
             assert!(docs.starts_with("https://"), "{docs}");
             assert_eq!(p["redirect_uri"], p["redirect_uris"][0]);
         }
-        // Google's one app also signs people in.
+        // Google's one app also signs people in and connects Drive.
         assert_eq!(
             app_of(&list, "google")["redirect_uris"],
             json!([
                 "http://localhost:8080/connect/youtube/callback",
-                "http://localhost:8080/auth/google/callback"
+                "http://localhost:8080/auth/google/callback",
+                "http://localhost:8080/connect/drive/callback"
             ])
         );
         c.done().await;
@@ -58857,6 +58858,10 @@ mod admin_console {
         saved.assert_status_ok();
         assert!(!saved.text().contains(key), "a secret is never returned");
         let drive = group_of(&saved.json::<Value>(), "google_drive");
+        assert!(
+            drive["configured"].is_boolean(),
+            "the page is told if Drive is offered"
+        );
         let picker = setting_of(&drive, "google_drive.picker_api_key");
         assert_eq!(
             (picker["has_value"].clone(), picker["value"].clone()),

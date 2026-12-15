@@ -1261,6 +1261,7 @@ fn server_settings(app: &AppState) -> ServerSettings {
                         "billing" => Some(app.site.billing_enabled && app.stripe.configured()),
                         "site" => Some(app.site.turnstile.is_some()),
                         "monitoring" => Some(app.settings.error_tracking().is_some()),
+                        "google_drive" => Some(crate::services::team_drive::offered(app)),
                         _ => None,
                     }
                 },

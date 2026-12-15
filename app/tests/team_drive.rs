@@ -416,6 +416,11 @@ async fn nothing_works_while_the_server_does_not_offer_drive() {
         },
     ] {
         let e = env(setup).await;
+        // The web app learns from the public providers whether to let Google's Picker load.
+        assert_eq!(
+            e.s.get("/auth/providers").await.json::<Value>()["drive"],
+            false
+        );
         let st = e.status(&e.owner).await;
         assert_eq!(
             (
@@ -447,6 +452,10 @@ async fn nothing_works_while_the_server_does_not_offer_drive() {
 #[serial]
 async fn the_team_switch_gates_connecting_and_only_managers_set_it() {
     let e = env(READY).await;
+    assert_eq!(
+        e.s.get("/auth/providers").await.json::<Value>()["drive"],
+        true
+    );
     let st = e.status(&e.owner).await;
     assert_eq!(st["offered"], true);
     assert_eq!(st["enabled"], false, "off by default");
@@ -454,7 +463,7 @@ async fn the_team_switch_gates_connecting_and_only_managers_set_it() {
     // Off: connecting is refused, and so are the picker and a file check.
     let landed = e.connect(&e.owner, "good").await;
     assert!(
-        landed.contains("/app/team") && landed.contains("connect_error=drive_off"),
+        landed.contains("/app/team/drive") && landed.contains("connect_error=drive_off"),
         "{landed}"
     );
     e.get(&e.owner, "/v1/team/media-drive/picker")
@@ -517,7 +526,7 @@ async fn an_account_connects_and_a_member_picks_with_a_short_token_never_the_ref
 
     let landed = e.connect(&e.owner, "good").await;
     assert!(
-        landed.starts_with(&format!("{WEB}/app/team?")) && landed.contains("connected=drive"),
+        landed.starts_with(&format!("{WEB}/app/team/drive?")) && landed.contains("connected=drive"),
         "{landed}"
     );
     let st = e.status(&e.owner).await;

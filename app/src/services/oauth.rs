@@ -35,11 +35,11 @@ pub(crate) fn redirect_uri(app: &AppState, provider: &str) -> String {
 }
 
 /// Where the web app takes a person back to after connecting `provider`: the connections page,
-/// or the team page for Google Drive for media, which belongs to the team and not to a posting
-/// account.
+/// or the Google Drive tab of the team pages for Google Drive for media, which belongs to the team
+/// and not to a posting account.
 fn page_of(provider: &str) -> &'static str {
     if provider == "drive" {
-        "/app/team"
+        "/app/team/drive"
     } else {
         "/app/connections"
     }
