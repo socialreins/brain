@@ -387,6 +387,7 @@ const TABLE_ROUTES: &[(&str, &str)] = &[
     ("POST", "/v1/admin/teams/x/credits"),
     ("PUT", "/v1/admin/settings/signup"),
     ("PUT", "/v1/admin/settings/apps/x"),
+    ("PUT", "/v1/admin/settings/apps/x/flag"),
     ("DELETE", "/v1/admin/settings/apps/x"),
     ("POST", "/v1/admin/admins"),
     ("DELETE", "/v1/admin/admins/x"),

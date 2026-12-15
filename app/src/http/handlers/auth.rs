@@ -190,9 +190,7 @@ async fn send_link(
             "Here is your sign-in link for SocialReins.\n\nSign in to SocialReins:\n\n{url}\n\nIt works once and expires in \
              {LINK_MINUTES} minutes. If you did not ask for it, ignore this email.\n"
         );
-        if let Err(e) = app
-            .mailer
-            .send(&email, "Your sign-in link", text, &app.site.web_url)
+        if let Err(e) = crate::mail::send(&email, "Your sign-in link", text, &app.site.web_url)
             .await
         {
             rate_limit::note(&app.db, crate::mail::SIGNIN_FAILED).await;
@@ -226,15 +224,13 @@ async fn send_no_account_notice(app: &AppState, email: &str) -> Result<(), Strin
          Create an account:\n\n{}/signup\n\nIf this was not you, ignore this email.\n",
         app.site.web_url
     );
-    let sent = app
-        .mailer
-        .send(
-            email,
-            "No SocialReins account for this email",
-            text,
-            &app.site.web_url,
-        )
-        .await;
+    let sent = crate::mail::send(
+        email,
+        "No SocialReins account for this email",
+        text,
+        &app.site.web_url,
+    )
+    .await;
     if let Err(e) = sent {
         rate_limit::note(&app.db, crate::mail::SIGNIN_FAILED).await;
         return Err(format!("mail: {e}"));

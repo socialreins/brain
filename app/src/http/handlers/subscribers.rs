@@ -181,15 +181,13 @@ async fn send_confirmation(app: &AppState, reserved: &[i64], address: &str, secr
         "Confirm that you want to get a newsletter from a page on SocialReins:\n{url}\n\n\
          If you did not sign up, ignore this email.\n"
     );
-    if let Err(e) = app
-        .mailer
-        .send(
-            address,
-            "Confirm your newsletter subscription",
-            text,
-            &app.site.web_url,
-        )
-        .await
+    if let Err(e) = crate::mail::send(
+        address,
+        "Confirm your newsletter subscription",
+        text,
+        &app.site.web_url,
+    )
+    .await
     {
         tracing::error!(error = %e, "newsletter confirmation not sent");
         daily_refund(&app.db, reserved).await;

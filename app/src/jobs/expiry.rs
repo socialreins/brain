@@ -264,8 +264,12 @@ async fn tell_admins(app: &AppState, a: &SocialAccount, level: &str) -> Result<b
     for r in to {
         let email: String = r.try_get("", "email")?;
         match app
-            .mailer
-            .send(&email, &subject, text.clone(), &app.site.web_url)
+            .within(crate::mail::send(
+                &email,
+                &subject,
+                text.clone(),
+                &app.site.web_url,
+            ))
             .await
         {
             Ok(()) => sent = true,

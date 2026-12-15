@@ -1076,11 +1076,7 @@ async fn send_invitation(app: &AppState, t: &InTeam, email: String, role: Role) 
         role.as_str()
     );
     let subject = "You're invited to a team on SocialReins";
-    if let Err(e) = app
-        .mailer
-        .send(&email, subject, text, &app.site.web_url)
-        .await
-    {
+    if let Err(e) = crate::mail::send(&email, subject, text, &app.site.web_url).await {
         tracing::error!(error = %e, "invitation not sent");
         // The link was never delivered, so it should not stay usable.
         let undo = TeamInvitation::query()

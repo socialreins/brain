@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::bluesky::PostError;
-use crate::services::provider_apps::Creds;
+use crate::services::provider_apps::{Creds, Tick};
 
 const AUTH_URL: &str = "https://www.linkedin.com/oauth/v2/authorization";
 const OAUTH_URL: &str = "https://www.linkedin.com/oauth/v2/accessToken";
@@ -18,7 +18,7 @@ const API_URL: &str = "https://api.linkedin.com";
 /// The Marketing API version every `/rest` call pins. A version lives about a year: bump this
 /// before it sunsets.
 pub const API_VERSION: &str = "202610";
-const SCOPES: &str = "openid profile email w_member_social";
+pub(crate) const SCOPES: &str = "openid profile email w_member_social";
 /// Used when LinkedIn leaves `expires_in` out.
 const DEFAULT_EXPIRES_IN: i64 = 60 * 24 * 3600;
 /// Video and document status checks: now, then after 1, 2, ... `POLLS - 1` times `poll_every`.
@@ -49,6 +49,8 @@ pub struct LinkedIn {
     /// `LINKEDIN_COMMUNITY_API=true`: set only once LinkedIn approved the Community Management API
     /// for this app. Off, no LinkedIn comment is read and none is answered (`linkedin_inbox`).
     pub community_api: bool,
+    /// The tick saved in the admin console: it replaces `community_api` while set.
+    community_saved: Tick,
     client: reqwest::Client,
 }
 
@@ -238,6 +240,7 @@ impl LinkedIn {
             api_url: API_URL.into(),
             poll_every: Duration::from_secs(5),
             community_api: false,
+            community_saved: Tick::new(None),
             client,
         })
     }
@@ -245,6 +248,17 @@ impl LinkedIn {
     /// The credentials' cell, shared with `ProviderApps`, which swaps it when an admin saves them.
     pub fn app_cell(&self) -> Creds {
         self.app.clone()
+    }
+
+    /// Whether the app holds the Community Management API: the tick saved in the console, else
+    /// `community_api` (`LINKEDIN_COMMUNITY_API`).
+    pub fn community_api(&self) -> bool {
+        self.community_saved.get().unwrap_or(self.community_api)
+    }
+
+    /// The saved tick's cell, shared with `ProviderApps`.
+    pub fn community_api_cell(&self) -> Tick {
+        self.community_saved.clone()
     }
 
     /// Whether the client id and secret are set, so accounts can be connected.

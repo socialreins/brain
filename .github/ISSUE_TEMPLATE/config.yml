@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability (private)
+    url: https://github.com/socialreins/brain/security/advisories/new
+    about: Never in a public issue. This opens a private report only the maintainers can read.
+  - name: Run SocialReins (install, upgrade, back up)
+    url: https://socialreins.com/docs/self-hosted
+    about: The self-hosting docs. Read these before opening an installation question.
+  - name: A problem with the web app (pages, buttons, layout)
+    url: https://github.com/socialreins/socialreins/issues/new/choose
+    about: brain is the API. Screens and forms live in the socialreins/socialreins repository.

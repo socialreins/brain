@@ -1637,7 +1637,7 @@ pub async fn items(
             }
             counts
         };
-        let mut items = items_json(&app.db, rows, app.connectors.meta.human_agent).await?;
+        let mut items = items_json(&app.db, rows, app.connectors.meta.human_agent()).await?;
         for (item, c) in items.iter_mut().zip(conversations) {
             item.conversation = Some(c);
         }
@@ -1837,7 +1837,7 @@ pub async fn show_item(State(app): State<AppState>, t: InTeam, ItemId(id): ItemI
                 crate::http::task::spawn(
                     async move { meta_inbox::mark_seen(&seen.0, &seen.1).await },
                 );
-                item_json(&app.db, i, app.connectors.meta.human_agent)
+                item_json(&app.db, i, app.connectors.meta.human_agent())
                     .await
                     .map(Some)
             }
@@ -1892,7 +1892,7 @@ pub async fn conversation(
         let has_more = rows.len() as u64 > limit;
         rows.truncate(limit as usize);
         rows.reverse();
-        let items = items_json(&app.db, rows, app.connectors.meta.human_agent).await?;
+        let items = items_json(&app.db, rows, app.connectors.meta.human_agent()).await?;
         Ok::<_, DbErr>(Ok(ConversationPage { items, has_more }))
     };
     match found.await {
@@ -1958,7 +1958,7 @@ pub async fn item_replies(State(app): State<AppState>, t: InTeam, ItemId(id): It
             .await
             .map_err(db_err)?;
         Ok::<_, DbErr>(Some(
-            items_json(&app.db, rows, app.connectors.meta.human_agent).await?,
+            items_json(&app.db, rows, app.connectors.meta.human_agent()).await?,
         ))
     };
     match found.await {
@@ -2121,7 +2121,7 @@ pub async fn change_item(
         }
         txn.commit().await?;
         Ok::<_, DbErr>(Ok(match find_item(&app.db, t.team.id, id).await? {
-            Some(i) => Some(item_json(&app.db, i, app.connectors.meta.human_agent).await?),
+            Some(i) => Some(item_json(&app.db, i, app.connectors.meta.human_agent()).await?),
             None => None,
         }))
     };
@@ -2471,7 +2471,7 @@ pub(crate) async fn reply_now(
         }
     }
     match find_item(&app.db, team_id, id).await {
-        Ok(Some(i)) => match item_json(&app.db, i, app.connectors.meta.human_agent).await {
+        Ok(Some(i)) => match item_json(&app.db, i, app.connectors.meta.human_agent()).await {
             Ok(i) => (StatusCode::CREATED, Json(i)).into_response(),
             Err(e) => internal(e, "inbox item read"),
         },
@@ -2576,7 +2576,7 @@ pub async fn show_reply_job(
     if job.state == "sent" {
         // The item with its reply on it, as the reply route answers, so the web app needs no second read.
         match find_item(&app.db, t.team.id, job.inbox_item_id).await {
-            Ok(Some(i)) => match item_json(&app.db, i, app.connectors.meta.human_agent).await {
+            Ok(Some(i)) => match item_json(&app.db, i, app.connectors.meta.human_agent()).await {
                 Ok(i) => job.item = Some(i),
                 Err(e) => return internal(e, "inbox item read"),
             },
@@ -2659,7 +2659,7 @@ pub async fn settle_item_gone(
         return internal(e, "inbox item gone");
     }
     match find_item(&app.db, t.team.id, id).await {
-        Ok(Some(i)) => match item_json(&app.db, i, app.connectors.meta.human_agent).await {
+        Ok(Some(i)) => match item_json(&app.db, i, app.connectors.meta.human_agent()).await {
             Ok(i) => Json(i).into_response(),
             Err(e) => internal(e, "inbox item read"),
         },
@@ -2746,7 +2746,7 @@ pub async fn moderate_item(
         Err(e) => return internal(e, "inbox moderation"),
     }
     match find_item(&app.db, t.team.id, id).await {
-        Ok(Some(i)) => match item_json(&app.db, i, app.connectors.meta.human_agent).await {
+        Ok(Some(i)) => match item_json(&app.db, i, app.connectors.meta.human_agent()).await {
             Ok(i) => Json(i).into_response(),
             Err(e) => internal(e, "inbox item read"),
         },
@@ -2808,7 +2808,7 @@ pub async fn react_item(
         Err(e) => return internal(e, "inbox reaction"),
     }
     match find_item(&app.db, t.team.id, id).await {
-        Ok(Some(i)) => match item_json(&app.db, i, app.connectors.meta.human_agent).await {
+        Ok(Some(i)) => match item_json(&app.db, i, app.connectors.meta.human_agent()).await {
             Ok(i) => Json(i).into_response(),
             Err(e) => internal(e, "inbox item read"),
         },

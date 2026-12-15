@@ -93,6 +93,8 @@ pub async fn run(url: &str, adopted: &DatabaseConnection) -> Result<(), DbErr> {
         // Not `production`, whose `migrate` asks to be confirmed.
         .with_env("APP_ENV", "local")
         .with_migrations(migrations())
+        // The application's mail configuration names brain's driver; no migration sends mail.
+        .with_services(|app| crate::mail::provider(app, &crate::mail::Mailer::Log))
         .try_create()
         .map_err(|e| DbErr::Custom(e.to_string()))?;
     let done = app

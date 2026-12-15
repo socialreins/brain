@@ -46,9 +46,7 @@ pub async fn send(app: Inject<AppState>, ClientIp(ip): ClientIp, req: Request) -
         message.name, message.email, message.message
     );
     let subject = format!("Contact form: {}", message.name);
-    let sent = app
-        .mailer
-        .send_reply_to(&to, Some(&message.email), &subject, text);
+    let sent = crate::mail::send_reply_to(&to, Some(&message.email), &subject, text);
     if let Err(e) = sent.await {
         tracing::error!(error = %e, "contact message not sent");
         return error(StatusCode::INTERNAL_SERVER_ERROR, "internal").into_response();

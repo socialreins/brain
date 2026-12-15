@@ -12370,9 +12370,10 @@ mod teams {
                     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                     let url = format!("http://{}/emails", listener.local_addr().unwrap());
                     tokio::spawn(async move { axum::serve(listener, app).await });
-                    let mut state = state.clone();
-                    state.mailer =
-                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap();
+                    let state = state.clone();
+                    state.mailer.swap(
+                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap(),
+                    );
                     (state, seen)
                 }
 
@@ -12540,9 +12541,10 @@ mod teams {
                     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                     let url = format!("http://{}/emails", listener.local_addr().unwrap());
                     tokio::spawn(async move { axum::serve(listener, app).await });
-                    let mut state = state.clone();
-                    state.mailer =
-                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap();
+                    let state = state.clone();
+                    state.mailer.swap(
+                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap(),
+                    );
                     let (cookie, team_id, _) = owner_with_account(&s, &db).await;
                     let set = default_set(&db, &team_id).await.to_string();
                     exec(
@@ -14975,9 +14977,10 @@ mod teams {
                     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                     let url = format!("http://{}/emails", listener.local_addr().unwrap());
                     tokio::spawn(async move { axum::serve(listener, app).await });
-                    let mut state = state.clone();
-                    state.mailer =
-                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap();
+                    let state = state.clone();
+                    state.mailer.swap(
+                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap(),
+                    );
                     let t = team(&s, &db, true).await;
                     let res = create(&s, &t.member, input(&t.set, "waits", Some(&soon()))).await;
                     assert_eq!(res.status_code(), 201, "{}", res.text());
@@ -18256,9 +18259,10 @@ mod teams {
                     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                     let url = format!("http://{}/emails", listener.local_addr().unwrap());
                     tokio::spawn(async move { axum::serve(listener, app).await });
-                    let mut state = state.clone();
-                    state.mailer =
-                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap();
+                    let state = state.clone();
+                    state.mailer.swap(
+                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap(),
+                    );
                     (state, seen)
                 }
 
@@ -18309,13 +18313,15 @@ mod teams {
                     let account = linkedin_account(&db, &team_id).await.id;
                     set_token(&db, account, "lin", 3).await;
                     // The mail service is down: nothing went out, so the claim is released.
-                    let mut broken = state.clone();
-                    broken.mailer = app::mail::Mailer::resend_at(
-                        "http://127.0.0.1:9/emails",
-                        "k",
-                        "b@example.com",
-                    )
-                    .unwrap();
+                    let broken = state.clone();
+                    broken.mailer.swap(
+                        app::mail::Mailer::resend_at(
+                            "http://127.0.0.1:9/emails",
+                            "k",
+                            "b@example.com",
+                        )
+                        .unwrap(),
+                    );
                     app::jobs::expiry::notify(&broken).await.unwrap();
                     let row = linkedin_account(&db, &team_id).await;
                     assert!(row.meta.get("expiry_notice").is_none(), "{}", row.meta);
@@ -40131,9 +40137,10 @@ mod teams {
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let url = format!("http://{}/emails", listener.local_addr().unwrap());
                 tokio::spawn(async move { axum::serve(listener, app).await });
-                let mut state = state.clone();
-                state.mailer =
-                    app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap();
+                let state = state.clone();
+                state
+                    .mailer
+                    .swap(app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap());
                 (state, seen)
             }
 
@@ -40335,9 +40342,9 @@ mod teams {
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let url = format!("http://{}/emails", listener.local_addr().unwrap());
                 tokio::spawn(async move { axum::serve(listener, app).await });
-                let mut down = state.clone();
-                down.mailer =
-                    app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap();
+                let down = state.clone();
+                down.mailer
+                    .swap(app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap());
                 let (cookie, team, _code, account) = owner(&s, &db).await;
                 let (_, member) = joined(&s, &db, &team, "member").await;
                 quiet(&db).await;
@@ -49591,9 +49598,10 @@ mod teams {
                     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                     let url = format!("http://{}/emails", listener.local_addr().unwrap());
                     tokio::spawn(async move { axum::serve(listener, app).await });
-                    let mut state = state.clone();
-                    state.mailer =
-                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap();
+                    let state = state.clone();
+                    state.mailer.swap(
+                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap(),
+                    );
                     (state, seen)
                 }
 
@@ -49795,9 +49803,10 @@ mod teams {
                     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                     let url = format!("http://{}/emails", listener.local_addr().unwrap());
                     tokio::spawn(async move { axum::serve(listener, app).await });
-                    let mut state = state.clone();
-                    state.mailer =
-                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap();
+                    let state = state.clone();
+                    state.mailer.swap(
+                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap(),
+                    );
                     let (cookie, team, code) = owner(&s, &db).await;
                     let (_, member_id) = joined(&s, &db, &team, "member").await;
                     quiet(&db).await;
@@ -50078,9 +50087,10 @@ mod teams {
                     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                     let url = format!("http://{}/emails", listener.local_addr().unwrap());
                     tokio::spawn(async move { axum::serve(listener, app).await });
-                    let mut state = state.clone();
-                    state.mailer =
-                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap();
+                    let state = state.clone();
+                    state.mailer.swap(
+                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap(),
+                    );
                     let (cookie, team, code) = owner(&s, &db).await;
                     let (_, member_id) = joined(&s, &db, &team, "member").await;
                     fresh_digests(&db).await;
@@ -56304,6 +56314,7 @@ mod admin_console {
             (Method::PUT, "/v1/admin/settings/signup".to_owned()),
             (Method::GET, "/v1/admin/settings/apps".to_owned()),
             (Method::PUT, "/v1/admin/settings/apps/x".to_owned()),
+            (Method::PUT, "/v1/admin/settings/apps/meta/flag".to_owned()),
             (Method::DELETE, "/v1/admin/settings/apps/x".to_owned()),
             (Method::GET, "/v1/admin/server-settings".to_owned()),
             (Method::PUT, "/v1/admin/server-settings".to_owned()),
@@ -57558,11 +57569,23 @@ mod admin_console {
             meta["redirect_uri"],
             "http://localhost:8080/connect/meta/callback"
         );
+        // Facebook and Instagram comments and messages arrive only through the webhook, so the
+        // token is required there; Threads polls without it.
+        let meta_token = &meta["extra"][0];
+        assert_eq!(meta_token["name"], "webhook_verify_token");
+        assert_eq!(meta_token["label"], "Webhook verify token");
         assert_eq!(
-            meta["extra"],
-            json!([{"name": "webhook_verify_token",
-                    "label": "Webhook verify token (optional)", "set": false, "masked": null}])
+            (meta_token["set"].clone(), meta_token["masked"].clone()),
+            (json!(false), Value::Null)
         );
+        assert_eq!(
+            (meta_token["required"].clone(), meta_token["in_use"].clone()),
+            (json!(true), json!(false))
+        );
+        assert!(meta_token["help"].as_str().unwrap().contains("Inbox"));
+        let threads_token = &app_of(&list, "threads")["extra"][0];
+        assert_eq!(threads_token["label"], "Webhook verify token (optional)");
+        assert_eq!(threads_token["required"], false);
         assert_eq!(x["extra"], json!([]));
         for p in list.as_array().unwrap() {
             let docs = p["docs_url"].as_str().unwrap();
@@ -57576,6 +57599,161 @@ mod admin_console {
                 "http://localhost:8080/connect/youtube/callback",
                 "http://localhost:8080/auth/google/callback"
             ])
+        );
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn social_apps_say_where_to_paste_what_to_ask_for_and_what_review_means() {
+        let c = console(|c| c.meta.webhook_token = Some("env-token".into())).await;
+        let admin = c.admin().await;
+        let list = c.get(APPS, &admin).await;
+        let meta = app_of(&list, "meta");
+        assert_eq!(
+            meta["webhook_uris"],
+            json!(["http://localhost:8080/webhooks/meta"])
+        );
+        assert_eq!(
+            app_of(&list, "threads")["webhook_uris"],
+            json!(["http://localhost:8080/webhooks/threads"])
+        );
+        for p in ["linkedin", "x", "tiktok", "pinterest", "google"] {
+            assert_eq!(app_of(&list, p)["webhook_uris"], json!([]), "{p}");
+        }
+        let scopes = |p: &str| -> Vec<String> {
+            app_of(&list, p)["scopes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s.as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert!(scopes("meta").contains(&"pages_messaging".to_owned()));
+        assert!(scopes("threads").contains(&"threads_manage_replies".to_owned()));
+        assert_eq!(
+            scopes("linkedin"),
+            ["openid", "profile", "email", "w_member_social"]
+        );
+        for p in list.as_array().unwrap() {
+            let name = p["provider"].as_str().unwrap();
+            assert!(!scopes(name).is_empty(), "{name} lists its permissions");
+            let notes = p["notes"].as_array().unwrap();
+            assert!(!notes.is_empty(), "{name} says what review means");
+            assert!(!p.to_string().contains('\u{2014}'), "no em dash in {name}");
+        }
+        // The Meta note names the review that stands between the app and anyone without a role.
+        let notes = meta["notes"].to_string();
+        assert!(
+            notes.contains("App Review") && notes.contains("Live mode"),
+            "{notes}"
+        );
+        // A token from the server's settings counts as in use, but is not shown or "set" here.
+        assert_eq!(
+            (
+                meta["extra"][0]["in_use"].clone(),
+                meta["extra"][0]["set"].clone()
+            ),
+            (json!(true), json!(false))
+        );
+        assert!(!list.to_string().contains("env-token"));
+        // Saving the app without the token is allowed: the app comes first, the token after.
+        let saved = save(
+            &c,
+            &admin,
+            "meta",
+            json!({"client_id": "mid", "client_secret": SECRET}),
+        )
+        .await;
+        saved.assert_status_ok();
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn an_approval_tick_is_saved_and_applies_at_once_over_the_environment() {
+        let c = console(|c| c.meta.human_agent = true).await;
+        let admin = c.admin().await;
+        let flag = |p: &str| format!("{APPS}/{p}/flag");
+        let tick = |p: &str, on: bool| {
+            c.req(Method::PUT, &flag(p), &admin)
+                .json(&json!({ "enabled": on }))
+        };
+        let list = c.get(APPS, &admin).await;
+        let meta = &app_of(&list, "meta")["flag"];
+        assert_eq!(
+            (meta["on"].clone(), meta["source"].clone()),
+            (json!(true), json!("env")),
+            "{meta}"
+        );
+        let linkedin = &app_of(&list, "linkedin")["flag"];
+        assert_eq!(
+            (linkedin["on"].clone(), linkedin["source"].clone()),
+            (json!(false), json!("none"))
+        );
+        for p in ["threads", "x", "tiktok", "pinterest", "google"] {
+            assert_eq!(app_of(&list, p)["flag"], Value::Null, "{p} has no tick");
+        }
+
+        // Unticking replaces what the environment says, with no restart and no app saved.
+        let res = tick("meta", false).await;
+        res.assert_status_ok();
+        assert_no_store(&res);
+        let body = res.json::<Value>();
+        assert_eq!(
+            (body["flag"]["on"].clone(), body["flag"]["source"].clone()),
+            (json!(false), json!("saved"))
+        );
+        assert_eq!(body["source"], "none", "ticking saves no app");
+        let res = tick("linkedin", true).await;
+        res.assert_status_ok();
+        assert_eq!(res.json::<Value>()["flag"]["on"], true);
+        let list = c.get(APPS, &admin).await;
+        assert_eq!(app_of(&list, "meta")["flag"]["on"], false);
+        assert_eq!(app_of(&list, "linkedin")["flag"]["source"], "saved");
+
+        // Another replica follows at its next refresh, from the same database.
+        let mut config = Config::from_env().unwrap();
+        config.meta.human_agent = true;
+        let other = AppState::new(c.db.clone(), &config);
+        assert!(other.connectors.meta.human_agent());
+        assert!(!other.connectors.linkedin.community_api());
+        other
+            .connectors
+            .provider_apps
+            .load(&other.db)
+            .await
+            .unwrap();
+        assert!(
+            !other.connectors.meta.human_agent(),
+            "saved off beats env on"
+        );
+        assert!(other.connectors.linkedin.community_api());
+        assert!(
+            !other.connectors.facebook.0.human_agent(),
+            "the publishers share it"
+        );
+
+        // Not a network with a tick, not a network at all.
+        for p in ["x", "google", "myspace", "bluesky"] {
+            let res = tick(p, true).await;
+            assert_eq!(error_of(&res), (404, "not_found".into()), "{p}");
+        }
+        let bad = c
+            .req(Method::PUT, &flag("meta"), &admin)
+            .json(&json!({"enabled": "yes"}))
+            .await;
+        assert_eq!(bad.status_code(), 422, "{}", bad.text());
+        // A sign-in older than 10 minutes asks again.
+        c.sql("UPDATE sessions SET created_at = now() - interval '11 minutes'")
+            .await;
+        assert_eq!(
+            error_of(&tick("meta", true).await),
+            (403, "reauth_required".into())
+        );
+        assert_eq!(
+            app_of(&c.get(APPS, &admin).await, "meta")["flag"]["on"],
+            false
         );
         c.done().await;
     }
@@ -59980,6 +60158,7 @@ mod admin_console {
             ("/admin/settings/signup", "put"),
             ("/admin/settings/apps", "get"),
             ("/admin/settings/apps/{provider}", "put"),
+            ("/admin/settings/apps/{provider}/flag", "put"),
             ("/admin/settings/apps/{provider}", "delete"),
             ("/admin/server-settings", "get"),
             ("/admin/server-settings", "put"),

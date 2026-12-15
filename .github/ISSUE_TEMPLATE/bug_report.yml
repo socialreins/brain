@@ -1,0 +1,72 @@
+name: Bug report
+description: The API, a worker or a network connection does not do what it should
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Security problem? Do not file it here: use [private reporting](https://github.com/socialreins/brain/security/advisories/new).
+        A problem on a screen of the web app belongs in [socialreins/socialreins](https://github.com/socialreins/socialreins/issues/new/choose).
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: A request (with the secrets removed), or the clicks, that shows it.
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: "`GET /version` on your brain, or the image tag (`v0.4.1`, `main`)."
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where it runs
+      options:
+        - Self-hosted with Docker Compose
+        - Self-hosted on Railway
+        - Self-hosted another way
+        - Running from source (cargo run)
+        - socialreins.com
+    validations:
+      required: true
+  - type: dropdown
+    id: network
+    attributes:
+      label: Network involved
+      multiple: true
+      options:
+        - Facebook Pages
+        - Instagram
+        - Threads
+        - LinkedIn
+        - Bluesky
+        - X
+        - TikTok
+        - YouTube
+        - Pinterest
+        - Mastodon
+        - Telegram
+        - REST API
+        - MCP server
+        - None of these
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or error messages
+      description: Remove any tokens, passwords, keys and personal data first.
+      render: text
