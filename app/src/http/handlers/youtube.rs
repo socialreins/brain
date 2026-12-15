@@ -59,7 +59,7 @@ pub async fn fresh_token(app: &AppState, account: &SocialAccount) -> Result<Stri
         return Ok(token.clone());
     }
     let Some(refresh) = unseal(app, account) else {
-        return Err(PostError::Reconnect);
+        return Err(crate::services::publish::unopened_refresh(&account.meta));
     };
     let token = app.connectors.youtube.refresh(&refresh).await?;
     let stmt = Statement::from_sql_and_values(

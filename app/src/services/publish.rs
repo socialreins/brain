@@ -1384,10 +1384,26 @@ const COMMENT_CUT_OFF: &str =
     "Not posted: publishing stopped before the first comment went out, and it is not retried.";
 const STUCK: &str = "Unknown, check the account: publishing stopped midway and it may have posted.";
 
+/// What a target says when this install cannot open a saved login: ours failing (the wrong
+/// `ENCRYPTION_KEY`, or a damaged row), not the platform refusing the account. Never a reconnect, and
+/// the account is left as it is, so with the right key back it publishes again.
+pub const UNREADABLE_LOGIN: &str = "cannot open the saved login (wrong ENCRYPTION_KEY?)";
+
+/// Why a saved refresh token gave nothing: one that is saved and does not open is ours failing
+/// (`UNREADABLE_LOGIN`), one that was never saved is an account that must connect again.
+pub(crate) fn unopened_refresh(meta: &serde_json::Value) -> PublishError {
+    if meta["refresh_token"].is_string() {
+        PublishError::Failed(UNREADABLE_LOGIN.into())
+    } else {
+        PublishError::Reconnect
+    }
+}
+
 /// The token to call the platform with. YouTube's lasts an hour, X's two and TikTok's a day, so
 /// they are renewed first when near their end (`http::handlers::youtube::fresh_token`,
-/// `http::handlers::x::fresh_token`, `http::handlers::tiktok::fresh_token`); the others use the stored secret as it is, and an unreadable one is a
-/// reconnect.
+/// `http::handlers::x::fresh_token`, `http::handlers::tiktok::fresh_token`); the others use the
+/// stored secret as it is. A secret this install cannot open is `UNREADABLE_LOGIN` and flags nothing:
+/// only the platform refusing a token that opened is a reconnect.
 pub(crate) async fn credential(
     app: &AppState,
     account: &SocialAccount,
@@ -1432,7 +1448,7 @@ async fn read_credential(app: &AppState, account: &SocialAccount) -> Result<Stri
     app.cipher
         .decrypt(&account.access_token)
         .and_then(|b| String::from_utf8(b).ok())
-        .ok_or(PublishError::Reconnect)
+        .ok_or_else(|| PublishError::Failed(UNREADABLE_LOGIN.into()))
 }
 
 fn sql(sql: &str, values: Vec<Value>) -> Statement {

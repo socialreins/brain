@@ -76,6 +76,10 @@ pub struct Config {
     /// `TRUST_PROXY=true` only behind a proxy that sets `X-Forwarded-For` (Railway). Off by
     /// default: a client could otherwise spoof the header to dodge the rate limit.
     pub trust_proxy: bool,
+    /// `ACCEPT_NEW_ENCRYPTION_KEY=true`: start on an `ENCRYPTION_KEY` that is not the one that sealed
+    /// the database (the original is lost), instead of refusing (`services::key_check`). Every saved
+    /// login then has to be connected again; take it out of the environment after that start.
+    pub accept_new_encryption_key: bool,
     /// `TERMS_REQUIRED` (default `true`): ask each person to accept the Terms of Service and Privacy
     /// Policy before using the app. A private self-host sets `false`: the text is the hosted
     /// service's, so brain then leaves `terms` out of the person's record and the web app lets them in.
@@ -312,6 +316,7 @@ impl Config {
             app_version: var("APP_VERSION").unwrap_or_else(|| "dev".into()),
             update_url: crate::services::updates::URL.into(),
             trust_proxy: flag("TRUST_PROXY")?,
+            accept_new_encryption_key: flag("ACCEPT_NEW_ENCRYPTION_KEY")?,
             terms_required: match var("TERMS_REQUIRED").as_deref() {
                 None | Some("true") => true,
                 Some("false") => false,

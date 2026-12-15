@@ -4,7 +4,7 @@ use axum::Router;
 
 use crate::{config::Config, connect_when_ready, mail, state::AppState};
 
-use crate::services::error_tracking;
+use crate::services::{error_tracking, key_check};
 
 use crate::services::publish;
 
@@ -65,6 +65,20 @@ where
     let config = Config::from_env()?;
     // Wait for Postgres instead of dying: a restart loop on a down database only fills the logs.
     let db = connect_when_ready(&config, Duration::from_secs(300), Duration::from_secs(5)).await?;
+    // Before anything is read with the key or written with it: a key that is not the one that sealed
+    // this database stops brain here, with nothing changed.
+    match key_check::verify(&db, &config.cipher, config.accept_new_encryption_key).await? {
+        key_check::Outcome::Replaced => tracing::warn!(
+            "ACCEPT_NEW_ENCRYPTION_KEY: this ENCRYPTION_KEY is not the one that sealed the saved logins and \
+             settings, which stay unreadable: connect each account again and save the settings again. \
+             Remove the variable now"
+        ),
+        _ if config.accept_new_encryption_key => tracing::warn!(
+            "ACCEPT_NEW_ENCRYPTION_KEY is set but the key matches: remove the variable, so a wrong key is \
+             refused again"
+        ),
+        _ => {}
+    }
     if config.review_login_token.is_none() {
         crate::http::handlers::review_login::close(&db).await?;
     }

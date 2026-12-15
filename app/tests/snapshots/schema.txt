@@ -383,6 +383,9 @@ column kept_pictures.next_try_at timestamptz null=YES default=
 column kept_pictures.remote_id text null=NO default=
 column kept_pictures.social_account_id uuid null=NO default=
 column kept_pictures.url text null=YES default=
+column key_check.created_at timestamptz null=NO default=now()
+column key_check.id bool null=NO default=true
+column key_check.sealed bytea null=NO default=
 column labels.color text null=NO default=
 column labels.created_at timestamptz null=NO default=now()
 column labels.id uuid null=NO default=
@@ -1126,6 +1129,8 @@ constraint inboxes inboxes_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(i
 constraint kept_pictures kept_pictures_kind_check CHECK ((kind = ANY (ARRAY['post'::text, 'avatar'::text])))
 constraint kept_pictures kept_pictures_pkey PRIMARY KEY (social_account_id, kind, remote_id)
 constraint kept_pictures kept_pictures_social_account_id_fkey FOREIGN KEY (social_account_id) REFERENCES social_accounts(id) ON DELETE CASCADE
+constraint key_check key_check_id_check CHECK (id)
+constraint key_check key_check_pkey PRIMARY KEY (id)
 constraint labels labels_id_team_id_key UNIQUE (id, team_id)
 constraint labels labels_pkey PRIMARY KEY (id)
 constraint labels labels_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
@@ -1501,6 +1506,7 @@ index inboxes CREATE UNIQUE INDEX inboxes_one_all_idx ON public.inboxes USING bt
 index inboxes CREATE UNIQUE INDEX inboxes_pkey ON public.inboxes USING btree (id)
 index kept_pictures CREATE INDEX kept_pictures_name_idx ON public.kept_pictures USING btree (name) WHERE (name IS NOT NULL)
 index kept_pictures CREATE UNIQUE INDEX kept_pictures_pkey ON public.kept_pictures USING btree (social_account_id, kind, remote_id)
+index key_check CREATE UNIQUE INDEX key_check_pkey ON public.key_check USING btree (id)
 index labels CREATE UNIQUE INDEX labels_id_team_id_key ON public.labels USING btree (id, team_id)
 index labels CREATE UNIQUE INDEX labels_pkey ON public.labels USING btree (id)
 index labels CREATE UNIQUE INDEX labels_team_name_idx ON public.labels USING btree (team_id, lower(name))

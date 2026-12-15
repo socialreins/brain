@@ -108,7 +108,7 @@ async fn renew(app: &AppState, id: Uuid, within: Duration) -> Result<(String, bo
         .and_then(|b| app.cipher.decrypt(&b))
         .and_then(|b| String::from_utf8(b).ok())
     else {
-        return Err(PostError::Reconnect);
+        return Err(crate::services::publish::unopened_refresh(&meta));
     };
     let token = app.connectors.pinterest.refresh(&refresh).await?;
     let next = token.refresh_token.clone().unwrap_or(refresh);

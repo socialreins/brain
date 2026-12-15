@@ -94,7 +94,7 @@ pub async fn fresh_token(app: &AppState, account: &SocialAccount) -> Result<Stri
         .and_then(|b| app.cipher.decrypt(&b))
         .and_then(|b| String::from_utf8(b).ok())
     else {
-        return Err(PostError::Reconnect);
+        return Err(crate::services::publish::unopened_refresh(&meta));
     };
     let token = app.connectors.tiktok.refresh(&refresh).await?;
     let next = token.refresh_token.clone().unwrap_or(refresh);

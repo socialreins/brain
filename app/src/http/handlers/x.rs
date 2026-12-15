@@ -266,7 +266,7 @@ async fn renew(app: &AppState, id: Uuid, within: Duration) -> Result<(String, bo
         .and_then(|s| unseal_str(app, s));
     let refreshed = match &current {
         Some(old) => app.connectors.x.refresh(old).await,
-        None => Err(PostError::Reconnect),
+        None => Err(crate::services::publish::unopened_refresh(&meta)),
     };
     let known = meta.get("long_posts").cloned();
     let meta_plan = meta.get("plan").cloned();

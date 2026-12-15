@@ -8275,6 +8275,64 @@ mod teams {
                 assert_eq!(p["targets"][0]["error"], publish::RECONNECT);
             }
 
+            /// A login this install cannot open (the key is not the one that sealed it) is our
+            /// storage failing, not the platform refusing the account: the post says so, the account
+            /// is not flagged, and with the right key back the same account publishes.
+            #[tokio::test]
+            #[serial]
+            async fn a_login_that_cannot_be_opened_fails_the_post_and_leaves_the_account_alone() {
+                let (s, db, state) = on_mock().await;
+                let (cookie, team_id, account) = owner_with_account(&s, &db).await;
+                let set = default_set(&db, &team_id).await.to_string();
+                let seal = |c: socialreins_core::crypto::Cipher| {
+                    let row = social_accounts::ActiveModel {
+                        id: Set(account.parse().unwrap()),
+                        access_token: Set(c.encrypt(APP_PASSWORD.as_bytes())),
+                        ..Default::default()
+                    };
+                    async move {
+                        social_accounts::Entity::update(row)
+                            .exec(&crate::entities::fx().await)
+                            .await
+                            .unwrap();
+                    }
+                };
+                let flagged = || async {
+                    let row = db
+                        .query_one_raw(Statement::from_sql_and_values(
+                            DbBackend::Postgres,
+                            "SELECT (meta ? 'reconnect') AS flagged FROM social_accounts WHERE id = $1",
+                            [account.parse::<uuid::Uuid>().unwrap().into()],
+                        ))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    row.try_get::<bool>("", "flagged").unwrap()
+                };
+
+                let other = socialreins_core::crypto::Cipher::from_base64(
+                    "HwAeAB0AHAAbABoAGQAYABcAFgAVABQAEwASABEAEAA=",
+                )
+                .unwrap();
+                seal(other).await;
+                let id = id_of(&create(&s, &cookie, input(&set, "locked", Some(&past()))).await);
+                publish::tick(&state).await.unwrap();
+                let p = get_post(&s, &cookie, &id).await;
+                assert_eq!(p["status"], "failed", "{p}");
+                assert_eq!(
+                    p["targets"][0]["error"],
+                    "cannot open the saved login (wrong ENCRYPTION_KEY?)"
+                );
+                assert!(!flagged().await, "the account is not asked to reconnect");
+
+                // The right key is back: the very same account publishes, no reconnect needed.
+                seal(cipher()).await;
+                let id = id_of(&create(&s, &cookie, input(&set, "unlocked", Some(&past()))).await);
+                publish::tick(&state).await.unwrap();
+                assert_eq!(get_post(&s, &cookie, &id).await["status"], "published");
+                assert!(!flagged().await);
+            }
+
             #[tokio::test]
             #[serial]
             async fn a_retry_of_media_that_can_never_publish_is_refused() {
