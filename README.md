@@ -2,7 +2,7 @@
 
 <h1 align="center">brain</h1>
 
-**brain is the API server of [SocialReins](https://socialreins.com)**, an open-source (AGPL-3.0), self-hosted social media manager for teams: one post scheduled to Facebook, Instagram, Threads, LinkedIn, Bluesky, X, TikTok, YouTube, Pinterest and Mastodon, with approvals, an inbox for comments and messages, and automations. It is written in Rust (Axum, SeaORM) and needs only Postgres.
+**brain is the API server of [SocialReins](https://socialreins.com)**, an open-source (AGPL-3.0), self-hosted social media manager for teams: one post scheduled to Facebook, Instagram, Threads, LinkedIn, Bluesky, X, TikTok, YouTube, Pinterest and Mastodon, with approvals, an inbox for comments and messages, and automations. It is written in Rust (Laravel Rust, on Axum) and needs only Postgres.
 
 **To run SocialReins, you want the [main repo](https://github.com/socialreins/socialreins), not this one.** Its [Quick start](https://github.com/socialreins/socialreins#run-it-in-5-minutes) starts Postgres, brain and the web app with Docker in a few minutes. The main repo includes this repo as the git submodule `brain/`, pinned to the commit it was released with; this repo is where brain itself is developed. The images are `ghcr.io/socialreins/brain` (`linux/amd64`, `linux/arm64`).
 
@@ -12,7 +12,7 @@ brain is the whole backend: sign-in (email link, passkey, Google), teams and inv
 
 ## Stack
 
-Rust, [Axum](https://github.com/tokio-rs/axum) 0.8, [SeaORM](https://www.sea-ql.org/SeaORM/) 2
+Rust, [Laravel Rust](https://crates.io/crates/laravel-rust) 0.3 (on [Axum](https://github.com/tokio-rs/axum) 0.8)
 on Postgres, OpenAPI docs generated with [utoipa](https://github.com/juhaku/utoipa).
 
 ```

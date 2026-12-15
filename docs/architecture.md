@@ -1,6 +1,6 @@
 # How brain is organised
 
-A map for contributors. It describes the stable top-level structure; the code is still being moved, area by area, into the folder layout of [Laravel Rust](https://crates.io/crates/laravel-rust) (routes, controllers, models, services, console, jobs), and a move never changes behaviour (three snapshots prove it, see "Tests"). So expect file names inside an area to change, and trust the folder names here.
+A map for contributors. brain is written in the folder layout of [Laravel Rust](https://crates.io/crates/laravel-rust) (routes, handlers, requests, resources, models, services, mail, jobs, console, config, providers). Three snapshots pin the routes, the API document and the schema (see "Tests"), so a change that alters one is a change you meant to make.
 
 ## Where brain fits
 
