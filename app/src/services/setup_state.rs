@@ -88,7 +88,15 @@ mod tests {
 
     #[test]
     fn only_step_shaped_ids_are_accepted() {
-        for bad in ["", "Email", "a b", "a,b", "a\n", "é", &"a".repeat(MAX_ID + 1)] {
+        for bad in [
+            "",
+            "Email",
+            "a b",
+            "a,b",
+            "a\n",
+            "é",
+            &"a".repeat(MAX_ID + 1),
+        ] {
             assert_eq!(clean(&ids(&["ok", bad])), None, "{bad:?}");
         }
         assert!(clean(&ids(&["a-b_c9", &"a".repeat(MAX_ID)])).is_some());

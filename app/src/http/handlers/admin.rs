@@ -23,8 +23,8 @@ use crate::http::handlers::auth::{internal, signup_rules, Body, CurrentUser, Fro
 use crate::http::handlers::waitlist::{error, is_admin, like, Reply};
 use crate::http::requests::admin::{
     CompPlan, DisableShortLink, HideWall, InviteBody, InviteQuery, ListQuery, NewAdmin, NewAppFlag,
-    NewCredits, NewServerSettings, NewSetupState, NewSignupSettings, NewSocialApp, NewStorageBudget,
-    TakeDown, TestMail,
+    NewCredits, NewServerSettings, NewSetupState, NewSignupSettings, NewSocialApp,
+    NewStorageBudget, TakeDown, TestMail,
 };
 use crate::http::resources::admin::{
     AccountTotals, AdminEntry, AdminList, AdminShortLink, AdminTeam, AdminTeams, AdminUser,
@@ -37,9 +37,9 @@ use crate::http::resources::waitlist::{AdminSignup, Error};
 use crate::services::admins::{RemoveError, Source};
 use crate::services::error_tracking;
 use crate::services::provider_apps::{Input, SaveError, Status};
-use crate::services::setup_state as setup;
 use crate::services::rate_limit::{daily_refund, daily_reserve};
 use crate::services::settings::{self, SaveError as SettingsError};
+use crate::services::setup_state as setup;
 use crate::{
     config::signup_entry,
     models::{db_err, WaitlistSignup},
