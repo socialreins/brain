@@ -56522,7 +56522,7 @@ mod admin_console {
         assert_eq!(app::services::updates::check(&other).await, Ok(false));
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         // A day later it asks again.
-        c.sql("UPDATE app_settings SET value = 'v0.4.2|2020-01-01T00:00:00+00:00' WHERE key = 'updates.latest'").await;
+        c.sql("UPDATE app_settings SET value = '2020-01-01T00:00:00+00:00' WHERE key = 'updates.attempt'").await;
         assert_eq!(app::services::updates::check(&other).await, Ok(true));
         assert_eq!(hits.load(Ordering::SeqCst), 2);
 
@@ -56531,7 +56531,7 @@ mod admin_console {
             .await
             .assert_status_ok();
         other.settings.load(&other.db).await.unwrap();
-        c.sql("UPDATE app_settings SET value = 'v0.4.2|2020-01-01T00:00:00+00:00' WHERE key = 'updates.latest'").await;
+        c.sql("UPDATE app_settings SET value = '2020-01-01T00:00:00+00:00' WHERE key = 'updates.attempt'").await;
         assert_eq!(app::services::updates::check(&other).await, Ok(false));
         assert_eq!(hits.load(Ordering::SeqCst), 2);
         let running = c.get("/v1/admin/overview", &admin).await["running"].clone();
@@ -56554,7 +56554,7 @@ mod admin_console {
             (json!({"message": "rate limited"}), 403),
             (json!({}), 200),
         ] {
-            let (url, _) = github(answer, status).await;
+            let (url, hits) = github(answer, status).await;
             let c = console(|c| {
                 c.app_version = "v0.4.1".into();
                 c.update_url = url.clone();
@@ -56570,6 +56570,17 @@ mod admin_console {
             other.settings.load(&other.db).await.unwrap();
             assert!(
                 app::services::updates::check(&other).await.is_err(),
+                "{status}"
+            );
+            // A bad answer is not asked for again the same day: the next round does nothing.
+            assert_eq!(
+                app::services::updates::check(&other).await,
+                Ok(false),
+                "{status}"
+            );
+            assert_eq!(
+                hits.load(std::sync::atomic::Ordering::SeqCst),
+                1,
                 "{status}"
             );
             let running = c.get("/v1/admin/overview", &admin).await["running"].clone();

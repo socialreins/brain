@@ -14,6 +14,9 @@ pub const URL: &str = "https://api.github.com/repos/socialreins/socialreins/rele
 /// The newest release tag and when it was read, kept in `app_settings` so every replica shares the
 /// day's one request.
 const KEY: &str = "updates.latest";
+/// When the address was last asked, answered or not: a failed answer is not asked for again
+/// before the day is out either.
+const ATTEMPT_KEY: &str = "updates.attempt";
 const EVERY: Duration = Duration::hours(24);
 const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -94,28 +97,53 @@ pub async fn stored(db: &impl ConnectionTrait) -> Result<Option<Latest>, DbErr> 
     }))
 }
 
-async fn store(db: &DatabaseConnection, tag: &str, now: DateTime<Utc>) -> Result<(), DbErr> {
+async fn put(db: &DatabaseConnection, key: &str, value: String) -> Result<(), DbErr> {
     db.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
         "INSERT INTO app_settings (key, value, sealed) VALUES ($1, $2, NULL) \
          ON CONFLICT (key) DO UPDATE SET value = $2, sealed = NULL, updated_at = now()",
-        [KEY.into(), format!("{tag}|{}", now.to_rfc3339()).into()],
+        [key.into(), value.into()],
     ))
     .await?;
     Ok(())
 }
 
-/// One round: asks GitHub only when the switch is on and the last answer is a day old. Returns
+async fn store(db: &DatabaseConnection, tag: &str, now: DateTime<Utc>) -> Result<(), DbErr> {
+    put(db, KEY, format!("{tag}|{}", now.to_rfc3339())).await
+}
+
+/// When the address was last asked, `None` when never.
+async fn attempted(db: &DatabaseConnection) -> Result<Option<DateTime<Utc>>, DbErr> {
+    let row = db
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT value FROM app_settings WHERE key = $1",
+            [ATTEMPT_KEY.into()],
+        ))
+        .await?;
+    let value: Option<String> = match row {
+        Some(r) => r.try_get("", "value")?,
+        None => None,
+    };
+    Ok(value
+        .and_then(|v| DateTime::parse_from_rfc3339(&v).ok())
+        .map(|t| t.with_timezone(&Utc)))
+}
+
+/// One round: asks GitHub only when the switch is on and the last request is a day old. Returns
 /// whether a request was made.
 pub async fn check(app: &AppState) -> Result<bool, String> {
     if !app.settings.update_check_on() {
         return Ok(false);
     }
     let now = Utc::now();
-    let last = stored(&app.db).await.map_err(|e| e.to_string())?;
-    if !due(last.map(|l| l.checked_at), now) {
+    if !due(attempted(&app.db).await.map_err(|e| e.to_string())?, now) {
         return Ok(false);
     }
+    // Written before the request: a day's one request, whether or not GitHub answers well.
+    put(&app.db, ATTEMPT_KEY, now.to_rfc3339())
+        .await
+        .map_err(|e| e.to_string())?;
     let http = reqwest::Client::builder()
         .timeout(WAIT)
         .user_agent("socialreins-update-check")

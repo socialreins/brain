@@ -230,8 +230,14 @@ mod tests {
     #[test]
     fn the_address_asked_follows_port() {
         assert_eq!(health_url_for(Some("9191")), "http://127.0.0.1:9191/health");
-        assert_eq!(health_url_for(Some(" 9191 ")), "http://127.0.0.1:9191/health");
-        assert_eq!(health_url_for(Some("not a port")), "http://127.0.0.1:8080/health");
+        assert_eq!(
+            health_url_for(Some(" 9191 ")),
+            "http://127.0.0.1:9191/health"
+        );
+        assert_eq!(
+            health_url_for(Some("not a port")),
+            "http://127.0.0.1:8080/health"
+        );
         assert_eq!(health_url_for(None), "http://127.0.0.1:8080/health");
     }
 }
