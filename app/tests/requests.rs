@@ -56312,6 +56312,8 @@ mod admin_console {
             (Method::POST, "/v1/admin/waitlist-invites".to_owned()),
             (Method::GET, "/v1/admin/settings/signup".to_owned()),
             (Method::PUT, "/v1/admin/settings/signup".to_owned()),
+            (Method::GET, "/v1/admin/setup".to_owned()),
+            (Method::PUT, "/v1/admin/setup".to_owned()),
             (Method::GET, "/v1/admin/settings/apps".to_owned()),
             (Method::PUT, "/v1/admin/settings/apps/x".to_owned()),
             (Method::PUT, "/v1/admin/settings/apps/meta/flag".to_owned()),
@@ -56588,6 +56590,86 @@ mod admin_console {
             assert_eq!(running["update_available"], false);
             c.done().await;
         }
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn the_setup_checklist_keeps_its_skipped_steps_on_the_server_for_every_admin() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        let other_admin = c
+            .sign_in(ADMIN)
+            .await
+            .expect("the same admin in another browser");
+        let path = "/v1/admin/setup";
+        let put = |cookie: &str, body: Value| c.req(Method::PUT, path, cookie).json(&body);
+
+        // Nothing skipped to begin with, and nothing cached by a browser or proxy.
+        let first = c.req(Method::GET, path, &admin).await;
+        first.assert_status_ok();
+        assert_no_store(&first);
+        assert_eq!(first.json::<Value>(), json!({"skipped": []}));
+
+        // Saved sorted and without repeats, and read back from another session.
+        let saved = put(
+            &admin,
+            json!({"skipped": ["monitoring", "email", "monitoring", "backup"]}),
+        )
+        .await;
+        saved.assert_status_ok();
+        assert_no_store(&saved);
+        assert_eq!(
+            saved.json::<Value>(),
+            json!({"skipped": ["backup", "email", "monitoring"]})
+        );
+        assert_eq!(
+            c.get(path, &other_admin).await,
+            json!({"skipped": ["backup", "email", "monitoring"]})
+        );
+
+        // The list replaces the saved one: a step can be put back on the checklist.
+        put(&admin, json!({"skipped": ["email"]}))
+            .await
+            .assert_status_ok();
+        assert_eq!(c.get(path, &admin).await, json!({"skipped": ["email"]}));
+        // An empty list clears it, and the row goes.
+        put(&admin, json!({"skipped": []})).await.assert_status_ok();
+        assert_eq!(c.get(path, &admin).await, json!({"skipped": []}));
+        let rows =
+            c.db.query_one_raw(app::database::Statement::from_string(
+                app::database::DbBackend::Postgres,
+                "SELECT count(*) AS n FROM app_settings WHERE key = 'setup.skipped'",
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(rows.try_get::<i64>("", "n").unwrap(), 0);
+
+        // Refused: not a step id, too long, too many, or not a list.
+        let many: Vec<String> = (0..31).map(|i| format!("s{i}")).collect();
+        for body in [
+            json!({"skipped": ["Email"]}),
+            json!({"skipped": ["two words"]}),
+            json!({"skipped": [""]}),
+            json!({"skipped": ["a".repeat(41)]}),
+            json!({"skipped": many}),
+        ] {
+            let res = put(&admin, body.clone()).await;
+            assert_eq!(error_of(&res), (422, "invalid_skipped".into()), "{body}");
+        }
+        let res = put(&admin, json!({"skipped": "email"})).await;
+        assert_eq!(error_of(&res), (422, "invalid_body".into()));
+        assert_eq!(
+            c.get(path, &admin).await,
+            json!({"skipped": []}),
+            "refused saves change nothing"
+        );
+
+        // A row nobody could have written through the API is ignored, not shown.
+        c.sql("INSERT INTO app_settings (key, value) VALUES ('setup.skipped', 'ok,BAD ID')")
+            .await;
+        assert_eq!(c.get(path, &admin).await, json!({"skipped": []}));
+        c.done().await;
     }
 
     #[tokio::test]
@@ -60167,6 +60249,8 @@ mod admin_console {
             ("/admin/waitlist-invites", "post"),
             ("/admin/settings/signup", "get"),
             ("/admin/settings/signup", "put"),
+            ("/admin/setup", "get"),
+            ("/admin/setup", "put"),
             ("/admin/settings/apps", "get"),
             ("/admin/settings/apps/{provider}", "put"),
             ("/admin/settings/apps/{provider}/flag", "put"),

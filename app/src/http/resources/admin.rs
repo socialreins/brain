@@ -201,6 +201,13 @@ pub struct CreditsGranted {
     pub balance: i64,
 }
 
+/// The steps of the "Set up your server" checklist an admin skipped. The install's, not a browser's.
+#[derive(Serialize, ToSchema)]
+pub struct SetupState {
+    /// Step ids, sorted. A skipped step is not counted as left.
+    pub skipped: Vec<String>,
+}
+
 #[derive(Serialize, ToSchema)]
 pub struct SignupSettings {
     /// `open`: anyone may sign up. `closed`: nobody new. `domains`: only the listed domains and

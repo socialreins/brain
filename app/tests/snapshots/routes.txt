@@ -80,6 +80,7 @@ GET /v1/admin/page-reports
 GET /v1/admin/server-settings
 GET /v1/admin/settings/apps
 GET /v1/admin/settings/signup
+GET /v1/admin/setup
 GET /v1/admin/teams
 GET /v1/admin/users
 GET /v1/admin/waitlist
@@ -307,6 +308,7 @@ PUT /v1/admin/server-settings
 PUT /v1/admin/settings/apps/{provider}
 PUT /v1/admin/settings/apps/{provider}/flag
 PUT /v1/admin/settings/signup
+PUT /v1/admin/setup
 PUT /v1/admin/short-links/{code}
 PUT /v1/admin/teams/{id}/plan
 PUT /v1/admin/teams/{id}/storage-budget
