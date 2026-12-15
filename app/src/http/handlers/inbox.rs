@@ -494,6 +494,7 @@ pub(crate) async fn items_json(
 ) -> Result<Vec<Item>, DbErr> {
     let mut held = held_by(db, &rows).await?;
     let last = last_messages(&rows).await?;
+    let comment_chats = meta_inbox::comment_chat(db, &rows).await?;
     let (videos, parents) = thread_context(db, &rows).await?;
     let (by_post, by_root) = post_context(db, &rows).await?;
     let tags = tags_of(db, rows.iter().filter_map(|i| i.contact_id)).await?;
@@ -621,7 +622,8 @@ pub(crate) async fn items_json(
             replies: by_item.remove(&i.id).unwrap_or_default(),
             reactions: by_reaction.remove(&i.id).unwrap_or_default(),
             my_reaction: meta_inbox::my_reaction(&i),
-            can_react: meta_inbox::reactable(&i),
+            can_react: meta_inbox::reactable(&i) && !comment_chats.contains(&i.id),
+            react_blocked: comment_chats.contains(&i.id).then_some("comment_chat"),
             id: i.id,
             number: i.number,
             social_account_id: i.social_account_id,
@@ -2757,8 +2759,10 @@ pub async fn moderate_item(
 /// reaction back (Meta's Send API `react` and `unreact`, `pages_messaging` and
 /// `instagram_manage_messages`). Every member; at most 60 a minute per user, shared with
 /// moderation. `200` with the item (`my_reaction`). `422` with `invalid_emoji`, `not_supported`
-/// for an item that is not such a DM, or a Meta refusal worded as for a reply
-/// (`meta_reconnect_required`, `meta_denied`, `meta_failed`), or `429`.
+/// for an item that is not such a DM, `comment_chat` for the notice or comment copy of a chat
+/// Facebook made from a comment (no message of theirs to react to until they write the Page),
+/// `reaction_unavailable` when Meta says the person cannot be reached, or a Meta refusal worded
+/// as for a reply (`meta_reconnect_required`, `meta_denied`, `meta_failed`), or `429`.
 #[utoipa::path(post, path = "/inbox-items/{id}/reaction", tag = "inbox",
     request_body = ReactionInput, params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 200, body = Item), (status = 401, body = Error),
