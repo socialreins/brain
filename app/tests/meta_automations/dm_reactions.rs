@@ -104,3 +104,160 @@ async fn a_refusal_from_meta_leaves_the_reaction_as_it_was() {
         .json::<Value>();
     assert_eq!(shown["my_reaction"], "\u{1F44D}", "{shown}");
 }
+
+/// The fields of a form body the mock took, decoded (`+` is a space, `%XX` a byte).
+fn form(body: &str) -> std::collections::HashMap<String, String> {
+    let decode = |s: &str| {
+        let s = s.replace('+', " ");
+        let b = s.as_bytes();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'%' && i + 2 < b.len() {
+                out.push(u8::from_str_radix(&s[i + 1..i + 3], 16).unwrap());
+                i += 3;
+            } else {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+        String::from_utf8(out).unwrap()
+    };
+    body.split('&')
+        .filter_map(|kv| kv.split_once('='))
+        .map(|(k, v)| (decode(k), decode(v)))
+        .collect()
+}
+
+/// Meta's Send API documents one shape for a reaction: `recipient` is the person's page-scoped
+/// id, `sender_action` is `react` or `unreact`, and `payload` holds the `message_id` and, to
+/// react, the emoji as `reaction` (`unreact` sends the `message_id` alone).
+#[tokio::test]
+#[serial]
+async fn the_request_to_meta_is_the_documented_shape() {
+    let e = env().await;
+    let dm = e.store_dm(&e.account, &digits(), "hello", 0).await;
+    let taken = |e: &Env| {
+        e.mock
+            .to("/messages")
+            .into_iter()
+            .map(|b| form(&b))
+            .filter(|f| {
+                matches!(
+                    f.get("sender_action").map(String::as_str),
+                    Some("react" | "unreact")
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    react(&e, dm.id, json!({"emoji": "\u{2764}\u{FE0F}"}))
+        .await
+        .assert_status_ok();
+    let sent = taken(&e).pop().expect("a react call");
+    assert_eq!(sent["sender_action"], "react");
+    let recipient: Value = serde_json::from_str(&sent["recipient"]).unwrap();
+    assert_eq!(recipient, json!({"id": dm.author_id}));
+    let payload: Value = serde_json::from_str(&sent["payload"]).unwrap();
+    assert_eq!(
+        payload,
+        json!({"message_id": dm.remote_id, "reaction": "\u{2764}\u{FE0F}"})
+    );
+    assert_eq!(
+        sent.len(),
+        3,
+        "only recipient, sender_action and payload: {sent:?}"
+    );
+
+    react(&e, dm.id, json!({"emoji": null}))
+        .await
+        .assert_status_ok();
+    let sent = taken(&e).pop().expect("an unreact call");
+    assert_eq!(sent["sender_action"], "unreact");
+    let payload: Value = serde_json::from_str(&sent["payload"]).unwrap();
+    assert_eq!(payload, json!({"message_id": dm.remote_id}));
+}
+
+const NOTICE: &str =
+    "Facebook created this chat because Ada commented on your post. Ada won't see \
+    this until you start a conversation. You have 7 days before this chat disappears. See \
+    comment(https://www.facebook.com/101/posts/1?comment_id=2)";
+
+/// A chat Facebook makes from a comment holds Facebook's own notice and a copy of the comment
+/// shown as a message. Neither is a message the person sent the Page, so Meta refuses a reaction
+/// to them ("This person isn't available right now", code 551): none is offered and none is sent.
+#[tokio::test]
+#[serial]
+async fn a_chat_facebook_made_from_a_comment_takes_no_reaction() {
+    let e = env().await;
+    let who = digits();
+    let said = "Great idea no body will focus on that rejection word";
+    let comment = e.store_item(&who, said).await;
+    let notice = e.store_dm(&e.account, &who, NOTICE, 2).await;
+    let copy = e.store_dm(&e.account, &who, said, 1).await;
+    let shown = |id: uuid::Uuid| {
+        let e = &e;
+        async move {
+            e.get(&format!("/v1/inbox-items/{id}"))
+                .await
+                .json::<Value>()
+        }
+    };
+    for item in [&notice, &copy] {
+        let got = shown(item.id).await;
+        assert_eq!(got["can_react"], false, "{got}");
+        assert_eq!(got["react_blocked"], "comment_chat", "{got}");
+    }
+    // The comment itself is not a message and says nothing about a chat.
+    assert!(shown(comment.id).await.get("react_blocked").is_none());
+
+    let before = e.mock.sent();
+    for item in [&notice, &copy] {
+        let res = react(&e, item.id, json!({"emoji": "\u{2764}\u{FE0F}"})).await;
+        assert_eq!(res.status_code(), 422, "{}", res.text());
+        let body = res.json::<Value>();
+        assert_eq!(body["error"], "comment_chat", "{body}");
+        assert!(
+            body["message"].as_str().unwrap().contains("message"),
+            "says what to wait for: {body}"
+        );
+    }
+    assert_eq!(e.mock.sent(), before, "nothing went to Meta");
+
+    // Once the person writes the Page, that message takes a reaction like any DM.
+    let later = e
+        .store_dm(&e.account, &who, "thanks, one question", 0)
+        .await;
+    let got = shown(later.id).await;
+    assert_eq!(got["can_react"], true, "{got}");
+    assert!(got.get("react_blocked").is_none(), "{got}");
+    react(&e, later.id, json!({"emoji": "\u{1F44D}"}))
+        .await
+        .assert_status_ok();
+
+    // The same words from a person who never commented are an ordinary DM.
+    let other = e.store_dm(&e.account, &digits(), said, 0).await;
+    assert_eq!(shown(other.id).await["can_react"], true);
+}
+
+/// If Meta still says "not available" to a reaction, the person is told what it means for a
+/// reaction, not that a message cannot be delivered.
+#[tokio::test]
+#[serial]
+async fn meta_refusing_a_reaction_as_not_available_is_explained() {
+    let e = env().await;
+    let dm = e.store_dm(&e.account, &digits(), "hello", 0).await;
+    e.mock.mode.store(3, Ordering::SeqCst);
+    let res = react(&e, dm.id, json!({"emoji": "\u{1F44D}"})).await;
+    e.mock.mode.store(0, Ordering::SeqCst);
+    assert_eq!(res.status_code(), 422, "{}", res.text());
+    let body = res.json::<Value>();
+    assert_eq!(body["error"], "reaction_unavailable", "{body}");
+    let said = body["message"].as_str().unwrap();
+    assert!(said.contains("reaction"), "{said}");
+    assert!(!said.contains("cannot deliver"), "{said}");
+    let shown = e
+        .get(&format!("/v1/inbox-items/{}", dm.id))
+        .await
+        .json::<Value>();
+    assert!(shown.get("my_reaction").is_none(), "{shown}");
+}

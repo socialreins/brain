@@ -962,6 +962,45 @@ pub fn reactable(item: &InboxItem) -> bool {
     }
 }
 
+/// How Facebook's own first message of a chat it made from a comment begins ("Facebook created
+/// this chat because Ada commented on your post. Ada won't see this until you start a
+/// conversation. You have 7 days before this chat disappears. See comment(...)").
+const COMMENT_CHAT_NOTICE: &str = "Facebook created this chat because";
+
+/// Which of `items` are in a chat Facebook made from a comment and are not a message the person
+/// sent the Page: Facebook's own notice, and the copy of the comment it shows as a message (the
+/// same words, by the same person, as a comment of this account within a day). Meta has no
+/// message of the person to react to there ("This person isn't available right now", code 551)
+/// until they write the Page themselves, and what they write then is not in this set. One query
+/// for any number of items; only Facebook DMs are looked at (Instagram makes no such chat).
+pub async fn comment_chat(
+    db: &impl ConnectionTrait,
+    items: &[InboxItem],
+) -> Result<HashSet<Uuid>, DbErr> {
+    let ids: Vec<Uuid> = items
+        .iter()
+        .filter(|i| i.platform == "facebook" && i.kind == "dm")
+        .map(|i| i.id)
+        .collect();
+    if ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let like = format!("{COMMENT_CHAT_NOTICE}%");
+    let rows = db
+        .query_all_raw(sql(
+            "SELECT d.id FROM inbox_items d WHERE d.id = ANY($1) AND ( \
+               d.text ILIKE $2 OR ( \
+                 EXISTS (SELECT 1 FROM inbox_items n WHERE n.social_account_id = d.social_account_id \
+                   AND n.kind = 'dm' AND n.author_id = d.author_id AND n.text ILIKE $2) \
+                 AND EXISTS (SELECT 1 FROM inbox_items c WHERE c.social_account_id = d.social_account_id \
+                   AND c.kind = 'comment' AND c.author_id = d.author_id AND c.text = d.text \
+                   AND abs(extract(epoch FROM (c.received_at - d.received_at))) < 86400)))",
+            vec![ids.into(), like.into()],
+        ))
+        .await?;
+    rows.iter().map(|r| r.try_get::<Uuid>("", "id")).collect()
+}
+
 /// The emoji the account reacted to this message with, as kept on the item.
 pub fn my_reaction(item: &InboxItem) -> Option<String> {
     item.moderation["reacted"].as_str().map(str::to_owned)
@@ -988,6 +1027,12 @@ pub async fn react(
     if !reactable(item) {
         return Ok(Err(InboxError::Invalid("not_supported")));
     }
+    if comment_chat(&app.db, std::slice::from_ref(item))
+        .await?
+        .contains(&item.id)
+    {
+        return Ok(Err(InboxError::Invalid("comment_chat")));
+    }
     let Some(token) = inbox::secret(app, account) else {
         return Ok(Err(InboxError::MetaReconnect));
     };
@@ -1004,7 +1049,14 @@ pub async fn react(
         .await;
     if let Err(e) = &done {
         flag_reconnect_if_dead(app, account, e).await;
-        return Ok(done);
+        // Meta's "not available" is worded for a message; for a reaction it means this message
+        // cannot be reacted to (the person has not written the Page, or it is not theirs).
+        return Ok(match done {
+            Err(InboxError::Invalid("dm_unavailable")) => {
+                Err(InboxError::Invalid("reaction_unavailable"))
+            }
+            other => other,
+        });
     }
     let stmt = match emoji {
         Some(e) => sql(

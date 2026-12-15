@@ -161,8 +161,14 @@ pub struct Item {
     /// Facebook and Instagram DMs: the emoji the account reacted to the message with, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub my_reaction: Option<String>,
-    /// Whether `POST /inbox-items/{id}/reaction` applies: a person's DM on Facebook or Instagram.
+    /// Whether `POST /inbox-items/{id}/reaction` applies: a person's DM on Facebook or Instagram
+    /// that Meta has a message of theirs behind (not `react_blocked`).
     pub can_react: bool,
+    /// Why a DM that looks reactable is not: `comment_chat`, the chat Facebook made from the
+    /// person's comment (its notice, and the copy of the comment shown as a message). Meta takes
+    /// a reaction once they message the Page. Absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub react_blocked: Option<&'static str>,
     /// The author's contact (`GET /contacts/{id}`).
     pub contact_id: Option<Uuid>,
     /// The contact's `number`.

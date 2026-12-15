@@ -7947,7 +7947,7 @@
         "tags": [
           "inbox"
         ],
-        "summary": "Reacts to a person's DM on Facebook or Instagram as the account with an emoji, or takes the\nreaction back (Meta's Send API `react` and `unreact`, `pages_messaging` and\n`instagram_manage_messages`). Every member; at most 60 a minute per user, shared with\nmoderation. `200` with the item (`my_reaction`). `422` with `invalid_emoji`, `not_supported`\nfor an item that is not such a DM, or a Meta refusal worded as for a reply\n(`meta_reconnect_required`, `meta_denied`, `meta_failed`), or `429`.",
+        "summary": "Reacts to a person's DM on Facebook or Instagram as the account with an emoji, or takes the\nreaction back (Meta's Send API `react` and `unreact`, `pages_messaging` and\n`instagram_manage_messages`). Every member; at most 60 a minute per user, shared with\nmoderation. `200` with the item (`my_reaction`). `422` with `invalid_emoji`, `not_supported`\nfor an item that is not such a DM, `comment_chat` for the notice or comment copy of a chat\nFacebook made from a comment (no message of theirs to react to until they write the Page),\n`reaction_unavailable` when Meta says the person cannot be reached, or a Meta refusal worded\nas for a reply (`meta_reconnect_required`, `meta_denied`, `meta_failed`), or `429`.",
         "operationId": "react_item",
         "parameters": [
           {
