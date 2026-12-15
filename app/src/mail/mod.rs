@@ -30,6 +30,11 @@ pub struct List<'a> {
 /// Waits before the two more tries of `Mailer::send`.
 const RETRY_WAITS: [Duration; 2] = [Duration::from_millis(500), Duration::from_millis(1500)];
 
+/// What a send answers when no mail is set up (`Mailer::Off`). Said in the log where a sign-in
+/// link could not go out, so whoever reads it knows what to do.
+pub const NOT_SET_UP: &str = "no mail is set up: save a provider in Admin > Settings > Email, \
+     or set MAIL_LOG=true to write mail to the log";
+
 /// The `rate_limit_hits` bucket counting sign-in mails that could not be sent (after the
 /// tries of `send`), which the operator digest reports.
 pub const SIGNIN_FAILED: &str = "signin-mail-failed";
@@ -82,6 +87,11 @@ pub enum Mailer {
     Shared(Live<Arc<Mailer>>),
     /// `MAIL_LOG=true`: each message, sign-in link included, is written to the log at info level.
     Log,
+    /// No mail anywhere: no provider in the environment or saved in the admin panel, and no
+    /// `MAIL_LOG=true`. Brain still starts (an admin can save a provider in Admin > Settings >
+    /// Email, which swaps this out), but every send fails with `NOT_SET_UP`. Never the log:
+    /// a lost `RESEND_API_KEY` must not quietly put sign-in links there.
+    Off,
     Smtp {
         transport: AsyncSmtpTransport<Tokio1Executor>,
         from: Mailbox,
@@ -103,14 +113,20 @@ impl Mailer {
         (Self::Shared(cell.clone()), cell)
     }
 
-    /// `resend`, `smtp` or `log`.
+    /// `resend`, `smtp`, `log` or `none`.
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Shared(cell) => cell.get().kind(),
             Self::Log => "log",
+            Self::Off => "none",
             Self::Smtp { .. } => "smtp",
             Self::Resend { .. } => "resend",
         }
+    }
+
+    /// Whether this mail reaches people: a provider is set up (not the log, not nothing).
+    pub fn sends(&self) -> bool {
+        matches!(self.kind(), "resend" | "smtp")
     }
 
     /// `SMTP_URL`, e.g. `smtps://user:pass@smtp.example.com` (see lettre's `from_url`).
@@ -225,6 +241,7 @@ impl Mailer {
                 );
                 return Ok(());
             }
+            Self::Off => return Err(NOT_SET_UP.into()),
             Self::Smtp { transport, from } => (transport, named(from)),
             Self::Resend {
                 client,
@@ -438,6 +455,42 @@ mod tests {
         let url = format!("http://{}/emails", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await });
         (url, seen)
+    }
+
+    #[tokio::test]
+    async fn with_no_mail_set_up_every_send_fails_and_nothing_reaches_the_log() {
+        let off = Mailer::Off;
+        assert_eq!(off.kind(), "none");
+        assert!(!off.sends());
+        let sent = off
+            .send("a@example.com", "Hi", "Body".into(), "https://web.test")
+            .await;
+        assert_eq!(sent, Err(super::NOT_SET_UP.to_owned()));
+        // Not transient: nothing is retried.
+        assert!(!super::transient(super::NOT_SET_UP));
+        // The same through the shared cell every handler holds, until a provider is swapped in.
+        let (shared, cell) = Mailer::shared(Mailer::Off);
+        assert!(shared
+            .send_reply_to("a@example.com", None, "Hi", "Body".into())
+            .await
+            .is_err());
+        let (url, seen) = mock(StatusCode::OK).await;
+        cell.set(Arc::new(
+            Mailer::resend_at(&url, "re_test", "login@example.com").unwrap(),
+        ));
+        assert!(shared.sends());
+        shared
+            .send("a@example.com", "Hi", "Body".into(), "https://web.test")
+            .await
+            .unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn only_a_provider_counts_as_sending() {
+        assert!(!Mailer::Log.sends());
+        let resend = Mailer::resend_at("http://x", "re_test", "login@example.com").unwrap();
+        assert!(resend.sends());
     }
 
     #[tokio::test]

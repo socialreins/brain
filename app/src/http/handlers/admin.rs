@@ -1127,7 +1127,7 @@ fn server_settings(app: &AppState) -> ServerSettings {
                 label: g.label.to_owned(),
                 help: g.help.to_owned(),
                 configured: if email {
-                    Some(app.settings.mail_provider() != "log")
+                    Some(app.settings.mail_sends())
                 } else {
                     match g.key {
                         "ai" => Some(app.ai.key().is_some()),
@@ -1272,7 +1272,7 @@ pub async fn send_test_mail(
     let Some(to) = socialreins_core::email::normalize(&body.to) else {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_email");
     };
-    if app.settings.mail_provider() == "log" {
+    if !app.settings.mail_sends() {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "mail_not_configured");
     }
     let text = "This is a test email from your SocialReins server. If you can read it, mail works."

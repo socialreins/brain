@@ -58994,6 +58994,55 @@ mod admin_console {
 
     #[tokio::test]
     #[serial]
+    async fn an_install_with_no_mail_says_so_until_a_provider_is_saved() {
+        let (mail, seen) = resend().await;
+        let c = console(|c| {
+            c.mailer = Mailer::Off;
+            c.resend_endpoint = mail.clone();
+        })
+        .await;
+        let admin = c.admin().await;
+        let providers = |c: &Console| {
+            let s = c.s.get("/auth/providers");
+            async move { s.await.json::<Value>()["mail"].clone() }
+        };
+        assert_eq!(providers(&c).await, false);
+        let email = group_of(&c.get(SETTINGS, &admin).await, "email");
+        assert_eq!(email["configured"], false);
+        assert_eq!(email["provider"], "none");
+        let test = || {
+            c.req(Method::POST, &format!("{SETTINGS}/email/test"), &admin)
+                .json(&json!({ "to": unique_email() }))
+        };
+        assert_eq!(error_of(&test().await), (422, "mail_not_configured".into()));
+
+        save_settings(
+            &c,
+            &admin,
+            json!({"mail.resend_api_key": RESEND_KEY, "mail.from": "Hi <hi@example.com>"}),
+        )
+        .await
+        .assert_status_ok();
+        assert_eq!(providers(&c).await, true);
+        test().await.assert_status_ok();
+        assert_eq!(seen.lock().unwrap().len(), 1);
+
+        // Taking the saved key away goes back to what the environment had: nothing.
+        c.req(
+            Method::DELETE,
+            &format!("{SETTINGS}/mail.resend_api_key"),
+            &admin,
+        )
+        .await
+        .assert_status_ok();
+        assert_eq!(providers(&c).await, false);
+        let email = group_of(&c.get(SETTINGS, &admin).await, "email");
+        assert_eq!(email["provider"], "none");
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
     async fn saving_the_email_settings_turns_mail_on_at_once_and_the_test_mail_uses_it() {
         let (mail, seen) = resend().await;
         let c = console(|c| {
