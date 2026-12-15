@@ -845,6 +845,16 @@ column team_invitations.invited_by uuid null=YES default=
 column team_invitations.role text null=NO default=
 column team_invitations.team_id uuid null=NO default=
 column team_invitations.token_hash text null=NO default=
+column team_media_drive.account_email text null=YES default=
+column team_media_drive.broken_at timestamptz null=YES default=
+column team_media_drive.connected_at timestamptz null=YES default=
+column team_media_drive.connected_by uuid null=YES default=
+column team_media_drive.connection_id uuid null=YES default=
+column team_media_drive.enabled bool null=NO default=false
+column team_media_drive.google_sub text null=YES default=
+column team_media_drive.refresh_token bytea null=YES default=
+column team_media_drive.team_id uuid null=NO default=
+column team_media_drive.updated_at timestamptz null=NO default=now()
 column team_slug_history.id int8 null=NO default=nextval('team_slug_history_id_seq'::regclass)
 column team_slug_history.retired_at timestamptz null=NO default=now()
 column team_slug_history.slug text null=NO default=
@@ -1341,6 +1351,10 @@ constraint team_invitations team_invitations_role_check CHECK ((role = ANY (ARRA
 constraint team_invitations team_invitations_team_id_email_key UNIQUE (team_id, email)
 constraint team_invitations team_invitations_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
 constraint team_invitations team_invitations_token_hash_key UNIQUE (token_hash)
+constraint team_media_drive team_media_drive_check CHECK (((connection_id IS NULL) = (refresh_token IS NULL)))
+constraint team_media_drive team_media_drive_connected_by_fkey FOREIGN KEY (connected_by) REFERENCES users(id) ON DELETE SET NULL
+constraint team_media_drive team_media_drive_pkey PRIMARY KEY (team_id)
+constraint team_media_drive team_media_drive_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
 constraint team_slug_history team_slug_history_pkey PRIMARY KEY (id)
 constraint team_user team_user_pkey PRIMARY KEY (team_id, user_id)
 constraint team_user team_user_role_check CHECK ((role = ANY (ARRAY['owner'::text, 'admin'::text, 'member'::text])))
@@ -1658,6 +1672,7 @@ index team_invitations CREATE INDEX team_invitations_email_idx ON public.team_in
 index team_invitations CREATE UNIQUE INDEX team_invitations_pkey ON public.team_invitations USING btree (id)
 index team_invitations CREATE UNIQUE INDEX team_invitations_team_id_email_key ON public.team_invitations USING btree (team_id, email)
 index team_invitations CREATE UNIQUE INDEX team_invitations_token_hash_key ON public.team_invitations USING btree (token_hash)
+index team_media_drive CREATE UNIQUE INDEX team_media_drive_pkey ON public.team_media_drive USING btree (team_id)
 index team_slug_history CREATE INDEX team_slug_history_slug ON public.team_slug_history USING btree (slug, retired_at DESC)
 index team_slug_history CREATE INDEX team_slug_history_team ON public.team_slug_history USING btree (team_id, retired_at DESC)
 index team_slug_history CREATE UNIQUE INDEX team_slug_history_pkey ON public.team_slug_history USING btree (id)

@@ -54,6 +54,9 @@ fn api() -> OpenApiRouter<AppState> {
             crate::http::handlers::ai_key::Doc::openapi(),
         ))
         .merge(OpenApiRouter::with_openapi(
+            crate::http::handlers::team_drive::Doc::openapi(),
+        ))
+        .merge(OpenApiRouter::with_openapi(
             crate::http::handlers::reply_setup::Doc::openapi(),
         ))
         .merge(OpenApiRouter::with_openapi(

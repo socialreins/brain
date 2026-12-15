@@ -147,6 +147,7 @@ pub mod social_sets;
 pub mod stripe;
 pub mod subscribers;
 pub mod tasks;
+pub mod team_drive;
 pub mod team_slugs;
 pub mod teams;
 pub mod telegram;

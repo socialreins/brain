@@ -77,6 +77,15 @@ impl Ref {
         )
     }
 
+    /// The file a post's media URL names (`.../media/remote/<provider>/<connection>/<file id>`),
+    /// whatever host the URL has: only its shape is read, so a warning can be made without the
+    /// media store. A URL that is not one of ours is `None`.
+    pub fn in_url(url: &str) -> Option<Self> {
+        let path = reqwest::Url::parse(url).ok()?.path().to_owned();
+        let at = path.find("/media/remote/")?;
+        Self::parse_path(&path[at + "/media/remote/".len()..])
+    }
+
     pub fn parse_path(path: &str) -> Option<Self> {
         let mut parts = path.split('/');
         let provider = Provider::parse(parts.next()?)?;
@@ -170,9 +179,40 @@ impl fmt::Display for SourceError {
     }
 }
 
+/// The account a provider's access token belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Account {
+    /// The provider's stable id for the account.
+    pub id: String,
+    pub email: Option<String>,
+}
+
+/// A short-lived access token handed to the browser, for the provider's own file picker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PickerToken {
+    pub access_token: String,
+    /// Seconds it still works.
+    pub expires_in: u64,
+}
+
 /// A provider's files, read for one team. Implemented once a provider (`drive::Drive`).
 #[async_trait]
 pub trait Source: Send + Sync {
+    /// Who `access_token` belongs to, asked when a connection is made.
+    async fn account(&self, _access_token: &str) -> Result<Account, SourceError> {
+        Err(SourceError::Failed)
+    }
+
+    /// A working access token of the team's connection for the provider's picker. Never the
+    /// refresh token.
+    async fn picker_token(
+        &self,
+        _team: Uuid,
+        _connection: Uuid,
+    ) -> Result<PickerToken, SourceError> {
+        Err(SourceError::Failed)
+    }
+
     /// Size, type and duration of the file, and proof that it can be read in parts: the first
     /// bytes came back as `206` for a `Range` request and say what the metadata says.
     async fn describe(&self, team: Uuid, file: &Ref) -> Result<Facts, SourceError>;

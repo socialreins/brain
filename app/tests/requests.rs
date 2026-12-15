@@ -58825,6 +58825,61 @@ mod admin_console {
 
     #[tokio::test]
     #[serial]
+    async fn google_drive_settings_come_as_a_pair_and_the_key_is_never_returned() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        let key = "AIzaSyFakeFakeFakeFakeFake1234567890";
+        let cases = [
+            (
+                json!({"google_drive.picker_api_key": key}),
+                "google_drive_incomplete",
+            ),
+            (
+                json!({"google_drive.app_id": "123456789012"}),
+                "google_drive_incomplete",
+            ),
+            (
+                json!({"google_drive.app_id": "project-name"}),
+                "invalid_value",
+            ),
+            (
+                json!({"google_drive.picker_api_key": "has spaces and is long enough"}),
+                "invalid_value",
+            ),
+        ];
+        for (body, code) in cases {
+            let res = save_settings(&c, &admin, body.clone()).await;
+            assert_eq!(error_of(&res), (422, code.into()), "{body}");
+        }
+        let both =
+            json!({"google_drive.picker_api_key": key, "google_drive.app_id": "123456789012"});
+        let saved = save_settings(&c, &admin, both).await;
+        saved.assert_status_ok();
+        assert!(!saved.text().contains(key), "a secret is never returned");
+        let drive = group_of(&saved.json::<Value>(), "google_drive");
+        let picker = setting_of(&drive, "google_drive.picker_api_key");
+        assert_eq!(
+            (picker["has_value"].clone(), picker["value"].clone()),
+            (json!(true), Value::Null)
+        );
+        assert_eq!(
+            setting_of(&drive, "google_drive.app_id")["value"],
+            "123456789012"
+        );
+        // Taking one away would leave Drive half set up.
+        let res = c
+            .req(
+                Method::DELETE,
+                &format!("{SETTINGS}/google_drive.app_id"),
+                &admin,
+            )
+            .await;
+        assert_eq!(error_of(&res), (422, "google_drive_incomplete".into()));
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
     async fn the_storage_test_tries_the_disk_or_the_bucket_and_says_when_it_fails() {
         let c = console(|_| {}).await;
         let admin = c.admin().await;

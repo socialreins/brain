@@ -20,9 +20,11 @@ use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{Facts, Ref, Source, SourceError};
+use super::{Account, Facts, PickerToken, Ref, Source, SourceError};
 use crate::services::provider_apps::Creds;
 
+/// What Drive for media asks Google for: only the files someone picks in Google's Picker.
+pub const SCOPE: &str = "https://www.googleapis.com/auth/drive.file";
 pub const API_URL: &str = "https://www.googleapis.com";
 pub const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 /// Used when Google leaves `expires_in` out.
@@ -45,6 +47,13 @@ pub trait Connections: Send + Sync {
 
     /// Google refused this connection's refresh token: it is broken until it is connected again.
     async fn broken(&self, team: Uuid, connection: Uuid);
+
+    /// Whether the connection still works (made, not removed, not broken), asked before a
+    /// cached token is used, so removing a connection stops reads at once, not when the token
+    /// ends.
+    async fn active(&self, _team: Uuid, _connection: Uuid) -> bool {
+        true
+    }
 }
 
 /// No connections at all: every file reads as gone.
@@ -129,6 +138,10 @@ impl Drive {
     /// An access token for the team's connection: the cached one while it has time, else a new
     /// one from the refresh token. A refusal by Google marks the connection broken.
     async fn token(&self, team: Uuid, connection: Uuid) -> Result<String, SourceError> {
+        if !self.connections.active(team, connection).await {
+            self.forget(team, connection);
+            return Err(SourceError::Gone);
+        }
         if let Some(token) = self.cached(team, connection) {
             return Ok(token);
         }
@@ -255,6 +268,55 @@ fn span(range: &Range<u64>) -> String {
 
 #[async_trait]
 impl Source for Drive {
+    async fn account(&self, access_token: &str) -> Result<Account, SourceError> {
+        let url = format!("{}/drive/v3/about", self.api_url);
+        let sent = self
+            .client
+            .get(url)
+            .query(&[("fields", "user(emailAddress,permissionId)")])
+            .bearer_auth(access_token)
+            .timeout(CALL_TIMEOUT)
+            .send()
+            .await;
+        let res = sent.map_err(|e| {
+            tracing::warn!(error = %e.without_url(), "drive account lookup failed");
+            SourceError::Down
+        })?;
+        if !res.status().is_success() {
+            return Err(Self::refusal(res).await);
+        }
+        let body: Value = res.json().await.map_err(|_| SourceError::Failed)?;
+        let user = &body["user"];
+        let id = user["permissionId"]
+            .as_str()
+            .filter(|i| !i.is_empty() && i.len() <= 128)
+            .ok_or(SourceError::Failed)?;
+        let email = user["emailAddress"]
+            .as_str()
+            .filter(|e| !e.is_empty() && e.len() <= 254)
+            .map(str::to_owned);
+        Ok(Account {
+            id: id.to_owned(),
+            email,
+        })
+    }
+
+    async fn picker_token(&self, team: Uuid, connection: Uuid) -> Result<PickerToken, SourceError> {
+        let access_token = self.token(team, connection).await?;
+        let left = self
+            .tokens
+            .lock()
+            .ok()
+            .and_then(|t| t.get(&(team, connection)).map(|(_, until)| *until))
+            .map_or(0, |until| {
+                until.saturating_duration_since(Instant::now()).as_secs()
+            });
+        Ok(PickerToken {
+            access_token,
+            expires_in: left,
+        })
+    }
+
     async fn describe(&self, team: Uuid, file: &Ref) -> Result<Facts, SourceError> {
         let res = self
             .send(team, file.connection, |client, api| {

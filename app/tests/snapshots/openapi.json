@@ -18655,6 +18655,251 @@
         }
       }
     },
+    "/team/media-drive": {
+      "get": {
+        "tags": [
+          "media"
+        ],
+        "summary": "Whether Google Drive for media is offered, switched on and connected for the team. Every\nmember may read it: the composer needs `available` to show its Google Drive source.",
+        "operationId": "show",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriveStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "media"
+        ],
+        "summary": "Switches Google Drive for media on or off for the team. Owners and admins. Switching on needs\nthe server to offer it (`422 drive_not_offered`). Switching off keeps the connection but\nstops the composer offering it; posts already scheduled with a file still send it.",
+        "operationId": "set",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DriveSwitch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriveStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/team/media-drive/connection": {
+      "delete": {
+        "tags": [
+          "media"
+        ],
+        "summary": "Removes the connection: its token is deleted here, and every post that uses a file of it is\nwarned (`media_warnings`) until the file is picked again. The Google account still lists this\napp until its owner removes the access in their Google account settings. Owners and admins.",
+        "operationId": "disconnect",
+        "responses": {
+          "204": {},
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/team/media-drive/files": {
+      "post": {
+        "tags": [
+          "media"
+        ],
+        "summary": "Checks a file the person picked and gives the address to put in a post's `media`: the file\nmust be an MP4 or MOV video of known size that Drive serves in parts. `422\nmedia_source_unreadable` with a plain `detail` when it cannot be used. Browser sessions only.",
+        "operationId": "resolve",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DriveFile"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriveFileRef"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/team/media-drive/picker": {
+      "get": {
+        "tags": [
+          "media"
+        ],
+        "summary": "What a member needs to open Google's Picker on the team's account: a short-lived access token\nand the Picker key and project number. Never the refresh token. `404 drive_unavailable` when\nDrive is not offered, not switched on, not connected or broken. Browser sessions only.",
+        "operationId": "picker",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DrivePicker"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/team/members": {
       "get": {
         "tags": [
@@ -23527,6 +23772,147 @@
           }
         }
       },
+      "DriveFile": {
+        "type": "object",
+        "required": [
+          "file_id"
+        ],
+        "properties": {
+          "file_id": {
+            "type": "string",
+            "description": "The id of a file the person picked in Google's Picker (letters, digits, `-` and `_`)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "DriveFileRef": {
+        "type": "object",
+        "required": [
+          "url",
+          "file_id",
+          "size",
+          "content_type"
+        ],
+        "properties": {
+          "content_type": {
+            "type": "string",
+            "description": "`video/mp4` or `video/quicktime`."
+          },
+          "duration_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "file_id": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "url": {
+            "type": "string",
+            "description": "What to put in a post's `media`: brain's own address for the file."
+          }
+        }
+      },
+      "DrivePicker": {
+        "type": "object",
+        "required": [
+          "access_token",
+          "expires_in",
+          "api_key",
+          "app_id"
+        ],
+        "properties": {
+          "access_token": {
+            "type": "string",
+            "description": "Lets Google's Picker list the files of the team's account for about an hour. Never stored\nby the web app beyond the open picker."
+          },
+          "api_key": {
+            "type": "string",
+            "description": "The Picker API key (restricted to the web app's address in the Google console)."
+          },
+          "app_id": {
+            "type": "string",
+            "description": "The Google Cloud project number (the Picker's app id)."
+          },
+          "expires_in": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds it still works.",
+            "minimum": 0
+          }
+        }
+      },
+      "DriveStatus": {
+        "type": "object",
+        "required": [
+          "offered",
+          "enabled",
+          "connected",
+          "needs_reconnect",
+          "available",
+          "can_manage"
+        ],
+        "properties": {
+          "account_email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The connected Google account's address, for the people who use its files to see whose it is."
+          },
+          "available": {
+            "type": "boolean",
+            "description": "Whether the composer may offer Google Drive now: offered, on, connected and working."
+          },
+          "can_manage": {
+            "type": "boolean",
+            "description": "Whether the caller may switch, connect and disconnect (owners and admins)."
+          },
+          "connected": {
+            "type": "boolean",
+            "description": "Whether an account is connected."
+          },
+          "connected_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "The team's switch (off by default)."
+          },
+          "needs_reconnect": {
+            "type": "boolean",
+            "description": "Google refused the connection (access removed in the Google account, or expired): connect\nagain. Posts that use its files are warned about."
+          },
+          "offered": {
+            "type": "boolean",
+            "description": "Whether this server offers Google Drive for media (a Google app, a Picker API key and a\nproject number are set). When not, nothing else here can be used."
+          }
+        }
+      },
+      "DriveSwitch": {
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether the team may use Google Drive for media."
+          }
+        },
+        "additionalProperties": false
+      },
       "Error": {
         "type": "object",
         "required": [
@@ -25288,6 +25674,29 @@
           }
         }
       },
+      "MediaWarning": {
+        "type": "object",
+        "description": "A post that cannot be sent as it is, said before its time comes.",
+        "required": [
+          "code",
+          "provider",
+          "detail"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "`source_disconnected` (the team's connection was removed or is another account's: pick\nthe file again) or `source_broken` (Google no longer lets us read it: connect again)."
+          },
+          "detail": {
+            "type": "string",
+            "description": "A plain sentence for the person."
+          },
+          "provider": {
+            "type": "string",
+            "description": "`drive`."
+          }
+        }
+      },
       "Member": {
         "type": "object",
         "required": [
@@ -26795,7 +27204,8 @@
           "targets",
           "accounts",
           "lists",
-          "labels"
+          "labels",
+          "media_warnings"
         ],
         "properties": {
           "account_ids": {
@@ -26949,6 +27359,13 @@
               "type": "string"
             },
             "description": "Alt text of each image, in the order of `media`; empty when none has one, else as long as\n`media` (an empty string for an image without)."
+          },
+          "media_warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MediaWarning"
+            },
+            "description": "Why a `draft`, `scheduled` or `queued` post would fail to send its video from Google\nDrive, said before its time: the team's connection was removed or is another account's\n(`source_disconnected`), or Google refused it (`source_broken`). Empty when none, and for\na post that is over."
           },
           "number": {
             "type": "integer",

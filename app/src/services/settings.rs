@@ -56,6 +56,11 @@ pub const GROUPS: &[Group] = &[
         help: "Pictures and videos for your posts are kept here while a post publishes. By default they go on the server's own disk. If the server has no persistent disk, or you want them elsewhere, use a bucket from Cloudflare R2, Amazon S3 or any S3-compatible service.",
     },
     Group {
+        key: "google_drive",
+        label: "Google Drive for media",
+        help: "Optional. With these two values and the Google app (Social apps, Google), a team can switch on Google Drive for media and pick videos from a Drive account the team connects, without a public link. Leave both empty and Drive is not offered anywhere.",
+    },
+    Group {
         key: "monitoring",
         label: "Error tracking and updates",
         help: "Both are off unless you turn them on here: nothing is sent anywhere. With a Sentry address, crashes and server errors are reported to your own Sentry project (sentry.io, or a Sentry-compatible server) so you hear about problems before your users do. The update check asks GitHub once a day which release is newest.",
@@ -293,6 +298,24 @@ pub const DEFS: &[Def] = &[
         secret: false,
         env: "S3_REGION",
         restart: true,
+    },
+    Def {
+        key: "google_drive.picker_api_key",
+        group: "google_drive",
+        label: "Google Picker API key",
+        help: "In the Google Cloud console: APIs and Services, Credentials, Create credentials, API key. Under Application restrictions choose Websites and add your web address; under API restrictions allow only the Google Picker API. The key reaches the browser of anyone who opens the picker, so the restrictions are what protect it.",
+        secret: true,
+        env: "GOOGLE_PICKER_API_KEY",
+        restart: false,
+    },
+    Def {
+        key: "google_drive.app_id",
+        group: "google_drive",
+        label: "Google project number",
+        help: "The Cloud project's number (a long number, shown on the project's Dashboard and in IAM and Admin, Settings). The Picker needs it so a person picks only files this app may open.",
+        secret: false,
+        env: "GOOGLE_APP_ID",
+        restart: false,
     },
     Def {
         key: "monitoring.sentry_dsn",
@@ -606,6 +629,16 @@ impl AppSettings {
         Ok((turnstile_from(get)?, contact_from(get)?))
     }
 
+    /// The Picker API key and project number of Google Drive for media, when both are set.
+    /// Without them Drive is not offered (`team_drive::offered`).
+    pub fn drive_picker(&self) -> Option<(String, String)> {
+        let get = |k: &str| self.get(k).map(|(v, _)| v);
+        Some((
+            get("google_drive.picker_api_key")?,
+            get("google_drive.app_id")?,
+        ))
+    }
+
     /// Stripe as the values in force make it.
     pub fn stripe(&self) -> Result<crate::services::stripe::Stripe, &'static str> {
         stripe_from(|k| self.get(k).map(|(v, _)| v))
@@ -866,6 +899,14 @@ impl AppSettings {
         stripe_from(get).map_err(SaveError::Invalid)?;
         turnstile_from(get).map_err(SaveError::Invalid)?;
         contact_from(get).map_err(SaveError::Invalid)?;
+        // Both or neither, like Turnstile's keys.
+        let picker = (
+            get("google_drive.picker_api_key"),
+            get("google_drive.app_id"),
+        );
+        if picker.0.is_some() != picker.1.is_some() {
+            return Err(SaveError::Invalid("google_drive_incomplete"));
+        }
         Ok(())
     }
 }
@@ -915,6 +956,15 @@ fn check(def: &Def, value: &str) -> Result<(), SaveError> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
         "monitoring.sentry_dsn" => crate::services::error_tracking::valid_dsn(value),
+        "google_drive.picker_api_key" => {
+            (20..=100).contains(&value.len())
+                && value
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        }
+        "google_drive.app_id" => {
+            (4..=30).contains(&value.len()) && value.chars().all(|c| c.is_ascii_digit())
+        }
         _ => true,
     };
     if ok {

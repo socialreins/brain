@@ -40,6 +40,7 @@ pub mod setup_state;
 pub mod short_links;
 pub mod stripe;
 pub mod stripe_check;
+pub mod team_drive;
 pub mod telegram_inbox;
 pub mod threads_inbox;
 pub mod turnstile;

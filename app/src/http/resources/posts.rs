@@ -88,6 +88,11 @@ pub struct Post {
     /// What the client said on a review link (decision 0032), while it still matches the post:
     /// `null` when no link was answered or the post was edited since. Advice, not an approval.
     pub client_review: Option<crate::http::resources::review::ClientReview>,
+    /// Why a `draft`, `scheduled` or `queued` post would fail to send its video from Google
+    /// Drive, said before its time: the team's connection was removed or is another account's
+    /// (`source_disconnected`), or Google refused it (`source_broken`). Empty when none, and for
+    /// a post that is over.
+    pub media_warnings: Vec<crate::services::team_drive::MediaWarning>,
 }
 
 /// One account a post goes (or went) to.

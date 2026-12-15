@@ -34,16 +34,30 @@ pub(crate) fn redirect_uri(app: &AppState, provider: &str) -> String {
     format!("{}/connect/{provider}/callback", app.site.brain_url)
 }
 
-/// Back to the web app's connections page with `params`.
-pub(crate) fn back(app: &AppState, params: &[(&str, &str)]) -> Response {
-    let page = format!("{}/app/connections", app.site.web_url);
+/// Where the web app takes a person back to after connecting `provider`: the connections page,
+/// or the team page for Google Drive for media, which belongs to the team and not to a posting
+/// account.
+fn page_of(provider: &str) -> &'static str {
+    if provider == "drive" {
+        "/app/team"
+    } else {
+        "/app/connections"
+    }
+}
+
+fn back_to(app: &AppState, path: &str, params: &[(&str, &str)]) -> Response {
+    let page = format!("{}{path}", app.site.web_url);
     let to = reqwest::Url::parse_with_params(&page, params).map_or(page, String::from);
     Redirect::to(&to).into_response()
 }
 
 /// Back to the web app saying the connect of `provider` failed with `code`.
 pub(crate) fn back_failed(app: &AppState, provider: &str, code: &str) -> Response {
-    back(app, &[("connect_error", code), ("provider", provider)])
+    back_to(
+        app,
+        page_of(provider),
+        &[("connect_error", code), ("provider", provider)],
+    )
 }
 
 /// `GET /connections/<provider>/redirect`: owners and admins of the current team only.
@@ -158,7 +172,8 @@ async fn take_state(
 /// Lands on the web app with the state cookie cleared: `connected` on `None`, else the code.
 pub(crate) fn landed(app: &AppState, provider: &str, params: &[(&str, &str)]) -> Response {
     let clear = named_cookie(app, &cookie_name(provider), &cookie_path(provider), "", 0);
-    ([(header::SET_COOKIE, clear)], back(app, params)).into_response()
+    let to = back_to(app, page_of(provider), params);
+    ([(header::SET_COOKIE, clear)], to).into_response()
 }
 
 /// `GET /connect/<provider>/callback`, the checks before any platform call: `(team, user,

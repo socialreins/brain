@@ -51,6 +51,7 @@ pub mod stripe;
 pub mod subscribers;
 pub mod system;
 pub mod tasks;
+pub mod team_drive;
 pub mod team_slugs;
 pub mod teams;
 pub mod telegram;
@@ -74,6 +75,7 @@ pub fn register(route: &mut Router) {
     admin::register(route);
     ai_compose::register(route);
     ai_key::register(route);
+    team_drive::register(route);
     ai_settings::register(route);
     analytics::register(route);
     api_tokens::register(route);
@@ -142,6 +144,7 @@ pub fn all() -> Vec<(String, &'static str)> {
         admin::all(),
         ai_compose::all(),
         ai_key::all(),
+        team_drive::all(),
         ai_settings::all(),
         analytics::all(),
         api_tokens::all(),

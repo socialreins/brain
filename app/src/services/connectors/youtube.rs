@@ -273,13 +273,24 @@ impl YouTube {
     /// signed-in account's own channel), and
     /// `include_granted_scopes=false` keeps the sign-in scopes out of this grant.
     pub fn authorize_url(&self, redirect_uri: &str, state: &str) -> Option<String> {
+        self.authorize_url_for(SCOPES, redirect_uri, state)
+    }
+
+    /// `authorize_url` for another grant of the same Google client (Drive for media asks for
+    /// `drive.file` only), under its own redirect URI and state.
+    pub fn authorize_url_for(
+        &self,
+        scope: &str,
+        redirect_uri: &str,
+        state: &str,
+    ) -> Option<String> {
         let (id, _) = self.app.get()?;
         let params = [
             ("response_type", "code"),
             ("client_id", id.as_str()),
             ("redirect_uri", redirect_uri),
             ("state", state),
-            ("scope", SCOPES),
+            ("scope", scope),
             ("access_type", "offline"),
             ("prompt", "select_account consent"),
             ("include_granted_scopes", "false"),

@@ -257,15 +257,25 @@ pub const NETWORKS: [Network; 7] = [
     },
     Network {
         key: "google",
-        name: "Google (YouTube and sign-in)",
+        name: "Google (YouTube, sign-in and Drive)",
         id_label: "Client ID",
         secret_label: "Client secret",
         docs_url: "https://console.cloud.google.com/apis/credentials",
-        callbacks: &["/connect/youtube/callback", "/auth/google/callback"],
+        callbacks: &[
+            "/connect/youtube/callback",
+            "/auth/google/callback",
+            "/connect/drive/callback",
+        ],
         extra: None,
         webhooks: &[],
-        scopes: &["youtube.upload", "youtube.readonly", "youtube.force-ssl"],
+        scopes: &[
+            "youtube.upload",
+            "youtube.readonly",
+            "youtube.force-ssl",
+            "drive.file",
+        ],
         notes: &[
+            "Google Drive for media (optional) uses this same app: enable the Google Drive API and the Google Picker API in the project, add the scope drive.file to the consent screen and the Drive redirect address below to the OAuth client, then set the Picker API key and project number under Google Drive for media. Without them Drive is not offered.",
             "While the consent screen is in Testing, only your listed test users can connect and Google ends their access after 7 days. Publish the app, and finish Google's verification for these scopes, to lift that.",
         ],
         flag: None,
@@ -965,7 +975,11 @@ mod tests {
                 "x" => words(&format!("{} {}", x::SCOPES, x::INBOX_SCOPES)),
                 "tiktok" => words(tiktok::SCOPES),
                 "pinterest" => words(pinterest::SCOPES),
-                "google" => words(youtube::SCOPES),
+                "google" => words(&format!(
+                    "{} {}",
+                    youtube::SCOPES,
+                    crate::services::media_source::drive::SCOPE
+                )),
                 other => panic!("{other}"),
             }
         };

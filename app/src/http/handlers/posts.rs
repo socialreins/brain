@@ -276,7 +276,24 @@ fn post_json(
         lists,
         labels,
         client_review,
+        media_warnings: Vec::new(),
     }
+}
+
+/// Whether a post that is not over names a file at a source (Google Drive), in its media, a
+/// thread part or its cover.
+fn names_remote(p: &Post) -> bool {
+    let open = matches!(p.status.as_str(), "draft" | "scheduled" | "queued");
+    open && crate::services::team_drive::any_remote(media_urls(p))
+}
+
+/// Every media URL of a post: its own, its thread parts' and its cover.
+fn media_urls(p: &Post) -> impl Iterator<Item = &str> {
+    p.media
+        .iter()
+        .chain(p.thread.iter().flat_map(|t| t.media.iter()))
+        .chain(p.cover.iter())
+        .map(String::as_str)
 }
 
 /// The accounts of each post in `rows`: its targets' once fanned out, else the accounts of its
@@ -375,7 +392,7 @@ pub(crate) async fn posts_json(
     let mut labelled = labels_of(db, &ids).await?;
     let mut reviewed = crate::http::handlers::review::reviews_of(db, &ids).await?;
     let clicked = crate::services::short_links::clicks_of(db, &ids).await?;
-    Ok(rows
+    let mut posts: Vec<Post> = rows
         .into_iter()
         .map(|p| {
             let t = targets.remove(&p.id).unwrap_or_default();
@@ -386,7 +403,15 @@ pub(crate) async fn posts_json(
             let n = clicked.get(&p.id).copied();
             post_json(p, t, c, l, b, r, n)
         })
-        .collect())
+        .collect();
+    // One read of the team's connection, and only when a post names a file at a source.
+    if posts.iter().any(names_remote) {
+        let found = crate::services::team_drive::Warnings::of_team(db, a.team.id).await?;
+        for p in posts.iter_mut().filter(|p| names_remote(p)) {
+            p.media_warnings = found.for_urls(media_urls(p));
+        }
+    }
+    Ok(posts)
 }
 
 pub(crate) async fn one_json(
