@@ -130,6 +130,7 @@ pub async fn overview(State(app): State<AppState>, _: Admin) -> Response {
                 approved: row.try_get("", "approved")?,
                 signed_up: row.try_get("", "signed_up")?,
             },
+            config_warnings: app.site.warnings.clone(),
         })
     };
     match found.await {

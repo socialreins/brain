@@ -56302,7 +56302,9 @@ mod admin_console {
         c.req(Method::POST, &approve, &admin)
             .await
             .assert_status_ok();
-        let overview = c.get("/v1/admin/overview", &admin).await;
+        let mut overview = c.get("/v1/admin/overview", &admin).await;
+        // The boot warnings have their own test below.
+        overview.as_object_mut().unwrap().remove("config_warnings");
         assert_eq!(
             overview,
             json!({
@@ -56314,6 +56316,30 @@ mod admin_console {
                 "waitlist": {"total": 2, "verified": 1, "approved": 1, "signed_up": 0},
             })
         );
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn the_overview_lists_the_boot_warnings_about_a_wrong_address() {
+        // `console` runs behind a proxy (`TRUST_PROXY`), and these addresses are the defaults.
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        let overview = c.get("/v1/admin/overview", &admin).await;
+        let warnings: Vec<&str> = overview["config_warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| w.as_str().unwrap())
+            .collect();
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        assert!(warnings[0].starts_with("BRAIN_URL still points at localhost"));
+        assert!(warnings[1].starts_with("WEB_URL still points at localhost"));
+        assert!(warnings[2].starts_with("WEB_URL is http:// while TRUST_PROXY=true"));
+        // A member does not see the server's settings: the route is the admin's.
+        let member = c.sign_in(&unique_email()).await.unwrap();
+        let res = c.req(Method::GET, "/v1/admin/overview", &member).await;
+        assert_eq!(res.status_code().as_u16(), 403);
         c.done().await;
     }
 

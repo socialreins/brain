@@ -2,6 +2,7 @@
 //! the Laravel connection's own section (decision 0051).
 pub mod database;
 pub mod site;
+pub mod urls;
 
 use std::sync::Arc;
 
@@ -75,6 +76,9 @@ pub struct Config {
     pub terms_required: bool,
     /// `BRAIN_URL`: this API's public base URL, used in emailed links. No trailing slash.
     pub brain_url: String,
+    /// `BRAIN_PROXY_URL` is set (it is the web app's variable, read here only to leave out the
+    /// one-domain warning of `config::urls`): the web app reaches brain through its own address.
+    pub brain_proxy: bool,
     /// `WEB_URL`: the web app's public base URL, where sign-in lands. An `http://` URL turns
     /// off the cookie's `Secure` flag for local dev. No trailing slash.
     pub web_url: String,
@@ -187,22 +191,29 @@ impl Config {
     /// Settings that start fine but are probably a slip, logged once at boot. `on_railway` is
     /// whether `RAILWAY_ENVIRONMENT` is set. Not errors: production runs with Stripe set and
     /// billing off on purpose until launch.
-    pub fn warnings(&self, on_railway: bool) -> Vec<&'static str> {
-        let mut out = Vec::new();
+    pub fn warnings(&self, on_railway: bool) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        out.extend(urls::warnings(
+            &self.brain_url,
+            &self.web_url,
+            on_railway,
+            self.trust_proxy,
+            self.brain_proxy,
+        ));
         if self.stripe.configured() && !self.billing_enabled {
-            out.push("STRIPE_SECRET_KEY is set but BILLING_ENABLED is not: every team has every plan feature and unmetered use of our AI key (capped by AI_DAILY_CAP only)");
+            out.push("STRIPE_SECRET_KEY is set but BILLING_ENABLED is not: every team has every plan feature and unmetered use of our AI key (capped by AI_DAILY_CAP only)".into());
         }
         if on_railway && !self.trust_proxy {
-            out.push("TRUST_PROXY is not true behind Railway's proxy: every visitor shares one address, so per-IP limits are global");
+            out.push("TRUST_PROXY is not true behind Railway's proxy: every visitor shares one address, so per-IP limits are global".into());
         }
         if on_railway {
-            out.extend(drain_warning(
-                self.publish_drain.as_secs(),
-                self.railway_draining,
-            ));
+            out.extend(
+                drain_warning(self.publish_drain.as_secs(), self.railway_draining)
+                    .map(String::from),
+            );
         }
         if self.review_login_token.is_some() {
-            out.push("REVIEW_LOGIN_TOKEN is set: a link signs in as the demo team's owner; remove it when the app review ends");
+            out.push("REVIEW_LOGIN_TOKEN is set: a link signs in as the demo team's owner; remove it when the app review ends".into());
         }
         out
     }
@@ -301,6 +312,7 @@ impl Config {
                 Some(_) => return Err("TERMS_REQUIRED: expected true or false".into()),
             },
             brain_url: base_url("BRAIN_URL", var("BRAIN_URL"), "http://localhost:8080")?,
+            brain_proxy: var("BRAIN_PROXY_URL").is_some(),
             web_url,
             short_link_base,
             registration_disabled: flag("REGISTRATION_DISABLED")?,

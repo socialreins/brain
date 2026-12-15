@@ -244,6 +244,7 @@ cargo run -p socialreins-brain
   and never retry one. `attempt` commits `mailing` right before the mail call: after 15 minutes
   `recover` fails a `mailing` row as `interrupted` and hands a merely claimed (`sending`) one back
   (`HAND_BACK`: `pending`, or `skipped` when the newsletter was cancelled, like `release`).
+- `app/src/config/urls.rs`: the boot warnings about `BRAIN_URL` and `WEB_URL` (`Config::warnings`, logged at start and kept in `Site.warnings`, which `GET /v1/admin/overview` returns as `config_warnings`): a `localhost` address with another sign of a real server (Railway, `TRUST_PROXY`, the other address being public), `http://` web address with `TRUST_PROXY=true`, and the two not on one site without `BRAIN_PROXY_URL`. No Public Suffix List: `registrable` is a small rule plus hosting suffixes (`up.railway.app`, `vercel.app`, ...); extend `HOSTING_SUFFIXES` rather than the rule. Warnings only, never a failed boot.
 - `app/src/http/handlers/admin.rs`: the admin console, `/v1/admin/*` (totals, users, teams, waitlist
   approve and delete, sign-up rules). Every handler takes the `Admin` extractor (`ADMIN_EMAILS`,
   session cookie only) and changing ones `FromWeb`; never return post bodies, tokens or

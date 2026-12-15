@@ -35,6 +35,11 @@ pub struct Overview {
     /// `queued` and `deleted` only when a post has that status.
     pub posts: BTreeMap<String, i64>,
     pub waitlist: WaitlistTotals,
+    /// What the server said at start about its own settings that look like a slip (a
+    /// `BRAIN_URL` or `WEB_URL` left at `localhost`, an `http://` web address behind a proxy,
+    /// the two addresses on different domains, a missing Railway grace, and so on): the same
+    /// lines as the boot log, empty when there are none.
+    pub config_warnings: Vec<String>,
 }
 
 #[derive(Serialize, ToSchema)]
