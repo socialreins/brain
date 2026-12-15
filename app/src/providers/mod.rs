@@ -41,6 +41,7 @@ pub fn services(app: &mut Registrar, state: &AppState) {
     app.instance(state.stripe.clone());
     app.instance(state.ai.clone());
     app.instance(state.mailer.clone());
+    crate::mail::provider(app, &state.mailer);
     app.instance(state.settings.clone());
     app.instance_as(state.cipher.clone());
     app.instance_as(state.webauthn.clone());

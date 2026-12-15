@@ -177,11 +177,7 @@ async fn send_one(app: &AppState, team: Uuid, queued: Queued) -> Result<(), DbEr
         &link,
     );
     let (mut sent, mut failed, mut down) = (0, 0, true);
-    match app
-        .mailer
-        .send(&email, &subject, text, &app.site.web_url)
-        .await
-    {
+    match crate::mail::send(&email, &subject, text, &app.site.web_url).await {
         Ok(()) => sent += 1,
         Err(e) => {
             failed += 1;
@@ -440,11 +436,7 @@ async fn send_digest(app: &AppState, queued: Digest) -> Result<(), DbErr> {
     );
     let (mut sent, mut failed, mut down) = (0, 0, true);
     for email in to {
-        match app
-            .mailer
-            .send(&email, &subject, text.clone(), &app.site.web_url)
-            .await
-        {
+        match crate::mail::send(&email, &subject, text.clone(), &app.site.web_url).await {
             Ok(()) => sent += 1,
             Err(e) => {
                 failed += 1;

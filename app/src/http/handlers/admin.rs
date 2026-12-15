@@ -289,9 +289,7 @@ async fn send_invite(app: &AppState, email: &str) -> Result<(), String> {
          If you did not join the waitlist, ignore this email.\n",
         app.site.web_url
     );
-    app.mailer
-        .send(email, INVITE_SUBJECT, text, &app.site.web_url)
-        .await
+    crate::mail::send(email, INVITE_SUBJECT, text, &app.site.web_url).await
 }
 
 /// Approves a waitlist signup: its exact email may then sign up whatever the sign-up rules say,
@@ -1270,11 +1268,7 @@ pub async fn send_test_mail(
     }
     let text = "This is a test email from your SocialReins server. If you can read it, mail works."
         .to_owned();
-    match app
-        .mailer
-        .send(&to, "SocialReins test email", text, &app.site.web_url)
-        .await
-    {
+    match crate::mail::send(&to, "SocialReins test email", text, &app.site.web_url).await {
         Ok(()) => Json(TestMailSent { ok: true }).into_response(),
         Err(e) => {
             tracing::warn!(error = %e, "test mail not sent");
