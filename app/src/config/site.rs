@@ -8,6 +8,9 @@ use super::Config;
 #[derive(Clone)]
 pub struct Site {
     pub git_commit: String,
+    /// `APP_VERSION`: the release this build was made from, `dev` when it is not a release image.
+    pub release: String,
+    pub update_url: String,
     /// `TRUST_PROXY`: take the client IP from `X-Forwarded-For` (see `rate_limit::ClientIp`).
     pub trust_proxy: bool,
     /// `TERMS_REQUIRED`: whether sign-in asks for the Terms (`Config::terms_required`).
@@ -46,6 +49,8 @@ impl Site {
     pub fn new(config: &Config) -> Self {
         Self {
             git_commit: config.git_commit.clone(),
+            release: config.app_version.clone(),
+            update_url: config.update_url.clone(),
             trust_proxy: config.trust_proxy,
             terms_required: config.terms_required,
             team_storage_bytes: config.team_storage_bytes,

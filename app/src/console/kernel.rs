@@ -7,7 +7,7 @@ use crate::jobs::scheduled::{
     inbox_mail, inbox_retention, linkedin_inbox, meta_backfill, metrics, newsletters,
     operator_digest, playlists, publish, publish_leases, purge, reply_jobs, reply_learning,
     server_settings, site_admins, social_apps, task_digest, task_mail, threads_inbox, tokens,
-    unknown_outcomes, webhooks, x_credit_sweep, x_inbox, x_tokens, youtube_inbox,
+    unknown_outcomes, update_check, webhooks, x_credit_sweep, x_inbox, x_tokens, youtube_inbox,
 };
 use crate::state::AppState;
 
@@ -69,6 +69,7 @@ rounds!(
     unknown_outcomes,
     x_credit_sweep,
     purge,
+    update_check,
 );
 
 #[cfg(test)]
@@ -81,14 +82,14 @@ mod tests {
         inbox_mail, inbox_retention, linkedin_inbox, meta_backfill, metrics, newsletters,
         operator_digest, playlists, publish_leases, purge, reply_jobs, reply_learning,
         server_settings, site_admins, social_apps, task_digest, task_mail, threads_inbox, tokens,
-        unknown_outcomes, webhooks, x_credit_sweep, x_inbox, x_tokens, youtube_inbox,
+        unknown_outcomes, update_check, webhooks, x_credit_sweep, x_inbox, x_tokens, youtube_inbox,
     };
 
     #[test]
     fn every_round_has_a_name_of_its_own() {
         let distinct: HashSet<_> = NAMES.iter().collect();
         assert_eq!(distinct.len(), NAMES.len(), "{NAMES:?}");
-        assert_eq!(NAMES.len(), 33);
+        assert_eq!(NAMES.len(), 34);
         assert_eq!(NAMES[0], "tokens", "the first round to start");
     }
 
@@ -127,6 +128,7 @@ mod tests {
             unknown_outcomes::PERIOD,
             x_credit_sweep::PERIOD,
             purge::PERIOD,
+            update_check::PERIOD,
         ];
         for period in periods {
             assert!(period.as_secs() >= 30, "{period:?}");

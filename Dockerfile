@@ -25,7 +25,9 @@ COPY --from=builder /src/target/release/brain-laravel /usr/local/bin/
 USER brain
 # The commit /version reports in published images (Railway sets RAILWAY_GIT_COMMIT_SHA instead).
 ARG GIT_COMMIT
+# The release tag /version reports (vX.Y.Z in a release image, empty otherwise, which reports dev).
+ARG APP_VERSION
 # Post media lives here only while a post publishes; mount a volume to keep it across restarts.
-ENV PORT=8080 GIT_COMMIT=$GIT_COMMIT MEDIA_DIR=/var/lib/brain/media
+ENV PORT=8080 GIT_COMMIT=$GIT_COMMIT APP_VERSION=$APP_VERSION MEDIA_DIR=/var/lib/brain/media
 EXPOSE 8080
 CMD ["brain-laravel"]

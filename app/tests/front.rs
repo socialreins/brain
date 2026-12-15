@@ -31,7 +31,10 @@ async fn paths_are_answered_by_laravel_and_the_rest_are_not_found() {
     health.assert_json(&serde_json::json!({"status": "ok"}));
     let version = s.get("/version").await;
     version.assert_status_ok();
-    assert!(version.json::<serde_json::Value>()["commit"].is_string());
+    let body = version.json::<serde_json::Value>();
+    assert!(body["commit"].is_string());
+    // The release this build belongs to: `dev` unless it was built as a release image.
+    assert_eq!(body["version"], "dev");
     // Brain's own 401, and a 404 for a path that is no route.
     assert_eq!(s.get("/v1/me").await.status_code(), 401);
     assert_eq!(s.get("/nope").await.status_code(), 404);

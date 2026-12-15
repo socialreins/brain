@@ -33,6 +33,7 @@ pub mod task_mail;
 pub mod threads_inbox;
 pub mod tokens;
 pub mod unknown_outcomes;
+pub mod update_check;
 pub mod webhooks;
 pub mod x_credit_sweep;
 pub mod x_inbox;

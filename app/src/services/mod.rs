@@ -40,6 +40,7 @@ pub mod stripe_check;
 pub mod telegram_inbox;
 pub mod threads_inbox;
 pub mod turnstile;
+pub mod updates;
 pub mod utm;
 pub mod webhooks;
 pub mod x_automation;

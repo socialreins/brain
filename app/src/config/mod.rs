@@ -67,6 +67,11 @@ pub struct Config {
     pub cors_origins: Vec<HeaderValue>,
     /// `RAILWAY_GIT_COMMIT_SHA`, else `GIT_COMMIT` (baked into published images), else `dev`.
     pub git_commit: String,
+    /// `APP_VERSION`: the release tag baked into a published image (`v0.4.1`), else `dev`.
+    pub app_version: String,
+    /// Where the update check asks for the newest release (`services::updates::URL`); tests point it
+    /// at a stand-in. Not an environment variable.
+    pub update_url: String,
     /// `TRUST_PROXY=true` only behind a proxy that sets `X-Forwarded-For` (Railway). Off by
     /// default: a client could otherwise spoof the header to dodge the rate limit.
     pub trust_proxy: bool,
@@ -303,6 +308,8 @@ impl Config {
             git_commit: var("RAILWAY_GIT_COMMIT_SHA")
                 .or_else(|| var("GIT_COMMIT"))
                 .unwrap_or_else(|| "dev".into()),
+            app_version: var("APP_VERSION").unwrap_or_else(|| "dev".into()),
+            update_url: crate::services::updates::URL.into(),
             trust_proxy: flag("TRUST_PROXY")?,
             terms_required: match var("TERMS_REQUIRED").as_deref() {
                 None | Some("true") => true,

@@ -38,9 +38,9 @@ pub async fn health(state: Inject<AppState>) -> (StatusCode, Json<Value>) {
     }
 }
 
-/// The commit this build was made from.
+/// The commit this build was made from and the release it belongs to (`dev` outside a release image).
 pub async fn version(state: Inject<AppState>) -> Json<Value> {
-    Json(json!({"commit": state.site.git_commit}))
+    Json(json!({"commit": state.site.git_commit, "version": state.site.release}))
 }
 
 /// brain is an API, never a page: no crawler should index any of it.

@@ -25896,7 +25896,8 @@
           "accounts",
           "posts",
           "waitlist",
-          "config_warnings"
+          "config_warnings",
+          "running"
         ],
         "properties": {
           "accounts": {
@@ -25924,6 +25925,10 @@
             "propertyNames": {
               "type": "string"
             }
+          },
+          "running": {
+            "$ref": "#/components/schemas/Running",
+            "description": "What this server runs and what the update check found."
           },
           "teams": {
             "type": "integer",
@@ -29047,6 +29052,49 @@
             "type": "integer",
             "format": "int64",
             "description": "Runs of a flow at a `wait` step."
+          }
+        }
+      },
+      "Running": {
+        "type": "object",
+        "description": "The release this server runs and, when an admin turned the check on, the newest one GitHub names.",
+        "required": [
+          "release",
+          "commit",
+          "update_check",
+          "update_available"
+        ],
+        "properties": {
+          "commit": {
+            "type": "string",
+            "description": "The commit it was built from."
+          },
+          "latest": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The newest release tag GitHub named, only while the switch is on and a read has happened."
+          },
+          "latest_checked_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When that was read."
+          },
+          "release": {
+            "type": "string",
+            "description": "The release tag baked into the image (`v0.4.1`), `dev` for a build that is not a release."
+          },
+          "update_available": {
+            "type": "boolean",
+            "description": "`latest` is a newer release than `release`."
+          },
+          "update_check": {
+            "type": "boolean",
+            "description": "The switch is on (Admin, Settings, Error tracking and updates). Off, nothing is requested."
           }
         }
       },

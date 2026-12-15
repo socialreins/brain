@@ -148,3 +148,90 @@ async fn shutdown() {
     publish::stop();
     reply_jobs::stop();
 }
+
+/// What `brain-laravel --health` asks: this server's own `/health`, on the `PORT` it listens on
+/// (8080 when unset). The image has neither curl nor wget, so a container's healthcheck runs this.
+pub fn health_url() -> String {
+    health_url_for(std::env::var("PORT").ok().as_deref())
+}
+
+fn health_url_for(port: Option<&str>) -> String {
+    let port = port
+        .and_then(|p| p.trim().parse::<u16>().ok())
+        .unwrap_or(8080);
+    format!("http://127.0.0.1:{port}/health")
+}
+
+/// Whether `url` answers with a success status within a few seconds. Never panics: a server that is
+/// down, slow or not there at all is just `false`.
+pub async fn healthy(url: &str) -> bool {
+    let Ok(http) = reqwest::Client::builder()
+        .timeout(Duration::from_secs(4))
+        .build()
+    else {
+        return false;
+    };
+    matches!(http.get(url).send().await, Ok(res) if res.status().is_success())
+}
+
+/// `brain-laravel --health`: exit 0 when this server's `/health` is up, else 1. It reads no
+/// configuration and opens no database, so it is safe to run every few seconds.
+pub async fn health_check() -> ExitCode {
+    if healthy(&health_url()).await {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A one-answer server on a free port: the status line it sends back for every request.
+    async fn answering(status: &'static str) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = socket.read(&mut buf).await;
+                let body = r#"{"status":"ok"}"#;
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(reply.as_bytes()).await;
+            }
+        });
+        format!("http://{addr}/health")
+    }
+
+    #[tokio::test]
+    async fn a_server_that_says_ok_is_healthy() {
+        assert!(healthy(&answering("200 OK").await).await);
+    }
+
+    #[tokio::test]
+    async fn a_server_that_says_it_is_down_is_not() {
+        assert!(!healthy(&answering("503 Service Unavailable").await).await);
+        assert!(!healthy(&answering("404 Not Found").await).await);
+    }
+
+    #[tokio::test]
+    async fn nothing_listening_is_not_healthy_and_does_not_panic() {
+        let free = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        assert!(!healthy(&format!("http://127.0.0.1:{port}/health")).await);
+    }
+
+    #[test]
+    fn the_address_asked_follows_port() {
+        assert_eq!(health_url_for(Some("9191")), "http://127.0.0.1:9191/health");
+        assert_eq!(health_url_for(Some(" 9191 ")), "http://127.0.0.1:9191/health");
+        assert_eq!(health_url_for(Some("not a port")), "http://127.0.0.1:8080/health");
+        assert_eq!(health_url_for(None), "http://127.0.0.1:8080/health");
+    }
+}

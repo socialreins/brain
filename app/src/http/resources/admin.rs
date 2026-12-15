@@ -40,6 +40,25 @@ pub struct Overview {
     /// the two addresses on different domains, a missing Railway grace, and so on): the same
     /// lines as the boot log, empty when there are none.
     pub config_warnings: Vec<String>,
+    /// What this server runs and what the update check found.
+    pub running: Running,
+}
+
+/// The release this server runs and, when an admin turned the check on, the newest one GitHub names.
+#[derive(Serialize, ToSchema)]
+pub struct Running {
+    /// The release tag baked into the image (`v0.4.1`), `dev` for a build that is not a release.
+    pub release: String,
+    /// The commit it was built from.
+    pub commit: String,
+    /// The switch is on (Admin, Settings, Error tracking and updates). Off, nothing is requested.
+    pub update_check: bool,
+    /// The newest release tag GitHub named, only while the switch is on and a read has happened.
+    pub latest: Option<String>,
+    /// When that was read.
+    pub latest_checked_at: Option<DateTime<FixedOffset>>,
+    /// `latest` is a newer release than `release`.
+    pub update_available: bool,
 }
 
 #[derive(Serialize, ToSchema)]

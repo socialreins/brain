@@ -57,8 +57,8 @@ pub const GROUPS: &[Group] = &[
     },
     Group {
         key: "monitoring",
-        label: "Error tracking (Sentry)",
-        help: "Off unless you set an address here: nothing is sent anywhere. With one, crashes and server errors are reported to your own Sentry project (sentry.io, or a Sentry-compatible server) so you hear about problems before your users do.",
+        label: "Error tracking and updates",
+        help: "Both are off unless you turn them on here: nothing is sent anywhere. With a Sentry address, crashes and server errors are reported to your own Sentry project (sentry.io, or a Sentry-compatible server) so you hear about problems before your users do. The update check asks GitHub once a day which release is newest.",
     },
 ];
 
@@ -304,6 +304,15 @@ pub const DEFS: &[Def] = &[
         // who set the DSN here in the panel. A saved value wins.
         env: "SENTRY_DSN",
         restart: true,
+    },
+    Def {
+        key: "monitoring.update_check",
+        group: "monitoring",
+        label: "Look for new releases",
+        help: "Off by default. On, once a day SocialReins asks GitHub for the newest release (one GET to api.github.com/repos/socialreins/socialreins/releases/latest) and the admin overview says when a newer one is out. Only that one request is made: nothing about your install is sent.",
+        secret: false,
+        env: "UPDATE_CHECK",
+        restart: false,
     },
 ];
 
@@ -568,6 +577,13 @@ impl AppSettings {
     pub fn error_tracking(&self) -> Option<(String, Source)> {
         self.get("monitoring.sentry_dsn")
             .filter(|(dsn, _)| crate::services::error_tracking::valid_dsn(dsn))
+    }
+
+    /// Whether the once-a-day look for a newer release is switched on (off unless saved or
+    /// `UPDATE_CHECK=true`). Nothing is requested while it is off.
+    pub fn update_check_on(&self) -> bool {
+        self.get("monitoring.update_check")
+            .is_some_and(|(v, _)| v == "true")
     }
 
     /// Whether billing is on in the values in force.
@@ -876,7 +892,7 @@ fn check(def: &Def, value: &str) -> Result<(), SaveError> {
                 && (value.starts_with("smtp://") || value.starts_with("smtps://"))
         }
         "mail.from" => crate::mail::valid_from(value),
-        "billing.enabled" => value == "true" || value == "false",
+        "billing.enabled" | "monitoring.update_check" => value == "true" || value == "false",
         "billing.stripe_secret_key" | "billing.stripe_webhook_secret" => {
             !value.contains(char::is_whitespace)
         }

@@ -56156,7 +56156,7 @@ mod waitlist_confirm {
 /// The admin console (`/v1/admin/*`). Each test gets its own empty database, so totals are
 /// exact and saved sign-up settings never reach another test.
 mod admin_console {
-    use super::captcha_and_contact::{resend, Seen};
+    use super::captcha_and_contact::{resend, serve, Seen};
     use super::*;
     use app::database::{ConnectionTrait, DatabaseConnection};
     use app::mail::Mailer;
@@ -56411,6 +56411,8 @@ mod admin_console {
         let mut overview = c.get("/v1/admin/overview", &admin).await;
         // The boot warnings have their own test below.
         overview.as_object_mut().unwrap().remove("config_warnings");
+        // What this server runs has its own test.
+        overview.as_object_mut().unwrap().remove("running");
         assert_eq!(
             overview,
             json!({
@@ -56423,6 +56425,147 @@ mod admin_console {
             })
         );
         c.done().await;
+    }
+
+    /// A stand-in for GitHub's "latest release" address: what it answers, and how often it was asked.
+    async fn github(
+        answer: Value,
+        status: u16,
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let seen = hits.clone();
+        let app = axum::Router::new().route(
+            "/latest",
+            axum::routing::get(move |headers: axum::http::HeaderMap| {
+                let seen = seen.clone();
+                let answer = answer.clone();
+                async move {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    // Nothing about the install: a fixed agent, and no cookie, token or key.
+                    assert_eq!(
+                        headers.get("user-agent").unwrap(),
+                        "socialreins-update-check"
+                    );
+                    for h in ["cookie", "authorization", "x-api-key"] {
+                        assert!(headers.get(h).is_none(), "{h}");
+                    }
+                    (
+                        axum::http::StatusCode::from_u16(status).unwrap(),
+                        axum::Json(answer),
+                    )
+                }
+            }),
+        );
+        (serve(app).await + "/latest", hits)
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn the_overview_says_which_release_runs_and_looks_for_a_newer_one_only_when_asked() {
+        use std::sync::atomic::Ordering;
+        let (url, hits) = github(json!({"tag_name": "v0.4.2"}), 200).await;
+        let edit = |c: &mut Config| {
+            c.app_version = "v0.4.1".into();
+            c.update_url = url.clone();
+        };
+        let c = console(edit).await;
+        let admin = c.admin().await;
+        let mut config = Config::from_env().unwrap();
+        edit(&mut config);
+        let other = AppState::new(c.db.clone(), &config);
+
+        // Off by default: the release shows, nothing is asked, nothing is found.
+        let running = c.get("/v1/admin/overview", &admin).await["running"].clone();
+        assert_eq!(running["release"], "v0.4.1");
+        assert_eq!(running["update_check"], false);
+        assert_eq!(running["latest"], Value::Null);
+        assert_eq!(running["update_available"], false);
+        assert_eq!(app::services::updates::check(&other).await, Ok(false));
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "no request while the switch is off"
+        );
+
+        // On: one request, and the answer is kept and shown.
+        let group = group_of(&c.get(SETTINGS, &admin).await, "monitoring");
+        let switch = setting_of(&group, "monitoring.update_check");
+        assert_eq!(
+            (switch["env"].clone(), switch["has_value"].clone()),
+            (json!("UPDATE_CHECK"), json!(false))
+        );
+        save_settings(&c, &admin, json!({"monitoring.update_check": "true"}))
+            .await
+            .assert_status_ok();
+        other.settings.load(&other.db).await.unwrap();
+        assert_eq!(app::services::updates::check(&other).await, Ok(true));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        let running = c.get("/v1/admin/overview", &admin).await["running"].clone();
+        assert_eq!(running["update_check"], true);
+        assert_eq!(running["latest"], "v0.4.2");
+        assert_eq!(running["update_available"], true);
+        assert!(running["latest_checked_at"].is_string());
+
+        // Cached for a day: a second round asks nothing.
+        assert_eq!(app::services::updates::check(&other).await, Ok(false));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        // A day later it asks again.
+        c.sql("UPDATE app_settings SET value = 'v0.4.2|2020-01-01T00:00:00+00:00' WHERE key = 'updates.latest'").await;
+        assert_eq!(app::services::updates::check(&other).await, Ok(true));
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+        // Off again: nothing more is asked and the overview shows no answer.
+        save_settings(&c, &admin, json!({"monitoring.update_check": "false"}))
+            .await
+            .assert_status_ok();
+        other.settings.load(&other.db).await.unwrap();
+        c.sql("UPDATE app_settings SET value = 'v0.4.2|2020-01-01T00:00:00+00:00' WHERE key = 'updates.latest'").await;
+        assert_eq!(app::services::updates::check(&other).await, Ok(false));
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        let running = c.get("/v1/admin/overview", &admin).await["running"].clone();
+        assert_eq!(
+            (running["update_check"].clone(), running["latest"].clone()),
+            (json!(false), Value::Null)
+        );
+
+        // Only true or false can be saved.
+        let bad = save_settings(&c, &admin, json!({"monitoring.update_check": "maybe"})).await;
+        assert_eq!(error_of(&bad), (422, "invalid_value".into()));
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn a_failed_or_odd_answer_from_github_is_a_failed_round_not_a_stored_release() {
+        for (answer, status) in [
+            (json!({"tag_name": "<b>x</b>"}), 200),
+            (json!({"message": "rate limited"}), 403),
+            (json!({}), 200),
+        ] {
+            let (url, _) = github(answer, status).await;
+            let c = console(|c| {
+                c.app_version = "v0.4.1".into();
+                c.update_url = url.clone();
+            })
+            .await;
+            let admin = c.admin().await;
+            save_settings(&c, &admin, json!({"monitoring.update_check": "true"}))
+                .await
+                .assert_status_ok();
+            let mut config = Config::from_env().unwrap();
+            config.update_url = url.clone();
+            let other = AppState::new(c.db.clone(), &config);
+            other.settings.load(&other.db).await.unwrap();
+            assert!(
+                app::services::updates::check(&other).await.is_err(),
+                "{status}"
+            );
+            let running = c.get("/v1/admin/overview", &admin).await["running"].clone();
+            assert_eq!(running["latest"], Value::Null);
+            assert_eq!(running["update_available"], false);
+            c.done().await;
+        }
     }
 
     #[tokio::test]
@@ -58422,7 +58565,7 @@ mod admin_console {
         let c = console(|_| {}).await;
         let admin = c.admin().await;
         let group = group_of(&c.get(SETTINGS, &admin).await, "monitoring");
-        assert_eq!(group["label"], "Error tracking (Sentry)");
+        assert_eq!(group["label"], "Error tracking and updates");
         assert_eq!(group["configured"], false);
         assert!(group.get("provider").is_none(), "no host while it is off");
         assert_eq!(group["restart_pending"], false);
