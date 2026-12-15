@@ -381,6 +381,9 @@ fn boot_warnings_name_the_slips() {
     config.review_login_token = None;
     config.trust_proxy = false;
     config.billing_enabled = false;
+    // Real addresses on one domain: the address warnings have their own tests (`config::urls`).
+    config.brain_url = "https://api.example.com".into();
+    config.web_url = "https://app.example.com".into();
     config.publish_drain = std::time::Duration::from_secs(1860);
     config.railway_draining = 1920;
     assert!(config.warnings(false).is_empty());
@@ -393,4 +396,40 @@ fn boot_warnings_name_the_slips() {
     config.railway_draining = 1920;
     config.review_login_token = Some(TOKEN.into());
     assert_eq!(config.warnings(true).len(), 1, "the review link");
+}
+
+/// A wrong `BRAIN_URL` or `WEB_URL` is named at boot, through `Config` as the server builds it.
+#[test]
+fn boot_warnings_name_a_wrong_address() {
+    let mut config = Config::from_env().expect("DATABASE_URL must point at a test Postgres");
+    config.review_login_token = None;
+    config.billing_enabled = false;
+    config.publish_drain = std::time::Duration::from_secs(1860);
+    config.railway_draining = 1920;
+    config.trust_proxy = true;
+    config.brain_proxy = false;
+    config.brain_url = "http://localhost:8080".into();
+    config.web_url = "https://app.example.com".into();
+    let got = config.warnings(true);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(
+        got[0].starts_with("BRAIN_URL still points at localhost"),
+        "{got:?}"
+    );
+    config.brain_url = "https://api.example.com".into();
+    config.web_url = "http://app.example.com".into();
+    let got = config.warnings(true);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(
+        got[0].starts_with("WEB_URL is http:// while TRUST_PROXY=true"),
+        "{got:?}"
+    );
+    config.web_url = "https://app.example.org".into();
+    let got = config.warnings(true);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(got[0].contains("not on one registrable domain"), "{got:?}");
+    config.brain_proxy = true;
+    assert!(config.warnings(true).is_empty(), "BRAIN_PROXY_URL is set");
+    // Never a failed boot: warnings are only text.
+    assert!(config.warnings(false).is_empty());
 }

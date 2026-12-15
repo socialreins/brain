@@ -578,9 +578,15 @@ impl AppSettings {
         stripe_from(|k| self.get(k).map(|(v, _)| v))
     }
 
-    /// The mail provider in force: `resend`, `smtp` or `log`.
+    /// The mail provider in force: `resend`, `smtp`, `log` or `none`.
     pub fn mail_provider(&self) -> &'static str {
         self.0.mailer.get().kind()
+    }
+
+    /// Whether sign-in links and notices are really emailed (a provider is in force), as the
+    /// sign-in page needs to know: not when they only go to the log, or nowhere.
+    pub fn mail_sends(&self) -> bool {
+        self.0.mailer.get().sends()
     }
 
     /// The mailer the given values make, or `None` when they name no provider (the one the

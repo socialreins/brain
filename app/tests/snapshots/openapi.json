@@ -25888,11 +25888,19 @@
           "teams",
           "accounts",
           "posts",
-          "waitlist"
+          "waitlist",
+          "config_warnings"
         ],
         "properties": {
           "accounts": {
             "$ref": "#/components/schemas/AccountTotals"
+          },
+          "config_warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What the server said at start about its own settings that look like a slip (a\n`BRAIN_URL` or `WEB_URL` left at `localhost`, an `http://` web address behind a proxy,\nthe two addresses on different domains, a missing Railway grace, and so on): the same\nlines as the boot log, empty when there are none."
           },
           "new_users_7d": {
             "type": "integer",

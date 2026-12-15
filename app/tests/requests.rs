@@ -56408,7 +56408,9 @@ mod admin_console {
         c.req(Method::POST, &approve, &admin)
             .await
             .assert_status_ok();
-        let overview = c.get("/v1/admin/overview", &admin).await;
+        let mut overview = c.get("/v1/admin/overview", &admin).await;
+        // The boot warnings have their own test below.
+        overview.as_object_mut().unwrap().remove("config_warnings");
         assert_eq!(
             overview,
             json!({
@@ -56420,6 +56422,30 @@ mod admin_console {
                 "waitlist": {"total": 2, "verified": 1, "approved": 1, "signed_up": 0},
             })
         );
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn the_overview_lists_the_boot_warnings_about_a_wrong_address() {
+        // `console` runs behind a proxy (`TRUST_PROXY`), and these addresses are the defaults.
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        let overview = c.get("/v1/admin/overview", &admin).await;
+        let warnings: Vec<&str> = overview["config_warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| w.as_str().unwrap())
+            .collect();
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        assert!(warnings[0].starts_with("BRAIN_URL still points at localhost"));
+        assert!(warnings[1].starts_with("WEB_URL still points at localhost"));
+        assert!(warnings[2].starts_with("WEB_URL is http:// while TRUST_PROXY=true"));
+        // A member does not see the server's settings: the route is the admin's.
+        let member = c.sign_in(&unique_email()).await.unwrap();
+        let res = c.req(Method::GET, "/v1/admin/overview", &member).await;
+        assert_eq!(res.status_code().as_u16(), 403);
         c.done().await;
     }
 
@@ -59069,6 +59095,55 @@ mod admin_console {
         assert_eq!(resend["source"], "none");
         assert_eq!(resend["has_value"], false);
         assert!(!list.to_string().contains("pw@smtp"));
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn an_install_with_no_mail_says_so_until_a_provider_is_saved() {
+        let (mail, seen) = resend().await;
+        let c = console(|c| {
+            c.mailer = Mailer::Off;
+            c.resend_endpoint = mail.clone();
+        })
+        .await;
+        let admin = c.admin().await;
+        let providers = |c: &Console| {
+            let s = c.s.get("/auth/providers");
+            async move { s.await.json::<Value>()["mail"].clone() }
+        };
+        assert_eq!(providers(&c).await, false);
+        let email = group_of(&c.get(SETTINGS, &admin).await, "email");
+        assert_eq!(email["configured"], false);
+        assert_eq!(email["provider"], "none");
+        let test = || {
+            c.req(Method::POST, &format!("{SETTINGS}/email/test"), &admin)
+                .json(&json!({ "to": unique_email() }))
+        };
+        assert_eq!(error_of(&test().await), (422, "mail_not_configured".into()));
+
+        save_settings(
+            &c,
+            &admin,
+            json!({"mail.resend_api_key": RESEND_KEY, "mail.from": "Hi <hi@example.com>"}),
+        )
+        .await
+        .assert_status_ok();
+        assert_eq!(providers(&c).await, true);
+        test().await.assert_status_ok();
+        assert_eq!(seen.lock().unwrap().len(), 1);
+
+        // Taking the saved key away goes back to what the environment had: nothing.
+        c.req(
+            Method::DELETE,
+            &format!("{SETTINGS}/mail.resend_api_key"),
+            &admin,
+        )
+        .await
+        .assert_status_ok();
+        assert_eq!(providers(&c).await, false);
+        let email = group_of(&c.get(SETTINGS, &admin).await, "email");
+        assert_eq!(email["provider"], "none");
         c.done().await;
     }
 

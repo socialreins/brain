@@ -82,6 +82,13 @@ where
     if let Err(e) = state.settings.load(&state.db).await {
         tracing::warn!(error = %e, "saved settings not read at start");
     }
+    // Mail is settled only now: the environment's, or what the admin console saved over it.
+    if state.settings.mail_provider() == "none" {
+        tracing::warn!(
+            "no mail is set up, so sign-in links cannot be sent. Set MAIL_LOG=true to write them to this log \
+             until you save a provider in Admin > Settings > Email, or set RESEND_API_KEY or SMTP_URL"
+        );
+    }
     // The DSN saved in the admin console, else the environment's (already running from `init`).
     if let Some((dsn, _)) = state.settings.error_tracking() {
         error_tracking::start(&dsn);
