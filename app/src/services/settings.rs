@@ -412,7 +412,19 @@ pub struct Status {
     pub source: Option<Source>,
     /// The value, for a setting that is not a secret.
     pub value: Option<String>,
+    /// What a secret shows of itself (`mask`), never the value. `None` for a setting that is not a
+    /// secret or has no value.
+    pub masked: Option<String>,
     pub has_value: bool,
+}
+
+/// What the console shows of a secret `def` whose value is `value`: the address of a mail server
+/// with its password hidden, else dots and the last four characters.
+fn mask(def: &Def, value: &str) -> String {
+    match def.key {
+        "mail.smtp_url" => socialreins_core::mask::url_password(value),
+        _ => socialreins_core::mask::tail(value),
+    }
 }
 
 #[derive(Debug)]
@@ -431,6 +443,9 @@ impl From<DbErr> for SaveError {
 
 /// Longest value saved.
 const MAX_VALUE: usize = 2000;
+
+/// A saved row: `(key, plain value, sealed value)`, exactly one of the last two set.
+type SettingRow = (String, Option<String>, Option<Vec<u8>>);
 
 struct Inner {
     cipher: Arc<Cipher>,
@@ -637,9 +652,7 @@ impl AppSettings {
         });
     }
 
-    async fn rows(
-        db: &impl ConnectionTrait,
-    ) -> Result<Vec<(String, Option<String>, Option<Vec<u8>>)>, DbErr> {
+    async fn rows(db: &impl ConnectionTrait) -> Result<Vec<SettingRow>, DbErr> {
         let sql = "SELECT key, value, sealed FROM app_settings ORDER BY key";
         let rows = db
             .query_all_raw(Statement::from_string(DbBackend::Postgres, sql))
@@ -655,12 +668,51 @@ impl AppSettings {
         Ok(out)
     }
 
+    /// Seals a secret that is in the plain column: a row of a secret setting that has a `value`
+    /// and no `sealed`. `save` has always sealed them, so this finds nothing unless a row was put
+    /// there by hand or by a build that did not. It runs on every load and is safe to repeat and
+    /// to race with another replica: a row is changed only while it is still plain, in one
+    /// statement that fills `sealed` and empties `value` together, so a sealed value is never
+    /// sealed again. Returns how many rows it sealed.
+    async fn seal_legacy(
+        &self,
+        db: &DatabaseConnection,
+        rows: &[SettingRow],
+    ) -> Result<usize, DbErr> {
+        let mut sealed_now = 0;
+        for (key, value, _) in rows {
+            let Some(plain) = value else { continue };
+            if !def(key).is_some_and(|d| d.secret) {
+                continue;
+            }
+            let stmt = Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "UPDATE app_settings SET sealed = $2, value = NULL \
+                 WHERE key = $1 AND value IS NOT NULL AND sealed IS NULL",
+                [
+                    key.as_str().into(),
+                    self.0.cipher.encrypt(plain.as_bytes()).into(),
+                ],
+            );
+            sealed_now += usize::try_from(db.execute_raw(stmt).await?.rows_affected()).unwrap_or(0);
+        }
+        Ok(sealed_now)
+    }
+
     /// Reads what is saved, at start and every minute, and applies it.
     pub async fn load(&self, db: &DatabaseConnection) -> Result<(), DbErr> {
         let _held = self.0.lock.lock().await;
         let mut saved = HashMap::new();
         let mut bad = HashSet::new();
-        for (key, value, sealed) in Self::rows(db).await? {
+        let rows = Self::rows(db).await?;
+        let sealed_now = self.seal_legacy(db, &rows).await?;
+        if sealed_now > 0 {
+            tracing::info!(
+                count = sealed_now,
+                "sealed secret settings that were saved in the clear"
+            );
+        }
+        for (key, value, sealed) in rows {
             let value = match (value, sealed) {
                 (Some(v), _) => Some(v),
                 (None, Some(s)) => self
@@ -707,6 +759,10 @@ impl AppSettings {
                     def,
                     source: found.as_ref().map(|(_, s)| *s),
                     has_value: found.is_some(),
+                    masked: found
+                        .as_ref()
+                        .filter(|_| def.secret)
+                        .map(|(v, _)| mask(def, v)),
                     value: found.filter(|_| !def.secret).map(|(v, _)| v),
                 }
             })

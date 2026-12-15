@@ -238,6 +238,8 @@ struct Entry {
     extra: Option<Word>,
     /// Whether the server's settings (environment) give this network an app, and its id.
     env_id: Option<String>,
+    /// What that app's secret shows of itself (`mask::tail`), so the console can tell which it is.
+    env_mask: Option<String>,
 }
 
 impl Entry {
@@ -308,8 +310,13 @@ pub struct Status {
     pub network: &'static Network,
     pub source: Source,
     pub client_id: Option<String>,
+    /// What the secret in use shows of itself (`mask::tail`); `None` when there is none, or the
+    /// saved one cannot be opened.
+    pub secret_masked: Option<String>,
     /// A webhook verify token is saved here (one from the environment is not shown).
     pub extra_set: bool,
+    /// What that token shows of itself, when it can be opened.
+    pub extra_masked: Option<String>,
 }
 
 /// The cells of every connector that has an app, for `ProviderApps::new`.
@@ -358,11 +365,25 @@ impl ProviderApps {
                 Target::Creds { env, .. } => env.as_ref().map(|(id, _)| id.clone()),
                 Target::Google { env, .. } => env.as_ref().map(|g| g.client_id.clone()),
             });
+            // Google sign-in alone (no YouTube app in the environment) has no secret to read
+            // back here: it shows only dots.
+            let env_mask = env_id.as_ref().map(|_| {
+                targets
+                    .iter()
+                    .find_map(|t| match t {
+                        Target::Creds { env, .. } => env
+                            .as_ref()
+                            .map(|(_, secret)| socialreins_core::mask::tail(secret)),
+                        Target::Google { .. } => None,
+                    })
+                    .unwrap_or_else(|| socialreins_core::mask::DOTS.to_owned())
+            });
             Entry {
                 network: network(key).expect("a known network"),
                 targets,
                 extra,
                 env_id,
+                env_mask,
             }
         };
         let entries = vec![
@@ -465,17 +486,20 @@ impl ProviderApps {
             .0
             .entries
             .iter()
-            .map(|entry| Self::status_of(entry, rows.get(entry.network.key)))
+            .map(|entry| self.status_of(entry, rows.get(entry.network.key)))
             .collect())
     }
 
-    fn status_of(entry: &Entry, row: Option<&Row>) -> Status {
+    fn status_of(&self, entry: &Entry, row: Option<&Row>) -> Status {
+        let mask = |sealed: &[u8]| self.open(sealed).map(|v| socialreins_core::mask::tail(&v));
         match row {
-            Some((client_id, _, extra)) => Status {
+            Some((client_id, secret, extra)) => Status {
                 network: entry.network,
                 source: Source::Saved,
                 client_id: Some(client_id.clone()),
+                secret_masked: mask(secret),
                 extra_set: extra.is_some(),
+                extra_masked: extra.as_deref().and_then(mask),
             },
             None => Status {
                 network: entry.network,
@@ -485,7 +509,9 @@ impl ProviderApps {
                     Source::None
                 },
                 client_id: entry.env_id.clone(),
+                secret_masked: entry.env_mask.clone(),
                 extra_set: false,
+                extra_masked: None,
             },
         }
     }
@@ -548,7 +574,7 @@ impl ProviderApps {
             extra,
         }));
         let row = Self::all(db).await?.remove(provider);
-        Ok(Self::status_of(entry, row.as_ref()))
+        Ok(self.status_of(entry, row.as_ref()))
     }
 
     /// Removes the saved app of `provider`, so the server's settings (or nothing) apply again.
@@ -566,7 +592,7 @@ impl ProviderApps {
         ))
         .await?;
         entry.apply(None);
-        Ok(Self::status_of(entry, None))
+        Ok(self.status_of(entry, None))
     }
 }
 

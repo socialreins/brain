@@ -20918,6 +20918,13 @@
           "label": {
             "type": "string"
           },
+          "masked": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the saved value shows of itself: eight dots and its last four characters, only the\ndots when it has fewer than 12; `null` when none is saved."
+          },
           "name": {
             "type": "string",
             "description": "The key to send in `extra`."
@@ -29189,13 +29196,20 @@
           "label": {
             "type": "string"
           },
+          "masked": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What a secret in use shows of itself, to tell which one it is: eight dots and its last\nfour characters (`••••••••ab12`), only the dots when it has fewer than 12, and for the\nSMTP address the address with its password hidden (`smtps://user:••••@host:465`). `null`\nfor a setting that is not a secret or has no value."
+          },
           "restart": {
             "type": "boolean",
             "description": "Only takes effect after the server restarts."
           },
           "secret": {
             "type": "boolean",
-            "description": "A secret is sealed and never returned: only `has_value` says one is in use."
+            "description": "A secret is sealed and never returned: `has_value` says one is in use and `masked` shows\nwhich."
           },
           "source": {
             "type": "string",
@@ -29720,6 +29734,13 @@
           },
           "secret_label": {
             "type": "string"
+          },
+          "secret_masked": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the secret in use shows of itself, to tell which one it is: eight dots and its last\nfour characters (`••••••••ab12`), only the dots when it has fewer than 12; `null` when\nnone is in use."
           },
           "source": {
             "type": "string",
