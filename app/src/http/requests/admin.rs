@@ -82,6 +82,13 @@ pub struct NewSocialApp {
 }
 
 #[derive(Deserialize, ToSchema)]
+pub struct NewSetupState {
+    /// Every step now skipped: the list replaces the saved one. Up to 30 ids of lower case letters,
+    /// digits, `-` and `_`, at most 40 characters each.
+    pub skipped: Vec<String>,
+}
+
+#[derive(Deserialize, ToSchema)]
 pub struct NewAdmin {
     /// An email address; it need not belong to a user yet.
     pub email: String,

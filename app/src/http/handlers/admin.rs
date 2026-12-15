@@ -23,18 +23,19 @@ use crate::http::handlers::auth::{internal, signup_rules, Body, CurrentUser, Fro
 use crate::http::handlers::waitlist::{error, is_admin, like, Reply};
 use crate::http::requests::admin::{
     CompPlan, DisableShortLink, HideWall, InviteBody, InviteQuery, ListQuery, NewAdmin, NewCredits,
-    NewServerSettings, NewSignupSettings, NewSocialApp, NewStorageBudget, TakeDown, TestMail,
+    NewServerSettings, NewSetupState, NewSignupSettings, NewSocialApp, NewStorageBudget, TakeDown, TestMail,
 };
 use crate::http::resources::admin::{
     AccountTotals, AdminEntry, AdminList, AdminShortLink, AdminTeam, AdminTeams, AdminUser,
     AdminUsers, AppExtra, Approval, CreditsGranted, ErrorTrackingChecked, InvitePreview, Invited,
     Overview, PageReportRow, PageReports, ServerSetting, ServerSettingGroup, ServerSettings,
-    SignupSettings, SocialApp, StorageChecked, TeamStorage, TestMailSent, WaitlistTotals,
+    SetupState, SignupSettings, SocialApp, StorageChecked, TeamStorage, TestMailSent, WaitlistTotals,
 };
 use crate::http::resources::waitlist::{AdminSignup, Error};
 use crate::services::admins::{RemoveError, Source};
 use crate::services::error_tracking;
 use crate::services::provider_apps::{Input, SaveError, Status};
+use crate::services::setup_state as setup;
 use crate::services::rate_limit::{daily_refund, daily_reserve};
 use crate::services::settings::{self, SaveError as SettingsError};
 use crate::{
@@ -846,6 +847,39 @@ pub async fn grant_credits(
     }
 }
 
+/// The steps of the setup checklist an admin skipped, shared by every admin and browser.
+#[utoipa::path(get, path = "/admin/setup", tag = "admin", security(("session" = [])),
+    responses((status = 200, body = SetupState), (status = 401, body = Error),
+        (status = 403, body = Error), (status = 500, body = Error)))]
+pub async fn setup_state(State(app): State<AppState>, _: Admin) -> Response {
+    no_store(match setup::skipped(&app.db).await {
+        Ok(skipped) => Json(SetupState { skipped }).into_response(),
+        Err(e) => internal(e, "setup state"),
+    })
+}
+
+/// Saves which checklist steps are skipped: the list replaces the saved one. `422 invalid_skipped`
+/// for an id that is not a step id or more than 30 steps.
+#[utoipa::path(put, path = "/admin/setup", tag = "admin", security(("session" = [])),
+    request_body = NewSetupState,
+    responses((status = 200, body = SetupState), (status = 400, body = Error),
+        (status = 401, body = Error), (status = 403, body = Error), (status = 413, body = Error),
+        (status = 415, body = Error), (status = 422, body = Error), (status = 500, body = Error)))]
+pub async fn save_setup_state(
+    _: FromWeb,
+    State(app): State<AppState>,
+    Admin(current): Admin,
+    Body(body): Body<NewSetupState>,
+) -> Response {
+    let Some(skipped) = setup::clean(&body.skipped) else {
+        return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_skipped");
+    };
+    no_store(match setup::save(&app.db, current.0.id, &skipped).await {
+        Ok(()) => Json(SetupState { skipped }).into_response(),
+        Err(e) => internal(e, "setup state save"),
+    })
+}
+
 /// The sign-up rules in force.
 #[utoipa::path(get, path = "/admin/settings/signup", tag = "admin", security(("session" = [])),
     responses((status = 200, body = SignupSettings), (status = 401, body = Error),
@@ -1482,6 +1516,8 @@ pub async fn storage_budget(
     end_comp_plan,
     grant_credits,
     save_signup_settings,
+    setup_state,
+    save_setup_state,
     save_social_app,
     remove_social_app,
     add_admin,

@@ -34,6 +34,7 @@ pub mod repeat;
 pub mod reply_learning;
 pub mod reply_rules;
 pub mod settings;
+pub mod setup_state;
 pub mod short_links;
 pub mod stripe;
 pub mod stripe_check;
