@@ -55,6 +55,11 @@ pub const GROUPS: &[Group] = &[
         label: "Media storage",
         help: "Pictures and videos for your posts are kept here while a post publishes. By default they go on the server's own disk. If the server has no persistent disk, or you want them elsewhere, use a bucket from Cloudflare R2, Amazon S3 or any S3-compatible service.",
     },
+    Group {
+        key: "monitoring",
+        label: "Error tracking (Sentry)",
+        help: "Off unless you set an address here: nothing is sent anywhere. With one, crashes and server errors are reported to your own Sentry project (sentry.io, or a Sentry-compatible server) so you hear about problems before your users do.",
+    },
 ];
 
 /// One setting.
@@ -287,6 +292,15 @@ pub const DEFS: &[Def] = &[
         help: "Leave empty for Cloudflare R2 (it uses auto). For Amazon S3 enter the bucket's region, for example eu-west-1.",
         secret: false,
         env: "S3_REGION",
+        restart: true,
+    },
+    Def {
+        key: "monitoring.sentry_dsn",
+        group: "monitoring",
+        label: "Sentry DSN",
+        help: "In Sentry: Settings, Projects, your project, Client Keys (DSN). Copy the DSN, an address like https://abc123@o1.ingest.sentry.io/2, and paste it here. It is made to be public, so it is shown back to you. Leave empty to keep error tracking off.",
+        secret: false,
+        env: "SENTRY_DSN",
         restart: true,
     },
 ];
@@ -530,6 +544,13 @@ impl AppSettings {
         let saved = self.0.saved.get();
         DEFS.iter()
             .any(|d| d.group == group && saved.contains_key(d.key))
+    }
+
+    /// The Sentry DSN in force and where it comes from, `None` while error tracking is off. An
+    /// environment value that is not a DSN counts as none, as it did before it could be saved.
+    pub fn error_tracking(&self) -> Option<(String, Source)> {
+        self.get("monitoring.sentry_dsn")
+            .filter(|(dsn, _)| crate::services::error_tracking::valid_dsn(dsn))
     }
 
     /// Whether billing is on in the values in force.
@@ -813,6 +834,7 @@ fn check(def: &Def, value: &str) -> Result<(), SaveError> {
         "storage.s3_region" => value
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+        "monitoring.sentry_dsn" => crate::services::error_tracking::valid_dsn(value),
         _ => true,
     };
     if ok {

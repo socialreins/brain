@@ -943,6 +943,15 @@ impl InboxError {
             Self::Invalid("dm_unavailable") => {
                 "Meta cannot deliver a message to this person.".into()
             }
+            Self::Invalid("comment_chat") => "Facebook made this chat from their comment, so \
+                                              there is no message from them to react to yet. \
+                                              You can react once they message the Page."
+                .into(),
+            Self::Invalid("reaction_unavailable") => {
+                "Meta did not take the reaction. It only takes one on a message the person sent \
+                 to the Page, while they can be reached."
+                    .into()
+            }
             Self::Invalid("not_found") => {
                 "It is gone on Facebook or Instagram (deleted, or the person removed it).".into()
             }

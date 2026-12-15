@@ -27,12 +27,13 @@ use crate::http::requests::admin::{
 };
 use crate::http::resources::admin::{
     AccountTotals, AdminEntry, AdminList, AdminShortLink, AdminTeam, AdminTeams, AdminUser,
-    AdminUsers, AppExtra, Approval, CreditsGranted, InvitePreview, Invited, Overview,
-    PageReportRow, PageReports, ServerSetting, ServerSettingGroup, ServerSettings, SignupSettings,
-    SocialApp, StorageChecked, TeamStorage, TestMailSent, WaitlistTotals,
+    AdminUsers, AppExtra, Approval, CreditsGranted, ErrorTrackingChecked, InvitePreview, Invited,
+    Overview, PageReportRow, PageReports, ServerSetting, ServerSettingGroup, ServerSettings,
+    SignupSettings, SocialApp, StorageChecked, TeamStorage, TestMailSent, WaitlistTotals,
 };
 use crate::http::resources::waitlist::{AdminSignup, Error};
 use crate::services::admins::{RemoveError, Source};
+use crate::services::error_tracking;
 use crate::services::provider_apps::{Input, SaveError, Status};
 use crate::services::rate_limit::{daily_refund, daily_reserve};
 use crate::services::settings::{self, SaveError as SettingsError};
@@ -1129,11 +1130,16 @@ fn server_settings(app: &AppState) -> ServerSettings {
                         "ai" => Some(app.ai.key().is_some()),
                         "billing" => Some(app.site.billing_enabled && app.stripe.configured()),
                         "site" => Some(app.site.turnstile.is_some()),
+                        "monitoring" => Some(app.settings.error_tracking().is_some()),
                         _ => None,
                     }
                 },
                 provider: if email {
                     Some(app.settings.mail_provider().to_owned())
+                } else if g.key == "monitoring" {
+                    app.settings
+                        .error_tracking()
+                        .and_then(|(dsn, _)| error_tracking::host_of(&dsn))
                 } else {
                     storage.then(|| {
                         if app.media.dir.is_some() {
@@ -1318,6 +1324,49 @@ pub async fn test_storage(
     }
 }
 
+/// Sends one marked test error to the Sentry address in force (saved here, else `SENTRY_DSN`) and
+/// says whether Sentry accepted it, so an admin can see error tracking works. It goes straight to
+/// Sentry rather than through the running client: `running` says whether the server already reports
+/// to that address (a saved change waits for a restart). `422 error_tracking_off` with no address,
+/// `502 sentry_failed` when Sentry refused it or could not be reached. Needs a sign-in from the
+/// last 10 minutes.
+#[utoipa::path(post, path = "/admin/server-settings/monitoring/test", tag = "admin",
+    security(("session" = [])),
+    responses((status = 200, body = ErrorTrackingChecked), (status = 401, body = Error),
+        (status = 403, body = Error), (status = 422, body = Error), (status = 502, body = Error),
+        (status = 500, body = Error)))]
+pub async fn test_error_tracking(
+    _: FromWeb,
+    State(app): State<AppState>,
+    Admin(current): Admin,
+) -> Response {
+    if !current.recent() {
+        return reply(StatusCode::FORBIDDEN, "reauth_required");
+    }
+    let Some((dsn, _)) = app.settings.error_tracking() else {
+        return reply(StatusCode::UNPROCESSABLE_ENTITY, "error_tracking_off");
+    };
+    let Ok(http) = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+    else {
+        return reply(StatusCode::INTERNAL_SERVER_ERROR, "internal");
+    };
+    match error_tracking::send_test_event(&dsn, &http).await {
+        Ok(sent) => Json(ErrorTrackingChecked {
+            ok: true,
+            host: sent.host,
+            event_id: sent.event_id,
+            running: error_tracking::running().as_deref() == Some(dsn.as_str()),
+        })
+        .into_response(),
+        Err(failed) => {
+            tracing::warn!(?failed, "error tracking test failed");
+            reply(StatusCode::BAD_GATEWAY, "sentry_failed")
+        }
+    }
+}
+
 /// Sets a team's own upload storage budget, or clears it (`bytes: null`). Past the budget a new
 /// upload is refused (`413 storage_limit`); it never deletes what is stored. `422
 /// invalid_storage_budget` outside 0 to 1 TiB, `404` for an unknown team, and a sign-in from the
@@ -1415,6 +1464,7 @@ pub async fn storage_budget(
     remove_server_setting,
     send_test_mail,
     test_storage,
+    test_error_tracking,
     storage_budget
 ))]
 pub struct Doc;

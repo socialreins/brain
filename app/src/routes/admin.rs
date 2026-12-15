@@ -29,5 +29,6 @@ super::endpoints! {
     delete "/v1/admin/server-settings/{key}", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::remove_server_setting;
     post "/v1/admin/server-settings/email/test", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::send_test_mail;
     post "/v1/admin/server-settings/storage/test", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::test_storage;
+    post "/v1/admin/server-settings/monitoring/test", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::test_error_tracking;
     put "/v1/admin/teams/{id}/storage-budget", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::storage_budget;
 }
