@@ -55403,24 +55403,25 @@ mod waitlist_confirm {
         (TestServer::new(app), db, seen, web)
     }
 
-    /// The mails sent to `email` so far, after giving the background send a moment.
+    /// The mails sent to `email`, once every background send has ended. A route answers before its
+    /// mail goes out (the send is a task nobody waits for), so a fixed sleep here raced the send:
+    /// on a slow runner it read the mock before the mail arrived and `[0]` panicked on an empty list
+    /// (`the_name_is_frozen_once_the_email_is_verified`, `verify_marks_once`). Each such task holds a
+    /// `mail::Sending` from before its route answers until the mock has answered, which `drain`
+    /// waits out, so what is read is everything that will be sent.
     async fn mails(seen: &Seen, email: &str) -> Vec<Value> {
-        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        app::mail::drain(std::time::Duration::from_secs(30)).await;
         let all = seen.lock().unwrap().clone();
         all.into_iter()
             .filter(|m| m["to"] == json!([email]))
             .collect()
     }
 
-    /// The mails sent to `email`, waiting up to 5 seconds for at least `want` of them.
+    /// `mails`, failing with what was sent when there are fewer than `want`.
     async fn mails_at_least(seen: &Seen, email: &str, want: usize) -> Vec<Value> {
-        for _ in 0..33 {
-            let sent = mails(seen, email).await;
-            if sent.len() >= want {
-                return sent;
-            }
-        }
-        mails(seen, email).await
+        let sent = mails(seen, email).await;
+        assert!(sent.len() >= want, "wanted {want} mails, sent: {sent:?}");
+        sent
     }
 
     fn token_of(mail: &Value) -> String {
