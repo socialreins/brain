@@ -2,16 +2,13 @@
 
 <h1 align="center">brain</h1>
 
-The Rust backend for [SocialReins](https://socialreins.com), a social media manager for
-scheduling and publishing posts across platforms. For the project overview, roadmap and the
-other repos, see the main repo [socialreins/socialreins](https://github.com/socialreins/socialreins).
+**brain is the API server of [SocialReins](https://socialreins.com)**, an open-source (AGPL-3.0), self-hosted social media manager for teams: one post scheduled to Facebook, Instagram, Threads, LinkedIn, Bluesky, X, TikTok, YouTube, Pinterest and Mastodon, with approvals, an inbox for comments and messages, and automations. It is written in Rust (Axum, SeaORM) and needs only Postgres.
 
-brain is the whole backend: sign-in (email link, passkey, Google), teams and invitations,
-connections to Facebook, Instagram, Threads, LinkedIn, Bluesky, X, TikTok, YouTube, Pinterest and Mastodon, and the
-workers that publish and schedule posts and take them down where the platform allows it. It serves the REST API under `/v1`, the
-MCP server at `/mcp` for AI assistants, and the waitlist behind the socialreins.com landing
-page. To install it or connect an assistant, start with the
-[docs](https://socialreins.com/docs).
+**To run SocialReins, you want the [main repo](https://github.com/socialreins/socialreins), not this one.** Its [Quick start](https://github.com/socialreins/socialreins#run-it-in-5-minutes) starts Postgres, brain and the web app with Docker in a few minutes. The main repo includes this repo as the git submodule `brain/`, pinned to the commit it was released with; this repo is where brain itself is developed. The images are `ghcr.io/socialreins/brain` (`linux/amd64`, `linux/arm64`).
+
+**To work on brain:** see [CONTRIBUTING.md](CONTRIBUTING.md) (three commands to a running server, one command to run every check CI runs) and [docs/architecture.md](docs/architecture.md) (what lives where). The rest of this file is reference: the REST API, rate limits, environment variables and operations.
+
+brain is the whole backend: sign-in (email link, passkey, Google), teams and invitations, the connections to each network, and the workers that publish and schedule posts and take them down where the platform allows it. It serves the REST API under `/v1` (OpenAPI at `/openapi.json`), the MCP server at `/mcp` for AI assistants, and the waitlist behind the socialreins.com landing page. The user docs are at [socialreins.com/docs](https://socialreins.com/docs).
 
 ## Stack
 
