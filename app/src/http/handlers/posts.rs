@@ -504,19 +504,58 @@ fn draft_urls(d: &Draft<'_>) -> Vec<String> {
         .collect()
 }
 
-/// `Media::probe_all` of `urls`, none when there are none.
-async fn probe(app: &AppState, urls: &[String]) -> HashMap<String, Probed> {
+/// What the probes of a post's files found: the facts of each that answered, and the files of a
+/// source (Google Drive) that cannot be posted at all, with why.
+#[derive(Default)]
+struct Probes {
+    found: HashMap<String, Probed>,
+    refused: HashMap<String, String>,
+}
+
+/// `Media::probe_all` of `urls` and `Media::probe_remote` for the team's files at a source, none
+/// when there are none.
+async fn probe(app: &AppState, team: Uuid, urls: &[String]) -> Probes {
     if urls.is_empty() {
-        HashMap::new()
-    } else {
-        app.media.probe_all(urls).await
+        return Probes::default();
+    }
+    let (mut found, remote) = tokio::join!(
+        app.media.probe_all(urls),
+        app.media.probe_remote(team, urls)
+    );
+    found.extend(remote.found);
+    Probes {
+        found,
+        refused: remote.refused,
     }
 }
 
 /// Every problem in what the probes found of the post's media and cover, by its platform's
 /// rules: the post's media, each thread part's, then the cover. `cap` is the configured
 /// video cap (`Media::max_bytes`), so a video over it is refused here, not at publish.
-fn media_problems(d: &Draft<'_>, probed: &HashMap<String, Probed>, cap: u64) -> Vec<Problem> {
+fn media_problems(d: &Draft<'_>, probes: &Probes, cap: u64) -> Vec<Problem> {
+    let (probed, refused) = (&probes.found, &probes.refused);
+    // A file at a source that cannot be read at all is refused first, with the source's words.
+    let unreadable = |urls: &[String], field: &str, part: Option<usize>| {
+        urls.iter()
+            .filter_map(|u| refused.get(u))
+            .map(|detail| Problem {
+                code: "media_source_unreadable".into(),
+                field: Some(field.into()),
+                part,
+                detail: Some(detail.clone()),
+                ..Default::default()
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut refusals = unreadable(d.media, "media", None);
+    for (i, p) in d.thread.iter().enumerate() {
+        refusals.extend(unreadable(&p.media, "thread", Some(i + 1)));
+    }
+    refusals.extend(unreadable(
+        &d.cover.map(str::to_owned).into_iter().collect::<Vec<_>>(),
+        "cover",
+        None,
+    ));
     let fact = |u: &str| {
         probed.get(u).map(|p| post::MediaFact {
             content_type: p.content_type,
@@ -537,7 +576,8 @@ fn media_problems(d: &Draft<'_>, probed: &HashMap<String, Probed>, cap: u64) -> 
         let video = d.media.first().and_then(|u| fact(u));
         found.extend(post::check_cover_facts(d.platform, fact(cover), video));
     }
-    found.into_iter().map(Problem::from).collect()
+    refusals.extend(found.into_iter().map(Problem::from));
+    refusals
 }
 
 /// The TikTok level `preflight` checks: a TikTok post's chosen one.
@@ -560,7 +600,7 @@ async fn preflight(
     d: Draft<'_>,
     only: Option<&[Uuid]>,
 ) -> Result<Option<Response>, DbErr> {
-    let probed = probe(app, &draft_urls(&d)).await;
+    let probed = probe(app, a.team.id, &draft_urls(&d)).await;
     if let Some(p) = media_problems(&d, &probed, app.media.max_bytes as u64).first() {
         return Ok(Some(refusal(d.platform, p)));
     }
@@ -1094,7 +1134,7 @@ async fn examine(
         .collect();
     urls.sort();
     urls.dedup();
-    let probed = probe(app, &urls).await;
+    let probed = probe(app, a.team.id, &urls).await;
     for c in &mut checks {
         if unprobed(c) {
             continue;
@@ -2897,3 +2937,52 @@ pub struct Doc;
     reject_group
 ))]
 pub struct GroupsDoc;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn draft<'a>(
+        media: &'a [String],
+        thread: &'a [ThreadPart],
+        cover: Option<&'a str>,
+    ) -> Draft<'a> {
+        Draft {
+            platform: "youtube",
+            body: "",
+            media,
+            thread,
+            cover,
+            tiktok: None,
+            pinterest: None,
+        }
+    }
+
+    #[test]
+    fn a_file_at_a_source_that_cannot_be_read_is_refused_first_with_the_sources_words() {
+        let bad = "https://b.example/media/remote/drive/c/f".to_owned();
+        let why = "Google Drive would not give this video in parts.".to_owned();
+        let mut probes = Probes::default();
+        probes.refused.insert(bad.clone(), why.clone());
+        let media = [bad.clone()];
+        let found = media_problems(&draft(&media, &[], None), &probes, 1 << 30);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].code, "media_source_unreadable");
+        assert_eq!(found[0].field.as_deref(), Some("media"));
+        assert_eq!(found[0].detail.as_deref(), Some(why.as_str()));
+        // In a thread part and as a cover it says where.
+        let part = ThreadPart {
+            body: "more".into(),
+            media: vec![bad.clone()],
+            media_alt: Vec::new(),
+        };
+        let found = media_problems(&draft(&[], &[part], Some(&bad)), &probes, 1 << 30);
+        let at: Vec<_> = found.iter().map(|p| (p.field.as_deref(), p.part)).collect();
+        assert_eq!(at, [(Some("thread"), Some(1)), (Some("cover"), None)]);
+        // A file that is fine, or not named, has no problem of its own.
+        let ok = ["https://a.example/1.mp4".to_owned()];
+        assert!(media_problems(&draft(&ok, &[], None), &probes, 1 << 30)
+            .iter()
+            .all(|p| p.code != "media_source_unreadable"));
+    }
+}

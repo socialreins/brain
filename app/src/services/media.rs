@@ -23,6 +23,7 @@ use crate::state::AppState;
 
 use crate::services::connectors::bluesky::{PostError, PublicOnly};
 
+use crate::services::media_source::{Provider, Ref, RemoteFile, SourceError, Sources};
 use crate::services::webhooks::public_url;
 
 /// The largest video brain stores, whatever the platform, unless `MEDIA_MAX_BYTES` lowers it
@@ -195,11 +196,24 @@ pub struct Media {
     /// Brain's `/pictures/` URL (`pictures::link`), so the image proxy reads a kept picture from
     /// the store, never over the network from itself.
     pictures: Option<String>,
+    /// The sources of files that stay where they are (`media_source`).
+    pub sources: Sources,
 }
 
 /// Longest the probes of one post's media may take together when it is saved. A probe not
 /// answered by then is unknown, and an unknown file is checked at publish only.
 pub const PROBE_DEADLINE: Duration = Duration::from_secs(4);
+
+/// Longest the facts of one remote file may take when a post is saved.
+const REMOTE_PROBE: Duration = Duration::from_secs(10);
+
+/// What `Media::probe_remote` found of the remote files of a post, by their URL.
+#[derive(Default)]
+pub struct Remotes {
+    pub found: HashMap<String, Probed>,
+    /// A sentence for a person: why this file cannot be posted.
+    pub refused: HashMap<String, String>,
+}
 
 /// What a probe learned of a media URL: its type from its first bytes, and its size when the
 /// server said (`Content-Range` or `Content-Length`).
@@ -259,6 +273,8 @@ pub enum Fail {
     TimedOut,
     /// The server sent nothing for `STALL`.
     Stalled,
+    /// A file kept at a source (Google Drive) that could not be read.
+    Source(Provider, SourceError),
 }
 
 /// Why `Media::reply_image` gave no image.
@@ -280,6 +296,9 @@ pub struct Stored {
     pub key: String,
     pub content_type: String,
     pub size: i64,
+    /// A file kept at its source (`media_source`): there is no `key`, nothing is stored, and
+    /// `Media::blob` reads it from the source.
+    pub remote: Option<Arc<RemoteFile>>,
 }
 
 /// A file's bytes for a publisher: held in memory (an image, a cover, a PDF, each at most
@@ -293,6 +312,9 @@ pub enum Blob {
         key: String,
         size: u64,
     },
+    /// A file that stays at its source (`media_source`): read a range at a time, or streamed,
+    /// from there, with a new request each time, so a retry opens it again.
+    Remote(Arc<RemoteFile>),
 }
 
 impl Default for Blob {
@@ -306,6 +328,7 @@ impl Blob {
         match self {
             Blob::Held(bytes) => bytes.len() as u64,
             Blob::Stored { size, .. } => *size,
+            Blob::Remote(file) => file.size,
         }
     }
 
@@ -318,13 +341,20 @@ impl Blob {
     pub fn held(&self) -> Result<bytes::Bytes, PostError> {
         match self {
             Blob::Held(bytes) => Ok(bytes.clone()),
-            Blob::Stored { key, .. } => {
-                tracing::error!(key, "a stored file was asked for whole");
+            Blob::Stored { .. } | Blob::Remote(_) => {
+                tracing::error!("a stored or remote file was asked for whole");
                 Err(PostError::Failed(
                     "The file could not be read. Try again.".into(),
                 ))
             }
         }
+    }
+
+    /// What a source's failure says to the person, marked unsent when trying again may work and
+    /// nothing was posted (`connectors::unsent`).
+    fn remote_failed(provider: Provider, e: SourceError) -> PostError {
+        let msg = e.message(provider);
+        PostError::Failed(crate::services::connectors::unsent(msg, e.temporary()))
     }
 
     fn unread(e: object_store::Error) -> PostError {
@@ -337,7 +367,11 @@ impl Blob {
         let range = range.start.min(self.len())..range.end.min(self.len());
         match self {
             Blob::Held(bytes) => Ok(bytes.slice(range.start as usize..range.end as usize)),
-            Blob::Stored { .. } if range.is_empty() => Ok(bytes::Bytes::new()),
+            Blob::Stored { .. } | Blob::Remote(_) if range.is_empty() => Ok(bytes::Bytes::new()),
+            Blob::Remote(file) => file
+                .read(range)
+                .await
+                .map_err(|e| Self::remote_failed(file.file.provider, e)),
             Blob::Stored { store, key, .. } => store
                 .get_range(&Path::from(key.as_str()), range)
                 .await
@@ -356,6 +390,10 @@ impl Blob {
                     got.map_err(Self::unread)?.into_stream(),
                 ))
             }
+            Blob::Remote(file) => file
+                .stream()
+                .await
+                .map_err(|e| Self::remote_failed(file.file.provider, e)),
         }
     }
 }
@@ -363,6 +401,9 @@ impl Blob {
 impl Media {
     /// The stored file `file` as a `Blob` that reads it from the store.
     pub fn blob(&self, file: &Stored) -> Blob {
+        if let Some(remote) = &file.remote {
+            return Blob::Remote(remote.clone());
+        }
         Blob::Stored {
             store: self.store.clone(),
             key: file.key.clone(),
@@ -404,7 +445,14 @@ impl Media {
             probe_rewrite: None,
             links: None,
             pictures: None,
+            sources: Sources::default(),
         }
+    }
+
+    /// This store reading remote files through `sources`.
+    pub fn with_sources(mut self, sources: Sources) -> Self {
+        self.sources = sources;
+        self
     }
 
     /// This store knowing brain's links (`link`) at `brain_url`, sealed with `cipher`.
@@ -450,6 +498,106 @@ impl Media {
         let path = crate::http::handlers::library::percent_decode(Url::parse(url).ok()?.path());
         let key = unsealed(cipher, path.strip_prefix(base.path())?)?;
         key.starts_with("uploads/").then_some(key)
+    }
+
+    /// The remote file `url` names, when it is brain's own reference to one (`remote_url`):
+    /// matched by its decoded path under brain's `/media/remote/`, whatever its host, port or
+    /// query, like `upload_key`. It is never fetched; the team's connection decides what it opens.
+    pub fn remote_ref(&self, url: &str) -> Option<Ref> {
+        let (base, _) = self.links.as_ref()?;
+        let base = Url::parse(base).ok()?;
+        let path = crate::http::handlers::library::percent_decode(Url::parse(url).ok()?.path());
+        let rest = path.strip_prefix(base.path())?.strip_prefix("remote/")?;
+        Ref::parse_path(rest)
+    }
+
+    /// The URL a post names `file` by: brain's `/media/remote/<provider>/<connection>/<file id>`.
+    /// None before `linked`.
+    pub fn remote_url(&self, file: &Ref) -> Option<String> {
+        let (base, _) = self.links.as_ref()?;
+        Some(format!("{base}remote/{}", file.path()))
+    }
+
+    /// The remote file `url` names, read for `post` of `team`: what the source says of it now,
+    /// within `until`. Nothing is stored.
+    async fn ingest_remote(
+        &self,
+        (team, post): (Uuid, Uuid),
+        file: Ref,
+        until: Instant,
+    ) -> Result<Stored, Fail> {
+        let provider = file.provider;
+        let source = self
+            .sources
+            .get(provider)
+            .ok_or(Fail::Source(provider, SourceError::Gone))?;
+        let described = tokio::time::timeout_at(until, source.describe(team, &file));
+        let facts = described
+            .await
+            .map_err(|_| Fail::TimedOut)?
+            .map_err(|e| Fail::Source(provider, e))?;
+        // The cap a stored video has holds for a linked one too: limits are the same until a
+        // decision says otherwise.
+        if facts.size > self.max_bytes as u64 {
+            return Err(Fail::TooLarge);
+        }
+        let remote = RemoteFile {
+            source,
+            team,
+            post,
+            file,
+            size: facts.size,
+            content_type: facts.content_type.to_owned(),
+        };
+        Ok(Stored {
+            key: String::new(),
+            content_type: facts.content_type.to_owned(),
+            size: facts.size as i64,
+            remote: Some(Arc::new(remote)),
+        })
+    }
+
+    /// The facts of every remote file among `urls`, for the team that saves the post: what a
+    /// probe finds of a link (`found`), and why a file cannot be read at all (`refused`: not
+    /// found, no size, no `Range`, not an MP4 or MOV, no working connection). A source that does
+    /// not answer in time is neither: publishing checks again.
+    pub async fn probe_remote(&self, team: Uuid, urls: &[String]) -> Remotes {
+        let mut out = Remotes::default();
+        let mut seen = Vec::new();
+        for url in urls {
+            let Some(file) = self.remote_ref(url) else {
+                continue;
+            };
+            if seen.contains(url) {
+                continue;
+            }
+            seen.push(url.clone());
+            let provider = file.provider;
+            let Some(source) = self.sources.get(provider) else {
+                out.refused
+                    .insert(url.clone(), SourceError::Gone.message(provider));
+                continue;
+            };
+            let asked = tokio::time::timeout(REMOTE_PROBE, source.describe(team, &file));
+            match asked.await {
+                Ok(Ok(facts)) => {
+                    out.found.insert(
+                        url.clone(),
+                        Probed {
+                            content_type: facts.content_type,
+                            size: Some(facts.size),
+                            animated: false,
+                        },
+                    );
+                }
+                // The provider is down for now: not a refusal, publishing asks again.
+                Ok(Err(SourceError::Down | SourceError::Quota)) | Err(_) => {}
+                Ok(Err(e)) => {
+                    out.refused.insert(url.clone(), e.message(provider));
+                }
+            }
+        }
+        out
     }
 
     /// `probe` of an upload: its first bytes and size, from the store.
@@ -695,6 +843,10 @@ impl Media {
         if let Some(key) = self.upload_key(url) {
             return self.probe_upload(&key).await;
         }
+        // A remote file is asked of its source (`probe_remote`), never fetched as a URL.
+        if self.remote_ref(url).is_some() {
+            return None;
+        }
         let first = Instant::now() + self.probe_deadline;
         let mut res = self.open(url, true, first).await.ok()?;
         let size = match res.status() {
@@ -784,6 +936,19 @@ impl Media {
             tracing::warn!(error = %e, post = %post, "post media row failed");
             Fail::Storage
         };
+        // A remote file is read where it is: no row, no copy, no download.
+        if let Some(file) = self.remote_ref(url) {
+            let team = db
+                .query_one_raw(sql(
+                    "SELECT team_id FROM posts WHERE id = $1",
+                    vec![post.into()],
+                ))
+                .await
+                .map_err(db_err)?
+                .ok_or(Fail::Storage)?;
+            let team: Uuid = team.try_get("", "team_id").map_err(db_err)?;
+            return self.ingest_remote((team, post), file, until).await;
+        }
         let found = db
             .query_one_raw(sql(
                 "SELECT storage_key, content_type, size FROM post_media \
@@ -1271,6 +1436,7 @@ impl Media {
                     key,
                     content_type: "image/jpeg".into(),
                     size,
+                    remote: None,
                 }
             }
             other => {
@@ -1607,6 +1773,15 @@ fn sweep_temp(dir: &std::path::Path, older: Duration) -> u64 {
 /// (Threads): its storage key sealed with `ENCRYPTION_KEY`, plus an extension for its type. It
 /// serves the file only while the file is stored, which ends once its post settles.
 pub fn link(app: &AppState, file: &Stored) -> String {
+    if let Some(remote) = &file.remote {
+        // The networks that fetch media themselves get a short-lived address that streams it.
+        let name = crate::services::media_source::signed::name(
+            &app.cipher,
+            remote,
+            chrono::Utc::now().timestamp(),
+        );
+        return format!("{}/media/src/{name}", app.site.brain_url);
+    }
     sealed_link(&format!("{}/media/", app.site.brain_url), &app.cipher, file)
 }
 
@@ -1648,6 +1823,7 @@ fn stored(row: &crate::database::QueryResult) -> Result<Stored, DbErr> {
         key: row.try_get("", "storage_key")?,
         content_type: row.try_get("", "content_type")?,
         size: row.try_get("", "size")?,
+        remote: None,
     })
 }
 

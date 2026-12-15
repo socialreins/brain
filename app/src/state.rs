@@ -102,6 +102,8 @@ impl AppState {
 
     pub fn new(db: DatabaseConnection, config: &Config) -> Self {
         let connectors = Connectors::new(config);
+        // Google Drive reads with the same Google app as YouTube and sign-in (one cell).
+        let google_app = connectors.youtube.app_cell();
         let (mailer, mailer_cell) = Mailer::shared(config.mailer.clone());
         let settings = crate::services::settings::AppSettings::new(
             config.cipher.clone(),
@@ -132,7 +134,14 @@ impl AppState {
             media: config
                 .media
                 .clone()
-                .linked(&config.brain_url, config.cipher.clone()),
+                .linked(&config.brain_url, config.cipher.clone())
+                .with_sources(crate::services::media_source::Sources::default().with(
+                    crate::services::media_source::Provider::Drive,
+                    std::sync::Arc::new(crate::services::media_source::drive::Drive::new(
+                        google_app,
+                        std::sync::Arc::new(crate::services::media_source::drive::NoConnections),
+                    )),
+                )),
             feeds: crate::services::feeds::Fetcher::new(None),
         }
     }

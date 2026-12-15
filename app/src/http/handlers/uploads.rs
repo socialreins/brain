@@ -246,6 +246,7 @@ async fn stream(app: &AppState, id: Uuid, key: String, body: Body) -> Response {
         key,
         content_type: content_type.into(),
         size: size as i64,
+        remote: None,
     };
     let Some(url) = app.media.upload_link(&file) else {
         return reply(StatusCode::INTERNAL_SERVER_ERROR, "internal");

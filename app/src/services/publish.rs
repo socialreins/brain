@@ -2628,6 +2628,10 @@ fn media_error(fail: Fail, n: usize, platform: &str, cap: usize) -> String {
             ),
             true,
         ),
+        // A file kept at its source. Only a provider that is down for a moment is worth a retry.
+        Fail::Source(provider, e) => {
+            unsent(format!("Video {n}: {}", e.message(provider)), e.temporary())
+        }
     }
 }
 
@@ -3995,6 +3999,7 @@ mod tests {
                 key: "k".into(),
                 content_type: content_type.into(),
                 size: 6_000_000,
+                remote: None,
             };
             let media = Media::from([(url.clone(), Ok(file))]);
             media_problem(&media, std::slice::from_ref(&url), &[], (platform, 0))
@@ -4019,6 +4024,7 @@ mod tests {
                 key: "k".into(),
                 content_type: "video/mp4".into(),
                 size,
+                remote: None,
             };
             let media = Media::from([(url.clone(), Ok(file))]);
             media_problem(&media, std::slice::from_ref(&url), &[], (platform, 0))
@@ -4063,6 +4069,7 @@ mod tests {
 
     #[test]
     fn only_a_media_failure_that_can_pass_is_marked_unsent() {
+        use crate::services::media_source::{Provider, SourceError};
         let fail = |f| media_error(f, 1, "bluesky", 0);
         for f in [
             Fail::Storage,
@@ -4070,6 +4077,8 @@ mod tests {
             Fail::Stalled,
             Fail::Http(503),
             Fail::Http(429),
+            Fail::Source(Provider::Drive, SourceError::Down),
+            Fail::Source(Provider::Drive, SourceError::Quota),
         ] {
             assert!(retry_safe(&fail(f)), "{f:?}");
         }
@@ -4081,6 +4090,9 @@ mod tests {
             Fail::TooLarge,
             Fail::Unsupported,
             Fail::TimedOut,
+            Fail::Source(Provider::Drive, SourceError::Gone),
+            Fail::Source(Provider::Drive, SourceError::NoFile),
+            Fail::Source(Provider::Drive, SourceError::NoRange),
         ] {
             assert!(!retry_safe(&fail(f)), "{f:?}");
         }

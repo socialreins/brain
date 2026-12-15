@@ -142,6 +142,84 @@ pub async fn serve(
     res
 }
 
+/// `GET /media/src/{name}`: a video that stays at its source (Google Drive), at the short-lived
+/// address brain gave the network that fetches media itself (`media_source::signed`). It answers
+/// only while its post is still publishing and for an hour at most, streams from the source with
+/// the `Range` the network asks for, and keeps nothing. Anything wrong with the name, the post or
+/// the source is a `404` or `502` with no body: the network is told nothing of the team's files.
+pub async fn source(
+    State(app): State<AppState>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    use crate::services::media_source::{signed, SourceError};
+    let not_found = || StatusCode::NOT_FOUND.into_response();
+    let now = chrono::Utc::now().timestamp();
+    let Some(claim) = signed::claimed(&app.cipher, &name, now) else {
+        return not_found();
+    };
+    let live = app
+        .db
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT 1 FROM posts WHERE id = $1 AND team_id = $2 AND status = 'queued'",
+            [claim.post.into(), claim.team.into()],
+        ))
+        .await;
+    match live {
+        Ok(Some(_)) => {}
+        Ok(None) => return not_found(),
+        Err(e) => {
+            tracing::error!(error = %e, "remote media lookup failed");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    }
+    let Some(source) = app.media.sources.get(claim.file.provider) else {
+        return not_found();
+    };
+    let asked = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    let common = [
+        (header::CONTENT_TYPE, claim.content_type.clone()),
+        (header::ACCEPT_RANGES, "bytes".into()),
+        (header::CACHE_CONTROL, "no-store".into()),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff".into()),
+    ];
+    let (status, range) = match byte_range(asked, claim.size) {
+        None => (StatusCode::OK, 0..claim.size),
+        Some(Ok(range)) => (StatusCode::PARTIAL_CONTENT, range),
+        Some(Err(())) => {
+            let total = [(header::CONTENT_RANGE, format!("bytes */{}", claim.size))];
+            return (StatusCode::RANGE_NOT_SATISFIABLE, common, total).into_response();
+        }
+    };
+    let opened = source.open(claim.team, &claim.file, range.clone()).await;
+    let got = match opened {
+        Ok(got) => got,
+        Err(SourceError::Gone | SourceError::NoFile) => return not_found(),
+        Err(e) => {
+            tracing::warn!(error = %e, "remote media could not be opened");
+            return StatusCode::BAD_GATEWAY.into_response();
+        }
+    };
+    let mut res = (
+        status,
+        common,
+        [(
+            header::CONTENT_LENGTH,
+            (range.end - range.start).to_string(),
+        )],
+        Body::from_stream(got.bytes_stream()),
+    )
+        .into_response();
+    if status == StatusCode::PARTIAL_CONTENT {
+        let value = format!("bytes {}-{}/{}", range.start, range.end - 1, claim.size);
+        if let Ok(value) = value.parse() {
+            res.headers_mut().insert(header::CONTENT_RANGE, value);
+        }
+    }
+    res
+}
+
 /// `GET /pictures/{name}`: brain's own copy of a picture a network only lends out
 /// (`pictures.rs`: the picture of a post under comments, a Facebook commenter's photo), at its
 /// unguessable name. Small (`pictures::copy` shrinks it), so it is read whole; a name is written

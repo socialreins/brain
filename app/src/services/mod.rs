@@ -19,6 +19,7 @@ pub mod key_check;
 pub mod limiters;
 pub mod linkedin_inbox;
 pub mod media;
+pub mod media_source;
 pub mod meta_inbox;
 pub mod meta_rules;
 pub mod metrics;

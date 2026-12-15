@@ -68,6 +68,7 @@ GET /health
 GET /icon.svg
 GET /mcp
 GET /mcp/{*rest}
+GET /media/src/{name}
 GET /media/{name}
 GET /oauth/clients/{id}
 GET /openapi.json
