@@ -439,6 +439,7 @@ const TABLE_ROUTES: &[(&str, &str)] = &[
     ("POST", "/webhooks/threads"),
     ("POST", "/webhooks/telegram/x"),
     ("POST", "/webhooks/stripe"),
+    ("GET", "/media/src/x"),
     ("GET", "/media/x"),
     ("GET", "/pictures/x"),
     ("GET", "/.well-known/oauth-protected-resource"),
