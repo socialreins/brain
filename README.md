@@ -2,16 +2,13 @@
 
 <h1 align="center">brain</h1>
 
-The Rust backend for [SocialReins](https://socialreins.com), a social media manager for
-scheduling and publishing posts across platforms. For the project overview, roadmap and the
-other repos, see the main repo [socialreins/socialreins](https://github.com/socialreins/socialreins).
+**brain is the API server of [SocialReins](https://socialreins.com)**, an open-source (AGPL-3.0), self-hosted social media manager for teams: one post scheduled to Facebook, Instagram, Threads, LinkedIn, Bluesky, X, TikTok, YouTube, Pinterest and Mastodon, with approvals, an inbox for comments and messages, and automations. It is written in Rust (Axum, SeaORM) and needs only Postgres.
 
-brain is the whole backend: sign-in (email link, passkey, Google), teams and invitations,
-connections to Facebook, Instagram, Threads, LinkedIn, Bluesky, X, TikTok, YouTube, Pinterest and Mastodon, and the
-workers that publish and schedule posts and take them down where the platform allows it. It serves the REST API under `/v1`, the
-MCP server at `/mcp` for AI assistants, and the waitlist behind the socialreins.com landing
-page. To install it or connect an assistant, start with the
-[docs](https://socialreins.com/docs).
+**To run SocialReins, you want the [main repo](https://github.com/socialreins/socialreins), not this one.** Its [Quick start](https://github.com/socialreins/socialreins#run-it-in-5-minutes) starts Postgres, brain and the web app with Docker in a few minutes. The main repo includes this repo as the git submodule `brain/`, pinned to the commit it was released with; this repo is where brain itself is developed. The images are `ghcr.io/socialreins/brain` (`linux/amd64`, `linux/arm64`).
+
+**To work on brain:** see [CONTRIBUTING.md](CONTRIBUTING.md) (three commands to a running server, one command to run every check CI runs) and [docs/architecture.md](docs/architecture.md) (what lives where). The rest of this file is reference: the REST API, rate limits, environment variables and operations.
+
+brain is the whole backend: sign-in (email link, passkey, Google), teams and invitations, the connections to each network, and the workers that publish and schedule posts and take them down where the platform allows it. It serves the REST API under `/v1` (OpenAPI at `/openapi.json`), the MCP server at `/mcp` for AI assistants, and the waitlist behind the socialreins.com landing page. The user docs are at [socialreins.com/docs](https://socialreins.com/docs).
 
 ## Stack
 
@@ -1344,13 +1341,13 @@ Port 5432 taken? Run `PG_PORT=55433 docker compose up -d postgres` and use that 
 | `RUST_LOG` | no | `info,sqlx::query=warn` (every SQL statement is a log line at info, so they are turned down; slow ones still warn). Set `info` to see them all |
 | `META_APP_ID`, `META_APP_SECRET` | no | Both to connect Facebook Pages and Instagram accounts (redirect URI `{BRAIN_URL}/connect/meta/callback`). Publishing with connected accounts needs neither. Or set the app in the admin panel (Social apps), no restart; a saved app replaces these |
 | `META_GRAPH_VERSION` | no | `v26.0`. The Graph API version for Meta calls |
-| `META_HUMAN_AGENT` | no | `true` once Meta granted the app the Human Agent feature (App Review). A person's inbox reply may then go out up to 7 days after the person's last message, with the `HUMAN_AGENT` tag; without it, 24 hours. Automations never use the tag |
+| `META_HUMAN_AGENT` | no | Or tick "Meta approved the Human Agent feature" on the Meta card (Admin, Settings, Social apps): a saved tick replaces this. `true` once Meta granted the app the Human Agent feature (App Review). A person's inbox reply may then go out up to 7 days after the person's last message, with the `HUMAN_AGENT` tag; without it, 24 hours. Automations never use the tag |
 | `META_WEBHOOK_VERIFY_TOKEN` | no | Any secret string, typed into the Meta app's webhook setup too. Turns on `GET /webhooks/meta`; `POST /webhooks/meta` is signed with `META_APP_SECRET`. Or save it with the app in the admin panel |
 | `THREADS_APP_ID`, `THREADS_APP_SECRET` | no | Both to connect Threads accounts (redirect URI `{BRAIN_URL}/connect/threads/callback`). Publishing with connected accounts needs neither. Or set the app in the admin panel (Social apps) |
 | `THREADS_WEBHOOK_VERIFY_TOKEN` | no | Any secret string, typed into the Threads app's webhook setup too. Turns on `/webhooks/threads` (an early read of the accounts a delivery names; brain polls replies and mentions every 5 minutes without it) |
 | `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET` | no | Both to connect LinkedIn profiles (redirect URI `{BRAIN_URL}/connect/linkedin/callback`). Publishing with connected accounts needs neither. Or set the app in the admin panel (Social apps) |
 | `X_CLIENT_ID`, `X_CLIENT_SECRET` | no | Both to connect X accounts (a Web App client, redirect URI `{BRAIN_URL}/connect/x/callback`). Publishing with a live token needs neither, renewing one does. Or set the app in the admin panel (Social apps) |
-| `LINKEDIN_COMMUNITY_API` | no | `true` only after LinkedIn approved the Community Management API for the app (default false). Off, no LinkedIn comment is read or answered and automations cannot be saved on a LinkedIn account (`linkedin_needs_approval`). On, a LinkedIn **Page** connected with `r_organization_social_feed` and `w_organization_social_feed` is polled every 3 hours (its 5 newest posts, at most 80 reads and 100 calls a day) and automations answer and like its comments; a personal profile never can (`linkedin_personal_profile`). Nothing connects a Page yet |
+| `LINKEDIN_COMMUNITY_API` | no | Or tick "LinkedIn approved the Community Management API" on the LinkedIn card (Admin, Settings, Social apps): a saved tick replaces this. `true` only after LinkedIn approved the Community Management API for the app (default false). Off, no LinkedIn comment is read or answered and automations cannot be saved on a LinkedIn account (`linkedin_needs_approval`). On, a LinkedIn **Page** connected with `r_organization_social_feed` and `w_organization_social_feed` is polled every 3 hours (its 5 newest posts, at most 80 reads and 100 calls a day) and automations answer and like its comments; a personal profile never can (`linkedin_personal_profile`). Nothing connects a Page yet |
 | `YOUTUBE_INBOX_UNITS` | no | YouTube quota units a day (0 to 10000, default 4000) that every channel together may spend reading comments in the inbox, out of Google's 10,000 a day for the whole project, so reading never uses up what uploads need. Resets at midnight Pacific time |
 | `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET` | no | Connect TikTok accounts (redirect URI `{BRAIN_URL}/connect/tiktok/callback`). Or set the app in the admin panel (Social apps) |
 | `PINTEREST_APP_ID`, `PINTEREST_APP_SECRET` | no | Both to connect Pinterest accounts (redirect URI `{BRAIN_URL}/connect/pinterest/callback`). Publishing with a live token needs neither, renewing one does. Or set the app in the admin panel (Social apps) |

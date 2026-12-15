@@ -181,8 +181,12 @@ async fn send_one(app: &AppState, team: Uuid, queued: Queued) -> Result<(), DbEr
     );
     let (mut sent, mut failed, mut down) = (0, 0, true);
     match app
-        .mailer
-        .send(&email, &subject, text.clone(), &app.site.web_url)
+        .within(crate::mail::send(
+            &email,
+            &subject,
+            text.clone(),
+            &app.site.web_url,
+        ))
         .await
     {
         Ok(()) => sent += 1,
@@ -367,8 +371,7 @@ async fn send_digest(app: &AppState, queued: Digest) -> Result<(), DbErr> {
     let email: String = email.try_get("", "email")?;
     let (subject, text) = compose_digest(&app.site.web_url, day, &teams, more);
     match app
-        .mailer
-        .send(&email, &subject, text, &app.site.web_url)
+        .within(crate::mail::send(&email, &subject, text, &app.site.web_url))
         .await
     {
         Ok(()) => {}

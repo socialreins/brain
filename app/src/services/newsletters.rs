@@ -226,7 +226,7 @@ pub async fn mail(app: &AppState, to: &str, secret: &str, e: &Envelope<'_>) -> R
         from_name: e.sender_name,
         unsubscribe: &one_click,
     };
-    app.mailer.send_list(to, list, e.subject, text, html).await
+    crate::mail::send_list(to, list, e.subject, text, html).await
 }
 
 /// What `start` did.

@@ -20,7 +20,7 @@ const AUTH_URL: &str = "https://www.pinterest.com/oauth/";
 const API_URL: &str = "https://api.pinterest.com/v5";
 /// Asked for at connect, joined with commas. Pinterest lists `boards:write` beside the others for
 /// creating a pin; brain never creates or changes a board.
-const SCOPES: &str = "boards:read,boards:write,pins:read,pins:write,user_accounts:read";
+pub(crate) const SCOPES: &str = "boards:read,boards:write,pins:read,pins:write,user_accounts:read";
 /// Used when Pinterest leaves `expires_in` out: 30 days.
 const DEFAULT_EXPIRES_IN: i64 = 2_592_000;
 /// Longest one pin (the upload, Pinterest processing the video, creating the pin) may take.

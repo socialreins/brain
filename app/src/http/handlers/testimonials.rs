@@ -491,9 +491,7 @@ pub async fn report_wall(
             app.site.web_url,
         );
         let subject = format!("Wall report ({}): {address}", body.reason);
-        let sent = app
-            .mailer
-            .send_reply_to(&to, contact.as_deref(), &subject, text);
+        let sent = crate::mail::send_reply_to(&to, contact.as_deref(), &subject, text);
         if let Err(e) = sent.await {
             // The report is stored, so the admin list has it.
             tracing::error!(error = %e, "wall report mail not sent");

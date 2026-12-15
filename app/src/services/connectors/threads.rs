@@ -18,7 +18,8 @@ const VERSION: &str = "v1.0";
 /// `threads_manage_mentions` (read posts that tag us) feed the inbox; `threads_manage_replies`
 /// writes a reply and hides or shows one. The last three are not yet in the Meta App Review
 /// (`plan/status.md`): until they are, only the app's testers can grant them.
-const SCOPES: &str = "threads_basic,threads_content_publish,threads_manage_replies,threads_delete,\
+pub(crate) const SCOPES: &str =
+    "threads_basic,threads_content_publish,threads_manage_replies,threads_delete,\
 threads_read_replies,threads_manage_mentions";
 /// What a reply, a mention or a post in the context above one carries.
 const POST_FIELDS: &str = "id,text,username,permalink,timestamp,media_type,media_url,\

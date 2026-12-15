@@ -776,15 +776,13 @@ pub async fn destroy(
             backups are gone within 30 days. A paid plan, if you had one, was cancelled; Stripe \
             keeps its own payment records.\n\nIf you did not ask for this, write to \
             info@socialreins.com now.\n";
-        let sent = app2
-            .mailer
-            .send(
-                &user.email,
-                "Your SocialReins account was deleted",
-                text.into(),
-                &app2.site.web_url,
-            )
-            .await;
+        let sent = crate::mail::send(
+            &user.email,
+            "Your SocialReins account was deleted",
+            text.into(),
+            &app2.site.web_url,
+        )
+        .await;
         if let Err(e) = sent {
             tracing::warn!(error = %e, "account deletion mail not sent");
         }

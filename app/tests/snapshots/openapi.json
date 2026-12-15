@@ -1242,6 +1242,114 @@
         ]
       }
     },
+    "/admin/settings/apps/{provider}/flag": {
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Ticks or unticks the approval of one network (Meta's Human Agent, LinkedIn's Community\nManagement API). It replaces the server's setting and applies at once. Needs a sign-in from the\nlast 10 minutes. `404` for a network that has no such tick.",
+        "operationId": "save_social_app_flag",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewAppFlag"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SocialApp"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/admin/settings/signup": {
       "get": {
         "tags": [
@@ -20912,9 +21020,20 @@
         "required": [
           "name",
           "label",
-          "set"
+          "set",
+          "required",
+          "in_use",
+          "help"
         ],
         "properties": {
+          "help": {
+            "type": "string",
+            "description": "What it is for, and what happens without it."
+          },
+          "in_use": {
+            "type": "boolean",
+            "description": "A value is in force, saved here or from the server's settings."
+          },
           "label": {
             "type": "string"
           },
@@ -20929,9 +21048,38 @@
             "type": "string",
             "description": "The key to send in `extra`."
           },
+          "required": {
+            "type": "boolean",
+            "description": "Without it a feature does not work (Facebook and Instagram comments and messages arrive\nonly through the webhook). Saving the app does not insist on it."
+          },
           "set": {
             "type": "boolean",
             "description": "A value is saved here. One from the server's settings is not shown."
+          }
+        }
+      },
+      "AppFlag": {
+        "type": "object",
+        "description": "A yes or no for an approval the network granted the app, ticked here.",
+        "required": [
+          "label",
+          "help",
+          "on",
+          "source"
+        ],
+        "properties": {
+          "help": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "on": {
+            "type": "boolean"
+          },
+          "source": {
+            "type": "string",
+            "description": "`saved` (ticked or unticked here, replacing the server's settings), `env` (the server's\nsettings say yes) or `none`."
           }
         }
       },
@@ -25210,6 +25358,18 @@
           "email": {
             "type": "string",
             "description": "An email address; it need not belong to a user yet."
+          }
+        }
+      },
+      "NewAppFlag": {
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Ticked (`true`) or not. A saved answer replaces the server's setting either way."
           }
         }
       },
@@ -29681,7 +29841,10 @@
           "redirect_uri",
           "redirect_uris",
           "docs_url",
-          "extra"
+          "extra",
+          "webhook_uris",
+          "scopes",
+          "notes"
         ],
         "properties": {
           "client_id": {
@@ -29704,7 +29867,18 @@
             "items": {
               "$ref": "#/components/schemas/AppExtra"
             },
-            "description": "Optional extra values: Meta's and Threads' webhook verify token."
+            "description": "Extra values: Meta's and Threads' webhook verify token."
+          },
+          "flag": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AppFlag",
+                "description": "The approval tick (Meta Human Agent, LinkedIn Community Management API), when the network\nhas one. `PUT /admin/settings/apps/{provider}/flag` changes it."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "has_secret": {
             "type": "boolean",
@@ -29716,6 +29890,13 @@
           },
           "name": {
             "type": "string"
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Review and limits, one sentence each."
           },
           "provider": {
             "type": "string",
@@ -29732,6 +29913,13 @@
             },
             "description": "Every address the app must allow (Google's also lists the sign-in one)."
           },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The permissions the app must be given, as SocialReins asks for them."
+          },
           "secret_label": {
             "type": "string"
           },
@@ -29745,6 +29933,13 @@
           "source": {
             "type": "string",
             "description": "`saved` (set here, replacing the server's settings), `env` (the server's environment) or\n`none`."
+          },
+          "webhook_uris": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The addresses to paste into the app's webhook settings; empty for a network with no webhook."
           }
         }
       },

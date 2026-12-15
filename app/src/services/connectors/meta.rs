@@ -14,7 +14,7 @@ use super::{
     bluesky::{InboxError, PostError},
     threads::{dead_or_denied, id_of, reason, Item},
 };
-use crate::services::provider_apps::{Creds, Word};
+use crate::services::provider_apps::{Creds, Tick, Word};
 
 const AUTH_URL: &str = "https://www.facebook.com";
 const GRAPH_URL: &str = "https://graph.facebook.com";
@@ -22,7 +22,7 @@ const RUPLOAD_URL: &str = "https://rupload.facebook.com";
 /// `META_GRAPH_VERSION` when unset.
 pub const DEFAULT_VERSION: &str = "v26.0";
 /// Publishing and take down, then what comment automations will need.
-const SCOPES: &str = "pages_show_list,pages_read_engagement,pages_manage_posts,\
+pub(crate) const SCOPES: &str = "pages_show_list,pages_read_engagement,pages_manage_posts,\
 business_management,instagram_basic,instagram_content_publish,instagram_manage_contents,\
 pages_manage_metadata,pages_messaging,pages_manage_engagement,pages_read_user_content,\
 instagram_manage_comments,instagram_manage_messages,instagram_manage_engagement";
@@ -100,6 +100,8 @@ pub struct Meta {
     webhook_saved: Word,
     /// `META_HUMAN_AGENT`: the app holds Meta's Human Agent feature.
     pub human_agent: bool,
+    /// The tick saved in the admin console: it replaces `human_agent` while set.
+    human_saved: Tick,
     client: reqwest::Client,
 }
 
@@ -359,6 +361,7 @@ impl Meta {
             webhook_token: None,
             webhook_saved: Word::new(None),
             human_agent: false,
+            human_saved: Tick::new(None),
             client,
         })
     }
@@ -374,6 +377,16 @@ impl Meta {
     /// The saved verify token's cell, shared with `ProviderApps`.
     pub fn webhook_cell(&self) -> Word {
         self.webhook_saved.clone()
+    }
+
+    /// Whether the app holds Human Agent: the tick saved in the console, else `human_agent`.
+    pub fn human_agent(&self) -> bool {
+        self.human_saved.get().unwrap_or(self.human_agent)
+    }
+
+    /// The saved tick's cell, shared with `ProviderApps`.
+    pub fn human_agent_cell(&self) -> Tick {
+        self.human_saved.clone()
     }
 
     /// The verify token in force: the one saved in the console, else `webhook_token`.

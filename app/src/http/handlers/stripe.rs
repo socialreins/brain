@@ -128,11 +128,7 @@ fn alert_admins(app: &AppState, subject: &str, text: String) {
     let subject = subject.to_owned();
     crate::http::task::spawn(async move {
         for to in &app.site.admin_emails {
-            if let Err(e) = app
-                .mailer
-                .send(to, &subject, text.clone(), &app.site.web_url)
-                .await
-            {
+            if let Err(e) = crate::mail::send(to, &subject, text.clone(), &app.site.web_url).await {
                 tracing::warn!(error = %e, "stripe alert mail not sent");
             }
         }
@@ -640,11 +636,7 @@ async fn tell_owners(app: &AppState, team: Uuid, notice: Notice) {
         ),
     };
     for email in to {
-        if let Err(e) = app
-            .mailer
-            .send(&email, &subject, text.clone(), &app.site.web_url)
-            .await
-        {
+        if let Err(e) = crate::mail::send(&email, &subject, text.clone(), &app.site.web_url).await {
             tracing::warn!(error = %e, %team, "billing mail not sent");
         }
     }

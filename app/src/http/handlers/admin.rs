@@ -22,14 +22,16 @@ use uuid::Uuid;
 use crate::http::handlers::auth::{internal, signup_rules, Body, CurrentUser, FromWeb};
 use crate::http::handlers::waitlist::{error, is_admin, like, Reply};
 use crate::http::requests::admin::{
-    CompPlan, DisableShortLink, HideWall, InviteBody, InviteQuery, ListQuery, NewAdmin, NewCredits,
-    NewServerSettings, NewSetupState, NewSignupSettings, NewSocialApp, NewStorageBudget, TakeDown, TestMail,
+    CompPlan, DisableShortLink, HideWall, InviteBody, InviteQuery, ListQuery, NewAdmin, NewAppFlag,
+    NewCredits, NewServerSettings, NewSetupState, NewSignupSettings, NewSocialApp, NewStorageBudget,
+    TakeDown, TestMail,
 };
 use crate::http::resources::admin::{
     AccountTotals, AdminEntry, AdminList, AdminShortLink, AdminTeam, AdminTeams, AdminUser,
-    AdminUsers, AppExtra, Approval, CreditsGranted, ErrorTrackingChecked, InvitePreview, Invited,
-    Overview, PageReportRow, PageReports, ServerSetting, ServerSettingGroup, ServerSettings,
-    SetupState, SignupSettings, SocialApp, StorageChecked, TeamStorage, TestMailSent, WaitlistTotals,
+    AdminUsers, AppExtra, AppFlag, Approval, CreditsGranted, ErrorTrackingChecked, InvitePreview,
+    Invited, Overview, PageReportRow, PageReports, ServerSetting, ServerSettingGroup,
+    ServerSettings, SetupState, SignupSettings, SocialApp, StorageChecked, TeamStorage,
+    TestMailSent, WaitlistTotals,
 };
 use crate::http::resources::waitlist::{AdminSignup, Error};
 use crate::services::admins::{RemoveError, Source};
@@ -302,9 +304,7 @@ async fn send_invite(app: &AppState, email: &str) -> Result<(), String> {
          If you did not join the waitlist, ignore this email.\n",
         app.site.web_url
     );
-    app.mailer
-        .send(email, INVITE_SUBJECT, text, &app.site.web_url)
-        .await
+    crate::mail::send(email, INVITE_SUBJECT, text, &app.site.web_url).await
 }
 
 /// Approves a waitlist signup: its exact email may then sign up whatever the sign-up rules say,
@@ -969,13 +969,35 @@ fn social_app(app: &AppState, s: Status) -> SocialApp {
             .network
             .extra
             .iter()
-            .map(|&(name, label)| AppExtra {
-                name: name.into(),
-                label: label.into(),
+            .map(|e| AppExtra {
+                name: e.name.into(),
+                label: e.label.into(),
                 set: s.extra_set,
                 masked: s.extra_masked.clone(),
+                required: e.required,
+                in_use: s.extra_in_use,
+                help: e.help.into(),
             })
             .collect(),
+        webhook_uris: s
+            .network
+            .webhooks
+            .iter()
+            .map(|w| format!("{}{w}", app.site.brain_url))
+            .collect(),
+        scopes: s.network.scopes.iter().map(|&x| x.into()).collect(),
+        notes: s.network.notes.iter().map(|&x| x.into()).collect(),
+        flag: s
+            .network
+            .flag
+            .as_ref()
+            .zip(s.flag.as_ref())
+            .map(|(d, f)| AppFlag {
+                label: d.label.into(),
+                help: d.help.into(),
+                on: f.on,
+                source: f.source.as_str().into(),
+            }),
     }
 }
 
@@ -1042,6 +1064,40 @@ pub async fn save_social_app(
                 Json(social_app(&app, status)).into_response()
             }
             Err(e) => social_app_error(e, "social app save"),
+        },
+    )
+}
+
+/// Ticks or unticks the approval of one network (Meta's Human Agent, LinkedIn's Community
+/// Management API). It replaces the server's setting and applies at once. Needs a sign-in from the
+/// last 10 minutes. `404` for a network that has no such tick.
+#[utoipa::path(put, path = "/admin/settings/apps/{provider}/flag", tag = "admin",
+    security(("session" = [])), params(("provider" = String, Path,)), request_body = NewAppFlag,
+    responses((status = 200, body = SocialApp), (status = 400, body = Error),
+        (status = 401, body = Error), (status = 403, body = Error), (status = 404, body = Error),
+        (status = 413, body = Error), (status = 415, body = Error), (status = 500, body = Error)))]
+pub async fn save_social_app_flag(
+    _: FromWeb,
+    State(app): State<AppState>,
+    Admin(current): Admin,
+    Path(provider): Path<String>,
+    Body(body): Body<NewAppFlag>,
+) -> Response {
+    if !current.recent() {
+        return reply(StatusCode::FORBIDDEN, "reauth_required");
+    }
+    no_store(
+        match app
+            .connectors
+            .provider_apps
+            .save_flag(&app.db, &provider, current.0.id, body.enabled)
+            .await
+        {
+            Ok(status) => {
+                tracing::info!(admin = %current.0.email, provider, enabled = body.enabled, "social app tick saved");
+                Json(social_app(&app, status)).into_response()
+            }
+            Err(e) => social_app_error(e, "social app tick"),
         },
     )
 }
@@ -1330,11 +1386,7 @@ pub async fn send_test_mail(
     }
     let text = "This is a test email from your SocialReins server. If you can read it, mail works."
         .to_owned();
-    match app
-        .mailer
-        .send(&to, "SocialReins test email", text, &app.site.web_url)
-        .await
-    {
+    match crate::mail::send(&to, "SocialReins test email", text, &app.site.web_url).await {
         Ok(()) => Json(TestMailSent { ok: true }).into_response(),
         Err(e) => {
             tracing::warn!(error = %e, "test mail not sent");
@@ -1519,6 +1571,7 @@ pub async fn storage_budget(
     setup_state,
     save_setup_state,
     save_social_app,
+    save_social_app_flag,
     remove_social_app,
     add_admin,
     remove_admin,

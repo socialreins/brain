@@ -181,8 +181,12 @@ pub async fn run(app: &AppState, now: DateTime<Utc>) -> Result<Outcome, DbErr> {
     let (mut sent, mut failed, mut down) = (0, 0, true);
     for to in admins.iter().map(|a| &a.email) {
         match app
-            .mailer
-            .send(to, &subject, text.clone(), &app.site.web_url)
+            .within(crate::mail::send(
+                to,
+                &subject,
+                text.clone(),
+                &app.site.web_url,
+            ))
             .await
         {
             Ok(()) => sent += 1,

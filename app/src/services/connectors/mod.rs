@@ -52,6 +52,13 @@ impl Connectors {
                 pinterest: config.pinterest.app_cell(),
                 youtube: config.youtube.app_cell(),
                 google: google.clone(),
+                meta_env_token: config.meta.webhook_token.is_some(),
+                threads_env_token: config.threads.webhook_token.is_some(),
+                meta_human_agent: (config.meta.human_agent_cell(), config.meta.human_agent),
+                linkedin_community_api: (
+                    config.linkedin.community_api_cell(),
+                    config.linkedin.community_api,
+                ),
             },
         );
         Self {

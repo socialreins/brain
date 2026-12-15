@@ -9,7 +9,7 @@ const ALLOWED: [&str; 5] = [
     "src/http/task.rs",
     "src/console/schedule.rs",
     "src/jobs/scheduled/publish.rs",
-    "src/mail/mod.rs",
+    "src/mail/tests.rs",
     "src/services/connectors/mod.rs",
 ];
 

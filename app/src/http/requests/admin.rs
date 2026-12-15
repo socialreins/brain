@@ -89,6 +89,12 @@ pub struct NewSetupState {
 }
 
 #[derive(Deserialize, ToSchema)]
+pub struct NewAppFlag {
+    /// Ticked (`true`) or not. A saved answer replaces the server's setting either way.
+    pub enabled: bool,
+}
+
+#[derive(Deserialize, ToSchema)]
 pub struct NewAdmin {
     /// An email address; it need not belong to a user yet.
     pub email: String,

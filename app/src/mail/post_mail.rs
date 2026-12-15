@@ -244,8 +244,12 @@ async fn send_one(app: &AppState, post: Uuid, team: Uuid, queued: Queued) -> Res
     let (mut sent, mut failed, mut down) = (0, 0, true);
     for email in to {
         match app
-            .mailer
-            .send(&email, &subject, text.clone(), &app.site.web_url)
+            .within(crate::mail::send(
+                &email,
+                &subject,
+                text.clone(),
+                &app.site.web_url,
+            ))
             .await
         {
             Ok(()) => sent += 1,

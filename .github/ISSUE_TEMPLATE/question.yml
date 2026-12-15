@@ -1,0 +1,19 @@
+name: Question
+description: You are stuck, or something in the docs is unclear
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: Look at the [self-hosting docs](https://socialreins.com/docs/self-hosted) and the README first. A question that shows a gap in them is a good one: say which page.
+  - type: textarea
+    id: question
+    attributes:
+      label: Your question
+      description: What you are trying to do, what you tried, and where you are stuck. Remove any secrets from what you paste.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: "`GET /version` on your brain, or the image tag."

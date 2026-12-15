@@ -2288,7 +2288,7 @@ pub async fn send(
                 Some(t) if t + Duration::hours(MESSAGE_HOURS) > now => Some(false),
                 Some(t)
                     if human
-                        && app.connectors.meta.human_agent
+                        && app.connectors.meta.human_agent()
                         && t + Duration::days(HUMAN_AGENT_DAYS) > now =>
                 {
                     Some(true)
