@@ -12619,13 +12619,15 @@ mod teams {
                     use chrono::TimeZone;
                     let (s, db, state) = on_mock().await;
                     let (mut state, seen) = mail_to_fake(&state).await;
-                    state.site.admin_emails = vec!["ops@example.com".into()];
+                    state.admins =
+                        app::services::admins::Admins::new(vec!["ops@example.com".into()], None);
                     let (cookie, team_id, _) = owner_with_account(&s, &db).await;
                     let set = default_set(&db, &team_id).await.to_string();
                     // A clean slate for what the digest reads (08:30 in Dhaka is 02:30 UTC).
                     exec(
                         &db,
                         "DELETE FROM rate_limit_hits WHERE bucket LIKE 'operator-digest:%'; \
+                         DELETE FROM credit_takebacks; \
                          UPDATE posts SET status = 'draft' WHERE status IN ('scheduled', 'queued'); \
                          DELETE FROM post_notices; DELETE FROM post_targets WHERE status = 'publishing'; \
                          UPDATE social_accounts SET meta = meta - 'reconnect'; \
@@ -12820,7 +12822,9 @@ mod teams {
                         format!("DELETE FROM posts WHERE id IN ('{healed}', '{bare}')"),
                     )
                     .await;
-                    std::fs::remove_file(media_dir().join("backups/latest.json")).unwrap();
+                    // A backup file that is there but not readable is flagged; one that was never
+                    // written (no backup job on this install) is not mentioned at all.
+                    std::fs::write(media_dir().join("backups/latest.json"), "not json").unwrap();
                     // A credit pack take-back from the day before is counted: one that took 30
                     // credits and found 70 already spent.
                     exec(
@@ -12844,13 +12848,115 @@ mod teams {
                         "{}",
                         friday.1
                     );
-                    exec(&db, "DELETE FROM credit_takebacks".into()).await;
-
-                    // No admin address: logged, nothing sent, the day is done.
-                    state.site.admin_emails = vec![];
-                    assert_eq!(run(&state, sat).await.unwrap(), Outcome::NoAdmins);
-                    assert_eq!(run(&state, sat).await.unwrap(), Outcome::Done);
+                    std::fs::remove_file(media_dir().join("backups/latest.json")).unwrap();
+                    // Nothing else to report: a backup nobody ever made is no reason to mail.
+                    assert_eq!(run(&state, sat).await.unwrap(), Outcome::Quiet);
                     assert_eq!(digests().len(), 4);
+                    exec(&db, "DELETE FROM credit_takebacks".into()).await;
+                }
+
+                /// The operator digest goes to every admin as `Admins` defines them: the
+                /// environment's, the owner, the ones named in the console, and the oldest account
+                /// while nobody is named. Each address once.
+                #[tokio::test]
+                #[serial]
+                async fn the_operator_digest_goes_to_every_admin_once_each() {
+                    use app::mail::operator_digest::{run, Outcome};
+                    use app::services::admins::Admins;
+                    use chrono::TimeZone;
+                    let (s, db, state) = on_mock().await;
+                    let (mut state, seen) = mail_to_fake(&state).await;
+                    let _ = owner_with_account(&s, &db).await;
+                    let user = db
+                        .query_one_raw(app::database::Statement::from_string(
+                            app::database::DbBackend::Postgres,
+                            "SELECT id::text AS v FROM users ORDER BY created_at DESC LIMIT 1"
+                                .to_owned(),
+                        ))
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .try_get::<String>("", "v")
+                        .unwrap();
+                    let _ = std::fs::remove_file(media_dir().join("backups/latest.json"));
+                    exec(&db, "DELETE FROM site_admins".into()).await;
+                    let monday = Utc.with_ymd_and_hms(2026, 11, 23, 2, 30, 0).unwrap();
+                    let tuesday = Utc.with_ymd_and_hms(2026, 11, 24, 2, 30, 0).unwrap();
+                    let clean = || {
+                        exec(
+                            &db,
+                            "DELETE FROM rate_limit_hits WHERE bucket LIKE 'operator-digest:%'; \
+                             DELETE FROM post_notices; \
+                             UPDATE social_accounts SET meta = meta - 'reconnect'; \
+                             DELETE FROM post_targets WHERE status = 'publishing'; \
+                             UPDATE x_inbox SET paused_reason = NULL"
+                                .into(),
+                        )
+                    };
+                    clean().await;
+                    // The environment, the owner and the panel each name one; one is named twice.
+                    state.admins = Admins::new(
+                        vec!["env@example.com".into(), "both@example.com".into()],
+                        Some("owner@example.com".into()),
+                    );
+                    state
+                        .admins
+                        .add(&db, "panel@example.com", user.parse().unwrap())
+                        .await
+                        .unwrap();
+                    state
+                        .admins
+                        .add(&db, "both@example.com", user.parse().unwrap())
+                        .await
+                        .unwrap();
+                    assert_eq!(run(&state, monday).await.unwrap(), Outcome::Sent(4));
+                    for to in [
+                        "env@example.com",
+                        "both@example.com",
+                        "owner@example.com",
+                        "panel@example.com",
+                    ] {
+                        let mails = mail_for(&seen.lock().unwrap(), to);
+                        assert_eq!(mails.len(), 1, "{to}: {mails:?}");
+                        assert!(mails[0].0.ends_with("all clear"), "{to}: {mails:?}");
+                        // No backup job here: the all-clear says nothing about one.
+                        assert!(
+                            !mails[0].1.to_lowercase().contains("backup"),
+                            "{to}: {}",
+                            mails[0].1
+                        );
+                    }
+                    // Nobody named anywhere: the oldest account is the admin, as in the console.
+                    exec(&db, "DELETE FROM site_admins".into()).await;
+                    state.admins = Admins::new(vec![], None);
+                    state.admins.load(&db).await.unwrap();
+                    let first = db
+                        .query_one_raw(app::database::Statement::from_string(
+                            app::database::DbBackend::Postgres,
+                            "SELECT email FROM users WHERE email <> 'review@socialreins.com' \
+                             ORDER BY created_at, id LIMIT 1"
+                                .to_owned(),
+                        ))
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .try_get::<String>("", "email")
+                        .unwrap();
+                    clean().await;
+                    assert_eq!(run(&state, tuesday).await.unwrap(), Outcome::Quiet);
+                    let before = mail_for(&seen.lock().unwrap(), &first).len();
+                    exec(
+                        &db,
+                        "DELETE FROM rate_limit_hits WHERE bucket LIKE 'operator-digest:%'".into(),
+                    )
+                    .await;
+                    assert_eq!(run(&state, monday).await.unwrap(), Outcome::Sent(1));
+                    assert_eq!(
+                        mail_for(&seen.lock().unwrap(), &first).len(),
+                        before + 1,
+                        "the oldest account got it"
+                    );
+                    exec(&db, "DELETE FROM site_admins".into()).await;
                 }
 
                 async fn status_of(_db: &DatabaseConnection, id: &str) -> String {
@@ -56302,7 +56408,9 @@ mod admin_console {
         c.req(Method::POST, &approve, &admin)
             .await
             .assert_status_ok();
-        let overview = c.get("/v1/admin/overview", &admin).await;
+        let mut overview = c.get("/v1/admin/overview", &admin).await;
+        // The boot warnings have their own test below.
+        overview.as_object_mut().unwrap().remove("config_warnings");
         assert_eq!(
             overview,
             json!({
@@ -56314,6 +56422,30 @@ mod admin_console {
                 "waitlist": {"total": 2, "verified": 1, "approved": 1, "signed_up": 0},
             })
         );
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn the_overview_lists_the_boot_warnings_about_a_wrong_address() {
+        // `console` runs behind a proxy (`TRUST_PROXY`), and these addresses are the defaults.
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        let overview = c.get("/v1/admin/overview", &admin).await;
+        let warnings: Vec<&str> = overview["config_warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| w.as_str().unwrap())
+            .collect();
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        assert!(warnings[0].starts_with("BRAIN_URL still points at localhost"));
+        assert!(warnings[1].starts_with("WEB_URL still points at localhost"));
+        assert!(warnings[2].starts_with("WEB_URL is http:// while TRUST_PROXY=true"));
+        // A member does not see the server's settings: the route is the admin's.
+        let member = c.sign_in(&unique_email()).await.unwrap();
+        let res = c.req(Method::GET, "/v1/admin/overview", &member).await;
+        assert_eq!(res.status_code().as_u16(), 403);
         c.done().await;
     }
 
@@ -57286,7 +57418,7 @@ mod admin_console {
         assert_eq!(
             meta["extra"],
             json!([{"name": "webhook_verify_token",
-                    "label": "Webhook verify token (optional)", "set": false}])
+                    "label": "Webhook verify token (optional)", "set": false, "masked": null}])
         );
         assert_eq!(x["extra"], json!([]));
         for p in list.as_array().unwrap() {
@@ -58968,6 +59100,55 @@ mod admin_console {
 
     #[tokio::test]
     #[serial]
+    async fn an_install_with_no_mail_says_so_until_a_provider_is_saved() {
+        let (mail, seen) = resend().await;
+        let c = console(|c| {
+            c.mailer = Mailer::Off;
+            c.resend_endpoint = mail.clone();
+        })
+        .await;
+        let admin = c.admin().await;
+        let providers = |c: &Console| {
+            let s = c.s.get("/auth/providers");
+            async move { s.await.json::<Value>()["mail"].clone() }
+        };
+        assert_eq!(providers(&c).await, false);
+        let email = group_of(&c.get(SETTINGS, &admin).await, "email");
+        assert_eq!(email["configured"], false);
+        assert_eq!(email["provider"], "none");
+        let test = || {
+            c.req(Method::POST, &format!("{SETTINGS}/email/test"), &admin)
+                .json(&json!({ "to": unique_email() }))
+        };
+        assert_eq!(error_of(&test().await), (422, "mail_not_configured".into()));
+
+        save_settings(
+            &c,
+            &admin,
+            json!({"mail.resend_api_key": RESEND_KEY, "mail.from": "Hi <hi@example.com>"}),
+        )
+        .await
+        .assert_status_ok();
+        assert_eq!(providers(&c).await, true);
+        test().await.assert_status_ok();
+        assert_eq!(seen.lock().unwrap().len(), 1);
+
+        // Taking the saved key away goes back to what the environment had: nothing.
+        c.req(
+            Method::DELETE,
+            &format!("{SETTINGS}/mail.resend_api_key"),
+            &admin,
+        )
+        .await
+        .assert_status_ok();
+        assert_eq!(providers(&c).await, false);
+        let email = group_of(&c.get(SETTINGS, &admin).await, "email");
+        assert_eq!(email["provider"], "none");
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
     async fn saving_the_email_settings_turns_mail_on_at_once_and_the_test_mail_uses_it() {
         let (mail, seen) = resend().await;
         let c = console(|c| {
@@ -59225,6 +59406,416 @@ mod admin_console {
         .assert_status_ok();
         other.settings.load(&other.db).await.unwrap();
         assert_eq!(other.mailer.kind(), "log");
+        c.done().await;
+    }
+
+    // Secrets are shown back only as a mask, are sealed in their column, and a blank box keeps them.
+
+    const SMTP: &str = "smtps://mailer:smtp-pw-0123456789@smtp.example.com:465";
+    const AI_SECRET: &str = "sk-ant-api03-0123456789wxyz";
+
+    /// Every secret setting: its key, what is saved, the mask the console shows, and a piece of
+    /// it that must never appear in an answer.
+    const SECRETS: [(&str, &str, &str, &str); 8] = [
+        (
+            "mail.resend_api_key",
+            RESEND_KEY,
+            "••••••••cdef",
+            "live_0123456789",
+        ),
+        (
+            "mail.smtp_url",
+            SMTP,
+            "smtps://mailer:••••@smtp.example.com:465",
+            "smtp-pw-0123456789",
+        ),
+        (
+            "ai.anthropic_api_key",
+            AI_SECRET,
+            "••••••••wxyz",
+            "api03-0123456789",
+        ),
+        (
+            "billing.stripe_secret_key",
+            "sk_test_0123456789",
+            "••••••••6789",
+            "test_0123456789",
+        ),
+        (
+            "billing.stripe_webhook_secret",
+            "whsec_0123456789",
+            "••••••••6789",
+            "whsec_01234",
+        ),
+        (
+            "site.turnstile_secret_key",
+            "0x4BBB-secret-value-1234",
+            "••••••••1234",
+            "secret-value",
+        ),
+        (
+            "storage.s3_access_key_id",
+            "AKIAEXAMPLE0000",
+            "••••••••0000",
+            "AKIAEXAMPLE",
+        ),
+        (
+            "storage.s3_secret_access_key",
+            "s3-secret-0123456789",
+            "••••••••6789",
+            "s3-secret-0123",
+        ),
+    ];
+
+    fn cipher() -> socialreins_core::crypto::Cipher {
+        socialreins_core::crypto::Cipher::from_base64(&std::env::var("ENCRYPTION_KEY").unwrap())
+            .unwrap()
+    }
+
+    fn assert_no_store(res: &axum_test::TestResponse) {
+        assert_eq!(res.header("cache-control").to_str().unwrap(), "no-store");
+    }
+
+    /// No answer carries any of `SECRETS` in full, or the part of it the mask hides.
+    fn assert_never_in_full(text: &str) {
+        for (key, plain, _, hidden) in SECRETS {
+            assert!(!text.contains(plain), "{key} in full");
+            assert!(!text.contains(hidden), "{key} partly shown");
+        }
+    }
+
+    /// Saves every secret setting (and what each group needs beside it), one group at a time as
+    /// the pages do, and checks no save answer gives one back.
+    async fn save_every_secret(c: &Console, admin: &str) {
+        let mut bodies = vec![
+            json!({"mail.resend_api_key": RESEND_KEY, "mail.smtp_url": SMTP,
+                "mail.from": "Hi <hi@example.com>"}),
+            json!({"ai.anthropic_api_key": AI_SECRET}),
+            stripe(),
+            json!({"site.turnstile_site_key": "0x4AAA",
+                "site.turnstile_secret_key": "0x4BBB-secret-value-1234"}),
+        ];
+        let mut storage = bucket();
+        storage["storage.s3_access_key_id"] = json!("AKIAEXAMPLE0000");
+        storage["storage.s3_secret_access_key"] = json!("s3-secret-0123456789");
+        bodies.push(storage);
+        // The two Stripe secrets are in `stripe()` with the fixed values of `SECRETS`.
+        for body in bodies {
+            let res = save_settings(c, admin, body.clone()).await;
+            res.assert_status_ok();
+            assert_no_store(&res);
+            assert_never_in_full(&res.text());
+        }
+    }
+
+    /// The sealed column of a setting, and its plain column.
+    async fn setting_row(c: &Console, key: &str) -> (Option<String>, Option<Vec<u8>>) {
+        let row =
+            c.db.query_one_raw(app::database::Statement::from_sql_and_values(
+                app::database::DbBackend::Postgres,
+                "SELECT value, sealed FROM app_settings WHERE key = $1",
+                [key.into()],
+            ))
+            .await
+            .unwrap()
+            .unwrap_or_else(|| panic!("no row for {key}"));
+        (
+            row.try_get("", "value").unwrap(),
+            row.try_get("", "sealed").unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn a_saved_secret_comes_back_only_as_a_mask_in_every_answer() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        save_every_secret(&c, &admin).await;
+
+        let res = c.req(Method::GET, SETTINGS, &admin).await;
+        res.assert_status_ok();
+        assert_no_store(&res);
+        let text = res.text();
+        assert_never_in_full(&text);
+        let list = res.json::<Value>();
+        for (key, _, mask, _) in SECRETS {
+            let group = key.split('.').next().unwrap();
+            let group = match group {
+                "mail" => "email",
+                g => g,
+            };
+            let s = setting_of(&group_of(&list, group), key);
+            assert_eq!(s["secret"], true, "{key}");
+            assert_eq!(s["has_value"], true, "{key}");
+            assert_eq!(s["source"], "saved", "{key}");
+            assert_eq!(
+                s["value"],
+                Value::Null,
+                "{key}: the value itself is never sent"
+            );
+            assert_eq!(s["masked"], mask, "{key}");
+        }
+        // A setting that is not a secret keeps showing its value and has no mask.
+        let from = setting_of(&group_of(&list, "email"), "mail.from");
+        assert_eq!(from["value"], "Hi <hi@example.com>");
+        assert_eq!(from["masked"], Value::Null);
+
+        // Taking one away is answered the same way, and so is a failed save.
+        let gone = c
+            .req(
+                Method::DELETE,
+                &format!("{SETTINGS}/ai.anthropic_api_key"),
+                &admin,
+            )
+            .await;
+        gone.assert_status_ok();
+        assert_no_store(&gone);
+        assert_never_in_full(&gone.text());
+        let ai = setting_of(
+            &group_of(&gone.json::<Value>(), "ai"),
+            "ai.anthropic_api_key",
+        );
+        assert_eq!(ai["has_value"], false);
+        assert_eq!(ai["masked"], Value::Null);
+        let bad = save_settings(&c, &admin, json!({"mail.smtp_url": "not a url"})).await;
+        assert_eq!(error_of(&bad), (422, "invalid_value".into()));
+        assert_no_store(&bad);
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn a_short_secret_shows_only_dots_and_the_servers_own_secret_is_masked_too() {
+        let c = console(|c| {
+            c.settings_env.insert(
+                "mail.smtp_url".into(),
+                "smtps://user:pw-env-0123456789@smtp.example.com".into(),
+            );
+            c.settings_env
+                .insert("mail.from".into(), "Env <env@example.com>".into());
+        })
+        .await;
+        let admin = c.admin().await;
+        save_settings(&c, &admin, json!({"ai.anthropic_api_key": "short-key"}))
+            .await
+            .assert_status_ok();
+        let list = c.get(SETTINGS, &admin).await;
+        let ai = setting_of(&group_of(&list, "ai"), "ai.anthropic_api_key");
+        assert_eq!(
+            ai["masked"], "••••••••",
+            "under 12 characters: no tail at all"
+        );
+        assert!(!list.to_string().contains("short-key"));
+        let smtp = setting_of(&group_of(&list, "email"), "mail.smtp_url");
+        assert_eq!(smtp["source"], "env");
+        assert_eq!(smtp["value"], Value::Null);
+        assert_eq!(smtp["masked"], "smtps://user:••••@smtp.example.com");
+        assert!(!list.to_string().contains("pw-env-0123456789"));
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn every_secret_is_sealed_in_its_column_and_opens_back() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        save_every_secret(&c, &admin).await;
+        let cipher = cipher();
+        for (key, plain, _, _) in SECRETS {
+            let (value, sealed) = setting_row(&c, key).await;
+            assert_eq!(value, None, "{key}: no plain copy");
+            let sealed = sealed.unwrap_or_else(|| panic!("{key} is not sealed"));
+            assert_ne!(sealed, plain.as_bytes(), "{key}");
+            assert!(
+                !sealed
+                    .windows(plain.len().min(8))
+                    .any(|w| w == &plain.as_bytes()[..plain.len().min(8)]),
+                "{key}: the column holds ciphertext, not text"
+            );
+            let opened = cipher
+                .decrypt(&sealed)
+                .unwrap_or_else(|| panic!("{key} opens"));
+            assert_eq!(opened, plain.as_bytes(), "{key}");
+        }
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn a_blank_secret_keeps_the_stored_one_and_a_new_one_replaces_it() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        save_settings(
+            &c,
+            &admin,
+            json!({"mail.resend_api_key": RESEND_KEY, "mail.from": "Hi <hi@example.com>"}),
+        )
+        .await
+        .assert_status_ok();
+        let (_, first) = setting_row(&c, "mail.resend_api_key").await;
+        let first = first.unwrap();
+
+        // The page leaves a secret out, or sends it blank or with spaces: nothing changes.
+        for body in [
+            json!({"mail.from": "Hi <hi@example.com>"}),
+            json!({"mail.resend_api_key": "", "mail.from": "Hi <hi@example.com>"}),
+            json!({"mail.resend_api_key": "   "}),
+        ] {
+            let res = save_settings(&c, &admin, body.clone()).await;
+            res.assert_status_ok();
+            let email = group_of(&res.json::<Value>(), "email");
+            let key = setting_of(&email, "mail.resend_api_key");
+            assert_eq!(key["masked"], "••••••••cdef", "{body}");
+            assert_eq!(key["source"], "saved", "{body}");
+            let (_, now) = setting_row(&c, "mail.resend_api_key").await;
+            assert_eq!(now.unwrap(), first, "{body}: the stored value is untouched");
+        }
+
+        // A new value replaces it: another mask, another ciphertext that opens to the new one.
+        let new = "re_live_replacement_9999zzzz";
+        let res = save_settings(&c, &admin, json!({"mail.resend_api_key": new})).await;
+        res.assert_status_ok();
+        assert!(!res.text().contains(new));
+        let email = group_of(&res.json::<Value>(), "email");
+        assert_eq!(
+            setting_of(&email, "mail.resend_api_key")["masked"],
+            "••••••••zzzz"
+        );
+        let (value, sealed) = setting_row(&c, "mail.resend_api_key").await;
+        let sealed = sealed.unwrap();
+        assert_eq!(value, None);
+        assert_ne!(sealed, first);
+        assert_eq!(cipher().decrypt(&sealed).unwrap(), new.as_bytes());
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn legacy_plaintext_secrets_are_sealed_once_when_settings_load() {
+        let c = console(|_| {}).await;
+        let plain = "sk-legacy-plain-0123456789";
+        // A secret saved in the plain column (by hand, or by a build that did not seal it), next to
+        // a setting that is meant to be plain.
+        c.sql(&format!(
+            "INSERT INTO app_settings (key, value) VALUES \
+             ('ai.anthropic_api_key', '{plain}'), ('mail.from', 'Hi <hi@example.com>')"
+        ))
+        .await;
+        let config = Config::from_env().unwrap();
+        let state = AppState::new(c.db.clone(), &config);
+        state.settings.load(&state.db).await.unwrap();
+
+        let (value, sealed) = setting_row(&c, "ai.anthropic_api_key").await;
+        assert_eq!(value, None, "the plain copy is gone");
+        let sealed = sealed.expect("sealed now");
+        assert!(!sealed.windows(8).any(|w| w == b"sk-legac"));
+        assert_eq!(cipher().decrypt(&sealed).unwrap(), plain.as_bytes());
+        assert_eq!(
+            state.settings.get("ai.anthropic_api_key").unwrap().0,
+            plain,
+            "it still applies"
+        );
+        let (from, from_sealed) = setting_row(&c, "mail.from").await;
+        assert_eq!(from.as_deref(), Some("Hi <hi@example.com>"));
+        assert!(from_sealed.is_none(), "a plain setting stays plain");
+
+        // Loading again (every minute, on every replica) does not seal it a second time.
+        state.settings.load(&state.db).await.unwrap();
+        let (_, again) = setting_row(&c, "ai.anthropic_api_key").await;
+        assert_eq!(again.unwrap(), sealed);
+        assert_eq!(cipher().decrypt(&sealed).unwrap(), plain.as_bytes());
+
+        // And the console shows it as a mask.
+        let ai = &state.settings.statuses("ai")[0];
+        assert_eq!(ai.masked.as_deref(), Some("••••••••6789"));
+        assert_eq!(ai.value, None);
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn a_social_app_secret_comes_back_only_as_a_mask_and_a_blank_keeps_it() {
+        let c = console(|c| c.x = app_x("env-id", "env-secret-0123456789")).await;
+        let admin = c.admin().await;
+        let res = c.req(Method::GET, APPS, &admin).await;
+        res.assert_status_ok();
+        assert_no_store(&res);
+        let list = res.json::<Value>();
+        assert_eq!(app_of(&list, "x")["secret_masked"], "••••••••6789");
+        assert!(!list.to_string().contains("env-secret"));
+        assert_eq!(app_of(&list, "meta")["secret_masked"], Value::Null);
+
+        // A secret and a webhook token, saved.
+        let secret = "meta-secret-abcdef0123";
+        let res = save(
+            &c,
+            &admin,
+            "meta",
+            json!({"client_id": "mid", "client_secret": secret, "extra": "verify-token-0123"}),
+        )
+        .await;
+        res.assert_status_ok();
+        assert_no_store(&res);
+        assert!(!res.text().contains("abcdef"));
+        assert!(!res.text().contains("verify-token"));
+        let body = res.json::<Value>();
+        assert_eq!(body["secret_masked"], "••••••••0123");
+        assert_eq!(body["extra"][0]["set"], true);
+        assert_eq!(body["extra"][0]["masked"], "••••••••0123");
+        let list = c.get(APPS, &admin).await;
+        assert_eq!(app_of(&list, "meta")["secret_masked"], "••••••••0123");
+        assert!(!list.to_string().contains("abcdef"));
+
+        // Sealed in the column, and it opens back.
+        let first = stored(&c, "meta").await.unwrap();
+        assert!(!first.windows(8).any(|w| w == b"meta-sec"));
+        assert_eq!(cipher().decrypt(&first).unwrap(), secret.as_bytes());
+
+        // The page sends no secret, or a blank one: the stored one stays, byte for byte.
+        for body in [
+            json!({"client_id": "mid2"}),
+            json!({"client_id": "mid2", "client_secret": ""}),
+            json!({"client_id": "mid2", "client_secret": "  "}),
+        ] {
+            let res = save(&c, &admin, "meta", body.clone()).await;
+            res.assert_status_ok();
+            assert_eq!(
+                res.json::<Value>()["secret_masked"],
+                "••••••••0123",
+                "{body}"
+            );
+            assert_eq!(stored(&c, "meta").await.unwrap(), first, "{body}");
+        }
+
+        // A new secret replaces it.
+        let new = "meta-secret-replaced9999";
+        let res = save(
+            &c,
+            &admin,
+            "meta",
+            json!({"client_id": "mid2", "client_secret": new}),
+        )
+        .await;
+        res.assert_status_ok();
+        assert_eq!(res.json::<Value>()["secret_masked"], "••••••••9999");
+        let now = stored(&c, "meta").await.unwrap();
+        assert_ne!(now, first);
+        assert_eq!(cipher().decrypt(&now).unwrap(), new.as_bytes());
+
+        // A short one shows only dots; removing the app takes the mask away with it.
+        let res = save(
+            &c,
+            &admin,
+            "tiktok",
+            json!({"client_id": "k", "client_secret": "short-sec"}),
+        )
+        .await;
+        res.assert_status_ok();
+        assert_eq!(res.json::<Value>()["secret_masked"], "••••••••");
+        let gone = c.req(Method::DELETE, &format!("{APPS}/meta"), &admin).await;
+        gone.assert_status_ok();
+        assert_no_store(&gone);
+        assert_eq!(gone.json::<Value>()["secret_masked"], Value::Null);
         c.done().await;
     }
 

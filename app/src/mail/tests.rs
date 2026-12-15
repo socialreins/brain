@@ -6,7 +6,7 @@ use axum::{http::HeaderMap, http::StatusCode, routing::post, Json, Router};
 use laravel::Application;
 use serde_json::{json, Value};
 
-use super::{provider, send, send_list, send_reply_to, transient, List, Mailer};
+use super::{provider, send, send_list, send_reply_to, transient, List, Mailer, NOT_SET_UP};
 
 /// Runs `work` inside an application whose only mail is `mailer`, as a handler's is.
 async fn within<T>(mailer: Mailer, work: impl Future<Output = T>) -> T {
@@ -271,4 +271,44 @@ async fn the_log_mailer_sends_nothing_and_succeeds() {
     )
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn with_no_mail_set_up_every_send_fails_and_nothing_reaches_the_log() {
+    let off = Mailer::Off;
+    assert_eq!(off.kind(), "none");
+    assert!(!off.sends());
+    // Not transient: nothing is retried.
+    assert!(!transient(NOT_SET_UP));
+    let sent = within(
+        off,
+        send("a@example.com", "Hi", "Body".into(), "https://web.test"),
+    )
+    .await;
+    assert_eq!(sent, Err(NOT_SET_UP.to_owned()));
+    // The same through the shared cell every handler holds, until a provider is swapped in.
+    let (url, seen) = mock(StatusCode::OK).await;
+    let (shared, cell) = Mailer::shared(Mailer::Off);
+    assert!(!shared.sends());
+    within(shared.clone(), async {
+        assert!(send_reply_to("a@example.com", None, "Hi", "Body".into())
+            .await
+            .is_err());
+        cell.set(Arc::new(
+            Mailer::resend_at(&url, "re_test", "login@example.com").unwrap(),
+        ));
+        assert!(shared.sends());
+        send("a@example.com", "Hi", "Body".into(), "https://web.test")
+            .await
+            .unwrap();
+    })
+    .await;
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn only_a_provider_counts_as_sending() {
+    assert!(!Mailer::Log.sends());
+    let resend = Mailer::resend_at("http://x", "re_test", "login@example.com").unwrap();
+    assert!(resend.sends());
 }

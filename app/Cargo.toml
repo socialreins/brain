@@ -36,7 +36,7 @@ object_store = { version = "0.14", features = ["aws"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "multipart"] }
 rmcp = { version = "3.7", default-features = false, features = ["server", "transport-streamable-http-server"] }
 schemars = { version = "1", features = ["chrono04", "uuid1"] }
-# Error tracking, off until SENTRY_DSN is set (error_tracking.rs). rustls like the rest, no default native-tls; `tracing`
+# Error tracking, off until a DSN is set (error_tracking.rs). rustls like the rest, no default native-tls; `tracing`
 # gives the ErrorLayer that turns tracing::error! into issues.
 sentry = { version = "0.49", default-features = false, features = ["backtrace", "contexts", "panic", "reqwest", "rustls", "tracing"] }
 serde = { version = "1", features = ["derive"] }

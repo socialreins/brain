@@ -26,6 +26,11 @@ pub const DRIVER: &str = "brain";
 /// Waits before the two more tries of `send`.
 const RETRY_WAITS: [Duration; 2] = [Duration::from_millis(500), Duration::from_millis(1500)];
 
+/// What a send answers when no mail is set up (`Mailer::Off`). Said in the log where a sign-in
+/// link could not go out, so whoever reads it knows what to do.
+pub const NOT_SET_UP: &str = "no mail is set up: save a provider in Admin > Settings > Email, \
+     or set MAIL_LOG=true to write mail to the log";
+
 /// The `rate_limit_hits` bucket counting sign-in mails that could not be sent (after the
 /// tries of `send`), which the operator digest reports.
 pub const SIGNIN_FAILED: &str = "signin-mail-failed";

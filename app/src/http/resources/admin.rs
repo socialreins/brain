@@ -35,6 +35,11 @@ pub struct Overview {
     /// `queued` and `deleted` only when a post has that status.
     pub posts: BTreeMap<String, i64>,
     pub waitlist: WaitlistTotals,
+    /// What the server said at start about its own settings that look like a slip (a
+    /// `BRAIN_URL` or `WEB_URL` left at `localhost`, an `http://` web address behind a proxy,
+    /// the two addresses on different domains, a missing Railway grace, and so on): the same
+    /// lines as the boot log, empty when there are none.
+    pub config_warnings: Vec<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -197,6 +202,9 @@ pub struct AppExtra {
     pub label: String,
     /// A value is saved here. One from the server's settings is not shown.
     pub set: bool,
+    /// What the saved value shows of itself: eight dots and its last four characters, only the
+    /// dots when it has fewer than 12; `null` when none is saved.
+    pub masked: Option<String>,
 }
 
 /// The app registered at one network, as an install uses it to connect accounts.
@@ -215,6 +223,10 @@ pub struct SocialApp {
     pub client_id: Option<String>,
     /// A secret is in use, from either source. It is never returned.
     pub has_secret: bool,
+    /// What the secret in use shows of itself, to tell which one it is: eight dots and its last
+    /// four characters (`••••••••ab12`), only the dots when it has fewer than 12; `null` when
+    /// none is in use.
+    pub secret_masked: Option<String>,
     /// What the network's app form calls the id and the secret, for the page's fields.
     pub id_label: String,
     pub secret_label: String,
@@ -254,7 +266,8 @@ pub struct ServerSetting {
     pub label: String,
     /// What it is for and where to find it, in plain words.
     pub help: String,
-    /// A secret is sealed and never returned: only `has_value` says one is in use.
+    /// A secret is sealed and never returned: `has_value` says one is in use and `masked` shows
+    /// which.
     pub secret: bool,
     /// The environment variable this replaces.
     pub env: String,
@@ -265,6 +278,11 @@ pub struct ServerSetting {
     pub has_value: bool,
     /// The value, for a setting that is not a secret; `null` otherwise.
     pub value: Option<String>,
+    /// What a secret in use shows of itself, to tell which one it is: eight dots and its last
+    /// four characters (`••••••••ab12`), only the dots when it has fewer than 12, and for the
+    /// SMTP address the address with its password hidden (`smtps://user:••••@host:465`). `null`
+    /// for a setting that is not a secret or has no value.
+    pub masked: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]

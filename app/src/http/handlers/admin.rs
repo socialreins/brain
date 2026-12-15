@@ -76,6 +76,16 @@ fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()
 }
 
+/// An answer that shows what is saved as settings or social apps is never kept by a browser or a
+/// proxy, so a masked secret is not left in a cache either.
+fn no_store(mut res: Response) -> Response {
+    res.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    res
+}
+
 fn stmt(sql: &str, values: impl IntoIterator<Item = crate::database::Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
@@ -130,6 +140,7 @@ pub async fn overview(State(app): State<AppState>, _: Admin) -> Response {
                 approved: row.try_get("", "approved")?,
                 signed_up: row.try_get("", "signed_up")?,
             },
+            config_warnings: app.site.warnings.clone(),
         })
     };
     match found.await {
@@ -911,6 +922,7 @@ fn social_app(app: &AppState, s: Status) -> SocialApp {
         configured: s.source != crate::services::provider_apps::Source::None,
         source: s.source.as_str().into(),
         has_secret: s.source != crate::services::provider_apps::Source::None,
+        secret_masked: s.secret_masked,
         client_id: s.client_id,
         id_label: s.network.id_label.into(),
         secret_label: s.network.secret_label.into(),
@@ -925,6 +937,7 @@ fn social_app(app: &AppState, s: Status) -> SocialApp {
                 name: name.into(),
                 label: label.into(),
                 set: s.extra_set,
+                masked: s.extra_masked.clone(),
             })
             .collect(),
     }
@@ -944,7 +957,7 @@ fn social_app_error(e: SaveError, what: &str) -> Response {
     responses((status = 200, body = [SocialApp]), (status = 401, body = Error),
         (status = 403, body = Error), (status = 500, body = Error)))]
 pub async fn social_apps(State(app): State<AppState>, _: Admin) -> Response {
-    match app.connectors.provider_apps.statuses(&app.db).await {
+    no_store(match app.connectors.provider_apps.statuses(&app.db).await {
         Ok(list) => Json(
             list.into_iter()
                 .map(|s| social_app(&app, s))
@@ -952,7 +965,7 @@ pub async fn social_apps(State(app): State<AppState>, _: Admin) -> Response {
         )
         .into_response(),
         Err(e) => internal(e, "social apps"),
-    }
+    })
 }
 
 /// Saves the app of one network. It replaces the server's settings for that network and applies
@@ -981,18 +994,20 @@ pub async fn save_social_app(
         client_secret: body.client_secret,
         extra: body.extra,
     };
-    match app
-        .connectors
-        .provider_apps
-        .save(&app.db, &provider, current.0.id, input)
-        .await
-    {
-        Ok(status) => {
-            tracing::info!(admin = %current.0.email, provider, "social app saved");
-            Json(social_app(&app, status)).into_response()
-        }
-        Err(e) => social_app_error(e, "social app save"),
-    }
+    no_store(
+        match app
+            .connectors
+            .provider_apps
+            .save(&app.db, &provider, current.0.id, input)
+            .await
+        {
+            Ok(status) => {
+                tracing::info!(admin = %current.0.email, provider, "social app saved");
+                Json(social_app(&app, status)).into_response()
+            }
+            Err(e) => social_app_error(e, "social app save"),
+        },
+    )
 }
 
 /// Removes the app saved for one network: the server's settings apply again (`source` `env`), or
@@ -1011,18 +1026,20 @@ pub async fn remove_social_app(
     if !current.recent() {
         return reply(StatusCode::FORBIDDEN, "reauth_required");
     }
-    match app
-        .connectors
-        .provider_apps
-        .remove(&app.db, &provider)
-        .await
-    {
-        Ok(status) => {
-            tracing::info!(admin = %current.0.email, provider, "social app removed");
-            Json(social_app(&app, status)).into_response()
-        }
-        Err(e) => social_app_error(e, "social app remove"),
-    }
+    no_store(
+        match app
+            .connectors
+            .provider_apps
+            .remove(&app.db, &provider)
+            .await
+        {
+            Ok(status) => {
+                tracing::info!(admin = %current.0.email, provider, "social app removed");
+                Json(social_app(&app, status)).into_response()
+            }
+            Err(e) => social_app_error(e, "social app remove"),
+        },
+    )
 }
 
 async fn admin_list(app: &AppState) -> Response {
@@ -1124,7 +1141,7 @@ fn server_settings(app: &AppState) -> ServerSettings {
                 label: g.label.to_owned(),
                 help: g.help.to_owned(),
                 configured: if email {
-                    Some(app.settings.mail_provider() != "log")
+                    Some(app.settings.mail_sends())
                 } else {
                     match g.key {
                         "ai" => Some(app.ai.key().is_some()),
@@ -1168,6 +1185,7 @@ fn server_settings(app: &AppState) -> ServerSettings {
                         source: s.source.map_or("none", settings::Source::as_str).to_owned(),
                         has_value: s.has_value,
                         value: s.value,
+                        masked: s.masked,
                     })
                     .collect(),
             }
@@ -1190,7 +1208,7 @@ fn settings_error(e: SettingsError, what: &str) -> Response {
     responses((status = 200, body = ServerSettings), (status = 401, body = Error),
         (status = 403, body = Error), (status = 500, body = Error)))]
 pub async fn server_settings_list(State(app): State<AppState>, _: Admin) -> Response {
-    Json(server_settings(&app)).into_response()
+    no_store(Json(server_settings(&app)).into_response())
 }
 
 /// Saves settings together, all or none, and applies them at once with no restart (other replicas
@@ -1213,13 +1231,15 @@ pub async fn save_server_settings(
         return reply(StatusCode::FORBIDDEN, "reauth_required");
     }
     let keys: Vec<String> = body.values.keys().cloned().collect();
-    match app.settings.save(&app.db, current.0.id, body.values).await {
-        Ok(()) => {
-            tracing::info!(admin = %current.0.email, ?keys, "server settings saved");
-            Json(server_settings(&app)).into_response()
-        }
-        Err(e) => settings_error(e, "server settings save"),
-    }
+    no_store(
+        match app.settings.save(&app.db, current.0.id, body.values).await {
+            Ok(()) => {
+                tracing::info!(admin = %current.0.email, ?keys, "server settings saved");
+                Json(server_settings(&app)).into_response()
+            }
+            Err(e) => settings_error(e, "server settings save"),
+        },
+    )
 }
 
 /// Takes a saved setting away: the environment's value applies again. `200` also when nothing was
@@ -1239,13 +1259,13 @@ pub async fn remove_server_setting(
     if !current.recent() {
         return reply(StatusCode::FORBIDDEN, "reauth_required");
     }
-    match app.settings.remove(&app.db, &key).await {
+    no_store(match app.settings.remove(&app.db, &key).await {
         Ok(()) => {
             tracing::info!(admin = %current.0.email, key, "server setting removed");
             Json(server_settings(&app)).into_response()
         }
         Err(e) => settings_error(e, "server setting remove"),
-    }
+    })
 }
 
 /// Sends a test mail through the mail provider now in force, so an admin can see it works.
@@ -1269,7 +1289,7 @@ pub async fn send_test_mail(
     let Some(to) = socialreins_core::email::normalize(&body.to) else {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_email");
     };
-    if app.settings.mail_provider() == "log" {
+    if !app.settings.mail_sends() {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "mail_not_configured");
     }
     let text = "This is a test email from your SocialReins server. If you can read it, mail works."
@@ -1324,7 +1344,7 @@ pub async fn test_storage(
     }
 }
 
-/// Sends one marked test error to the Sentry address in force (saved here, else `SENTRY_DSN`) and
+/// Sends one marked test error to the Sentry address in force (saved here, else the server's own) and
 /// says whether Sentry accepted it, so an admin can see error tracking works. It goes straight to
 /// Sentry rather than through the running client: `running` says whether the server already reports
 /// to that address (a saved change waits for a restart). `422 error_tracking_off` with no address,

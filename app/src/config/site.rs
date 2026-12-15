@@ -37,6 +37,9 @@ pub struct Site {
     /// `REVIEW_LOGIN_TOKEN`: `GET /review-login/{token}`.
     pub review_login_token: Option<String>,
     pub turnstile: Option<crate::services::turnstile::Turnstile>,
+    /// What `Config::warnings` said at start (the same lines the boot log has): the admin
+    /// overview shows them so a wrong address is found without the log.
+    pub warnings: Vec<String>,
 }
 
 impl Site {
@@ -60,6 +63,7 @@ impl Site {
             admin_emails: config.admin_emails.clone(),
             review_login_token: config.review_login_token.clone(),
             turnstile: config.turnstile.clone(),
+            warnings: config.warnings(std::env::var_os("RAILWAY_ENVIRONMENT").is_some()),
         }
     }
 

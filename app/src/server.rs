@@ -23,7 +23,7 @@ where
     F: FnOnce(AppState, Config) -> Fut,
     Fut: std::future::Future<Output = Result<Router, String>>,
 {
-    // Started from SENTRY_DSN as early as possible; kept to the end of the process, where dropping it flushes
+    // Started from the legacy SENTRY_DSN fallback as early as possible; kept to the end of the process, where dropping it flushes
     // what Sentry has not sent yet. `run` starts it again if the saved settings name another DSN.
     let _error_tracking = error_tracking::init();
     // Every SQL statement is an info line from sqlx unless it is turned down, which buried the lines
@@ -81,6 +81,13 @@ where
     }
     if let Err(e) = state.settings.load(&state.db).await {
         tracing::warn!(error = %e, "saved settings not read at start");
+    }
+    // Mail is settled only now: the environment's, or what the admin console saved over it.
+    if state.settings.mail_provider() == "none" {
+        tracing::warn!(
+            "no mail is set up, so sign-in links cannot be sent. Set MAIL_LOG=true to write them to this log \
+             until you save a provider in Admin > Settings > Email, or set RESEND_API_KEY or SMTP_URL"
+        );
     }
     // The DSN saved in the admin console, else the environment's (already running from `init`).
     if let Some((dsn, _)) = state.settings.error_tracking() {

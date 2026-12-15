@@ -1,11 +1,13 @@
-//! The operator digest: one mail a day, at 08:00 Asia/Dhaka (no daylight saving), to the
-//! addresses in `ADMIN_EMAILS`, about every team's failed posts of the last 24 hours (decision
+//! The operator digest: one mail a day, at 08:00 Asia/Dhaka (no daylight saving), to every site
+//! admin (`Admins::list`: `ADMIN_EMAILS`, `OWNER_EMAIL`, the people named in the admin console, or
+//! the oldest account while nobody is named), about every team's failed posts of the last 24 hours (decision
 //! 0008 mails only a post's author and owners). It counts posts that failed, partly failed, went
 //! back to draft for being late or stopped repeating (`post_notices`, by network), lists the top
 //! error reasons (stored text, accounts, links, tokens and addresses stripped, cut short) and the
 //! teams affected (slug and post numbers only: no post text, no people), and adds posts stuck
 //! publishing, accounts needing a reconnect and the age of the newest database backup
-//! (`backups/latest.json`, written by the `db-backup` service). Nothing is sent when all of it is
+//! (`backups/latest.json`, written by the `db-backup` service; an install that never ran that job
+//! has no such file, and then the digest says nothing about backups). Nothing is sent when all of it is
 //! zero, except an "all clear" line on Mondays, so silence means broken. One send a day: the
 //! day's row in `rate_limit_hits` is the record, so a restart or a deploy does not mail twice.
 //! shortcut: a late start (a deploy over 08:00) sends at the next round with a window from the
@@ -57,6 +59,10 @@ pub enum Outcome {
 enum Backup {
     /// How old the newest dump is.
     Age(Duration),
+    /// `backups/latest.json` was never written (no `db-backup` job here, as on most self-hosted
+    /// installs): nothing to report, and not a problem.
+    NeverWritten,
+    /// It is there but cannot be read, or the store itself failed.
     Unreadable,
 }
 
@@ -94,6 +100,7 @@ impl Facts {
     fn backup_bad(&self) -> bool {
         match self.backup {
             Backup::Age(age) => age > Duration::hours(STALE_HOURS),
+            Backup::NeverWritten => false,
             Backup::Unreadable => true,
         }
     }
@@ -141,8 +148,17 @@ pub async fn run(app: &AppState, now: DateTime<Utc>) -> Result<Outcome, DbErr> {
     let Some(hit) = rate_limit::daily_reserve(&app.db, &caps).await? else {
         return Ok(Outcome::Done);
     };
-    if app.site.admin_emails.is_empty() {
-        tracing::warn!("ADMIN_EMAILS is not set: no operator digest");
+    // Every admin, as `Admins` defines them (the panel's too), once each. A failed read gives
+    // the day's record back so the next round tries again.
+    let admins = match app.admins.list(&app.db).await {
+        Ok(list) => list,
+        Err(e) => {
+            rate_limit::daily_refund(&app.db, &hit).await;
+            return Err(e);
+        }
+    };
+    if admins.is_empty() {
+        tracing::warn!("no admin has an account yet: no operator digest");
         return Ok(Outcome::NoAdmins);
     }
     let from = Dhaka
@@ -163,7 +179,7 @@ pub async fn run(app: &AppState, now: DateTime<Utc>) -> Result<Outcome, DbErr> {
     }
     let (subject, text) = compose(&facts, &day.to_string());
     let (mut sent, mut failed, mut down) = (0, 0, true);
-    for to in &app.site.admin_emails {
+    for to in admins.iter().map(|a| &a.email) {
         match crate::mail::send(to, &subject, text.clone(), &app.site.web_url).await {
             Ok(()) => sent += 1,
             Err(e) => {
@@ -342,12 +358,15 @@ async fn stripe(app: &AppState) -> Option<Result<Vec<(String, String)>, String>>
 }
 
 async fn backup(app: &AppState, now: DateTime<Utc>) -> Backup {
-    let read = async {
-        let bytes = app.media.read(BACKUP_KEY).await.ok()?;
-        let json: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-        DateTime::parse_from_rfc3339(json["time"].as_str()?).ok()
+    let bytes = match app.media.read(BACKUP_KEY).await {
+        Ok(bytes) => bytes,
+        Err(object_store::Error::NotFound { .. }) => return Backup::NeverWritten,
+        Err(_) => return Backup::Unreadable,
     };
-    match read.await {
+    let time = serde_json::from_slice::<serde_json::Value>(&bytes)
+        .ok()
+        .and_then(|json| DateTime::parse_from_rfc3339(json["time"].as_str()?).ok());
+    match time {
         Some(time) => Backup::Age(now - time.with_timezone(&Utc)),
         None => Backup::Unreadable,
     }
@@ -455,25 +474,30 @@ fn compose(facts: &Facts, day: &str) -> (String, String) {
     let (failed, partial) = (facts.kind("failed"), facts.kind("partial"));
     let (late, repeat) = (facts.kind("late"), facts.kind("repeat_ended"));
     let recovered = facts.kind("recovered");
-    let backup = match facts.backup {
-        Backup::Age(a) if !facts.backup_bad() => format!("Last database backup: {} old.", age(a)),
-        Backup::Age(a) => format!(
+    // No line at all when the backup job never ran here.
+    let backup: Option<String> = match facts.backup {
+        Backup::Age(a) if !facts.backup_bad() => {
+            Some(format!("Last database backup: {} old.", age(a)))
+        }
+        Backup::Age(a) => Some(format!(
             "Last database backup: {} old. STALE: a run is due every 6 hours (docs/restore-runbook.md, section 8).",
             age(a)
-        ),
-        Backup::Unreadable => format!(
-            "Last database backup: could not be read ({BACKUP_KEY} is missing or unreadable). \
+        )),
+        Backup::NeverWritten => None,
+        Backup::Unreadable => Some(format!(
+            "Last database backup: could not be read ({BACKUP_KEY} is unreadable or the store failed). \
              Check the db-backup service."
-        ),
+        )),
     };
     if !facts.problems() {
         return (
             format!("SocialReins digest {day}: all clear"),
             format!(
                 "All clear for the last 24 hours: no failed, part failed or late posts, none \
-                 stuck publishing, no account to reconnect.\n\n{backup}\n\nThis line comes \
+                 stuck publishing, no account to reconnect.\n\n{}This line comes \
                  every Monday, so no mail on other days means nothing to report, and no \
-                 mail on a Monday means the digest is broken.\n"
+                 mail on a Monday means the digest is broken.\n",
+                backup.map(|b| format!("{b}\n\n")).unwrap_or_default()
             ),
         );
     }
@@ -538,7 +562,7 @@ fn compose(facts: &Facts, day: &str) -> (String, String) {
     lines.push(format!(
         "Credit pack refunds or disputes: {n} ({taken} credits taken back, {short} already spent)"
     ));
-    lines.push(backup);
+    lines.extend(backup);
     let total = failed + partial + late + repeat;
     let mut flags = Vec::new();
     if total > 0 {
@@ -605,6 +629,35 @@ mod tests {
     }
 
     #[test]
+    fn an_all_clear_without_a_backup_job_has_no_backup_line() {
+        let facts = |backup| Facts {
+            counts: BTreeMap::new(),
+            reasons: vec![],
+            teams: BTreeMap::new(),
+            stuck: 0,
+            reconnect: 0,
+            x_paused: 0,
+            signin_failed: 0,
+            takebacks: (0, 0, 0),
+            stripe: None,
+            backup,
+        };
+        let never = facts(Backup::NeverWritten);
+        assert!(!never.problems(), "no backup job is no problem");
+        let (subject, text) = compose(&never, "2026-12-14");
+        assert_eq!(subject, "SocialReins digest 2026-12-14: all clear");
+        assert!(!text.to_lowercase().contains("backup"), "{text}");
+        assert!(text.contains("no account to reconnect.\n\nThis line comes every Monday"));
+        // The same day with a job that wrote one still says so.
+        let with = facts(Backup::Age(Duration::hours(2)));
+        assert!(compose(&with, "d")
+            .1
+            .contains("Last database backup: 2 h 0 min old."));
+        // One that is there but unreadable is still flagged.
+        assert!(facts(Backup::Unreadable).problems());
+    }
+
+    #[test]
     fn the_text_names_networks_reasons_and_teams_but_no_post_text() {
         let mut facts = Facts {
             counts: BTreeMap::new(),
@@ -659,6 +712,12 @@ mod tests {
         assert!(compose(&facts, "d").1.contains("STALE"));
         facts.backup = Backup::Unreadable;
         assert!(compose(&facts, "d").1.contains("could not be read"));
+        // A backup job that never ran here is not mentioned and is not a problem.
+        facts.backup = Backup::NeverWritten;
+        assert!(!facts.backup_bad());
+        let (subject, text) = compose(&facts, "d");
+        assert!(!text.to_lowercase().contains("backup"), "{text}");
+        assert!(!subject.contains("backup"), "{subject}");
         // A take-back alone is worth a mail, and says how much was already spent.
         let quiet = Facts {
             counts: BTreeMap::new(),

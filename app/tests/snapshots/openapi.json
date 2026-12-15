@@ -786,7 +786,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Sends one marked test error to the Sentry address in force (saved here, else `SENTRY_DSN`) and\nsays whether Sentry accepted it, so an admin can see error tracking works. It goes straight to\nSentry rather than through the running client: `running` says whether the server already reports\nto that address (a saved change waits for a restart). `422 error_tracking_off` with no address,\n`502 sentry_failed` when Sentry refused it or could not be reached. Needs a sign-in from the\nlast 10 minutes.",
+        "summary": "Sends one marked test error to the Sentry address in force (saved here, else the server's own) and\nsays whether Sentry accepted it, so an admin can see error tracking works. It goes straight to\nSentry rather than through the running client: `running` says whether the server already reports\nto that address (a saved change waits for a restart). `422 error_tracking_off` with no address,\n`502 sentry_failed` when Sentry refused it or could not be reached. Needs a sign-in from the\nlast 10 minutes.",
         "operationId": "test_error_tracking",
         "responses": {
           "200": {
@@ -20918,6 +20918,13 @@
           "label": {
             "type": "string"
           },
+          "masked": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the saved value shows of itself: eight dots and its last four characters, only the\ndots when it has fewer than 12; `null` when none is saved."
+          },
           "name": {
             "type": "string",
             "description": "The key to send in `extra`."
@@ -25888,11 +25895,19 @@
           "teams",
           "accounts",
           "posts",
-          "waitlist"
+          "waitlist",
+          "config_warnings"
         ],
         "properties": {
           "accounts": {
             "$ref": "#/components/schemas/AccountTotals"
+          },
+          "config_warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What the server said at start about its own settings that look like a slip (a\n`BRAIN_URL` or `WEB_URL` left at `localhost`, an `http://` web address behind a proxy,\nthe two addresses on different domains, a missing Railway grace, and so on): the same\nlines as the boot log, empty when there are none."
           },
           "new_users_7d": {
             "type": "integer",
@@ -29181,13 +29196,20 @@
           "label": {
             "type": "string"
           },
+          "masked": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What a secret in use shows of itself, to tell which one it is: eight dots and its last\nfour characters (`••••••••ab12`), only the dots when it has fewer than 12, and for the\nSMTP address the address with its password hidden (`smtps://user:••••@host:465`). `null`\nfor a setting that is not a secret or has no value."
+          },
           "restart": {
             "type": "boolean",
             "description": "Only takes effect after the server restarts."
           },
           "secret": {
             "type": "boolean",
-            "description": "A secret is sealed and never returned: only `has_value` says one is in use."
+            "description": "A secret is sealed and never returned: `has_value` says one is in use and `masked` shows\nwhich."
           },
           "source": {
             "type": "string",
@@ -29712,6 +29734,13 @@
           },
           "secret_label": {
             "type": "string"
+          },
+          "secret_masked": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the secret in use shows of itself, to tell which one it is: eight dots and its last\nfour characters (`••••••••ab12`), only the dots when it has fewer than 12; `null` when\nnone is in use."
           },
           "source": {
             "type": "string",
