@@ -22,6 +22,7 @@ super::endpoints! {
     post "/v1/admin/teams/{id}/credits", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::grant_credits;
     put "/v1/admin/settings/signup", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::save_signup_settings;
     put "/v1/admin/settings/apps/{provider}", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::save_social_app;
+    put "/v1/admin/settings/apps/{provider}/flag", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::save_social_app_flag;
     delete "/v1/admin/settings/apps/{provider}", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::remove_social_app;
     post "/v1/admin/admins", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::add_admin;
     delete "/v1/admin/admins/{email}", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::remove_admin;

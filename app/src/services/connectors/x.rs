@@ -19,7 +19,7 @@ pub mod inbox;
 const AUTH_URL: &str = "https://x.com/i/oauth2/authorize";
 const API_URL: &str = "https://api.x.com";
 /// `media.write` is what the v2 media upload endpoints need.
-const SCOPES: &str = "tweet.read tweet.write users.read offline.access media.write";
+pub(crate) const SCOPES: &str = "tweet.read tweet.write users.read offline.access media.write";
 /// Asked for too when connecting for the inbox (`?inbox=1`): read and send DMs, like, and hide
 /// replies. They need the X app set to "Read, write and Direct message", so the plain connect
 /// leaves them out and cannot break. Publishing needs none of them, so a person who unticks them

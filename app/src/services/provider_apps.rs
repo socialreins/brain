@@ -42,6 +42,9 @@ impl<T: Clone> Live<T> {
     }
 }
 
+/// A saved yes or no that replaces what the environment says (`None`: nothing saved).
+pub type Tick = Live<Option<bool>>;
+
 /// `(client id, client secret)` of one app, when it is set up.
 pub type Creds = Live<Option<(String, String)>>;
 /// A single optional value, such as a webhook verify token.
@@ -59,14 +62,56 @@ pub struct Network {
     /// What the app must allow as redirect URIs, after `BRAIN_URL`. Google's one app serves both
     /// the YouTube connect and sign-in.
     pub callbacks: &'static [&'static str],
-    /// An optional extra value kept sealed beside the secret: `(name, label)`.
-    pub extra: Option<(&'static str, &'static str)>,
+    /// An extra value kept sealed beside the secret.
+    pub extra: Option<ExtraDef>,
+    /// Where the network posts events to, after `BRAIN_URL`: the address to paste into the app's
+    /// webhook settings. Empty when the network has no webhook.
+    pub webhooks: &'static [&'static str],
+    /// The permissions the app must be given, as the connector asks for them.
+    pub scopes: &'static [&'static str],
+    /// What the console says about review and limits, one sentence each.
+    pub notes: &'static [&'static str],
+    /// A tick for an approval the network grants the app, saved beside the app.
+    pub flag: Option<FlagDef>,
 }
 
-const WEBHOOK_TOKEN: Option<(&str, &str)> =
-    Some(("webhook_verify_token", "Webhook verify token (optional)"));
+/// An extra sealed value of an app: the webhook verify token.
+pub struct ExtraDef {
+    pub name: &'static str,
+    pub label: &'static str,
+    /// Comments and messages reach the install only through the webhook it opens, so without the
+    /// token they never arrive (Meta). Not enforced on save: the app is saved first and the
+    /// token after.
+    pub required: bool,
+    /// What it is for and what happens without it.
+    pub help: &'static str,
+}
 
-/// In the order the console lists them.
+/// A yes or no the admin ticks once the network approved the app for something. It replaces an
+/// environment variable of the same meaning and applies at once.
+pub struct FlagDef {
+    /// The key in `app_settings`.
+    pub key: &'static str,
+    pub label: &'static str,
+    pub help: &'static str,
+}
+
+const META_TOKEN: ExtraDef = ExtraDef {
+    name: "webhook_verify_token",
+    label: "Webhook verify token",
+    required: true,
+    help: "Required for the Inbox and automations: Facebook and Instagram comments and messages reach SocialReins only through this webhook. Make up a long random word (Generate makes one), save it here and type the same word in Meta's webhook settings. Publishing works without it.",
+};
+
+const THREADS_TOKEN: ExtraDef = ExtraDef {
+    name: "webhook_verify_token",
+    label: "Webhook verify token (optional)",
+    required: false,
+    help: "Only for the replies and mentions webhook, which Threads delivers to an approved app. Without it SocialReins reads replies and mentions about every 5 minutes. Make up a long random word, save it here and type the same word in the app's webhook settings.",
+};
+
+/// In the order the console lists them. The scopes are what each connector asks for (a test holds
+/// them to it), the notes what the install's own docs already say about review and limits.
 pub const NETWORKS: [Network; 7] = [
     Network {
         key: "meta",
@@ -75,7 +120,34 @@ pub const NETWORKS: [Network; 7] = [
         secret_label: "App secret",
         docs_url: "https://developers.facebook.com/apps/",
         callbacks: &["/connect/meta/callback"],
-        extra: WEBHOOK_TOKEN,
+        extra: Some(META_TOKEN),
+        webhooks: &["/webhooks/meta"],
+        scopes: &[
+            "pages_show_list",
+            "pages_read_engagement",
+            "pages_manage_posts",
+            "business_management",
+            "instagram_basic",
+            "instagram_content_publish",
+            "instagram_manage_contents",
+            "pages_manage_metadata",
+            "pages_messaging",
+            "pages_manage_engagement",
+            "pages_read_user_content",
+            "instagram_manage_comments",
+            "instagram_manage_messages",
+            "instagram_manage_engagement",
+        ],
+        notes: &[
+            "Until Meta approves these permissions through App Review, and the app is in Live mode, only people with a role on the app (admin, developer or tester) can connect.",
+            "Instagram accounts must be professional accounts linked to a Facebook Page.",
+            "Agencies: the person who owns a client's Page has no role on your Meta app, so until the app is through App Review a client cannot connect their own Page to it.",
+        ],
+        flag: Some(FlagDef {
+            key: "apps.meta.human_agent",
+            label: "Meta approved the Human Agent feature",
+            help: "Tick it once Meta approved your app for Human Agent. A person's reply to a message can then go out up to 7 days after the last message instead of 24 hours.",
+        }),
     },
     Network {
         key: "threads",
@@ -84,7 +156,21 @@ pub const NETWORKS: [Network; 7] = [
         secret_label: "Threads app secret",
         docs_url: "https://developers.facebook.com/apps/",
         callbacks: &["/connect/threads/callback"],
-        extra: WEBHOOK_TOKEN,
+        extra: Some(THREADS_TOKEN),
+        webhooks: &["/webhooks/threads"],
+        scopes: &[
+            "threads_basic",
+            "threads_content_publish",
+            "threads_manage_replies",
+            "threads_delete",
+            "threads_read_replies",
+            "threads_manage_mentions",
+        ],
+        notes: &[
+            "While the app is in development, add your Threads account as a Threads tester and accept the invite in Threads.",
+            "Threads has its own app ID and secret, separate from the Facebook and Instagram app.",
+        ],
+        flag: None,
     },
     Network {
         key: "linkedin",
@@ -94,6 +180,17 @@ pub const NETWORKS: [Network; 7] = [
         docs_url: "https://www.linkedin.com/developers/apps",
         callbacks: &["/connect/linkedin/callback"],
         extra: None,
+        webhooks: &[],
+        scopes: &["openid", "profile", "email", "w_member_social"],
+        notes: &[
+            "This connects a personal profile. LinkedIn tokens last about 60 days and only approved partner apps get a refresh token, so you reconnect when SocialReins shows the account as expiring.",
+            "Reading and answering comments on a Page needs LinkedIn to approve the app for its Community Management API. It never works for a personal profile.",
+        ],
+        flag: Some(FlagDef {
+            key: "apps.linkedin.community_api",
+            label: "LinkedIn approved the Community Management API",
+            help: "Tick it only after LinkedIn approved the app for the Community Management API. SocialReins then reads and answers comments on a Page. Left off, it makes no such call.",
+        }),
     },
     Network {
         key: "x",
@@ -103,6 +200,23 @@ pub const NETWORKS: [Network; 7] = [
         docs_url: "https://developer.x.com/en/portal/dashboard",
         callbacks: &["/connect/x/callback"],
         extra: None,
+        webhooks: &[],
+        scopes: &[
+            "tweet.read",
+            "tweet.write",
+            "users.read",
+            "offline.access",
+            "media.write",
+            "dm.read",
+            "dm.write",
+            "like.write",
+            "tweet.moderate.write",
+        ],
+        notes: &[
+            "Set the app's permissions to Read, write and Direct message. The last four scopes are for the inbox, and an account connected without them still publishes.",
+            "X charges for API use under its own plans, and reading counts: each post, user and DM it returns is billed.",
+        ],
+        flag: None,
     },
     Network {
         key: "tiktok",
@@ -112,6 +226,13 @@ pub const NETWORKS: [Network; 7] = [
         docs_url: "https://developers.tiktok.com/apps/",
         callbacks: &["/connect/tiktok/callback"],
         extra: None,
+        webhooks: &[],
+        scopes: &["user.info.basic", "video.upload", "video.publish"],
+        notes: &[
+            "Until TikTok approves your app, an unaudited app can only post to an account whose own privacy is set to private in TikTok, and every post it makes stays private.",
+            "Add your own TikTok account as a target user while the app is in the sandbox.",
+        ],
+        flag: None,
     },
     Network {
         key: "pinterest",
@@ -121,6 +242,18 @@ pub const NETWORKS: [Network; 7] = [
         docs_url: "https://developers.pinterest.com/apps/",
         callbacks: &["/connect/pinterest/callback"],
         extra: None,
+        webhooks: &[],
+        scopes: &[
+            "boards:read",
+            "boards:write",
+            "pins:read",
+            "pins:write",
+            "user_accounts:read",
+        ],
+        notes: &[
+            "A new app gets Trial access first: every pin and board it makes is visible only to the account that made it. Ask for Standard access on the app's card to make pins public.",
+        ],
+        flag: None,
     },
     Network {
         key: "google",
@@ -130,6 +263,12 @@ pub const NETWORKS: [Network; 7] = [
         docs_url: "https://console.cloud.google.com/apis/credentials",
         callbacks: &["/connect/youtube/callback", "/auth/google/callback"],
         extra: None,
+        webhooks: &[],
+        scopes: &["youtube.upload", "youtube.readonly", "youtube.force-ssl"],
+        notes: &[
+            "While the consent screen is in Testing, only your listed test users can connect and Google ends their access after 7 days. Publish the app, and finish Google's verification for these scopes, to lift that.",
+        ],
+        flag: None,
     },
 ];
 
@@ -236,10 +375,14 @@ struct Entry {
     targets: Vec<Target>,
     /// Where a saved `extra` goes (the webhook verify token).
     extra: Option<Word>,
+    /// Whether the server's settings (environment) give the `extra` a value.
+    extra_env: bool,
     /// Whether the server's settings (environment) give this network an app, and its id.
     env_id: Option<String>,
     /// What that app's secret shows of itself (`mask::tail`), so the console can tell which it is.
     env_mask: Option<String>,
+    /// The tick of an approval (`Network::flag`): the saved value, and the one the environment gave.
+    flag: Option<(Tick, bool)>,
 }
 
 impl Entry {
@@ -317,6 +460,18 @@ pub struct Status {
     pub extra_set: bool,
     /// What that token shows of itself, when it can be opened.
     pub extra_masked: Option<String>,
+    /// A verify token is in force, saved here or from the environment, so the console can warn
+    /// when a network that needs one has none.
+    pub extra_in_use: bool,
+    /// The approval tick in force and where it comes from; `None` for a network with none.
+    pub flag: Option<FlagStatus>,
+}
+
+/// An approval tick as the console shows it.
+pub struct FlagStatus {
+    pub on: bool,
+    /// `Saved` (ticked or unticked here), `Env` (the environment says yes) or `None` (off).
+    pub source: Source,
 }
 
 /// The cells of every connector that has an app, for `ProviderApps::new`.
@@ -330,6 +485,14 @@ pub struct Wiring {
     /// The YouTube connector's cell and Google sign-in, which the one Google app serves.
     pub youtube: Creds,
     pub google: Live<Option<Google>>,
+    /// The Human Agent tick and what `META_HUMAN_AGENT` said.
+    /// Whether the environment gave a webhook verify token (`META_WEBHOOK_TOKEN`).
+    pub meta_env_token: bool,
+    /// Whether the environment gave a Threads webhook verify token.
+    pub threads_env_token: bool,
+    pub meta_human_agent: (Tick, bool),
+    /// The Community Management API tick and what `LINKEDIN_COMMUNITY_API` said.
+    pub linkedin_community_api: (Tick, bool),
 }
 
 /// A saved row: `(id, sealed secret, sealed extra)`.
@@ -360,7 +523,10 @@ impl ProviderApps {
     /// Takes the cells as they are now (what the environment gave) as the fallback for a network
     /// with nothing saved.
     pub fn new(cipher: Arc<Cipher>, w: Wiring) -> Self {
-        let make = |key: &str, targets: Vec<Target>, extra: Option<Word>| {
+        let make = |key: &str,
+                    targets: Vec<Target>,
+                    extra: Option<(Word, bool)>,
+                    flag: Option<(Tick, bool)>| {
             let env_id = targets.iter().find_map(|t| match t {
                 Target::Creds { env, .. } => env.as_ref().map(|(id, _)| id.clone()),
                 Target::Google { env, .. } => env.as_ref().map(|g| g.client_id.clone()),
@@ -381,18 +547,35 @@ impl ProviderApps {
             Entry {
                 network: network(key).expect("a known network"),
                 targets,
-                extra,
+                extra_env: extra.as_ref().is_some_and(|(_, env)| *env),
+                extra: extra.map(|(cell, _)| cell),
                 env_id,
                 env_mask,
+                flag,
             }
         };
         let entries = vec![
-            make("meta", vec![creds(&w.meta.0)], Some(w.meta.1)),
-            make("threads", vec![creds(&w.threads.0)], Some(w.threads.1)),
-            make("linkedin", vec![creds(&w.linkedin)], None),
-            make("x", vec![creds(&w.x)], None),
-            make("tiktok", vec![creds(&w.tiktok)], None),
-            make("pinterest", vec![creds(&w.pinterest)], None),
+            make(
+                "meta",
+                vec![creds(&w.meta.0)],
+                Some((w.meta.1, w.meta_env_token)),
+                Some(w.meta_human_agent),
+            ),
+            make(
+                "threads",
+                vec![creds(&w.threads.0)],
+                Some((w.threads.1, w.threads_env_token)),
+                None,
+            ),
+            make(
+                "linkedin",
+                vec![creds(&w.linkedin)],
+                None,
+                Some(w.linkedin_community_api),
+            ),
+            make("x", vec![creds(&w.x)], None, None),
+            make("tiktok", vec![creds(&w.tiktok)], None, None),
+            make("pinterest", vec![creds(&w.pinterest)], None, None),
             make(
                 "google",
                 vec![
@@ -402,6 +585,7 @@ impl ProviderApps {
                         slot: w.google,
                     },
                 ],
+                None,
                 None,
             ),
         ];
@@ -476,7 +660,29 @@ impl ProviderApps {
             drop(unreadable);
             entry.apply(saved.as_ref());
         }
+        let ticks = Self::ticks(db).await?;
+        for entry in &self.0.entries {
+            if let (Some((cell, _)), Some(def)) = (&entry.flag, &entry.network.flag) {
+                let want = ticks.get(def.key).map(|v| v == "true");
+                if cell.get() != want {
+                    cell.set(want);
+                }
+            }
+        }
         Ok(())
+    }
+
+    /// The saved approval ticks by `app_settings` key.
+    async fn ticks(db: &DatabaseConnection) -> Result<HashMap<String, String>, DbErr> {
+        let stmt = Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT key, value FROM app_settings WHERE key LIKE 'apps.%' AND value IS NOT NULL",
+        );
+        db.query_all_raw(stmt)
+            .await?
+            .iter()
+            .map(|row| Ok((row.try_get("", "key")?, row.try_get("", "value")?)))
+            .collect()
     }
 
     /// Every network, where its app comes from and its id.
@@ -492,6 +698,21 @@ impl ProviderApps {
 
     fn status_of(&self, entry: &Entry, row: Option<&Row>) -> Status {
         let mask = |sealed: &[u8]| self.open(sealed).map(|v| socialreins_core::mask::tail(&v));
+        let extra_in_use = entry
+            .extra
+            .as_ref()
+            .is_some_and(|cell| cell.get().is_some())
+            || entry.extra_env;
+        let flag = entry.flag.as_ref().map(|(cell, env)| match cell.get() {
+            Some(on) => FlagStatus {
+                on,
+                source: Source::Saved,
+            },
+            None => FlagStatus {
+                on: *env,
+                source: if *env { Source::Env } else { Source::None },
+            },
+        });
         match row {
             Some((client_id, secret, extra)) => Status {
                 network: entry.network,
@@ -500,6 +721,8 @@ impl ProviderApps {
                 secret_masked: mask(secret),
                 extra_set: extra.is_some(),
                 extra_masked: extra.as_deref().and_then(mask),
+                extra_in_use,
+                flag,
             },
             None => Status {
                 network: entry.network,
@@ -512,6 +735,8 @@ impl ProviderApps {
                 secret_masked: entry.env_mask.clone(),
                 extra_set: false,
                 extra_masked: None,
+                extra_in_use,
+                flag,
             },
         }
     }
@@ -573,6 +798,33 @@ impl ProviderApps {
             secret,
             extra,
         }));
+        let row = Self::all(db).await?.remove(provider);
+        Ok(self.status_of(entry, row.as_ref()))
+    }
+
+    /// Ticks or unticks the approval of `provider` (`Network::flag`) and applies it at once, with
+    /// no restart. A saved answer replaces the environment's, whichever way it goes.
+    pub async fn save_flag(
+        &self,
+        db: &DatabaseConnection,
+        provider: &str,
+        by: Uuid,
+        on: bool,
+    ) -> Result<Status, SaveError> {
+        let entry = self.entry(provider).ok_or(SaveError::Unknown)?;
+        let (Some((cell, _)), Some(def)) = (&entry.flag, &entry.network.flag) else {
+            return Err(SaveError::Unknown);
+        };
+        let _held = self.0.lock.lock().await;
+        db.execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "INSERT INTO app_settings (key, value, sealed, updated_by) \
+             VALUES ($1, $2, NULL, $3) ON CONFLICT (key) DO UPDATE SET \
+             value = $2, sealed = NULL, updated_at = now(), updated_by = $3",
+            [def.key.into(), on.to_string().into(), by.into()],
+        ))
+        .await?;
+        cell.set(Some(on));
         let row = Self::all(db).await?.remove(provider);
         Ok(self.status_of(entry, row.as_ref()))
     }
@@ -693,6 +945,83 @@ mod tests {
         );
         // Clearing what a network does not have is harmless.
         assert!(clean(x, input("a", None, Some(""))).is_ok());
+    }
+
+    /// The permissions the console lists are the ones the connector asks for, no more, no fewer.
+    #[test]
+    fn the_listed_scopes_are_the_ones_each_connector_asks_for() {
+        use crate::services::connectors::{linkedin, meta, pinterest, threads, tiktok, x, youtube};
+        let words = |s: &str| -> Vec<String> {
+            s.split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|w| !w.is_empty())
+                .map(|w| w.rsplit('/').next().unwrap().to_owned())
+                .collect()
+        };
+        let asked = |key: &str| -> Vec<String> {
+            match key {
+                "meta" => words(meta::SCOPES),
+                "threads" => words(threads::SCOPES),
+                "linkedin" => words(linkedin::SCOPES),
+                "x" => words(&format!("{} {}", x::SCOPES, x::INBOX_SCOPES)),
+                "tiktok" => words(tiktok::SCOPES),
+                "pinterest" => words(pinterest::SCOPES),
+                "google" => words(youtube::SCOPES),
+                other => panic!("{other}"),
+            }
+        };
+        for n in &NETWORKS {
+            let listed: Vec<String> = n.scopes.iter().map(|s| (*s).to_owned()).collect();
+            assert_eq!(listed, asked(n.key), "{}", n.key);
+        }
+    }
+
+    #[test]
+    fn webhooks_and_ticks_are_listed_only_where_the_network_has_them() {
+        let with_webhook: Vec<_> = NETWORKS
+            .iter()
+            .filter(|n| !n.webhooks.is_empty())
+            .map(|n| n.key)
+            .collect();
+        assert_eq!(with_webhook, ["meta", "threads"]);
+        let with_tick: Vec<_> = NETWORKS
+            .iter()
+            .filter(|n| n.flag.is_some())
+            .map(|n| n.key)
+            .collect();
+        assert_eq!(with_tick, ["meta", "linkedin"]);
+        let keys: HashSet<_> = NETWORKS
+            .iter()
+            .filter_map(|n| n.flag.as_ref().map(|f| f.key))
+            .collect();
+        assert_eq!(keys.len(), 2);
+        assert!(keys.iter().all(|k| k.starts_with("apps.")));
+        for n in &NETWORKS {
+            assert!(
+                n.webhooks.iter().all(|w| w.starts_with("/webhooks/")),
+                "{}",
+                n.key
+            );
+            assert!(!n.notes.is_empty(), "{} has notes", n.key);
+        }
+        // Where comments and messages come only through the webhook, the token is required.
+        let required = |key: &str| network(key).unwrap().extra.as_ref().unwrap().required;
+        assert!(required("meta"));
+        assert!(!required("threads"));
+    }
+
+    #[test]
+    fn no_text_the_console_shows_has_an_em_dash() {
+        for n in &NETWORKS {
+            let mut all: Vec<&str> = n.notes.to_vec();
+            all.push(n.name);
+            if let Some(e) = &n.extra {
+                all.extend([e.label, e.help]);
+            }
+            if let Some(f) = &n.flag {
+                all.extend([f.label, f.help]);
+            }
+            assert!(all.iter().all(|t| !t.contains('\u{2014}')), "{}", n.key);
+        }
     }
 
     #[test]

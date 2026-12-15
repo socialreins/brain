@@ -264,7 +264,7 @@ pub async fn show(State(app): State<AppState>, t: InTeam, ContactId(id): Contact
             .get()
             .await
             .map_err(db_err)?;
-        let recent = items_json(&app.db, rows, app.connectors.meta.human_agent).await?;
+        let recent = items_json(&app.db, rows, app.connectors.meta.human_agent()).await?;
         Ok::<_, DbErr>(Some(ContactDetail { contact, recent }))
     };
     match found.await {

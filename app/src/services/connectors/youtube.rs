@@ -23,7 +23,7 @@ use crate::services::provider_apps::Creds;
 
 const API_URL: &str = "https://www.googleapis.com";
 /// Upload, read the channel, and delete a video (which needs `youtube.force-ssl`).
-const SCOPES: &str = "https://www.googleapis.com/auth/youtube.upload \
+pub(crate) const SCOPES: &str = "https://www.googleapis.com/auth/youtube.upload \
                       https://www.googleapis.com/auth/youtube.readonly \
                       https://www.googleapis.com/auth/youtube.force-ssl";
 /// Used when Google leaves `expires_in` out.

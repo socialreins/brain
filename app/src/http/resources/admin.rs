@@ -205,6 +205,24 @@ pub struct AppExtra {
     /// What the saved value shows of itself: eight dots and its last four characters, only the
     /// dots when it has fewer than 12; `null` when none is saved.
     pub masked: Option<String>,
+    /// Without it a feature does not work (Facebook and Instagram comments and messages arrive
+    /// only through the webhook). Saving the app does not insist on it.
+    pub required: bool,
+    /// A value is in force, saved here or from the server's settings.
+    pub in_use: bool,
+    /// What it is for, and what happens without it.
+    pub help: String,
+}
+
+/// A yes or no for an approval the network granted the app, ticked here.
+#[derive(Serialize, ToSchema)]
+pub struct AppFlag {
+    pub label: String,
+    pub help: String,
+    pub on: bool,
+    /// `saved` (ticked or unticked here, replacing the server's settings), `env` (the server's
+    /// settings say yes) or `none`.
+    pub source: String,
 }
 
 /// The app registered at one network, as an install uses it to connect accounts.
@@ -236,8 +254,17 @@ pub struct SocialApp {
     pub redirect_uris: Vec<String>,
     /// The network's developer console, where the app is made.
     pub docs_url: String,
-    /// Optional extra values: Meta's and Threads' webhook verify token.
+    /// Extra values: Meta's and Threads' webhook verify token.
     pub extra: Vec<AppExtra>,
+    /// The addresses to paste into the app's webhook settings; empty for a network with no webhook.
+    pub webhook_uris: Vec<String>,
+    /// The permissions the app must be given, as SocialReins asks for them.
+    pub scopes: Vec<String>,
+    /// Review and limits, one sentence each.
+    pub notes: Vec<String>,
+    /// The approval tick (Meta Human Agent, LinkedIn Community Management API), when the network
+    /// has one. `PUT /admin/settings/apps/{provider}/flag` changes it.
+    pub flag: Option<AppFlag>,
 }
 
 #[derive(Serialize, ToSchema)]

@@ -305,6 +305,7 @@ PUT /mcp/{*rest}
 PUT /v1/admin/pages/{code}/takedown
 PUT /v1/admin/server-settings
 PUT /v1/admin/settings/apps/{provider}
+PUT /v1/admin/settings/apps/{provider}/flag
 PUT /v1/admin/settings/signup
 PUT /v1/admin/short-links/{code}
 PUT /v1/admin/teams/{id}/plan
