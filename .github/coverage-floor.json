@@ -1,8 +1,16 @@
 {
   "parts": [
-    {"name": "whole workspace", "re": "/(app|laravel|crates)/", "min": 92},
-    {"name": "router glue (bootstrap, bridge)", "re": "/app/src/(bootstrap|bridge)\\.rs$", "min": 93},
-    {"name": "route files (app/src/routes)", "re": "/app/src/routes/", "min": 97},
-    {"name": "http layer (app/src/http)", "re": "/app/src/http/", "min": 93}
+    {"name": "whole workspace", "re": "/(app|laravel|crates)/", "min": 92.5},
+    {"name": "router glue (bootstrap, bridge)", "re": "/app/src/(bootstrap|bridge)\\.rs$", "min": 95},
+    {"name": "route files (app/src/routes)", "re": "/app/src/routes/", "min": 99},
+    {"name": "http layer (app/src/http)", "re": "/app/src/http/", "min": 93.5},
+    {"name": "services (app/src/services)", "re": "/app/src/services/", "min": 93},
+    {"name": "mail (app/src/mail)", "re": "/app/src/mail/", "min": 91.5},
+    {"name": "config (app/src/config)", "re": "/app/src/config/", "min": 94.5},
+    {"name": "jobs (app/src/jobs)", "re": "/app/src/jobs/", "min": 75},
+    {"name": "console (app/src/console)", "re": "/app/src/console/", "min": 78},
+    {"name": "database layer (app/src/database)", "re": "/app/src/database/", "min": 82},
+    {"name": "models (app/src/models)", "re": "/app/src/models/", "min": 53},
+    {"name": "mcp (app/src/mcp)", "re": "/app/src/mcp/", "min": 83}
   ]
 }
