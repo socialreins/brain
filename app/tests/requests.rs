@@ -12619,13 +12619,15 @@ mod teams {
                     use chrono::TimeZone;
                     let (s, db, state) = on_mock().await;
                     let (mut state, seen) = mail_to_fake(&state).await;
-                    state.site.admin_emails = vec!["ops@example.com".into()];
+                    state.admins =
+                        app::services::admins::Admins::new(vec!["ops@example.com".into()], None);
                     let (cookie, team_id, _) = owner_with_account(&s, &db).await;
                     let set = default_set(&db, &team_id).await.to_string();
                     // A clean slate for what the digest reads (08:30 in Dhaka is 02:30 UTC).
                     exec(
                         &db,
                         "DELETE FROM rate_limit_hits WHERE bucket LIKE 'operator-digest:%'; \
+                         DELETE FROM credit_takebacks; \
                          UPDATE posts SET status = 'draft' WHERE status IN ('scheduled', 'queued'); \
                          DELETE FROM post_notices; DELETE FROM post_targets WHERE status = 'publishing'; \
                          UPDATE social_accounts SET meta = meta - 'reconnect'; \
@@ -12820,7 +12822,9 @@ mod teams {
                         format!("DELETE FROM posts WHERE id IN ('{healed}', '{bare}')"),
                     )
                     .await;
-                    std::fs::remove_file(media_dir().join("backups/latest.json")).unwrap();
+                    // A backup file that is there but not readable is flagged; one that was never
+                    // written (no backup job on this install) is not mentioned at all.
+                    std::fs::write(media_dir().join("backups/latest.json"), "not json").unwrap();
                     // A credit pack take-back from the day before is counted: one that took 30
                     // credits and found 70 already spent.
                     exec(
@@ -12844,13 +12848,115 @@ mod teams {
                         "{}",
                         friday.1
                     );
-                    exec(&db, "DELETE FROM credit_takebacks".into()).await;
-
-                    // No admin address: logged, nothing sent, the day is done.
-                    state.site.admin_emails = vec![];
-                    assert_eq!(run(&state, sat).await.unwrap(), Outcome::NoAdmins);
-                    assert_eq!(run(&state, sat).await.unwrap(), Outcome::Done);
+                    std::fs::remove_file(media_dir().join("backups/latest.json")).unwrap();
+                    // Nothing else to report: a backup nobody ever made is no reason to mail.
+                    assert_eq!(run(&state, sat).await.unwrap(), Outcome::Quiet);
                     assert_eq!(digests().len(), 4);
+                    exec(&db, "DELETE FROM credit_takebacks".into()).await;
+                }
+
+                /// The operator digest goes to every admin as `Admins` defines them: the
+                /// environment's, the owner, the ones named in the console, and the oldest account
+                /// while nobody is named. Each address once.
+                #[tokio::test]
+                #[serial]
+                async fn the_operator_digest_goes_to_every_admin_once_each() {
+                    use app::mail::operator_digest::{run, Outcome};
+                    use app::services::admins::Admins;
+                    use chrono::TimeZone;
+                    let (s, db, state) = on_mock().await;
+                    let (mut state, seen) = mail_to_fake(&state).await;
+                    let _ = owner_with_account(&s, &db).await;
+                    let user = db
+                        .query_one_raw(app::database::Statement::from_string(
+                            app::database::DbBackend::Postgres,
+                            "SELECT id::text AS v FROM users ORDER BY created_at DESC LIMIT 1"
+                                .to_owned(),
+                        ))
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .try_get::<String>("", "v")
+                        .unwrap();
+                    let _ = std::fs::remove_file(media_dir().join("backups/latest.json"));
+                    exec(&db, "DELETE FROM site_admins".into()).await;
+                    let monday = Utc.with_ymd_and_hms(2026, 11, 23, 2, 30, 0).unwrap();
+                    let tuesday = Utc.with_ymd_and_hms(2026, 11, 24, 2, 30, 0).unwrap();
+                    let clean = || {
+                        exec(
+                            &db,
+                            "DELETE FROM rate_limit_hits WHERE bucket LIKE 'operator-digest:%'; \
+                             DELETE FROM post_notices; \
+                             UPDATE social_accounts SET meta = meta - 'reconnect'; \
+                             DELETE FROM post_targets WHERE status = 'publishing'; \
+                             UPDATE x_inbox SET paused_reason = NULL"
+                                .into(),
+                        )
+                    };
+                    clean().await;
+                    // The environment, the owner and the panel each name one; one is named twice.
+                    state.admins = Admins::new(
+                        vec!["env@example.com".into(), "both@example.com".into()],
+                        Some("owner@example.com".into()),
+                    );
+                    state
+                        .admins
+                        .add(&db, "panel@example.com", user.parse().unwrap())
+                        .await
+                        .unwrap();
+                    state
+                        .admins
+                        .add(&db, "both@example.com", user.parse().unwrap())
+                        .await
+                        .unwrap();
+                    assert_eq!(run(&state, monday).await.unwrap(), Outcome::Sent(4));
+                    for to in [
+                        "env@example.com",
+                        "both@example.com",
+                        "owner@example.com",
+                        "panel@example.com",
+                    ] {
+                        let mails = mail_for(&seen.lock().unwrap(), to);
+                        assert_eq!(mails.len(), 1, "{to}: {mails:?}");
+                        assert!(mails[0].0.ends_with("all clear"), "{to}: {mails:?}");
+                        // No backup job here: the all-clear says nothing about one.
+                        assert!(
+                            !mails[0].1.to_lowercase().contains("backup"),
+                            "{to}: {}",
+                            mails[0].1
+                        );
+                    }
+                    // Nobody named anywhere: the oldest account is the admin, as in the console.
+                    exec(&db, "DELETE FROM site_admins".into()).await;
+                    state.admins = Admins::new(vec![], None);
+                    state.admins.load(&db).await.unwrap();
+                    let first = db
+                        .query_one_raw(app::database::Statement::from_string(
+                            app::database::DbBackend::Postgres,
+                            "SELECT email FROM users WHERE email <> 'review@socialreins.com' \
+                             ORDER BY created_at, id LIMIT 1"
+                                .to_owned(),
+                        ))
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .try_get::<String>("", "email")
+                        .unwrap();
+                    clean().await;
+                    assert_eq!(run(&state, tuesday).await.unwrap(), Outcome::Quiet);
+                    let before = mail_for(&seen.lock().unwrap(), &first).len();
+                    exec(
+                        &db,
+                        "DELETE FROM rate_limit_hits WHERE bucket LIKE 'operator-digest:%'".into(),
+                    )
+                    .await;
+                    assert_eq!(run(&state, monday).await.unwrap(), Outcome::Sent(1));
+                    assert_eq!(
+                        mail_for(&seen.lock().unwrap(), &first).len(),
+                        before + 1,
+                        "the oldest account got it"
+                    );
+                    exec(&db, "DELETE FROM site_admins".into()).await;
                 }
 
                 async fn status_of(_db: &DatabaseConnection, id: &str) -> String {
