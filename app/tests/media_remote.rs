@@ -537,8 +537,8 @@ async fn posted(len: usize, status: &str) -> Posted {
     db.execute_unprepared(&format!(
         "INSERT INTO teams (id, name, code) VALUES ('{team}', 't', '{code}'); \
          INSERT INTO social_sets (id, team_id, name) VALUES ('{set}', '{team}', 's'); \
-         INSERT INTO posts (id, team_id, social_set_id, platform, status) \
-         VALUES ('{post}', '{team}', '{set}', 'youtube', '{status}')"
+         INSERT INTO posts (id, team_id, social_set_id, platform, status, scheduled_at) \
+         VALUES ('{post}', '{team}', '{set}', 'youtube', '{status}', now())"
     ))
     .await
     .unwrap();
