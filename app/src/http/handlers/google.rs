@@ -63,7 +63,7 @@ pub async fn providers(State(app): State<AppState>) -> Json<serde_json::Value> {
         "google": app.connectors.google.get().is_some(),
         "turnstile_site_key": turnstile_site_key,
         "signup": signup,
-        "mail": app.settings.mail_provider() != "log",
+        "mail": app.settings.mail_sends(),
         "error_tracking": app.settings.error_tracking().map(|(dsn, source)| json!({
             "dsn": dsn,
             "saved": source == crate::services::settings::Source::Saved,

@@ -95,7 +95,8 @@ pub struct Config {
     /// emails excepted); existing users still sign in.
     pub signup_domains: Vec<String>,
     /// `RESEND_API_KEY`, else `SMTP_URL` (either needs `MAIL_FROM`), else the log, which needs
-    /// `MAIL_LOG=true` so sign-in links never reach the log by accident.
+    /// `MAIL_LOG=true` so sign-in links never reach the log by accident, else `Mailer::Off`.
+    /// What an admin saves in the panel replaces this at start (`AppSettings`).
     pub mailer: Mailer,
     /// Resend's API address: only a test points it elsewhere.
     pub resend_endpoint: String,
@@ -240,14 +241,11 @@ impl Config {
             (Some(key), _) => Mailer::resend(&key, &from()?)?,
             (None, Some(url)) => Mailer::smtp(&url, &from()?)?,
             (None, None) if flag("MAIL_LOG")? => Mailer::Log,
-            // Fail closed: a lost RESEND_API_KEY must not quietly put sign-in links in the log.
-            (None, None) => {
-                return Err(
-                    "no mail configured: set RESEND_API_KEY or SMTP_URL, or MAIL_LOG=true \
-                            to write sign-in links to the log (single-user self-host)"
-                        .into(),
-                )
-            }
+            // Mail may still be saved in the admin panel (Admin > Settings > Email), which is read
+            // after this, so no variable is no reason to stop. Never the log, though: a lost
+            // `RESEND_API_KEY` must not quietly put sign-in links there. `run` warns when the saved
+            // settings give no mail either, and every send then fails (`mail::NOT_SET_UP`).
+            (None, None) => Mailer::Off,
         };
         let web_url = base_url("WEB_URL", var("WEB_URL"), "http://localhost:3000")?;
         // Default: the web app only.
