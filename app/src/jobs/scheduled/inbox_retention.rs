@@ -9,7 +9,9 @@ pub const NAME: &str = "inbox retention";
 pub const PERIOD: Duration = Duration::from_secs(24 * 3600);
 
 pub async fn handle(app: AppState) {
-    let days = app.site.inbox_retention_days;
+    let days = app
+        .settings
+        .inbox_retention_days(app.site.inbox_retention_days);
     match purge_old_inbox_items(&app.db, days, INBOX_RETENTION_BATCH).await {
         Ok(0) => {}
         Ok(items) => tracing::info!(items, days, "purged old inbox items"),

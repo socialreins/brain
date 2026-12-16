@@ -25,7 +25,7 @@ use crate::services::media::Media;
 use crate::services::turnstile::Turnstile;
 
 /// `TEAM_STORAGE_BYTES`'s default: the uploads a team keeps, 5 GiB.
-const DEFAULT_TEAM_STORAGE_BYTES: i64 = 5 << 30;
+pub(crate) const DEFAULT_TEAM_STORAGE_BYTES: i64 = 5 << 30;
 
 /// Public Bluesky AppView (handle resolution, profiles) and the `did:plc` directory.
 const BLUESKY_APPVIEW: &str = "https://public.api.bsky.app";
@@ -515,10 +515,10 @@ fn drain_warning(drain: u64, railway: u64) -> Option<&'static str> {
 }
 
 /// `INBOX_RETENTION_DAYS`'s default: a year of inbox history.
-const DEFAULT_INBOX_RETENTION_DAYS: i64 = 365;
+pub(crate) const DEFAULT_INBOX_RETENTION_DAYS: i64 = 365;
 
 /// The most `INBOX_RETENTION_DAYS` may be: ten years.
-const MAX_INBOX_RETENTION_DAYS: i64 = 3650;
+pub(crate) const MAX_INBOX_RETENTION_DAYS: i64 = 3650;
 
 /// `INBOX_RETENTION_DAYS`: 0 (keep everything) to 3650, default 365.
 fn inbox_retention_days(value: Option<String>) -> Result<i64, String> {

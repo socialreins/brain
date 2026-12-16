@@ -44,7 +44,7 @@ pub struct AppState {
 impl AppState {
     /// Settings that only take effect at start are applied once, before the state is shared: media
     /// goes to the bucket saved in the admin console, when one is, in place of the environment's
-    /// store, and billing, Turnstile and the contact address follow the saved settings (`settings.rs`). Files already
+    /// store, the largest video follows the saved cap, and billing, Turnstile and the contact address follow the saved settings (`settings.rs`). Files already
     /// stored stay where they are, which is why neither changes while running.
     pub fn use_saved_settings(&mut self) -> Result<(), String> {
         if self.settings.group_saved("storage") {
@@ -70,8 +70,21 @@ impl AppState {
             });
             self.site.contact_to = contact_to;
         }
+        self.media.max_bytes = self.settings.media_max_bytes(self.media.max_bytes);
         self.settings.mark_started();
         Ok(())
+    }
+
+    /// What the admin overview and "Check my setup" say looks like a slip: what the configuration
+    /// said at start, and what the settings say now (a Terms and Privacy Policy that are not the
+    /// operator's own).
+    pub fn config_warnings(&self) -> Vec<String> {
+        let mut out = self.site.warnings.clone();
+        out.extend(self.settings.legal_warning(
+            self.settings.terms_required(self.site.terms_required),
+            self.site.hosted(),
+        ));
+        out
     }
 
     /// A copy with no way back to the Laravel application. The application keeps this one as a

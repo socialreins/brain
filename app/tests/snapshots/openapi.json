@@ -30380,6 +30380,13 @@
           "has_value"
         ],
         "properties": {
+          "default": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What applies while nothing is saved and the environment names nothing, for a setting that\nhas a default worth showing (`null` otherwise). A number is in its own unit (days, bytes)."
+          },
           "env": {
             "type": "string",
             "description": "The environment variable this replaces."

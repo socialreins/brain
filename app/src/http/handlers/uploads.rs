@@ -185,7 +185,8 @@ pub async fn create(State(app): State<AppState>, a: Actor, body: Body) -> Respon
         if n >= MAX_UPLOADS {
             return Ok(Err(reply(StatusCode::CONFLICT, "too_many_uploads")));
         }
-        let budget = team_budget(&txn, a.team.id, app.site.team_storage_bytes).await?;
+        let default = app.settings.team_storage_bytes(app.site.team_storage_bytes);
+        let budget = team_budget(&txn, a.team.id, default).await?;
         if budget > 0 && bytes.saturating_add(reserve) > budget {
             return Ok(Err(storage_full(bytes, budget)));
         }

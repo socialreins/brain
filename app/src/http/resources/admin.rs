@@ -329,6 +329,9 @@ pub struct ServerSetting {
     /// `saved` here, `env` (the server's own settings) or `none`.
     pub source: String,
     pub has_value: bool,
+    /// What applies while nothing is saved and the environment names nothing, for a setting that
+    /// has a default worth showing (`null` otherwise). A number is in its own unit (days, bytes).
+    pub default: Option<String>,
     /// The value, for a setting that is not a secret; `null` otherwise.
     pub value: Option<String>,
     /// What a secret in use shows of itself, to tell which one it is: eight dots and its last

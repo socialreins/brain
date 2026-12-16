@@ -163,7 +163,7 @@ pub async fn overview(State(app): State<AppState>, _: Admin) -> Response {
                 approved: row.try_get("", "approved")?,
                 signed_up: row.try_get("", "signed_up")?,
             },
-            config_warnings: app.site.warnings.clone(),
+            config_warnings: app.config_warnings(),
             running: running(&app).await?,
         })
     };
@@ -282,7 +282,7 @@ pub async fn teams(
     let found = async {
         let count = "SELECT count(*) AS n FROM teams t WHERE t.name ILIKE $1";
         let total = total(&app, count, &pattern).await?;
-        let default = app.site.team_storage_bytes;
+        let default = app.settings.team_storage_bytes(app.site.team_storage_bytes);
         let values = [pattern.into(), limit.into(), offset.into(), default.into()];
         let rows = app.db.query_all_raw(stmt(TEAMS, values)).await?;
         let teams = rows
@@ -1360,6 +1360,14 @@ fn server_settings(app: &AppState) -> ServerSettings {
                         "billing" => Some(app.site.billing_enabled && app.stripe.configured()),
                         "site" => Some(app.site.turnstile.is_some()),
                         "monitoring" => Some(app.settings.error_tracking().is_some()),
+                        "server" => Some(
+                            app.settings
+                                .legal_warning(
+                                    app.settings.terms_required(app.site.terms_required),
+                                    app.site.hosted(),
+                                )
+                                .is_none(),
+                        ),
                         "google_drive" => Some(crate::services::team_drive::offered(app)),
                         _ => None,
                     }
@@ -1397,6 +1405,7 @@ fn server_settings(app: &AppState) -> ServerSettings {
                         restart: s.def.restart,
                         source: s.source.map_or("none", settings::Source::as_str).to_owned(),
                         has_value: s.has_value,
+                        default: s.default,
                         value: s.value,
                         masked: s.masked,
                     })
@@ -1678,7 +1687,12 @@ pub async fn storage_budget(
                 "SELECT (SELECT coalesce(sum(size), 0)::bigint FROM media_uploads \
                     WHERE team_id = $1) AS used, \
                  coalesce(storage_budget_bytes, $2::bigint) AS budget FROM teams WHERE id = $1",
-                [id.into(), app.site.team_storage_bytes.into()],
+                [
+                    id.into(),
+                    app.settings
+                        .team_storage_bytes(app.site.team_storage_bytes)
+                        .into(),
+                ],
             ))
             .await?
             .ok_or_else(|| DbErr::Custom("team went away".into()))?;

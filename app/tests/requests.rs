@@ -56751,10 +56751,12 @@ mod admin_console {
             .iter()
             .map(|w| w.as_str().unwrap())
             .collect();
-        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        assert_eq!(warnings.len(), 4, "{warnings:?}");
         assert!(warnings[0].starts_with("BRAIN_URL still points at localhost"));
         assert!(warnings[1].starts_with("WEB_URL still points at localhost"));
         assert!(warnings[2].starts_with("WEB_URL is http:// while TRUST_PROXY=true"));
+        // Terms are asked by default and no address of the operator's own is set.
+        assert!(warnings[3].contains("Admin, Settings, Server"));
         // A member does not see the server's settings: the route is the admin's.
         let member = c.sign_in(&unique_email()).await.unwrap();
         let res = c.req(Method::GET, "/v1/admin/overview", &member).await;
@@ -59635,6 +59637,469 @@ mod admin_console {
         let group = group_of(&removed.json::<Value>(), "monitoring");
         assert_eq!(setting_of(&group, "monitoring.sentry_dsn")["source"], "env");
         assert_eq!(group["restart_pending"], false);
+        c.done().await;
+    }
+
+    async fn me_of(c: &Console, cookie: &str) -> Value {
+        c.get("/auth/me", cookie).await
+    }
+
+    /// The "Server" group: what it holds, the words the console needs for each, and what each
+    /// default is, so the page can say what is in force before anything is saved.
+    #[tokio::test]
+    #[serial]
+    async fn the_server_group_lists_its_settings_with_their_defaults_and_env_names() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        let group = group_of(&c.get(SETTINGS, &admin).await, "server");
+        assert_eq!(group["label"], "Server");
+        let rows: Vec<(String, String, bool, Value)> = group["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                (
+                    s["key"].as_str().unwrap().to_owned(),
+                    s["env"].as_str().unwrap().to_owned(),
+                    s["restart"].as_bool().unwrap(),
+                    s["default"].clone(),
+                )
+            })
+            .collect();
+        let row = |k: &str, e: &str, r: bool, d: Value| (k.to_owned(), e.to_owned(), r, d);
+        assert_eq!(
+            rows,
+            [
+                row(
+                    "server.terms_required",
+                    "TERMS_REQUIRED",
+                    false,
+                    json!("true")
+                ),
+                row("server.terms_url", "TERMS_URL", false, Value::Null),
+                row("server.privacy_url", "PRIVACY_URL", false, Value::Null),
+                row(
+                    "server.inbox_retention_days",
+                    "INBOX_RETENTION_DAYS",
+                    false,
+                    json!("365")
+                ),
+                row(
+                    "server.team_storage_bytes",
+                    "TEAM_STORAGE_BYTES",
+                    false,
+                    json!("5368709120")
+                ),
+                row(
+                    "server.media_max_bytes",
+                    "MEDIA_MAX_BYTES",
+                    true,
+                    json!("1073741824")
+                ),
+            ]
+        );
+        for s in group["settings"].as_array().unwrap() {
+            assert_eq!(s["secret"], false, "{}", s["key"]);
+            assert_eq!(s["source"], "none", "{}", s["key"]);
+            assert_eq!(s["has_value"], false, "{}", s["key"]);
+        }
+        assert_eq!(group["restart_pending"], false);
+        c.done().await;
+    }
+
+    /// Each value is checked before it is saved, and a save with one bad value saves none.
+    #[tokio::test]
+    #[serial]
+    async fn the_server_settings_are_checked_against_their_bounds() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        let bad = [
+            ("server.terms_required", "maybe"),
+            ("server.terms_required", "1"),
+            ("server.terms_url", "javascript:alert(1)"),
+            ("server.terms_url", "ftp://example.com/terms"),
+            ("server.terms_url", "example.com/terms"),
+            ("server.terms_url", "https://exa mple.com/terms"),
+            ("server.terms_url", "https://"),
+            ("server.privacy_url", "http:///privacy"),
+            ("server.inbox_retention_days", "-1"),
+            ("server.inbox_retention_days", "3651"),
+            ("server.inbox_retention_days", "a year"),
+            ("server.inbox_retention_days", "1.5"),
+            ("server.team_storage_bytes", "-1"),
+            ("server.team_storage_bytes", "1099511627777"),
+            ("server.team_storage_bytes", "5GB"),
+            ("server.media_max_bytes", "0"),
+            ("server.media_max_bytes", "1073741825"),
+            ("server.media_max_bytes", "1 GB"),
+        ];
+        for (key, value) in bad {
+            let res = save_settings(&c, &admin, json!({ key: value })).await;
+            assert_eq!(
+                error_of(&res),
+                (422, "invalid_value".into()),
+                "{key}={value}"
+            );
+        }
+        let group = group_of(&c.get(SETTINGS, &admin).await, "server");
+        for s in group["settings"].as_array().unwrap() {
+            assert_eq!(s["has_value"], false, "nothing bad was kept: {}", s["key"]);
+        }
+
+        // All or none: a good value saved together with a bad one is not saved either.
+        let mixed = save_settings(
+            &c,
+            &admin,
+            json!({"server.inbox_retention_days": "30", "server.media_max_bytes": "0"}),
+        )
+        .await;
+        assert_eq!(error_of(&mixed), (422, "invalid_value".into()));
+        let group = group_of(&c.get(SETTINGS, &admin).await, "server");
+        assert_eq!(
+            setting_of(&group, "server.inbox_retention_days")["has_value"],
+            false
+        );
+
+        // The edges themselves are fine.
+        let good = [
+            ("server.terms_required", "false"),
+            ("server.terms_url", "https://example.com/terms"),
+            (
+                "server.privacy_url",
+                "http://localhost:3000/privacy?lang=en",
+            ),
+            ("server.inbox_retention_days", "0"),
+            ("server.inbox_retention_days", "3650"),
+            ("server.team_storage_bytes", "0"),
+            ("server.team_storage_bytes", "1099511627776"),
+            ("server.media_max_bytes", "1"),
+            ("server.media_max_bytes", "1073741824"),
+        ];
+        for (key, value) in good {
+            let res = save_settings(&c, &admin, json!({ key: value })).await;
+            res.assert_status_ok();
+            let row = setting_of(&group_of(&res.json::<Value>(), "server"), key);
+            assert_eq!(
+                (row["source"].clone(), row["value"].clone()),
+                (json!("saved"), json!(value)),
+                "{key}"
+            );
+        }
+        c.done().await;
+    }
+
+    /// Only a site admin reads or saves them, and a save needs a recent sign-in, like every
+    /// other setting.
+    #[tokio::test]
+    #[serial]
+    async fn only_an_admin_with_a_recent_sign_in_saves_the_server_settings() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        let member = c.sign_in(&unique_email()).await.unwrap();
+        let key = "server.inbox_retention_days";
+        let res = c.req(Method::GET, SETTINGS, &member).await;
+        assert_eq!(error_of(&res), (403, "forbidden".into()));
+        let res = save_settings(&c, &member, json!({ key: "30" })).await;
+        assert_eq!(error_of(&res), (403, "forbidden".into()));
+        let res = c
+            .req(Method::DELETE, &format!("{SETTINGS}/{key}"), &member)
+            .await;
+        assert_eq!(error_of(&res), (403, "forbidden".into()));
+        let signed_out =
+            c.s.put(SETTINGS)
+                .add_header("origin", WEB)
+                .json(&json!({"values": {key: "30"}}))
+                .await;
+        assert_eq!(signed_out.status_code().as_u16(), 401);
+
+        c.sql("UPDATE sessions SET created_at = now() - interval '11 minutes'")
+            .await;
+        let stale = save_settings(&c, &admin, json!({ key: "30" })).await;
+        assert_eq!(error_of(&stale), (403, "reauth_required".into()));
+        let group = group_of(&c.get(SETTINGS, &admin).await, "server");
+        assert_eq!(
+            setting_of(&group, key)["has_value"],
+            false,
+            "nothing was saved"
+        );
+        c.done().await;
+    }
+
+    /// The saved switch is in force at once, with no restart, over the environment's, and taking
+    /// it away brings the environment's back.
+    #[tokio::test]
+    #[serial]
+    async fn a_saved_terms_switch_replaces_the_environment_and_removing_it_brings_it_back() {
+        let c = console(|c| {
+            c.terms_required = false;
+            c.settings_env
+                .insert("server.terms_required".into(), "false".into());
+        })
+        .await;
+        let admin = c.admin().await;
+        let group = group_of(&c.get(SETTINGS, &admin).await, "server");
+        let row = setting_of(&group, "server.terms_required");
+        assert_eq!(
+            (row["source"].clone(), row["value"].clone()),
+            (json!("env"), json!("false"))
+        );
+        assert!(
+            me_of(&c, &admin).await.get("terms").is_none(),
+            "the environment says no terms"
+        );
+
+        let saved = save_settings(&c, &admin, json!({"server.terms_required": "true"})).await;
+        saved.assert_status_ok();
+        let row = setting_of(
+            &group_of(&saved.json::<Value>(), "server"),
+            "server.terms_required",
+        );
+        assert_eq!(row["source"], "saved");
+        assert_eq!(
+            me_of(&c, &admin).await["terms"]["accepted"],
+            false,
+            "asked at once"
+        );
+
+        // A new person signing up is asked as well.
+        let new = c.sign_in(&unique_email()).await.unwrap();
+        assert_eq!(me_of(&c, &new).await["terms"]["current"], "2026-11-30");
+
+        let off = save_settings(&c, &admin, json!({"server.terms_required": "false"})).await;
+        off.assert_status_ok();
+        assert!(me_of(&c, &new).await.get("terms").is_none());
+
+        let removed = c
+            .req(
+                Method::DELETE,
+                &format!("{SETTINGS}/server.terms_required"),
+                &admin,
+            )
+            .await;
+        removed.assert_status_ok();
+        let row = setting_of(
+            &group_of(&removed.json::<Value>(), "server"),
+            "server.terms_required",
+        );
+        assert_eq!(row["source"], "env");
+        assert!(me_of(&c, &admin).await.get("terms").is_none());
+        c.done().await;
+    }
+
+    /// SocialReins Cloud sets its terms and limits through the environment and has saved nothing:
+    /// every knob keeps behaving as it did, and the page shows where each value comes from.
+    #[tokio::test]
+    #[serial]
+    async fn with_nothing_saved_the_environments_terms_storage_and_retention_apply_unchanged() {
+        let c = console(|c| {
+            c.terms_required = true;
+            c.team_storage_bytes = 123_456_789;
+            c.inbox_retention_days = 90;
+            for (k, v) in [
+                ("server.terms_required", "true"),
+                ("server.team_storage_bytes", "123456789"),
+                ("server.inbox_retention_days", "90"),
+            ] {
+                c.settings_env.insert(k.into(), v.into());
+            }
+        })
+        .await;
+        let admin = c.admin().await;
+        assert_eq!(c.get("/auth/me", &admin).await["terms"]["accepted"], false);
+        let saved_rows: i64 = {
+            let row =
+                c.db.query_one_raw(app::database::Statement::from_string(
+                    app::database::DbBackend::Postgres,
+                    "SELECT count(*) AS n FROM app_settings WHERE key LIKE 'server.%'".to_owned(),
+                ))
+                .await
+                .unwrap()
+                .unwrap();
+            row.try_get("", "n").unwrap()
+        };
+        assert_eq!(saved_rows, 0, "nothing was saved");
+        let teams = c.get("/v1/admin/teams", &admin).await;
+        assert_eq!(teams["teams"][0]["storage_budget"], 123_456_789);
+        let group = group_of(&c.get(SETTINGS, &admin).await, "server");
+        for (key, value) in [
+            ("server.terms_required", "true"),
+            ("server.team_storage_bytes", "123456789"),
+            ("server.inbox_retention_days", "90"),
+        ] {
+            let row = setting_of(&group, key);
+            assert_eq!(
+                (row["source"].clone(), row["value"].clone()),
+                (json!("env"), json!(value)),
+                "{key}"
+            );
+        }
+        // The environment's value is what the retention job reads.
+        let state = AppState::new(c.db.clone(), &Config::from_env().unwrap());
+        assert_eq!(state.settings.inbox_retention_days(90), 90);
+        c.done().await;
+    }
+
+    /// The accept screen and the links read the operator's own addresses from the public
+    /// providers answer; with none set they read null and keep the hosted pages.
+    #[tokio::test]
+    #[serial]
+    async fn the_terms_and_privacy_addresses_reach_the_web_app_and_a_missing_one_warns_an_admin() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        let providers = c.s.get("/auth/providers").await.json::<Value>();
+        assert_eq!(providers["terms_url"], Value::Null);
+        assert_eq!(providers["privacy_url"], Value::Null);
+        let warnings = |overview: &Value| -> Vec<String> {
+            overview["config_warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|w| w.as_str().unwrap().to_owned())
+                .filter(|w| w.contains("Admin, Settings, Server"))
+                .collect()
+        };
+        let group = group_of(&c.get(SETTINGS, &admin).await, "server");
+        assert_eq!(group["configured"], false);
+        let both = warnings(&c.get("/v1/admin/overview", &admin).await);
+        assert_eq!(both.len(), 1, "{both:?}");
+        assert!(both[0].contains("Terms of Service") && both[0].contains("Privacy Policy"));
+        assert!(both[0].contains("not yours"), "{}", both[0]);
+
+        // One address missing: the warning names the one still missing.
+        let saved = save_settings(
+            &c,
+            &admin,
+            json!({"server.terms_url": "https://example.com/terms"}),
+        )
+        .await;
+        saved.assert_status_ok();
+        let one = warnings(&c.get("/v1/admin/overview", &admin).await);
+        assert_eq!(one.len(), 1, "{one:?}");
+        assert!(one[0].contains("Privacy Policy") && !one[0].contains("Terms of Service"));
+        assert_eq!(
+            group_of(&saved.json::<Value>(), "server")["configured"],
+            false
+        );
+
+        // Both set: no warning, and the web app is told.
+        let saved = save_settings(
+            &c,
+            &admin,
+            json!({"server.privacy_url": "https://example.com/privacy"}),
+        )
+        .await;
+        saved.assert_status_ok();
+        assert_eq!(
+            group_of(&saved.json::<Value>(), "server")["configured"],
+            true
+        );
+        assert!(warnings(&c.get("/v1/admin/overview", &admin).await).is_empty());
+        let providers = c.s.get("/auth/providers").await.json::<Value>();
+        assert_eq!(providers["terms_url"], "https://example.com/terms");
+        assert_eq!(providers["privacy_url"], "https://example.com/privacy");
+
+        // Switched off: nothing is asked, so nothing warns, whatever the addresses.
+        c.req(
+            Method::DELETE,
+            &format!("{SETTINGS}/server.privacy_url"),
+            &admin,
+        )
+        .await
+        .assert_status_ok();
+        save_settings(&c, &admin, json!({"server.terms_required": "false"}))
+            .await
+            .assert_status_ok();
+        assert!(warnings(&c.get("/v1/admin/overview", &admin).await).is_empty());
+        c.done().await;
+    }
+
+    /// The hosted service's own texts are the right ones on socialreins.com, so Cloud is never
+    /// told it shows someone else's.
+    #[tokio::test]
+    #[serial]
+    async fn the_hosted_service_is_not_warned_about_its_own_terms() {
+        let c = console(|c| c.web_url = "https://socialreins.com".into()).await;
+        let admin = c.admin().await;
+        let overview = c.get("/v1/admin/overview", &admin).await;
+        let all = overview["config_warnings"].to_string();
+        assert!(!all.contains("Admin, Settings, Server"), "{all}");
+        c.done().await;
+    }
+
+    /// A saved default applies to every team with no budget of its own, at once.
+    #[tokio::test]
+    #[serial]
+    async fn a_saved_storage_default_is_the_budget_of_a_team_with_none_of_its_own() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        let teams = c.get("/v1/admin/teams", &admin).await;
+        assert_eq!(teams["teams"][0]["storage_budget"], 5_368_709_120_i64);
+        save_settings(&c, &admin, json!({"server.team_storage_bytes": "1048576"}))
+            .await
+            .assert_status_ok();
+        let teams = c.get("/v1/admin/teams", &admin).await;
+        assert_eq!(teams["teams"][0]["storage_budget"], 1_048_576);
+        let id = teams["teams"][0]["id"].as_str().unwrap().to_owned();
+        let own = c
+            .req(
+                Method::PUT,
+                &format!("/v1/admin/teams/{id}/storage-budget"),
+                &admin,
+            )
+            .json(&json!({"bytes": 2_097_152}))
+            .await;
+        own.assert_status_ok();
+        let teams = c.get("/v1/admin/teams", &admin).await;
+        assert_eq!(
+            teams["teams"][0]["storage_budget"], 2_097_152,
+            "its own wins"
+        );
+        c.done().await;
+    }
+
+    /// The upload cap is built into the running server, so a save waits for a restart and the
+    /// new process runs with it.
+    #[tokio::test]
+    #[serial]
+    async fn a_saved_media_cap_waits_for_a_restart_and_the_next_start_runs_with_it() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        let saved = save_settings(&c, &admin, json!({"server.media_max_bytes": "52428800"})).await;
+        saved.assert_status_ok();
+        let group = group_of(&saved.json::<Value>(), "server");
+        assert_eq!(group["restart_pending"], true);
+        // Only that setting waits: another one of the group does not raise the note by itself.
+        let removed = c
+            .req(
+                Method::DELETE,
+                &format!("{SETTINGS}/server.media_max_bytes"),
+                &admin,
+            )
+            .await;
+        assert_eq!(
+            group_of(&removed.json::<Value>(), "server")["restart_pending"],
+            false
+        );
+        let other = save_settings(&c, &admin, json!({"server.inbox_retention_days": "30"})).await;
+        assert_eq!(
+            group_of(&other.json::<Value>(), "server")["restart_pending"],
+            false,
+            "a setting that applies at once never asks for a restart"
+        );
+        save_settings(&c, &admin, json!({"server.media_max_bytes": "52428800"}))
+            .await
+            .assert_status_ok();
+
+        let config = Config::from_env().unwrap();
+        let mut restarted = AppState::new(c.db.clone(), &config);
+        assert_eq!(
+            restarted.media.max_bytes,
+            1 << 30,
+            "before settings are read"
+        );
+        restarted.settings.load(&restarted.db).await.unwrap();
+        restarted.use_saved_settings().unwrap();
+        assert_eq!(restarted.media.max_bytes, 52_428_800);
         c.done().await;
     }
 

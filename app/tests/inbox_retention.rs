@@ -282,3 +282,64 @@ async fn two_runs_at_once_delete_each_item_once() {
         assert_eq!(e.has("inbox_items", item).await, 0);
     }
 }
+
+/// The window an admin saves in the console (`server.inbox_retention_days`) is the one the daily
+/// job uses, without a restart, and with nothing saved the environment's value still decides.
+#[tokio::test]
+#[serial]
+async fn a_saved_window_is_the_one_the_daily_job_uses() {
+    use app::{jobs::scheduled::inbox_retention, state::AppState};
+    let e = env().await;
+    e.clear().await;
+    exec(
+        &e.db,
+        "DELETE FROM app_settings WHERE key = 'server.inbox_retention_days'",
+    )
+    .await;
+    let mut config = Config::from_env().expect("DATABASE_URL must point at a test Postgres");
+    config.inbox_retention_days = 365;
+    let state = AppState::new(e.db.clone(), &config);
+    state.settings.load(&e.db).await.unwrap();
+
+    let item = e.item("saved", "45 days").await;
+    inbox_retention::handle(state.clone()).await;
+    assert_eq!(
+        e.has("inbox_items", item).await,
+        1,
+        "within the 365 days the server was started with"
+    );
+
+    exec(
+        &e.db,
+        "INSERT INTO app_settings (key, value) VALUES ('server.inbox_retention_days', '30')",
+    )
+    .await;
+    state.settings.load(&e.db).await.unwrap();
+    assert_eq!(state.settings.inbox_retention_days(365), 30);
+    inbox_retention::handle(state.clone()).await;
+    assert_eq!(
+        e.has("inbox_items", item).await,
+        0,
+        "past the saved 30 days"
+    );
+
+    // 0 keeps everything.
+    let kept = e.item("zero", "900 days").await;
+    exec(
+        &e.db,
+        "UPDATE app_settings SET value = '0' WHERE key = 'server.inbox_retention_days'",
+    )
+    .await;
+    state.settings.load(&e.db).await.unwrap();
+    inbox_retention::handle(state.clone()).await;
+    assert_eq!(e.has("inbox_items", kept).await, 1);
+
+    exec(
+        &e.db,
+        "DELETE FROM app_settings WHERE key = 'server.inbox_retention_days'",
+    )
+    .await;
+    state.settings.load(&e.db).await.unwrap();
+    assert_eq!(state.settings.inbox_retention_days(365), 365);
+    e.clear().await;
+}

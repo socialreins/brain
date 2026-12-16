@@ -496,8 +496,11 @@ const PAST_RETENTION_DAYS: i64 = 30;
 /// row was never written). Returns how many files went.
 pub async fn sweep(app: &AppState, older: Duration) -> Result<u64, DbErr> {
     use futures_util::StreamExt;
-    if app.site.inbox_retention_days > 0 {
-        let days = (app.site.inbox_retention_days + PAST_RETENTION_DAYS).min(i64::from(i32::MAX));
+    let retention = app
+        .settings
+        .inbox_retention_days(app.site.inbox_retention_days);
+    if retention > 0 {
+        let days = (retention + PAST_RETENTION_DAYS).min(i64::from(i32::MAX));
         app.db
             .execute_raw(sql(
                 "DELETE FROM kept_pictures WHERE COALESCE(copied_at, created_at) \

@@ -899,7 +899,7 @@ pub async fn run(app: &AppState, origin: Option<&str>, running: Running) -> Diag
         version(&running),
         restart(&pending_restarts(app)),
         backup(&backup_found),
-        config(&app.site.warnings),
+        config(&app.config_warnings()),
     ];
     report(now, checks, &rounds)
 }

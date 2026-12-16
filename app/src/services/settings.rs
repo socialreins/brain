@@ -65,6 +65,11 @@ pub const GROUPS: &[Group] = &[
         label: "Error tracking and updates",
         help: "Both are off unless you turn them on here: nothing is sent anywhere. With a Sentry address, crashes and server errors are reported to your own Sentry project (sentry.io, or a Sentry-compatible server) so you hear about problems before your users do. The update check asks GitHub once a day which release is newest.",
     },
+    Group {
+        key: "server",
+        label: "Server",
+        help: "How this server treats the people who sign up and the files they add: whether they must accept Terms and a Privacy Policy (and where yours are), how long inbox items are kept, and how large uploads may be.",
+    },
 ];
 
 /// One setting.
@@ -337,7 +342,89 @@ pub const DEFS: &[Def] = &[
         env: "UPDATE_CHECK",
         restart: false,
     },
+    Def {
+        key: "server.terms_required",
+        group: "server",
+        label: "Ask people to accept Terms and Privacy Policy when they sign up",
+        help: "On: each person must accept a Terms of Service and a Privacy Policy before using the app. Add the addresses of your own below, or they are shown the hosted SocialReins texts, which are not yours. Off: nobody is asked, which suits a server only your own team uses.",
+        secret: false,
+        env: "TERMS_REQUIRED",
+        restart: false,
+    },
+    Def {
+        key: "server.terms_url",
+        group: "server",
+        label: "Your Terms of Service address",
+        help: "The full address, starting with https://, of your own Terms of Service. The sign-up page, the accept screen and the footer link to it instead of the hosted SocialReins page. SocialReins does not write these texts for you. Leave empty to keep the hosted one.",
+        secret: false,
+        env: "TERMS_URL",
+        restart: false,
+    },
+    Def {
+        key: "server.privacy_url",
+        group: "server",
+        label: "Your Privacy Policy address",
+        help: "The full address, starting with https://, of your own Privacy Policy. The sign-up page, the accept screen and the footer link to it instead of the hosted SocialReins page. Leave empty to keep the hosted one.",
+        secret: false,
+        env: "PRIVACY_URL",
+        restart: false,
+    },
+    Def {
+        key: "server.inbox_retention_days",
+        group: "server",
+        label: "Keep inbox items for this many days",
+        help: "A number from 1 to 3650, or 0 to keep everything. Once a day, comments and messages in the inbox older than this are deleted for good, with their replies. Lowering it deletes the older items at the next daily run. Contacts, posts and media stay. Leave empty for the default.",
+        secret: false,
+        env: "INBOX_RETENTION_DAYS",
+        restart: false,
+    },
+    Def {
+        key: "server.team_storage_bytes",
+        group: "server",
+        label: "Upload storage each team may use",
+        help: "How much a team may keep in uploads (files added from a computer or phone). 0 means no limit; the most is 1 TB. A team an admin gave its own limit keeps that one. Lowering it deletes nothing: only new uploads are refused once a team is over. Leave empty for the default.",
+        secret: false,
+        env: "TEAM_STORAGE_BYTES",
+        restart: false,
+    },
+    Def {
+        key: "server.media_max_bytes",
+        group: "server",
+        label: "Largest video a post may carry",
+        help: "From 1 byte to 1 GB (the most this server takes). Videos are streamed to your storage, so this is disk or bucket space, not memory. Images and PDFs stay at 100 MB whatever you set here. SocialReins's own web app passes uploads on without a limit, but a reverse proxy or CDN in front of the server can refuse a bigger one before it arrives (nginx allows 1 MB unless told otherwise, Cloudflare's free plan 100 MB): raise its request limit to match, or keep this one lower. Leave empty for the default.",
+        secret: false,
+        env: "MEDIA_MAX_BYTES",
+        restart: true,
+    },
 ];
+
+/// The value in force while nothing is saved and the environment names none, for a setting that
+/// has one the console should show (`Status::default`).
+pub fn default_of(key: &str) -> Option<String> {
+    match key {
+        "server.terms_required" => Some("true".into()),
+        "server.inbox_retention_days" => {
+            Some(crate::config::DEFAULT_INBOX_RETENTION_DAYS.to_string())
+        }
+        "server.team_storage_bytes" => Some(crate::config::DEFAULT_TEAM_STORAGE_BYTES.to_string()),
+        "server.media_max_bytes" => Some(crate::services::media::MAX_BYTES.to_string()),
+        _ => None,
+    }
+}
+
+/// Whether `value` is an address a person can be sent to for a legal text: `http://` or
+/// `https://` with a host, no spaces. Nothing else (`javascript:`, `data:`, a bare domain) is a
+/// link the sign-up page may point at.
+pub fn valid_legal_url(value: &str) -> bool {
+    // The address parser reads `http:///privacy` as the host `privacy`: a host must follow the
+    // slashes at once.
+    let after_scheme = value
+        .strip_prefix("https://")
+        .or_else(|| value.strip_prefix("http://"));
+    !value.contains(char::is_whitespace)
+        && after_scheme.is_some_and(|rest| !rest.starts_with(['/', '\\', '?', '#']))
+        && crate::config::urls::host(value).is_some_and(|h| !h.is_empty())
+}
 
 /// The bucket media is kept in (`storage.*`).
 #[derive(Clone, PartialEq, Eq)]
@@ -450,6 +537,8 @@ pub struct Status {
     /// secret or has no value.
     pub masked: Option<String>,
     pub has_value: bool,
+    /// What applies while nothing is saved and the environment names nothing (`default_of`).
+    pub default: Option<String>,
 }
 
 /// What the console shows of a secret `def` whose value is `value`: the address of a mail server
@@ -546,9 +635,11 @@ impl AppSettings {
         S3Params::from_values(|k| self.get(k).map(|(v, _)| v))
     }
 
+    /// The values of the settings of `group` that need a restart to apply: a change to any other
+    /// one is already in force and never makes a restart due.
     fn group_values(&self, group: &str) -> Vec<Option<String>> {
         DEFS.iter()
-            .filter(|d| d.group == group)
+            .filter(|d| d.group == group && d.restart)
             .map(|d| self.get(d.key).map(|(v, _)| v))
             .collect()
     }
@@ -607,6 +698,74 @@ impl AppSettings {
     pub fn update_check_on(&self) -> bool {
         self.get("monitoring.update_check")
             .is_some_and(|(v, _)| v == "true")
+    }
+
+    /// Whether sign-up asks for the Terms and Privacy Policy: what is saved, else `base`, which is
+    /// what the environment and the default say (`Site::terms_required`).
+    pub fn terms_required(&self, base: bool) -> bool {
+        self.saved_value("server.terms_required")
+            .map_or(base, |v| v == "true")
+    }
+
+    /// The addresses of the operator's own Terms of Service and Privacy Policy, saved or from
+    /// the environment. An environment value that is not an address counts as none.
+    pub fn legal_urls(&self) -> (Option<String>, Option<String>) {
+        let url = |key: &str| self.get(key).map(|(v, _)| v).filter(|v| valid_legal_url(v));
+        (url("server.terms_url"), url("server.privacy_url"))
+    }
+
+    /// How long inbox items are kept (0 keeps everything): what is saved, else `base`.
+    pub fn inbox_retention_days(&self, base: i64) -> i64 {
+        self.saved_number("server.inbox_retention_days", base)
+    }
+
+    /// The upload bytes a team without a budget of its own may keep (0 is unlimited): what is
+    /// saved, else `base`.
+    pub fn team_storage_bytes(&self, base: i64) -> i64 {
+        self.saved_number("server.team_storage_bytes", base)
+    }
+
+    /// The largest video, in bytes, a start with the saved value would run with, else `base`.
+    pub fn media_max_bytes(&self, base: usize) -> usize {
+        self.saved_value("server.media_max_bytes")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(base)
+    }
+
+    /// What is saved for `key` (never the environment's).
+    fn saved_value(&self, key: &str) -> Option<String> {
+        self.0.saved.get().get(key).cloned()
+    }
+
+    fn saved_number(&self, key: &str, base: i64) -> i64 {
+        self.saved_value(key)
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(base)
+    }
+
+    /// What an admin should know about the Terms and Privacy Policy people are asked to accept:
+    /// while they are asked and an address of the operator's own is missing, the hosted SocialReins
+    /// texts are the ones shown, and those are not the operator's. `hosted` is the hosted service
+    /// itself, whose texts they are.
+    pub fn legal_warning(&self, terms_required: bool, hosted: bool) -> Option<String> {
+        if !terms_required || hosted {
+            return None;
+        }
+        let (terms, privacy) = self.legal_urls();
+        let missing = match (terms.is_some(), privacy.is_some()) {
+            (true, true) => return None,
+            (false, false) => "the address of your own Terms of Service or Privacy Policy",
+            (false, true) => "the address of your own Terms of Service",
+            (true, false) => "the address of your own Privacy Policy",
+        };
+        let which = if terms.is_none() && privacy.is_none() {
+            "They are shown the hosted SocialReins texts, which are not yours."
+        } else {
+            "They are shown the hosted SocialReins text for it, which is not yours."
+        };
+        Some(format!(
+            "People are asked to accept Terms and a Privacy Policy, but you have not set {missing}. {which} Add your own in Admin, Settings, Server, or turn the question off there."
+        ))
     }
 
     /// Whether billing is on in the values in force.
@@ -810,6 +969,7 @@ impl AppSettings {
                     def,
                     source: found.as_ref().map(|(_, s)| *s),
                     has_value: found.is_some(),
+                    default: default_of(def.key),
                     masked: found
                         .as_ref()
                         .filter(|_| def.secret)
@@ -956,6 +1116,17 @@ fn check(def: &Def, value: &str) -> Result<(), SaveError> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
         "monitoring.sentry_dsn" => crate::services::error_tracking::valid_dsn(value),
+        "server.terms_required" => value == "true" || value == "false",
+        "server.terms_url" | "server.privacy_url" => valid_legal_url(value),
+        "server.inbox_retention_days" => value
+            .parse::<i64>()
+            .is_ok_and(|n| (0..=crate::config::MAX_INBOX_RETENTION_DAYS).contains(&n)),
+        "server.team_storage_bytes" => value
+            .parse::<i64>()
+            .is_ok_and(|n| (0..=crate::http::handlers::uploads::MAX_STORAGE_BYTES).contains(&n)),
+        "server.media_max_bytes" => value
+            .parse::<usize>()
+            .is_ok_and(|n| (1..=crate::services::media::MAX_BYTES).contains(&n)),
         "google_drive.picker_api_key" => {
             (20..=100).contains(&value.len())
                 && value
@@ -971,5 +1142,95 @@ fn check(def: &Def, value: &str) -> Result<(), SaveError> {
         Ok(())
     } else {
         Err(SaveError::Invalid("invalid_value"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn accepts(key: &str, value: &str) -> bool {
+        check(def(key).unwrap(), value).is_ok()
+    }
+
+    #[test]
+    fn a_legal_address_is_an_http_or_https_address_with_a_host() {
+        for ok in [
+            "https://example.com/terms",
+            "http://localhost:3000/privacy",
+            "https://example.com/legal?lang=en#privacy",
+        ] {
+            assert!(valid_legal_url(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "example.com/terms",
+            "ftp://example.com/terms",
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "https://",
+            "http:///privacy",
+            "https:///example.com/terms",
+            "https://?x=1",
+            "https://exa mple.com",
+            "https://example.com/a b",
+            "//example.com/terms",
+        ] {
+            assert!(!valid_legal_url(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_server_numbers_stop_at_their_bounds() {
+        let r = "server.inbox_retention_days";
+        assert!(accepts(r, "0") && accepts(r, "1") && accepts(r, "3650"));
+        assert!(!accepts(r, "-1") && !accepts(r, "3651") && !accepts(r, "7.5") && !accepts(r, "x"));
+        let t = "server.team_storage_bytes";
+        assert!(accepts(t, "0") && accepts(t, "1099511627776"));
+        assert!(!accepts(t, "-5") && !accepts(t, "1099511627777") && !accepts(t, "2GB"));
+        let m = "server.media_max_bytes";
+        assert!(accepts(m, "1") && accepts(m, "1073741824"));
+        assert!(!accepts(m, "0") && !accepts(m, "1073741825") && !accepts(m, "-1"));
+        let s = "server.terms_required";
+        assert!(accepts(s, "true") && accepts(s, "false"));
+        assert!(!accepts(s, "yes") && !accepts(s, "TRUE") && !accepts(s, ""));
+    }
+
+    #[test]
+    fn the_defaults_the_console_shows_are_the_ones_the_server_uses() {
+        assert_eq!(default_of("server.terms_required").as_deref(), Some("true"));
+        assert_eq!(
+            default_of("server.inbox_retention_days").as_deref(),
+            Some("365")
+        );
+        assert_eq!(
+            default_of("server.team_storage_bytes").as_deref(),
+            Some("5368709120")
+        );
+        assert_eq!(
+            default_of("server.media_max_bytes").as_deref(),
+            Some("1073741824")
+        );
+        assert_eq!(default_of("server.terms_url"), None);
+        assert_eq!(default_of("mail.from"), None);
+        // Each default is itself a value the setting accepts.
+        for key in [
+            "server.terms_required",
+            "server.inbox_retention_days",
+            "server.team_storage_bytes",
+            "server.media_max_bytes",
+        ] {
+            assert!(accepts(key, &default_of(key).unwrap()), "{key}");
+        }
+    }
+
+    #[test]
+    fn only_media_waits_for_a_restart_in_the_server_group() {
+        let waiting: Vec<&str> = DEFS
+            .iter()
+            .filter(|d| d.group == "server" && d.restart)
+            .map(|d| d.key)
+            .collect();
+        assert_eq!(waiting, ["server.media_max_bytes"]);
     }
 }

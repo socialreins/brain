@@ -801,7 +801,7 @@ pub(crate) fn user_json(app: &AppState, user: &User) -> Json<serde_json::Value> 
         "name": user.name,
         "username": user.username,
     });
-    if app.site.terms_required {
+    if app.settings.terms_required(app.site.terms_required) {
         body["terms"] = terms_json(user);
     }
     Json(body)

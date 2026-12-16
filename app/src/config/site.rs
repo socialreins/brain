@@ -72,6 +72,12 @@ impl Site {
         }
     }
 
+    /// Whether this is the hosted service (socialreins.com), whose Terms and Privacy Policy are the
+    /// ones people are asked to accept. A server on any other address is somebody else's.
+    pub fn hosted(&self) -> bool {
+        super::urls::host(&self.web_url).is_some_and(|h| hosted_host(&h))
+    }
+
     /// Whether a request carries the web server's own key (`WEB_SERVER_KEY`, `X-Web-Key`). Only
     /// the web server's reads of a public page send it, to be left out of the per-IP limit.
     pub fn is_web_server(&self, headers: &axum::http::HeaderMap) -> bool {
@@ -83,5 +89,26 @@ impl Site {
             return false;
         };
         same(&hash(got), &hash(want))
+    }
+}
+
+/// Whether `host` is the hosted service's own: `socialreins.com` or a name under it, never
+/// another domain that merely ends the same way.
+fn hosted_host(host: &str) -> bool {
+    host == "socialreins.com" || host.ends_with(".socialreins.com")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hosted_host;
+
+    #[test]
+    fn only_socialreins_com_and_its_subdomains_are_the_hosted_service() {
+        assert!(hosted_host("socialreins.com"));
+        assert!(hosted_host("app.socialreins.com"));
+        assert!(!hosted_host("notsocialreins.com"));
+        assert!(!hosted_host("socialreins.com.evil.example"));
+        assert!(!hosted_host("localhost"));
+        assert!(!hosted_host("social.example.org"));
     }
 }

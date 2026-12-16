@@ -58,6 +58,7 @@ fn not_configured() -> Response {
 /// stays private.
 pub async fn providers(State(app): State<AppState>) -> Json<serde_json::Value> {
     let turnstile_site_key = app.site.turnstile.as_ref().map(|t| &t.site_key);
+    let (terms_url, privacy_url) = app.settings.legal_urls();
     let signup = crate::http::handlers::auth::signup_rules(&app)
         .await
         .ok()
@@ -68,6 +69,8 @@ pub async fn providers(State(app): State<AppState>) -> Json<serde_json::Value> {
         "signup": signup,
         "mail": app.settings.mail_sends(),
         "drive": crate::services::team_drive::offered(&app),
+        "terms_url": terms_url,
+        "privacy_url": privacy_url,
         "error_tracking": app.settings.error_tracking().map(|(dsn, source)| json!({
             "dsn": dsn,
             "saved": source == crate::services::settings::Source::Saved,
