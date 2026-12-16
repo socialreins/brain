@@ -38,10 +38,42 @@ pub struct Overview {
     /// What the server said at start about its own settings that look like a slip (a
     /// `BRAIN_URL` or `WEB_URL` left at `localhost`, an `http://` web address behind a proxy,
     /// the two addresses on different domains, a missing Railway grace, and so on): the same
-    /// lines as the boot log, empty when there are none.
+    /// lines as the boot log, empty when there are none. An admin can hide a warning
+    /// (`PUT /admin/config-warnings/{id}`): this list leaves the hidden ones out, so a web build
+    /// from before that existed stays quiet about them too.
     pub config_warnings: Vec<String>,
+    /// The same warnings with a stable id each and whether an admin hid it, hidden ones included,
+    /// so the console can list them under "hidden warnings" with an undo.
+    pub config_warning_items: Vec<ConfigWarningItem>,
     /// What this server runs and what the update check found.
     pub running: Running,
+}
+
+/// One boot warning and whether an admin hid it.
+#[derive(Serialize, ToSchema)]
+pub struct ConfigWarningItem {
+    /// Stable, such as `stripe_without_billing`.
+    pub id: String,
+    pub text: String,
+    /// Hidden by an admin, and its text has not changed since. A changed warning shows again.
+    pub hidden: bool,
+}
+
+impl From<crate::services::config_warnings::Item> for ConfigWarningItem {
+    fn from(i: crate::services::config_warnings::Item) -> Self {
+        Self {
+            id: i.id,
+            text: i.text,
+            hidden: i.hidden,
+        }
+    }
+}
+
+/// The warnings after a hide or an undo.
+#[derive(Serialize, ToSchema)]
+pub struct ConfigWarningList {
+    pub config_warnings: Vec<String>,
+    pub config_warning_items: Vec<ConfigWarningItem>,
 }
 
 /// The release this server runs and, when an admin turned the check on, the newest one GitHub names.
@@ -218,6 +250,10 @@ pub struct SignupSettings {
     pub domains: Vec<String>,
     /// `saved` once set here, else `env`: `REGISTRATION_DISABLED` and `SIGNUP_DOMAINS` apply.
     pub source: String,
+    /// `REGISTRATION_DISABLED` or `SIGNUP_DOMAINS` is set in the server's environment (even to its
+    /// default, such as `REGISTRATION_DISABLED=false`): whoever runs it wrote the rules in `.env`,
+    /// so with `source` `env` they have decided. False when neither is set and nothing is saved.
+    pub env_set: bool,
 }
 
 /// An extra value of a social app that is kept sealed and never given back.

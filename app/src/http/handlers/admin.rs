@@ -22,19 +22,21 @@ use uuid::Uuid;
 use crate::http::handlers::auth::{internal, signup_rules, Body, CurrentUser, FromWeb};
 use crate::http::handlers::waitlist::{error, is_admin, like, Reply};
 use crate::http::requests::admin::{
-    CompPlan, DisableShortLink, FailedPostsQuery, HideWall, InviteBody, InviteQuery, ListQuery,
-    NewAdmin, NewAppFlag, NewCredits, NewServerSettings, NewSetupState, NewSignupSettings,
-    NewSocialApp, NewStorageBudget, RunDiagnostics, TakeDown, TestMail,
+    CompPlan, DisableShortLink, FailedPostsQuery, HideConfigWarning, HideWall, InviteBody,
+    InviteQuery, ListQuery, NewAdmin, NewAppFlag, NewCredits, NewServerSettings, NewSetupState,
+    NewSignupSettings, NewSocialApp, NewStorageBudget, RunDiagnostics, TakeDown, TestMail,
 };
 use crate::http::resources::admin::{
     AccountTotals, AdminEntry, AdminList, AdminShortLink, AdminTeam, AdminTeams, AdminUser,
-    AdminUsers, AppExtra, AppFlag, Approval, CreditsGranted, Diagnostics, ErrorTrackingChecked,
-    FailedPost, FailedPostTeam, FailedPosts, InvitePreview, Invited, Overview, PageReportRow,
-    PageReports, Running, ServerSetting, ServerSettingGroup, ServerSettings, SetupState,
-    SignupSettings, SocialApp, StorageChecked, TeamStorage, TestMailSent, WaitlistTotals,
+    AdminUsers, AppExtra, AppFlag, Approval, ConfigWarningList, CreditsGranted, Diagnostics,
+    ErrorTrackingChecked, FailedPost, FailedPostTeam, FailedPosts, InvitePreview, Invited,
+    Overview, PageReportRow, PageReports, Running, ServerSetting, ServerSettingGroup,
+    ServerSettings, SetupState, SignupSettings, SocialApp, StorageChecked, TeamStorage,
+    TestMailSent, WaitlistTotals,
 };
 use crate::http::resources::waitlist::{AdminSignup, Error};
 use crate::services::admins::{RemoveError, Source};
+use crate::services::config_warnings;
 use crate::services::error_tracking;
 use crate::services::provider_apps::{Input, SaveError, Status};
 use crate::services::rate_limit::{daily_refund, daily_reserve};
@@ -143,6 +145,7 @@ pub async fn overview(State(app): State<AppState>, _: Admin) -> Response {
             .query_one_raw(stmt(OVERVIEW, []))
             .await?
             .ok_or_else(|| DbErr::RecordNotFound("overview".into()))?;
+        let warnings = config_warnings::read(&app.db, &app.config_warning_items()).await?;
         let by_provider = counts(&row, "accounts")?;
         let mut posts = counts(&row, "posts")?;
         for status in ["scheduled", "published", "failed"] {
@@ -163,7 +166,8 @@ pub async fn overview(State(app): State<AppState>, _: Admin) -> Response {
                 approved: row.try_get("", "approved")?,
                 signed_up: row.try_get("", "signed_up")?,
             },
-            config_warnings: app.config_warnings(),
+            config_warnings: visible_warnings(&warnings),
+            config_warning_items: warnings.into_iter().map(Into::into).collect(),
             running: running(&app).await?,
         })
     };
@@ -967,6 +971,51 @@ pub async fn grant_credits(
     }
 }
 
+/// The text of every warning an admin has not hidden: the lines the overview's older field carries.
+fn visible_warnings(items: &[config_warnings::Item]) -> Vec<String> {
+    items
+        .iter()
+        .filter(|i| !i.hidden)
+        .map(|i| i.text.clone())
+        .collect()
+}
+
+/// Hides one boot warning as it reads now (`{"hidden": true}`), or shows it again
+/// (`{"hidden": false}`), for every admin. A hidden warning shows again when its text changes.
+/// `404 not_found` when no current warning has that id (it may be gone since the page loaded).
+#[utoipa::path(put, path = "/admin/config-warnings/{id}", tag = "admin", security(("session" = [])),
+    params(("id" = String, Path, description = "A warning's id, from the overview's config_warning_items")),
+    request_body = HideConfigWarning,
+    responses((status = 200, body = ConfigWarningList), (status = 400, body = Error),
+        (status = 401, body = Error), (status = 403, body = Error), (status = 404, body = Error),
+        (status = 413, body = Error), (status = 415, body = Error), (status = 422, body = Error),
+        (status = 500, body = Error)))]
+pub async fn hide_config_warning(
+    _: FromWeb,
+    State(app): State<AppState>,
+    Admin(current): Admin,
+    Path(id): Path<String>,
+    Body(body): Body<HideConfigWarning>,
+) -> Response {
+    let saved = config_warnings::set_hidden(
+        &app.db,
+        current.0.id,
+        &app.config_warning_items(),
+        &id,
+        body.hidden,
+    )
+    .await;
+    no_store(match saved {
+        Ok(Some(items)) => Json(ConfigWarningList {
+            config_warnings: visible_warnings(&items),
+            config_warning_items: items.into_iter().map(Into::into).collect(),
+        })
+        .into_response(),
+        Ok(None) => reply(StatusCode::NOT_FOUND, "not_found"),
+        Err(e) => internal(e, "config warning hide"),
+    })
+}
+
 /// The steps of the setup checklist an admin skipped, shared by every admin and browser.
 #[utoipa::path(get, path = "/admin/setup", tag = "admin", security(("session" = [])),
     responses((status = 200, body = SetupState), (status = 401, body = Error),
@@ -1010,6 +1059,7 @@ pub async fn signup_settings(State(app): State<AppState>, _: Admin) -> Response 
             mode: rules.mode,
             domains: rules.domains,
             source: if rules.saved { "saved" } else { "env" }.into(),
+            env_set: app.site.signup_env_set,
         })
         .into_response(),
         Err(e) => internal(e, "signup settings"),
@@ -1059,6 +1109,7 @@ pub async fn save_signup_settings(
             mode: body.mode,
             domains,
             source: "saved".into(),
+            env_set: app.site.signup_env_set,
         })
         .into_response(),
         Err(e) => internal(e, "signup settings save"),
@@ -1741,6 +1792,7 @@ pub async fn storage_budget(
     save_signup_settings,
     setup_state,
     save_setup_state,
+    hide_config_warning,
     save_social_app,
     save_social_app_flag,
     remove_social_app,

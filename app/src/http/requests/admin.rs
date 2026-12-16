@@ -95,6 +95,12 @@ pub struct NewSocialApp {
 }
 
 #[derive(Deserialize, ToSchema)]
+pub struct HideConfigWarning {
+    /// `true` hides the warning as it reads now; `false` shows it again.
+    pub hidden: bool,
+}
+
+#[derive(Deserialize, ToSchema)]
 pub struct NewSetupState {
     /// Every step now skipped: the list replaces the saved one. Up to 30 ids of lower case letters,
     /// digits, `-` and `_`, at most 40 characters each.

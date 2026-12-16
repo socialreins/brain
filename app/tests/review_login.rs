@@ -433,3 +433,49 @@ fn boot_warnings_name_a_wrong_address() {
     // Never a failed boot: warnings are only text.
     assert!(config.warnings(false).is_empty());
 }
+
+/// Each boot warning has the id an admin's "hide this" is remembered under, and the plain list of
+/// lines is the same text.
+#[test]
+fn boot_warnings_have_stable_ids() {
+    let mut config = Config::from_env().expect("DATABASE_URL must point at a test Postgres");
+    config.review_login_token = Some(TOKEN.into());
+    config.trust_proxy = false;
+    config.billing_enabled = false;
+    config.brain_url = "https://api.example.com".into();
+    config.web_url = "https://app.example.com".into();
+    config.publish_drain = std::time::Duration::from_secs(1860);
+    config.railway_draining = 0;
+    config.stripe = app::services::stripe::Stripe::new(
+        Some("sk_test_1".into()),
+        None,
+        [
+            ("scheduler", "month", Some("price_s".into())),
+            ("automation", "month", Some("price_a".into())),
+            ("scheduler", "year", Some("price_sy".into())),
+            ("automation", "year", Some("price_ay".into())),
+        ],
+        [("x100", None), ("x500", None)],
+    )
+    .unwrap();
+    let items = config.warning_items(true);
+    let ids: Vec<&str> = items.iter().map(|w| w.id).collect();
+    assert_eq!(
+        ids,
+        [
+            "stripe_without_billing",
+            "trust_proxy_railway",
+            "railway_drain_short",
+            "review_login_token"
+        ]
+    );
+    let texts: Vec<String> = items.into_iter().map(|w| w.text).collect();
+    assert_eq!(config.warnings(true), texts);
+    assert!(texts[0].starts_with("STRIPE_SECRET_KEY is set but BILLING_ENABLED is not"));
+    assert!(texts[3].starts_with("REVIEW_LOGIN_TOKEN is set"));
+    // Billing on and the review over: those two go, the others stay.
+    config.billing_enabled = true;
+    config.review_login_token = None;
+    let ids: Vec<&str> = config.warning_items(true).iter().map(|w| w.id).collect();
+    assert_eq!(ids, ["trust_proxy_railway", "railway_drain_short"]);
+}

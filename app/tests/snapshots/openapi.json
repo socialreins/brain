@@ -340,6 +340,124 @@
         ]
       }
     },
+    "/admin/config-warnings/{id}": {
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Hides one boot warning as it reads now (`{\"hidden\": true}`), or shows it again\n(`{\"hidden\": false}`), for every admin. A hidden warning shows again when its text changes.\n`404 not_found` when no current warning has that id (it may be gone since the page loaded).",
+        "operationId": "hide_config_warning",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "A warning's id, from the overview's config_warning_items",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HideConfigWarning"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigWarningList"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/admin/diagnostics": {
       "post": {
         "tags": [
@@ -23203,6 +23321,50 @@
         },
         "additionalProperties": false
       },
+      "ConfigWarningItem": {
+        "type": "object",
+        "description": "One boot warning and whether an admin hid it.",
+        "required": [
+          "id",
+          "text",
+          "hidden"
+        ],
+        "properties": {
+          "hidden": {
+            "type": "boolean",
+            "description": "Hidden by an admin, and its text has not changed since. A changed warning shows again."
+          },
+          "id": {
+            "type": "string",
+            "description": "Stable, such as `stripe_without_billing`."
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "ConfigWarningList": {
+        "type": "object",
+        "description": "The warnings after a hide or an undo.",
+        "required": [
+          "config_warnings",
+          "config_warning_items"
+        ],
+        "properties": {
+          "config_warning_items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConfigWarningItem"
+            }
+          },
+          "config_warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "Confirm": {
         "type": "object",
         "required": [
@@ -24595,6 +24757,18 @@
           }
         ],
         "description": "`POST /post-groups/{group_id}/takedown`: the group, and one `results` entry per post."
+      },
+      "HideConfigWarning": {
+        "type": "object",
+        "required": [
+          "hidden"
+        ],
+        "properties": {
+          "hidden": {
+            "type": "boolean",
+            "description": "`true` hides the warning as it reads now; `false` shows it again."
+          }
+        }
       },
       "HideWall": {
         "type": "object",
@@ -27031,18 +27205,26 @@
           "posts",
           "waitlist",
           "config_warnings",
+          "config_warning_items",
           "running"
         ],
         "properties": {
           "accounts": {
             "$ref": "#/components/schemas/AccountTotals"
           },
+          "config_warning_items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConfigWarningItem"
+            },
+            "description": "The same warnings with a stable id each and whether an admin hid it, hidden ones included,\nso the console can list them under \"hidden warnings\" with an undo."
+          },
           "config_warnings": {
             "type": "array",
             "items": {
               "type": "string"
             },
-            "description": "What the server said at start about its own settings that look like a slip (a\n`BRAIN_URL` or `WEB_URL` left at `localhost`, an `http://` web address behind a proxy,\nthe two addresses on different domains, a missing Railway grace, and so on): the same\nlines as the boot log, empty when there are none."
+            "description": "What the server said at start about its own settings that look like a slip (a\n`BRAIN_URL` or `WEB_URL` left at `localhost`, an `http://` web address behind a proxy,\nthe two addresses on different domains, a missing Railway grace, and so on): the same\nlines as the boot log, empty when there are none. An admin can hide a warning\n(`PUT /admin/config-warnings/{id}`): this list leaves the hidden ones out, so a web build\nfrom before that existed stays quiet about them too."
           },
           "new_users_7d": {
             "type": "integer",
@@ -30733,7 +30915,8 @@
         "required": [
           "mode",
           "domains",
-          "source"
+          "source",
+          "env_set"
         ],
         "properties": {
           "domains": {
@@ -30742,6 +30925,10 @@
               "type": "string"
             },
             "description": "Email domains and whole email addresses, lowercase. Only mode `domains` uses them (and\n`closed` on a server with no account and no `OWNER_EMAIL`, for the first sign-up)."
+          },
+          "env_set": {
+            "type": "boolean",
+            "description": "`REGISTRATION_DISABLED` or `SIGNUP_DOMAINS` is set in the server's environment (even to its\ndefault, such as `REGISTRATION_DISABLED=false`): whoever runs it wrote the rules in `.env`,\nso with `source` `env` they have decided. False when neither is set and nothing is saved."
           },
           "mode": {
             "type": "string",

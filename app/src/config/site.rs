@@ -3,6 +3,7 @@
 //! few of them before the server starts (`AppState::use_saved_settings`).
 use axum::http::HeaderValue;
 
+use super::warning::ConfigWarning;
 use super::Config;
 
 #[derive(Clone)]
@@ -32,6 +33,9 @@ pub struct Site {
     pub inbox_retention_days: i64,
     pub owner_email: Option<String>,
     pub signup_domains: Vec<String>,
+    /// `REGISTRATION_DISABLED` or `SIGNUP_DOMAINS` is in the env, whatever its value
+    /// (`Config::signup_env_set`).
+    pub signup_env_set: bool,
     /// `WEB_SERVER_KEY`: the web server's key for `X-Web-Key` (`is_web_server`).
     pub web_server_key: Option<String>,
     pub contact_to: Option<String>,
@@ -40,13 +44,15 @@ pub struct Site {
     /// `REVIEW_LOGIN_TOKEN`: `GET /review-login/{token}`.
     pub review_login_token: Option<String>,
     pub turnstile: Option<crate::services::turnstile::Turnstile>,
-    /// What `Config::warnings` said at start (the same lines the boot log has): the admin
-    /// overview shows them so a wrong address is found without the log.
-    pub warnings: Vec<String>,
+    /// What `Config::warning_items` said at start (the same lines the boot log has), each with
+    /// the stable id an admin's "hide this" is kept under (`services::config_warnings`); the
+    /// admin overview shows them so a wrong address is found without the log.
+    pub warning_items: Vec<ConfigWarning>,
 }
 
 impl Site {
     pub fn new(config: &Config) -> Self {
+        let warning_items = config.warning_items(std::env::var_os("RAILWAY_ENVIRONMENT").is_some());
         Self {
             git_commit: config.git_commit.clone(),
             release: config.app_version.clone(),
@@ -63,12 +69,13 @@ impl Site {
             inbox_retention_days: config.inbox_retention_days,
             owner_email: config.owner_email.clone(),
             signup_domains: config.signup_domains.clone(),
+            signup_env_set: config.signup_env_set,
             web_server_key: config.web_server_key.clone(),
             contact_to: config.contact_to.clone(),
             admin_emails: config.admin_emails.clone(),
             review_login_token: config.review_login_token.clone(),
             turnstile: config.turnstile.clone(),
-            warnings: config.warnings(std::env::var_os("RAILWAY_ENVIRONMENT").is_some()),
+            warning_items,
         }
     }
 

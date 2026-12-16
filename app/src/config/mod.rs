@@ -4,6 +4,7 @@ pub mod database;
 pub mod mail;
 pub mod site;
 pub mod urls;
+pub mod warning;
 
 use std::sync::Arc;
 
@@ -14,6 +15,8 @@ use webauthn_rs::{prelude::Url, Webauthn, WebauthnBuilder};
 use socialreins_core::crypto::Cipher;
 
 use crate::mail::Mailer;
+
+use self::warning::ConfigWarning;
 
 use crate::services::connectors::{
     bluesky::Bluesky, google::Google, linkedin::LinkedIn, mastodon::Mastodon, meta,
@@ -108,6 +111,10 @@ pub struct Config {
     /// email domain or whole address must be one of these exactly (`OWNER_EMAIL` and invited
     /// emails excepted); existing users still sign in.
     pub signup_domains: Vec<String>,
+    /// `REGISTRATION_DISABLED` or `SIGNUP_DOMAINS` is in the environment, whatever its value (so
+    /// `REGISTRATION_DISABLED=false` counts): the operator wrote the sign-up rules in `.env`, which
+    /// the admin console's checklist then takes as a decision (`signup_env_set`).
+    pub signup_env_set: bool,
     /// `RESEND_API_KEY`, else `SMTP_URL` (either needs `MAIL_FROM`), else the log, which needs
     /// `MAIL_LOG=true` so sign-in links never reach the log by accident, else `Mailer::Off`.
     /// What an admin saves in the panel replaces this at start (`AppSettings`).
@@ -201,9 +208,18 @@ pub struct Config {
 impl Config {
     /// Settings that start fine but are probably a slip, logged once at boot. `on_railway` is
     /// whether `RAILWAY_ENVIRONMENT` is set. Not errors: production runs with Stripe set and
-    /// billing off on purpose until launch.
+    /// billing off on purpose until launch, which is why an admin can hide a warning
+    /// (`services::config_warnings`).
     pub fn warnings(&self, on_railway: bool) -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
+        self.warning_items(on_railway)
+            .into_iter()
+            .map(|w| w.text)
+            .collect()
+    }
+
+    /// The same warnings, each with the stable id a hidden one is remembered by.
+    pub fn warning_items(&self, on_railway: bool) -> Vec<ConfigWarning> {
+        let mut out: Vec<ConfigWarning> = Vec::new();
         out.extend(urls::warnings(
             &self.brain_url,
             &self.web_url,
@@ -212,19 +228,19 @@ impl Config {
             self.brain_proxy,
         ));
         if self.stripe.configured() && !self.billing_enabled {
-            out.push("STRIPE_SECRET_KEY is set but BILLING_ENABLED is not: every team has every plan feature and unmetered use of our AI key (capped by AI_DAILY_CAP only)".into());
+            out.push(ConfigWarning::new("stripe_without_billing", "STRIPE_SECRET_KEY is set but BILLING_ENABLED is not: every team has every plan feature and unmetered use of our AI key (capped by AI_DAILY_CAP only)"));
         }
         if on_railway && !self.trust_proxy {
-            out.push("TRUST_PROXY is not true behind Railway's proxy: every visitor shares one address, so per-IP limits are global".into());
+            out.push(ConfigWarning::new("trust_proxy_railway", "TRUST_PROXY is not true behind Railway's proxy: every visitor shares one address, so per-IP limits are global"));
         }
         if on_railway {
             out.extend(
                 drain_warning(self.publish_drain.as_secs(), self.railway_draining)
-                    .map(String::from),
+                    .map(|(id, text)| ConfigWarning::new(id, text)),
             );
         }
         if self.review_login_token.is_some() {
-            out.push("REVIEW_LOGIN_TOKEN is set: a link signs in as the demo team's owner; remove it when the app review ends".into());
+            out.push(ConfigWarning::new("review_login_token", "REVIEW_LOGIN_TOKEN is set: a link signs in as the demo team's owner; remove it when the app review ends"));
         }
         out
     }
@@ -330,6 +346,10 @@ impl Config {
             billing_enabled: flag("BILLING_ENABLED")?,
             owner_email: owner_email(var("OWNER_EMAIL"))?,
             signup_domains: signup_domains(var("SIGNUP_DOMAINS"))?,
+            signup_env_set: signup_env_set(
+                var("REGISTRATION_DISABLED").as_deref(),
+                var("SIGNUP_DOMAINS").as_deref(),
+            ),
             mailer,
             resend_endpoint: crate::mail::RESEND_API.into(),
             settings_env: crate::services::settings::DEFS
@@ -420,6 +440,16 @@ fn owner_email(raw: Option<String>) -> Result<Option<String>, &'static str> {
         .transpose()
 }
 
+/// Whether the environment sets the sign-up rules itself: `REGISTRATION_DISABLED` or
+/// `SIGNUP_DOMAINS` is there with a value, even the default one (`REGISTRATION_DISABLED=false` is
+/// a choice for an open server). Blank is the same as unset, as everywhere else in `from_env`.
+pub(crate) fn signup_env_set(registration_disabled: Option<&str>, domains: Option<&str>) -> bool {
+    [registration_disabled, domains]
+        .into_iter()
+        .flatten()
+        .any(|v| !v.trim().is_empty())
+}
+
 /// `SIGNUP_DOMAINS`: comma-separated, each trimmed and lowercased; blank entries are skipped.
 /// Blank means open. Otherwise every entry must be a plain domain or, with an `@`, an email
 /// address (normalized like `OWNER_EMAIL`), and at least one must be given, so a typo fails at
@@ -504,11 +534,11 @@ fn publish_drain(value: Option<String>) -> Result<u64, String> {
 /// A deploy must never cut a post mid-publish, or it fails as "may have posted": the drain has
 /// to outlast the longest a claimed post may run (`publish::STUCK_MINUTES`), and Railway's grace
 /// has to outlast the drain.
-fn drain_warning(drain: u64, railway: u64) -> Option<&'static str> {
+fn drain_warning(drain: u64, railway: u64) -> Option<(&'static str, &'static str)> {
     if railway <= drain {
-        Some("RAILWAY_DEPLOYMENT_DRAINING_SECONDS is not above PUBLISH_DRAIN_SECONDS: a deploy kills brain before the posts it is publishing finish, and they fail as may have posted")
+        Some(("railway_drain_short", "RAILWAY_DEPLOYMENT_DRAINING_SECONDS is not above PUBLISH_DRAIN_SECONDS: a deploy kills brain before the posts it is publishing finish, and they fail as may have posted"))
     } else if drain < crate::services::publish::STUCK_MINUTES as u64 * 60 {
-        Some("PUBLISH_DRAIN_SECONDS is under publish::STUCK_MINUTES: a deploy can cut a long upload, which then fails as may have posted")
+        Some(("publish_drain_short", "PUBLISH_DRAIN_SECONDS is under publish::STUCK_MINUTES: a deploy can cut a long upload, which then fails as may have posted"))
     } else {
         None
     }
@@ -741,15 +771,16 @@ mod tests {
     fn a_drain_shorter_than_the_longest_publish_or_railways_grace_is_warned() {
         let full = crate::services::publish::STUCK_MINUTES as u64 * 60;
         assert_eq!(super::drain_warning(full, full + 60), None);
-        assert!(super::drain_warning(full, 0)
-            .unwrap()
-            .starts_with("RAILWAY_"));
+        let (id, text) = super::drain_warning(full, 0).unwrap();
+        assert_eq!(id, "railway_drain_short");
+        assert!(text.starts_with("RAILWAY_"));
         assert!(super::drain_warning(full, full)
             .unwrap()
+            .1
             .starts_with("RAILWAY_"));
-        assert!(super::drain_warning(540, 600)
-            .unwrap()
-            .starts_with("PUBLISH_"));
+        let (id, text) = super::drain_warning(540, 600).unwrap();
+        assert_eq!(id, "publish_drain_short");
+        assert!(text.starts_with("PUBLISH_"));
     }
 
     #[test]
@@ -835,6 +866,21 @@ mod tests {
         );
         assert!(owner("not-an-email").is_err());
         assert_eq!(super::owner_email(None).unwrap(), None);
+    }
+
+    #[test]
+    fn the_env_sets_the_signup_rules_when_either_variable_has_a_value() {
+        let set = super::signup_env_set;
+        // Neither: a server nobody has decided for.
+        assert!(!set(None, None));
+        // Blank is unset, as everywhere else in `from_env`.
+        assert!(!set(Some(""), Some("  ")));
+        // Either one, even at its default: `false` is the operator saying "open".
+        assert!(set(Some("false"), None));
+        assert!(set(Some("true"), None));
+        assert!(set(None, Some("socialreins.com")));
+        assert!(set(Some("false"), Some("a.test, b.test")));
+        assert!(set(Some(""), Some("a.test")));
     }
 
     #[test]

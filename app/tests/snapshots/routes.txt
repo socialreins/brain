@@ -313,6 +313,7 @@ POST /webhooks/telegram/{account_id}
 POST /webhooks/threads
 PUT /mcp
 PUT /mcp/{*rest}
+PUT /v1/admin/config-warnings/{id}
 PUT /v1/admin/pages/{code}/takedown
 PUT /v1/admin/server-settings
 PUT /v1/admin/settings/apps/{provider}

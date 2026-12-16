@@ -10,6 +10,8 @@ use std::net::IpAddr;
 
 use webauthn_rs::prelude::Url;
 
+use super::warning::ConfigWarning;
+
 /// Hosting domains where each customer gets a label of their own under a shared name: their
 /// registrable domain is one label more than the suffix, so `a.up.railway.app` and
 /// `b.up.railway.app` are different sites. Longest match wins.
@@ -99,7 +101,7 @@ pub fn warnings(
     on_railway: bool,
     trust_proxy: bool,
     brain_proxy: bool,
-) -> Vec<String> {
+) -> Vec<ConfigWarning> {
     let mut out = Vec::new();
     let brain = host(brain_url);
     let web = host(web_url);
@@ -110,19 +112,29 @@ pub fn warnings(
     if signs {
         for (name, h) in [("BRAIN_URL", &brain), ("WEB_URL", &web)] {
             if let (true, Some(host)) = (local(h), h) {
-                out.push(format!(
-                    "{name} still points at {host}, the default, but this server is not running locally: emailed sign-in links and OAuth redirect URIs will point there. Set {name} to its public address"
+                out.push(ConfigWarning::new(
+                    if name == "BRAIN_URL" {
+                        "brain_url_local"
+                    } else {
+                        "web_url_local"
+                    },
+                    format!(
+                        "{name} still points at {host}, the default, but this server is not running locally: emailed sign-in links and OAuth redirect URIs will point there. Set {name} to its public address"
+                    ),
                 ));
             }
         }
     }
     if trust_proxy && web_url.starts_with("http://") {
-        out.push("WEB_URL is http:// while TRUST_PROXY=true (a proxy is in front, which normally serves https): the session cookie is then not marked Secure and sign-in may fail in the browser. Use the https:// address".into());
+        out.push(ConfigWarning::new("web_url_http", "WEB_URL is http:// while TRUST_PROXY=true (a proxy is in front, which normally serves https): the session cookie is then not marked Secure and sign-in may fail in the browser. Use the https:// address"));
     }
     if let (Some(brain), Some(web)) = (&brain, &web) {
         if !brain_proxy && !is_local(brain) && !is_local(web) && !same_site(web, brain) {
-            out.push(format!(
-                "WEB_URL ({web}) and BRAIN_URL ({brain}) are not on one registrable domain and BRAIN_PROXY_URL is not set: the browser will not send the session cookie to both, so sign-in will not stick. Put both on one domain (app.example.com and api.example.com), or set BRAIN_PROXY_URL on the web app so it is the only public address"
+            out.push(ConfigWarning::new(
+                "urls_not_one_domain",
+                format!(
+                    "WEB_URL ({web}) and BRAIN_URL ({brain}) are not on one registrable domain and BRAIN_PROXY_URL is not set: the browser will not send the session cookie to both, so sign-in will not stick. Put both on one domain (app.example.com and api.example.com), or set BRAIN_PROXY_URL on the web app so it is the only public address"
+                ),
             ));
         }
     }
@@ -135,6 +147,9 @@ mod tests {
 
     fn w(brain: &str, web: &str, rail: bool, trust: bool, proxy: bool) -> Vec<String> {
         warnings(brain, web, rail, trust, proxy)
+            .into_iter()
+            .map(|w| w.text)
+            .collect()
     }
 
     #[test]
@@ -347,5 +362,44 @@ mod tests {
             false,
         );
         assert!(!got.join(" ").contains("secret"));
+    }
+    #[test]
+    fn each_warning_has_its_own_stable_id() {
+        let ids = |brain, web, rail, trust, proxy| -> Vec<&'static str> {
+            warnings(brain, web, rail, trust, proxy)
+                .iter()
+                .map(|w| w.id)
+                .collect()
+        };
+        assert_eq!(
+            ids(
+                "http://localhost:8080",
+                "http://localhost:3000",
+                true,
+                false,
+                false
+            ),
+            ["brain_url_local", "web_url_local"]
+        );
+        assert_eq!(
+            ids(
+                "https://api.example.com",
+                "http://app.example.com",
+                false,
+                true,
+                false
+            ),
+            ["web_url_http"]
+        );
+        assert_eq!(
+            ids(
+                "https://api.one.example",
+                "https://app.two.example",
+                false,
+                false,
+                false
+            ),
+            ["urls_not_one_domain"]
+        );
     }
 }

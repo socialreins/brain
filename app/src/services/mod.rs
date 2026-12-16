@@ -10,6 +10,7 @@ pub mod billing;
 pub mod bluesky_actions;
 pub mod broadcasts;
 pub mod chat;
+pub mod config_warnings;
 pub mod connectors;
 pub mod diagnostics;
 pub mod dry_run;

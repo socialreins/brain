@@ -12,6 +12,7 @@ super::endpoints! {
     get "/v1/admin/settings/apps", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::social_apps;
     get "/v1/admin/setup", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::setup_state;
     put "/v1/admin/setup", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::save_setup_state;
+    put "/v1/admin/config-warnings/{id}", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::hide_config_warning;
     get "/v1/admin/admins", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::admins;
     get "/v1/admin/server-settings", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::server_settings_list;
     post "/v1/admin/waitlist/{id}/approve", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::approve;

@@ -858,6 +858,21 @@ pub async fn run(app: &AppState, origin: Option<&str>, running: Running) -> Diag
             }
         },
     );
+    // A warning an admin hid on the overview does not make this report warn either. If the hidden
+    // ones cannot be read, every warning is said rather than one left out.
+    let warnings: Vec<String> =
+        match crate::services::config_warnings::read(&app.db, &app.config_warning_items()).await {
+            Ok(items) => items
+                .into_iter()
+                .filter(|i| !i.hidden)
+                .map(|i| i.text)
+                .collect(),
+            Err(_) => app
+                .config_warning_items()
+                .into_iter()
+                .map(|w| w.text)
+                .collect(),
+        };
     let mut readings: Vec<Reading> = Vec::new();
     if let Ok(Answer {
         reading: Some(r), ..
@@ -899,7 +914,7 @@ pub async fn run(app: &AppState, origin: Option<&str>, running: Running) -> Diag
         version(&running),
         restart(&pending_restarts(app)),
         backup(&backup_found),
-        config(&app.config_warnings()),
+        config(&warnings),
     ];
     report(now, checks, &rounds)
 }

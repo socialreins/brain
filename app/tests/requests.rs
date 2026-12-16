@@ -56380,6 +56380,10 @@ mod admin_console {
             (Method::PUT, "/v1/admin/settings/signup".to_owned()),
             (Method::GET, "/v1/admin/setup".to_owned()),
             (Method::PUT, "/v1/admin/setup".to_owned()),
+            (
+                Method::PUT,
+                "/v1/admin/config-warnings/web_url_local".to_owned(),
+            ),
             (Method::GET, "/v1/admin/settings/apps".to_owned()),
             (Method::PUT, "/v1/admin/settings/apps/x".to_owned()),
             (Method::PUT, "/v1/admin/settings/apps/meta/flag".to_owned()),
@@ -56490,6 +56494,10 @@ mod admin_console {
         let mut overview = c.get("/v1/admin/overview", &admin).await;
         // The boot warnings have their own test below.
         overview.as_object_mut().unwrap().remove("config_warnings");
+        overview
+            .as_object_mut()
+            .unwrap()
+            .remove("config_warning_items");
         // What this server runs has its own test.
         overview.as_object_mut().unwrap().remove("running");
         assert_eq!(
@@ -56761,6 +56769,239 @@ mod admin_console {
         let member = c.sign_in(&unique_email()).await.unwrap();
         let res = c.req(Method::GET, "/v1/admin/overview", &member).await;
         assert_eq!(res.status_code().as_u16(), 403);
+        c.done().await;
+    }
+
+    /// The ids and hidden flags of the overview's `config_warning_items`.
+    fn warning_flags(overview: &Value) -> Vec<(String, bool)> {
+        overview["config_warning_items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| {
+                (
+                    w["id"].as_str().unwrap().to_owned(),
+                    w["hidden"].as_bool().unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    /// The `config.warnings.hidden` row, if any.
+    async fn hidden_row(c: &Console) -> Option<String> {
+        let row =
+            c.db.query_one_raw(app::database::Statement::from_string(
+                app::database::DbBackend::Postgres,
+                "SELECT value FROM app_settings WHERE key = 'config.warnings.hidden'",
+            ))
+            .await
+            .unwrap()?;
+        Some(row.try_get::<String>("", "value").unwrap())
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn every_boot_warning_has_an_id_and_the_old_field_still_lists_the_text() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        let overview = c.get("/v1/admin/overview", &admin).await;
+        assert_eq!(
+            warning_flags(&overview),
+            [
+                ("brain_url_local".to_owned(), false),
+                ("web_url_local".to_owned(), false),
+                ("web_url_http".to_owned(), false),
+                ("legal_pages".to_owned(), false)
+            ]
+        );
+        let items = overview["config_warning_items"].as_array().unwrap();
+        let texts: Vec<&Value> = items.iter().map(|w| &w["text"]).collect();
+        let old: Vec<&Value> = overview["config_warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .collect();
+        assert_eq!(texts, old, "the older field is the same lines");
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn an_admin_hides_a_boot_warning_for_everyone_and_can_undo_it() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        let other_browser = c.sign_in(ADMIN).await.unwrap();
+        let path = "/v1/admin/config-warnings/web_url_http";
+        let put = |cookie: &str, hidden: bool| {
+            c.req(Method::PUT, path, cookie)
+                .json(&json!({ "hidden": hidden }))
+        };
+
+        let hid = put(&admin, true).await;
+        hid.assert_status_ok();
+        assert_no_store(&hid);
+        let body = hid.json::<Value>();
+        assert_eq!(
+            warning_flags(&body),
+            [
+                ("brain_url_local".to_owned(), false),
+                ("web_url_local".to_owned(), false),
+                ("web_url_http".to_owned(), true),
+                ("legal_pages".to_owned(), false)
+            ]
+        );
+        // The older field leaves it out, so an older web build stays quiet about it too.
+        assert_eq!(body["config_warnings"].as_array().unwrap().len(), 3);
+        // Every admin and browser sees it hidden, and it still lists its text for the undo.
+        let seen = c.get("/v1/admin/overview", &other_browser).await;
+        assert_eq!(seen["config_warnings"], body["config_warnings"]);
+        assert!(seen["config_warning_items"][2]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("WEB_URL is http://"));
+        assert!(hidden_row(&c).await.unwrap().starts_with("web_url_http:"));
+
+        // Hiding again changes nothing.
+        put(&admin, true).await.assert_status_ok();
+        assert_eq!(
+            warning_flags(&c.get("/v1/admin/overview", &admin).await),
+            warning_flags(&body)
+        );
+
+        // Undo: it counts again, and with nothing hidden the row goes.
+        let shown = put(&other_browser, false).await;
+        shown.assert_status_ok();
+        assert_eq!(
+            shown.json::<Value>()["config_warnings"]
+                .as_array()
+                .unwrap()
+                .len(),
+            4
+        );
+        assert!(warning_flags(&c.get("/v1/admin/overview", &admin).await)
+            .iter()
+            .all(|(_, hidden)| !hidden));
+        assert_eq!(hidden_row(&c).await, None);
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn only_an_admin_from_the_web_app_hides_a_warning_and_only_a_current_one() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        let member = c.sign_in(&unique_email()).await.unwrap();
+        let path = "/v1/admin/config-warnings/web_url_local";
+        let res = c
+            .req(Method::PUT, path, &member)
+            .json(&json!({"hidden": true}))
+            .await;
+        assert_eq!(error_of(&res), (403, "forbidden".into()));
+        let res =
+            c.s.put(path)
+                .add_header("origin", WEB)
+                .json(&json!({"hidden": true}))
+                .await;
+        assert_eq!(error_of(&res), (401, "unauthorized".into()));
+        let res =
+            c.s.put(path)
+                .add_header("origin", "https://evil.example")
+                .add_header("cookie", admin.clone())
+                .json(&json!({"hidden": true}))
+                .await;
+        assert_eq!(error_of(&res), (403, "forbidden_origin".into()));
+        // No warning of that name now: nothing is saved for it.
+        for hidden in [true, false] {
+            let res = c
+                .req(
+                    Method::PUT,
+                    "/v1/admin/config-warnings/no_such_warning",
+                    &admin,
+                )
+                .json(&json!({ "hidden": hidden }))
+                .await;
+            assert_eq!(error_of(&res), (404, "not_found".into()));
+        }
+        let res = c
+            .req(Method::PUT, path, &admin)
+            .json(&json!({"hidden": "yes"}))
+            .await;
+        assert_eq!(error_of(&res), (422, "invalid_body".into()));
+        assert_eq!(hidden_row(&c).await, None, "refused calls change nothing");
+        assert!(warning_flags(&c.get("/v1/admin/overview", &admin).await)
+            .iter()
+            .all(|(_, hidden)| !hidden));
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn a_hidden_warning_shows_again_when_its_text_changes_and_stale_ones_are_dropped() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        // Hidden when the warning said something else, plus one that no longer exists.
+        c.sql(
+            "INSERT INTO app_settings (key, value) VALUES \
+             ('config.warnings.hidden', 'brain_url_local:00000000,gone_warning:abcdef01')",
+        )
+        .await;
+        let overview = c.get("/v1/admin/overview", &admin).await;
+        assert!(
+            warning_flags(&overview).iter().all(|(_, hidden)| !hidden),
+            "the text is not what the admin saw"
+        );
+        assert_eq!(overview["config_warnings"].as_array().unwrap().len(), 4);
+        // Hiding another saves only the warnings that exist, each with its current fingerprint.
+        c.req(
+            Method::PUT,
+            "/v1/admin/config-warnings/web_url_local",
+            &admin,
+        )
+        .json(&json!({"hidden": true}))
+        .await
+        .assert_status_ok();
+        let row = hidden_row(&c).await.unwrap();
+        assert!(row.starts_with("web_url_local:"), "{row}");
+        assert!(
+            !row.contains("gone_warning") && !row.contains("00000000"),
+            "{row}"
+        );
+        // A row nobody could have written through the API is ignored, not shown.
+        c.sql("UPDATE app_settings SET value = 'BAD,x:y,web_url_local' WHERE key = 'config.warnings.hidden'")
+            .await;
+        assert!(warning_flags(&c.get("/v1/admin/overview", &admin).await)
+            .iter()
+            .all(|(_, hidden)| !hidden));
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn the_setup_report_does_not_warn_about_a_hidden_warning() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        let config_check = |report: Value| checks_of(&report)["config"].clone();
+        let before = diagnose(&c, &admin, json!(WEB)).await;
+        before.assert_status_ok();
+        assert_eq!(config_check(before.json::<Value>())["status"], "warn");
+        for id in [
+            "brain_url_local",
+            "web_url_local",
+            "web_url_http",
+            "legal_pages",
+        ] {
+            c.req(
+                Method::PUT,
+                &format!("/v1/admin/config-warnings/{id}"),
+                &admin,
+            )
+            .json(&json!({"hidden": true}))
+            .await
+            .assert_status_ok();
+        }
+        let after = diagnose(&c, &admin, json!(WEB)).await;
+        after.assert_status_ok();
+        assert_eq!(config_check(after.json::<Value>())["status"], "ok");
         c.done().await;
     }
 
@@ -57461,6 +57702,7 @@ mod admin_console {
         let owner = unique_email();
         let c = console(|c| {
             c.signup_domains = vec!["env-only.test".into(), ADMIN.into()];
+            c.signup_env_set = true;
             c.owner_email = Some(owner.clone());
         })
         .await;
@@ -57472,7 +57714,7 @@ mod admin_console {
         let env = c.get(path, &admin).await;
         assert_eq!(
             env,
-            json!({"mode": "domains", "domains": ["env-only.test", ADMIN], "source": "env"})
+            json!({"mode": "domains", "domains": ["env-only.test", ADMIN], "source": "env", "env_set": true})
         );
         let public = c.s.get("/auth/providers").await.json::<Value>();
         assert_eq!(
@@ -57534,7 +57776,7 @@ mod admin_console {
             "domains": [" Saved.Test ", "saved.test", jane.to_uppercase()]}))
         .await;
         saved.assert_status_ok();
-        let want = json!({"mode": "domains", "domains": ["saved.test", jane], "source": "saved"});
+        let want = json!({"mode": "domains", "domains": ["saved.test", jane], "source": "saved", "env_set": true});
         assert_eq!(saved.json::<Value>(), want);
         assert_eq!(c.get(path, &admin).await, want);
         assert!(c.sign_in(&at("saved.test")).await.is_some());
@@ -57595,9 +57837,41 @@ mod admin_console {
         let open = c.get(path, &admin).await;
         assert_eq!(
             open,
-            json!({"mode": "open", "domains": [], "source": "saved"})
+            json!({"mode": "open", "domains": [], "source": "saved", "env_set": true})
         );
         assert!(c.sign_in(&at("anywhere.test")).await.is_some());
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn the_signup_rules_say_whether_the_env_sets_them() {
+        let path = "/v1/admin/settings/signup";
+        // Neither variable is set and nothing is saved: nobody has decided.
+        let c = console(|c| c.signup_env_set = false).await;
+        let admin = c.admin().await;
+        assert_eq!(
+            c.get(path, &admin).await,
+            json!({"mode": "open", "domains": [], "source": "env", "env_set": false})
+        );
+        // Saving the rules is a decision of its own: the source says so, the env flag stays false.
+        c.req(Method::PUT, path, &admin)
+            .json(&json!({"mode": "closed", "domains": []}))
+            .await
+            .assert_status_ok();
+        assert_eq!(
+            c.get(path, &admin).await,
+            json!({"mode": "closed", "domains": [], "source": "saved", "env_set": false})
+        );
+        c.done().await;
+
+        // REGISTRATION_DISABLED=false is in the env: the rules are still open, and decided.
+        let c = console(|c| c.signup_env_set = true).await;
+        let admin = c.admin().await;
+        assert_eq!(
+            c.get(path, &admin).await,
+            json!({"mode": "open", "domains": [], "source": "env", "env_set": true})
+        );
         c.done().await;
     }
 

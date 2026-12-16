@@ -4,6 +4,7 @@ use crate::database::DatabaseConnection;
 use socialreins_core::crypto::Cipher;
 use webauthn_rs::Webauthn;
 
+use crate::config::warning::ConfigWarning;
 use crate::{config::Config, mail::Mailer};
 
 use crate::services::connectors::Connectors;
@@ -77,13 +78,17 @@ impl AppState {
 
     /// What the admin overview and "Check my setup" say looks like a slip: what the configuration
     /// said at start, and what the settings say now (a Terms and Privacy Policy that are not the
-    /// operator's own).
-    pub fn config_warnings(&self) -> Vec<String> {
-        let mut out = self.site.warnings.clone();
-        out.extend(self.settings.legal_warning(
-            self.settings.terms_required(self.site.terms_required),
-            self.site.hosted(),
-        ));
+    /// operator's own), each with the stable id an admin's "hide this" is kept under.
+    pub fn config_warning_items(&self) -> Vec<ConfigWarning> {
+        let mut out = self.site.warning_items.clone();
+        out.extend(
+            self.settings
+                .legal_warning(
+                    self.settings.terms_required(self.site.terms_required),
+                    self.site.hosted(),
+                )
+                .map(|text| ConfigWarning::new("legal_pages", text)),
+        );
         out
     }
 
