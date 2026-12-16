@@ -711,7 +711,7 @@ where
     T: Send + 'static,
     F: std::future::Future<Output = Result<T, Failure>> + Send + 'static,
 {
-    let task = tokio::spawn(async move {
+    let task = crate::http::task::spawn(async move {
         tokio::time::timeout(wait, work)
             .await
             .unwrap_or(Err(Failure::Timeout))
@@ -842,7 +842,7 @@ pub async fn run(app: &AppState, origin: Option<&str>, running: Running) -> Diag
             let app = app.clone();
             async move {
                 // The call has its own limit inside; the task keeps a panic from the report.
-                tokio::spawn(self_call(app))
+                crate::http::task::spawn(self_call(app))
                     .await
                     .unwrap_or(SelfCall::Unreachable)
             }
@@ -850,9 +850,9 @@ pub async fn run(app: &AppState, origin: Option<&str>, running: Running) -> Diag
         {
             let app = app.clone();
             async move {
-                tokio::spawn(
-                    async move { crate::mail::operator_digest::backup(&app, Utc::now()).await },
-                )
+                crate::http::task::spawn(async move {
+                    crate::mail::operator_digest::backup(&app, Utc::now()).await
+                })
                 .await
                 .unwrap_or(Backup::Unreadable)
             }
