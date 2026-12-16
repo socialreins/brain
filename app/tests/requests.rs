@@ -1649,7 +1649,7 @@ mod auth {
         async fn without_credentials_google_is_off() {
             let (s, _) = server_where(|c| c.google = None).await;
             s.get("/auth/providers").await.assert_json(
-                &json!({"google": false, "turnstile_site_key": null, "signup": "open", "mail": false, "drive": false, "error_tracking": null}),
+                &json!({"google": false, "turnstile_site_key": null, "signup": "open", "mail": false, "drive": false, "terms_url": null, "privacy_url": null, "error_tracking": null}),
             );
             assert_eq!(s.get("/auth/google/start").await.status_code(), 404);
             assert_eq!(s.get("/auth/google/callback").await.status_code(), 404);
@@ -1674,7 +1674,7 @@ mod auth {
         async fn a_new_google_account_signs_up_and_lands_on_welcome() {
             let (s, db) = google_server(|_| {}).await;
             s.get("/auth/providers").await.assert_json(
-                &json!({"google": true, "turnstile_site_key": null, "signup": "open", "mail": false, "drive": false, "error_tracking": null}),
+                &json!({"google": true, "turnstile_site_key": null, "signup": "open", "mail": false, "drive": false, "terms_url": null, "privacy_url": null, "error_tracking": null}),
             );
             let st = begin(&s, "?next=/app/team").await;
             let email = unique_email();
