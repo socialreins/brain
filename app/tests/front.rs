@@ -384,6 +384,7 @@ const TABLE_ROUTES: &[(&str, &str)] = &[
     ("PUT", "/v1/connections/x/youtube-inbox"),
     ("POST", "/v1/connections/x/youtube-inbox/resume"),
     ("POST", "/v1/admin/waitlist/x/approve"),
+    ("POST", "/v1/admin/waitlist/x/resend-invite"),
     ("POST", "/v1/admin/waitlist-invites"),
     ("DELETE", "/v1/admin/waitlist/x"),
     ("PUT", "/v1/admin/pages/x/takedown"),

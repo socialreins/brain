@@ -52,6 +52,10 @@ pub struct AdminSignup {
     pub verified_at: Option<DateTime<FixedOffset>>,
     /// When an admin approved the email for sign-up.
     pub approved_at: Option<DateTime<FixedOffset>>,
+    /// When the invite mail last went out. Empty for an approved email means it was not sent (or
+    /// not confirmed): `POST /admin/waitlist/{id}/resend-invite` sends it. Approvals from before
+    /// this field count as sent at their approval.
+    pub invite_sent_at: Option<DateTime<FixedOffset>>,
 }
 
 #[derive(Serialize, ToSchema)]

@@ -15,6 +15,7 @@ super::endpoints! {
     get "/v1/admin/admins", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::admins;
     get "/v1/admin/server-settings", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::server_settings_list;
     post "/v1/admin/waitlist/{id}/approve", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::approve;
+    post "/v1/admin/waitlist/{id}/resend-invite", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::resend_invite;
     post "/v1/admin/waitlist-invites", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::invite;
     delete "/v1/admin/waitlist/{id}", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::remove;
     put "/v1/admin/pages/{code}/takedown", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::take_down;

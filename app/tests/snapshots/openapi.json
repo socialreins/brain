@@ -2853,7 +2853,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Approves a waitlist signup: its exact email may then sign up whatever the sign-up rules say,\nand is told so by email (`send_invite`). Approving again changes nothing\nand sends nothing.",
+        "summary": "Approves a waitlist signup and sends the invite (\"Approve and send invite\"): its exact email\nmay then sign up whatever the sign-up rules say, and is told so by email (`send_invite`).\n`invite_sent_at` is set only when the mail went out; if it did not, the approval stands and\n`resend_invite` sends it again. Approving again changes nothing and sends nothing.",
         "operationId": "approve",
         "parameters": [
           {
@@ -2895,6 +2895,96 @@
             }
           },
           "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/waitlist/{id}/resend-invite": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Sends the invite mail to an approved signup again, whether or not it went out before\n(\"Resend invite\"): `invite_sent_at` becomes now when the mail goes out and stays as it was\nwhen it does not. `404 not_found` for no such signup, `422 not_approved` for one that has not\nbeen approved, `429 rate_limited` past the invite mails a day the batch shares. A mail that\nfails is given back to that count.",
+        "operationId": "resend_invite",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Approval"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
             "content": {
               "application/json": {
                 "schema": {
@@ -21067,6 +21157,14 @@
             "type": "string",
             "format": "uuid"
           },
+          "invite_sent_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the invite mail last went out. Empty for an approved email means it was not sent (or\nnot confirmed): `POST /admin/waitlist/{id}/resend-invite` sends it. Approvals from before\nthis field count as sent at their approval."
+          },
           "name": {
             "type": [
               "string",
@@ -21700,7 +21798,7 @@
         "properties": {
           "mail": {
             "type": "string",
-            "description": "`sent`: the email went out. `failed`: it did not, and the approval stands (it is not\nsent again). `already_approved`: approved before, nothing was sent now."
+            "description": "`sent`: the invite email went out (`signup.invite_sent_at` is now). `failed`: it did not,\nthe approval stands and `signup.invite_sent_at` is as it was: send it again with\n`POST /admin/waitlist/{id}/resend-invite`. `already_approved` (approve only): approved\nbefore, nothing was sent now."
           },
           "signup": {
             "$ref": "#/components/schemas/AdminSignup"
@@ -24982,7 +25080,9 @@
           "failed",
           "capped",
           "skipped",
-          "unsure"
+          "unsure",
+          "failed_signups",
+          "unsure_signups"
         ],
         "properties": {
           "capped": {
@@ -24994,8 +25094,15 @@
           "failed": {
             "type": "integer",
             "format": "int32",
-            "description": "The mail failed: not approved, so a later batch may try them again.",
+            "description": "The mail failed: not approved, so a later batch may try them again (`failed_signups`).",
             "minimum": 0
+          },
+          "failed_signups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminSignup"
+            },
+            "description": "Who the `failed` mails were for, to try them again."
           },
           "sent": {
             "type": "integer",
@@ -25012,8 +25119,15 @@
           "unsure": {
             "type": "integer",
             "format": "int32",
-            "description": "The mail provider did not answer in time: the mail may or may not have gone out, so the\nsignup stays approved and is not mailed again. Tell them by hand.",
+            "description": "The mail provider did not answer in time: the mail may or may not have gone out, so the\nsignup stays approved and is not mailed again (`unsure_signups`, `invite_sent_at` empty):\nresend the invite with `POST /admin/waitlist/{id}/resend-invite` once the provider is fine.",
             "minimum": 0
+          },
+          "unsure_signups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminSignup"
+            },
+            "description": "Who the `unsure` mails were for."
           }
         }
       },

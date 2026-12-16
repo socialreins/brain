@@ -374,6 +374,7 @@ impl From<WaitlistSignup> for AdminSignup {
             created_at: chrono_of(r.created_at),
             verified_at: r.verified_at.map(chrono_of),
             approved_at: r.approved_at.map(chrono_of),
+            invite_sent_at: r.invite_sent_at.map(chrono_of),
         }
     }
 }

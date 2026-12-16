@@ -124,8 +124,10 @@ pub struct AdminTeams {
 #[derive(Serialize, ToSchema)]
 pub struct Approval {
     pub signup: AdminSignup,
-    /// `sent`: the email went out. `failed`: it did not, and the approval stands (it is not
-    /// sent again). `already_approved`: approved before, nothing was sent now.
+    /// `sent`: the invite email went out (`signup.invite_sent_at` is now). `failed`: it did not,
+    /// the approval stands and `signup.invite_sent_at` is as it was: send it again with
+    /// `POST /admin/waitlist/{id}/resend-invite`. `already_approved` (approve only): approved
+    /// before, nothing was sent now.
     pub mail: String,
 }
 
@@ -143,15 +145,20 @@ pub struct InvitePreview {
 pub struct Invited {
     /// Approved and mailed now.
     pub sent: u32,
-    /// The mail failed: not approved, so a later batch may try them again.
+    /// The mail failed: not approved, so a later batch may try them again (`failed_signups`).
     pub failed: u32,
     /// Not mailed because the daily cap was reached: not approved either.
     pub capped: u32,
     /// Unknown, not verified or already invited: left alone, not mailed again.
     pub skipped: u32,
     /// The mail provider did not answer in time: the mail may or may not have gone out, so the
-    /// signup stays approved and is not mailed again. Tell them by hand.
+    /// signup stays approved and is not mailed again (`unsure_signups`, `invite_sent_at` empty):
+    /// resend the invite with `POST /admin/waitlist/{id}/resend-invite` once the provider is fine.
     pub unsure: u32,
+    /// Who the `failed` mails were for, to try them again.
+    pub failed_signups: Vec<AdminSignup>,
+    /// Who the `unsure` mails were for.
+    pub unsure_signups: Vec<AdminSignup>,
 }
 
 #[derive(Serialize, ToSchema)]

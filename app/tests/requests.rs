@@ -56373,6 +56373,10 @@ mod admin_console {
             (Method::GET, "/v1/admin/failed-posts".to_owned()),
             (Method::GET, "/v1/admin/waitlist".to_owned()),
             (Method::POST, format!("/v1/admin/waitlist/{id}/approve")),
+            (
+                Method::POST,
+                format!("/v1/admin/waitlist/{id}/resend-invite"),
+            ),
             (Method::DELETE, format!("/v1/admin/waitlist/{id}")),
             (Method::GET, "/v1/admin/waitlist-invites?count=1".to_owned()),
             (Method::POST, "/v1/admin/waitlist-invites".to_owned()),
@@ -57182,6 +57186,249 @@ mod admin_console {
         c.done().await;
     }
 
+    /// A fake Resend that refuses every mail while `down` is set (a 422 is not tried again, so
+    /// the send fails at once) and keeps the mails it takes.
+    async fn flaky_resend() -> (String, Seen, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let seen = Seen::default();
+        let down = std::sync::Arc::new(AtomicBool::new(true));
+        let (log, off) = (seen.clone(), down.clone());
+        let app = axum::Router::new().route(
+            "/emails",
+            axum::routing::post(move |axum::Json(body): axum::Json<Value>| async move {
+                if off.load(Ordering::SeqCst) {
+                    return (
+                        axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                        axum::Json(json!({"message": "refused"})),
+                    );
+                }
+                log.lock().unwrap().push(body);
+                (axum::http::StatusCode::OK, axum::Json(json!({"id": "x"})))
+            }),
+        );
+        (serve(app).await + "/emails", seen, down)
+    }
+
+    /// The invite mails `seen` holds for `email`.
+    fn invites_to(seen: &Seen, email: &str) -> usize {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|m| m["to"] == json!([email]))
+            .filter(|m| m["subject"] == "You can now create your SocialReins account")
+            .count()
+    }
+
+    /// Approving records when the invite mail went out, and a second approval changes neither
+    /// that nor the mails.
+    #[tokio::test]
+    #[serial]
+    async fn approving_records_when_the_invite_mail_went_out() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        let email = unique_email();
+        let id = c.waitlisted(&email).await;
+        let listed = c.get("/v1/admin/waitlist?q=@", &admin).await;
+        assert_eq!(listed["signups"][0]["invite_sent_at"], Value::Null);
+
+        let approve = || {
+            c.req(
+                Method::POST,
+                &format!("/v1/admin/waitlist/{id}/approve"),
+                &admin,
+            )
+        };
+        let body = approve().await.json::<Value>();
+        assert_eq!(body["mail"], "sent");
+        let sent_at = body["signup"]["invite_sent_at"].clone();
+        assert!(sent_at.is_string(), "{body}");
+        let listed = c.get("/v1/admin/waitlist?q=@", &admin).await;
+        assert_eq!(listed["signups"][0]["invite_sent_at"], sent_at);
+
+        let again = approve().await.json::<Value>();
+        assert_eq!(again["mail"], "already_approved");
+        assert_eq!(again["signup"]["invite_sent_at"], sent_at);
+        assert_eq!(c.approval_mails(&email).len(), 1, "no second mail");
+        c.done().await;
+    }
+
+    /// A failed invite mail leaves `invite_sent_at` empty, so the page can say so, and a resend
+    /// that works fills it. A resend that fails changes nothing and does not use up the cap.
+    #[tokio::test]
+    #[serial]
+    async fn a_failed_invite_is_sent_by_a_resend() {
+        use std::sync::atomic::Ordering;
+        let (url, seen, down) = flaky_resend().await;
+        let c = console(|c| {
+            c.mailer = Mailer::resend_at(&url, "re_test", "brain@example.com").unwrap();
+        })
+        .await;
+        let admin = c.admin().await;
+        let email = unique_email();
+        let id = c.waitlisted(&email).await;
+        let route = |what: &str| format!("/v1/admin/waitlist/{id}/{what}");
+
+        let res = c.req(Method::POST, &route("approve"), &admin).await;
+        res.assert_status_ok();
+        let body = res.json::<Value>();
+        assert_eq!(body["mail"], "failed");
+        assert!(body["signup"]["approved_at"].is_string());
+        assert_eq!(body["signup"]["invite_sent_at"], Value::Null, "{body}");
+
+        // Still down: nothing recorded, nothing counted.
+        let res = c.req(Method::POST, &route("resend-invite"), &admin).await;
+        res.assert_status_ok();
+        let body = res.json::<Value>();
+        assert_eq!(body["mail"], "failed");
+        assert_eq!(body["signup"]["invite_sent_at"], Value::Null);
+        let left = c.get("/v1/admin/waitlist-invites?count=1", &admin).await;
+        assert_eq!(left["left_today"], 100, "a failed resend is given back");
+
+        down.store(false, Ordering::SeqCst);
+        let res = c.req(Method::POST, &route("resend-invite"), &admin).await;
+        res.assert_status_ok();
+        let body = res.json::<Value>();
+        assert_eq!(body["mail"], "sent");
+        assert!(body["signup"]["invite_sent_at"].is_string(), "{body}");
+        assert_eq!(invites_to(&seen, &email), 1);
+        let listed = c.get("/v1/admin/waitlist?q=@", &admin).await;
+        assert_eq!(
+            listed["signups"][0]["invite_sent_at"],
+            body["signup"]["invite_sent_at"]
+        );
+        assert_eq!(
+            listed["signups"][0]["approved_at"], body["signup"]["approved_at"],
+            "the approval stays as it was"
+        );
+        let left = c.get("/v1/admin/waitlist-invites?count=1", &admin).await;
+        assert_eq!(left["left_today"], 99, "the resend that went out counts");
+        c.done().await;
+    }
+
+    /// An invite that went out can be sent again, and says so: a second mail, a later time.
+    #[tokio::test]
+    #[serial]
+    async fn an_invite_that_went_out_can_be_resent() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        let email = unique_email();
+        let id = c.waitlisted(&email).await;
+        let route = |what: &str| format!("/v1/admin/waitlist/{id}/{what}");
+        let first = c
+            .req(Method::POST, &route("approve"), &admin)
+            .await
+            .json::<Value>();
+        c.sql(&format!(
+            "UPDATE waitlist_signups SET invite_sent_at = now() - interval '2 days' \
+             WHERE email = '{email}'"
+        ))
+        .await;
+        let res = c.req(Method::POST, &route("resend-invite"), &admin).await;
+        res.assert_status_ok();
+        let body = res.json::<Value>();
+        assert_eq!(body["mail"], "sent");
+        assert_eq!(c.approval_mails(&email).len(), 2);
+        let at = |v: &Value| chrono::DateTime::parse_from_rfc3339(v.as_str().unwrap()).unwrap();
+        assert!(
+            at(&body["signup"]["invite_sent_at"]) > chrono::Utc::now() - Duration::minutes(1),
+            "{body}"
+        );
+        assert_eq!(
+            body["signup"]["approved_at"], first["signup"]["approved_at"],
+            "approved_at is the first approval"
+        );
+        let text = c.approval_mails(&email)[1]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(text.contains(&format!("{WEB}/signup")), "{text}");
+        c.done().await;
+    }
+
+    /// Only an approved signup can be sent an invite: `404` for no such signup, `422
+    /// not_approved` for one that waits, and nothing is mailed.
+    #[tokio::test]
+    #[serial]
+    async fn a_resend_needs_an_approved_signup() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        let email = unique_email();
+        let id = c.waitlisted(&email).await;
+        let resend = |id: &str| {
+            c.req(
+                Method::POST,
+                &format!("/v1/admin/waitlist/{id}/resend-invite"),
+                &admin,
+            )
+        };
+        let waiting = resend(&id).await;
+        assert_eq!(error_of(&waiting), (422, "not_approved".into()));
+        let nobody = resend(&uuid::Uuid::now_v7().to_string()).await;
+        assert_eq!(error_of(&nobody), (404, "not_found".into()));
+        let bad = resend("not-an-id").await;
+        assert!(bad.status_code().is_client_error(), "{}", bad.text());
+        assert!(c.approval_mails(&email).is_empty());
+        let listed = c.get("/v1/admin/waitlist?q=@", &admin).await;
+        assert_eq!(listed["signups"][0]["approved_at"], Value::Null);
+        assert_eq!(listed["signups"][0]["invite_sent_at"], Value::Null);
+        c.done().await;
+    }
+
+    /// A resend takes one of the 100 invite mails a day, like the batch: at the cap nothing is
+    /// sent and the answer is `429 rate_limited`.
+    #[tokio::test]
+    #[serial]
+    async fn a_resend_stops_at_the_daily_invite_cap() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        c.sql(
+            "INSERT INTO rate_limit_hits (bucket) \
+             SELECT 'waitlist:invite' FROM generate_series(1, 99)",
+        )
+        .await;
+        let email = unique_email();
+        let id = c.waitlisted(&email).await;
+        c.req(
+            Method::POST,
+            &format!("/v1/admin/waitlist/{id}/approve"),
+            &admin,
+        )
+        .await
+        .assert_status_ok();
+        let resend = || {
+            c.req(
+                Method::POST,
+                &format!("/v1/admin/waitlist/{id}/resend-invite"),
+                &admin,
+            )
+        };
+        let res = resend().await;
+        res.assert_status_ok();
+        assert_eq!(res.json::<Value>()["mail"], "sent");
+        let res = resend().await;
+        assert_eq!(error_of(&res), (429, "rate_limited".into()));
+        assert_eq!(c.approval_mails(&email).len(), 2, "approve and one resend");
+        c.done().await;
+    }
+
+    /// A batch records the time of each invite mail it sent.
+    #[tokio::test]
+    #[serial]
+    async fn a_batch_records_each_invite_it_sent() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        let email = unique_email();
+        let id = verified_signup(&c, &email, 3).await;
+        c.req(Method::POST, "/v1/admin/waitlist-invites", &admin)
+            .json(&json!({"ids": [id]}))
+            .await
+            .assert_status_ok();
+        let listed = c.get("/v1/admin/waitlist?q=@", &admin).await;
+        assert!(listed["signups"][0]["approved_at"].is_string());
+        assert!(listed["signups"][0]["invite_sent_at"].is_string());
+        c.done().await;
+    }
+
     #[tokio::test]
     #[serial]
     async fn the_admin_adds_credits_to_a_team() {
@@ -57661,7 +57908,7 @@ mod admin_console {
         };
         let res = invite(vec![&mid_id, &old_id]).await;
         res.assert_status_ok();
-        res.assert_json(&json!({"sent": 2, "failed": 0, "capped": 0, "skipped": 0, "unsure": 0}));
+        res.assert_json(&json!({"sent": 2, "failed": 0, "capped": 0, "skipped": 0, "unsure": 0, "failed_signups": [], "unsure_signups": []}));
         for email in [&old, &mid] {
             let mails = c.approval_mails(email);
             assert_eq!(mails.len(), 1, "one invite each");
@@ -57676,7 +57923,7 @@ mod admin_console {
 
         // The same ids again, and an id that is not verified: nobody is mailed twice.
         let res = invite(vec![&old_id, &mid_id, &unverified_id]).await;
-        res.assert_json(&json!({"sent": 0, "failed": 0, "capped": 0, "skipped": 3, "unsure": 0}));
+        res.assert_json(&json!({"sent": 0, "failed": 0, "capped": 0, "skipped": 3, "unsure": 0, "failed_signups": [], "unsure_signups": []}));
         assert_eq!(c.approval_mails(&old).len(), 1);
         assert!(c.approval_mails(&unverified).is_empty());
         let preview = c.get("/v1/admin/waitlist-invites?count=5", &admin).await;
@@ -57761,7 +58008,7 @@ mod admin_console {
             .req(Method::POST, "/v1/admin/waitlist-invites", &admin)
             .json(&json!({"ids": ids}))
             .await;
-        res.assert_json(&json!({"sent": 1, "failed": 0, "capped": 2, "skipped": 0, "unsure": 0}));
+        res.assert_json(&json!({"sent": 1, "failed": 0, "capped": 2, "skipped": 0, "unsure": 0, "failed_signups": [], "unsure_signups": []}));
         assert_eq!(approved_rows(&c).await, 1);
         let left = c.get("/v1/admin/waitlist-invites?count=3", &admin).await;
         assert_eq!(left["left_today"], 0);
@@ -57787,7 +58034,16 @@ mod admin_console {
             .req(Method::POST, "/v1/admin/waitlist-invites", &admin)
             .json(&json!({"ids": [id]}))
             .await;
-        res.assert_json(&json!({"sent": 0, "failed": 1, "capped": 0, "skipped": 0, "unsure": 0}));
+        let got = res.json::<Value>();
+        assert_eq!(
+            (got["sent"].as_u64(), got["failed"].as_u64()),
+            (Some(0), Some(1))
+        );
+        // The failed one is named, so the page can offer to try it again.
+        assert_eq!(got["failed_signups"].as_array().unwrap().len(), 1, "{got}");
+        assert_eq!(got["failed_signups"][0]["id"], id.as_str());
+        assert_eq!(got["failed_signups"][0]["invite_sent_at"], Value::Null);
+        assert_eq!(got["unsure_signups"], json!([]));
         assert_eq!(approved_rows(&c).await, 0);
         let left = c.get("/v1/admin/waitlist-invites?count=1", &admin).await;
         assert_eq!(
@@ -61340,6 +61596,7 @@ mod admin_console {
             ("/admin/teams", "get"),
             ("/admin/teams/{id}/storage-budget", "put"),
             ("/admin/waitlist/{id}/approve", "post"),
+            ("/admin/waitlist/{id}/resend-invite", "post"),
             ("/admin/waitlist/{id}", "delete"),
             ("/admin/waitlist-invites", "get"),
             ("/admin/waitlist-invites", "post"),

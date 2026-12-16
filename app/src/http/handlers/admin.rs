@@ -427,9 +427,32 @@ async fn send_invite(app: &AppState, email: &str) -> Result<(), String> {
     crate::mail::send(email, INVITE_SUBJECT, text, &app.site.web_url).await
 }
 
-/// Approves a waitlist signup: its exact email may then sign up whatever the sign-up rules say,
-/// and is told so by email (`send_invite`). Approving again changes nothing
-/// and sends nothing.
+/// Records that the invite mail went out now, and returns the signup as it is then (`fallback`
+/// when it cannot be read again). A lost update is logged: the mail went out all the same, and
+/// the page then offers a resend.
+async fn mark_sent(id: Uuid, fallback: WaitlistSignup) -> WaitlistSignup {
+    let done = async {
+        update!(WaitlistSignup::query().filter(WaitlistSignup::id.eq(id)) {
+            invite_sent_at: laravel::now().timestamp(),
+        })
+        .await
+        .map_err(db_err)?;
+        WaitlistSignup::find(id).await.map_err(db_err)
+    };
+    match done.await {
+        Ok(Some(row)) => row,
+        Ok(None) => fallback,
+        Err(e) => {
+            tracing::error!(error = %e, "waitlist invite time not saved");
+            fallback
+        }
+    }
+}
+
+/// Approves a waitlist signup and sends the invite ("Approve and send invite"): its exact email
+/// may then sign up whatever the sign-up rules say, and is told so by email (`send_invite`).
+/// `invite_sent_at` is set only when the mail went out; if it did not, the approval stands and
+/// `resend_invite` sends it again. Approving again changes nothing and sends nothing.
 #[utoipa::path(post, path = "/admin/waitlist/{id}/approve", tag = "admin",
     security(("session" = [])), params(("id" = Uuid, Path,)),
     responses((status = 200, body = Approval), (status = 401, body = Error),
@@ -457,22 +480,79 @@ pub async fn approve(
         Ok((_, None)) => return reply(StatusCode::NOT_FOUND, "not_found"),
         Err(e) => return internal(e, "waitlist approve"),
     };
-    let mail = if new {
+    let (mail, row) = if new {
         match send_invite(&app, &row.email).await {
-            Ok(()) => "sent",
+            Ok(()) => ("sent", mark_sent(id, row).await),
             Err(e) => {
                 tracing::error!(error = %e, "waitlist approval mail not sent");
-                "failed"
+                ("failed", row)
             }
         }
     } else {
-        "already_approved"
+        ("already_approved", row)
     };
     Json(Approval {
         signup: row.into(),
         mail: mail.into(),
     })
     .into_response()
+}
+
+/// Sends the invite mail to an approved signup again, whether or not it went out before
+/// ("Resend invite"): `invite_sent_at` becomes now when the mail goes out and stays as it was
+/// when it does not. `404 not_found` for no such signup, `422 not_approved` for one that has not
+/// been approved, `429 rate_limited` past the invite mails a day the batch shares. A mail that
+/// fails is given back to that count.
+#[utoipa::path(post, path = "/admin/waitlist/{id}/resend-invite", tag = "admin",
+    security(("session" = [])), params(("id" = Uuid, Path,)),
+    responses((status = 200, body = Approval), (status = 401, body = Error),
+        (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error),
+        (status = 429, body = Error), (status = 500, body = Error)))]
+pub async fn resend_invite(
+    _: FromWeb,
+    State(app): State<AppState>,
+    _: Admin,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let row = match WaitlistSignup::find(id).await {
+        Ok(Some(row)) => row,
+        Ok(None) => return reply(StatusCode::NOT_FOUND, "not_found"),
+        Err(e) => return internal(e, "waitlist resend"),
+    };
+    if row.approved_at.is_none() {
+        return reply(StatusCode::UNPROCESSABLE_ENTITY, "not_approved");
+    }
+    let caps = [(INVITE_BUCKET.to_owned(), INVITES_PER_DAY)];
+    let reserved = match daily_reserve(&app.db, &caps).await {
+        Ok(Some(ids)) => ids,
+        Ok(None) => return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+        Err(e) => return internal(e, "waitlist resend cap check"),
+    };
+    // A task of its own, so a browser that gives up waiting cannot stop the send between the
+    // mail and the time it is recorded.
+    let sending = crate::mail::Sending::begin();
+    let task = crate::http::task::spawn(async move {
+        let _sending = sending;
+        match send_invite(&app, &row.email).await {
+            Ok(()) => ("sent", mark_sent(id, row).await),
+            Err(e) => {
+                tracing::error!(error = %e, "waitlist invite resend not sent");
+                // A timeout may have gone through: its hit stays, as in a batch.
+                if !e.ends_with("timeout") {
+                    daily_refund(&app.db, &reserved).await;
+                }
+                ("failed", row)
+            }
+        }
+    });
+    match task.await {
+        Ok((mail, row)) => Json(Approval {
+            signup: row.into(),
+            mail: mail.into(),
+        })
+        .into_response(),
+        Err(e) => internal(e, "waitlist resend task"),
+    }
 }
 
 /// Verified signups an admin has not approved yet.
@@ -571,6 +651,8 @@ pub async fn invite(
         capped: 0,
         skipped: (ids.len() - rows.len()) as u32,
         unsure: 0,
+        failed_signups: Vec::new(),
+        unsure_signups: Vec::new(),
     };
     // A task of its own, so a browser that gives up waiting cannot stop the batch between a
     // claim and its mail.
@@ -618,12 +700,18 @@ pub async fn invite(
                 }
             }
             match send_invite(&app, &row.email).await {
-                Ok(()) => done.sent += 1,
+                Ok(()) => {
+                    mark_sent(row.id, row).await;
+                    done.sent += 1;
+                }
                 // The provider may have taken the mail before the timeout: keep the approval and
-                // the cap hit rather than risk a second mail. The admin tells them by hand.
+                // the cap hit rather than risk a second mail. `invite_sent_at` stays empty, so
+                // the page offers a resend, and the answer names the signup.
                 Err(e) if e.ends_with("timeout") => {
                     tracing::warn!(error = %e, "waitlist invite mail unconfirmed");
                     done.unsure += 1;
+                    let now = WaitlistSignup::find(row.id).await.ok().flatten();
+                    done.unsure_signups.push(now.unwrap_or(row).into());
                 }
                 Err(e) => {
                     tracing::error!(error = %e, "waitlist invite mail not sent");
@@ -637,6 +725,8 @@ pub async fn invite(
                         tracing::error!(error = %e, "waitlist invite unclaim failed");
                     }
                     done.failed += 1;
+                    // Named, so the page can offer to invite them again.
+                    done.failed_signups.push(row.into());
                 }
             }
         }
@@ -1730,6 +1820,7 @@ pub async fn storage_budget(
     admins,
     server_settings_list,
     approve,
+    resend_invite,
     invite,
     remove,
     take_down,
