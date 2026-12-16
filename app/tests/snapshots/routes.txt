@@ -79,6 +79,7 @@ GET /pictures/{name}
 GET /review-login/{token}
 GET /robots.txt
 GET /v1/admin/admins
+GET /v1/admin/failed-posts
 GET /v1/admin/overview
 GET /v1/admin/page-reports
 GET /v1/admin/server-settings

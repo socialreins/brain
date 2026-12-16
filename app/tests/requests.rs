@@ -56364,6 +56364,7 @@ mod admin_console {
             (Method::GET, "/v1/admin/overview".to_owned()),
             (Method::GET, "/v1/admin/users".to_owned()),
             (Method::GET, "/v1/admin/teams".to_owned()),
+            (Method::GET, "/v1/admin/failed-posts".to_owned()),
             (Method::GET, "/v1/admin/waitlist".to_owned()),
             (Method::POST, format!("/v1/admin/waitlist/{id}/approve")),
             (Method::DELETE, format!("/v1/admin/waitlist/{id}")),
@@ -56906,6 +56907,165 @@ mod admin_console {
             .req(Method::GET, "/v1/admin/teams?limit=500", &admin)
             .await;
         assert_eq!(error_of(&res), (422, "invalid_query".into()));
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn failed_posts_are_listed_across_teams_filtered_and_paged() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        let mut teams = Vec::new();
+        for name in ["Acme Rockets", "Beta Boats"] {
+            let cookie = c.sign_in(&unique_email()).await.unwrap();
+            let made = c
+                .req(Method::POST, "/v1/teams", &cookie)
+                .json(&json!({"name": name}))
+                .await;
+            assert_eq!(made.status_code(), 201);
+            teams.push(made.json::<Value>()["id"].as_str().unwrap().to_owned());
+        }
+        let (acme, beta) = (teams[0].clone(), teams[1].clone());
+        // Acme: an old failed Bluesky post (one account failed, one account since removed), a
+        // newer failed Mastodon post, a published and a scheduled one that must not show. Beta:
+        // the newest failure, on Bluesky, with no target at all (it failed before sending).
+        c.sql(&format!(
+            "INSERT INTO social_accounts (id, team_id, provider, external_id, handle, display_name, access_token) \
+             VALUES ('00000000-0000-0000-0000-0000000000a1', '{acme}', 'bluesky', 'ext1', 'acme.bsky.social', 'Acme', '\\x736563726574'), \
+               ('00000000-0000-0000-0000-0000000000a2', '{acme}', 'bluesky', 'ext2', 'second.bsky.social', 'Second', '\\x736563726574'); \
+             INSERT INTO posts (id, team_id, social_set_id, platform, status, scheduled_at, error, body, updated_at) \
+             SELECT p.id::uuid, s.team_id, s.id, p.platform, p.status, now() - p.age, p.error, 'private body', now() - p.age \
+             FROM social_sets s, (VALUES \
+               ('00000000-0000-0000-0000-0000000000b1', 'bluesky', 'failed', interval '3 hours', 'acme.bsky.social: the network refused the post'), \
+               ('00000000-0000-0000-0000-0000000000b2', 'mastodon', 'failed', interval '2 hours', 'The connection expired. Reconnect the account.'), \
+               ('00000000-0000-0000-0000-0000000000b3', 'bluesky', 'published', interval '1 hour', NULL), \
+               ('00000000-0000-0000-0000-0000000000b4', 'bluesky', 'scheduled', interval '-1 hour', NULL) \
+             ) AS p(id, platform, status, age, error) WHERE s.team_id = '{acme}'; \
+             INSERT INTO post_targets (id, post_id, social_account_id, status, error, created_at) VALUES \
+               (gen_random_uuid(), '00000000-0000-0000-0000-0000000000b1', '00000000-0000-0000-0000-0000000000a1', 'failed', 'the network refused the post', now() - interval '3 hours'), \
+               (gen_random_uuid(), '00000000-0000-0000-0000-0000000000b1', NULL, 'failed', 'The account was disconnected.', now() - interval '2 hours'), \
+               (gen_random_uuid(), '00000000-0000-0000-0000-0000000000b1', '00000000-0000-0000-0000-0000000000a2', 'published', NULL, now()); \
+             INSERT INTO posts (id, team_id, social_set_id, platform, status, scheduled_at, error, updated_at) \
+             SELECT '00000000-0000-0000-0000-0000000000c1', team_id, id, 'bluesky', 'failed', now() - interval '1 hour', \
+               'The team''s plan has ended.', now() - interval '1 hour' \
+             FROM social_sets WHERE team_id = '{beta}'"
+        ))
+        .await;
+
+        let all = c.get("/v1/admin/failed-posts", &admin).await;
+        assert_eq!(all["total"], 3);
+        let ids: Vec<&str> = all["posts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["id"].as_str().unwrap())
+            .collect();
+        // Newest failure first.
+        assert_eq!(
+            ids,
+            [
+                "00000000-0000-0000-0000-0000000000c1",
+                "00000000-0000-0000-0000-0000000000b2",
+                "00000000-0000-0000-0000-0000000000b1"
+            ]
+        );
+        let newest = &all["posts"][0];
+        assert_eq!(newest["team"], json!({"id": beta, "name": "Beta Boats"}));
+        assert_eq!(newest["platform"], "bluesky");
+        assert_eq!(newest["error"], "The team's plan has ended.");
+        assert_eq!(newest["accounts"], json!([]));
+        assert!(newest["scheduled_at"].is_string());
+        assert!(newest["failed_at"].is_string());
+        // The failed targets only, each with the reason its user sees; nothing else leaves:
+        // no post body, no token.
+        let old = &all["posts"][2];
+        assert_eq!(old["team"], json!({"id": acme, "name": "Acme Rockets"}));
+        assert_eq!(
+            old["accounts"],
+            json!([
+                {"social_account_id": "00000000-0000-0000-0000-0000000000a1", "provider": "bluesky",
+                 "handle": "acme.bsky.social", "display_name": "Acme",
+                 "error": "the network refused the post"},
+                {"social_account_id": null, "provider": null, "handle": null,
+                 "display_name": null, "error": "The account was disconnected."}
+            ])
+        );
+        let mut keys: Vec<&str> = old
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "accounts",
+                "error",
+                "failed_at",
+                "id",
+                "platform",
+                "scheduled_at",
+                "team"
+            ]
+        );
+        let raw = all.to_string();
+        assert!(!raw.contains("private body") && !raw.contains("secret"));
+
+        let by_team = c
+            .get(&format!("/v1/admin/failed-posts?team_id={acme}"), &admin)
+            .await;
+        assert_eq!(by_team["total"], 2);
+        assert_eq!(by_team["posts"].as_array().unwrap().len(), 2);
+        let by_network = c
+            .get("/v1/admin/failed-posts?platform=bluesky", &admin)
+            .await;
+        assert_eq!(by_network["total"], 2);
+        let both = c
+            .get(
+                &format!("/v1/admin/failed-posts?team_id={acme}&platform=mastodon"),
+                &admin,
+            )
+            .await;
+        assert_eq!(both["total"], 1);
+        assert_eq!(
+            both["posts"][0]["id"],
+            "00000000-0000-0000-0000-0000000000b2"
+        );
+        let none = c
+            .get("/v1/admin/failed-posts?platform=tiktok", &admin)
+            .await;
+        assert_eq!(none, json!({"total": 0, "posts": []}));
+
+        // A page keeps the whole total.
+        let page = c
+            .get("/v1/admin/failed-posts?limit=1&offset=1", &admin)
+            .await;
+        assert_eq!(page["total"], 3);
+        assert_eq!(page["posts"], json!([all["posts"][1]]));
+        let past = c.get("/v1/admin/failed-posts?offset=10", &admin).await;
+        assert_eq!(past, json!({"total": 3, "posts": []}));
+
+        for bad in [
+            "limit=0",
+            "limit=201",
+            "team_id=nope",
+            "offset=-1",
+            &format!("platform={}", "x".repeat(40)),
+        ] {
+            let res = c
+                .req(
+                    Method::GET,
+                    &format!("/v1/admin/failed-posts?{bad}"),
+                    &admin,
+                )
+                .await;
+            assert_eq!(error_of(&res), (422, "invalid_query".into()), "{bad}");
+        }
+        // A team that is not a site admin does not see another team's failures.
+        let member = c.sign_in(&unique_email()).await.unwrap();
+        let res = c.req(Method::GET, "/v1/admin/failed-posts", &member).await;
+        assert_eq!(error_of(&res), (403, "forbidden".into()));
         c.done().await;
     }
 

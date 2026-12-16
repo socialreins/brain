@@ -395,3 +395,49 @@ pub struct TeamStorage {
     /// 0 is unlimited.
     pub budget: i64,
 }
+
+/// The team a failed post belongs to.
+#[derive(Serialize, ToSchema)]
+pub struct FailedPostTeam {
+    pub id: Uuid,
+    pub name: String,
+}
+
+/// One account whose target of a failed post failed.
+#[derive(Serialize, serde::Deserialize, ToSchema)]
+pub struct FailedAccount {
+    /// `null` once the account was disconnected; then `provider`, `handle` and `display_name` are
+    /// `null` too.
+    pub social_account_id: Option<Uuid>,
+    pub provider: Option<String>,
+    pub handle: Option<String>,
+    pub display_name: Option<String>,
+    /// What the target failed with, as its team sees it on the post.
+    pub error: Option<String>,
+}
+
+/// A post that failed to publish, on any team. Never carries the post's text, media or a token.
+#[derive(Serialize, ToSchema)]
+pub struct FailedPost {
+    pub id: Uuid,
+    pub team: FailedPostTeam,
+    /// The network, e.g. `bluesky`.
+    pub platform: String,
+    pub scheduled_at: Option<DateTime<FixedOffset>>,
+    /// When the post last changed: it failed then.
+    pub failed_at: DateTime<FixedOffset>,
+    /// Why it failed, the text its team sees on the post (naming each account that failed); `null`
+    /// when none was recorded.
+    pub error: Option<String>,
+    /// The accounts whose target failed, oldest first; empty when the post failed before any was
+    /// tried.
+    pub accounts: Vec<FailedAccount>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct FailedPosts {
+    /// Every failed post that matches, whatever the page.
+    pub total: i64,
+    /// Newest failure first.
+    pub posts: Vec<FailedPost>,
+}

@@ -5,6 +5,7 @@ super::endpoints! {
     get "/v1/admin/overview", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::overview;
     get "/v1/admin/users", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::users;
     get "/v1/admin/teams", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::teams;
+    get "/v1/admin/failed-posts", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::failed_posts;
     get "/v1/admin/waitlist-invites", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::invite_preview;
     get "/v1/admin/page-reports", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::page_reports;
     get "/v1/admin/settings/signup", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::signup_settings;

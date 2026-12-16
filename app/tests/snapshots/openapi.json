@@ -340,6 +340,122 @@
         ]
       }
     },
+    "/admin/failed-posts": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Posts that failed to publish, on every team, newest failure first, with the reason their team\nsees. `team_id` and `platform` narrow it. Nothing from the post itself but its network, times\nand reason; no text, media or token.",
+        "operationId": "failed_posts",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "description": "Only this team's posts.",
+            "required": true,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "platform",
+            "in": "path",
+            "description": "Only this network's posts, e.g. `bluesky`: lowercase letters, at most 30. Blank means all.",
+            "required": true,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "path",
+            "description": "Rows per page, 1 to 200. 50 when absent.",
+            "required": true,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "offset",
+            "in": "path",
+            "description": "Rows to skip. 0 when absent.",
+            "required": true,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailedPosts"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/admin/overview": {
       "get": {
         "tags": [
@@ -24011,6 +24127,133 @@
             "type": "integer",
             "description": "Replies typed by hand.",
             "minimum": 0
+          }
+        }
+      },
+      "FailedAccount": {
+        "type": "object",
+        "description": "One account whose target of a failed post failed.",
+        "properties": {
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the target failed with, as its team sees it on the post."
+          },
+          "handle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "social_account_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "`null` once the account was disconnected; then `provider`, `handle` and `display_name` are\n`null` too."
+          }
+        }
+      },
+      "FailedPost": {
+        "type": "object",
+        "description": "A post that failed to publish, on any team. Never carries the post's text, media or a token.",
+        "required": [
+          "id",
+          "team",
+          "platform",
+          "failed_at",
+          "accounts"
+        ],
+        "properties": {
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FailedAccount"
+            },
+            "description": "The accounts whose target failed, oldest first; empty when the post failed before any was\ntried."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it failed, the text its team sees on the post (naming each account that failed); `null`\nwhen none was recorded."
+          },
+          "failed_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the post last changed: it failed then."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "platform": {
+            "type": "string",
+            "description": "The network, e.g. `bluesky`."
+          },
+          "scheduled_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "team": {
+            "$ref": "#/components/schemas/FailedPostTeam"
+          }
+        }
+      },
+      "FailedPostTeam": {
+        "type": "object",
+        "description": "The team a failed post belongs to.",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "FailedPosts": {
+        "type": "object",
+        "required": [
+          "total",
+          "posts"
+        ],
+        "properties": {
+          "posts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FailedPost"
+            },
+            "description": "Newest failure first."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Every failed post that matches, whatever the page."
           }
         }
       },

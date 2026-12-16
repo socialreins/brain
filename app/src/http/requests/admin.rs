@@ -13,6 +13,19 @@ pub struct ListQuery {
     pub offset: Option<u64>,
 }
 
+/// `GET /admin/failed-posts`.
+#[derive(Deserialize, IntoParams)]
+pub struct FailedPostsQuery {
+    /// Only this team's posts.
+    pub team_id: Option<Uuid>,
+    /// Only this network's posts, e.g. `bluesky`: lowercase letters, at most 30. Blank means all.
+    pub platform: Option<String>,
+    /// Rows per page, 1 to 200. 50 when absent.
+    pub limit: Option<u64>,
+    /// Rows to skip. 0 when absent.
+    pub offset: Option<u64>,
+}
+
 #[derive(Deserialize, IntoParams)]
 pub struct InviteQuery {
     /// How many to invite, 1 to 50.

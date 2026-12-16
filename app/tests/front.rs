@@ -199,6 +199,7 @@ const TABLE_ROUTES: &[(&str, &str)] = &[
     ("GET", "/v1/admin/overview"),
     ("GET", "/v1/admin/users"),
     ("GET", "/v1/admin/teams"),
+    ("GET", "/v1/admin/failed-posts"),
     ("GET", "/v1/admin/waitlist-invites"),
     ("GET", "/v1/admin/page-reports"),
     ("GET", "/v1/admin/settings/signup"),

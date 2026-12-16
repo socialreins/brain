@@ -22,16 +22,16 @@ use uuid::Uuid;
 use crate::http::handlers::auth::{internal, signup_rules, Body, CurrentUser, FromWeb};
 use crate::http::handlers::waitlist::{error, is_admin, like, Reply};
 use crate::http::requests::admin::{
-    CompPlan, DisableShortLink, HideWall, InviteBody, InviteQuery, ListQuery, NewAdmin, NewAppFlag,
-    NewCredits, NewServerSettings, NewSetupState, NewSignupSettings, NewSocialApp,
-    NewStorageBudget, TakeDown, TestMail,
+    CompPlan, DisableShortLink, FailedPostsQuery, HideWall, InviteBody, InviteQuery, ListQuery,
+    NewAdmin, NewAppFlag, NewCredits, NewServerSettings, NewSetupState, NewSignupSettings,
+    NewSocialApp, NewStorageBudget, TakeDown, TestMail,
 };
 use crate::http::resources::admin::{
     AccountTotals, AdminEntry, AdminList, AdminShortLink, AdminTeam, AdminTeams, AdminUser,
-    AdminUsers, AppExtra, AppFlag, Approval, CreditsGranted, ErrorTrackingChecked, InvitePreview,
-    Invited, Overview, PageReportRow, PageReports, Running, ServerSetting, ServerSettingGroup,
-    ServerSettings, SetupState, SignupSettings, SocialApp, StorageChecked, TeamStorage,
-    TestMailSent, WaitlistTotals,
+    AdminUsers, AppExtra, AppFlag, Approval, CreditsGranted, ErrorTrackingChecked, FailedPost,
+    FailedPostTeam, FailedPosts, InvitePreview, Invited, Overview, PageReportRow, PageReports,
+    Running, ServerSetting, ServerSettingGroup, ServerSettings, SetupState, SignupSettings,
+    SocialApp, StorageChecked, TeamStorage, TestMailSent, WaitlistTotals,
 };
 use crate::http::resources::waitlist::{AdminSignup, Error};
 use crate::services::admins::{RemoveError, Source};
@@ -310,6 +310,105 @@ pub async fn teams(
     match found.await {
         Ok(list) => Json(list).into_response(),
         Err(e) => internal(e, "admin teams"),
+    }
+}
+
+const FAILED_PLATFORM_CHARS: usize = 30;
+
+/// The team, network, limit and offset of a failed-posts query; `None` is a `422 invalid_query`.
+fn failed_page(
+    q: Result<Query<FailedPostsQuery>, QueryRejection>,
+) -> Option<(Option<Uuid>, Option<String>, i64, i64)> {
+    let Query(q) = q.ok()?;
+    let platform = q
+        .platform
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty());
+    if platform.is_some_and(|p| {
+        p.len() > FAILED_PLATFORM_CHARS || !p.bytes().all(|b| b.is_ascii_lowercase())
+    }) {
+        return None;
+    }
+    let limit = q.limit.unwrap_or(DEFAULT_LIMIT);
+    if !(1..=MAX_LIMIT).contains(&limit) {
+        return None;
+    }
+    let offset = i64::try_from(q.offset.unwrap_or(0)).ok()?;
+    Some((
+        q.team_id,
+        platform.map(str::to_owned),
+        limit.cast_signed(),
+        offset,
+    ))
+}
+
+const FAILED_WHERE: &str = "p.status = 'failed' AND ($1::uuid IS NULL OR p.team_id = $1) \
+    AND ($2::text IS NULL OR p.platform = $2)";
+
+// Only the failed targets' accounts are joined, never the post's body, media or any token.
+const FAILED_POSTS: &str =
+    "SELECT p.id, p.platform, p.scheduled_at, p.updated_at AS failed_at, p.error, \
+    t.id AS team_id, t.name AS team_name, \
+    COALESCE((SELECT jsonb_agg(jsonb_build_object('social_account_id', x.social_account_id, \
+        'provider', a.provider, 'handle', a.handle, 'display_name', a.display_name, \
+        'error', x.error) ORDER BY x.created_at, x.id) \
+      FROM post_targets x LEFT JOIN social_accounts a ON a.id = x.social_account_id \
+      WHERE x.post_id = p.id AND x.status = 'failed'), '[]') AS accounts \
+    FROM posts p JOIN teams t ON t.id = p.team_id WHERE {where} \
+    ORDER BY p.updated_at DESC, p.id DESC LIMIT $3 OFFSET $4";
+
+/// Posts that failed to publish, on every team, newest failure first, with the reason their team
+/// sees. `team_id` and `platform` narrow it. Nothing from the post itself but its network, times
+/// and reason; no text, media or token.
+#[utoipa::path(get, path = "/admin/failed-posts", tag = "admin", security(("session" = [])),
+    params(FailedPostsQuery),
+    responses((status = 200, body = FailedPosts), (status = 401, body = Error),
+        (status = 403, body = Error), (status = 422, body = Error), (status = 500, body = Error)))]
+pub async fn failed_posts(
+    State(app): State<AppState>,
+    _: Admin,
+    q: Result<Query<FailedPostsQuery>, QueryRejection>,
+) -> Response {
+    let Some((team, platform, limit, offset)) = failed_page(q) else {
+        return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
+    };
+    let found = async {
+        let (team, platform): (crate::database::Value, crate::database::Value) =
+            (team.into(), platform.into());
+        let count = format!("SELECT count(*) AS n FROM posts p WHERE {FAILED_WHERE}");
+        let counted = app
+            .db
+            .query_one_raw(stmt(&count, [team.clone(), platform.clone()]))
+            .await?;
+        let total = counted.map_or(Ok(0), |r| r.try_get("", "n"))?;
+        let values = [team, platform, limit.into(), offset.into()];
+        let sql = FAILED_POSTS.replace("{where}", FAILED_WHERE);
+        let rows = app.db.query_all_raw(stmt(&sql, values)).await?;
+        let posts = rows
+            .iter()
+            .map(|r| {
+                let accounts: serde_json::Value = r.try_get("", "accounts")?;
+                Ok(FailedPost {
+                    id: r.try_get("", "id")?,
+                    team: FailedPostTeam {
+                        id: r.try_get("", "team_id")?,
+                        name: r.try_get("", "team_name")?,
+                    },
+                    platform: r.try_get("", "platform")?,
+                    scheduled_at: r.try_get("", "scheduled_at")?,
+                    failed_at: r.try_get("", "failed_at")?,
+                    error: r.try_get("", "error")?,
+                    accounts: serde_json::from_value(accounts)
+                        .map_err(|e| DbErr::Custom(format!("accounts: {e}")))?,
+                })
+            })
+            .collect::<Result<_, DbErr>>()?;
+        Ok::<_, DbErr>(FailedPosts { total, posts })
+    };
+    match found.await {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => internal(e, "admin failed posts"),
     }
 }
 
@@ -1574,6 +1673,7 @@ pub async fn storage_budget(
     overview,
     users,
     teams,
+    failed_posts,
     invite_preview,
     page_reports,
     signup_settings,
