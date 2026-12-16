@@ -11,6 +11,7 @@ pub mod bluesky_actions;
 pub mod broadcasts;
 pub mod chat;
 pub mod connectors;
+pub mod diagnostics;
 pub mod dry_run;
 pub mod error_tracking;
 pub mod feeds;

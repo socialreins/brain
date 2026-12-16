@@ -56,7 +56,8 @@ pub enum Outcome {
     Sent(usize),
 }
 
-enum Backup {
+/// How the newest database backup stands (also read by the admin's diagnostics page).
+pub enum Backup {
     /// How old the newest dump is.
     Age(Duration),
     /// `backups/latest.json` was never written (no `db-backup` job here, as on most self-hosted
@@ -365,7 +366,7 @@ async fn stripe(app: &AppState) -> Option<Result<Vec<(String, String)>, String>>
     Some(Ok(lines))
 }
 
-async fn backup(app: &AppState, now: DateTime<Utc>) -> Backup {
+pub async fn backup(app: &AppState, now: DateTime<Utc>) -> Backup {
     let bytes = match app.media.read(BACKUP_KEY).await {
         Ok(bytes) => bytes,
         Err(object_store::Error::NotFound { .. }) => return Backup::NeverWritten,

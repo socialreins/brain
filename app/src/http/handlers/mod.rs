@@ -43,6 +43,7 @@ pub mod reply_learning;
 pub mod reply_setup;
 pub mod review;
 pub mod review_login;
+pub mod self_check;
 pub mod short_links;
 pub mod social_sets;
 pub mod stripe;

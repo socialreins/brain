@@ -56278,12 +56278,18 @@ mod admin_console {
         /// Uses a sign-in link for `email`: the `sr_session=...` cookie, or `None` when sign-up
         /// refuses the email.
         async fn sign_in(&self, email: &str) -> Option<String> {
+            self.sign_in_from(email, "http://localhost:8080").await
+        }
+
+        /// `sign_in` for a server whose `BRAIN_URL` is not the default: the sign-in form is
+        /// posted from that address.
+        async fn sign_in_from(&self, email: &str, origin: &str) -> Option<String> {
             let secret = auth::link(&self.db, email, Duration::minutes(15)).await;
             let b = token::new().into_bytes();
             let res = self
                 .s
                 .post("/auth/magic")
-                .add_header("origin", "http://localhost:8080")
+                .add_header("origin", origin.to_owned())
                 .add_header("x-forwarded-for", format!("10.{}.{}.{}", b[0], b[1], b[2]))
                 .form(&[("token", secret.as_str())])
                 .await;
@@ -59041,6 +59047,352 @@ mod admin_console {
             .await;
         assert_eq!(error_of(&res), (422, "google_drive_incomplete".into()));
         c.done().await;
+    }
+
+    /// The checks of a diagnostics report by id.
+    fn checks_of(report: &Value) -> std::collections::BTreeMap<String, Value> {
+        report["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| (c["id"].as_str().unwrap().to_owned(), c.clone()))
+            .collect()
+    }
+
+    const CHECK_IDS: [&str; 11] = [
+        "database",
+        "scheduler",
+        "mail",
+        "storage",
+        "urls",
+        "webhook",
+        "clock",
+        "version",
+        "restart",
+        "backup",
+        "config",
+    ];
+
+    fn diagnose(c: &Console, cookie: &str, origin: Value) -> TestRequest {
+        c.s.post("/v1/admin/diagnostics")
+            .add_header("origin", WEB)
+            .add_header("cookie", cookie.to_owned())
+            .json(&json!({ "origin": origin }))
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn the_diagnostics_are_for_an_admin_session_only() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        let user = c.sign_in(&unique_email()).await.unwrap();
+        let made = c
+            .req(Method::POST, "/v1/api-tokens", &admin)
+            .json(&json!({"name": "console"}))
+            .await;
+        let bearer = format!(
+            "Bearer {}",
+            made.json::<Value>()["secret"].as_str().unwrap()
+        );
+        let call = || c.s.post("/v1/admin/diagnostics").json(&json!({}));
+        assert_eq!(
+            error_of(&call().await),
+            (401, "unauthorized".into()),
+            "signed out"
+        );
+        let token = call().add_header("authorization", bearer.as_str()).await;
+        assert_eq!(error_of(&token), (401, "unauthorized".into()), "API token");
+        let other = call().add_header("cookie", user.as_str()).await;
+        assert_eq!(error_of(&other), (403, "forbidden".into()), "not an admin");
+        // A form post, the only thing another site can make a browser send, is not JSON.
+        let form =
+            c.s.post("/v1/admin/diagnostics")
+                .add_header("cookie", admin.clone())
+                .form(&[("origin", "https://evil.example")])
+                .await;
+        assert_eq!(form.status_code(), 415);
+        let ok =
+            c.s.post("/v1/admin/diagnostics")
+                .add_header("cookie", admin.clone())
+                .json(&json!({}))
+                .await;
+        ok.assert_status_ok();
+        assert_eq!(ok.header("cache-control"), "no-store");
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn a_default_install_reports_what_it_can_and_skips_the_rest() {
+        let c = console(|_| {}).await;
+        let admin = c.admin().await;
+        let res = diagnose(&c, &admin, json!(WEB)).await;
+        res.assert_status_ok();
+        let report = res.json::<Value>();
+        assert!(report["checked_at"].is_string());
+        let ids: Vec<_> = report["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(ids, CHECK_IDS);
+        let checks = checks_of(&report);
+        let status = |id: &str| checks[id]["status"].as_str().unwrap().to_owned();
+        assert_eq!(status("database"), "ok");
+        assert_eq!(
+            status("mail"),
+            "ok",
+            "the console's mail goes to a fake Resend"
+        );
+        assert_eq!(status("storage"), "ok");
+        assert!(checks["storage"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("disk"));
+        assert_eq!(status("restart"), "ok");
+        assert_eq!(status("version"), "ok");
+        assert_eq!(status("clock"), "ok", "{}", checks["clock"]["detail"]);
+        // Nobody wrote a backup record here, and BRAIN_URL is this machine: nothing to call.
+        assert_eq!(status("backup"), "skipped");
+        assert_eq!(status("webhook"), "skipped");
+        // Every line says what it is and, when it is not fine, what to do and where.
+        for (id, check) in &checks {
+            assert!(
+                check["label"].as_str().is_some_and(|l| !l.is_empty()),
+                "{id}"
+            );
+            assert!(
+                check["detail"].as_str().is_some_and(|d| !d.is_empty()),
+                "{id}"
+            );
+            if status(id) == "fail" || status(id) == "warn" {
+                assert!(
+                    check["fix"].is_string() && check["fix_link"].is_string(),
+                    "{id}"
+                );
+            }
+        }
+        // Without the browser's address the page still answers, and says it could not compare.
+        let blind = diagnose(&c, &admin, Value::Null).await;
+        blind.assert_status_ok();
+        let urls = checks_of(&blind.json::<Value>())["urls"].clone();
+        assert!(
+            urls["detail"].as_str().unwrap().contains("not sent"),
+            "{urls}"
+        );
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn each_failing_dependency_is_one_failed_line_and_no_secret_is_returned() {
+        use app::services::settings::S3Params;
+        let secret = "SECRETVALUE0123";
+        // A bucket nothing listens at, an address that never resolves, keys and a password in
+        // the settings: all of it must stay out of the answer.
+        let c = console(|config| {
+            config.brain_url = format!("https://brain.invalid/{secret}?k={secret}");
+            let params = S3Params {
+                bucket: "media".into(),
+                endpoint: "https://127.0.0.1:9".into(),
+                key_id: format!("AKIA{secret}"),
+                secret: format!("s3{secret}"),
+                region: "auto".into(),
+            };
+            config.media.store =
+                app::config::s3_store(&params, std::time::Duration::from_secs(2), Some(0)).unwrap();
+            config.media.dir = None;
+        })
+        .await;
+        let admin = c
+            .sign_in_from(ADMIN, "https://brain.invalid")
+            .await
+            .expect("the admin signs up");
+        // A loop that stopped an hour ago.
+        app::console::ticks::register(
+            "diagnostics test loop",
+            std::time::Duration::from_secs(60),
+            std::time::Duration::ZERO,
+            chrono::Utc::now() - Duration::hours(1),
+        );
+        // A saved key, and a saved bucket that the running server does not use yet.
+        save_settings(
+            &c,
+            &admin,
+            json!({"ai.anthropic_api_key": format!("sk-ant-{secret}-0123456789")}),
+        )
+        .await
+        .assert_status_ok();
+        save_settings(&c, &admin, bucket()).await.assert_status_ok();
+
+        let res = diagnose(&c, &admin, json!(WEB)).await;
+        res.assert_status_ok();
+        let text = res.text();
+        let mut hidden = vec![
+            secret.to_owned(),
+            "s3-secret-0123456789".to_owned(),
+            "AKIAEXAMPLE0000".to_owned(),
+        ];
+        hidden.extend(std::env::var("ENCRYPTION_KEY"));
+        hidden.extend(std::env::var("DATABASE_URL"));
+        for value in hidden.iter().filter(|v| !v.is_empty()) {
+            assert!(!text.contains(value.as_str()), "{value} is in the report");
+        }
+        let report = res.json::<Value>();
+        let checks = checks_of(&report);
+        let status = |id: &str| checks[id]["status"].as_str().unwrap().to_owned();
+        let detail = |id: &str| checks[id]["detail"].as_str().unwrap().to_owned();
+        // The checks that do not depend on the broken ones still answer.
+        assert_eq!(report["checks"].as_array().unwrap().len(), CHECK_IDS.len());
+        assert_eq!(status("database"), "ok");
+        assert_eq!(status("mail"), "ok");
+        assert_eq!(status("version"), "ok");
+        // And each broken one says what failed.
+        assert_eq!(status("storage"), "fail");
+        assert!(
+            detail("storage").contains("write a test file on the bucket"),
+            "{}",
+            detail("storage")
+        );
+        assert_eq!(status("webhook"), "warn", "{}", detail("webhook"));
+        assert!(detail("webhook").contains("https://brain.invalid"));
+        assert_eq!(status("scheduler"), "fail");
+        assert!(detail("scheduler").contains("diagnostics test loop"));
+        let stopped: Vec<_> = report["loops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|l| l["name"] == "diagnostics test loop")
+            .collect();
+        assert_eq!(stopped.len(), 1);
+        assert_eq!(stopped[0]["stale"], true);
+        assert_eq!(stopped[0]["last_tick_at"], Value::Null);
+        assert_eq!(stopped[0]["period_seconds"], 60);
+        assert_eq!(status("restart"), "warn");
+        assert!(
+            detail("restart").contains("Media storage"),
+            "{}",
+            detail("restart")
+        );
+        // The store cannot be read at all, so the backup record cannot either.
+        assert_eq!(status("backup"), "warn");
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn the_self_check_answers_only_a_fresh_value_sealed_with_the_servers_key() {
+        use app::services::diagnostics::{seal_self_check, SELF_CHECK_HEADER};
+        use socialreins_core::crypto::Cipher;
+        let c = console(|_| {}).await;
+        let key = std::env::var("ENCRYPTION_KEY").unwrap();
+        let cipher = Cipher::from_base64(&key).unwrap();
+        let other = Cipher::from_base64("MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI=").unwrap();
+        let post = || c.s.post("/webhooks/self-check");
+        let now = chrono::Utc::now().timestamp();
+        let sealed = seal_self_check(&cipher, now, "nonce-1");
+        let ok = post().add_header(SELF_CHECK_HEADER, sealed).await;
+        ok.assert_status_ok();
+        ok.assert_json(&json!({"ok": true, "echo": "nonce-1"}));
+        for (what, res) in [
+            ("no value", post().await),
+            (
+                "another key",
+                post()
+                    .add_header(SELF_CHECK_HEADER, seal_self_check(&other, now, "n"))
+                    .await,
+            ),
+            (
+                "an old value",
+                post()
+                    .add_header(SELF_CHECK_HEADER, seal_self_check(&cipher, now - 600, "n"))
+                    .await,
+            ),
+            (
+                "garbage",
+                post()
+                    .add_header(SELF_CHECK_HEADER, "not a sealed value")
+                    .await,
+            ),
+        ] {
+            assert_eq!(error_of(&res), (403, "forbidden".into()), "{what}");
+        }
+        c.done().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn the_public_address_call_reads_the_answer_the_clock_and_every_way_it_fails() {
+        use app::services::diagnostics::{call_public, SelfCall};
+        use axum::{http::StatusCode, response::Redirect, routing::post, Router};
+        use socialreins_core::crypto::Cipher;
+        let config = Config::from_env().unwrap();
+        let db = connect(&config).await.expect("database reachable");
+        let url = serve(app::bootstrap::front_blocking(
+            AppState::new(db, &config),
+            &config,
+        ))
+        .await;
+        let cipher = Cipher::from_base64(&std::env::var("ENCRYPTION_KEY").unwrap()).unwrap();
+        let wait = std::time::Duration::from_secs(5);
+
+        // This very server, over a real connection: it answers as itself and says what time it is.
+        match call_public(&url, &cipher, wait).await {
+            SelfCall::Answered(a) => {
+                let reading = a.reading.expect("a Date header comes with the answer");
+                assert!((reading.server - reading.ours).num_seconds().abs() <= 2);
+            }
+            other => panic!("{other:?}"),
+        }
+        // Another service at that address: not this server, whatever it says.
+        let bad_gateway = serve(Router::new().route(
+            "/webhooks/self-check",
+            post(|| async { StatusCode::BAD_GATEWAY }),
+        ))
+        .await;
+        assert_eq!(
+            call_public(&bad_gateway, &cipher, wait).await,
+            SelfCall::Wrong(502)
+        );
+        let liar = serve(Router::new().route(
+            "/webhooks/self-check",
+            post(|| async { axum::Json(json!({"ok": true, "echo": "not the nonce"})) }),
+        ))
+        .await;
+        assert_eq!(
+            call_public(&liar, &cipher, wait).await,
+            SelfCall::Wrong(200)
+        );
+        // A redirect is not followed (it could lead anywhere).
+        let moved = serve(Router::new().route(
+            "/webhooks/self-check",
+            post(|| async { Redirect::temporary("http://127.0.0.1:9/") }),
+        ))
+        .await;
+        assert_eq!(
+            call_public(&moved, &cipher, wait).await,
+            SelfCall::Wrong(307)
+        );
+        // Nothing listens: refused at once. A server too slow for the wait: a timeout.
+        assert_eq!(
+            call_public("http://127.0.0.1:9", &cipher, wait).await,
+            SelfCall::Unreachable
+        );
+        let slow = serve(Router::new().route(
+            "/webhooks/self-check",
+            post(|| async {
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                StatusCode::OK
+            }),
+        ))
+        .await;
+        let started = std::time::Instant::now();
+        assert_eq!(
+            call_public(&slow, &cipher, std::time::Duration::from_millis(300)).await,
+            SelfCall::Timeout
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
 
     #[tokio::test]

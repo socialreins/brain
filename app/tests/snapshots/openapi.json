@@ -340,6 +340,105 @@
         ]
       }
     },
+    "/admin/diagnostics": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "\"Check my setup\": runs every check now (the database, the scheduler's loops, mail, storage, the\npublic addresses, a signed call to the server's own public address, the clock, the version,\nsettings waiting for a restart, the newest backup) and answers a list of `{id, label, status,\ndetail, fix, fix_link}`, with `status` `ok`, `warn`, `fail` or `skipped`. The checks run in\nparallel, each with a time limit (the slowest is 10 seconds), and a check that fails or hangs\nis one failed line, never an error for the whole report. Nothing in it is a secret or an\nenvironment value. `origin` is the address the browser used, to compare with `WEB_URL`.",
+        "description": "It does not need a sign-in from the last 10 minutes and does not check the web app's\n`Origin` (`FromWeb`): it changes nothing (it writes and deletes one small test file), a page\nopened at a wrong address is the very case it reports, and a cross-site form cannot send the\nJSON it needs.",
+        "operationId": "diagnostics",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunDiagnostics"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Diagnostics"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/admin/failed-posts": {
       "get": {
         "tags": [
@@ -23876,6 +23975,34 @@
           }
         }
       },
+      "Diagnostics": {
+        "type": "object",
+        "description": "The answer to `POST /v1/admin/diagnostics`: every check, run just now.",
+        "required": [
+          "checked_at",
+          "checks",
+          "loops"
+        ],
+        "properties": {
+          "checked_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SetupCheck"
+            }
+          },
+          "loops": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LoopTick"
+            },
+            "description": "The scheduler's loops on the server that answered, in the order they started."
+          }
+        }
+      },
       "DisableShortLink": {
         "type": "object",
         "required": [
@@ -25783,6 +25910,38 @@
           "target": {
             "type": "string",
             "description": "What it acted on: a post or an account."
+          }
+        }
+      },
+      "LoopTick": {
+        "type": "object",
+        "description": "One loop of the scheduler and when it last finished a round.",
+        "required": [
+          "name",
+          "period_seconds",
+          "stale"
+        ],
+        "properties": {
+          "last_tick_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When a round last finished; `null` before the first."
+          },
+          "name": {
+            "type": "string"
+          },
+          "period_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How often it runs.",
+            "minimum": 0
+          },
+          "stale": {
+            "type": "boolean",
+            "description": "It has been silent for more than three periods and a minute."
           }
         }
       },
@@ -29957,6 +30116,18 @@
           }
         }
       },
+      "RunDiagnostics": {
+        "type": "object",
+        "properties": {
+          "origin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address the admin's browser used for the console (`window.location.origin`), so the\nreport can compare it with `WEB_URL` and `CORS_ORIGINS`. Anything that is not an http\nor https address, or is longer than 300 characters, is ignored."
+          }
+        }
+      },
       "RunPage": {
         "type": "object",
         "required": [
@@ -30402,6 +30573,57 @@
             "type": "boolean"
           }
         }
+      },
+      "SetupCheck": {
+        "type": "object",
+        "description": "One line of the \"Check my setup\" report. Never holds a secret or a full environment value.",
+        "required": [
+          "id",
+          "label",
+          "status",
+          "detail"
+        ],
+        "properties": {
+          "detail": {
+            "type": "string",
+            "description": "What was found, in a sentence or two."
+          },
+          "fix": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What to do about it; absent when there is nothing to do."
+          },
+          "fix_link": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A page of the web app that helps: an admin settings page or a docs page, as a path\n(`/admin/settings/email`)."
+          },
+          "id": {
+            "type": "string",
+            "description": "A stable name: `database`, `scheduler`, `mail`, `storage`, `urls`, `webhook`, `clock`,\n`version`, `restart`, `backup` or `config`."
+          },
+          "label": {
+            "type": "string",
+            "description": "What it checks, in a few words."
+          },
+          "status": {
+            "$ref": "#/components/schemas/SetupCheckStatus"
+          }
+        }
+      },
+      "SetupCheckStatus": {
+        "type": "string",
+        "description": "How a check of the diagnostics report came out.",
+        "enum": [
+          "ok",
+          "warn",
+          "fail",
+          "skipped"
+        ]
       },
       "SetupNeeded": {
         "type": "object",

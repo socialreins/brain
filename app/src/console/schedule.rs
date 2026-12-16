@@ -33,6 +33,7 @@ pub(crate) async fn every<S, F, Fut>(
     F: Fn(S) -> Fut,
     Fut: std::future::Future<Output = ()> + Send + 'static,
 {
+    super::ticks::register(name, period, delay, chrono::Utc::now());
     let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + delay, period);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut panics: u32 = 0;
@@ -47,7 +48,10 @@ pub(crate) async fn every<S, F, Fut>(
                 tracing::error!(job = name, error = %e, consecutive_panics = panics, "background round panicked");
                 tokio::time::sleep(backoff(period, panics)).await;
             }
-            _ => panics = 0,
+            _ => {
+                panics = 0;
+                super::ticks::finished(name, chrono::Utc::now());
+            }
         }
     }
 }
@@ -147,6 +151,34 @@ mod tests {
             "rounds after the panic did not run"
         );
         job.abort();
+    }
+
+    #[tokio::test]
+    async fn a_round_that_returns_ticks_and_one_that_panics_does_not() {
+        let ok = tokio::spawn(every(
+            "tick test ok",
+            (Duration::ZERO, 5 * MS),
+            (),
+            |()| async {},
+        ));
+        let bad = tokio::spawn(every(
+            "tick test panic",
+            (Duration::ZERO, 5 * MS),
+            (),
+            |()| async {
+                panic!("boom");
+            },
+        ));
+        tokio::time::sleep(150 * MS).await;
+        let rounds = super::super::ticks::rounds();
+        let named = |n: &str| rounds.iter().find(|r| r.name == n).unwrap().clone();
+        assert!(
+            named("tick test ok").last.is_some(),
+            "a returned round ticks"
+        );
+        assert_eq!(named("tick test panic").last, None, "a panic does not");
+        ok.abort();
+        bad.abort();
     }
 
     #[tokio::test]

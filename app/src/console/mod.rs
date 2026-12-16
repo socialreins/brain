@@ -2,3 +2,4 @@
 //! them in process (decision 0051).
 pub mod kernel;
 pub mod schedule;
+pub mod ticks;

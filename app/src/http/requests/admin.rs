@@ -126,6 +126,15 @@ pub struct TestMail {
 }
 
 #[derive(Deserialize, ToSchema)]
+pub struct RunDiagnostics {
+    /// The address the admin's browser used for the console (`window.location.origin`), so the
+    /// report can compare it with `WEB_URL` and `CORS_ORIGINS`. Anything that is not an http
+    /// or https address, or is longer than 300 characters, is ignored.
+    #[serde(default)]
+    pub origin: Option<String>,
+}
+
+#[derive(Deserialize, ToSchema)]
 pub struct NewStorageBudget {
     /// Bytes: 0 is unlimited for this team, and the most is 1 TiB (1099511627776). `null`
     /// clears the team's own budget, which returns it to `TEAM_STORAGE_BYTES`.

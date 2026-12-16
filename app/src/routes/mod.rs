@@ -45,6 +45,7 @@ pub mod reply_learning;
 pub mod reply_setup;
 pub mod review;
 pub mod review_login;
+pub mod self_check;
 pub mod short_links;
 pub mod social_sets;
 pub mod stripe;
@@ -113,6 +114,7 @@ pub fn register(route: &mut Router) {
     reply_setup::register(route);
     review::register(route);
     review_login::register(route);
+    self_check::register(route);
     short_links::register(route);
     social_sets::register(route);
     stripe::register(route);
@@ -182,6 +184,7 @@ pub fn all() -> Vec<(String, &'static str)> {
         reply_setup::all(),
         review::all(),
         review_login::all(),
+        self_check::all(),
         short_links::all(),
         social_sets::all(),
         stripe::all(),

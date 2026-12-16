@@ -212,6 +212,7 @@ POST /oauth/register
 POST /oauth/token
 POST /v1/account/export
 POST /v1/admin/admins
+POST /v1/admin/diagnostics
 POST /v1/admin/server-settings/email/test
 POST /v1/admin/server-settings/monitoring/test
 POST /v1/admin/server-settings/storage/test
@@ -306,6 +307,7 @@ POST /v1/waitlist
 POST /v1/waitlist/name
 POST /v1/waitlist/verify
 POST /webhooks/meta
+POST /webhooks/self-check
 POST /webhooks/stripe
 POST /webhooks/telegram/{account_id}
 POST /webhooks/threads

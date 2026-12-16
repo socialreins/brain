@@ -24,14 +24,14 @@ use crate::http::handlers::waitlist::{error, is_admin, like, Reply};
 use crate::http::requests::admin::{
     CompPlan, DisableShortLink, FailedPostsQuery, HideWall, InviteBody, InviteQuery, ListQuery,
     NewAdmin, NewAppFlag, NewCredits, NewServerSettings, NewSetupState, NewSignupSettings,
-    NewSocialApp, NewStorageBudget, TakeDown, TestMail,
+    NewSocialApp, NewStorageBudget, RunDiagnostics, TakeDown, TestMail,
 };
 use crate::http::resources::admin::{
     AccountTotals, AdminEntry, AdminList, AdminShortLink, AdminTeam, AdminTeams, AdminUser,
-    AdminUsers, AppExtra, AppFlag, Approval, CreditsGranted, ErrorTrackingChecked, FailedPost,
-    FailedPostTeam, FailedPosts, InvitePreview, Invited, Overview, PageReportRow, PageReports,
-    Running, ServerSetting, ServerSettingGroup, ServerSettings, SetupState, SignupSettings,
-    SocialApp, StorageChecked, TeamStorage, TestMailSent, WaitlistTotals,
+    AdminUsers, AppExtra, AppFlag, Approval, CreditsGranted, Diagnostics, ErrorTrackingChecked,
+    FailedPost, FailedPostTeam, FailedPosts, InvitePreview, Invited, Overview, PageReportRow,
+    PageReports, Running, ServerSetting, ServerSettingGroup, ServerSettings, SetupState,
+    SignupSettings, SocialApp, StorageChecked, TeamStorage, TestMailSent, WaitlistTotals,
 };
 use crate::http::resources::waitlist::{AdminSignup, Error};
 use crate::services::admins::{RemoveError, Source};
@@ -113,7 +113,7 @@ fn counts(row: &QueryResult, col: &str) -> Result<BTreeMap<String, i64>, DbErr> 
 }
 
 /// The release this server runs, and, only while the update check is on, the newest one found.
-async fn running(app: &AppState) -> Result<Running, DbErr> {
+pub(crate) async fn running(app: &AppState) -> Result<Running, DbErr> {
     let on = app.settings.update_check_on();
     let found = if on {
         crate::services::updates::stored(&app.db).await?
@@ -1600,6 +1600,41 @@ pub async fn test_error_tracking(
     }
 }
 
+/// "Check my setup": runs every check now (the database, the scheduler's loops, mail, storage, the
+/// public addresses, a signed call to the server's own public address, the clock, the version,
+/// settings waiting for a restart, the newest backup) and answers a list of `{id, label, status,
+/// detail, fix, fix_link}`, with `status` `ok`, `warn`, `fail` or `skipped`. The checks run in
+/// parallel, each with a time limit (the slowest is 10 seconds), and a check that fails or hangs
+/// is one failed line, never an error for the whole report. Nothing in it is a secret or an
+/// environment value. `origin` is the address the browser used, to compare with `WEB_URL`.
+///
+/// It does not need a sign-in from the last 10 minutes and does not check the web app's
+/// `Origin` (`FromWeb`): it changes nothing (it writes and deletes one small test file), a page
+/// opened at a wrong address is the very case it reports, and a cross-site form cannot send the
+/// JSON it needs.
+#[utoipa::path(post, path = "/admin/diagnostics", tag = "admin", security(("session" = [])),
+    request_body = RunDiagnostics,
+    responses((status = 200, body = Diagnostics), (status = 400, body = Error), (status = 401, body = Error),
+        (status = 403, body = Error), (status = 413, body = Error), (status = 415, body = Error),
+        (status = 422, body = Error), (status = 500, body = Error)))]
+pub async fn diagnostics(
+    State(app): State<AppState>,
+    _: Admin,
+    Body(body): Body<RunDiagnostics>,
+) -> Response {
+    // A database that is down must not stop the rest of the report: say what is known.
+    let running = running(&app).await.unwrap_or_else(|_| Running {
+        release: app.site.release.clone(),
+        commit: app.site.git_commit.clone(),
+        update_check: app.settings.update_check_on(),
+        latest: None,
+        latest_checked_at: None,
+        update_available: false,
+    });
+    let origin = body.origin.as_deref().filter(|o| o.len() <= 300);
+    no_store(Json(crate::services::diagnostics::run(&app, origin, running).await).into_response())
+}
+
 /// Sets a team's own upload storage budget, or clears it (`bytes: null`). Past the budget a new
 /// upload is refused (`413 storage_limit`); it never deletes what is stored. `422
 /// invalid_storage_budget` outside 0 to 1 TiB, `404` for an unknown team, and a sign-in from the
@@ -1702,6 +1737,7 @@ pub async fn storage_budget(
     send_test_mail,
     test_storage,
     test_error_tracking,
+    diagnostics,
     storage_budget
 ))]
 pub struct Doc;

@@ -441,3 +441,56 @@ pub struct FailedPosts {
     /// Newest failure first.
     pub posts: Vec<FailedPost>,
 }
+
+/// How a check of the diagnostics report came out.
+#[derive(Serialize, ToSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SetupCheckStatus {
+    /// Works.
+    Ok,
+    /// Works, but something should change soon, or the check could not be sure.
+    Warn,
+    /// Broken: a feature will not work until it is fixed.
+    Fail,
+    /// Not run: it does not apply here, or it needs something that was not available.
+    Skipped,
+}
+
+/// One line of the "Check my setup" report. Never holds a secret or a full environment value.
+#[derive(Serialize, ToSchema, Clone, Debug, PartialEq, Eq)]
+pub struct SetupCheck {
+    /// A stable name: `database`, `scheduler`, `mail`, `storage`, `urls`, `webhook`, `clock`,
+    /// `version`, `restart`, `backup` or `config`.
+    pub id: String,
+    /// What it checks, in a few words.
+    pub label: String,
+    pub status: SetupCheckStatus,
+    /// What was found, in a sentence or two.
+    pub detail: String,
+    /// What to do about it; absent when there is nothing to do.
+    pub fix: Option<String>,
+    /// A page of the web app that helps: an admin settings page or a docs page, as a path
+    /// (`/admin/settings/email`).
+    pub fix_link: Option<String>,
+}
+
+/// One loop of the scheduler and when it last finished a round.
+#[derive(Serialize, ToSchema, Clone, Debug, PartialEq, Eq)]
+pub struct LoopTick {
+    pub name: String,
+    /// How often it runs.
+    pub period_seconds: u64,
+    /// When a round last finished; `null` before the first.
+    pub last_tick_at: Option<DateTime<FixedOffset>>,
+    /// It has been silent for more than three periods and a minute.
+    pub stale: bool,
+}
+
+/// The answer to `POST /v1/admin/diagnostics`: every check, run just now.
+#[derive(Serialize, ToSchema)]
+pub struct Diagnostics {
+    pub checked_at: DateTime<FixedOffset>,
+    pub checks: Vec<SetupCheck>,
+    /// The scheduler's loops on the server that answered, in the order they started.
+    pub loops: Vec<LoopTick>,
+}
