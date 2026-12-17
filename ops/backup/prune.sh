@@ -18,6 +18,6 @@ while read -r key; do
   last_day=$d last_week=$week
   if ((age >= 30 * 86400)); then echo "$key"
   elif ((age >= 14 * 86400 && !first_of_week)); then echo "$key"
-  elif ((age >= 2 * 86400 && !first_of_day)); then echo "$key"
+  elif ((age >= 4 * 86400 && !first_of_day)); then echo "$key"
   fi
 done < <(sort)
