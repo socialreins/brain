@@ -91,11 +91,16 @@ jobs:
       - name: Run the suite under coverage
         run: |
           source <(cargo llvm-cov show-env --sh)
-          cargo llvm-cov clean --workspace
+          cargo llvm-cov show-env --sh | cut -d= -f1
+          echo "target: $CARGO_TARGET_DIR / $CARGO_LLVM_COV_TARGET_DIR"
+          # Profiles left in a restored cache would count as coverage.
+          find . -name '*.profraw' -not -path './.git/*' -delete
           .github/scripts/test-shards.sh 4
       # The report covers the whole workspace (the controllers live in `app`), not only the package that ran.
       - name: Write the report
-        run: cargo llvm-cov report --workspace --json --summary-only --output-path coverage.json
+        run: |
+          source <(cargo llvm-cov show-env --sh)
+          cargo llvm-cov report --workspace --json --summary-only --output-path coverage.json
       # The floors live in .github/coverage-floor.json: one per part (the workspace, and each area once it
       # has moved). The job fails when a part is below its floor and prints every part.
       # Raise a floor in the PR that earns it; never lower one without saying why in the PR.
