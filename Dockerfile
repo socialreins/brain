@@ -27,7 +27,8 @@ USER brain
 ARG GIT_COMMIT
 # The release tag /version reports (vX.Y.Z in a release image, empty otherwise, which reports dev).
 ARG APP_VERSION
-# Post media lives here only while a post publishes; mount a volume to keep it across restarts.
+# Post media and uploads live here: uploads stay while a draft, scheduled or queued post names them,
+# so mount a volume to keep them across restarts and upgrades.
 ENV PORT=8080 GIT_COMMIT=$GIT_COMMIT APP_VERSION=$APP_VERSION MEDIA_DIR=/var/lib/brain/media
 EXPOSE 8080
 CMD ["brain-laravel"]
