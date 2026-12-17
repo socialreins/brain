@@ -35,6 +35,15 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
+  # The rule that decides which database backups are deleted (ops/backup/prune.sh). A wrong rule silently
+  # deletes the one backup somebody needs. Needs GNU date, which ubuntu-latest has; no Rust, no database.
+  backup-prune:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: bash ops/backup/prune_test.sh
+
   test:
     needs: lint
     runs-on: ubuntu-latest
