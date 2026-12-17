@@ -47,7 +47,7 @@ const ADMIN_LIST_LIMIT: u64 = 1000;
 /// The most rows one page may ask for with `?limit=`.
 const ADMIN_PAGE_MAX: u64 = 200;
 
-// Brain's JSON answers live in `http::reply` (decision 0051); the controllers not moved yet reach them from here.
+// Brain's JSON answers live in `http::reply`; the controllers not moved yet reach them from here.
 pub(crate) use crate::http::reply::{error, rejected, Reply};
 
 /// `200 {"status":"ok","name_token":...}` for a new email and a known one alike. A new or unverified email gets a

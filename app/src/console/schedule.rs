@@ -1,5 +1,5 @@
 //! The scheduler's runner: a round runs now and then every period, each as a task of its own
-//! inside the application's scope (decision 0051). What runs is listed in `console::kernel`; each
+//! inside the application's scope. What runs is listed in `console::kernel`; each
 //! round is a module of `jobs::scheduled`. Several replicas run the same rounds: each round
 //! takes its own advisory lock or claims its rows, so one of them does the work.
 use std::time::Duration;

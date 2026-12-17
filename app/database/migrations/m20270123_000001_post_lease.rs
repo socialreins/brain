@@ -1,7 +1,7 @@
 use laravel::db::Transaction;
 
 use crate::database::migrations::Unprepared as _;
-// A live process's hold on a team's publishing place (decision 0009). `claim` sets it to two
+// A live process's hold on a team's publishing place. `claim` sets it to two
 // minutes ahead and the process running the post renews it every 30 seconds, so a team's cap
 // holds across replicas and a crashed process's places free once the lease runs out. The partial
 // index serves the count of a team's live leases (`publish::claim`).

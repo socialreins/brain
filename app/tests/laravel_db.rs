@@ -1,4 +1,4 @@
-//! The Laravel connection (`config::database`, decision 0051): the same database as the old
+//! The Laravel connection (`config::database`): the same database as the old
 //! pool with the same session settings, a pool of its own size, and a model reading through it.
 //! Needs `DATABASE_URL` like the request tests.
 use app::{bootstrap, config::Config, connect_when_ready, state::AppState};

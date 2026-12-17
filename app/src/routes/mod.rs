@@ -1,4 +1,4 @@
-//! Routes in Laravel's layout (decision 0051): one file per area, each listing its paths with the
+//! Routes in Laravel's layout: one file per area, each listing its paths with the
 //! handler, the body limit and the flow (`/v1` or plain) of every route. `register` gives them to the
 //! Laravel router, `all` lists them for the router in front of it (`bootstrap::compose`: a path with
 //! another method is a bare 405, a path with none a bare 404) and for the route snapshot.

@@ -1,4 +1,4 @@
-//! Where a sent reply came from (decision 0037 in ArchBoss, step 1): every reply that goes out
+//! Where a sent reply came from: every reply that goes out
 //! through the inbox is tagged `manual`, `ai`, `ai_edited` or `automation` when it is sent, from
 //! the suggestion sets brain kept and never from the client's word alone; every set shown is
 //! kept with the Regenerate note that produced it; a team that turned learning off keeps

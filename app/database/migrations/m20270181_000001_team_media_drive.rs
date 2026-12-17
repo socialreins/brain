@@ -1,7 +1,7 @@
 use laravel::db::Transaction;
 
 use crate::database::migrations::Unprepared as _;
-// Google Drive for media (decision 0047 in ArchBoss): one row a team. `enabled` is the team's
+// Google Drive for media: one row a team. `enabled` is the team's
 // switch (off until an owner or admin turns it on). The connection is one Google account of the
 // team: `connection_id` names it in the references posts hold (stable while the same Google account
 // reconnects, new for another account, null once disconnected), the refresh token is sealed

@@ -1,4 +1,4 @@
-//! A team's AI settings (decision 0024 in ArchBoss): the source of every AI call (`off` until
+//! A team's AI settings: the source of every AI call (`off` until
 //! the team turns it on, `ours` for our key, `own` for the team's key, see `ai_key`), the team's
 //! tone, and the features. The first feature is Comment replies: `suggest` gives a member 3 to 5
 //! reply suggestions for one comment, mention or DM (`POST /v1/inbox-items/{id}/suggestions`),
@@ -782,7 +782,7 @@ async fn examples_of(
 /// Keeps the suggestions shown for `item`, so the reply a person sends next can be learned
 /// from (`learn_sent`). Rows of the team never answered in 7 days go. Every set shown is also
 /// kept as its own `ai_reply_suggestion_sets` row with the Regenerate note (`feedback`) that
-/// produced it (decision 0037), so a later run can tell the picked suggestion from the ones
+/// produced it, so a later run can tell the picked suggestion from the ones
 /// passed over; the answer is that row's id. Both writes are one transaction.
 async fn shown(
     db: &crate::database::DatabaseConnection,
@@ -851,9 +851,9 @@ async fn shown(
 /// The most sets of one item `origin_of` reads, newest first.
 const ORIGIN_SETS: i64 = 50;
 
-/// Where the reply `text` a person is about to send to `item` came from (decision 0037 in
-/// ArchBoss), decided by brain from the suggestion sets kept for the item. `claim` is the
-/// client's hint, `(set_id, index)`: the suggestion the person started from, in the named set
+/// Where the reply `text` a person is about to send to `item` came from, decided by brain
+/// from the suggestion sets kept for the item. `claim` is the client's hint, `(set_id, index)`:
+/// the suggestion the person started from, in the named set
 /// or, without one, the item's newest. It only says where to look and is never believed:
 ///
 /// - `text` equal to a kept suggestion of the item (the claimed one first, then any other,

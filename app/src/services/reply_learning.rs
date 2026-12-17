@@ -1,4 +1,4 @@
-//! The learning run for AI replies (decision 0037 in ArchBoss, step 3), with no database: the
+//! The learning run for AI replies, with no database: the
 //! evidence a run reads (`Evidence`), the prompt it sends (`prompt`), how the model's answer
 //! is read (`parse`) and turned into changes to a level's learned lines (`decide`), the check
 //! every learned line passes (`line_ok`) and what a run costs (`cost`).

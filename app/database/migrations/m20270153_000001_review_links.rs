@@ -1,7 +1,7 @@
 use laravel::db::Transaction;
 
 use crate::database::migrations::Unprepared as _;
-// Client review links (decision 0032): a link a team shares with a client who has no account.
+// Client review links: a link a team shares with a client who has no account.
 // Only the SHA-256 of the 256-bit token is kept. A link names its posts (`review_items`) and
 // the client's answers are an append-only log (`review_decisions`) with the link and a
 // fingerprint of the post as the client saw it, so an answer to a post that was edited since no

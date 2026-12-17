@@ -1,4 +1,4 @@
-//! The scheduler's rounds (decision 0051, stage 4): each one runs once, in the application, on a
+//! The scheduler's rounds: each one runs once, in the application, on a
 //! database with nothing in it, and finishes without a panic or a hang. An empty database means no
 //! account to refresh and no mail to send, so no round reaches a provider. What each round does with
 //! rows is tested where its service is. Needs `DATABASE_URL`, and a user that can create databases.

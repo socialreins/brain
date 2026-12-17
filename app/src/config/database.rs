@@ -1,4 +1,4 @@
-//! The Laravel connection to Postgres (decision 0051): the one models and `db::query!` use. It
+//! The Laravel connection to Postgres: the one models and `db::query!` use. It
 //! reads the same `DATABASE_URL` as the old pool and gives its connections the same session
 //! settings and the same five seconds to get one. Its own pool is small (`DB_MAX_CONNECTIONS`,
 //! default 5): tables move from the old pool to it one at a time.

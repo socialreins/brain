@@ -58,7 +58,7 @@ async fn held(app: &AppState, team: Uuid) -> Result<Option<(String, Option<Strin
 }
 
 /// The key of the person who would get a trial, when they have not had one: `Some` means the
-/// trial is on offer. Trials are per person (decision 0015), so a new team does not start another.
+/// trial is on offer. Trials are per person, so a new team does not start another.
 pub(crate) async fn trial_offer(app: &AppState, email: &str) -> Result<Option<String>, DbErr> {
     let Some(key) = socialreins_core::email::person_key(email) else {
         return Ok(None);
@@ -180,7 +180,7 @@ pub async fn checkout(
         ("client_reference_id".to_owned(), team.clone()),
         ("subscription_data[metadata][team_id]".to_owned(), team),
         ("allow_promotion_codes".to_owned(), "true".to_owned()),
-        // USD only (decision 0006): the price matches the pricing page, no conversion fee.
+        // USD only: the price matches the pricing page, no conversion fee.
         ("adaptive_pricing[enabled]".to_owned(), "false".to_owned()),
         (
             "success_url".to_owned(),

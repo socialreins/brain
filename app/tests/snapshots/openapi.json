@@ -6307,7 +6307,7 @@
         "tags": [
           "connections"
         ],
-        "summary": "Switches the Inbox on or off for a Telegram chat (decision 0045 in ArchBoss). On, Telegram is\npointed at brain's webhook (`setWebhook`; a bot has one webhook, so another chat of the same\nbot is looked after by the same call) and what people write to the bot, and comments in the\nchannel's discussion group, arrive from then on: Telegram keeps no history, so nothing older\nis read. Off, Telegram is told to stop (`deleteWebhook`) unless another chat of the team's\nbot still has its inbox on. Owners and admins; off for a new chat. `422\ninbox_needs_public_address` when `BRAIN_URL` is not a public `https` address (a private\nself-host still publishes); `invalid_token` when Telegram no longer knows the bot;\n`404` for an account that is not a Telegram chat of the team.",
+        "summary": "Switches the Inbox on or off for a Telegram chat. On, Telegram is\npointed at brain's webhook (`setWebhook`; a bot has one webhook, so another chat of the same\nbot is looked after by the same call) and what people write to the bot, and comments in the\nchannel's discussion group, arrive from then on: Telegram keeps no history, so nothing older\nis read. Off, Telegram is told to stop (`deleteWebhook`) unless another chat of the team's\nbot still has its inbox on. Owners and admins; off for a new chat. `422\ninbox_needs_public_address` when `BRAIN_URL` is not a public `https` address (a private\nself-host still publishes); `invalid_token` when Telegram no longer knows the bot;\n`404` for an account that is not a Telegram chat of the team.",
         "operationId": "set_inbox",
         "parameters": [
           {
@@ -27976,7 +27976,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/ClientReview",
-                "description": "What the client said on a review link (decision 0032), while it still matches the post:\n`null` when no link was answered or the post was edited since. Advice, not an approval."
+                "description": "What the client said on a review link, while it still matches the post:\n`null` when no link was answered or the post was edited since. Advice, not an approval."
               },
               {
                 "type": "null"

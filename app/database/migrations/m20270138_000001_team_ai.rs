@@ -1,7 +1,7 @@
 use laravel::db::Transaction;
 
 use crate::database::migrations::Unprepared as _;
-// A team's AI settings (decision 0024 in ArchBoss): where AI calls go (`off`, `ours` or `own`),
+// A team's AI settings: where AI calls go (`off`, `ours` or `own`),
 // the team's tone, and the Comment replies feature (`off`, `suggest` or `auto`, the automation
 // `auto` runs as). A team's own key may name an Anthropic- or OpenAI-compatible endpoint and a
 // model. Add only: an old brain ignores all of it. Teams that already use AI keep it: a team

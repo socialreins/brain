@@ -1,7 +1,7 @@
 use laravel::db::Transaction;
 
 use crate::database::migrations::Unprepared as _;
-// Files uploaded from the user's device for posts (decision 0008, Harun 2026-11-23). The file
+// Files uploaded from the user's device for posts. The file
 // is in the media store under `storage_key` (`uploads/<team>/<id>`); a post names it by its
 // brain link (`url`). A row is written `pending`, its size the most the file may take, before
 // the file streams in, so uploads in progress count against the team's quota. The hourly sweep

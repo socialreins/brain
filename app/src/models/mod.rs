@@ -1,6 +1,6 @@
 //! Tables as models. `api_token`, `automation`, `automation_run`, `feed`, `feed_item`, `inbox`, `inbox_item`, `inbox_reaction`, `inbox_reply`, `magic_link`, `media_library_item`, `newsletter_subscriber`, `passkey_challenge`, `post`, `post_list`, `post_metric`, `post_page`, `post_target`, `queue_schedule`, `session`, `snippet`, `social_account`, `social_set`, `stored_passkey`, `task`, `team`, `team_invitation`, `team_user`, `testimonial`, `user` and `waitlist_signup` are Laravel models
 //! (`#[model]`, on the connection of `config::database`); the other modules are SeaORM entities that
-//! move one table at a time (decision 0051). A Laravel model is used from a handler (which runs in the
+//! move one table at a time. A Laravel model is used from a handler (which runs in the
 //! application's context) or from work run with `AppState::within`, such as a scheduler round.
 use chrono::{DateTime, FixedOffset};
 use laravel::time::Timestamp;

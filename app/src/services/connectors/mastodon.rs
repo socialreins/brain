@@ -1,4 +1,4 @@
-//! Mastodon (an account on any server, decision 0035 in ArchBoss): the server check
+//! Mastodon (an account on any server): the server check
 //! (`/api/v2/instance`), registering SocialReins as an app on a server, the OAuth code swap with
 //! PKCE, the account, and posting a status with up to 4 images or one video, or deleting one.
 //!

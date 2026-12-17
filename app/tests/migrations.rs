@@ -1,4 +1,4 @@
-//! The migrations (decision 0051, stage 6): every file of `database/migrations` runs once, in
+//! The migrations: every file of `database/migrations` runs once, in
 //! name order, on a database of its own, and a database the first runner (SeaORM) built is taken
 //! over by name without running or changing anything. Needs `DATABASE_URL`, and a user that can
 //! create databases, like the request tests.

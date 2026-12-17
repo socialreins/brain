@@ -1,5 +1,5 @@
 //! Self-serve data export and account deletion for the signed-in user (session cookie only,
-//! never an API token). Decision 0019.
+//! never an API token).
 //!
 //! `POST /v1/account/export` streams one JSON file of the user's own data, one page of rows at a
 //! time (`PAGE`), so memory stays at one page whatever the size; a database error ends the body

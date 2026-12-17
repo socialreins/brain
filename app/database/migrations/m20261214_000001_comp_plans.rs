@@ -3,7 +3,7 @@ use laravel::db::Transaction;
 use crate::database::migrations::Unprepared as _;
 // Every team that exists before billing is switched on keeps everything: a comped Scheduler and
 // Automation plan (`provider = 'comp'`, no Stripe, no end), so turning `BILLING_ENABLED` on locks
-// nobody out (decision 0006, Harun 2026-11-23). A team with no row, or with only an ended one,
+// nobody out. A team with no row, or with only an ended one,
 // gets it; a live plan (paid or trial) is left alone. Teams made later get one from an admin
 // (`PUT /v1/admin/teams/{id}/plan`).
 const UP: &str = r#"

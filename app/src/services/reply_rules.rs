@@ -1,4 +1,4 @@
-//! A team's own instructions and rules for AI replies (decision 0037 in ArchBoss, step 2), with
+//! A team's own instructions and rules for AI replies, with
 //! no database: what a level saved (`Saved`), how the team's and a set's are combined
 //! (`combine`), the block the prompt carries (`Layer::block`), the checks a program can run on
 //! an answer (`Check`) and the rule wordings recognised as one (`recognise`).
@@ -329,7 +329,7 @@ pub struct LeftOut {
     pub rule: String,
 }
 
-/// The languages a team's replies may be in (decision 0040): a primary one, which a reply
+/// The languages a team's replies may be in: a primary one, which a reply
 /// falls back to, and any number of others. Codes are those of `automations::LANGUAGES`; an
 /// empty `primary` is English, the default.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

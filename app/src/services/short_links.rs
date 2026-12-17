@@ -1,4 +1,4 @@
-//! Short links with click counts (decision 0038 in ArchBoss; `socialreins_core::short` does the
+//! Short links with click counts (`socialreins_core::short` does the
 //! rewriting). A team has a switch (`teams.short_links`, off by default) and every post carries
 //! its own setting, settled when it is saved (`posts.short_links`; null is off), so a team that
 //! turns the switch on never changes a post it already made. At publish time, after the UTM

@@ -1309,9 +1309,9 @@ mod auth {
         };
         let named = unique_email();
         let secret = token::new();
-        sql::magic_link(&db, &secret, &named, Some("Harun R. Rayhan"), 15 * 60).await;
+        sql::magic_link(&db, &secret, &named, Some("Alex R. Rivera"), 15 * 60).await;
         assert!(open(&s, &secret).await.1.is_some());
-        assert_eq!(team_of(named).await, "Harun");
+        assert_eq!(team_of(named).await, "Alex");
 
         let blank = unique_email();
         db.execute_unprepared(&format!(
@@ -1491,7 +1491,7 @@ mod auth {
         let domain = format!("{}.test", uuid::Uuid::now_v7().simple());
         let listed = format!("{}@{domain}", uuid::Uuid::now_v7());
         let (s, db) =
-            server_where(|c| c.signup_domains = vec!["harun.dev".into(), listed.clone()]).await;
+            server_where(|c| c.signup_domains = vec!["example.org".into(), listed.clone()]).await;
         let other = format!("{}@{domain}", uuid::Uuid::now_v7());
         let (to, cookie) = open(&s, &link(&db, &other, Duration::minutes(15)).await).await;
         assert!(to.ends_with("/login?error=registration_disabled"));
@@ -11390,7 +11390,7 @@ mod teams {
                 }
 
                 /// One team, two replicas claiming at once, hold `TEAM_AT_ONCE` of its posts
-                /// between them, never one each (decision 0009).
+                /// between them, never one each.
                 #[tokio::test]
                 #[serial]
                 async fn two_processes_hold_one_teams_places_together() {
@@ -12218,7 +12218,7 @@ mod teams {
                 }
 
                 /// A store or a media host that fails for a moment sent nothing, so the target
-                /// goes out again by itself, once (decision 0008).
+                /// goes out again by itself, once.
                 #[tokio::test]
                 #[serial]
                 async fn a_media_host_that_fails_for_a_moment_is_retried_once() {
@@ -53796,7 +53796,7 @@ mod teams {
             assert_eq!(plan_of(&s, &owner).await["status"], "canceled");
         }
 
-        /// One trial for a person (decision 0015): a trial that began in one team is not offered
+        /// One trial for a person: a trial that began in one team is not offered
         /// again in a new team of the same person, not even under another `+tag`.
         #[tokio::test]
         #[serial]
@@ -54178,7 +54178,7 @@ mod teams {
         }
     }
 
-    /// Self-serve export and deletion (`http::handlers::account`, decision 0019).
+    /// Self-serve export and deletion (`http::handlers::account`).
     mod account_api {
         use super::*;
         use app::database::{ConnectionTrait, DbBackend, Statement, Value as DbValue};

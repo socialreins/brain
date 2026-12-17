@@ -1,4 +1,4 @@
-//! Files that stay at their source (decision 0047): Google Drive read with `Range` at publish time
+//! Files that stay at their source: Google Drive read with `Range` at publish time
 //! through `Blob::Remote`, facts read when a post is saved, and the short-lived address for the
 //! networks that fetch media themselves. Everything talks to a mock Drive and a mock token
 //! endpoint on loopback: no real Google. The ingest and address tests need `DATABASE_URL` like

@@ -1,4 +1,4 @@
-//! What the scheduler runs (decision 0051): every round of `jobs::scheduled`, in the order they
+//! What the scheduler runs: every round of `jobs::scheduled`, in the order they
 //! start. The first starts at once and each next one 2 seconds after the one before, so the minute
 //! rounds do not all take a database connection in the same second.
 use crate::console::schedule::Schedule;

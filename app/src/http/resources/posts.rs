@@ -85,7 +85,7 @@ pub struct Post {
     pub lists: Vec<ListRef>,
     /// The team's labels on the post, by name (`GET /labels`).
     pub labels: Vec<Label>,
-    /// What the client said on a review link (decision 0032), while it still matches the post:
+    /// What the client said on a review link, while it still matches the post:
     /// `null` when no link was answered or the post was edited since. Advice, not an approval.
     pub client_review: Option<crate::http::resources::review::ClientReview>,
     /// Why a `draft`, `scheduled` or `queued` post would fail to send its video from Google

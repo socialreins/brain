@@ -195,7 +195,7 @@ pub(crate) async fn ensure_team(app: &AppState, user_id: Uuid) -> Result<(), DbE
             .count()
             .await?;
         if teams == 0 {
-            // The first word of the name ("Harun R. Rayhan" gives "Harun"), else the email's local part.
+            // The first word of the name ("Alex R. Rivera" gives "Alex"), else the email's local part.
             let first = (user_name.split_whitespace().next())
                 .filter(|w| w.chars().any(char::is_alphanumeric));
             let name: String = first

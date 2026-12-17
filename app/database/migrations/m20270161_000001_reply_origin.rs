@@ -1,7 +1,7 @@
 use laravel::db::Transaction;
 
 use crate::database::migrations::Unprepared as _;
-// Reply origin and kept suggestions (decision 0037 in ArchBoss, step 1).
+// Reply origin and kept suggestions.
 //
 // `ai_reply_suggestion_sets` keeps every set of suggestions shown for an item, one row a
 // request, with the Regenerate note that produced it (`ai_reply_examples` holds only the last

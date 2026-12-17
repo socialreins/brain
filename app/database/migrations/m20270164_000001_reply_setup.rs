@@ -1,8 +1,7 @@
 use laravel::db::Transaction;
 
 use crate::database::migrations::Unprepared as _;
-// A team's own instructions and rules for AI replies, per team and per set (decision 0037 in
-// ArchBoss, step 2).
+// A team's own instructions and rules for AI replies, per team and per set.
 //
 // `ai_reply_layers` holds one row a level: the team's (`social_set_id` NULL) and one for each
 // set that has its own. `instructions` is free text; NULL on the team's row means "never

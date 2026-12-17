@@ -1,4 +1,4 @@
-//! Connect a Telegram channel or group with the team's own bot (decision 0036 in ArchBoss):
+//! Connect a Telegram channel or group with the team's own bot:
 //! `POST /connections/telegram` takes the bot's token and the chat, checks both with the Bot API
 //! (`connectors::telegram::Telegram::connect`) and saves the chat as a `telegram` account in the
 //! team's default set. There is no OAuth: holding the token of a bot that may post in the chat
@@ -165,7 +165,7 @@ pub async fn connect_telegram(
     }
 }
 
-/// Switches the Inbox on or off for a Telegram chat (decision 0045 in ArchBoss). On, Telegram is
+/// Switches the Inbox on or off for a Telegram chat. On, Telegram is
 /// pointed at brain's webhook (`setWebhook`; a bot has one webhook, so another chat of the same
 /// bot is looked after by the same call) and what people write to the bot, and comments in the
 /// channel's discussion group, arrive from then on: Telegram keeps no history, so nothing older

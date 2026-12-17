@@ -1,4 +1,4 @@
-//! `brain-laravel`: brain on the Laravel Rust router (decision 0049), the only server binary. Startup,
+//! `brain-laravel`: brain on the Laravel Rust router, the only server binary. Startup,
 //! shutdown and drains are `app::server`.
 use std::process::ExitCode;
 

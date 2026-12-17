@@ -11,7 +11,7 @@ pub const DEFAULT_API_URL: &str = "https://api.stripe.com";
 pub const TOLERANCE_SECONDS: i64 = 300;
 /// Pages of 100 read when listing subscriptions (`Stripe::subscriptions`).
 const LIST_PAGES: usize = 20;
-/// X credit packs (decision 0006): `(pack id, credits)`, one-time, never expire.
+/// X credit packs: `(pack id, credits)`, one-time, never expire.
 pub const PACKS: [(&str, i64); 2] = [("x100", 100), ("x500", 500)];
 
 /// `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` and a monthly and a yearly price per plan. No
@@ -93,7 +93,7 @@ impl Stripe {
         })
     }
 
-    /// The Agency plan's prices (decision 0043), which are optional: both or neither. Until they are
+    /// The Agency plan's prices, which are optional: both or neither. Until they are
     /// set the plan is not offered, so checkout of the other two plans is never held up by it.
     pub fn with_agency(
         mut self,
@@ -385,7 +385,7 @@ impl Stripe {
 
     /// The id of the portal configuration for the plans sold now, found by its tag (the sorted
     /// plan prices, in `metadata`) or made when there is none, so a new price makes a new one and
-    /// nothing is kept in brain. Decision 0044: switching up is prorated and invoiced at once,
+    /// nothing is kept in brain. Switching up is prorated and invoiced at once,
     /// switching down or to a shorter interval waits for the end of the paid period, and
     /// cancelling ends at the period end.
     async fn portal_configuration(&self) -> Result<String, StripeError> {

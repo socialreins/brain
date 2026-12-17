@@ -1,4 +1,4 @@
-//! Setup for AI replies (decision 0037 in ArchBoss, step 2): a team's own instructions and
+//! Setup for AI replies: a team's own instructions and
 //! rules, for the team and for single social sets, and the preview of the prompt part they
 //! make. `reply_rules` has the rules themselves (inheritance, checks, recognised wordings);
 //! this module stores a level (`ai_reply_layers`), finds the set a comment belongs to, and
@@ -208,7 +208,7 @@ pub(super) fn languages_of(team: Option<&Stored>, set: Option<&Stored>) -> Langu
     Languages::of((&team_l.0, &team_l.1), (&set_l.0, &set_l.1))
 }
 
-/// The languages a reply to `item` may be in (decision 0040): its team's, with the set that
+/// The languages a reply to `item` may be in: its team's, with the set that
 /// holds the comment on top. For the automatic replies, which do not run the suggestion setup.
 pub async fn languages_for_item(
     db: &impl ConnectionTrait,

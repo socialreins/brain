@@ -1,5 +1,5 @@
 //! `Config`: every setting is an environment variable, and its default lives here. `database` is
-//! the Laravel connection's own section (decision 0051).
+//! the Laravel connection's own section.
 pub mod database;
 pub mod mail;
 pub mod site;
@@ -43,7 +43,7 @@ pub struct Config {
     pub database_max_connections: u32,
     /// `DB_MAX_CONNECTIONS` (default 5, 1 to 100): the most connections the Laravel connection
     /// (`config::database`) opens, on top of `database_max_connections`. Tables move to it one at
-    /// a time (decision 0051), and the old pool shrinks as they do.
+    /// a time, and the old pool shrinks as they do.
     pub laravel_max_connections: u32,
     /// `DATABASE_STATEMENT_TIMEOUT_SECONDS` (default 300, 0 is none, else 5 to 86400): Postgres
     /// `statement_timeout` of every connection of the app pool (not of migrations).
@@ -887,26 +887,26 @@ mod tests {
     fn signup_domains_split_and_lowercase() {
         let domains = |v: &str| super::signup_domains(Some(v.into()));
         assert_eq!(
-            domains(" Harun.dev, ,socialreins.com,").unwrap(),
-            ["harun.dev", "socialreins.com"]
+            domains(" Example.org, ,socialreins.com,").unwrap(),
+            ["example.org", "socialreins.com"]
         );
         assert_eq!(
-            domains("harun.dev, Jane.Doe+x@Example.COM ").unwrap(),
-            ["harun.dev", "jane.doe+x@example.com"]
+            domains("example.org, Jane.Doe+x@Example.COM ").unwrap(),
+            ["example.org", "jane.doe+x@example.com"]
         );
         assert!(super::signup_domains(None).unwrap().is_empty());
         assert!(domains("  ").unwrap().is_empty());
         for bad in [
             " , ",
-            "@harun.dev",
+            "@example.org",
             "me@",
-            "me@@harun.dev",
-            "me@you@harun.dev",
-            "me@harun",
-            "harun.dev, me@bad..dev",
-            ".harun.dev",
-            "harun.dev.",
-            "harun..dev",
+            "me@@example.org",
+            "me@you@example.org",
+            "me@example",
+            "example.org, me@bad..dev",
+            ".example.org",
+            "example.org.",
+            "example..org",
             "har un.dev",
         ] {
             assert!(domains(bad).is_err(), "{bad}");

@@ -1595,7 +1595,7 @@ pub async fn send_with(
     .await
 }
 
-/// Where a sent reply came from (decision 0037 in ArchBoss), written on its `inbox_replies` row
+/// Where a sent reply came from, written on its `inbox_replies` row
 /// when it is sent and never worked out afterwards. The default is untagged (every column
 /// NULL): a broadcast, and a person's reply while the team's learning is off.
 #[derive(Clone, Debug, Default, PartialEq)]

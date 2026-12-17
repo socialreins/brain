@@ -1,4 +1,4 @@
-//! Setup for AI replies (decision 0037 in ArchBoss, step 2): a team's own instructions and
+//! Setup for AI replies: a team's own instructions and
 //! rules, for the team and for single sets (`/v1/team/ai/reply-setup`,
 //! `/v1/social-sets/{id}/reply-setup`). Setup comes before the first suggestion, a team that
 //! already used suggestions keeps working with its voice, a set adds to the team's and
@@ -974,7 +974,7 @@ async fn the_export_has_the_levels_and_they_go_with_the_team() {
     assert_eq!(e.count(&rows).await, 0);
 }
 
-/// Replies are in English until the team picks languages (decision 0040): a primary one the
+/// Replies are in English until the team picks languages: a primary one the
 /// reply falls back to and others it may also be in. A set follows the team's languages until
 /// it picks a primary one of its own, and the preview and the prompt say which.
 #[tokio::test]

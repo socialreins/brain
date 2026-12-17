@@ -1,7 +1,7 @@
 use laravel::db::Transaction;
 
 use crate::database::migrations::Unprepared as _;
-// Mastodon (decision 0035 in ArchBoss): SocialReins registers itself as an app once on each
+// Mastodon: SocialReins registers itself as an app once on each
 // server an account is connected from (`POST /api/v1/apps`), and every later connect on that
 // server reuses it. `host` is the normalised server name; `client_secret` is sealed with
 // `ENCRYPTION_KEY` like the account tokens; `redirect_uri` is the callback it was registered

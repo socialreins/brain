@@ -1,5 +1,5 @@
 //! What brain registers in Laravel's service container, one provider per group of services
-//! (decision 0051, stage 3). A handler asks for the group it uses (`Inject<Limiters>`) instead of
+//! A handler asks for the group it uses (`Inject<Limiters>`) instead of
 //! taking the whole `AppState`, which is being emptied group by group.
 //!
 //! The groups are built once, by `AppState::new` from the configuration, and the container

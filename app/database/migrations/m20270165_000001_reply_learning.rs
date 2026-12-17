@@ -1,7 +1,7 @@
 use laravel::db::Transaction;
 
 use crate::database::migrations::Unprepared as _;
-// The learning run and learned lines for AI replies (decision 0037 in ArchBoss, step 3).
+// The learning run and learned lines for AI replies.
 //
 // `ai_reply_learning_runs` holds one row for each level a run looked at (the team's level and
 // each set's own), keyed to the level's `ai_reply_layers` row. The rows of one trigger share

@@ -1,7 +1,7 @@
 use laravel::db::Transaction;
 
 use crate::database::migrations::Unprepared as _;
-// Inboxes and automations (decision 0004). Items come from any platform: Bluesky polling now,
+// Inboxes and automations. Items come from any platform: Bluesky polling now,
 // a Meta webhook later, both into inbox_items, unique per account and remote id so ingest is
 // idempotent. An item keeps what a reply needs: its own remote id and cid, its thread root, and
 // for a DM the conversation. Inbox filters and automation conditions and actions are typed JSON

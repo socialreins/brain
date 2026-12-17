@@ -136,7 +136,7 @@ async fn laravel_adds_no_headers_of_its_own() {
     }
 }
 
-// The flow of a route in Laravel's layout (`http::middleware::flow`, decision 0051) gives a
+// The flow of a route in Laravel's layout (`http::middleware::flow`) gives a
 // handler: a panic as brain's 500, the `/v1` prefix stripped, and
 // the route's own body limit for `http::request::json`.
 

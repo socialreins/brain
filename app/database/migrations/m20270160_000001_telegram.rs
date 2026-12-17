@@ -1,7 +1,7 @@
 use laravel::db::Transaction;
 
 use crate::database::migrations::Unprepared as _;
-// Telegram (decision 0036 in ArchBoss): `telegram` joins the check on `posts.platform`. The
+// Telegram: `telegram` joins the check on `posts.platform`. The
 // check is rebuilt from what it holds now plus `telegram`, so a platform another migration added
 // is kept. No table and no column: an account is a `social_accounts` row like any other, its
 // bot token sealed in `access_token`. Additive only: the old brain never writes the platform.

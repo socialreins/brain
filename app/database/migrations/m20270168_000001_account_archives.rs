@@ -1,7 +1,7 @@
 use laravel::db::Transaction;
 
 use crate::database::migrations::Unprepared as _;
-// What a disconnect keeps for 30 days (decision 0041 in ArchBoss): a snapshot of the account's
+// What a disconnect keeps for 30 days: a snapshot of the account's
 // inbox history (contacts, items and what hangs off them), found again when the same account
 // (provider and the network's own id) is connected to the same team. `account_archive_rows`
 // holds one JSON snapshot per table. Both go with the team, and with the 30 days.

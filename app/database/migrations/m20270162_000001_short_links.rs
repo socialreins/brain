@@ -1,7 +1,7 @@
 use laravel::db::Transaction;
 
 use crate::database::migrations::Unprepared as _;
-// Short links with click counts (decision 0038 in ArchBoss; `short_links.rs`). The team's
+// Short links with click counts (`short_links.rs`). The team's
 // switch is off for every team there already, and a post's own setting is null (off) for every
 // post there already, so nothing publishes differently until a team turns it on and makes a new
 // post. `short_links` holds one code per post and link (a post is one network's, so that is per

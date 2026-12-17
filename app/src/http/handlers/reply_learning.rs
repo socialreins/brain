@@ -1,4 +1,4 @@
-//! The learning run and learned lines for AI replies (decision 0037 in ArchBoss, step 3).
+//! The learning run and learned lines for AI replies.
 //! `crate::services::reply_learning` has the parts with no database (the evidence, the prompt, how an
 //! answer becomes changes, the cost); this module has the tables, the run, the schedule and
 //! the endpoints.

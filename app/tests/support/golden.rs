@@ -1,4 +1,4 @@
-//! Golden scenarios (decision 0051 in ArchBoss): the answers of an area's routes, recorded on the
+//! Golden scenarios: the answers of an area's routes, recorded on the
 //! code as it was before the area moved and replayed after, so a move cannot change one.
 //!
 //! A scenario calls routes and passes each answer to [`Golden::record`]: the status and the JSON body,

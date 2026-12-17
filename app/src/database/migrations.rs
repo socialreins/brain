@@ -1,4 +1,4 @@
-//! The schema's migrations, in Laravel's layout (decision 0051): one file a migration under
+//! The schema's migrations, in Laravel's layout: one file a migration under
 //! `database/migrations`, named as the migrations of the first (SeaORM) runner were, run in
 //! name order by Laravel's migrator, forward only. A database those runs built already holds
 //! every migration (`seaql_migrations`): the first boot after the move records them in

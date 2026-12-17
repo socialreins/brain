@@ -1,8 +1,8 @@
-//! "Check my setup": the checks behind `POST /v1/admin/diagnostics` (decision 0050, the audit's gap
-//! O4). Each check is a pure function from what was found to a `SetupCheck`, so each is tested with a
-//! passing and a failing finding; `run` gathers the findings (database, storage, a call to the
-//! public address, the settings) in parallel, each with a time limit and on a task of its own, so
-//! one that fails or hangs never fails the report.
+//! "Check my setup": the checks behind `POST /v1/admin/diagnostics`. Each check is a pure function
+//! from what was found to a `SetupCheck`, so each is tested with a passing and a failing finding;
+//! `run` gathers the findings (database, storage, a call to the public address, the settings) in
+//! parallel, each with a time limit and on a task of its own, so one that fails or hangs never
+//! fails the report.
 //!
 //! Nothing here returns a secret or an environment value: a failed probe is reported as one of a
 //! few fixed phrases (`Failure`), never as the error text, and the addresses shown are only the

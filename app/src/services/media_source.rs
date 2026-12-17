@@ -1,4 +1,4 @@
-//! Media that stays where it is (decision 0047). A post names a file in someone's cloud
+//! Media that stays where it is. A post names a file in someone's cloud
 //! storage, and brain reads it with `Range` requests when it publishes, never keeping a copy:
 //! `Blob::Remote` has the same `range` and `body` as a stored file, so no connector changes.
 //!

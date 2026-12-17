@@ -2,7 +2,7 @@
 //! check a bot token and a chat (`getMe`, `getChat`, `getChatMember`), send a post (`sendMessage`,
 //! `sendPhoto`, `sendVideo`, `sendMediaGroup`) and delete one (`deleteMessage`). There is no
 //! OAuth and no app of ours: the token of a bot that may post in the chat is the proof of
-//! control (decision 0036 in ArchBoss). The inbox (decision 0045) adds `setWebhook`,
+//! control. The inbox adds `setWebhook`,
 //! `deleteWebhook`, a reply (`sendMessage` with `reply_parameters`) and a reaction
 //! (`setMessageReaction`).
 //!

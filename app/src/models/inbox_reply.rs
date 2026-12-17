@@ -18,7 +18,7 @@ pub struct InboxReply {
     /// Written by the account on the network itself, outside SocialReins.
     #[default]
     pub elsewhere: bool,
-    /// Where it came from, decided when it was sent (decision 0037): `manual`, `ai` (a
+    /// Where it came from, decided when it was sent: `manual`, `ai` (a
     /// suggestion sent unchanged), `ai_edited` or `automation`. `None` for a reply sent before
     /// this was kept, one written on the network, a broadcast, and a person's reply while the
     /// team's learning is off.

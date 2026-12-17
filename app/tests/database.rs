@@ -1,4 +1,4 @@
-//! The raw SQL layer on the Laravel connection (decision 0051): statements, rows, arrays,
+//! The raw SQL layer on the Laravel connection: statements, rows, arrays,
 //! transactions and errors, against the test Postgres (`DATABASE_URL`).
 use app::config::Config;
 use app::database::{

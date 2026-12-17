@@ -1,7 +1,7 @@
 use laravel::db::Transaction;
 
 use crate::database::migrations::Unprepared as _;
-// AI reply learning (decision 0034 in ArchBoss). `ai_reply_examples` holds, per team, the
+// AI reply learning. `ai_reply_examples` holds, per team, the
 // suggestions shown for an item and, once a person replied, what went out: the team's own
 // replies become examples in its next prompts, never another team's. A row goes with its team,
 // its account and its item (cascade), so it is kept no longer than the inbox keeps the comment

@@ -1693,7 +1693,7 @@ async fn live_leases(
 
 /// Locks `teams` for the rest of the transaction, in id order so two processes never deadlock:
 /// a team's live places are counted and its posts claimed while no other process does the same
-/// for it (decision 0009).
+/// for it.
 async fn lock_teams(db: &impl ConnectionTrait, teams: &[Uuid]) -> Result<(), DbErr> {
     if teams.is_empty() {
         return Ok(());
@@ -1723,7 +1723,7 @@ async fn claim(
 ) -> Result<Vec<(Uuid, Uuid)>, DbErr> {
     let txn = db.begin().await?;
     // Every team with a post due now is locked before its live places are counted, so two
-    // processes cannot both count 2 and each claim 1 against a cap of 3 (decision 0009).
+    // processes cannot both count 2 and each claim 1 against a cap of 3.
     let stmt = sql(
         "SELECT DISTINCT team_id FROM posts WHERE status = 'scheduled' \
          AND scheduled_at <= now() AND ($1::uuid IS NULL OR team_id = $1) ORDER BY team_id",
@@ -1858,7 +1858,7 @@ pub async fn renew_leases(app: &AppState) {
     }
 }
 
-/// A scheduled post this many minutes past its time is never published (decision 0008), not
+/// A scheduled post this many minutes past its time is never published, not
 /// counting the time brain itself was not running (`note_tick`, `post_lateness`).
 pub const LATE_MINUTES: i64 = 60;
 

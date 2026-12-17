@@ -1,4 +1,4 @@
-//! What a disconnect keeps for 30 days (decision 0041): a snapshot of the account's inbox
+//! What a disconnect keeps for 30 days: a snapshot of the account's inbox
 //! history, put back when the same account (provider and the network's own id) is connected
 //! to the same team again within those days.
 //!

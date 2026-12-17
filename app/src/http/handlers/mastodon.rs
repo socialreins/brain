@@ -1,4 +1,4 @@
-//! Connect a Mastodon account on any server (decision 0035 in ArchBoss) through the shared OAuth
+//! Connect a Mastodon account on any server through the shared OAuth
 //! flow (`oauth.rs`) with PKCE. `GET /connections/mastodon/redirect?host=mastodon.social`
 //! normalises the server name (`connectors::mastodon::host`), counts the attempt against daily
 //! caps per user and per team and server, checks the server answers `/api/v2/instance` as

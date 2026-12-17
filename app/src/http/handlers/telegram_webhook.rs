@@ -1,4 +1,4 @@
-//! The Telegram webhook, `POST /webhooks/telegram/{account_id}` (decision 0045 in ArchBoss).
+//! The Telegram webhook, `POST /webhooks/telegram/{account_id}`.
 //! `PUT /connections/{id}/telegram-inbox` makes Telegram call it for a bot, with a random secret
 //! in `X-Telegram-Bot-Api-Secret-Token`; brain keeps only the secret's hash on the account
 //! (`meta.inbox.secret_hash`). The secret is checked before the body is read. A delivery that was

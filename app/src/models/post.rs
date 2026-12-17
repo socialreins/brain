@@ -71,7 +71,7 @@ pub struct Post {
     /// The social accounts it goes to, a JSON list of ids of its platform in its set; null for
     /// every one of them.
     pub account_ids: Option<serde_json::Value>,
-    /// A live process holds one of its team's publishing places until this time (decision 0009):
+    /// A live process holds one of its team's publishing places until this time:
     /// set on claim, renewed every 30 s, null once nothing runs the post.
     pub lease_until: Option<Timestamp>,
     pub created_at: Timestamp,

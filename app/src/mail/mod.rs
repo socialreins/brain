@@ -1,4 +1,4 @@
-//! Outgoing mail through the framework's `laravel::mail` (decision 0051, stage 5): Resend, any SMTP
+//! Outgoing mail through the framework's `laravel::mail`: Resend, any SMTP
 //! server, or the log (`MAIL_LOG=true`, single-user self-host).
 //!
 //! The mails brain writes are `Mailable`s (`notice`), the transport behind them is `Mailer`

@@ -1,7 +1,7 @@
 use laravel::db::Transaction;
 
 use crate::database::migrations::Unprepared as _;
-// The languages a team's AI replies may be in (decision 0040 in ArchBoss). `language` is the
+// The languages a team's AI replies may be in. `language` is the
 // primary one (ISO 639-1 code of `automations::LANGUAGES`), the one a reply falls back to when
 // the commenter wrote in a language that is not allowed; `extra_languages` the others. NULL on
 // the team's row is English, the default. On a set's row NULL follows the team's languages, and

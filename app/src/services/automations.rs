@@ -3337,7 +3337,7 @@ pub(crate) async fn ai_write(
         public,
         limit,
     );
-    // The team's languages (decision 0040) apply to automatic replies too.
+    // The team's languages apply to automatic replies too.
     let languages =
         match crate::http::handlers::reply_setup::languages_for_item(&app.db, item).await {
             Ok(l) => l,
@@ -4077,8 +4077,8 @@ mod tests {
     fn punctuated_names_give_their_first_word() {
         let hi = |n: &str| render("Hi {name}", Some(n)).0;
         assert_eq!(
-            hi("Harun R. Rayhan - \u{09b9}\u{09be}\u{09b0}\u{09c1}\u{09a8}"),
-            "Hi Harun"
+            hi("Alex R. Rivera - \u{09b9}\u{09be}\u{09b0}\u{09c1}\u{09a8}"),
+            "Hi Alex"
         );
         assert_eq!(hi("Ada (she/her)"), "Hi there");
         assert_eq!(hi("Dr. Ada"), "Hi there");

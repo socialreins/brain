@@ -1,7 +1,7 @@
 use laravel::db::Transaction;
 
 use crate::database::migrations::Unprepared as _;
-// A monthly allowance of AI replies on our key (decision 0006, Harun 2026-11-23): `plans.ai_monthly`
+// A monthly allowance of AI replies on our key: `plans.ai_monthly`
 // replies a calendar month (UTC), Scheduler 0, Scheduler and Automation 200. Each use is a
 // `credit_ledger` row of kind `ai_plan` (-1, under the reply's ref, +1 when given back), so it
 // takes the same team lock and idempotent ref as `ai` credits; `ai_plan` is never a balance.

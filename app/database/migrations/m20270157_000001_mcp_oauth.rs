@@ -1,7 +1,7 @@
 use laravel::db::Transaction;
 
 use crate::database::migrations::Unprepared as _;
-// MCP sign-in with OAuth (gap audit row 18). `oauth_clients` are the MCP clients that registered
+// MCP sign-in with OAuth. `oauth_clients` are the MCP clients that registered
 // themselves (public clients, no secret); `oauth_codes` the one-time codes of the consent page,
 // stored as a hash, 10 minutes. The token a code turns into is an ordinary `api_tokens` row, so
 // nothing else changes. Additive only: the old brain ignores both tables.

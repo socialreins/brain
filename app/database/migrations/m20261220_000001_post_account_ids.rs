@@ -1,7 +1,7 @@
 use laravel::db::Transaction;
 
 use crate::database::migrations::Unprepared as _;
-// The accounts a post goes to (decision 0008, Harun 2026-11-23): a JSON list of social account
+// The accounts a post goes to: a JSON list of social account
 // ids of its platform in its set, or null for every one of them, as before.
 const UP: &str = "ALTER TABLE posts ADD COLUMN account_ids jsonb";
 

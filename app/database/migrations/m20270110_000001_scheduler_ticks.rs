@@ -3,7 +3,7 @@ use laravel::db::Transaction;
 use crate::database::migrations::Unprepared as _;
 // When the publish loop last ran, and the last stretch it missed (`down_from` to `down_to`):
 // brain's own downtime. `post_lateness` is how late a post is once that stretch is taken off,
-// so an outage of ours never turns the posts due in it into drafts (decision 0008).
+// so an outage of ours never turns the posts due in it into drafts.
 const UP: &str = "CREATE TABLE scheduler_ticks (
   name text PRIMARY KEY,
   at timestamptz NOT NULL,

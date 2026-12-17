@@ -1,4 +1,4 @@
-//! A team's Google Drive for media (decision 0047): the team switch, the one connection, the
+//! A team's Google Drive for media: the team switch, the one connection, the
 //! short-lived token for Google's Picker and the check of a picked file. All of it needs the
 //! server to offer Drive (`team_drive::offered`) and, except the switch and the status, the team
 //! to have switched it on.

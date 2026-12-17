@@ -1,4 +1,4 @@
-//! Mail about posts that did not go out (decision 0008): a post that settled as failed or partly
+//! Mail about posts that did not go out: a post that settled as failed or partly
 //! failed, that went back to draft for being over an hour late, or whose repeat stopped because
 //! its next copy could not be made. Whatever decides that queues a
 //! notice (`queue`) in its own transaction; the publish round sends what is queued (`send_due`)

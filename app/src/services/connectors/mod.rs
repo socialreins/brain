@@ -181,7 +181,7 @@ impl Drop for Slots {
 /// Waits `time` for the platform to process what was sent, holding no publish slot while it does
 /// (see `Slots`). Only for waits after which no large transfer follows. Outside a publish it is
 /// a plain sleep. The wait is never followed by a repeat of a call that may have been sent: this
-/// changes who holds a slot, nothing about what is sent or when (decision 0008).
+/// changes who holds a slot, nothing about what is sent or when.
 pub async fn idle(time: std::time::Duration) {
     if let Ok(slots) = SLOTS.try_with(std::sync::Arc::clone) {
         slots.release();

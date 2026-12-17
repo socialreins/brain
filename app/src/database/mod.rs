@@ -1,4 +1,4 @@
-//! The raw SQL layer, on the Laravel connection (decision 0051).
+//! The raw SQL layer, on the Laravel connection.
 //!
 //! Brain's services were written against SeaORM's raw API: a `Statement` of SQL and bound
 //! `Value`s run on a connection or a transaction, rows read by column name. This module keeps

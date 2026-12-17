@@ -1,7 +1,7 @@
 use laravel::db::Transaction;
 
 use crate::database::migrations::Unprepared as _;
-// The reply queue (decision 0039 in ArchBoss): a reply typed in the web app is saved here and
+// The reply queue: a reply typed in the web app is saved here and
 // answered at once, then sent in the background, so a slow network (a Threads reply waits about
 // 30 seconds) no longer ends in "this may have been sent".
 //

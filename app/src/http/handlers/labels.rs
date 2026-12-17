@@ -1,4 +1,4 @@
-//! Post labels (decision 0030 in ArchBoss): a team's own list of names with a colour, put on
+//! Post labels: a team's own list of names with a colour, put on
 //! posts to find them again (the calendar, the post list and the analytics filter by one). They
 //! belong to the team, never to a set, and never cross teams: a link is made only from a label
 //! of the post's own team (`post_labels` points at `labels (id, team_id)`). Owners and admins,

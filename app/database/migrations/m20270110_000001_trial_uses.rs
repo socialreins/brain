@@ -1,7 +1,7 @@
 use laravel::db::Transaction;
 
 use crate::database::migrations::Unprepared as _;
-// One free trial per person, not per team (decision 0015): a row per person key (`email::person_key`)
+// One free trial per person, not per team: a row per person key (`email::person_key`)
 // whose trial began. No foreign key: the record must outlive the team and the user. Teams that
 // already had a trial are not backfilled: billing is not on in production, so none exist.
 const UP: &str = r#"CREATE TABLE trial_uses (

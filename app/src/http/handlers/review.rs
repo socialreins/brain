@@ -1,4 +1,4 @@
-//! Client review links (decision 0032 in ArchBoss): a team member picks some drafts or scheduled
+//! Client review links: a team member picks some drafts or scheduled
 //! posts and shares a link with a client who has no account. The client opens the page, sees the
 //! posts as they will go out, and answers each with "approved" or "changes" and a comment.
 //!

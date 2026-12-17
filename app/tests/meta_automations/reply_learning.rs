@@ -1,4 +1,4 @@
-//! The learning run and learned lines for AI replies (decision 0037 in ArchBoss, step 3):
+//! The learning run and learned lines for AI replies:
 //! `/v1/team/ai/learning`, `/v1/social-sets/{id}/learning`, the schedule and "Update now". A
 //! run writes lines from the team's own replies, a person's lines survive it, a line marked
 //! wrong goes for good, learned lines are the weakest part of the prompt and never go against
