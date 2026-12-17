@@ -51,13 +51,17 @@ jobs:
   # (.github/scripts/test-shards.sh): the request tests are all #[serial], so a plain `cargo test` used one core of four.
   test:
     runs-on: ubuntu-latest
+    env:
+      # Line tables are enough for a backtrace; full debug info made the build slower and the cache three times bigger.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/speed-up' }}
+          key: lines
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.head_ref, 'ci/speed-up') }}
       - name: Start Postgres (in RAM, no fsync)
         run: .github/scripts/start-postgres.sh
       - name: Throwaway ENCRYPTION_KEY
@@ -70,6 +74,9 @@ jobs:
   # request suite asserts status, JSON bodies and rows.
   coverage:
     runs-on: ubuntu-latest
+    env:
+      # Line tables are enough for a backtrace; full debug info made the build slower and the cache three times bigger.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -78,7 +85,8 @@ jobs:
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/speed-up' }}
+          key: lines
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.head_ref, 'ci/speed-up') }}
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-llvm-cov
@@ -136,6 +144,9 @@ jobs:
   image:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
     services:
       postgres:
         image: postgres:17
@@ -147,15 +158,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Throwaway ENCRYPTION_KEY
         run: echo "ENCRYPTION_KEY=$(openssl rand -base64 32)" >> "$GITHUB_ENV"
-      # Layers come from the cache that image.yml fills on every push to main (read only here), so only the
-      # layers a change touches are built again.
+      # Layers come from a cache in GHCR (the Actions cache holds 10 GB, and the Rust caches and image.yml pushed these layers
+      # out of it). Every run reads it; a run on main writes it, so a change only builds the layers it touches.
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - if: github.ref == 'refs/heads/main' || startsWith(github.head_ref, 'ci/speed-up')
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           load: true
           tags: brain
-          cache-from: type=gha,scope=amd64
+          cache-from: type=registry,ref=ghcr.io/socialreins/brain:buildcache-amd64
+          cache-to: ${{ (github.ref == 'refs/heads/main' || startsWith(github.head_ref, 'ci/speed-up')) && 'type=registry,ref=ghcr.io/socialreins/brain:buildcache-amd64,mode=max,ignore-error=true' || '' }}
       - run: |
           docker run -d --name api --network host \
             -e DATABASE_URL=postgres://brain:brain@localhost:5432/socialreins_brain_prod \
