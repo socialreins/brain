@@ -12,4 +12,3 @@ async fn main() -> ExitCode {
     }
     server::main_with(|state, config| async move { bootstrap::front(state, &config).await }).await
 }
-// ci timing experiment 1

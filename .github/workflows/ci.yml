@@ -61,7 +61,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: lines
-          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.head_ref, 'ci/speed-up') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Start Postgres (in RAM, no fsync)
         run: .github/scripts/start-postgres.sh
       - name: Throwaway ENCRYPTION_KEY
@@ -86,7 +86,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: lines
-          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.head_ref, 'ci/speed-up') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-llvm-cov
@@ -99,8 +99,6 @@ jobs:
       - name: Run the suite under coverage
         run: |
           source <(cargo llvm-cov show-env --sh)
-          cargo llvm-cov show-env --sh | cut -d= -f1
-          echo "target: $CARGO_TARGET_DIR / $CARGO_LLVM_COV_TARGET_DIR"
           # Profiles left in a restored cache would count as coverage.
           find . -name '*.profraw' -not -path './.git/*' -delete
           .github/scripts/test-shards.sh 4
@@ -161,7 +159,7 @@ jobs:
       # Layers come from a cache in GHCR (the Actions cache holds 10 GB, and the Rust caches and image.yml pushed these layers
       # out of it). Every run reads it; a run on main writes it, so a change only builds the layers it touches.
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - if: github.ref == 'refs/heads/main' || startsWith(github.head_ref, 'ci/speed-up')
+      - if: github.ref == 'refs/heads/main'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -173,7 +171,7 @@ jobs:
           load: true
           tags: brain
           cache-from: type=registry,ref=ghcr.io/socialreins/brain:buildcache-amd64
-          cache-to: ${{ (github.ref == 'refs/heads/main' || startsWith(github.head_ref, 'ci/speed-up')) && 'type=registry,ref=ghcr.io/socialreins/brain:buildcache-amd64,mode=max,ignore-error=true' || '' }}
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=registry,ref=ghcr.io/socialreins/brain:buildcache-amd64,mode=max,ignore-error=true' || '' }}
       - run: |
           docker run -d --name api --network host \
             -e DATABASE_URL=postgres://brain:brain@localhost:5432/socialreins_brain_prod \
