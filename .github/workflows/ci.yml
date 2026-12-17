@@ -34,7 +34,7 @@ jobs:
         run: "! git grep -nF \"$(printf '\\342\\200\\224')\" -- . ':!LICENSE'"
       # ShellCheck is preinstalled on ubuntu-latest. It covers the scripts people run against their data.
       - name: ShellCheck
-        run: shellcheck scripts/*.sh ops/backup/*.sh
+        run: shellcheck scripts/*.sh ops/backup/*.sh .github/scripts/*.sh
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
@@ -47,48 +47,30 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: bash ops/backup/prune_test.sh
 
+  # The suite runs as four shards at once on this runner, each on a database of its own
+  # (.github/scripts/test-shards.sh): the request tests are all #[serial], so a plain `cargo test` used one core of four.
   test:
-    needs: lint
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_USER: brain
-          POSTGRES_PASSWORD: brain
-          POSTGRES_DB: socialreins_brain_test
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U brain" --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/speed-up' }}
+      - name: Start Postgres (in RAM, no fsync)
+        run: .github/scripts/start-postgres.sh
       - name: Throwaway ENCRYPTION_KEY
         run: echo "ENCRYPTION_KEY=$(openssl rand -base64 32)" >> "$GITHUB_ENV"
-      - run: cargo test --workspace
+      - run: .github/scripts/test-shards.sh 4
 
   # Line coverage of the Laravel crate and the controllers, measured by running the whole suite under
   # instrumentation. A gate: every part must stay at or above its floor in
   # .github/coverage-floor.json. Lines run say little by themselves, so read them with the tests: the
   # request suite asserts status, JSON bodies and rows.
   coverage:
-    needs: lint
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_USER: brain
-          POSTGRES_PASSWORD: brain
-          POSTGRES_DB: socialreins_brain_test
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U brain" --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -96,14 +78,21 @@ jobs:
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/speed-up' }}
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-llvm-cov
+      - name: Start Postgres (in RAM, no fsync)
+        run: .github/scripts/start-postgres.sh
       - name: Throwaway ENCRYPTION_KEY
         run: echo "ENCRYPTION_KEY=$(openssl rand -base64 32)" >> "$GITHUB_ENV"
+      # The same four shards as the test job, built and run with the coverage environment of `cargo llvm-cov show-env`;
+      # every shard writes its own .profraw files, and `report` below merges them.
       - name: Run the suite under coverage
-        run: cargo llvm-cov --workspace --no-fail-fast --no-report
+        run: |
+          source <(cargo llvm-cov show-env --sh)
+          cargo llvm-cov clean --workspace
+          .github/scripts/test-shards.sh 4
       # The report covers the whole workspace (the controllers live in `app`), not only the package that ran.
       - name: Write the report
         run: cargo llvm-cov report --workspace --json --summary-only --output-path coverage.json
@@ -140,7 +129,6 @@ jobs:
 
   # The production image builds and boots: migrates and serves /health within 60s.
   image:
-    needs: lint
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -154,7 +142,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Throwaway ENCRYPTION_KEY
         run: echo "ENCRYPTION_KEY=$(openssl rand -base64 32)" >> "$GITHUB_ENV"
-      - run: docker build -t brain .
+      # Layers come from the cache that image.yml fills on every push to main (read only here), so only the
+      # layers a change touches are built again.
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: brain
+          cache-from: type=gha,scope=amd64
       - run: |
           docker run -d --name api --network host \
             -e DATABASE_URL=postgres://brain:brain@localhost:5432/socialreins_brain_prod \
