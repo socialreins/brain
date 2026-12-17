@@ -14,7 +14,6 @@ use axum::{
     Json,
 };
 use laravel::model::update;
-use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -431,6 +430,22 @@ async fn send_invite(app: &AppState, email: &str) -> Result<(), String> {
     crate::mail::send(email, INVITE_SUBJECT, text, &app.site.web_url).await
 }
 
+/// Whether a failed `send_invite` may have reached the person all the same: the provider did not
+/// answer in time, so it may have sent the mail. Any other failure is a refusal, and nothing went
+/// out.
+fn may_have_gone_out(error: &str) -> bool {
+    error.ends_with("timeout")
+}
+
+/// The signup as it is now (`row` when it cannot be read again), to name in an answer with the
+/// approval it kept.
+async fn reread(row: WaitlistSignup) -> WaitlistSignup {
+    match WaitlistSignup::find(row.id).await {
+        Ok(Some(now)) => now,
+        _ => row,
+    }
+}
+
 /// Records that the invite mail went out now, and returns the signup as it is then (`fallback`
 /// when it cannot be read again). A lost update is logged: the mail went out all the same, and
 /// the page then offers a resend.
@@ -456,7 +471,9 @@ async fn mark_sent(id: Uuid, fallback: WaitlistSignup) -> WaitlistSignup {
 /// Approves a waitlist signup and sends the invite ("Approve and send invite"): its exact email
 /// may then sign up whatever the sign-up rules say, and is told so by email (`send_invite`).
 /// `invite_sent_at` is set only when the mail went out; if it did not, the approval stands and
-/// `resend_invite` sends it again. Approving again changes nothing and sends nothing.
+/// `resend_invite` sends it again. `mail` says which: `failed` when the provider refused the mail,
+/// `unsure` when it did not answer in time and the mail may have gone out. Approving again
+/// changes nothing and sends nothing.
 #[utoipa::path(post, path = "/admin/waitlist/{id}/approve", tag = "admin",
     security(("session" = [])), params(("id" = Uuid, Path,)),
     responses((status = 200, body = Approval), (status = 401, body = Error),
@@ -487,6 +504,12 @@ pub async fn approve(
     let (mail, row) = if new {
         match send_invite(&app, &row.email).await {
             Ok(()) => ("sent", mark_sent(id, row).await),
+            // The provider may have taken the mail before the timeout: the approval stands and
+            // the answer says so, so the admin checks before a resend.
+            Err(e) if may_have_gone_out(&e) => {
+                tracing::warn!(error = %e, "waitlist approval mail unconfirmed");
+                ("unsure", row)
+            }
             Err(e) => {
                 tracing::error!(error = %e, "waitlist approval mail not sent");
                 ("failed", row)
@@ -505,8 +528,9 @@ pub async fn approve(
 /// Sends the invite mail to an approved signup again, whether or not it went out before
 /// ("Resend invite"): `invite_sent_at` becomes now when the mail goes out and stays as it was
 /// when it does not. `404 not_found` for no such signup, `422 not_approved` for one that has not
-/// been approved, `429 rate_limited` past the invite mails a day the batch shares. A mail that
-/// fails is given back to that count.
+/// been approved, `429 rate_limited` past the invite mails a day the batch shares. A mail the
+/// provider refuses (`mail: failed`) is given back to that count; one it did not answer in time
+/// (`mail: unsure`, it may have gone out) keeps its hit.
 #[utoipa::path(post, path = "/admin/waitlist/{id}/resend-invite", tag = "admin",
     security(("session" = [])), params(("id" = Uuid, Path,)),
     responses((status = 200, body = Approval), (status = 401, body = Error),
@@ -539,12 +563,15 @@ pub async fn resend_invite(
         let _sending = sending;
         match send_invite(&app, &row.email).await {
             Ok(()) => ("sent", mark_sent(id, row).await),
+            // A timeout may have gone through: its hit stays, as in a batch, and the answer says
+            // `unsure` so the admin checks before pressing it again.
+            Err(e) if may_have_gone_out(&e) => {
+                tracing::warn!(error = %e, "waitlist invite resend unconfirmed");
+                ("unsure", row)
+            }
             Err(e) => {
                 tracing::error!(error = %e, "waitlist invite resend not sent");
-                // A timeout may have gone through: its hit stays, as in a batch.
-                if !e.ends_with("timeout") {
-                    daily_refund(&app.db, &reserved).await;
-                }
+                daily_refund(&app.db, &reserved).await;
                 ("failed", row)
             }
         }
@@ -617,8 +644,11 @@ pub async fn invite_preview(
 /// Invites the listed verified signups, oldest first: each is approved (it may sign up whatever
 /// the sign-up rules say) and gets the invite mail. Nobody is mailed twice: one UPDATE claims
 /// each approval, so a repeated or concurrent call skips the ones already invited. At most 100
-/// invite mails per rolling 24 hours (`capped` beyond that). Needs a sign-in from the last 10
-/// minutes (else `403 reauth_required`); `422 invalid_ids` for no ids or more than 50.
+/// invite mails per rolling 24 hours (`capped` beyond that). A mail that fails behaves as in a
+/// single approve: the approval stands with `invite_sent_at` empty, the signup is named in
+/// `failed_signups` (the provider refused it) or `unsure_signups` (no answer in time, it may have
+/// gone out), and `resend_invite` sends it again. Needs a sign-in from the last 10 minutes (else
+/// `403 reauth_required`); `422 invalid_ids` for no ids or more than 50.
 #[utoipa::path(post, path = "/admin/waitlist-invites", tag = "admin", security(("session" = [])),
     request_body = InviteBody,
     responses((status = 200, body = Invited), (status = 400, body = Error),
@@ -711,26 +741,19 @@ pub async fn invite(
                 // The provider may have taken the mail before the timeout: keep the approval and
                 // the cap hit rather than risk a second mail. `invite_sent_at` stays empty, so
                 // the page offers a resend, and the answer names the signup.
-                Err(e) if e.ends_with("timeout") => {
+                Err(e) if may_have_gone_out(&e) => {
                     tracing::warn!(error = %e, "waitlist invite mail unconfirmed");
                     done.unsure += 1;
-                    let now = WaitlistSignup::find(row.id).await.ok().flatten();
-                    done.unsure_signups.push(now.unwrap_or(row).into());
+                    done.unsure_signups.push(reread(row).await.into());
                 }
+                // Refused, so nothing went out: its cap hit is given back and the approval
+                // stands, as after a single approve. The answer names the signup, and the page
+                // offers Resend invite on its row.
                 Err(e) => {
                     tracing::error!(error = %e, "waitlist invite mail not sent");
                     daily_refund(&app.db, &reserved).await;
-                    let undone =
-                        update!(WaitlistSignup::query().filter(WaitlistSignup::id.eq(row.id)) {
-                            approved_at: None::<Timestamp>,
-                        })
-                        .await;
-                    if let Err(e) = undone {
-                        tracing::error!(error = %e, "waitlist invite unclaim failed");
-                    }
                     done.failed += 1;
-                    // Named, so the page can offer to invite them again.
-                    done.failed_signups.push(row.into());
+                    done.failed_signups.push(reread(row).await.into());
                 }
             }
         }

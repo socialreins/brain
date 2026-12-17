@@ -57725,9 +57725,10 @@ mod admin_console {
         chrono::DateTime::parse_from_rfc3339(v.as_str().unwrap()).unwrap()
     }
 
-    /// An approval whose mail times out stands, and says `failed` (nobody can tell whether the
-    /// mail went out): `invite_sent_at` stays empty so the page offers a resend, a second approval
-    /// changes and sends nothing, and the resend, once the provider answers, records the time.
+    /// An approval whose mail times out stands, and says `unsure` (nobody can tell whether the
+    /// mail went out, unlike `failed`, where it did not): `invite_sent_at` stays empty so the page
+    /// offers a resend, a second approval changes and sends nothing, and the resend, once the
+    /// provider answers, records the time.
     #[tokio::test]
     #[serial]
     async fn an_approval_whose_mail_times_out_stands_and_can_be_resent() {
@@ -57740,7 +57741,7 @@ mod admin_console {
         let res = c.req(Method::POST, &route("approve"), &admin).await;
         res.assert_status_ok();
         let body = res.json::<Value>();
-        assert_eq!(body["mail"], "failed", "{body}");
+        assert_eq!(body["mail"], "unsure", "{body}");
         assert!(body["signup"]["approved_at"].is_string(), "{body}");
         assert_eq!(body["signup"]["invite_sent_at"], Value::Null, "{body}");
         let listed = c.get("/v1/admin/waitlist?q=@", &admin).await;
@@ -57768,8 +57769,9 @@ mod admin_console {
     }
 
     /// A resend that times out changes nothing on the signup (a time recorded before stays), is
-    /// answered `failed`, and keeps its hit on the daily cap, because the mail may have gone out
-    /// (a refused one gives it back). The next resend works and moves the time.
+    /// answered `unsure` (the mail may have gone out, so an admin checks before pressing it
+    /// again), and keeps its hit on the daily cap (a refused one, `failed`, gives it back). The
+    /// next resend works and moves the time.
     #[tokio::test]
     #[serial]
     async fn a_resend_that_times_out_keeps_the_recorded_time_and_its_cap_hit() {
@@ -57795,7 +57797,7 @@ mod admin_console {
         let res = c.req(Method::POST, &route("resend-invite"), &admin).await;
         res.assert_status_ok();
         let body = res.json::<Value>();
-        assert_eq!(body["mail"], "failed", "{body}");
+        assert_eq!(body["mail"], "unsure", "{body}");
         assert_eq!(body["signup"]["invite_sent_at"], before, "{body}");
         let listed = c.get("/v1/admin/waitlist?q=@", &admin).await;
         assert_eq!(listed["signups"][0]["invite_sent_at"], before);
@@ -58620,36 +58622,196 @@ mod admin_console {
         c.done().await;
     }
 
-    /// A mail that cannot be sent leaves the signup not invited and the cap unused.
+    /// A batch invite whose mail fails behaves like a single approve: the approval stands with
+    /// `invite_sent_at` empty (the page says "Invite email not sent" and offers a resend), the
+    /// failure is named in `failed_signups` so the admin sees it, and the cap is not used.
     #[tokio::test]
     #[serial]
-    async fn a_failed_invite_mail_leaves_the_signup_to_try_again() {
+    async fn a_failed_batch_invite_keeps_the_approval_like_a_single_approve() {
+        use std::sync::atomic::Ordering;
+        let (url, seen, down) = flaky_resend().await;
         let c = console(|c| {
-            c.mailer =
-                Mailer::resend_at("http://127.0.0.1:9/emails", "k", "a@example.com").unwrap();
+            c.mailer = Mailer::resend_at(&url, "re_test", "brain@example.com").unwrap();
         })
         .await;
         let admin = c.admin().await;
-        let id = verified_signup(&c, &unique_email(), 5).await;
+        let email = unique_email();
+        let id = verified_signup(&c, &email, 5).await;
         let res = c
             .req(Method::POST, "/v1/admin/waitlist-invites", &admin)
             .json(&json!({"ids": [id]}))
             .await;
         let got = res.json::<Value>();
         assert_eq!(
-            (got["sent"].as_u64(), got["failed"].as_u64()),
-            (Some(0), Some(1))
+            (
+                got["sent"].as_u64(),
+                got["failed"].as_u64(),
+                got["unsure"].as_u64()
+            ),
+            (Some(0), Some(1), Some(0)),
+            "{got}"
         );
-        // The failed one is named, so the page can offer to try it again.
+        // The failure is named, with the approval it kept.
         assert_eq!(got["failed_signups"].as_array().unwrap().len(), 1, "{got}");
         assert_eq!(got["failed_signups"][0]["id"], id.as_str());
+        assert!(got["failed_signups"][0]["approved_at"].is_string(), "{got}");
         assert_eq!(got["failed_signups"][0]["invite_sent_at"], Value::Null);
         assert_eq!(got["unsure_signups"], json!([]));
-        assert_eq!(approved_rows(&c).await, 0);
+        assert_eq!(approved_rows(&c).await, 1, "the approval stays");
         let left = c.get("/v1/admin/waitlist-invites?count=1", &admin).await;
         assert_eq!(
             (left["eligible"].as_i64(), left["left_today"].as_i64()),
-            (Some(1), Some(100))
+            (Some(0), Some(100)),
+            "approved, so not offered again; the failed mail used no cap"
+        );
+        let listed = c.get("/v1/admin/waitlist?q=@", &admin).await;
+        assert!(listed["signups"][0]["approved_at"].is_string());
+        assert_eq!(listed["signups"][0]["invite_sent_at"], Value::Null);
+
+        // A second batch for the same id changes and sends nothing.
+        let again = c
+            .req(Method::POST, "/v1/admin/waitlist-invites", &admin)
+            .json(&json!({"ids": [id]}))
+            .await;
+        assert_eq!(again.json::<Value>()["skipped"], 1);
+        assert_eq!(invites_to(&seen, &email), 0);
+
+        // The resend, as after a single approve, sends it once the provider is fine.
+        down.store(false, Ordering::SeqCst);
+        let res = c
+            .req(
+                Method::POST,
+                &format!("/v1/admin/waitlist/{id}/resend-invite"),
+                &admin,
+            )
+            .await;
+        res.assert_status_ok();
+        let body = res.json::<Value>();
+        assert_eq!(body["mail"], "sent", "{body}");
+        assert!(body["signup"]["invite_sent_at"].is_string());
+        assert_eq!(invites_to(&seen, &email), 1);
+        c.done().await;
+    }
+
+    /// The same failure through a single approve and through a batch leaves the same row: approved,
+    /// not marked as sent.
+    #[tokio::test]
+    #[serial]
+    async fn a_single_approve_and_a_batch_fail_the_same_way() {
+        let c = console(|c| {
+            c.mailer =
+                Mailer::resend_at("http://127.0.0.1:9/emails", "k", "a@example.com").unwrap();
+        })
+        .await;
+        let admin = c.admin().await;
+        let (single, batch) = (unique_email(), unique_email());
+        let single_id = verified_signup(&c, &single, 6).await;
+        let batch_id = verified_signup(&c, &batch, 5).await;
+        let one = c
+            .req(
+                Method::POST,
+                &format!("/v1/admin/waitlist/{single_id}/approve"),
+                &admin,
+            )
+            .await
+            .json::<Value>();
+        let many = c
+            .req(Method::POST, "/v1/admin/waitlist-invites", &admin)
+            .json(&json!({"ids": [batch_id]}))
+            .await
+            .json::<Value>();
+        assert_eq!(one["mail"], "failed", "{one}");
+        assert_eq!(many["failed"], 1, "{many}");
+        let shape = |s: &Value| {
+            (
+                s["approved_at"].is_string(),
+                s["invite_sent_at"].clone(),
+                s["verified_at"].is_string(),
+            )
+        };
+        assert_eq!(
+            shape(&one["signup"]),
+            shape(&many["failed_signups"][0]),
+            "{one} {many}"
+        );
+        assert_eq!(approved_rows(&c).await, 2);
+        c.done().await;
+    }
+
+    /// A batch mail the provider never answers is `unsure`, like a single approve or resend: the
+    /// approval and the cap hit stay, the answer names the signup, and a resend works later.
+    #[tokio::test]
+    #[serial]
+    async fn a_batch_invite_that_times_out_is_unsure_and_keeps_approval_and_cap_hit() {
+        let (c, seen, _) = console_with_script(vec![Answer::Hang]).await;
+        let admin = c.admin().await;
+        let email = unique_email();
+        let id = verified_signup(&c, &email, 5).await;
+        let res = c
+            .req(Method::POST, "/v1/admin/waitlist-invites", &admin)
+            .json(&json!({"ids": [id]}))
+            .await;
+        let got = res.json::<Value>();
+        assert_eq!(
+            (
+                got["sent"].as_u64(),
+                got["failed"].as_u64(),
+                got["unsure"].as_u64()
+            ),
+            (Some(0), Some(0), Some(1)),
+            "{got}"
+        );
+        assert_eq!(got["failed_signups"], json!([]));
+        assert_eq!(got["unsure_signups"].as_array().unwrap().len(), 1, "{got}");
+        assert_eq!(got["unsure_signups"][0]["id"], id.as_str());
+        assert!(got["unsure_signups"][0]["approved_at"].is_string(), "{got}");
+        assert_eq!(got["unsure_signups"][0]["invite_sent_at"], Value::Null);
+        assert_eq!(approved_rows(&c).await, 1);
+        assert_eq!(invites_to(&seen, &email), 1, "the provider kept the mail");
+        let left = c.get("/v1/admin/waitlist-invites?count=1", &admin).await;
+        assert_eq!(
+            left["left_today"], 99,
+            "a timeout may have sent: its hit stays"
+        );
+        c.done().await;
+    }
+
+    /// One batch with a mail that goes out, one that is refused and one that is never answered:
+    /// each is counted and named in its own list, and every approval stands.
+    #[tokio::test]
+    #[serial]
+    async fn a_batch_tells_sent_failed_and_unsure_apart() {
+        use Answer::{Down, Hang, Take};
+        // Oldest first: taken, refused (three tries of one mail), never answered.
+        let (c, _, _) = console_with_script(vec![Take, Down, Down, Down, Hang]).await;
+        let admin = c.admin().await;
+        let (a, b, d) = (unique_email(), unique_email(), unique_email());
+        let a_id = verified_signup(&c, &a, 9).await;
+        let b_id = verified_signup(&c, &b, 8).await;
+        let d_id = verified_signup(&c, &d, 7).await;
+        let res = c
+            .req(Method::POST, "/v1/admin/waitlist-invites", &admin)
+            .json(&json!({"ids": [a_id, b_id, d_id]}))
+            .await;
+        let got = res.json::<Value>();
+        assert_eq!(
+            (
+                got["sent"].as_u64(),
+                got["failed"].as_u64(),
+                got["unsure"].as_u64(),
+                got["capped"].as_u64(),
+                got["skipped"].as_u64()
+            ),
+            (Some(1), Some(1), Some(1), Some(0), Some(0)),
+            "{got}"
+        );
+        assert_eq!(got["failed_signups"][0]["id"], b_id.as_str(), "{got}");
+        assert_eq!(got["unsure_signups"][0]["id"], d_id.as_str(), "{got}");
+        assert_eq!(approved_rows(&c).await, 3, "no approval is given back");
+        let left = c.get("/v1/admin/waitlist-invites?count=1", &admin).await;
+        assert_eq!(
+            left["left_today"], 98,
+            "the sent and the unsure mail count, the refused one does not"
         );
         c.done().await;
     }

@@ -156,9 +156,12 @@ pub struct AdminTeams {
 #[derive(Serialize, ToSchema)]
 pub struct Approval {
     pub signup: AdminSignup,
-    /// `sent`: the invite email went out (`signup.invite_sent_at` is now). `failed`: it did not,
-    /// the approval stands and `signup.invite_sent_at` is as it was: send it again with
-    /// `POST /admin/waitlist/{id}/resend-invite`. `already_approved` (approve only): approved
+    /// `sent`: the invite email went out (`signup.invite_sent_at` is now). `failed`: the mail
+    /// provider refused it, so nothing went out: the approval stands and `signup.invite_sent_at`
+    /// is as it was, and `POST /admin/waitlist/{id}/resend-invite` sends it again. `unsure`: the
+    /// provider did not answer in time, so the email may have gone out (a resend keeps its hit on
+    /// the daily cap, and the approval stands as for `failed`): check the person's inbox or the
+    /// provider's log before sending it again. `already_approved` (approve only): approved
     /// before, nothing was sent now.
     pub mail: String,
 }
@@ -177,7 +180,10 @@ pub struct InvitePreview {
 pub struct Invited {
     /// Approved and mailed now.
     pub sent: u32,
-    /// The mail failed: not approved, so a later batch may try them again (`failed_signups`).
+    /// The mail provider refused the mail, so nothing went out. As after a single approve the
+    /// approval stands with `invite_sent_at` empty (`failed_signups`): resend the invite with
+    /// `POST /admin/waitlist/{id}/resend-invite`. A signup whose approval could not be written
+    /// counts here too, is not listed and is not approved, so a later batch may try it again.
     pub failed: u32,
     /// Not mailed because the daily cap was reached: not approved either.
     pub capped: u32,
@@ -185,11 +191,12 @@ pub struct Invited {
     pub skipped: u32,
     /// The mail provider did not answer in time: the mail may or may not have gone out, so the
     /// signup stays approved and is not mailed again (`unsure_signups`, `invite_sent_at` empty):
-    /// resend the invite with `POST /admin/waitlist/{id}/resend-invite` once the provider is fine.
+    /// check the person's inbox or the provider's log, then resend the invite with
+    /// `POST /admin/waitlist/{id}/resend-invite` if it did not arrive.
     pub unsure: u32,
-    /// Who the `failed` mails were for, to try them again.
+    /// Who the `failed` mails were for: approved, `invite_sent_at` empty, safe to resend.
     pub failed_signups: Vec<AdminSignup>,
-    /// Who the `unsure` mails were for.
+    /// Who the `unsure` mails were for: approved, `invite_sent_at` empty, check before a resend.
     pub unsure_signups: Vec<AdminSignup>,
 }
 

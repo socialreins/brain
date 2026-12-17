@@ -2809,7 +2809,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Invites the listed verified signups, oldest first: each is approved (it may sign up whatever\nthe sign-up rules say) and gets the invite mail. Nobody is mailed twice: one UPDATE claims\neach approval, so a repeated or concurrent call skips the ones already invited. At most 100\ninvite mails per rolling 24 hours (`capped` beyond that). Needs a sign-in from the last 10\nminutes (else `403 reauth_required`); `422 invalid_ids` for no ids or more than 50.",
+        "summary": "Invites the listed verified signups, oldest first: each is approved (it may sign up whatever\nthe sign-up rules say) and gets the invite mail. Nobody is mailed twice: one UPDATE claims\neach approval, so a repeated or concurrent call skips the ones already invited. At most 100\ninvite mails per rolling 24 hours (`capped` beyond that). A mail that fails behaves as in a\nsingle approve: the approval stands with `invite_sent_at` empty, the signup is named in\n`failed_signups` (the provider refused it) or `unsure_signups` (no answer in time, it may have\ngone out), and `resend_invite` sends it again. Needs a sign-in from the last 10 minutes (else\n`403 reauth_required`); `422 invalid_ids` for no ids or more than 50.",
         "operationId": "invite",
         "requestBody": {
           "content": {
@@ -2971,7 +2971,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Approves a waitlist signup and sends the invite (\"Approve and send invite\"): its exact email\nmay then sign up whatever the sign-up rules say, and is told so by email (`send_invite`).\n`invite_sent_at` is set only when the mail went out; if it did not, the approval stands and\n`resend_invite` sends it again. Approving again changes nothing and sends nothing.",
+        "summary": "Approves a waitlist signup and sends the invite (\"Approve and send invite\"): its exact email\nmay then sign up whatever the sign-up rules say, and is told so by email (`send_invite`).\n`invite_sent_at` is set only when the mail went out; if it did not, the approval stands and\n`resend_invite` sends it again. `mail` says which: `failed` when the provider refused the mail,\n`unsure` when it did not answer in time and the mail may have gone out. Approving again\nchanges nothing and sends nothing.",
         "operationId": "approve",
         "parameters": [
           {
@@ -3043,7 +3043,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Sends the invite mail to an approved signup again, whether or not it went out before\n(\"Resend invite\"): `invite_sent_at` becomes now when the mail goes out and stays as it was\nwhen it does not. `404 not_found` for no such signup, `422 not_approved` for one that has not\nbeen approved, `429 rate_limited` past the invite mails a day the batch shares. A mail that\nfails is given back to that count.",
+        "summary": "Sends the invite mail to an approved signup again, whether or not it went out before\n(\"Resend invite\"): `invite_sent_at` becomes now when the mail goes out and stays as it was\nwhen it does not. `404 not_found` for no such signup, `422 not_approved` for one that has not\nbeen approved, `429 rate_limited` past the invite mails a day the batch shares. A mail the\nprovider refuses (`mail: failed`) is given back to that count; one it did not answer in time\n(`mail: unsure`, it may have gone out) keeps its hit.",
         "operationId": "resend_invite",
         "parameters": [
           {
@@ -21916,7 +21916,7 @@
         "properties": {
           "mail": {
             "type": "string",
-            "description": "`sent`: the invite email went out (`signup.invite_sent_at` is now). `failed`: it did not,\nthe approval stands and `signup.invite_sent_at` is as it was: send it again with\n`POST /admin/waitlist/{id}/resend-invite`. `already_approved` (approve only): approved\nbefore, nothing was sent now."
+            "description": "`sent`: the invite email went out (`signup.invite_sent_at` is now). `failed`: the mail\nprovider refused it, so nothing went out: the approval stands and `signup.invite_sent_at`\nis as it was, and `POST /admin/waitlist/{id}/resend-invite` sends it again. `unsure`: the\nprovider did not answer in time, so the email may have gone out (a resend keeps its hit on\nthe daily cap, and the approval stands as for `failed`): check the person's inbox or the\nprovider's log before sending it again. `already_approved` (approve only): approved\nbefore, nothing was sent now."
           },
           "signup": {
             "$ref": "#/components/schemas/AdminSignup"
@@ -25268,7 +25268,7 @@
           "failed": {
             "type": "integer",
             "format": "int32",
-            "description": "The mail failed: not approved, so a later batch may try them again (`failed_signups`).",
+            "description": "The mail provider refused the mail, so nothing went out. As after a single approve the\napproval stands with `invite_sent_at` empty (`failed_signups`): resend the invite with\n`POST /admin/waitlist/{id}/resend-invite`. A signup whose approval could not be written\ncounts here too, is not listed and is not approved, so a later batch may try it again.",
             "minimum": 0
           },
           "failed_signups": {
@@ -25276,7 +25276,7 @@
             "items": {
               "$ref": "#/components/schemas/AdminSignup"
             },
-            "description": "Who the `failed` mails were for, to try them again."
+            "description": "Who the `failed` mails were for: approved, `invite_sent_at` empty, safe to resend."
           },
           "sent": {
             "type": "integer",
@@ -25293,7 +25293,7 @@
           "unsure": {
             "type": "integer",
             "format": "int32",
-            "description": "The mail provider did not answer in time: the mail may or may not have gone out, so the\nsignup stays approved and is not mailed again (`unsure_signups`, `invite_sent_at` empty):\nresend the invite with `POST /admin/waitlist/{id}/resend-invite` once the provider is fine.",
+            "description": "The mail provider did not answer in time: the mail may or may not have gone out, so the\nsignup stays approved and is not mailed again (`unsure_signups`, `invite_sent_at` empty):\ncheck the person's inbox or the provider's log, then resend the invite with\n`POST /admin/waitlist/{id}/resend-invite` if it did not arrive.",
             "minimum": 0
           },
           "unsure_signups": {
@@ -25301,7 +25301,7 @@
             "items": {
               "$ref": "#/components/schemas/AdminSignup"
             },
-            "description": "Who the `unsure` mails were for."
+            "description": "Who the `unsure` mails were for: approved, `invite_sent_at` empty, check before a resend."
           }
         }
       },
