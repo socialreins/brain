@@ -282,8 +282,9 @@ and the mail run after the reply. Opening the link shows the account it signs in
 that posts it back, so mail scanners that prefetch links cannot use it up, and `POST /auth/magic`
 only accepts a post whose `Origin` (or `Referer`) is `BRAIN_URL`. A browser already signed in as
 another account sees a conflict page, and the link is left for the account's own browser. One email holds at most 3 unexpired links. The link works once, for 15 minutes; using it
-creates the account if needed, then a 30-day session in the HttpOnly,
-SameSite=Lax `sr_session` cookie (`Secure` unless `BRAIN_URL` is `http://`). A dead link
+creates the account if needed, then a 30-day session in an HttpOnly,
+SameSite=Lax cookie: `__Host-sr_session` over https (the prefix stops a sibling subdomain setting one), or
+plain `sr_session` when `BRAIN_URL` is `http://` for local dev; `Secure` unless `BRAIN_URL` is `http://`. A dead link
 redirects to `WEB_URL/login?error=invalid_link` (or `registration_disabled`). Only SHA-256
 hashes of link and session tokens are stored. `POST /auth/link` and `POST /auth/magic` share 5 requests a minute per IP. A link to an address with no account also draws from a daily
 allowance, 20 per IP and 1000 overall (only links that are sent count); past it the answer is the same `202` and no mail goes out. A link to an existing account is

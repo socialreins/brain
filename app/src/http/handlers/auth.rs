@@ -33,7 +33,12 @@ use crate::{
     state::AppState,
 };
 
-pub const SESSION_COOKIE: &str = "sr_session";
+/// The session cookie's name over https: the `__Host-` prefix makes the browser refuse one a
+/// sibling subdomain set (it must be Secure, Path=/ and carry no Domain attribute).
+pub const SESSION_COOKIE: &str = "__Host-sr_session";
+/// The plain name on a local `http://` BRAIN_URL, where a `__Host-` cookie cannot be set because
+/// it must be Secure. Over https the old unprefixed name is no longer read.
+const PLAIN_SESSION_COOKIE: &str = "sr_session";
 /// The version of the Terms of Service and Privacy Policy the app asks a person to accept: the
 /// date the text last changed. Bump it and everyone is asked again, since `users.terms_version`
 /// holds what each account agreed to.
@@ -670,8 +675,23 @@ pub(crate) async fn create_user(email: &str, name: Option<&str>) -> laravel::Res
         .ok_or_else(|| laravel::Error::msg("user vanished after insert"))
 }
 
+/// Whether this install is served over https (only a plain `http://` BRAIN_URL is local dev).
+fn secure_site(app: &AppState) -> bool {
+    !app.site.brain_url.starts_with("http://")
+}
+
+/// The session cookie's name for this install: `__Host-sr_session` over https, plain
+/// `sr_session` on local http where the prefix cannot be set.
+pub(crate) fn session_cookie_name(app: &AppState) -> &'static str {
+    if secure_site(app) {
+        SESSION_COOKIE
+    } else {
+        PLAIN_SESSION_COOKIE
+    }
+}
+
 fn cookie(app: &AppState, value: &str, max_age: i64) -> String {
-    named_cookie(app, SESSION_COOKIE, "/", value, max_age)
+    named_cookie(app, session_cookie_name(app), "/", value, max_age)
 }
 
 /// An HttpOnly, SameSite=Lax cookie; `Secure` unless `BRAIN_URL` is plain http (local dev).
@@ -682,11 +702,7 @@ pub(crate) fn named_cookie(
     value: &str,
     max_age: i64,
 ) -> String {
-    let secure = if app.site.brain_url.starts_with("http://") {
-        ""
-    } else {
-        "; Secure"
-    };
+    let secure = if secure_site(app) { "; Secure" } else { "" };
     format!("{name}={value}; Path={path}; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure}")
 }
 
@@ -702,8 +718,8 @@ pub(crate) fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a
         .map(|(_, value)| value)
 }
 
-fn session_token(headers: &HeaderMap) -> Option<&str> {
-    cookie_value(headers, SESSION_COOKIE)
+fn session_token<'a>(app: &AppState, headers: &'a HeaderMap) -> Option<&'a str> {
+    cookie_value(headers, session_cookie_name(app))
 }
 
 /// The signed-in user and their session, from an unexpired session cookie;
@@ -747,7 +763,7 @@ pub(crate) async fn signed_in(
     app: &AppState,
     headers: &HeaderMap,
 ) -> Result<Option<CurrentUser>, DbErr> {
-    let Some(secret) = session_token(headers) else {
+    let Some(secret) = session_token(app, headers) else {
         return Ok(None);
     };
     // One round trip for the session and its user (two queries before every request otherwise).
@@ -907,7 +923,7 @@ pub async fn accept_terms(
 
 /// `POST /auth/logout`: only the web app's origins, so another site cannot sign a user out.
 pub async fn logout(_: FromWeb, State(app): State<AppState>, headers: HeaderMap) -> Response {
-    if let Some(secret) = session_token(&headers) {
+    if let Some(secret) = session_token(&app, &headers) {
         let deleted = Session::query()
             .filter(Session::token_hash.eq(token::hash(secret)))
             .delete()

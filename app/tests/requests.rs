@@ -607,6 +607,7 @@ mod auth {
         let (to, cookie) = open(&s, &secret).await;
         assert_eq!(to, "http://localhost:3000/t/_/home");
         let cookie = cookie.expect("session cookie");
+        assert!(cookie.starts_with("sr_session="), "{cookie}");
         assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Lax"));
         assert!(!cookie.contains("Secure"), "http BRAIN_URL drops Secure");
         let me = s
@@ -982,6 +983,7 @@ mod auth {
         let (to, cookie) = open_from(&s, &secret, "https://api.example").await;
         assert_eq!(to, "https://app.example/t/_/home");
         let cookie = cookie.unwrap();
+        assert!(cookie.starts_with("__Host-sr_session="), "{cookie}");
         assert!(cookie.contains("; Secure"));
         let me = || s.get("/auth/me").add_header("cookie", session(&cookie));
         me().await.assert_status_ok();
@@ -1007,6 +1009,56 @@ mod auth {
             .unwrap()
             .contains("Max-Age=0"));
         assert_eq!(me().await.status_code(), 401);
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn https_session_cookie_has_the_host_prefix_and_the_plain_name_is_ignored() {
+        let (s, db) = server_where(|c| {
+            c.web_url = "https://app.example".into();
+            c.brain_url = "https://api.example".into();
+        })
+        .await;
+        let secret = link(&db, &unique_email(), Duration::minutes(15)).await;
+        let (_, cookie) = open_from(&s, &secret, "https://api.example").await;
+        let cookie = cookie.expect("session cookie");
+        assert!(cookie.starts_with("__Host-sr_session="), "{cookie}");
+        assert!(cookie.contains("; Secure"), "{cookie}");
+        assert!(cookie.contains("Path=/"), "{cookie}");
+        assert!(
+            cookie.contains("HttpOnly") && cookie.contains("SameSite=Lax"),
+            "{cookie}"
+        );
+        let token = cookie
+            .split(';')
+            .next()
+            .unwrap()
+            .trim_start_matches("__Host-sr_session=");
+        let plain = s
+            .get("/auth/me")
+            .add_header("cookie", format!("sr_session={token}"))
+            .await;
+        assert_eq!(
+            plain.status_code(),
+            401,
+            "the unprefixed cookie is not read over https"
+        );
+        s.get("/auth/me")
+            .add_header("cookie", session(&cookie))
+            .await
+            .assert_status_ok();
+        let clear = s
+            .post("/auth/logout")
+            .add_header("origin", "http://localhost:3000")
+            .add_header("cookie", session(&cookie))
+            .await;
+        assert_eq!(clear.status_code(), 204);
+        let set = clear.header("set-cookie").to_str().unwrap().to_owned();
+        assert!(set.starts_with("__Host-sr_session=;"), "{set}");
+        assert!(
+            set.contains("Max-Age=0") && set.contains("; Secure"),
+            "{set}"
+        );
     }
 
     #[tokio::test]

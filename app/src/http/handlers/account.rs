@@ -22,7 +22,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::http::handlers::auth::{
-    internal, named_cookie, Body as JsonBody, CurrentUser, FromWeb, SESSION_COOKIE,
+    internal, named_cookie, session_cookie_name, Body as JsonBody, CurrentUser, FromWeb,
 };
 use crate::http::handlers::team_slugs::RETIRE;
 use crate::http::handlers::waitlist::error;
@@ -757,7 +757,7 @@ pub async fn destroy(
     }
     match erase(&app, &user).await {
         Ok(Erased::Gone) => {
-            let clear = named_cookie(&app, SESSION_COOKIE, "/", "", 0);
+            let clear = named_cookie(&app, session_cookie_name(&app), "/", "", 0);
             return (StatusCode::NO_CONTENT, [(header::SET_COOKIE, clear)]).into_response();
         }
         Ok(Erased::Done) => {}
@@ -791,7 +791,7 @@ pub async fn destroy(
             tracing::warn!(error = %e, "account deletion mail not sent");
         }
     });
-    let clear = named_cookie(&app, SESSION_COOKIE, "/", "", 0);
+    let clear = named_cookie(&app, session_cookie_name(&app), "/", "", 0);
     (StatusCode::NO_CONTENT, [(header::SET_COOKIE, clear)]).into_response()
 }
 
