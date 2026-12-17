@@ -32,6 +32,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: No em dashes
         run: "! git grep -nF \"$(printf '\\342\\200\\224')\" -- . ':!LICENSE'"
+      # ShellCheck is preinstalled on ubuntu-latest. It covers the scripts people run against their data.
+      - name: ShellCheck
+        run: shellcheck scripts/*.sh ops/backup/*.sh
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
