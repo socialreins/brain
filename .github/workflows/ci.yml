@@ -60,7 +60,7 @@ jobs:
       - run: cargo test --workspace
 
   # Line coverage of the Laravel crate and the controllers, measured by running the whole suite under
-  # instrumentation (decisions 0049 and 0051). A gate: every part must stay at or above its floor in
+  # instrumentation. A gate: every part must stay at or above its floor in
   # .github/coverage-floor.json. Lines run say little by themselves, so read them with the tests: the
   # request suite asserts status, JSON bodies and rows.
   coverage:
@@ -96,7 +96,7 @@ jobs:
       - name: Write the report
         run: cargo llvm-cov report --workspace --json --summary-only --output-path coverage.json
       # The floors live in .github/coverage-floor.json: one per part (the workspace, and each area once it
-      # has moved, decision 0051). The job fails when a part is below its floor and prints every part.
+      # has moved). The job fails when a part is below its floor and prints every part.
       # Raise a floor in the PR that earns it; never lower one without saying why in the PR.
       - name: Report and gate
         run: |

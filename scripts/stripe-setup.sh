@@ -3,11 +3,11 @@
 # webhook endpoint. Safe to run again: a price is found by its lookup key and a product by its metadata, so nothing is
 # made twice. Works in test mode and live mode alike; the key decides which.
 #
-#   STRIPE_SECRET_KEY=sk_test_... scripts/stripe-setup.sh https://brain.socialreins.com .secret/stripe-out.env
+#   STRIPE_SECRET_KEY=sk_test_... scripts/stripe-setup.sh https://brain.socialreins.com stripe-out.env
 #
 # Writes the STRIPE_PRICE_* lines, and the webhook's signing secret when the endpoint is new, to the file named last
 # (mode 600), and prints only the names it wrote. The key and the signing secret are never printed.
-# Amounts are in US cents (decisions 0006 and 0043). Needs curl and jq.
+# Amounts are in US cents. Needs curl and jq.
 set -euo pipefail
 
 brain="${1:?usage: stripe-setup.sh BRAIN_URL OUT_FILE}"

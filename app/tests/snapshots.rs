@@ -1,4 +1,4 @@
-//! The safety net of the architecture migration (decision 0051 in ArchBoss): three snapshots that
+//! The safety net of the architecture migration: three snapshots that
 //! must not change while the code moves into Laravel's layout, because the migration changes how brain
 //! is built, never what it does.
 //!
@@ -86,7 +86,7 @@ async fn the_openapi_document_is_unchanged() {
 
 /// What a database holds after the migrations, as sorted lines: one per column, index and
 /// constraint. The bookkeeping tables of the migrators are left out, so the snapshot says the same
-/// before and after the Laravel migrator takes over (decision 0051).
+/// before and after the Laravel migrator takes over.
 const SCHEMA_SQL: &str = "
 SELECT line FROM (
   SELECT 'column ' || c.table_name || '.' || c.column_name || ' ' || c.udt_name

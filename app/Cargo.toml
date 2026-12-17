@@ -4,7 +4,7 @@ version = "0.2.0"
 edition = "2021"
 rust-version = "1.99"
 publish = false
-description = "Brain, the SocialReins backend, on Laravel Rust (decisions 0049 and 0051)."
+description = "Brain, the SocialReins backend, on Laravel Rust."
 
 # The library is named `app`, as Laravel Rust expects of an application (its macros and tests import `app::...`).
 [lib]
@@ -26,7 +26,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 chrono-tz = "0.10"
 # PNG and WebP to JPEG for Instagram and TikTok, which take JPEG only.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
-# Pinned exactly: the framework is a beta and its minor versions break (decision 0049).
+# Pinned exactly: the framework is a beta and its minor versions break.
 laravel-rust = { version = "=0.3.0", default-features = false, features = ["database-postgres"] }
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "pool", "tokio1", "tokio1-rustls", "ring", "webpki-roots"] }
 matchit = "0.9"

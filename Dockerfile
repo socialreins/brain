@@ -20,7 +20,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --no-create-home brain \
     && mkdir -p /var/lib/brain/media && chown brain /var/lib/brain/media
-# The one binary: brain on the Laravel Rust router (decision 0049).
+# The one binary: brain on the Laravel Rust router.
 COPY --from=builder /src/target/release/brain-laravel /usr/local/bin/
 USER brain
 # The commit /version reports in published images (Railway sets RAILWAY_GIT_COMMIT_SHA instead).
