@@ -22,6 +22,9 @@ pub struct WaitlistSignup {
     /// When the invite mail last went out (`approve`, the batch invite or a resend). `None`: it did
     /// not, or the signup is not approved. An approval from before this column counts as sent.
     pub invite_sent_at: Option<Timestamp>,
+    /// When an invite mail may have gone out although nobody could confirm it (the provider did
+    /// not answer in time). `None` once a later mail went out or when it was never unsure.
+    pub invite_unsure_at: Option<Timestamp>,
     /// What the joiner asked to be called, set after joining and frozen once verified. Unproven.
     pub name: Option<String>,
     /// SHA-256 hex of the `name_token` the join answered; set on a new row only.

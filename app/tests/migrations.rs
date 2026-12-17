@@ -197,3 +197,74 @@ async fn invite_sent_at_treats_existing_approved_signups_as_sent() {
         .await
         .unwrap();
 }
+
+/// `waitlist_signups.invite_unsure_at` is added nullable: signups from before have no such time
+/// (nobody can say whether an unanswered mail went out), and a second boot changes nothing.
+#[tokio::test]
+async fn invite_unsure_at_starts_empty_for_existing_signups() {
+    const NAME: &str = "m20270183_000001_waitlist_invite_unsure";
+    let config = Config::from_env().expect("test config");
+    let admin = pool(&config.database_url).await;
+    let (config, name) = new_database(&admin).await;
+
+    // Build it, then put it back as it was before this migration, with signups of each kind.
+    let db = connect(&config).await.expect("migrates");
+    db.execute_unprepared(&format!(
+        "ALTER TABLE waitlist_signups DROP COLUMN invite_unsure_at; \
+         DELETE FROM migrations WHERE migration = '{NAME}'; \
+         INSERT INTO waitlist_signups (id, email, verified_at, approved_at, invite_sent_at) VALUES \
+           ('00000000-0000-0000-0000-0000000000c1', 'old-approved@example.com', \
+            '2026-11-01 10:00:00+00', '2026-11-02 10:00:00+00', '2026-11-02 10:00:00+00'), \
+           ('00000000-0000-0000-0000-0000000000c2', 'waiting@example.com', \
+            '2026-11-01 10:00:00+00', NULL, NULL), \
+           ('00000000-0000-0000-0000-0000000000c3', 'unverified@example.com', NULL, NULL, NULL)"
+    ))
+    .await
+    .unwrap();
+    drop(db);
+
+    let db = connect(&config).await.expect("migrates the rest");
+    let rows = strings(
+        &db,
+        "SELECT email || ' ' || coalesce(to_char(invite_unsure_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI'), 'none') AS v \
+         FROM waitlist_signups ORDER BY email",
+    )
+    .await;
+    assert_eq!(
+        rows,
+        [
+            "old-approved@example.com none",
+            "unverified@example.com none",
+            "waiting@example.com none",
+        ]
+    );
+    let column = strings(
+        &db,
+        "SELECT data_type || ' ' || is_nullable AS v FROM information_schema.columns \
+         WHERE table_name = 'waitlist_signups' AND column_name = 'invite_unsure_at'",
+    )
+    .await;
+    assert_eq!(column, ["timestamp with time zone YES"]);
+
+    // A second boot has nothing to run and leaves a recorded time as it is.
+    db.execute_unprepared(
+        "UPDATE waitlist_signups SET invite_unsure_at = '2026-12-01 10:00:00+00' \
+         WHERE email = 'old-approved@example.com'",
+    )
+    .await
+    .unwrap();
+    drop(db);
+    let db = connect(&config).await.expect("migrates again");
+    let again = strings(
+        &db,
+        "SELECT to_char(invite_unsure_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS v FROM waitlist_signups \
+         WHERE email = 'old-approved@example.com'",
+    )
+    .await;
+    assert_eq!(again, ["2026-12-01 10:00"]);
+    drop(db);
+    admin
+        .execute_unprepared(&format!("DROP DATABASE {name} WITH (FORCE)"))
+        .await
+        .unwrap();
+}

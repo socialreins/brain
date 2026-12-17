@@ -924,6 +924,7 @@ column waitlist_signups.created_at timestamptz null=NO default=now()
 column waitlist_signups.email text null=NO default=
 column waitlist_signups.id uuid null=NO default=
 column waitlist_signups.invite_sent_at timestamptz null=YES default=
+column waitlist_signups.invite_unsure_at timestamptz null=YES default=
 column waitlist_signups.name text null=YES default=
 column waitlist_signups.name_token_hash text null=YES default=
 column waitlist_signups.source text null=YES default=

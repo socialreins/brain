@@ -56,6 +56,9 @@ pub struct AdminSignup {
     /// not confirmed): `POST /admin/waitlist/{id}/resend-invite` sends it. Approvals from before
     /// this field count as sent at their approval.
     pub invite_sent_at: Option<DateTime<FixedOffset>>,
+    /// When the invite mail may have gone out although nobody could confirm it (the provider did
+    /// not answer in time). Empty once a later mail went out or when it was never unsure.
+    pub invite_unsure_at: Option<DateTime<FixedOffset>>,
 }
 
 #[derive(Serialize, ToSchema)]

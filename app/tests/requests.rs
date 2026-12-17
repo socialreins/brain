@@ -57471,6 +57471,7 @@ mod admin_console {
         let id = c.waitlisted(&email).await;
         let listed = c.get("/v1/admin/waitlist?q=@", &admin).await;
         assert_eq!(listed["signups"][0]["invite_sent_at"], Value::Null);
+        assert_eq!(listed["signups"][0]["invite_unsure_at"], Value::Null);
 
         let approve = || {
             c.req(
@@ -57483,12 +57484,15 @@ mod admin_console {
         assert_eq!(body["mail"], "sent");
         let sent_at = body["signup"]["invite_sent_at"].clone();
         assert!(sent_at.is_string(), "{body}");
+        assert_eq!(body["signup"]["invite_unsure_at"], Value::Null, "{body}");
         let listed = c.get("/v1/admin/waitlist?q=@", &admin).await;
         assert_eq!(listed["signups"][0]["invite_sent_at"], sent_at);
+        assert_eq!(listed["signups"][0]["invite_unsure_at"], Value::Null);
 
         let again = approve().await.json::<Value>();
         assert_eq!(again["mail"], "already_approved");
         assert_eq!(again["signup"]["invite_sent_at"], sent_at);
+        assert_eq!(again["signup"]["invite_unsure_at"], Value::Null);
         assert_eq!(c.approval_mails(&email).len(), 1, "no second mail");
         c.done().await;
     }
@@ -57515,6 +57519,7 @@ mod admin_console {
         assert_eq!(body["mail"], "failed");
         assert!(body["signup"]["approved_at"].is_string());
         assert_eq!(body["signup"]["invite_sent_at"], Value::Null, "{body}");
+        assert_eq!(body["signup"]["invite_unsure_at"], Value::Null, "{body}");
 
         // Still down: nothing recorded, nothing counted.
         let res = c.req(Method::POST, &route("resend-invite"), &admin).await;
@@ -57522,6 +57527,7 @@ mod admin_console {
         let body = res.json::<Value>();
         assert_eq!(body["mail"], "failed");
         assert_eq!(body["signup"]["invite_sent_at"], Value::Null);
+        assert_eq!(body["signup"]["invite_unsure_at"], Value::Null);
         let left = c.get("/v1/admin/waitlist-invites?count=1", &admin).await;
         assert_eq!(left["left_today"], 100, "a failed resend is given back");
 
@@ -57531,12 +57537,14 @@ mod admin_console {
         let body = res.json::<Value>();
         assert_eq!(body["mail"], "sent");
         assert!(body["signup"]["invite_sent_at"].is_string(), "{body}");
+        assert_eq!(body["signup"]["invite_unsure_at"], Value::Null, "{body}");
         assert_eq!(invites_to(&seen, &email), 1);
         let listed = c.get("/v1/admin/waitlist?q=@", &admin).await;
         assert_eq!(
             listed["signups"][0]["invite_sent_at"],
             body["signup"]["invite_sent_at"]
         );
+        assert_eq!(listed["signups"][0]["invite_unsure_at"], Value::Null);
         assert_eq!(
             listed["signups"][0]["approved_at"], body["signup"]["approved_at"],
             "the approval stays as it was"
@@ -57612,6 +57620,7 @@ mod admin_console {
         let listed = c.get("/v1/admin/waitlist?q=@", &admin).await;
         assert_eq!(listed["signups"][0]["approved_at"], Value::Null);
         assert_eq!(listed["signups"][0]["invite_sent_at"], Value::Null);
+        assert_eq!(listed["signups"][0]["invite_unsure_at"], Value::Null);
         c.done().await;
     }
 
@@ -57726,9 +57735,10 @@ mod admin_console {
     }
 
     /// An approval whose mail times out stands, and says `unsure` (nobody can tell whether the
-    /// mail went out, unlike `failed`, where it did not): `invite_sent_at` stays empty so the page
-    /// offers a resend, a second approval changes and sends nothing, and the resend, once the
-    /// provider answers, records the time.
+    /// mail went out, unlike `failed`, where it did not): `invite_sent_at` stays empty, in the
+    /// row and the answer, so the page offers a resend, while `invite_unsure_at` is set so it
+    /// survives a reload. A second approval changes and sends nothing, and the resend, once the
+    /// provider answers, records the time and clears the unsure mark.
     #[tokio::test]
     #[serial]
     async fn an_approval_whose_mail_times_out_stands_and_can_be_resent() {
@@ -57744,34 +57754,82 @@ mod admin_console {
         assert_eq!(body["mail"], "unsure", "{body}");
         assert!(body["signup"]["approved_at"].is_string(), "{body}");
         assert_eq!(body["signup"]["invite_sent_at"], Value::Null, "{body}");
+        let unsure_at = body["signup"]["invite_unsure_at"].clone();
+        assert!(unsure_at.is_string(), "{body}");
+        assert!(
+            at(&unsure_at) > chrono::Utc::now() - Duration::minutes(1),
+            "{body}"
+        );
         let listed = c.get("/v1/admin/waitlist?q=@", &admin).await;
         assert_eq!(
             listed["signups"][0]["approved_at"],
             body["signup"]["approved_at"]
         );
         assert_eq!(listed["signups"][0]["invite_sent_at"], Value::Null);
+        assert_eq!(listed["signups"][0]["invite_unsure_at"], unsure_at);
         assert_eq!(invites_to(&seen, &email), 1, "the provider kept the mail");
 
         // Approving again changes nothing and sends nothing.
         let again = c.req(Method::POST, &route("approve"), &admin).await;
-        assert_eq!(again.json::<Value>()["mail"], "already_approved");
+        let again = again.json::<Value>();
+        assert_eq!(again["mail"], "already_approved");
+        assert_eq!(again["signup"]["invite_unsure_at"], unsure_at);
         assert_eq!(invites_to(&seen, &email), 1);
 
-        // The provider answers now: the resend goes out and records its time.
+        // The provider answers now: the resend goes out, records its time and clears the mark.
         let res = c.req(Method::POST, &route("resend-invite"), &admin).await;
         res.assert_status_ok();
         let sent = res.json::<Value>();
         assert_eq!(sent["mail"], "sent", "{sent}");
         assert!(sent["signup"]["invite_sent_at"].is_string(), "{sent}");
+        assert_eq!(sent["signup"]["invite_unsure_at"], Value::Null, "{sent}");
         assert_eq!(sent["signup"]["approved_at"], body["signup"]["approved_at"]);
+        let listed = c.get("/v1/admin/waitlist?q=@", &admin).await;
+        assert_eq!(
+            listed["signups"][0]["invite_sent_at"],
+            sent["signup"]["invite_sent_at"]
+        );
+        assert_eq!(listed["signups"][0]["invite_unsure_at"], Value::Null);
         assert_eq!(invites_to(&seen, &email), 2);
         c.done().await;
     }
 
-    /// A resend that times out changes nothing on the signup (a time recorded before stays), is
+    /// A timeout on approve leaves the unsure mark, and a later resend the provider refuses
+    /// definitively (nothing went out) does not clear it: the earlier mail may still be out.
+    #[tokio::test]
+    #[serial]
+    async fn a_failed_resend_after_a_timeout_keeps_the_unsure_mark() {
+        use Answer::{Down, Hang};
+        let (c, seen, _) = console_with_script(vec![Hang, Down, Down, Down]).await;
+        let admin = c.admin().await;
+        let email = unique_email();
+        let id = c.waitlisted(&email).await;
+        let route = |what: &str| format!("/v1/admin/waitlist/{id}/{what}");
+
+        let res = c.req(Method::POST, &route("approve"), &admin).await;
+        res.assert_status_ok();
+        let body = res.json::<Value>();
+        assert_eq!(body["mail"], "unsure", "{body}");
+        let unsure_at = body["signup"]["invite_unsure_at"].clone();
+        assert!(unsure_at.is_string(), "{body}");
+
+        let res = c.req(Method::POST, &route("resend-invite"), &admin).await;
+        res.assert_status_ok();
+        let failed = res.json::<Value>();
+        assert_eq!(failed["mail"], "failed", "{failed}");
+        assert_eq!(failed["signup"]["invite_sent_at"], Value::Null, "{failed}");
+        assert_eq!(failed["signup"]["invite_unsure_at"], unsure_at, "{failed}");
+        let listed = c.get("/v1/admin/waitlist?q=@", &admin).await;
+        assert_eq!(listed["signups"][0]["invite_sent_at"], Value::Null);
+        assert_eq!(listed["signups"][0]["invite_unsure_at"], unsure_at);
+        assert_eq!(invites_to(&seen, &email), 1);
+        c.done().await;
+    }
+
+    /// A resend that times out keeps the sent time recorded before, marks the signup unsure, is
     /// answered `unsure` (the mail may have gone out, so an admin checks before pressing it
     /// again), and keeps its hit on the daily cap (a refused one, `failed`, gives it back). The
-    /// next resend works and moves the time.
+    /// next resend works, moves the time and clears the unsure mark.
     #[tokio::test]
     #[serial]
     async fn a_resend_that_times_out_keeps_the_recorded_time_and_its_cap_hit() {
@@ -57799,8 +57857,15 @@ mod admin_console {
         let body = res.json::<Value>();
         assert_eq!(body["mail"], "unsure", "{body}");
         assert_eq!(body["signup"]["invite_sent_at"], before, "{body}");
+        let unsure_at = body["signup"]["invite_unsure_at"].clone();
+        assert!(unsure_at.is_string(), "{body}");
+        assert!(
+            at(&unsure_at) > chrono::Utc::now() - Duration::minutes(1),
+            "{body}"
+        );
         let listed = c.get("/v1/admin/waitlist?q=@", &admin).await;
         assert_eq!(listed["signups"][0]["invite_sent_at"], before);
+        assert_eq!(listed["signups"][0]["invite_unsure_at"], unsure_at);
         assert_eq!(
             listed["signups"][0]["approved_at"], first["signup"]["approved_at"],
             "the approval stays as it was"
@@ -57822,6 +57887,13 @@ mod admin_console {
         let body = res.json::<Value>();
         assert_eq!(body["mail"], "sent", "{body}");
         assert!(at(&body["signup"]["invite_sent_at"]) > chrono::Utc::now() - Duration::minutes(1));
+        assert_eq!(body["signup"]["invite_unsure_at"], Value::Null, "{body}");
+        let listed = c.get("/v1/admin/waitlist?q=@", &admin).await;
+        assert_eq!(
+            listed["signups"][0]["invite_sent_at"],
+            body["signup"]["invite_sent_at"]
+        );
+        assert_eq!(listed["signups"][0]["invite_unsure_at"], Value::Null);
         let left = c.get("/v1/admin/waitlist-invites?count=1", &admin).await;
         assert_eq!(left["left_today"], 98);
         c.done().await;
@@ -58766,6 +58838,11 @@ mod admin_console {
         assert_eq!(got["unsure_signups"][0]["id"], id.as_str());
         assert!(got["unsure_signups"][0]["approved_at"].is_string(), "{got}");
         assert_eq!(got["unsure_signups"][0]["invite_sent_at"], Value::Null);
+        let unsure_at = got["unsure_signups"][0]["invite_unsure_at"].clone();
+        assert!(unsure_at.is_string(), "{got}");
+        let listed = c.get("/v1/admin/waitlist?q=@", &admin).await;
+        assert_eq!(listed["signups"][0]["invite_sent_at"], Value::Null);
+        assert_eq!(listed["signups"][0]["invite_unsure_at"], unsure_at);
         assert_eq!(approved_rows(&c).await, 1);
         assert_eq!(invites_to(&seen, &email), 1, "the provider kept the mail");
         let left = c.get("/v1/admin/waitlist-invites?count=1", &admin).await;
@@ -58807,6 +58884,24 @@ mod admin_console {
         );
         assert_eq!(got["failed_signups"][0]["id"], b_id.as_str(), "{got}");
         assert_eq!(got["unsure_signups"][0]["id"], d_id.as_str(), "{got}");
+        assert_eq!(got["failed_signups"][0]["invite_unsure_at"], Value::Null);
+        let unsure_at = got["unsure_signups"][0]["invite_unsure_at"].clone();
+        assert!(unsure_at.is_string(), "{got}");
+        let listed = c.get("/v1/admin/waitlist?q=@", &admin).await;
+        let by_id = |id: &str| {
+            listed["signups"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["id"] == id)
+                .unwrap()
+        };
+        assert!(by_id(&a_id)["invite_sent_at"].is_string(), "{listed}");
+        assert_eq!(by_id(&a_id)["invite_unsure_at"], Value::Null);
+        assert_eq!(by_id(&b_id)["invite_sent_at"], Value::Null);
+        assert_eq!(by_id(&b_id)["invite_unsure_at"], Value::Null);
+        assert_eq!(by_id(&d_id)["invite_sent_at"], Value::Null);
+        assert_eq!(by_id(&d_id)["invite_unsure_at"], unsure_at);
         assert_eq!(approved_rows(&c).await, 3, "no approval is given back");
         let left = c.get("/v1/admin/waitlist-invites?count=1", &admin).await;
         assert_eq!(
