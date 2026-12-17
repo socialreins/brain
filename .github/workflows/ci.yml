@@ -65,7 +65,7 @@ jobs:
         run: .github/scripts/start-postgres.sh
       - name: Throwaway ENCRYPTION_KEY
         run: echo "ENCRYPTION_KEY=$(openssl rand -base64 32)" >> "$GITHUB_ENV"
-      - run: .github/scripts/test-shards.sh 4
+      - run: .github/scripts/test-shards.sh 6
 
   # Line coverage of the Laravel crate and the controllers, measured by running the whole suite under
   # instrumentation. A gate: every part must stay at or above its floor in
@@ -101,7 +101,7 @@ jobs:
           echo "target: $CARGO_TARGET_DIR / $CARGO_LLVM_COV_TARGET_DIR"
           # Profiles left in a restored cache would count as coverage.
           find . -name '*.profraw' -not -path './.git/*' -delete
-          .github/scripts/test-shards.sh 4
+          .github/scripts/test-shards.sh 6
       # The report covers the whole workspace (the controllers live in `app`), not only the package that ran.
       - name: Write the report
         run: |
