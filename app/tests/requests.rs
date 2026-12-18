@@ -59485,7 +59485,16 @@ mod admin_console {
         assert!(scopes("threads").contains(&"threads_manage_replies".to_owned()));
         assert_eq!(
             scopes("linkedin"),
-            ["openid", "profile", "email", "w_member_social"]
+            [
+                "openid",
+                "profile",
+                "email",
+                "w_member_social",
+                "rw_organization_admin",
+                "r_organization_social_feed",
+                "w_organization_social_feed",
+                "w_organization_social"
+            ]
         );
         for p in list.as_array().unwrap() {
             let name = p["provider"].as_str().unwrap();
