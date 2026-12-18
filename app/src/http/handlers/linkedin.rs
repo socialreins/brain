@@ -13,7 +13,10 @@ use uuid::Uuid;
 use crate::http::extract::State;
 use crate::http::handlers::connections::{save_account, AccountColumn, NewAccount};
 use crate::http::handlers::{teams::InTeam, waitlist::Reply};
-use crate::services::connectors::{bluesky::PostError, linkedin::Token};
+use crate::services::connectors::{
+    bluesky::PostError,
+    linkedin::{Page, Token},
+};
 use crate::services::oauth::{self, Callback};
 use crate::state::AppState;
 
@@ -30,7 +33,8 @@ pub async fn start(State(app): State<AppState>, t: Result<InTeam, Reply>) -> Res
     .await
 }
 
-/// The `meta` of an account: its refresh token sealed with `ENCRYPTION_KEY`, when it has one.
+/// The `meta` of a profile account: its scopes and refresh token, the refresh token sealed with
+/// `ENCRYPTION_KEY`.
 fn meta_of(app: &AppState, token: &Token) -> serde_json::Value {
     // The scopes LinkedIn says it granted: `linkedin_inbox::capability` reads them.
     let mut meta = match &token.scope {
@@ -45,6 +49,31 @@ fn meta_of(app: &AppState, token: &Token) -> serde_json::Value {
             .into();
     }
     meta
+}
+
+/// The `meta` of a Page account: the profile fields plus the Page's URN, which makes the account
+/// a Page (`linkedin_inbox::organization`) so it publishes and answers comments as that Page.
+fn page_meta(app: &AppState, token: &Token, page: &Page) -> serde_json::Value {
+    let mut meta = meta_of(app, token);
+    meta["organization"] = serde_json::json!(page.urn);
+    if let Some(v) = &page.vanity {
+        meta["vanity"] = serde_json::json!(v);
+    }
+    meta
+}
+
+/// The scopes in LinkedIn's token answer. Empty when LinkedIn named none.
+fn scopes_of(token: &Token) -> Vec<String> {
+    token
+        .scope
+        .as_deref()
+        .map(|s| {
+            s.split([' ', ','])
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// `GET /connect/linkedin/callback`: LinkedIn sends the browser here with `code` and `state`, or
@@ -89,6 +118,8 @@ pub async fn callback(
     let now = Utc::now().fixed_offset();
     let new_id = Uuid::now_v7();
     let name = me.name.filter(|n| !n.trim().is_empty());
+    let sealed = app.cipher.encrypt(token.access_token.as_bytes());
+    let expires_at = Some(now + Duration::seconds(token.expires_in));
     let row = NewAccount {
         id: new_id,
         team_id,
@@ -97,8 +128,8 @@ pub async fn callback(
         handle: None,
         display_name: name,
         avatar_url: me.picture,
-        access_token: app.cipher.encrypt(token.access_token.as_bytes()),
-        token_expires_at: Some(now + Duration::seconds(token.expires_in)),
+        access_token: sealed.clone(),
+        token_expires_at: expires_at,
         meta: meta_of(&app, &token),
         dm_access: false,
         created_by: Some(user_id),
@@ -118,6 +149,58 @@ pub async fn callback(
         }
         tracing::error!(error = %e, "linkedin account save failed");
         return fail("internal");
+    }
+    // Once LinkedIn approved the Community Management API, the same sign-in also adds every
+    // Company Page the member administers as its own account. A reconnect keeps each existing
+    // Page's row. A Page the token cannot list leaves the profile connected.
+    if app.connectors.linkedin.community_api()
+        && scopes_of(&token)
+            .iter()
+            .any(|s| s == "rw_organization_admin")
+    {
+        let mut limited = false;
+        match app
+            .connectors
+            .linkedin
+            .administered_pages(&token.access_token)
+            .await
+        {
+            Ok(pages) => {
+                for page in pages {
+                    let page_id = Uuid::now_v7();
+                    let row = NewAccount {
+                        id: page_id,
+                        team_id,
+                        provider: PROVIDER.into(),
+                        external_id: page.urn.clone(),
+                        handle: None,
+                        display_name: Some(page.label()),
+                        avatar_url: None,
+                        access_token: sealed.clone(),
+                        token_expires_at: expires_at,
+                        meta: page_meta(&app, &token, &page),
+                        dm_access: false,
+                        created_by: Some(user_id),
+                    };
+                    if let Err(e) = save_account(&app, (team_id, page_id), row, refresh).await {
+                        if crate::services::billing::is_account_limit(&e) {
+                            limited = true;
+                            break;
+                        }
+                        tracing::error!(error = %e, "linkedin page account save failed");
+                    }
+                }
+            }
+            Err(PostError::Failed(why)) => {
+                tracing::warn!(why, "linkedin pages read failed");
+            }
+            Err(PostError::Reconnect | PostError::Denied) => {
+                tracing::warn!("linkedin refused the pages read");
+            }
+        }
+        if limited {
+            return fail("plan_limit");
+        }
     }
     oauth::landed(&app, PROVIDER, &[("connected", PROVIDER)])
 }

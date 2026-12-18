@@ -17137,6 +17137,11 @@ mod teams {
                             (true, ("authorization_code", "good", _)) => {
                                 ok(json!({"access_token": "lin", "expires_in": 5_184_000}))
                             }
+                            (true, ("authorization_code", "pages", _)) => ok(json!({
+                                "access_token": "lin", "expires_in": 5_184_000,
+                                "scope": "openid profile email w_member_social rw_organization_admin \
+                                          r_organization_social_feed w_organization_social_feed \
+                                          w_organization_social"})),
                             (true, ("authorization_code", "partner", _)) => ok(json!({
                                 "access_token": "lin", "expires_in": 5_184_000,
                                 "refresh_token": "lrefresh", "refresh_token_expires_in": 31_536_000})),
@@ -17290,11 +17295,47 @@ mod teams {
                         REMOVED.lock().unwrap().push(uri.path().to_owned());
                         StatusCode::NO_CONTENT.into_response()
                     };
+                    let acls = |h: HeaderMap| async move {
+                        if !rest_ok(&h) {
+                            return expired();
+                        }
+                        ok(json!({
+                            "elements": [
+                                {"role": "ADMINISTRATOR", "state": "APPROVED",
+                                 "organization": "urn:li:organization:99"},
+                                {"role": "ADMINISTRATOR", "state": "APPROVED",
+                                 "organizationTarget": "urn:li:organization:100"},
+                                {"role": "ADMINISTRATOR", "state": "REQUESTED",
+                                 "organization": "urn:li:organization:101"},
+                                {"role": "CONTENT_ADMINISTRATOR", "state": "APPROVED",
+                                 "organization": "urn:li:organization:102"}
+                            ],
+                            "paging": {"start": 0, "count": 2, "total": 2}
+                        }))
+                    };
+                    let org = |h: HeaderMap, Path(id): Path<String>| async move {
+                        if !rest_ok(&h) {
+                            return expired();
+                        }
+                        match id.as_str() {
+                            "99" => ok(json!({"id": 99, "localizedName": "Nomadic Dev",
+                                "vanityName": "nomadicdev"})),
+                            "100" => ok(json!({"id": 100,
+                                "name": {"localized": {"en_US": "Second Page"}},
+                                "vanityName": "secondpage"})),
+                            _ => (
+                                StatusCode::NOT_FOUND,
+                                Json(json!({"message": "no such organization"})),
+                            ),
+                        }
+                    };
                     let mut mp4 = vec![0u8; 64];
                     mp4[..12].copy_from_slice(b"\0\0\0\x18ftypisom");
                     let app = Router::new()
                         .route("/oauth/v2/accessToken", post(token))
                         .route("/v2/userinfo", get(userinfo))
+                        .route("/rest/organizationAcls", get(acls))
+                        .route("/rest/organizations/{id}", get(org))
                         .route("/rest/images", post(images))
                         .route("/rest/videos", post(videos))
                         .route("/rest/documents", post(documents))
@@ -17338,6 +17379,14 @@ mod teams {
                 async fn on_linkedin(
                     configured: bool,
                 ) -> (TestServer, DatabaseConnection, AppState, String) {
+                    on_linkedin_as(configured, false).await
+                }
+
+                /// `on_linkedin`, with the Community Management API approval flag either way.
+                async fn on_linkedin_as(
+                    configured: bool,
+                    approved: bool,
+                ) -> (TestServer, DatabaseConnection, AppState, String) {
                     let base = mock_linkedin().await;
                     let mut config = Config::from_env().expect("test config");
                     config.trust_proxy = true;
@@ -17346,6 +17395,7 @@ mod teams {
                     l.oauth_url = format!("{base}/oauth/v2/accessToken");
                     l.api_url = base.clone();
                     l.poll_every = std::time::Duration::ZERO;
+                    l.community_api = approved;
                     config.linkedin = l;
                     let disk = object_store::local::LocalFileSystem::new_with_prefix(media_dir())
                         .unwrap()
@@ -17357,8 +17407,12 @@ mod teams {
                     (TestServer::new(app), db, state, base)
                 }
 
-                /// Starts a connect: (state, `sr_linkedin=...`).
-                async fn begin(s: &TestServer, cookie: &str) -> (String, String) {
+                /// Starts a connect: (state, `sr_linkedin=...`), asking for `scope`.
+                async fn begin_scopes(
+                    s: &TestServer,
+                    cookie: &str,
+                    scope: &str,
+                ) -> (String, String) {
                     let res = s
                         .get("/connections/linkedin/redirect")
                         .add_header("cookie", cookie)
@@ -17374,7 +17428,7 @@ mod teams {
                         q["redirect_uri"],
                         "http://localhost:8080/connect/linkedin/callback"
                     );
-                    assert_eq!(q["scope"], "openid profile email w_member_social");
+                    assert_eq!(q["scope"], scope);
                     let set = res
                         .iter_headers_by_name("set-cookie")
                         .map(|v| v.to_str().unwrap().to_owned())
@@ -17385,6 +17439,11 @@ mod teams {
                         q["state"].clone(),
                         set.split(';').next().unwrap().to_owned(),
                     )
+                }
+
+                /// Starts a connect asking for the profile scopes only.
+                async fn begin(s: &TestServer, cookie: &str) -> (String, String) {
+                    begin_scopes(s, cookie, "openid profile email w_member_social").await
                 }
 
                 /// LinkedIn's redirect back: where it lands, as `(connected, connect_error)`.
@@ -17516,6 +17575,142 @@ mod teams {
                     let again = list(&s, &cookie).await;
                     assert_eq!(again.len(), 1);
                     assert_eq!(again[0]["id"], a["id"]);
+                }
+
+                /// With the Community Management API approved, the same connect asks for the
+                /// Page scopes and adds every Company Page the member administers. The Pages
+                /// hold the comment permissions and publish as the Page; a reconnect keeps rows.
+                #[tokio::test]
+                #[serial]
+                async fn an_approved_connect_adds_the_administrated_pages_and_posts_as_them() {
+                    let (s, db, state, _) = on_linkedin_as(true, true).await;
+                    let (_, cookie, _) = user(&s, &db).await;
+                    let team_id = current(&s, &cookie).await["id"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                    let pages_scope = "openid profile email w_member_social rw_organization_admin \
+                        r_organization_social_feed w_organization_social_feed w_organization_social";
+                    let (st, flow) = begin_scopes(&s, &cookie, pages_scope).await;
+                    let both = format!("{cookie}; {flow}");
+                    assert_eq!(
+                        finish(&s, &both, &format!("code=pages&state={st}")).await,
+                        (Some("linkedin".into()), None)
+                    );
+                    let listed = list(&s, &cookie).await;
+                    assert_eq!(listed.len(), 3, "{listed:?}");
+                    let profile = listed
+                        .iter()
+                        .find(|a| a["external_id"] == "abc123")
+                        .unwrap();
+                    assert_eq!(profile["display_name"], "Ann Lee");
+                    let one = listed
+                        .iter()
+                        .find(|a| a["external_id"] == "urn:li:organization:99")
+                        .unwrap();
+                    assert_eq!(one["display_name"], "Nomadic Dev");
+                    let two = listed
+                        .iter()
+                        .find(|a| a["external_id"] == "urn:li:organization:100")
+                        .unwrap();
+                    assert_eq!(two["display_name"], "Second Page");
+
+                    use app::database::{ConnectionTrait, DbBackend, Statement};
+                    let row = db
+                        .query_one_raw(Statement::from_sql_and_values(
+                            DbBackend::Postgres,
+                            "SELECT meta FROM social_accounts WHERE id = $1",
+                            vec![one["id"]
+                                .as_str()
+                                .unwrap()
+                                .parse::<uuid::Uuid>()
+                                .unwrap()
+                                .into()],
+                        ))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    let meta: Value = row.try_get("", "meta").unwrap();
+                    assert_eq!(meta["organization"], "urn:li:organization:99");
+                    assert_eq!(meta["vanity"], "nomadicdev");
+                    assert!(meta["scopes"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|s| s == "r_organization_social_feed"));
+
+                    // The Page can run comment automations; the personal profile cannot.
+                    let status = s
+                        .get("/v1/automations/linkedin")
+                        .add_header("cookie", cookie.as_str())
+                        .await
+                        .json::<Value>();
+                    assert_eq!(status["approved"], true);
+                    let accounts = status["accounts"].as_array().unwrap();
+                    let of = |id: &str| {
+                        accounts.iter().find(|a| a["id"] == id).unwrap()["status"]
+                            .as_str()
+                            .unwrap()
+                            .to_owned()
+                    };
+                    assert_eq!(
+                        of(profile["id"].as_str().unwrap()),
+                        "linkedin_personal_profile"
+                    );
+                    assert_eq!(of(one["id"].as_str().unwrap()), "ready");
+                    assert_eq!(of(two["id"].as_str().unwrap()), "ready");
+
+                    // Reconnecting keeps the three rows.
+                    let (st, flow) = begin_scopes(&s, &cookie, pages_scope).await;
+                    let both = format!("{cookie}; {flow}");
+                    assert_eq!(
+                        finish(&s, &both, &format!("code=pages&state={st}")).await,
+                        (Some("linkedin".into()), None)
+                    );
+                    let again = list(&s, &cookie).await;
+                    assert_eq!(again.len(), 3);
+                    for old in &listed {
+                        assert!(again.iter().any(|a| a["id"] == old["id"]), "{old:?}");
+                    }
+
+                    // A post limited to the Page goes out as the Page, and so does its first
+                    // comment.
+                    let set = default_set(&db, &team_id).await.to_string();
+                    let page_id = one["id"].as_str().unwrap();
+                    let mut body = linkedin_post(&set, "From the Page");
+                    body["account_ids"] = json!([page_id]);
+                    body["first_comment"] = json!("Page sources");
+                    let id = id_of(&create(&s, &cookie, body).await);
+                    let posts = POSTS.lock().unwrap().len();
+                    let comments = COMMENTS.lock().unwrap().len();
+                    publish::tick(&state).await.unwrap();
+                    let p = get_post(&s, &cookie, &id).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    let sent = POSTS.lock().unwrap()[posts].clone();
+                    assert_eq!(sent["author"], "urn:li:organization:99");
+                    let said = COMMENTS.lock().unwrap()[comments].1.clone();
+                    assert_eq!(said["actor"], "urn:li:organization:99");
+                    assert_eq!(said["message"]["text"], "Page sources");
+                    drop(db);
+                }
+
+                /// Without approval, a connect never asks LinkedIn for the Page scopes or adds a
+                /// Page, even if the token answer happened to carry them.
+                #[tokio::test]
+                #[serial]
+                async fn without_approval_no_page_is_added_or_asked_for() {
+                    let (s, db, _, _) = on_linkedin_as(true, false).await;
+                    let (_, cookie, _) = user(&s, &db).await;
+                    let team_id = current(&s, &cookie).await["id"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                    connect_with(&s, &cookie, "pages").await;
+                    let listed = list(&s, &cookie).await;
+                    assert_eq!(listed.len(), 1);
+                    assert_eq!(listed[0]["external_id"], "abc123");
+                    let row = linkedin_account(&db, &team_id).await;
+                    assert!(row.meta["organization"].is_null());
                 }
 
                 #[tokio::test]

@@ -461,9 +461,8 @@ impl Publisher for LinkedIn {
                 alt: &a.alt,
             });
         }
-        let id = self
-            .publish_post(&account.external_id, secret, body, &files)
-            .await?;
+        let author = linkedin::actor(&account.external_id, &account.meta);
+        let id = self.publish_post(&author, secret, body, &files).await?;
         Ok(Remote {
             id,
             cid: String::new(),
@@ -491,8 +490,8 @@ impl Publisher for LinkedIn {
         remote_id: &str,
         text: &str,
     ) -> Result<String, PublishError> {
-        self.comment_post(&account.external_id, secret, remote_id, text)
-            .await
+        let author = linkedin::actor(&account.external_id, &account.meta);
+        self.comment_post(&author, secret, remote_id, text).await
     }
 
     fn name(&self) -> &'static str {

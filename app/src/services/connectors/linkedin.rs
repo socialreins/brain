@@ -19,10 +19,17 @@ const API_URL: &str = "https://api.linkedin.com";
 /// before it sunsets.
 pub const API_VERSION: &str = "202610";
 pub(crate) const SCOPES: &str = "openid profile email w_member_social";
+/// Asked only after LinkedIn approved the Community Management API (`community_api`): list the
+/// Company Pages the member administers (`rw_organization_admin`), post and comment as a Page
+/// (`w_organization_social`), and read and answer comments on its posts (the two feed scopes).
+pub(crate) const PAGE_SCOPES: &str = "rw_organization_admin r_organization_social_feed w_organization_social_feed w_organization_social";
 /// Used when LinkedIn leaves `expires_in` out.
 const DEFAULT_EXPIRES_IN: i64 = 60 * 24 * 3600;
 /// Video and document status checks: now, then after 1, 2, ... `POLLS - 1` times `poll_every`.
 const POLLS: u32 = 10;
+/// Most administered Pages one connect adds, so a member with many Pages cannot hold a connect
+/// open forever.
+const PAGES_MAX: usize = 100;
 /// Longest one post (uploads, video processing and the publish) may take.
 pub const PUBLISH_TIMEOUT: Duration = Duration::from_secs(420);
 /// Images a post may hold, and what LinkedIn takes.
@@ -166,6 +173,42 @@ fn urn_segment(urn: &str) -> Option<String> {
     })
 }
 
+/// A Company Page the member administers, from Organization Access Control and Organization
+/// Lookup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Page {
+    /// `urn:li:organization:{id}`.
+    pub urn: String,
+    /// The id in that URN.
+    pub id: String,
+    pub name: Option<String>,
+    pub vanity: Option<String>,
+}
+
+impl Page {
+    /// The name to show: the Page's own, else its vanity name, else the URN.
+    pub fn label(&self) -> String {
+        self.name
+            .clone()
+            .or_else(|| self.vanity.clone())
+            .unwrap_or_else(|| self.urn.clone())
+    }
+}
+
+/// The actor a LinkedIn account posts as: its Page when it is one, else its member profile.
+pub fn actor(external_id: &str, meta: &Value) -> String {
+    match crate::services::linkedin_inbox::organization(meta) {
+        Some(org) => org.to_owned(),
+        None => format!("urn:li:person:{external_id}"),
+    }
+}
+
+/// `urn:li:organization:123` as `123`.
+fn organization_id(urn: &str) -> Option<&str> {
+    urn.strip_prefix("urn:li:organization:")
+        .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// A comment as LinkedIn's Comments API lists it (`GET /rest/socialActions/{post}/comments`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Comment {
@@ -266,15 +309,27 @@ impl LinkedIn {
         self.app.get().is_some()
     }
 
+    /// The scopes a connect asks for: the member's own, plus the Page scopes once LinkedIn
+    /// approved the Community Management API. Asking for the Page scopes before approval fails,
+    /// so a profile can still connect until then.
+    pub fn scopes(&self) -> String {
+        if self.community_api() {
+            format!("{SCOPES} {PAGE_SCOPES}")
+        } else {
+            SCOPES.to_owned()
+        }
+    }
+
     /// Where `GET /connections/linkedin/redirect` sends the browser; `None` when not configured.
     pub fn authorize_url(&self, redirect_uri: &str, state: &str) -> Option<String> {
         let (id, _) = self.app.get()?;
+        let scopes = self.scopes();
         let params = [
             ("response_type", "code"),
             ("client_id", id.as_str()),
             ("redirect_uri", redirect_uri),
             ("state", state),
-            ("scope", SCOPES),
+            ("scope", scopes.as_str()),
         ];
         Url::parse_with_params(&self.auth_url, params)
             .ok()
@@ -382,16 +437,117 @@ impl LinkedIn {
         Ok(me)
     }
 
-    /// Posts as the member `sub`: text, one or several images, one video, or one PDF as a
-    /// document titled by `document_title(text)`. Returns the post's URN.
+    /// The Company Pages the signed-in member administers (`GET /rest/organizationAcls?q=
+    /// roleAssignee&role=ADMINISTRATOR&state=APPROVED`), then each Page's name and vanity name
+    /// (`GET /rest/organizations/{id}`). Needs `rw_organization_admin`; only after LinkedIn
+    /// approves the Community Management API. All pages are read (up to `PAGES_MAX`); a Page
+    /// whose details are refused still comes back with its URN.
+    pub async fn administered_pages(&self, token: &str) -> Result<Vec<Page>, PostError> {
+        let mut urns: Vec<String> = Vec::new();
+        let mut start = 0;
+        loop {
+            let req = self.rest(Method::GET, "organizationAcls", token).query(&[
+                ("q", "roleAssignee"),
+                ("role", "ADMINISTRATOR"),
+                ("state", "APPROVED"),
+                ("count", "100"),
+                ("start", &start.to_string()),
+            ]);
+            let (_, body) = self.send(req, "Pages").await?;
+            for el in body["elements"].as_array().into_iter().flatten() {
+                if el["role"].as_str().is_some_and(|r| r != "ADMINISTRATOR")
+                    || el["state"].as_str().is_some_and(|s| s != "APPROVED")
+                {
+                    continue;
+                }
+                let urn = el["organization"]
+                    .as_str()
+                    .or(el["organizationTarget"].as_str())
+                    .filter(|u| organization_id(u).is_some());
+                if let Some(urn) = urn.filter(|u| !urns.iter().any(|o| o == *u)) {
+                    urns.push(urn.to_owned());
+                }
+            }
+            let count = body["elements"].as_array().map_or(0, Vec::len);
+            let total = body["paging"]["total"].as_u64();
+            start += count as u64;
+            let more = count > 0
+                && urns.len() < PAGES_MAX
+                && (total.is_some_and(|t| start < t)
+                    || (total.is_none()
+                        && body["paging"]["links"]
+                            .as_array()
+                            .is_some_and(|l| l.iter().any(|e| e["rel"] == "next"))));
+            if !more {
+                break;
+            }
+        }
+        let mut pages = Vec::new();
+        for urn in urns.into_iter().take(PAGES_MAX) {
+            let id = organization_id(&urn).unwrap_or_default().to_owned();
+            match self.organization(token, &id).await {
+                Ok(page) => pages.push(page),
+                Err(PostError::Reconnect) => return Err(PostError::Reconnect),
+                Err(e) => {
+                    tracing::warn!(urn = %urn, "linkedin page lookup failed");
+                    if matches!(e, PostError::Denied) {
+                        continue;
+                    }
+                    pages.push(Page {
+                        urn,
+                        id,
+                        name: None,
+                        vanity: None,
+                    });
+                }
+            }
+        }
+        Ok(pages)
+    }
+
+    /// One Page's public details (`GET /rest/organizations/{id}`).
+    pub async fn organization(&self, token: &str, id: &str) -> Result<Page, PostError> {
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(failed("Page: this is not a LinkedIn Page id."));
+        }
+        let path = format!("organizations/{id}");
+        let (_, body) = self
+            .send(self.rest(Method::GET, &path, token), "Page")
+            .await?;
+        let name = body["localizedName"]
+            .as_str()
+            .filter(|n| !n.trim().is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                body["name"]["localized"]
+                    .as_object()
+                    .and_then(|m| m.values().find_map(Value::as_str))
+                    .filter(|n| !n.trim().is_empty())
+                    .map(str::to_owned)
+            });
+        let vanity = body["vanityName"]
+            .as_str()
+            .filter(|v| !v.trim().is_empty())
+            .map(str::to_owned);
+        Ok(Page {
+            urn: format!("urn:li:organization:{id}"),
+            id: id.to_owned(),
+            name,
+            vanity,
+        })
+    }
+
+    /// Posts as `author` (a `urn:li:person:...` or `urn:li:organization:...`): text, one or
+    /// several images, one video, or one PDF as a document titled by `document_title(text)`.
+    /// Returns the post's URN.
     pub async fn publish_post(
         &self,
-        sub: &str,
+        author: &str,
         token: &str,
         text: &str,
         media: &[File<'_>],
     ) -> Result<String, PostError> {
-        let author = format!("urn:li:person:{sub}");
+        let author = author.to_owned();
         let pdfs = media.iter().filter(|m| m.content_type == PDF_TYPE).count();
         if pdfs > 0 && media.len() > 1 {
             return Err(failed(
@@ -656,13 +812,13 @@ impl LinkedIn {
         )))
     }
 
-    /// Comments `text` on the post `urn` as the member `sub` (`POST /rest/socialActions/{urn}/
-    /// comments`), plain text with no escaping. Returns the comment's id. LinkedIn's docs name
-    /// `w_member_social_feed` for this call, not the `w_member_social` this connector asks for, so
-    /// a refusal says so instead of asking for a reconnect that cannot help. Once, never retried.
+    /// Comments `text` on the post `urn` as `actor` (`urn:li:person:...` or
+    /// `urn:li:organization:...`): `POST /rest/socialActions/{urn}/comments`, plain text with no
+    /// escaping. Returns the comment's id. A refusal names the permission this call needs: a
+    /// member's `w_member_social_feed`, or a Page's `w_organization_social`. Once, never retried.
     pub async fn comment_post(
         &self,
-        sub: &str,
+        actor: &str,
         token: &str,
         urn: &str,
         text: &str,
@@ -671,18 +827,23 @@ impl LinkedIn {
             return Err(failed("This is not a LinkedIn post id."));
         };
         let body = json!({
-            "actor": format!("urn:li:person:{sub}"),
+            "actor": actor,
             "object": urn,
             "message": {"text": text},
         });
+        let scope = if actor.starts_with("urn:li:organization:") {
+            "w_organization_social"
+        } else {
+            "w_member_social_feed"
+        };
         let req = self.rest(Method::POST, &path, token).json(&body);
         let (headers, body) = match self.send(req, "Comment").await {
             Ok(done) => done,
             Err(PostError::Reconnect | PostError::Denied) => {
-                return Err(failed(
-                    "Comment: LinkedIn refused it. The app may lack the w_member_social_feed \
-                     permission, or the token expired; reconnect the account if it did.",
-                ))
+                return Err(failed(format!(
+                    "Comment: LinkedIn refused it. The app may lack the {scope} permission, or \
+                     the token expired; reconnect the account if it did."
+                )))
             }
             Err(e) => return Err(e),
         };
@@ -790,6 +951,23 @@ impl LinkedIn {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_page_actor_is_its_organization_and_a_profile_actor_is_the_person() {
+        let org = "urn:li:organization:99";
+        assert_eq!(
+            super::actor(org, &serde_json::json!({"organization": org})),
+            org
+        );
+        assert_eq!(
+            super::actor("abc123", &serde_json::json!({})),
+            "urn:li:person:abc123"
+        );
+        assert_eq!(super::organization_id(org), Some("99"));
+        assert_eq!(super::organization_id("urn:li:organization:"), None);
+        assert_eq!(super::organization_id("urn:li:organization:abc"), None);
+        assert_eq!(super::organization_id("urn:li:person:99"), None);
+    }
+
     #[test]
     fn a_comment_urn_is_one_encoded_path_segment() {
         let urn = "urn:li:comment:(urn:li:activity:6666,120381273128)";
