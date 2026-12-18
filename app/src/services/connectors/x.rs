@@ -649,7 +649,10 @@ mod tests {
         .has_all_scopes());
         assert!(!t(Some("tweet.read tweet.write users.read offline.access")).has_all_scopes());
         assert!(!t(Some("tweet.read tweet.write users.read media")).has_all_scopes());
-        assert!(!t(Some("tweet.read tweet.write users.read offline.access like.write")).has_all_scopes());
+        assert!(!t(Some(
+            "tweet.read tweet.write users.read offline.access like.write"
+        ))
+        .has_all_scopes());
         assert!(!t(None).has_all_scopes());
     }
 
