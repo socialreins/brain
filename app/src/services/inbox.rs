@@ -148,6 +148,10 @@ pub struct Filters {
     /// Only items nobody replied to yet.
     #[serde(default)]
     pub unanswered: bool,
+    /// Also list new followers (`follow` items) in this inbox outside Activity. They stay done
+    /// and only appear under Done, since there is no reply to send.
+    #[serde(default)]
+    pub follows: bool,
 }
 
 /// Trimmed, deduplicated keywords, or `None` when one is empty, too long, or there are too many.
@@ -2113,6 +2117,7 @@ mod tests {
             kinds: vec!["comment".into(), "dm".into()],
             keywords: vec!["50%_off".into(), "Guide".into()],
             unanswered: true,
+            ..Filters::default()
         };
         let mut values: Vec<Value> = vec![Uuid::nil().into()];
         let got = filter_sql(Some(inbox), &f, &mut values);

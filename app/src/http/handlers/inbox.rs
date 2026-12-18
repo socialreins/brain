@@ -1127,6 +1127,8 @@ fn narrow_sql(
     } else if let Some(kind) = kind {
         values.push(kind.to_owned().into());
         scope += &format!(" AND i.kind = ${}", values.len());
+    } else if filters.follows {
+        scope += " AND i.kind NOT IN ('like', 'repost')";
     } else {
         scope += inbox::NOT_ACTIVITY;
     }
@@ -3079,6 +3081,7 @@ mod tests {
             kinds: vec!["dm".into()],
             keywords: vec!["hi".into()],
             unanswered: true,
+            ..Filters::default()
         };
         let scope = inbox::filter_sql(Some(Uuid::nil()), &f, &mut values)
             + inbox::NOT_ACTIVITY
@@ -3171,6 +3174,21 @@ mod tests {
              ORDER BY i.received_at DESC, i.id DESC LIMIT $3"
         );
         assert_eq!(stmt.values[1], Value::from("%50\\%\\_off%".to_owned()));
+        // A custom inbox that also lists new followers keeps them, and still leaves out likes
+        // and reposts unless Activity is asked for.
+        let with_follows = Filters {
+            follows: true,
+            ..Filters::default()
+        };
+        let stmt = items_sql(team, None, &with_follows, &Narrow::default(), 10, false);
+        assert!(
+            stmt.sql
+                .contains(" AND i.kind NOT IN ('like', 'repost') ORDER BY"),
+            "{}",
+            stmt.sql
+        );
+        let count = count_sql(team, None, &with_follows, &Narrow::default());
+        assert!(count.sql.contains(" AND i.kind NOT IN ('like', 'repost')"));
         // A contact tag and an assignee each narrow further.
         let n = Narrow {
             tag: Some("vip"),
