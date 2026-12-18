@@ -1134,7 +1134,10 @@ impl Meta {
             if body.chars().count() > max {
                 return Err(InboxError::Invalid("too_long"));
             }
-            let buttons = buttons.iter().map(Self::template_button).collect::<Vec<_>>();
+            let buttons = buttons
+                .iter()
+                .map(Self::template_button)
+                .collect::<Vec<_>>();
             if instagram {
                 serde_json::json!({"attachment": {"type": "template", "payload": {
                     "template_type": "generic",
@@ -1171,7 +1174,9 @@ impl Meta {
             (None, Some(payload)) => {
                 serde_json::json!({"type": "postback", "title": b.label, "payload": payload})
             }
-            (None, None) => serde_json::json!({"type": "postback", "title": b.label, "payload": ""}),
+            (None, None) => {
+                serde_json::json!({"type": "postback", "title": b.label, "payload": ""})
+            }
         }
     }
 

@@ -603,8 +603,8 @@ fn button_url_ok(url: &str) -> bool {
 /// A button: a 1 to 20 character label with no control characters, and exactly one of a valid
 /// payload or an https URL.
 fn button_ok(b: &Button) -> bool {
-    let label = (1..=20).contains(&b.label.chars().count())
-        && !b.label.chars().any(char::is_control);
+    let label =
+        (1..=20).contains(&b.label.chars().count()) && !b.label.chars().any(char::is_control);
     let good = match (b.payload.as_deref(), b.url.as_deref()) {
         (Some(p), None) => payload_ok(p),
         (None, Some(u)) => button_url_ok(u),
@@ -1054,17 +1054,13 @@ pub fn network_limits(
         .unwrap_or_default()
         .iter()
         .filter_map(|s| match s {
-            Step::SendDm { text, buttons }
-                if buttons.iter().any(|b| b.url.is_some()) =>
-            {
+            Step::SendDm { text, buttons } if buttons.iter().any(|b| b.url.is_some()) => {
                 Some(text.as_str())
             }
             _ => None,
         })
         .collect();
-    if providers.contains(&"facebook")
-        && link_dms.iter().any(|t| widest(t).chars().count() > 640)
-    {
+    if providers.contains(&"facebook") && link_dms.iter().any(|t| widest(t).chars().count() > 640) {
         return Err("invalid_text");
     }
     if instagram && link_dms.iter().any(|t| widest(t).chars().count() > 80) {
@@ -4992,19 +4988,39 @@ mod tests {
             }],
         };
         assert_eq!(
-            network_limits("dm_received", &["facebook"], &none, Some(&[link(&"a".repeat(640))])),
+            network_limits(
+                "dm_received",
+                &["facebook"],
+                &none,
+                Some(&[link(&"a".repeat(640))])
+            ),
             Ok(())
         );
         assert_eq!(
-            network_limits("dm_received", &["facebook"], &none, Some(&[link(&"a".repeat(641))])),
+            network_limits(
+                "dm_received",
+                &["facebook"],
+                &none,
+                Some(&[link(&"a".repeat(641))])
+            ),
             Err("invalid_text")
         );
         assert_eq!(
-            network_limits("dm_received", &["instagram"], &none, Some(&[link(&"a".repeat(80))])),
+            network_limits(
+                "dm_received",
+                &["instagram"],
+                &none,
+                Some(&[link(&"a".repeat(80))])
+            ),
             Ok(())
         );
         assert_eq!(
-            network_limits("dm_received", &["instagram"], &none, Some(&[link(&"a".repeat(81))])),
+            network_limits(
+                "dm_received",
+                &["instagram"],
+                &none,
+                Some(&[link(&"a".repeat(81))])
+            ),
             Err("invalid_text")
         );
         // A private reply 7 days after the comment is too late.
