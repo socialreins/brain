@@ -2,7 +2,8 @@
 //! Nothing here runs unless the `STRIPE_*` settings are set. The plan and what it allows
 //! stay in brain (`billing`); Stripe only holds the money, and tells brain through the webhook
 //! (`http::handlers::stripe`).
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -13,6 +14,47 @@ pub const TOLERANCE_SECONDS: i64 = 300;
 const LIST_PAGES: usize = 20;
 /// X credit packs: `(pack id, credits)`, one-time, never expire.
 pub const PACKS: [(&str, i64); 2] = [("x100", 100), ("x500", 500)];
+/// How long a price amount read from Stripe is reused before reading again.
+const PRICE_CACHE: Duration = Duration::from_secs(300);
+/// How long an empty read (Stripe down or refused) waits before trying again.
+const PRICE_RETRY: Duration = Duration::from_secs(30);
+/// How long one price read may take, so a slow Stripe never holds up the billing page.
+const PRICE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// A Stripe price's amount in its smallest currency unit (cents for USD) and lowercase code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PriceInfo {
+    pub amount: i64,
+    pub currency: String,
+}
+
+/// A plan's monthly and yearly prices, both only when both could be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PricePair {
+    pub month: PriceInfo,
+    pub year: PriceInfo,
+}
+
+/// What the configured Stripe prices cost, so the billing page shows an admin's own prices
+/// instead of fixed numbers. A field is `None` when its price is not set or could not be read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShelfPrices {
+    pub scheduler: Option<PricePair>,
+    pub automation: Option<PricePair>,
+    pub agency: Option<PricePair>,
+    pub x100: Option<PriceInfo>,
+    pub x500: Option<PriceInfo>,
+}
+
+impl ShelfPrices {
+    pub fn is_empty(&self) -> bool {
+        self.scheduler.is_none()
+            && self.automation.is_none()
+            && self.agency.is_none()
+            && self.x100.is_none()
+            && self.x500.is_none()
+    }
+}
 
 /// `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` and a monthly and a yearly price per plan. No
 /// `Debug`: it holds the keys.
@@ -27,6 +69,8 @@ pub struct Stripe {
     /// Tests point this at a mock.
     pub api_url: String,
     client: reqwest::Client,
+    /// Price amounts read from Stripe, kept briefly so a billing page load is one read.
+    price_cache: Arc<Mutex<Option<(Instant, Duration, ShelfPrices)>>>,
 }
 
 /// Why a call to Stripe failed: the HTTP status and Stripe's error code, never a key or a body.
@@ -90,6 +134,7 @@ impl Stripe {
             packs: sold,
             api_url: DEFAULT_API_URL.into(),
             client,
+            price_cache: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -141,6 +186,87 @@ impl Stripe {
     /// Whether subscriptions can be read: the key alone.
     pub fn can_read(&self) -> bool {
         self.secret.is_some()
+    }
+
+    /// Reads one Stripe price's amount and currency for the billing display. Missing
+    /// `unit_amount` (a tiered, metered or missing price) is `None`.
+    async fn read_price_amount(&self, price: &str) -> Option<PriceInfo> {
+        let key = self.secret.as_deref()?;
+        if !id_shaped(price, "price_") {
+            return None;
+        }
+        let url = format!("{}/v1/prices/{price}", self.api_url);
+        let call = self.client.get(url).basic_auth(key, None::<&str>).send();
+        let res = tokio::time::timeout(PRICE_TIMEOUT, call).await.ok()?.ok()?;
+        if !res.status().is_success() {
+            return None;
+        }
+        let body: Value = res.json().await.ok()?;
+        let amount = body["unit_amount"].as_i64()?;
+        let currency = body["currency"].as_str()?.to_ascii_lowercase();
+        Some(PriceInfo { amount, currency })
+    }
+
+    /// The configured plans' and credit packs' amounts, in parallel, cached briefly. Empty
+    /// fields when Stripe is not configured, a price is missing, or Stripe cannot be read.
+    pub async fn shelf_prices(&self) -> ShelfPrices {
+        if self.secret.is_none() {
+            return ShelfPrices::default();
+        }
+        if let Ok(cache) = self.price_cache.lock() {
+            if let Some((at, ttl, shelf)) = cache.as_ref() {
+                if at.elapsed() < *ttl {
+                    return shelf.clone();
+                }
+            }
+        }
+        let spec: [(&str, &str, Option<&str>); 8] = [
+            ("scheduler", "month", self.price_of("scheduler", "month")),
+            ("scheduler", "year", self.price_of("scheduler", "year")),
+            ("automation", "month", self.price_of("automation", "month")),
+            ("automation", "year", self.price_of("automation", "year")),
+            ("agency", "month", self.price_of("agency", "month")),
+            ("agency", "year", self.price_of("agency", "year")),
+            ("x100", "", self.pack_price("x100")),
+            ("x500", "", self.pack_price("x500")),
+        ];
+        let wanted: Vec<(usize, &str)> = spec
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (_, _, id))| id.map(|id| (i, id)))
+            .collect();
+        let reads = wanted.iter().map(|(_, id)| self.read_price_amount(id));
+        let found = futures_util::future::join_all(reads).await;
+        let mut values: Vec<Option<PriceInfo>> = spec.iter().map(|_| None).collect();
+        for ((i, _), value) in wanted.into_iter().zip(found) {
+            values[i] = value;
+        }
+        let at = |plan: &str, interval: &str| -> Option<PriceInfo> {
+            let i = spec
+                .iter()
+                .position(|(p, iv, _)| *p == plan && *iv == interval)?;
+            values[i].clone()
+        };
+        let pair = |plan: &str| match (at(plan, "month"), at(plan, "year")) {
+            (Some(month), Some(year)) => Some(PricePair { month, year }),
+            _ => None,
+        };
+        let shelf = ShelfPrices {
+            scheduler: pair("scheduler"),
+            automation: pair("automation"),
+            agency: pair("agency"),
+            x100: at("x100", ""),
+            x500: at("x500", ""),
+        };
+        let ttl = if shelf.is_empty() {
+            PRICE_RETRY
+        } else {
+            PRICE_CACHE
+        };
+        if let Ok(mut cache) = self.price_cache.lock() {
+            *cache = Some((Instant::now(), ttl, shelf.clone()));
+        }
+        shelf
     }
 
     /// Whether credit packs can be sold: the key and both pack prices.

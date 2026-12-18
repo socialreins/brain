@@ -22249,7 +22249,8 @@
           "limits",
           "usage",
           "trial_available",
-          "offers"
+          "offers",
+          "prices"
         ],
         "properties": {
           "enabled": {
@@ -22278,12 +22279,89 @@
               }
             ]
           },
+          "prices": {
+            "$ref": "#/components/schemas/BillingPrices",
+            "description": "The amounts of the configured Stripe prices, so the billing page shows the prices this\nserver actually charges. Empty fields when Stripe is off or could not be read."
+          },
           "trial_available": {
             "type": "boolean",
             "description": "Whether checkout would start with the 7-day trial: the team never had a plan and this\nperson has not had a trial in any team."
           },
           "usage": {
             "$ref": "#/components/schemas/Usage"
+          }
+        }
+      },
+      "BillingMoney": {
+        "type": "object",
+        "description": "A Stripe price's amount in its smallest currency unit and lowercase currency code.",
+        "required": [
+          "amount",
+          "currency"
+        ],
+        "properties": {
+          "amount": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "currency": {
+            "type": "string"
+          }
+        }
+      },
+      "BillingPrices": {
+        "type": "object",
+        "description": "What the configured Stripe prices cost, from the admin's own Stripe catalog. A field is\n`null` when its price is not set or could not be read.",
+        "properties": {
+          "agency": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PlanPrice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "automation": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PlanPrice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "scheduler": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PlanPrice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x100": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BillingMoney"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x500": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BillingMoney"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -27708,6 +27786,22 @@
             ],
             "format": "int64",
             "description": "Members allowed; `null` is unlimited."
+          }
+        }
+      },
+      "PlanPrice": {
+        "type": "object",
+        "description": "A plan's monthly and yearly price, both only when both could be read.",
+        "required": [
+          "month",
+          "year"
+        ],
+        "properties": {
+          "month": {
+            "$ref": "#/components/schemas/BillingMoney"
+          },
+          "year": {
+            "$ref": "#/components/schemas/BillingMoney"
           }
         }
       },

@@ -13,7 +13,9 @@ use chrono::{DateTime, Utc};
 use crate::http::extract::State;
 use crate::http::handlers::auth::internal;
 use crate::http::handlers::teams::InTeam;
-use crate::http::resources::billing::{Billing, Credits, Plan, PlanChange, PlanLimits, Usage};
+use crate::http::resources::billing::{
+    Billing, BillingMoney, BillingPrices, Credits, Plan, PlanChange, PlanLimits, PlanPrice, Usage,
+};
 use crate::http::resources::waitlist::Error;
 use crate::services::billing::{self, Kind, Limit, Limits};
 use crate::state::AppState;
@@ -156,10 +158,33 @@ pub async fn show(State(app): State<AppState>, t: InTeam) -> Response {
             Ok(Some(_))
         );
     let next = scheduled_change(&app, sub.as_ref()).await;
+    let shelf = if app.site.billing_enabled {
+        app.stripe.shelf_prices().await
+    } else {
+        Default::default()
+    };
+    let money = |p: crate::services::stripe::PriceInfo| BillingMoney {
+        amount: p.amount,
+        currency: p.currency,
+    };
+    let pair = |p: Option<crate::services::stripe::PricePair>| {
+        p.map(|p| PlanPrice {
+            month: money(p.month),
+            year: money(p.year),
+        })
+    };
+    let prices = BillingPrices {
+        scheduler: pair(shelf.scheduler),
+        automation: pair(shelf.automation),
+        agency: pair(shelf.agency),
+        x100: shelf.x100.map(money),
+        x500: shelf.x500.map(money),
+    };
     Json(Billing {
         enabled: app.site.billing_enabled,
         trial_available,
         offers: app.stripe.offers().into_iter().map(String::from).collect(),
+        prices,
         limits: limits(billing::effective(app.site.billing_enabled, sub.as_ref())),
         plan: sub.map(|s| Plan {
             id: s.plan_id,

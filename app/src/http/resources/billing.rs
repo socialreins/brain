@@ -85,6 +85,34 @@ pub struct Billing {
     pub trial_available: bool,
     /// The plans checkout can sell now (`scheduler`, `automation`, and `agency` once its prices are set).
     pub offers: Vec<String>,
+    /// The amounts of the configured Stripe prices, so the billing page shows the prices this
+    /// server actually charges. Empty fields when Stripe is off or could not be read.
+    pub prices: BillingPrices,
+}
+
+/// A Stripe price's amount in its smallest currency unit and lowercase currency code.
+#[derive(Serialize, ToSchema, Clone, Debug)]
+pub struct BillingMoney {
+    pub amount: i64,
+    pub currency: String,
+}
+
+/// A plan's monthly and yearly price, both only when both could be read.
+#[derive(Serialize, ToSchema, Clone, Debug)]
+pub struct PlanPrice {
+    pub month: BillingMoney,
+    pub year: BillingMoney,
+}
+
+/// What the configured Stripe prices cost, from the admin's own Stripe catalog. A field is
+/// `null` when its price is not set or could not be read.
+#[derive(Serialize, ToSchema, Clone, Debug, Default)]
+pub struct BillingPrices {
+    pub scheduler: Option<PlanPrice>,
+    pub automation: Option<PlanPrice>,
+    pub agency: Option<PlanPrice>,
+    pub x100: Option<BillingMoney>,
+    pub x500: Option<BillingMoney>,
 }
 
 #[derive(Serialize, ToSchema)]

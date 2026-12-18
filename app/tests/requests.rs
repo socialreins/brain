@@ -51942,6 +51942,11 @@ mod teams {
             );
             assert_eq!(b["limits"]["inboxes"], Value::Null);
             assert_eq!(b["limits"]["ai_monthly"], Value::Null);
+            assert_eq!(
+                b["prices"],
+                json!({"scheduler": null, "automation": null, "agency": null,
+                    "x100": null, "x500": null})
+            );
             let c = s
                 .get("/v1/team/credits")
                 .add_header("cookie", cookie.clone())
@@ -52770,7 +52775,21 @@ mod teams {
                     "/v1/prices/{id}",
                     axum::routing::get(
                         |axum::extract::Path(id): axum::extract::Path<String>| async move {
-                            AxJson(json!({"id": id, "product": "prod_test"}))
+                            let (amount, interval) = match id.as_str() {
+                                "price_s" => (1900, Some("month")),
+                                "price_sy" => (19000, Some("year")),
+                                "price_a" => (4900, Some("month")),
+                                "price_ay" => (49000, Some("year")),
+                                "price_g" => (9900, Some("month")),
+                                "price_gy" => (99000, Some("year")),
+                                "price_p1" => (500, None),
+                                "price_p5" => (2000, None),
+                                _ => (0, None),
+                            };
+                            let recurring =
+                                interval.map_or(Value::Null, |i| json!({"interval": i}));
+                            AxJson(json!({"id": id, "product": "prod_test",
+                                "unit_amount": amount, "currency": "usd", "recurring": recurring}))
                         },
                     ),
                 );
@@ -52859,6 +52878,49 @@ mod teams {
             ))
             .await
             .unwrap();
+        }
+
+        #[tokio::test]
+        #[serial]
+        async fn billing_carries_the_configured_stripe_price_amounts() {
+            let (s, db) = on(true).await;
+            let (_, owner, _) = user(&s, &db).await;
+            let b = req(&s, Method::GET, "/v1/team/billing", &owner)
+                .await
+                .json::<Value>();
+            let prices = &b["prices"];
+            assert_eq!(
+                prices["scheduler"]["month"],
+                json!({"amount": 1900, "currency": "usd"})
+            );
+            assert_eq!(
+                prices["scheduler"]["year"],
+                json!({"amount": 19000, "currency": "usd"})
+            );
+            assert_eq!(
+                prices["automation"]["month"],
+                json!({"amount": 4900, "currency": "usd"})
+            );
+            assert_eq!(
+                prices["automation"]["year"],
+                json!({"amount": 49000, "currency": "usd"})
+            );
+            // Agency is not set on this server's Stripe config, so no amount is guessed.
+            assert_eq!(prices["agency"], Value::Null);
+            assert_eq!(prices["x100"], json!({"amount": 500, "currency": "usd"}));
+            assert_eq!(prices["x500"], json!({"amount": 2000, "currency": "usd"}));
+            // Stripe prices are read once and reused on the next read.
+            let calls = || {
+                let _ = &s;
+                count("/v1/prices/price_s")
+            };
+            let before = calls();
+            let again = req(&s, Method::GET, "/v1/team/billing", &owner)
+                .await
+                .json::<Value>();
+            assert_eq!(again["prices"]["scheduler"]["month"]["amount"], 1900);
+            assert_eq!(calls(), before);
+            drop(db);
         }
 
         #[tokio::test]
