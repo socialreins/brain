@@ -363,3 +363,20 @@ async fn registration_takes_only_safe_redirects_and_public_clients() {
     assert_eq!(res.status_code(), 400);
     assert_eq!(res.json::<Value>()["error"], "unsupported_grant_type");
 }
+
+#[tokio::test]
+#[serial]
+async fn the_openai_plugin_domain_challenge_is_plain_text() {
+    let (s, _) = server().await;
+    let res = s.get("/.well-known/openai-apps-challenge").await;
+    assert_eq!(res.status_code(), 200);
+    assert!(res
+        .header("content-type")
+        .to_str()
+        .unwrap()
+        .starts_with("text/plain"));
+    assert_eq!(
+        res.text(),
+        app::http::handlers::mcp_oauth::OPENAI_APPS_CHALLENGE
+    );
+}

@@ -77,6 +77,23 @@ fn refuse(status: StatusCode, code: &str) -> Response {
     (status, Json(json!({"error": code}))).into_response()
 }
 
+/// The exact token the OpenAI plugin directory asks this domain to serve at
+/// `/.well-known/openai-apps-challenge` for domain verification. It is a public
+/// verification value, not a secret; the directory shows it during submission.
+pub const OPENAI_APPS_CHALLENGE: &str = "h6fSUt9O1cxQyahsQGUsFfCI3fP44Fy81rSId_LogI8";
+
+/// `GET /.well-known/openai-apps-challenge`: plain text for OpenAI's plugin domain check.
+pub async fn openai_challenge() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        OPENAI_APPS_CHALLENGE,
+    )
+        .into_response()
+}
+
 /// Protected resource metadata (RFC 9728).
 pub async fn resource(State(app): State<AppState>) -> Json<Value> {
     Json(json!({

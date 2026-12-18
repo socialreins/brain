@@ -14,6 +14,7 @@ super::endpoints! {
     get "/.well-known/oauth-protected-resource", Flow::Plain, MAX_BODY_BYTES => mcp_oauth::resource;
     get "/.well-known/oauth-protected-resource/mcp", Flow::Plain, MAX_BODY_BYTES => mcp_oauth::resource;
     get "/.well-known/oauth-authorization-server", Flow::Plain, MAX_BODY_BYTES => mcp_oauth::server;
+    get "/.well-known/openai-apps-challenge", Flow::Plain, MAX_BODY_BYTES => mcp_oauth::openai_challenge;
     post "/oauth/register", Flow::Plain, MAX_BODY_BYTES => mcp_oauth::register;
     post "/oauth/token", Flow::Plain, MAX_BODY_BYTES => mcp_oauth::exchange;
     get "/oauth/clients/{id}", Flow::Plain, MAX_BODY_BYTES => mcp_oauth::client;
