@@ -21083,7 +21083,7 @@
               "string",
               "null"
             ],
-            "description": "Why it was not sent, e.g. `dm_not_allowed`, `no_dm_access`, `rate_limited`;\n`no_public_page` for a fallback reply holding `{page}` when the post has no live page; on Facebook\nand Instagram `outside_window` (a private reply works within 7 days of the comment),\n`already_replied` (once per comment) and `dm_unavailable`. For an AI send also\n`no_ai_key` (no team key and none of ours), `no_ai_credits` (the monthly allowance and the\n`ai` credits are used up), `ai_failed` (the provider gave no reply), `ai_empty`,\n`ai_too_long`, `ai_link` (a link, domain or @handle the prompt does not hold) and\n`ai_leak` (it repeats the prompt)."
+            "description": "Why it was not sent, e.g. `dm_not_allowed`, `no_dm_access`, `rate_limited`;\n`no_public_page` for a fallback reply holding `{page}` when the post has no live page; on Facebook\nand Instagram `outside_window` (a private reply works within 7 days of the comment),\n`already_replied` (once per comment) and `dm_unavailable`. For an AI send also\n`no_ai_key` (no team key and none of ours), `no_ai_credits` (the monthly allowance and the\n`ai` credits are used up), `ai_failed` (the provider gave no reply), `ai_empty`,\n`ai_too_long`, `ai_link` (a link, domain or @handle the prompt does not hold),\n`ai_leak` (it repeats the prompt) and `ai_rule` (it broke a checked team rule twice)."
           },
           "remote_id": {
             "type": [
@@ -27732,7 +27732,7 @@
               "string",
               "null"
             ],
-            "description": "Why it would not go out, as a run's result gives it: `no_dm_access`, `dm_not_allowed`, `too_long`,\n`already_replied`, `no_ai_key`, `no_ai_credits`, `ai_failed`, `ai_empty`, `ai_too_long`,\n`ai_link`, `ai_leak`, `no_public_page`, `not_supported` (a moderation action the network\nor item does not take)."
+            "description": "Why it would not go out, as a run's result gives it: `no_dm_access`, `dm_not_allowed`, `too_long`,\n`already_replied`, `no_ai_key`, `no_ai_credits`, `ai_failed`, `ai_empty`, `ai_too_long`,\n`ai_link`, `ai_leak`, `ai_rule`, `no_public_page`, `not_supported` (a moderation action the network\nor item does not take)."
           },
           "status": {
             "type": "string",
