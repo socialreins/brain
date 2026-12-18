@@ -13,6 +13,11 @@ use axum::{
 
 use crate::{http::handlers::api_tokens::Actor, state::AppState};
 
+/// The `WWW-Authenticate` value that points an MCP client at the OAuth metadata.
+fn challenge(meta: &str) -> Option<HeaderValue> {
+    HeaderValue::from_str(&format!("Bearer resource_metadata=\"{meta}\"")).ok()
+}
+
 /// The layer itself, for a caller that has no `Next` (the route table, `mcp::table`).
 pub async fn run<F, Fut>(app: &AppState, mut req: Request, next: F) -> Response
 where
@@ -32,13 +37,27 @@ where
                 // Where an MCP client finds how to sign in (the MCP authorization spec).
                 let meta =
                     crate::http::handlers::mcp_oauth::resource_metadata_url(&app.site.brain_url);
-                if let Ok(v) =
-                    HeaderValue::from_str(&format!("Bearer resource_metadata=\"{meta}\""))
-                {
+                if let Some(v) = challenge(&meta) {
                     h.insert(header::WWW_AUTHENTICATE, v);
                 }
             }
             res
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::challenge;
+
+    #[test]
+    fn the_challenge_names_the_oauth_metadata_and_refuses_a_bad_header() {
+        let v = challenge("https://brain.example.com/.well-known/oauth-protected-resource/mcp")
+            .unwrap();
+        assert_eq!(
+            v.to_str().unwrap(),
+            "Bearer resource_metadata=\"https://brain.example.com/.well-known/oauth-protected-resource/mcp\""
+        );
+        assert!(challenge("https://brain.example.com/\r\n").is_none());
     }
 }
