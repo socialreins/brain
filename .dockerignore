@@ -1,4 +1,6 @@
 target/
+app/core
+app/core.*
 .git/
 .github/
 .env*
