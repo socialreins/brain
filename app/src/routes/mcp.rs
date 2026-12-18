@@ -11,11 +11,6 @@ super::endpoints! {
     put "/mcp", Flow::Plain, MAX_GROUP_BODY_BYTES => mcp::endpoint;
     patch "/mcp", Flow::Plain, MAX_GROUP_BODY_BYTES => mcp::endpoint;
     delete "/mcp", Flow::Plain, MAX_GROUP_BODY_BYTES => mcp::endpoint;
-    get "/mcp/{*rest}", Flow::Plain, MAX_GROUP_BODY_BYTES => mcp::endpoint;
-    post "/mcp/{*rest}", Flow::Plain, MAX_GROUP_BODY_BYTES => mcp::endpoint;
-    put "/mcp/{*rest}", Flow::Plain, MAX_GROUP_BODY_BYTES => mcp::endpoint;
-    patch "/mcp/{*rest}", Flow::Plain, MAX_GROUP_BODY_BYTES => mcp::endpoint;
-    delete "/mcp/{*rest}", Flow::Plain, MAX_GROUP_BODY_BYTES => mcp::endpoint;
     get "/.well-known/oauth-protected-resource", Flow::Plain, MAX_BODY_BYTES => mcp_oauth::resource;
     get "/.well-known/oauth-protected-resource/mcp", Flow::Plain, MAX_BODY_BYTES => mcp_oauth::resource;
     get "/.well-known/oauth-authorization-server", Flow::Plain, MAX_BODY_BYTES => mcp_oauth::server;

@@ -466,11 +466,6 @@ const TABLE_ROUTES: &[(&str, &str)] = &[
     ("PUT", "/mcp"),
     ("PATCH", "/mcp"),
     ("DELETE", "/mcp"),
-    ("GET", "/mcp/x"),
-    ("POST", "/mcp/x"),
-    ("PUT", "/mcp/x"),
-    ("PATCH", "/mcp/x"),
-    ("DELETE", "/mcp/x"),
 ];
 
 #[tokio::test]

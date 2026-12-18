@@ -4,7 +4,8 @@
 //! the code it gets back for a token. That token is an ordinary API token named after the client,
 //! so it has the same bearer path, limits and revocation (Settings, API tokens) as a pasted one;
 //! the consent page picks the team and whether it can only read. Codes live 10 minutes, are stored
-//! as a hash and used once, and only `S256` challenges are taken. A pasted token works as before.
+//! as a hash and used once, and only `S256` challenges are taken. An API token sent as a Bearer
+//! header works as before, and no token is ever put in the address.
 use crate::database::{ConnectionTrait, DbBackend, Statement};
 use crate::http::extract::State;
 use axum::{

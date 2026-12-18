@@ -19,8 +19,9 @@ use tower_http::{
 use crate::config::Config;
 
 /// The request span. Logs the path only (no query), with the token in `/auth/magic/{token}`,
-/// `/v1/invitations/{token}`, `/v1/public/review/{token}`, `/review-login/{token}`, `/mcp/{token}` and `/media/{name}` replaced, so a
-/// sign-in, invitation, review login or media link never reaches the log.
+/// `/v1/invitations/{token}`, `/v1/public/review/{token}`, `/review-login/{token}`, `/media/{name}`
+/// and any old token-bearing `/mcp/{token}` address replaced, so a sign-in, invitation, review
+/// login, media link or a token put in an old MCP address never reaches the log.
 /// Headers are not logged, so neither is an API token's `Authorization` header.
 fn span(req: &axum::http::Request<axum::body::Body>) -> tracing::Span {
     let path = logged_path(req.uri().path());
@@ -38,6 +39,7 @@ fn logged_path(path: &str) -> &str {
     } else if path.starts_with("/v1/public/review/") {
         "/v1/public/review/{token}"
     } else if path.starts_with("/mcp/") {
+        // Tokens in an MCP address are not accepted (`mcp::auth`); scrub one if a client sends it.
         "/mcp/{token}"
     } else if path.starts_with("/media/") {
         "/media/{name}"

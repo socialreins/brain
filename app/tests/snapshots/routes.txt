@@ -1,6 +1,5 @@
 DELETE /auth/passkeys/{id}
 DELETE /mcp
-DELETE /mcp/{*rest}
 DELETE /v1/account
 DELETE /v1/admin/admins/{email}
 DELETE /v1/admin/server-settings/{key}
@@ -70,7 +69,6 @@ GET /favicon.ico
 GET /health
 GET /icon.svg
 GET /mcp
-GET /mcp/{*rest}
 GET /media/src/{name}
 GET /media/{name}
 GET /oauth/clients/{id}
@@ -182,7 +180,6 @@ GET /webhooks/meta
 GET /webhooks/threads
 PATCH /auth/me
 PATCH /mcp
-PATCH /mcp/{*rest}
 PATCH /v1/contacts/{id}
 PATCH /v1/inbox-items/bulk
 PATCH /v1/inbox-items/{id}
@@ -206,7 +203,6 @@ POST /auth/passkeys/register/finish
 POST /auth/passkeys/register/start
 POST /auth/terms
 POST /mcp
-POST /mcp/{*rest}
 POST /oauth/authorize
 POST /oauth/register
 POST /oauth/token
@@ -313,7 +309,6 @@ POST /webhooks/stripe
 POST /webhooks/telegram/{account_id}
 POST /webhooks/threads
 PUT /mcp
-PUT /mcp/{*rest}
 PUT /v1/admin/config-warnings/{id}
 PUT /v1/admin/pages/{code}/takedown
 PUT /v1/admin/server-settings

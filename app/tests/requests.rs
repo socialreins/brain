@@ -43741,33 +43741,41 @@ mod teams {
                     assert_eq!(res.status_code(), 401, "revoked");
                 }
 
-                /// A client that can only be given an address sends the token in it: `/mcp/<token>`.
-                async fn rpc_at(s: &TestServer, path: &str, method: &str) -> TestResponse {
-                    s.post(path)
-                        .add_header("accept", "application/json, text/event-stream")
-                        .add_header("mcp-protocol-version", "2025-11-25")
-                        .json(&json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": {}}))
-                        .await
-                }
-
                 #[tokio::test]
                 #[serial]
-                async fn mcp_takes_the_token_in_the_address() {
+                async fn mcp_refuses_a_token_in_the_address_and_takes_only_the_header() {
                     let (s, db) = on_mock(120).await;
                     let (owner, team_id, _) = owner_with_account(&s, &db).await;
                     let set = default_set(&db, &team_id).await.to_string();
-                    let made = make_token(&s, &owner, json!({"name": "url"})).await;
+                    let made = make_token(&s, &owner, json!({"name": "header"})).await;
                     let secret = made["secret"].as_str().unwrap();
-                    let res = rpc_at(&s, &format!("/mcp/{secret}"), "tools/list").await;
+                    // A token in the path is not an address the MCP server answers, with or
+                    // without the same token in the Authorization header.
+                    for path in [format!("/mcp/{secret}"), format!("/mcp/{secret}/")] {
+                        let res = s
+                            .post(&path)
+                            .add_header("accept", "application/json, text/event-stream")
+                            .add_header("mcp-protocol-version", "2025-11-25")
+                            .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}))
+                            .await;
+                        assert_eq!(res.status_code(), 404, "{path}");
+                        let res = s
+                            .post(&path)
+                            .add_header("authorization", format!("Bearer {secret}"))
+                            .add_header("accept", "application/json, text/event-stream")
+                            .add_header("mcp-protocol-version", "2025-11-25")
+                            .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}))
+                            .await;
+                        assert_eq!(res.status_code(), 404, "{path} with header");
+                    }
+                    // The same token works as a Bearer header on /mcp.
+                    let res = rpc(&s, Some(secret), "tools/list", json!({})).await;
                     assert_eq!(res.status_code(), 200, "{}", res.text());
                     let tools = res.json::<Value>()["result"]["tools"].clone();
                     assert!(!tools.as_array().unwrap().is_empty());
-                    // A trailing slash is the same address.
-                    let res = rpc_at(&s, &format!("/mcp/{secret}/"), "tools/list").await;
-                    assert_eq!(res.status_code(), 200, "{}", res.text());
-                    // A tool call through the address acts as that token's team.
                     let res = s
-                        .post(&format!("/mcp/{secret}"))
+                        .post("/mcp")
+                        .add_header("authorization", format!("Bearer {secret}"))
                         .add_header("accept", "application/json, text/event-stream")
                         .add_header("mcp-protocol-version", "2025-11-25")
                         .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -43779,26 +43787,16 @@ mod teams {
                         "the team's set is listed: {}",
                         res.text()
                     );
-                    // Wrong, shaped-like-not-a-token and extra-path addresses are refused like a bad header.
-                    for bad in [
-                        "/mcp/sr_team_live_nope",
-                        "/mcp/nope",
-                        &format!("/mcp/{secret}/more"),
-                    ] {
-                        let res = rpc_at(&s, bad, "tools/list").await;
-                        assert_eq!(res.status_code(), 401, "{bad}");
-                        res.assert_json(&json!({"error": "invalid_token"}));
-                    }
-                    // Revoked: the address stops working.
+                    // Revoked: the header stops working.
                     let id = made["token"]["id"].as_str().unwrap();
                     req(&s, Method::DELETE, &format!("/v1/api-tokens/{id}"), &owner).await;
-                    let res = rpc_at(&s, &format!("/mcp/{secret}"), "tools/list").await;
+                    let res = rpc(&s, Some(secret), "tools/list", json!({})).await;
                     assert_eq!(res.status_code(), 401, "revoked");
                 }
 
                 #[tokio::test]
                 #[serial]
-                async fn a_read_only_token_in_the_address_cannot_write() {
+                async fn a_read_only_token_by_header_cannot_write() {
                     let (s, db) = on_mock(120).await;
                     let (owner, team_id, _) = owner_with_account(&s, &db).await;
                     let set = default_set(&db, &team_id).await.to_string();
@@ -43807,15 +43805,9 @@ mod teams {
                     let secret = made["secret"].as_str().unwrap();
                     let mut body = post_body(Some(&set), "no");
                     body["scheduled_at"] = json!("2099-01-01T00:00:00Z");
-                    let res = s
-                        .post(&format!("/mcp/{secret}"))
-                        .add_header("accept", "application/json, text/event-stream")
-                        .add_header("mcp-protocol-version", "2025-11-25")
-                        .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                            "params": {"name": "create-post", "arguments": body}}))
-                        .await;
-                    assert_eq!(res.status_code(), 200, "{}", res.text());
-                    assert!(res.text().contains("read_only_token"), "{}", res.text());
+                    let (err, res) = call(&s, secret, "create-post", body).await;
+                    assert!(err, "{res}");
+                    assert_eq!(res, json!({"error": "read_only_token"}));
                 }
 
                 #[tokio::test]
