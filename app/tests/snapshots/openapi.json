@@ -22780,10 +22780,9 @@
       },
       "Button": {
         "type": "object",
-        "description": "A button under a DM: a quick reply on Messenger and Instagram, whose click comes back as a\n`button_clicked` item carrying `payload`. Bluesky has no buttons: the labels are appended\nto the text as numbered lines, and an answer is an ordinary DM.",
+        "description": "A button under a DM: a quick reply on Messenger and Instagram, whose click comes back as a\n`button_clicked` item carrying `payload`, or a link button that opens `url` (https only) and\nsends nothing. Exactly one of `payload` and `url` is set. With any link button the message\ngoes as Messenger's button template or Instagram's generic template. Bluesky and other\nnetworks without buttons show the labels (and a link's address) as numbered lines after the\ntext, and an answer is an ordinary DM.",
         "required": [
-          "label",
-          "payload"
+          "label"
         ],
         "properties": {
           "label": {
@@ -22791,8 +22790,18 @@
             "description": "1 to 20 characters."
           },
           "payload": {
-            "type": "string",
-            "description": "1 to 64 characters of `a-z`, `0-9`, `_` and `-`."
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Sends this payload back as a `button_clicked` item when tapped: 1 to 64 characters of\n`a-z`, `0-9`, `_` and `-`. Never set together with `url`."
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An https address the button opens, at most 2000 characters. Never set together with `payload`."
           }
         },
         "additionalProperties": false
@@ -31431,7 +31440,7 @@
         "oneOf": [
           {
             "type": "object",
-            "description": "A DM as `Action::SendDm` sends it, with up to 3 buttons under it: quick replies on\nFacebook and Instagram, numbered lines after the text (\"1. Label\") on Bluesky.",
+            "description": "A DM as `Action::SendDm` sends it, with up to 3 buttons under it: either quick replies\n(`payload`) or link buttons (`url`, https only) on Facebook and Instagram, a button/generic\ntemplate when any button has a URL, and numbered lines after the text (\"1. Label\", with\nthe URL after a link's label) on Bluesky and other networks without buttons.",
             "required": [
               "text",
               "type"

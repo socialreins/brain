@@ -14,6 +14,7 @@ use super::{
     bluesky::{InboxError, PostError},
     threads::{dead_or_denied, id_of, reason, Item},
 };
+use crate::services::inbox::Button;
 use crate::services::provider_apps::{Creds, Tick, Word};
 
 const AUTH_URL: &str = "https://www.facebook.com";
@@ -1114,25 +1115,64 @@ impl Meta {
 
     /// A message from Page `page` (`pages_messaging`, `instagram_manage_messages`): the private
     /// reply to a comment (once per comment, within 7 days), or a DM to a person who wrote
-    /// within 24 hours. `buttons` (label, payload) go with it as quick replies. Returns the
-    /// message id.
+    /// within 24 hours. `buttons` with only payloads go as quick replies; if any button opens a
+    /// URL the message becomes Messenger's button template or, on Instagram, a generic template.
+    /// Returns the message id.
     pub async fn message(
         &self,
         page: &str,
         token: &str,
         to: To<'_>,
         body: &str,
-        (buttons, human_agent): (&[(&str, &str)], bool),
+        (buttons, human_agent): (&[Button], bool),
+        instagram: bool,
     ) -> Result<String, InboxError> {
-        let mut message = serde_json::json!({ "text": body });
-        if !buttons.is_empty() {
-            let quick = buttons.iter().map(|(label, payload)| {
-                serde_json::json!({"content_type": "text", "title": label, "payload": payload})
-            });
-            message["quick_replies"] = quick.collect();
-        }
+        let has_link = buttons.iter().any(|b| b.url.is_some());
+        let message = if has_link {
+            // Button template text is 640 characters; a generic template's title is 80.
+            let max = if instagram { 80 } else { 640 };
+            if body.chars().count() > max {
+                return Err(InboxError::Invalid("too_long"));
+            }
+            let buttons = buttons.iter().map(Self::template_button).collect::<Vec<_>>();
+            if instagram {
+                serde_json::json!({"attachment": {"type": "template", "payload": {
+                    "template_type": "generic",
+                    "elements": [{"title": body, "buttons": buttons}]
+                }}})
+            } else {
+                serde_json::json!({"attachment": {"type": "template", "payload": {
+                    "template_type": "button", "text": body, "buttons": buttons
+                }}})
+            }
+        } else {
+            let mut message = serde_json::json!({ "text": body });
+            if !buttons.is_empty() {
+                let quick: Vec<Value> = buttons
+                    .iter()
+                    .filter_map(|b| {
+                        b.payload.as_ref().map(|payload| {
+                            serde_json::json!({"content_type": "text", "title": b.label, "payload": payload})
+                        })
+                    })
+                    .collect();
+                message["quick_replies"] = quick.into();
+            }
+            message
+        };
         self.send_message(page, token, to, message, human_agent)
             .await
+    }
+
+    /// One button in a button or generic template: web_url for a link, postback for a payload.
+    fn template_button(b: &Button) -> Value {
+        match (&b.url, &b.payload) {
+            (Some(url), _) => serde_json::json!({"type": "web_url", "url": url, "title": b.label}),
+            (None, Some(payload)) => {
+                serde_json::json!({"type": "postback", "title": b.label, "payload": payload})
+            }
+            (None, None) => serde_json::json!({"type": "postback", "title": b.label, "payload": ""}),
+        }
     }
 
     /// A picture as a message of its own, to a person: Messenger's image attachment from a public

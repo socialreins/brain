@@ -29843,6 +29843,129 @@ mod teams {
                     assert_eq!(said["quick_replies"], quick["quick_replies"]);
                 }
 
+                /// A button with a URL makes the DM a Messenger button template (640
+                /// characters of text) or an Instagram generic template (80), with postback
+                /// buttons still mixed in. The text count is enforced when the accounts are named.
+                #[tokio::test]
+                #[serial]
+                async fn link_buttons_go_as_meta_templates_and_follow_their_text_limits() {
+                    let (s, db, _, _) = on_meta(true).await;
+                    clean(&db).await;
+                    let (cookie, team_id) = owner_connected(&s, &db).await;
+                    let (server, session) = (&s, &cookie);
+                    let make = |body: Value| async move {
+                        req(server, Method::POST, "/v1/automations", session)
+                            .json(&body)
+                            .await
+                    };
+                    let body = json!({
+                        "name": "Links", "trigger": "dm_received",
+                        "conditions": {"keywords": ["links"]},
+                        "steps": [{"type": "send_dm", "text": "Pick one, {name}", "buttons": [
+                            {"label": "Site", "url": "https://example.com/a"},
+                            {"label": "Chat", "payload": "chat"}]}],
+                    });
+                    let res = make(body.clone()).await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let links = res.json::<Value>()["id"].as_str().unwrap().to_owned();
+                    let settled = |r: &Vec<Value>, n: usize| {
+                        r.len() == n && r.iter().all(|run| run["status"] != "running")
+                    };
+                    let ahead = |mut payload: Value| {
+                        payload["entry"][0]["messaging"][0]["timestamp"] =
+                            json!((now() + 5) * 1000);
+                        payload
+                    };
+                    let messages = |before: usize| {
+                        calls_since(before)
+                            .into_iter()
+                            .filter(|(path, _)| path == "101/messages")
+                            .map(|(_, form)| {
+                                let said: Value = serde_json::from_str(&form["message"]).unwrap();
+                                (form["recipient"].clone(), said)
+                            })
+                            .collect::<Vec<_>>()
+                    };
+
+                    // Messenger: a button template with a web_url and a postback button.
+                    let before = calls_since(0).len();
+                    let asked = ahead(page_message("101", "m_links", "777", "links"));
+                    assert_eq!(deliver(&s, &asked).await.status_code(), 200);
+                    let got = until(|| async {
+                        Some(runs_of(&s, &cookie, &links).await).filter(|r| settled(r, 1))
+                    })
+                    .await;
+                    assert_eq!(got[0]["status"], "sent", "{got:?}");
+                    let sent = messages(before);
+                    let (to, said) = sent
+                        .iter()
+                        .find(|(_, m)| m["attachment"].is_object())
+                        .expect("a template message");
+                    assert_eq!(to, r#"{"id":"777"}"#);
+                    assert_eq!(
+                        said,
+                        &json!({"attachment": {"type": "template", "payload": {
+                        "template_type": "button",
+                        "text": "Pick one, Dana Doe",
+                        "buttons": [
+                            {"type": "web_url", "title": "Site", "url": "https://example.com/a"},
+                            {"type": "postback", "title": "Chat", "payload": "chat"}
+                        ]}}})
+                    );
+
+                    // Instagram: a generic template, its title the text.
+                    let before = calls_since(0).len();
+                    let mut asked = ahead(ig_message("1784", "ig_links", "555"));
+                    asked["entry"][0]["messaging"][0]["message"]["text"] = json!("links");
+                    assert_eq!(deliver(&s, &asked).await.status_code(), 200);
+                    let got = until(|| async {
+                        Some(runs_of(&s, &cookie, &links).await).filter(|r| settled(r, 2))
+                    })
+                    .await;
+                    assert_eq!(got.iter().filter(|r| r["status"] == "sent").count(), 2);
+                    let sent = messages(before);
+                    let (to, said) = sent
+                        .iter()
+                        .find(|(_, m)| m["attachment"].is_object())
+                        .expect("a template message");
+                    assert_eq!(to, r#"{"id":"555"}"#);
+                    assert_eq!(
+                        said,
+                        &json!({"attachment": {"type": "template", "payload": {
+                        "template_type": "generic",
+                        "elements": [{"title": "Pick one, Ivy", "buttons": [
+                            {"type": "web_url", "title": "Site", "url": "https://example.com/a"},
+                            {"type": "postback", "title": "Chat", "payload": "chat"}
+                        ]}]}}})
+                    );
+
+                    // Named accounts: the template's text limits are checked at save.
+                    let ig = account(&db, &team_id, "instagram", "1784").await;
+                    let fb = account(&db, &team_id, "facebook", "101").await;
+                    let limited = |account: uuid::Uuid, text: &str| {
+                        json!({
+                            "name": "Too long", "trigger": "dm_received",
+                            "conditions": {"account_ids": [account]},
+                            "steps": [{"type": "send_dm", "text": text, "buttons": [
+                                {"label": "Site", "url": "https://example.com/a"}]}],
+                        })
+                    };
+                    let res = make(limited(ig.id, &"a".repeat(81))).await;
+                    assert_eq!(res.status_code(), 422, "{}", res.text());
+                    assert_eq!(res.json::<Value>()["error"], "invalid_text");
+                    assert_eq!(
+                        make(limited(ig.id, &"a".repeat(80))).await.status_code(),
+                        201
+                    );
+                    let res = make(limited(fb.id, &"a".repeat(641))).await;
+                    assert_eq!(res.status_code(), 422, "{}", res.text());
+                    assert_eq!(res.json::<Value>()["error"], "invalid_text");
+                    assert_eq!(
+                        make(limited(fb.id, &"a".repeat(640))).await.status_code(),
+                        201
+                    );
+                }
+
                 async fn guide_automation(s: &TestServer, cookie: &str) -> String {
                     let res = req(s, Method::POST, "/v1/automations", cookie)
                         .json(&json!({
@@ -36354,13 +36477,47 @@ mod teams {
                     (flow("x", button("Yes", "")), "invalid_steps"),
                     (flow("x", button("Yes", "Not OK")), "invalid_steps"),
                     (flow("x", button("Yes", &"p".repeat(65))), "invalid_steps"),
+                    // Link buttons: https only, no credentials, at most 2000 characters, and
+                    // never both a payload and a URL.
                     (
                         flow(
                             "x",
                             json!([{"type": "send_dm", "text": "x",
                             "buttons": [{"label": "Yes", "payload": "yes", "url": "x"}]}]),
                         ),
-                        "invalid_body",
+                        "invalid_steps",
+                    ),
+                    (
+                        flow(
+                            "x",
+                            json!([{"type": "send_dm", "text": "x",
+                            "buttons": [{"label": "Yes", "url": "http://example.com"}]}]),
+                        ),
+                        "invalid_steps",
+                    ),
+                    (
+                        flow(
+                            "x",
+                            json!([{"type": "send_dm", "text": "x",
+                            "buttons": [{"label": "Yes", "url": "https://user:pass@example.com"}]}]),
+                        ),
+                        "invalid_steps",
+                    ),
+                    (
+                        flow(
+                            "x",
+                            json!([{"type": "send_dm", "text": "x",
+                            "buttons": [{"label": "Yes"}]}]),
+                        ),
+                        "invalid_steps",
+                    ),
+                    (
+                        flow(
+                            "x",
+                            json!([{"type": "send_dm", "text": "x",
+                            "buttons": [{"label": "Yes", "url": format!("https://example.com/{}", "a".repeat(2000))}]}]),
+                        ),
+                        "invalid_steps",
                     ),
                     // A button on a public reply is unknown.
                     (
@@ -36451,6 +36608,20 @@ mod teams {
                     .add_header("cookie", &cookie)
                     .await;
                 assert_eq!(res.json::<Value>()["steps"], made["steps"]);
+
+                // A link button saves trimmed, with no payload field.
+                let link = json!({"name": "Link", "trigger": "dm_received", "steps": [
+                    {"type": "send_dm", "text": "Open me", "buttons": [
+                        {"label": " Site ", "url": " https://example.com/a "}]}]});
+                let res = req(&s, Method::POST, "/v1/automations", &cookie)
+                    .json(&link)
+                    .await;
+                assert_eq!(res.status_code(), 201, "{}", res.text());
+                let made = res.json::<Value>();
+                assert_eq!(
+                    made["steps"][0]["buttons"],
+                    json!([{"label": "Site", "url": "https://example.com/a"}])
+                );
 
                 // An automation with actions has no steps, and a click trigger its payloads.
                 let res = req(&s, Method::POST, "/v1/automations", &cookie)

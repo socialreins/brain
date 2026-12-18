@@ -442,8 +442,10 @@ impl Action {
 #[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Step {
-    /// A DM as `Action::SendDm` sends it, with up to 3 buttons under it: quick replies on
-    /// Facebook and Instagram, numbered lines after the text ("1. Label") on Bluesky.
+    /// A DM as `Action::SendDm` sends it, with up to 3 buttons under it: either quick replies
+    /// (`payload`) or link buttons (`url`, https only) on Facebook and Instagram, a button/generic
+    /// template when any button has a URL, and numbered lines after the text ("1. Label", with
+    /// the URL after a link's label) on Bluesky and other networks without buttons.
     SendDm {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -582,6 +584,33 @@ pub fn story_mention(item: &InboxItem) -> bool {
             a.iter()
                 .any(|x| x["kind"].as_str() == Some("story_mention"))
         })
+}
+
+/// A link button's address: https, with a host and no credentials, at most 2000 characters.
+fn button_url_ok(url: &str) -> bool {
+    if url.is_empty() || url.len() > 2000 {
+        return false;
+    }
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    parsed.scheme() == "https"
+        && parsed.host_str().is_some()
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+}
+
+/// A button: a 1 to 20 character label with no control characters, and exactly one of a valid
+/// payload or an https URL.
+fn button_ok(b: &Button) -> bool {
+    let label = (1..=20).contains(&b.label.chars().count())
+        && !b.label.chars().any(char::is_control);
+    let good = match (b.payload.as_deref(), b.url.as_deref()) {
+        (Some(p), None) => payload_ok(p),
+        (None, Some(u)) => button_url_ok(u),
+        _ => false,
+    };
+    label && good
 }
 
 /// A button payload: 1 to 64 characters of `a-z`, `0-9`, `_` and `-`.
@@ -759,13 +788,11 @@ pub fn validate_steps(
             Step::SendDm { buttons, .. } => {
                 for b in buttons.iter_mut() {
                     b.label = b.label.trim().to_owned();
+                    if let Some(url) = &mut b.url {
+                        *url = url.trim().to_owned();
+                    }
                 }
-                let fine = |b: &Button| {
-                    (1..=20).contains(&b.label.chars().count())
-                        && !b.label.chars().any(char::is_control)
-                        && payload_ok(&b.payload)
-                };
-                if buttons.len() > MAX_BUTTONS || !buttons.iter().all(fine) {
+                if buttons.len() > MAX_BUTTONS || !buttons.iter().all(button_ok) {
                     return Err("invalid_steps");
                 }
             }
@@ -1019,6 +1046,28 @@ pub fn network_limits(
             .iter()
             .any(|t| !inbox::fits_on("instagram", Via::Dm, &widest(t)))
     {
+        return Err("invalid_text");
+    }
+    // A link button turns the DM into a Messenger button template (text up to 640 characters) or
+    // an Instagram generic template (title up to 80 characters).
+    let link_dms: Vec<&str> = steps
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|s| match s {
+            Step::SendDm { text, buttons }
+                if buttons.iter().any(|b| b.url.is_some()) =>
+            {
+                Some(text.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    if providers.contains(&"facebook")
+        && link_dms.iter().any(|t| widest(t).chars().count() > 640)
+    {
+        return Err("invalid_text");
+    }
+    if instagram && link_dms.iter().any(|t| widest(t).chars().count() > 80) {
         return Err("invalid_text");
     }
     Ok(())
@@ -4932,6 +4981,31 @@ mod tests {
         assert_eq!(
             network_limits("dm_received", &["facebook"], &none, Some(&[dm(&bengali)])),
             Ok(())
+        );
+        // A link button makes Meta show a template: 640 characters on Messenger, 80 on Instagram.
+        let link = |text: &str| Step::SendDm {
+            text: text.into(),
+            buttons: vec![Button {
+                label: "Site".into(),
+                payload: None,
+                url: Some("https://example.com".into()),
+            }],
+        };
+        assert_eq!(
+            network_limits("dm_received", &["facebook"], &none, Some(&[link(&"a".repeat(640))])),
+            Ok(())
+        );
+        assert_eq!(
+            network_limits("dm_received", &["facebook"], &none, Some(&[link(&"a".repeat(641))])),
+            Err("invalid_text")
+        );
+        assert_eq!(
+            network_limits("dm_received", &["instagram"], &none, Some(&[link(&"a".repeat(80))])),
+            Ok(())
+        );
+        assert_eq!(
+            network_limits("dm_received", &["instagram"], &none, Some(&[link(&"a".repeat(81))])),
+            Err("invalid_text")
         );
         // A private reply 7 days after the comment is too late.
         let week = [

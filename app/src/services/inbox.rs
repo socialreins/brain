@@ -1282,22 +1282,34 @@ pub struct Fresh {
 }
 
 /// A button under a DM: a quick reply on Messenger and Instagram, whose click comes back as a
-/// `button_clicked` item carrying `payload`. Bluesky has no buttons: the labels are appended
-/// to the text as numbered lines, and an answer is an ordinary DM.
+/// `button_clicked` item carrying `payload`, or a link button that opens `url` (https only) and
+/// sends nothing. Exactly one of `payload` and `url` is set. With any link button the message
+/// goes as Messenger's button template or Instagram's generic template. Bluesky and other
+/// networks without buttons show the labels (and a link's address) as numbered lines after the
+/// text, and an answer is an ordinary DM.
 #[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Button {
     /// 1 to 20 characters.
     pub label: String,
-    /// 1 to 64 characters of `a-z`, `0-9`, `_` and `-`.
-    pub payload: String,
+    /// Sends this payload back as a `button_clicked` item when tapped: 1 to 64 characters of
+    /// `a-z`, `0-9`, `_` and `-`. Never set together with `url`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload: Option<String>,
+    /// An https address the button opens, at most 2000 characters. Never set together with `payload`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
-/// `text` as it goes out where there are no buttons: the labels after it, one numbered line each.
+/// `text` as it goes out where there are no buttons: the labels after it, one numbered line each,
+/// with a link button's address after its label.
 pub fn numbered(text: &str, buttons: &[Button]) -> String {
     let mut out = text.to_owned();
     for (i, b) in buttons.iter().enumerate() {
-        out.push_str(&format!("\n{}. {}", i + 1, b.label));
+        match &b.url {
+            Some(url) => out.push_str(&format!("\n{}. {}: {}", i + 1, b.label, url)),
+            None => out.push_str(&format!("\n{}. {}", i + 1, b.label)),
+        }
     }
     out
 }
@@ -1570,7 +1582,8 @@ pub async fn send(
 }
 
 /// `send` with `buttons` under a DM (`from`: who sent it, a user or an automation): quick
-/// replies on Facebook and Instagram, numbered lines after the text on Bluesky.
+/// replies on Facebook and Instagram (or a button/generic template when a button opens a link),
+/// numbered lines after the text on Bluesky and other networks without buttons.
 #[allow(clippy::too_many_arguments)]
 pub async fn send_with(
     app: &AppState,
@@ -2177,6 +2190,26 @@ mod tests {
         for bad in ["", "  ", "a,b", "a\tb", &"a".repeat(31)] {
             assert_eq!(tag(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn numbered_buttons_show_a_link_after_its_label() {
+        let buttons = [
+            Button {
+                label: "Site".into(),
+                payload: None,
+                url: Some("https://example.com/a".into()),
+            },
+            Button {
+                label: "Chat".into(),
+                payload: Some("chat".into()),
+                url: None,
+            },
+        ];
+        assert_eq!(
+            numbered("Pick one", &buttons),
+            "Pick one\n1. Site: https://example.com/a\n2. Chat"
+        );
     }
 
     #[test]

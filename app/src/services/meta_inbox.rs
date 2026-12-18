@@ -2223,7 +2223,8 @@ pub async fn mark_seen(app: &AppState, item: &InboxItem) {
 /// Sends `text` for `item` from a Facebook or Instagram `account`, once: a public reply under
 /// a comment, a private reply to a comment (a `Dm` for a comment: within 7 days, one per
 /// comment), or a DM to a person who wrote within 24 hours. `buttons` go with a DM as quick
-/// replies. `human`: a person sent it (not an automation), who may use the Human Agent tag.
+/// replies, or as a button/generic template when a button opens a link. `human`: a person sent
+/// it (not an automation), who may use the Human Agent tag.
 /// `images` are brain's public links to pictures: in a DM each goes out as a message of its own
 /// before the text (so the text's id is the one returned), on a Facebook comment the one picture
 /// rides with the reply; if one fails, nothing after it is sent. The inner `Ok` is the sent id.
@@ -2235,10 +2236,6 @@ pub async fn send(
     text: &str,
     (buttons, human, images): (&[Button], bool, &[String]),
 ) -> Result<Result<String, InboxError>, DbErr> {
-    let quick: Vec<(&str, &str)> = buttons
-        .iter()
-        .map(|b| (b.label.as_str(), b.payload.as_str()))
-        .collect();
     let instagram = account.provider == "instagram";
     // Instagram messages go out through the linked Page, like Facebook ones.
     let page = if instagram {
@@ -2276,7 +2273,7 @@ pub async fn send(
                 let to = To::Comment(&item.remote_id);
                 app.connectors
                     .meta
-                    .message(page, &token, to, text, (&quick, false))
+                    .message(page, &token, to, text, (buttons, false), instagram)
                     .await
             }
         }
@@ -2314,7 +2311,7 @@ pub async fn send(
                         Ok(()) => {
                             app.connectors
                                 .meta
-                                .message(page, &token, to, text, (&quick, tag))
+                                .message(page, &token, to, text, (buttons, tag), instagram)
                                 .await
                         }
                         Err(e) => Err(e),
