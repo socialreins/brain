@@ -181,15 +181,24 @@ pub const NETWORKS: [Network; 7] = [
         callbacks: &["/connect/linkedin/callback"],
         extra: None,
         webhooks: &[],
-        scopes: &["openid", "profile", "email", "w_member_social"],
+        scopes: &[
+            "openid",
+            "profile",
+            "email",
+            "w_member_social",
+            "rw_organization_admin",
+            "r_organization_social_feed",
+            "w_organization_social_feed",
+            "w_organization_social",
+        ],
         notes: &[
             "This connects a personal profile. LinkedIn tokens last about 60 days and only approved partner apps get a refresh token, so you reconnect when SocialReins shows the account as expiring.",
-            "Reading and answering comments on a Page needs LinkedIn to approve the app for its Community Management API. It never works for a personal profile.",
+            "Connecting and posting as Company Pages, and reading and answering comments on their posts, need LinkedIn to approve the app for its Community Management API. Until then the connect asks only for the profile scopes, so a personal profile still connects. It never works for a personal profile's comments.",
         ],
         flag: Some(FlagDef {
             key: "apps.linkedin.community_api",
             label: "LinkedIn approved the Community Management API",
-            help: "Tick it only after LinkedIn approved the app for the Community Management API. SocialReins then reads and answers comments on a Page. Left off, it makes no such call.",
+            help: "Tick it only after LinkedIn approved the app for the Community Management API. SocialReins then asks for the Page scopes, adds the Pages the signed-in member administers, and reads and answers comments on them. Left off, it asks only for the profile scopes and makes no Page call.",
         }),
     },
     Network {
@@ -971,7 +980,7 @@ mod tests {
             match key {
                 "meta" => words(meta::SCOPES),
                 "threads" => words(threads::SCOPES),
-                "linkedin" => words(linkedin::SCOPES),
+                "linkedin" => words(&format!("{} {}", linkedin::SCOPES, linkedin::PAGE_SCOPES)),
                 "x" => words(&format!("{} {}", x::SCOPES, x::INBOX_SCOPES)),
                 "tiktok" => words(tiktok::SCOPES),
                 "pinterest" => words(pinterest::SCOPES),
