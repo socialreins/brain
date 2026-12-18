@@ -457,6 +457,7 @@ const TABLE_ROUTES: &[(&str, &str)] = &[
     ("GET", "/.well-known/oauth-protected-resource"),
     ("GET", "/.well-known/oauth-protected-resource/mcp"),
     ("GET", "/.well-known/oauth-authorization-server"),
+    ("GET", "/.well-known/openai-apps-challenge"),
     ("POST", "/oauth/register"),
     ("POST", "/oauth/token"),
     ("GET", "/oauth/clients/x"),
