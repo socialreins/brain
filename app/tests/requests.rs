@@ -23168,7 +23168,7 @@ mod teams {
                 };
 
                 const ALL_SCOPES: &str =
-                    "tweet.read tweet.write users.read offline.access media.write";
+                    "tweet.read tweet.write users.read offline.access media";
                 /// 2026-11-04 12:30:00 UTC, as `x-rate-limit-reset`.
                 const RESET: &str = "1793795400";
 

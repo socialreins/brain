@@ -31,7 +31,7 @@ use socialreins_core::token;
 use uuid::Uuid;
 
 const WEB: &str = "http://localhost:3000";
-const ALL: &str = "tweet.read tweet.write users.read offline.access media.write dm.read dm.write like.write tweet.moderate.write";
+const ALL: &str = "tweet.read tweet.write users.read offline.access media dm.read dm.write like.write tweet.moderate.write";
 const OLD: &str = "tweet.read tweet.write users.read offline.access media.write";
 
 /// 0 works, 1 out of credits, 2 usage cap, 3 refuses DMs and posts (not allowed), 4 a failure,

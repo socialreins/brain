@@ -18,13 +18,15 @@ pub mod inbox;
 
 const AUTH_URL: &str = "https://x.com/i/oauth2/authorize";
 const API_URL: &str = "https://api.x.com";
-/// `media.write` is what the v2 media upload endpoints need.
-pub(crate) const SCOPES: &str = "tweet.read tweet.write users.read offline.access media.write";
+/// `media` is what the v2 media upload endpoints need. X replaced the deprecated `media.write`
+/// alias with `media`; existing tokens granted `media.write` still work and `has_all_scopes`
+/// accepts either.
+pub(crate) const SCOPES: &str = "tweet.read tweet.write users.read offline.access media";
 /// Asked for too when connecting for the inbox (`?inbox=1`): read and send DMs, like, and hide
-/// replies. They need the X app set to "Read, write and Direct message", so the plain connect
-/// leaves them out and cannot break. Publishing needs none of them, so a person who unticks them
-/// still connects, and an account connected without them keeps working; its inbox shows
-/// "reconnect" for what needs them (`Granted`).
+/// replies. The plain connect leaves them out, so a new X account can publish even when not every
+/// permission is granted. Publishing needs none of them, so a person who unticks them still
+/// connects, and an account connected without them keeps working; its inbox shows "reconnect"
+/// for what needs them (`Granted`).
 pub const INBOX_SCOPES: &str = "dm.read dm.write like.write tweet.moderate.write";
 /// Used when X leaves `expires_in` out.
 const DEFAULT_EXPIRES_IN: i64 = 7200;
@@ -74,6 +76,7 @@ pub struct Token {
 impl Token {
     /// Whether every scope this connector asks for was granted. A token that names none counts
     /// as missing them, so the connect fails rather than breaking at the first publish.
+    /// `media` and the deprecated `media.write` alias both count for media upload.
     pub fn has_all_scopes(&self) -> bool {
         let granted: Vec<&str> = self
             .scope
@@ -81,7 +84,10 @@ impl Token {
             .unwrap_or_default()
             .split([' ', ','])
             .collect();
-        SCOPES.split(' ').all(|s| granted.contains(&s))
+        ["tweet.read", "tweet.write", "users.read", "offline.access"]
+            .iter()
+            .all(|s| granted.contains(s))
+            && (granted.contains(&"media") || granted.contains(&"media.write"))
     }
 }
 
@@ -598,10 +604,10 @@ mod tests {
         assert_eq!(q["state"], "st");
         assert_eq!(q["code_challenge"], "chal");
         assert_eq!(q["code_challenge_method"], "S256");
-        // Publishing alone is asked with the permissions the app has always asked for.
+        // Publishing alone asks for the new `media` scope, not the deprecated `media.write` alias.
         assert_eq!(
             q["scope"],
-            "tweet.read tweet.write users.read offline.access media.write"
+            "tweet.read tweet.write users.read offline.access media"
         );
         let with = x
             .authorize_url("https://api.example/connect/x/callback", "st", "chal", true)
@@ -613,7 +619,7 @@ mod tests {
             .collect();
         assert_eq!(
             with["scope"],
-            "tweet.read tweet.write users.read offline.access media.write dm.read dm.write \
+            "tweet.read tweet.write users.read offline.access media dm.read dm.write \
              like.write tweet.moderate.write"
         );
         assert!(!url.contains("secret"));
@@ -632,12 +638,18 @@ mod tests {
             scope: scope.map(str::to_owned),
         };
         assert!(t(Some(SCOPES)).has_all_scopes());
+        // X replaced media.write with media; tokens granted the old alias still count.
+        assert!(t(Some(
+            "media offline.access users.read tweet.write tweet.read"
+        ))
+        .has_all_scopes());
         assert!(t(Some(
             "media.write offline.access users.read tweet.write tweet.read"
         ))
         .has_all_scopes());
         assert!(!t(Some("tweet.read tweet.write users.read offline.access")).has_all_scopes());
-        assert!(!t(Some("tweet.read tweet.write users.read media.write")).has_all_scopes());
+        assert!(!t(Some("tweet.read tweet.write users.read media")).has_all_scopes());
+        assert!(!t(Some("tweet.read tweet.write users.read offline.access like.write")).has_all_scopes());
         assert!(!t(None).has_all_scopes());
     }
 
