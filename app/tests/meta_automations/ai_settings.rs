@@ -489,6 +489,70 @@ async fn automatic_replies_answer_once_and_skip_what_an_automation_handled() {
 
 #[tokio::test]
 #[serial]
+async fn automatic_replies_follow_instructions_rules_and_learned_lines() {
+    let e = env_with(Opts {
+        ai_key: true,
+        ..Opts::default()
+    })
+    .await;
+    // The team writes instructions and a checked rule, and learns one line.
+    let res = e
+        .put(
+            "/v1/team/ai/reply-setup",
+            json!({
+                "instructions": "We sell bikes. Sign off with Cheers.",
+                "rules": [{"text": "No emoji"}]
+            }),
+        )
+        .await;
+    assert_eq!(res.status_code(), 200, "{}", res.text());
+    e.sql(&format!(
+        "INSERT INTO ai_reply_learned_lines (id, team_id, layer_id, text, position, state) \
+         SELECT gen_random_uuid(), '{team}', id, 'Mentions the bike shop', 0, 'active' \
+         FROM ai_reply_layers WHERE team_id = '{team}' AND social_set_id IS NULL",
+        team = e.team
+    ))
+    .await;
+    e.put("/v1/team/ai", settings("ours", "auto"))
+        .await
+        .assert_status_ok();
+    let id = e
+        .get("/v1/automations")
+        .await
+        .json::<Vec<Value>>()
+        .into_iter()
+        .find(|a| a["managed"] == true)
+        .expect("the managed automatic reply automation")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // The first answer breaks the checked no-emoji rule; the second keeps every rule.
+    *e.mock.ai_queue.lock().unwrap() =
+        ["Thanks \u{1F600}".into(), "Thanks for asking!".into()].into();
+    let item = e.item("comment", &digits(), "love this", 0).await;
+    assert_eq!(e.run(&id, item.id).await.unwrap().0, "sent");
+    assert_eq!(e.mock.ai_calls.load(Ordering::SeqCst), 2, "asked once more");
+    let comments = e.mock.to("/comments");
+    assert_eq!(comments.len(), 1);
+    assert!(comments[0].contains("Thanks+for+asking"), "{}", comments[0]);
+    let asked = e.mock.ai_asked.lock().unwrap();
+    let first = serde_json::from_str::<Value>(&asked[0].1).unwrap();
+    let first_text = first.to_string();
+    assert!(first_text.contains("We sell bikes. Sign off with Cheers."));
+    assert!(first_text.contains("No emoji"));
+    assert!(first_text.contains("Mentions the bike shop"));
+    assert!(
+        first_text.contains("Playful, short"),
+        "the stored automatic prompt stays"
+    );
+    let second = serde_json::from_str::<Value>(&asked[1].1).unwrap();
+    assert!(second
+        .to_string()
+        .contains("broke these team rules: No emoji"));
+}
+
+#[tokio::test]
+#[serial]
 async fn only_a_reply_dm_or_draft_counts_as_handled() {
     let e = env_with(Opts {
         ai_key: true,

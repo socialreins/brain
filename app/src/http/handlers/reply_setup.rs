@@ -240,6 +240,23 @@ pub(super) fn part(settings: &Row, team: Option<&Stored>, set: Option<&Stored>) 
     }
 }
 
+/// The team's and set's own instructions, rules, legacy voice and learned lines for an AI
+/// reply to `item`. `automations::ai_write` applies these to every AI reply step and automatic
+/// reply, as suggestions get them through `for_item`, without the suggestion setup gate.
+pub(crate) async fn style_for_reply(
+    db: &impl ConnectionTrait,
+    item: &InboxItem,
+) -> Result<(String, Layer), DbErr> {
+    let settings = row_of(db, item.team_id).await?;
+    let mut team = team_level(db, item.team_id).await?;
+    let mut set = set_of_item(db, item).await?;
+    if settings.learn {
+        with_learned(db, &mut team, &mut set).await?;
+    }
+    let part = part(&settings, team.as_ref(), set.as_ref());
+    Ok((part.voice, part.layer))
+}
+
 /// Whether suggestions may run for an item, and with what.
 pub(super) enum Gate {
     /// Comment replies are off for the item: the team's switch, or its set's own.

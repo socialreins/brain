@@ -94,7 +94,7 @@ pub struct PlannedStep {
     pub status: String,
     /// Why it would not go out, as a run's result gives it: `no_dm_access`, `dm_not_allowed`, `too_long`,
     /// `already_replied`, `no_ai_key`, `no_ai_credits`, `ai_failed`, `ai_empty`, `ai_too_long`,
-    /// `ai_link`, `ai_leak`, `no_public_page`, `not_supported` (a moderation action the network
+    /// `ai_link`, `ai_leak`, `ai_rule`, `no_public_page`, `not_supported` (a moderation action the network
     /// or item does not take).
     pub reason: Option<String>,
     /// The final text, with `{name}` and `{page}` filled in or written by AI.

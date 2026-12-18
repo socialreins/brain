@@ -2884,8 +2884,8 @@ pub struct ActionResult {
     /// `already_replied` (once per comment) and `dm_unavailable`. For an AI send also
     /// `no_ai_key` (no team key and none of ours), `no_ai_credits` (the monthly allowance and the
     /// `ai` credits are used up), `ai_failed` (the provider gave no reply), `ai_empty`,
-    /// `ai_too_long`, `ai_link` (a link, domain or @handle the prompt does not hold) and
-    /// `ai_leak` (it repeats the prompt).
+    /// `ai_too_long`, `ai_link` (a link, domain or @handle the prompt does not hold),
+    /// `ai_leak` (it repeats the prompt) and `ai_rule` (it broke a checked team rule twice).
     pub reason: Option<String>,
     pub remote_id: Option<String>,
     /// An AI send: `anthropic` or `openai`.
@@ -3299,11 +3299,13 @@ fn said(text: &str, attachments: &serde_json::Value) -> String {
 /// Writes a reply with AI from the owner's `prompt` and the item's text, as `kind`. The team's
 /// own key goes first, free and unmetered; else ours, which with billing on is paid under
 /// `reference` from the plan's monthly allowance, then an `ai` credit (`billing::spend_ai`),
-/// and given back when nothing usable came of the call. `Err` holds the result of a step that
-/// ends there: `skipped` with `no_ai_key` (no key at all) or `no_ai_credits`; `failed` with
-/// `ai_failed`, `ai_empty`, `ai_too_long`, `ai_link` or `ai_leak` (it repeats the prompt). A
-/// reference given back before is never paid or written again (`ai_failed`). Neither key nor
-/// prompt is logged.
+/// and given back when nothing usable came of the call. The team's and set's own instructions,
+/// rules, legacy voice and learned lines go beside `prompt`; a reply that breaks a checked rule
+/// is asked again once, then fails (`ai_rule`) without paying twice. `Err` holds the result of
+/// a step that ends there: `skipped` with `no_ai_key` (no key at all) or `no_ai_credits`;
+/// `failed` with `ai_failed`, `ai_empty`, `ai_too_long`, `ai_link`, `ai_leak` (it repeats the
+/// prompt) or `ai_rule`. A reference given back before is never paid or written again
+/// (`ai_failed`). Neither key nor prompt is logged.
 #[allow(clippy::result_large_err)] // the step's own result, used once
 pub(crate) async fn ai_write(
     app: &AppState,
@@ -3329,13 +3331,30 @@ pub(crate) async fn ai_write(
     // A message of only a photo or sticker: the AI is told what came, not handed the placeholder
     // the Inbox shows in its place.
     let said = said(&item.text, &item.attachments);
-    let (system, user) = ai::prompt(
+    // A mood reading is not a reply: no team style or rules for it.
+    let (voice, layer) = if kind == "read_sentiment" {
+        (
+            String::new(),
+            crate::services::reply_rules::Layer::default(),
+        )
+    } else {
+        match crate::http::handlers::reply_setup::style_for_reply(&app.db, item).await {
+            Ok(style) => style,
+            Err(e) => {
+                tracing::warn!(error = %e, item = %item.id, "reply style not read");
+                (String::new(), Default::default())
+            }
+        }
+    };
+    let (system, user) = ai::prompt_with_style(
         prompt,
         &said,
         name.as_deref(),
         &account.provider,
         public,
         limit,
+        &voice,
+        &layer,
     );
     // The team's languages apply to automatic replies too.
     let languages =
@@ -3346,33 +3365,77 @@ pub(crate) async fn ai_write(
                 Languages::default()
             }
         };
-    let system = format!("{system} {}", ai::language_rule(&languages));
+    let mut system = format!("{system} {}", ai::language_rule(&languages));
+    // An address written in the prompt, the team's instructions/rules or its voice may be used.
+    let allowed = if voice.trim().is_empty() && layer.is_empty() {
+        prompt.to_owned()
+    } else {
+        format!("{prompt}\n{}\n{voice}", layer.text())
+    };
     let mut model = None;
     let mut unavailable = false;
-    let text = match app.ai.write(&target, &system, &user).await {
-        Err(status) => {
-            tracing::warn!(?status, %provider, item = %item.id, "ai reply not written");
-            // No answer, a rate limit, a server error or an overloaded model: it may be fine soon.
-            unavailable = matches!(status, None | Some(408 | 425 | 429 | 500..=599));
-            Err("ai_failed")
+    let mut outcome: Result<String, &str> = Err("ai_failed");
+    let mut broken_by_reply: Vec<String> = Vec::new();
+    for round in 0..2 {
+        if round == 1 {
+            system.push_str(&format!(
+                "\n\nThe reply before broke these team rules: {}. Write another reply that \
+                 keeps every rule.",
+                broken_by_reply.join("; ")
+            ));
         }
-        Ok((text, m)) => {
-            model = Some(m);
-            let text = text.trim().to_owned();
-            if text.is_empty() {
-                Err("ai_empty")
-            } else if ai::invents_link(&text, prompt) {
-                Err("ai_link")
-            } else if ai::repeats_prompt(&text, prompt) {
-                Err("ai_leak")
-            } else if !inbox::fits_for(account, via, &text) {
-                Err("ai_too_long")
-            } else {
-                Ok(text)
+        match app.ai.write(&target, &system, &user).await {
+            Err(status) => {
+                tracing::warn!(?status, %provider, item = %item.id, "ai reply not written");
+                // No answer, a rate limit, a server error or an overloaded model: it may be fine soon.
+                unavailable = matches!(status, None | Some(408 | 425 | 429 | 500..=599));
+                outcome = Err("ai_failed");
+                break;
+            }
+            Ok((text, m)) => {
+                model = Some(m);
+                let text = text.trim().to_owned();
+                let checked = if text.is_empty() {
+                    Err("ai_empty")
+                } else if ai::invents_link(&text, &allowed) {
+                    Err("ai_link")
+                } else if ai::repeats_prompt(&text, &allowed) {
+                    Err("ai_leak")
+                } else if !inbox::fits_for(account, via, &text) {
+                    Err("ai_too_long")
+                } else {
+                    Ok(text)
+                };
+                let text = match checked {
+                    Ok(t) => t,
+                    Err(reason) => {
+                        outcome = Err(reason);
+                        break;
+                    }
+                };
+                let broken = layer.broken_by(&text);
+                if broken.is_empty() {
+                    outcome = Ok(text);
+                    break;
+                }
+                if round == 0 {
+                    tracing::info!(
+                        item = %item.id,
+                        rules = broken.len(),
+                        "AI reply broke a team rule, asking again"
+                    );
+                    // Keep the first answer only to name its broken rules in the second prompt.
+                    broken_by_reply = broken;
+                    outcome = Ok(text);
+                    continue;
+                }
+                tracing::info!(item = %item.id, rules = broken.len(), "AI reply broke a team rule again");
+                outcome = Err("ai_rule");
+                break;
             }
         }
-    };
-    match text {
+    }
+    match outcome {
         Ok(text) => Ok(Written {
             text,
             provider,
