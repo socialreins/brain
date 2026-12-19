@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use axum::{
     body::to_bytes,
+    extract::Path,
     http::{request::Parts, StatusCode},
     response::{IntoResponse, Response},
 };
@@ -29,6 +30,7 @@ use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use crate::http::extract::State;
 use crate::http::handlers::api_tokens::{read_only_token, Actor};
 use crate::http::handlers::feeds;
 use crate::http::handlers::library;
@@ -173,6 +175,7 @@ fn specs() -> Vec<(&'static str, &'static str, Value, bool)> {
         ("set-queue", "Replaces a social set's posting queue: time_zone (IANA, default UTC) and up to 50 slots. Same as PUT /v1/social-sets/{id}/queue.", schema::<SetQueue>(), false),
         ("list-posts", "The team's posts by scheduled_at, filtered by set, status, approval (pending, approved or rejected) and a from/to window on scheduled_at, at most `limit` (1 to 2000) posts, `order` asc (default) or desc (newest first). Same as GET /v1/posts.", schema::<PostQuery>(), true),
         ("get-post", "One post with its targets. Same as GET /v1/posts/{id}.", schema::<PostId>(), true),
+        ("get-post-group", "One post group: its posts with their targets in creation order, and expected_targets, so a client can tell when every target has reported. A set token sees only a group in its set. Same as GET /v1/post-groups/{group_id}.", schema::<GroupId>(), true),
         ("create-post", "Creates a post: scheduled with scheduled_at, or at the earliest free slot of the set's queue with queue: true, else draft. With validate_only nothing is created and the answer lists every problem. Same as POST /v1/posts.", schema::<Create<PostInput>>(), false),
         ("create-post-group", "Creates one post per platform of a set (by default every platform with a connected account), with optional per-platform body and media overrides, tied by a group_id; queue: true schedules the whole group at one free slot of the set's queue; any invalid post creates nothing, unless on_invalid is skip, which leaves that platform out and lists it in skipped. With validate_only nothing is created and the answer lists every problem of every platform. Same as POST /v1/post-groups.", schema::<Create<PostGroupInput>>(), false),
         ("update-post", "Replaces a draft or scheduled post. Same as PUT /v1/posts/{id}.", schema::<UpdatePost>(), false),
@@ -182,6 +185,8 @@ fn specs() -> Vec<(&'static str, &'static str, Value, bool)> {
         ("clear-post-repeat", "Stops a scheduled post (and the other scheduled posts of its group) repeating; the post itself stays scheduled. Same as DELETE /v1/posts/{id}/repeat.", schema::<PostId>(), false),
         ("get-analytics", "The metrics (likes, comments, shares, views) of the posts published in a range of UTC days, from and to as YYYY-MM-DD (default the last 30 days, at most 366): totals, per platform, per day and the 10 top posts. Read from Bluesky, Facebook, Instagram and YouTube only. Same as GET /v1/analytics.", schema::<crate::http::requests::analytics::AnalyticsQuery>(), true),
         ("delete-post", "Deletes a draft, scheduled or failed post, or takes a published one down. Same as DELETE /v1/posts/{id}.", schema::<PostId>(), false),
+        ("retry-post", "Retries a published or failed post's failed targets, at most 10 publish, retry or take-down calls a minute per user. Answers 202 with the queued post; poll it for the result. A target that may already have posted is skipped and listed in skipped_targets; 409 nothing_to_retry when no target failed. Same as POST /v1/posts/{id}/retry.", schema::<PostId>(), false),
+        ("retry-post-group", "Retries every failed target of a post group at once, all or nothing: 409 publish_in_progress while any post is still going out, 409 nothing_to_retry when none has a failed target. Answers 202 with the group and skipped_targets. Same as POST /v1/post-groups/{group_id}/retry.", schema::<GroupId>(), false),
         ("takedown-post-group", "Takes every published post of a post group down, one after another, and lists what happened to each in results (taken_down, already_gone, failed with a message, or not_published, which is left alone: a scheduled or queued post still goes out). A failure, such as TikTok having no delete call, does not stop the others, and calling it again only tries what is still up. Whole-team or set token, not read-only. Same as POST /v1/post-groups/{group_id}/takedown.", schema::<GroupId>(), false),
         ("list-lists", "The team's post lists (ordered groups of posts, such as a series), without their posts. Same as GET /v1/lists.", schema::<NoArgs>(), true),
         ("create-list", "Creates a post list, team-wide or tied to one set. Same as POST /v1/lists.", schema::<ListInput>(), false),
@@ -300,6 +305,10 @@ async fn run(app: &AppState, a: &Actor, name: &str, v: Value) -> Option<Response
             Some(p) => posts::get_post(app, a, resolve(app, p.id).await).await,
             None => invalid("invalid_body"),
         },
+        "get-post-group" => match args::<GroupId>(v) {
+            Some(g) => posts::show_group(State(app.clone()), a.clone(), Path(g.group_id)).await,
+            None => invalid("invalid_body"),
+        },
         "create-post" => match args::<Create<PostInput>>(v) {
             Some(c) => posts::create_post(app, a, c.input, c.validate_only).await,
             None => invalid("invalid_body"),
@@ -329,6 +338,21 @@ async fn run(app: &AppState, a: &Actor, name: &str, v: Value) -> Option<Response
         },
         "delete-post" => match args::<PostId>(v) {
             Some(p) => posts::delete_post(app, a, resolve(app, p.id).await).await,
+            None => invalid("invalid_body"),
+        },
+        "retry-post" => match args::<PostId>(v) {
+            Some(p) => {
+                posts::retry_post(
+                    State(app.clone()),
+                    a.clone(),
+                    posts::PostId(resolve(app, p.id).await),
+                )
+                .await
+            }
+            None => invalid("invalid_body"),
+        },
+        "retry-post-group" => match args::<GroupId>(v) {
+            Some(g) => posts::retry_group(State(app.clone()), a.clone(), Path(g.group_id)).await,
             None => invalid("invalid_body"),
         },
         "takedown-post-group" => match args::<GroupId>(v) {

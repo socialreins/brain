@@ -41877,6 +41877,21 @@ mod teams {
                 assert!(!err, "{g}");
                 assert_eq!(g["posts"][0]["platform"], "bluesky");
                 let gid = g["group_id"].as_str().unwrap();
+                let (err, got) =
+                    mcp::call(&s, &team, "get-post-group", json!({"group_id": gid})).await;
+                assert!(!err, "{got}");
+                let rest = bearer(&s, Method::GET, &format!("/v1/post-groups/{gid}"), &team).await;
+                assert_eq!(got, rest.json::<Value>());
+                // The set token cannot read a group outside its set.
+                let (err, e) =
+                    mcp::call(&s, &set, "get-post-group", json!({"group_id": gid})).await;
+                assert!(err);
+                assert_eq!(e, json!({"error": "not_found"}));
+                // Nothing failed yet, so there is nothing to retry.
+                let (err, e) =
+                    mcp::call(&s, &team, "retry-post-group", json!({"group_id": gid})).await;
+                assert!(err);
+                assert_eq!(e, json!({"error": "nothing_to_retry"}));
                 let (_, list) = mcp::call(&s, &team, "list-posts", json!({"group_id": gid})).await;
                 assert_eq!(list, g["posts"]);
                 let args = json!({"social_set_id": default, "body": "x",
@@ -44177,6 +44192,11 @@ mod teams {
                     for (tool, args) in [
                         ("delete-post", json!({"id": id})),
                         ("create-post", body.clone()),
+                        ("retry-post", json!({"id": id})),
+                        (
+                            "retry-post-group",
+                            json!({"group_id": uuid::Uuid::now_v7()}),
+                        ),
                     ] {
                         let (failed, v) = call(&s, &ro, tool, args).await;
                         assert!(failed, "{tool}");
@@ -44394,6 +44414,7 @@ mod teams {
                             "get-analytics",
                             "get-list",
                             "get-post",
+                            "get-post-group",
                             "get-queue",
                             "list-feeds",
                             "list-labels",
@@ -44407,6 +44428,8 @@ mod teams {
                             "remove-feed",
                             "remove-post-from-list",
                             "reorder-list",
+                            "retry-post",
+                            "retry-post-group",
                             "save-snippet",
                             "set-post-repeat",
                             "set-queue",
@@ -44436,6 +44459,9 @@ mod teams {
                     assert_eq!(rest.json::<Value>(), p);
                     let (_, got) = call(&s, secret, "get-post", json!({"id": id})).await;
                     assert_eq!(got, p);
+                    let (err, e) = call(&s, secret, "retry-post", json!({"id": id})).await;
+                    assert!(err);
+                    assert_eq!(e, json!({"error": "nothing_to_retry"}));
                     // The post's number names it as well.
                     let (_, got) = call(&s, secret, "get-post", json!({"id": p["number"]})).await;
                     assert_eq!(got, p);
