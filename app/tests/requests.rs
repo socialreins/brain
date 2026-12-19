@@ -15428,6 +15428,191 @@ mod teams {
 
                 #[tokio::test]
                 #[serial]
+                async fn an_answer_queues_mail_and_chat_for_the_link_maker_and_owners() {
+                    use super::schedule_rules::{mail_for, mail_to_fake};
+                    let (s, db, state) = on_mock().await;
+                    let (state, seen) = mail_to_fake(&state).await;
+                    let t = team(&s, &db).await;
+                    let a = draft(&s, &t, "Spring launch").await;
+                    let (id, token) = link(&s, &t.member, &[&a]).await;
+                    let (item, version) = first(&s, &token).await;
+                    let one = |sql: String| {
+                        let db = &db;
+                        async move {
+                            db.query_one_raw(app::database::Statement::from_string(
+                                app::database::DbBackend::Postgres,
+                                sql,
+                            ))
+                            .await
+                            .unwrap()
+                            .unwrap()
+                            .try_get::<String>("", "v")
+                            .unwrap()
+                        }
+                    };
+                    let member_email = one(format!(
+                        "SELECT u.email AS v FROM review_links l \
+                         JOIN users u ON u.id = l.created_by WHERE l.id = '{id}'"
+                    ))
+                    .await;
+                    let owner_email = one(format!(
+                        "SELECT u.email AS v FROM team_user m JOIN users u ON u.id = m.user_id \
+                         WHERE m.team_id = '{}' AND m.role = 'owner'",
+                        t.team_id
+                    ))
+                    .await;
+                    let code = one(format!(
+                        "SELECT COALESCE(slug, code) AS v FROM teams WHERE id = '{}'",
+                        t.team_id
+                    ))
+                    .await;
+                    let number = get_post(&s, &t.owner, &a).await["number"].as_i64().unwrap();
+                    // Leave no earlier test's notice in the round.
+                    db.execute_unprepared(
+                        "UPDATE review_notices SET sent_at = now() WHERE sent_at IS NULL",
+                    )
+                    .await
+                    .unwrap();
+                    // Two channels picked review answers: one hides the comment, one shows it.
+                    db.execute_unprepared(&format!(
+                        "INSERT INTO chat_channels (id, team_id, kind, name, url, host, last4, \
+                         events, snippets) VALUES \
+                         (gen_random_uuid(), '{team}', 'slack', 'plain', '\\x00'::bytea, \
+                          'hooks.slack.com', 'AAAA', ARRAY['review_answered'], false), \
+                         (gen_random_uuid(), '{team}', 'slack', 'snips', '\\x00'::bytea, \
+                          'hooks.slack.com', 'BBBB', ARRAY['review_answered'], true)",
+                        team = t.team_id
+                    ))
+                    .await
+                    .unwrap();
+                    answer(
+                        &s,
+                        &token,
+                        &item,
+                        json!({"decision": "changes", "version": version,
+                            "comment": "Please change the date"}),
+                    )
+                    .await
+                    .assert_status_ok();
+                    let queued = db
+                        .query_one_raw(app::database::Statement::from_string(
+                            app::database::DbBackend::Postgres,
+                            format!(
+                                "SELECT count(*) AS n FROM review_notices WHERE team_id = '{}' \
+                                 AND sent_at IS NULL",
+                                t.team_id
+                            ),
+                        ))
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .try_get::<i64>("", "n")
+                        .unwrap();
+                    assert_eq!(queued, 1);
+                    let deliveries = db
+                        .query_all_raw(app::database::Statement::from_string(
+                            app::database::DbBackend::Postgres,
+                            format!(
+                                "SELECT c.name, d.payload FROM chat_deliveries d \
+                                 JOIN chat_channels c ON c.id = d.channel_id \
+                                 WHERE c.team_id = '{}' AND d.event = 'review_answered' \
+                                 ORDER BY c.name",
+                                t.team_id
+                            ),
+                        ))
+                        .await
+                        .unwrap();
+                    assert_eq!(deliveries.len(), 2);
+                    let payload = |name: &str| {
+                        deliveries
+                            .iter()
+                            .find(|r| r.try_get::<String>("", "name").unwrap() == name)
+                            .unwrap()
+                            .try_get::<Value>("", "payload")
+                            .unwrap()
+                    };
+                    let plain = payload("plain");
+                    assert_eq!(plain["decision"], "changes");
+                    assert_eq!(plain["link"], "June");
+                    assert_eq!(plain["post_number"], number);
+                    assert_eq!(plain["platform"], "bluesky");
+                    assert!(plain.get("comment").is_none(), "{plain}");
+                    let snips = payload("snips");
+                    assert_eq!(snips["comment"], "Please change the date");
+
+                    // The mail goes once to the link maker and the owner, then no more.
+                    app::mail::review_mail::send_due(&state).await;
+                    for email in [&member_email, &owner_email] {
+                        let got = seen.lock().unwrap().clone();
+                        let mails = mail_for(&got, email);
+                        assert_eq!(mails.len(), 1, "{email}: {mails:?}");
+                        let (subject, text) = &mails[0];
+                        assert_eq!(
+                            subject,
+                            &format!("Client requested changes on post #{number} (Bluesky)")
+                        );
+                        assert!(text.contains("review link \"June\""), "{text}");
+                        assert!(text.contains("Please change the date"), "{text}");
+                        assert!(
+                            text.ends_with(&format!("/t/{code}/posts/{number}\n")),
+                            "{text}"
+                        );
+                    }
+                    app::mail::review_mail::send_due(&state).await;
+                    for email in [&member_email, &owner_email] {
+                        let got = seen.lock().unwrap().clone();
+                        assert_eq!(mail_for(&got, email).len(), 1, "nothing mailed twice");
+                    }
+
+                    // A later approval is queued and mailed too, with its own subject and no
+                    // comment line.
+                    db.execute_unprepared(
+                        "UPDATE review_notices SET sent_at = now() WHERE sent_at IS NULL",
+                    )
+                    .await
+                    .unwrap();
+                    answer(
+                        &s,
+                        &token,
+                        &item,
+                        json!({"decision": "approved", "version": version}),
+                    )
+                    .await
+                    .assert_status_ok();
+                    app::mail::review_mail::send_due(&state).await;
+                    let got = seen.lock().unwrap().clone();
+                    let mails = mail_for(&got, &owner_email);
+                    assert_eq!(mails.len(), 2, "{mails:?}");
+                    assert_eq!(
+                        mails[1].0,
+                        format!("Client approved post #{number} (Bluesky)")
+                    );
+                    assert!(
+                        !mails[1].1.contains("Comment from the client"),
+                        "{:?}",
+                        mails[1]
+                    );
+                    // The chat queue got the new answer as well.
+                    let count = db
+                        .query_one_raw(app::database::Statement::from_string(
+                            app::database::DbBackend::Postgres,
+                            format!(
+                                "SELECT count(*) AS n FROM chat_deliveries d \
+                                 JOIN chat_channels c ON c.id = d.channel_id \
+                                 WHERE c.team_id = '{}' AND d.event = 'review_answered'",
+                                t.team_id
+                            ),
+                        ))
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .try_get::<i64>("", "n")
+                        .unwrap();
+                    assert_eq!(count, 4);
+                }
+
+                #[tokio::test]
+                #[serial]
                 async fn a_link_never_touches_the_post_or_its_approval() {
                     let (s, db, _) = on_mock().await;
                     let t = team(&s, &db).await;

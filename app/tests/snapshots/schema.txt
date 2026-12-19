@@ -680,6 +680,12 @@ column review_links.name text null=NO default=
 column review_links.revoked_at timestamptz null=YES default=
 column review_links.team_id uuid null=NO default=
 column review_links.token_hash text null=NO default=
+column review_notices.created_at timestamptz null=NO default=now()
+column review_notices.decision_id uuid null=NO default=
+column review_notices.retry_at timestamptz null=YES default=
+column review_notices.sent_at timestamptz null=YES default=
+column review_notices.team_id uuid null=NO default=
+column review_notices.tries int4 null=NO default=0
 column saved_views.created_at timestamptz null=NO default=now()
 column saved_views.filters jsonb null=NO default='{}'::jsonb
 column saved_views.id uuid null=NO default=gen_random_uuid()
@@ -1278,6 +1284,9 @@ constraint review_links review_links_created_by_fkey FOREIGN KEY (created_by) RE
 constraint review_links review_links_pkey PRIMARY KEY (id)
 constraint review_links review_links_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
 constraint review_links review_links_token_hash_key UNIQUE (token_hash)
+constraint review_notices review_notices_decision_id_fkey FOREIGN KEY (decision_id) REFERENCES review_decisions(id) ON DELETE CASCADE
+constraint review_notices review_notices_pkey PRIMARY KEY (decision_id)
+constraint review_notices review_notices_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
 constraint saved_views saved_views_name_check CHECK (((char_length(name) >= 1) AND (char_length(name) <= 60)))
 constraint saved_views saved_views_pkey PRIMARY KEY (id)
 constraint saved_views saved_views_scope_check CHECK ((scope = ANY (ARRAY['comments'::text, 'inbox'::text])))
@@ -1624,6 +1633,8 @@ index review_items CREATE UNIQUE INDEX review_items_pkey ON public.review_items 
 index review_links CREATE INDEX review_links_team_idx ON public.review_links USING btree (team_id, created_at DESC)
 index review_links CREATE UNIQUE INDEX review_links_pkey ON public.review_links USING btree (id)
 index review_links CREATE UNIQUE INDEX review_links_token_hash_key ON public.review_links USING btree (token_hash)
+index review_notices CREATE INDEX review_notices_unsent ON public.review_notices USING btree (created_at) WHERE (sent_at IS NULL)
+index review_notices CREATE UNIQUE INDEX review_notices_pkey ON public.review_notices USING btree (decision_id)
 index saved_views CREATE INDEX saved_views_user ON public.saved_views USING btree (user_id)
 index saved_views CREATE UNIQUE INDEX saved_views_default ON public.saved_views USING btree (team_id, user_id, scope) WHERE is_default
 index saved_views CREATE UNIQUE INDEX saved_views_name ON public.saved_views USING btree (team_id, user_id, scope, lower(name))

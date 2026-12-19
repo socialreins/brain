@@ -6,8 +6,9 @@ use crate::jobs::scheduled::{
     account_archives, auth_purge, automation_flows, broadcasts, feeds, inbox, inbox_digest,
     inbox_mail, inbox_retention, linkedin_inbox, meta_backfill, metrics, newsletters,
     operator_digest, playlists, publish, publish_leases, purge, reply_jobs, reply_learning,
-    server_settings, site_admins, social_apps, task_digest, task_mail, threads_inbox, tokens,
-    unknown_outcomes, update_check, webhooks, x_credit_sweep, x_inbox, x_tokens, youtube_inbox,
+    review_mail, server_settings, site_admins, social_apps, task_digest, task_mail, threads_inbox,
+    tokens, unknown_outcomes, update_check, webhooks, x_credit_sweep, x_inbox, x_tokens,
+    youtube_inbox,
 };
 use crate::state::AppState;
 
@@ -51,6 +52,7 @@ rounds!(
     reply_jobs,
     account_archives,
     reply_learning,
+    review_mail,
     automation_flows,
     broadcasts,
     newsletters,
@@ -80,7 +82,7 @@ mod tests {
     use crate::jobs::scheduled::{
         account_archives, auth_purge, automation_flows, broadcasts, feeds, inbox, inbox_digest,
         inbox_mail, inbox_retention, linkedin_inbox, meta_backfill, metrics, newsletters,
-        operator_digest, playlists, publish_leases, purge, reply_jobs, reply_learning,
+        operator_digest, playlists, publish_leases, purge, reply_jobs, reply_learning, review_mail,
         server_settings, site_admins, social_apps, task_digest, task_mail, threads_inbox, tokens,
         unknown_outcomes, update_check, webhooks, x_credit_sweep, x_inbox, x_tokens, youtube_inbox,
     };
@@ -89,7 +91,7 @@ mod tests {
     fn every_round_has_a_name_of_its_own() {
         let distinct: HashSet<_> = NAMES.iter().collect();
         assert_eq!(distinct.len(), NAMES.len(), "{NAMES:?}");
-        assert_eq!(NAMES.len(), 34);
+        assert_eq!(NAMES.len(), 35);
         assert_eq!(NAMES[0], "tokens", "the first round to start");
     }
 
@@ -111,6 +113,7 @@ mod tests {
             reply_jobs::PERIOD,
             account_archives::PERIOD,
             reply_learning::PERIOD,
+            review_mail::PERIOD,
             automation_flows::PERIOD,
             broadcasts::PERIOD,
             newsletters::PERIOD,

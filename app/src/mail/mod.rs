@@ -9,6 +9,7 @@ pub mod inbox_mail;
 pub mod notice;
 pub mod operator_digest;
 pub mod post_mail;
+pub mod review_mail;
 pub mod task_mail;
 pub mod transport;
 

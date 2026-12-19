@@ -15,7 +15,7 @@ pub struct ChatChannel {
     /// The last 4 characters of the URL.
     pub last4: String,
     /// What it posts: `post_failed`, `post_published`, `account_reconnect`,
-    /// `approval_requested`, `approval_decided`, `inbox_digest`.
+    /// `approval_requested`, `approval_decided`, `review_answered`, `inbox_digest`.
     pub events: Vec<String>,
     /// Whether a comment digest and an approval note carry a short snippet.
     pub snippets: bool,

@@ -21,12 +21,13 @@ use crate::jobs::expiry::label;
 use crate::mail::operator_digest::clean;
 
 /// The events a channel can post, as the API names them.
-pub const EVENTS: [&str; 6] = [
+pub const EVENTS: [&str; 7] = [
     "post_failed",
     "post_published",
     "account_reconnect",
     "approval_requested",
     "approval_decided",
+    "review_answered",
     "inbox_digest",
 ];
 /// Channels a team can connect.
@@ -202,6 +203,71 @@ async fn try_queue_approval(
     queue(db, team, event, &key, lean, full).await
 }
 
+/// Queues a `review_answered` event for a client's answer on a review link. The link's token
+/// never enters the payload, and the client's comment goes only to channels with snippets on.
+///
+/// A chat failure must never break an answer: it runs in a savepoint (when the caller is in a
+/// transaction), and an error is logged and dropped.
+pub async fn queue_review_answer(db: &impl ConnectionTrait, decision: Uuid) {
+    let done = match db.savepoint().await {
+        Some(sp) => {
+            let done = try_queue_review_answer(&sp, decision).await;
+            let ended = if done.is_ok() {
+                sp.commit().await
+            } else {
+                sp.rollback().await
+            };
+            done.and(ended)
+        }
+        None => try_queue_review_answer(db, decision).await,
+    };
+    if let Err(e) = &done {
+        tracing::warn!(error = %e, %decision, "review chat alert not queued");
+    }
+}
+
+async fn try_queue_review_answer(db: &impl ConnectionTrait, decision: Uuid) -> Result<(), DbErr> {
+    let found = db
+        .query_one_raw(sql(
+            "SELECT l.team_id, l.name AS link, d.decision, d.comment, p.number, p.platform \
+             FROM review_decisions d JOIN review_links l ON l.id = d.link_id \
+             JOIN posts p ON p.id = d.post_id WHERE d.id = $1",
+            vec![decision.into()],
+        ))
+        .await?;
+    let Some(r) = found else { return Ok(()) };
+    let team: Uuid = r.try_get("", "team_id")?;
+    let link: String = r.try_get("", "link")?;
+    let kind: String = r.try_get("", "decision")?;
+    let comment: Option<String> = r.try_get("", "comment")?;
+    let number: i64 = r.try_get("", "number")?;
+    let platform: String = r.try_get("", "platform")?;
+    let lean = json!({
+        "post_number": number,
+        "platform": platform,
+        "link": link,
+        "decision": kind,
+    });
+    let full = comment.filter(|c| !c.is_empty()).map(|c| {
+        json!({
+            "post_number": number,
+            "platform": platform,
+            "link": link,
+            "decision": kind,
+            "comment": c,
+        })
+    });
+    queue(
+        db,
+        team,
+        "review_answered",
+        &format!("review:{decision}"),
+        lean,
+        full,
+    )
+    .await
+}
+
 /// What a message says, before it is dressed for a platform.
 struct Message {
     title: String,
@@ -312,6 +378,27 @@ fn message(p: &Json, web: &str) -> Message {
                 vec![line],
                 format!("{web}/app/connections"),
                 AMBER,
+            )
+        }
+        "review_answered" => {
+            let approved = text(p, "decision") == "approved";
+            let link = short(text(p, "link"), SNIPPET);
+            let mut lines = Vec::new();
+            if !link.is_empty() {
+                lines.push(format!("Review link: {link}"));
+            }
+            if let Some(comment) = p["comment"].as_str() {
+                lines.push(short(comment, REASON));
+            }
+            (
+                if approved {
+                    format!("Client approved post #{number} on {platform}")
+                } else {
+                    format!("Client requested changes to post #{number} on {platform}")
+                },
+                lines,
+                post_link,
+                if approved { GREEN } else { AMBER },
             )
         }
         "inbox_digest" => {
@@ -606,6 +693,28 @@ mod tests {
                 .to_string()
                 .contains("SocialReins connected"));
         }
+    }
+
+    #[test]
+    fn a_review_answer_names_the_link_and_decision_and_keeps_the_comment_with_snippets() {
+        let lean = json!({"event": "review_answered", "team": "Acme", "code": "acme",
+            "post_number": 4, "platform": "bluesky", "link": "June", "decision": "changes"});
+        let mut full = lean.clone();
+        full["comment"] = json!("Move the date to Friday");
+        let a = body("slack", &lean, WEB).to_string();
+        let b = body("slack", &full, WEB).to_string();
+        assert!(
+            a.contains("Client requested changes to post #4 on Bluesky"),
+            "{a}"
+        );
+        assert!(a.contains("Review link: June"), "{a}");
+        assert!(!a.contains("Friday"), "{a}");
+        assert!(b.contains("Move the date to Friday"), "{b}");
+        let approved = json!({"event": "review_answered", "team": "Acme", "code": "acme",
+            "post_number": 4, "platform": "x", "link": "Launch", "decision": "approved"});
+        assert!(body("discord", &approved, WEB)
+            .to_string()
+            .contains("Client approved post #4 on X"));
     }
 
     #[test]

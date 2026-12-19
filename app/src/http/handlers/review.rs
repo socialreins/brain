@@ -555,8 +555,12 @@ async fn decide_in(
          made AS (INSERT INTO review_decisions (id, link_id, item_id, post_id, decision, comment, seen) \
            SELECT $3, $2, item_id, post_id, $4, $5, version FROM target \
            WHERE open AND version = $6 AND answers < $7 \
-           RETURNING created_at) \
-         SELECT (SELECT created_at FROM made) AS created_at, t.open, t.version, t.answers \
+           RETURNING id, created_at), \
+         notified AS (INSERT INTO review_notices (decision_id, team_id) \
+           SELECT m.id, l.team_id FROM made m JOIN review_links l ON l.id = $2 \
+           ON CONFLICT (decision_id) DO NOTHING) \
+         SELECT (SELECT created_at FROM made) AS created_at, \
+           (SELECT id FROM made) AS decision_id, t.open, t.version, t.answers \
          FROM target t"
     );
     let values = vec![
@@ -578,18 +582,22 @@ async fn decide_in(
     let read = || -> Result<_, DbErr> {
         Ok((
             row.try_get::<Option<DateTime<FixedOffset>>>("", "created_at")?,
+            row.try_get::<Option<Uuid>>("", "decision_id")?,
             row.try_get::<bool>("", "open")?,
             row.try_get::<String>("", "version")?,
             row.try_get::<i64>("", "answers")?,
         ))
     };
-    let (at, open, version, answers) = match read() {
+    let (at, decision_id, open, version, answers) = match read() {
         Ok(v) => v,
         Err(e) => return internal(e, "review decide"),
     };
     if let Some(at) = at {
         // The link and the time are the record; no address, agent or token is kept.
         tracing::info!(link = %link, item = %item, decision = %input.decision, "review answer");
+        if let Some(decision_id) = decision_id {
+            crate::services::chat::queue_review_answer(&app.db, decision_id).await;
+        }
         let body = Decided {
             decision: input.decision,
             comment,

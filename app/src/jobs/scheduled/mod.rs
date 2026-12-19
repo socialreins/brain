@@ -25,6 +25,7 @@ pub mod publish_leases;
 pub mod purge;
 pub mod reply_jobs;
 pub mod reply_learning;
+pub mod review_mail;
 pub mod server_settings;
 pub mod site_admins;
 pub mod social_apps;
