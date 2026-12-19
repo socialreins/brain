@@ -84,6 +84,7 @@ pub const RESERVED_SLUGS: &[&str] = &[
     "about",
     "abuse",
     "admin",
+    "ai-agents",
     "amazon",
     "analytics",
     "anthropic",
@@ -371,7 +372,8 @@ mod reserved_tests {
 
     #[test]
     fn a_public_web_page_cannot_be_a_team_address() {
-        // The web app's /app-status page (socialreins/socialreins tests/unit/team-slug.test.ts requires every web route here).
+        // The web app's /app-status and /ai-agents pages (socialreins/socialreins tests/unit/team-slug.test.ts requires every web route here).
         assert_eq!(super::slug("app-status"), Err("reserved"));
+        assert_eq!(super::slug("ai-agents"), Err("reserved"));
     }
 }
