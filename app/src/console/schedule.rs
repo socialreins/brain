@@ -95,7 +95,9 @@ where
 }
 
 /// A round that runs in the Laravel application's scope (`AppState::within`), so the Laravel
-/// models and database helpers work in it as they do in a request.
+/// models and database helpers work in it as they do in a request. The rounds start before the
+/// application is built, and a round that began without it would run, and spawn its tasks,
+/// with no scope for good (the models panic): it waits for the application first.
 pub(crate) fn in_scope<F, Fut>(
     round: F,
 ) -> impl Fn(AppState) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
@@ -105,7 +107,10 @@ where
 {
     move |app: AppState| {
         let work = round(app.clone());
-        Box::pin(async move { app.within(work).await })
+        Box::pin(async move {
+            app.built().await;
+            app.within(work).await
+        })
     }
 }
 

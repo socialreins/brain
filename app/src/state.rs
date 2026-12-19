@@ -9,6 +9,9 @@ use crate::{config::Config, mail::Mailer};
 
 use crate::services::connectors::Connectors;
 
+/// How long `AppState::built` waits for the application.
+const BUILD_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
 #[derive(Clone)]
 pub struct AppState {
     pub db: DatabaseConnection,
@@ -99,6 +102,21 @@ impl AppState {
         Self {
             laravel: Arc::default(),
             ..self.clone()
+        }
+    }
+
+    /// Waits until the Laravel application is built (`bootstrap::front` sets it), for what starts
+    /// before that: the scheduler's rounds begin at once, and a round that runs while the application
+    /// is still booting has no scope, so a model query in a task it spawns panics. Gives up after
+    /// `BUILD_WAIT` (an application that never comes, such as a test with none) and says so.
+    pub async fn built(&self) {
+        let until = tokio::time::Instant::now() + BUILD_WAIT;
+        while self.laravel.get().is_none() {
+            if tokio::time::Instant::now() >= until {
+                tracing::error!("the application was not built in time: a round runs without it");
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     }
 

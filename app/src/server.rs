@@ -115,8 +115,9 @@ where
     if let Err(e) = state.admins.load(&state.db).await {
         tracing::warn!(error = %e, "saved admins not read at start");
     }
-    kernel::run(state.clone());
-    let app = make(state, config.clone()).await?;
+    // The application first: it is what the rounds run in (`AppState::built`).
+    let app = make(state.clone(), config.clone()).await?;
+    kernel::run(state);
     let listener = listen(config.port).await?;
     let ip_source = if config.trust_proxy {
         "x-forwarded-for, then socket"
