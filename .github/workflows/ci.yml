@@ -35,43 +35,19 @@ jobs:
       # ShellCheck is preinstalled on ubuntu-latest. It covers the scripts people run against their data.
       - name: ShellCheck
         run: shellcheck scripts/*.sh ops/backup/*.sh .github/scripts/*.sh
+      # The rule that decides which database backups are deleted (ops/backup/prune.sh). A wrong rule silently
+      # deletes the one backup somebody needs. Needs GNU date, which ubuntu-latest has; no Rust, no database.
+      # It is a step here rather than a job of its own: it takes a second, and the run needs fewer runners.
+      - name: Backup prune rule
+        run: bash ops/backup/prune_test.sh
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
-  # The rule that decides which database backups are deleted (ops/backup/prune.sh). A wrong rule silently
-  # deletes the one backup somebody needs. Needs GNU date, which ubuntu-latest has; no Rust, no database.
-  backup-prune:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: bash ops/backup/prune_test.sh
-
   # The suite runs as four shards at once on this runner, each on a database of its own
   # (.github/scripts/test-shards.sh): the request tests are all #[serial], so a plain `cargo test` used one core of four.
-  test:
-    runs-on: ubuntu-latest
-    env:
-      # Line tables are enough for a backtrace; full debug info made the build slower and the cache three times bigger.
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          key: lines
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Start Postgres (in RAM, no fsync)
-        run: .github/scripts/start-postgres.sh
-      - name: Throwaway ENCRYPTION_KEY
-        run: echo "ENCRYPTION_KEY=$(openssl rand -base64 32)" >> "$GITHUB_ENV"
-      - run: .github/scripts/test-shards.sh 4
-
-  # Line coverage of the Laravel crate and the controllers, measured by running the whole suite under
-  # instrumentation. A gate: every part must stay at or above its floor in
-  # .github/coverage-floor.json. Lines run say little by themselves, so read them with the tests: the
-  # request suite asserts status, JSON bodies and rows.
+  # This job runs the whole suite under coverage instrumentation and gates each part at its floor in
+  # .github/coverage-floor.json. It used to run twice (once plain and once under instrumentation); one run does both
+  # and cuts the slowest CI job and one full test pass from every pull request.
   coverage:
     runs-on: ubuntu-latest
     env:
@@ -94,8 +70,9 @@ jobs:
         run: .github/scripts/start-postgres.sh
       - name: Throwaway ENCRYPTION_KEY
         run: echo "ENCRYPTION_KEY=$(openssl rand -base64 32)" >> "$GITHUB_ENV"
-      # The same four shards as the test job, built and run with the coverage environment of `cargo llvm-cov show-env`;
-      # every shard writes its own .profraw files, and `report` below merges them.
+      # The four shards above build and run with the coverage environment of `cargo llvm-cov show-env`; every shard
+      # writes its own .profraw files, and `report` below merges them. Lines run say little by themselves, so read
+      # them with the tests: the request suite asserts status, JSON bodies and rows.
       - name: Run the suite under coverage
         run: |
           source <(cargo llvm-cov show-env --sh)
