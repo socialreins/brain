@@ -27632,6 +27632,28 @@
           }
         }
       },
+      "PendingReply": {
+        "type": "object",
+        "description": "A reply to an item that is queued or sending: what it will post and its job.",
+        "required": [
+          "id",
+          "state",
+          "input"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "input": {
+            "$ref": "#/components/schemas/ReplyInput"
+          },
+          "state": {
+            "type": "string",
+            "description": "`queued` or `sending`."
+          }
+        }
+      },
       "Picked": {
         "type": "object",
         "description": "The ids to connect, from `GET /connections/meta/pick`.",
