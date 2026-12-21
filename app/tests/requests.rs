@@ -48132,7 +48132,7 @@ mod teams {
 
                 async fn threads_insights(
                     h: HeaderMap,
-                    Path((_version, id)): Path<(String, String)>,
+                    Path(id): Path<String>,
                     Query(q): Query<HashMap<String, String>>,
                 ) -> Answer {
                     assert_eq!(q["metric"], "views,likes,replies,reposts,quotes,shares");
