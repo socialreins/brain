@@ -846,6 +846,15 @@ async fn change_member(
                 )
                 .update()
                 .await?;
+                // Review links they made end with their place in the team; the links of
+                // everyone else in it stay open.
+                db::query!(
+                    "UPDATE review_links SET revoked_at = now() \
+                     WHERE team_id = {team_id} AND created_by = {target} \
+                     AND revoked_at IS NULL AND expires_at > now()"
+                )
+                .update()
+                .await?;
                 None
             }
         };

@@ -15316,6 +15316,48 @@ mod teams {
 
                 #[tokio::test]
                 #[serial]
+                async fn links_made_by_a_member_end_when_the_member_leaves() {
+                    let (s, db, _) = on_mock().await;
+                    let t = team(&s, &db).await;
+                    let a = draft(&s, &t, "first words").await;
+                    let (by_member, member_token) = link(&s, &t.member, &[&a]).await;
+                    let (by_owner, owner_token) = link(&s, &t.owner, &[&a]).await;
+                    let member_id = s
+                        .get("/auth/me")
+                        .add_header("cookie", &t.member)
+                        .await
+                        .json::<Value>()["id"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                    let res = req(
+                        &s,
+                        Method::DELETE,
+                        &format!("/v1/team/members/{member_id}"),
+                        &t.member,
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 204, "{}", res.text());
+                    // The link they shared answers 404 at once; the owner's stays open.
+                    open(&s, &member_token).await.assert_status(404);
+                    open(&s, &owner_token).await.assert_status_ok();
+                    let list = req(&s, Method::GET, "/v1/review-links", &t.owner)
+                        .await
+                        .json::<Value>();
+                    let status = |id: &str| {
+                        list.as_array()
+                            .unwrap()
+                            .iter()
+                            .find(|l| l["id"] == id)
+                            .unwrap()["status"]
+                            .clone()
+                    };
+                    assert_eq!(status(&by_member), "revoked");
+                    assert_eq!(status(&by_owner), "open");
+                }
+
+                #[tokio::test]
+                #[serial]
                 async fn a_client_answers_and_the_team_sees_it_until_the_post_is_edited() {
                     let (s, db, _) = on_mock().await;
                     let t = team(&s, &db).await;
@@ -55635,6 +55677,19 @@ mod teams {
                 ],
             )
             .await;
+            let shared_review = uuid::Uuid::now_v7();
+            exec(
+                &db,
+                "INSERT INTO review_links (id, team_id, token_hash, name, created_by, expires_at) \
+                 VALUES ($1, $2, $3, 'shared', $4, now() + interval '1 day')",
+                vec![
+                    shared_review.into(),
+                    id(&other).into(),
+                    format!("{:064x}", uuid::Uuid::now_v7().as_u128()).into(),
+                    a_id.into(),
+                ],
+            )
+            .await;
             exec(
                 &db,
                 "UPDATE posts SET created_by = $1 WHERE team_id = $2",
@@ -55723,6 +55778,16 @@ mod teams {
                 )
                 .await,
                 0
+            );
+            assert_eq!(
+                count(
+                    &db,
+                    "SELECT count(*) AS n FROM review_links WHERE id = $1 AND team_id = $2 \
+                     AND revoked_at IS NOT NULL",
+                    vec![shared_review.into(), id(&other).into()]
+                )
+                .await,
+                1
             );
             assert_eq!(
                 gone(

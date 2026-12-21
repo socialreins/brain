@@ -703,6 +703,13 @@ async fn erase(app: &AppState, user: &User) -> Result<Erased, DbErr> {
     ] {
         txn.execute_raw(stmt(sql, mine())).await?;
     }
+    // Review links the person made in teams that go on without them end too.
+    txn.execute_raw(stmt(
+        "UPDATE review_links SET revoked_at = now() \
+         WHERE created_by = $1 AND revoked_at IS NULL AND expires_at > now()",
+        id(),
+    ))
+    .await?;
     // Tokens the person made in teams that go on without them; sessions, passkeys and
     // memberships go with the user row.
     txn.execute_raw(stmt("DELETE FROM api_tokens WHERE created_by = $1", id()))
