@@ -165,6 +165,7 @@ pub const NETWORKS: [Network; 7] = [
             "threads_delete",
             "threads_read_replies",
             "threads_manage_mentions",
+            "threads_manage_insights",
         ],
         notes: &[
             "While the app is in development, add your Threads account as a Threads tester and accept the invite in Threads.",

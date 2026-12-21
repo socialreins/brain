@@ -1064,7 +1064,7 @@ direct messages and apps cannot like, repost, follow, mute or block there: a DM 
 the posts above a reply or mention live. Refusals say what to do: `threads_reconnect_required`,
 `threads_permission_missing`, `rate_limited`, `threads_failed`. Permissions in the connect flow:
 `threads_basic`, `threads_content_publish`, `threads_manage_replies`, `threads_delete`,
-`threads_read_replies`, `threads_manage_mentions`.
+`threads_read_replies`, `threads_manage_mentions`, `threads_manage_insights`.
 Automations on Threads take `comment_received` and `mention_received` with every condition (post
 ids as Threads media ids, keywords, first reply of a person, weekdays and hours, language, link,
 question, mood), and these actions: a public reply (plain or AI, 500 bytes with an emoji counted
@@ -1176,20 +1176,24 @@ feed posts without anyone looking. A set token sees and writes the feeds of its 
 ## Analytics
 
 Brain reads how published posts did from the platforms that say so with the access an account
-already has: Bluesky, Facebook Pages, Instagram and YouTube. Threads, LinkedIn, X and TikTok are
-never called. One latest set of numbers is kept per target (`post_metrics`), no history.
+already has: Bluesky, Facebook Pages, Instagram, Threads and YouTube. Threads needs
+`threads_manage_insights` (not approved on Cloud yet; accounts reconnect once it is).
+LinkedIn, X and TikTok are never called. One latest set of numbers is kept per target
+(`post_metrics`), no history.
 
 - Every target of a post carries `metrics`: `null` before the first read and on the other
   platforms, else `{"likes","comments","shares","views","fetched_at"}`. A number the platform
   does not give is `null`: Bluesky has no views (shares are reposts and quotes together),
   YouTube no shares, Facebook no views (likes are every reaction), Instagram no shares and no
-  views, and no likes when the account hides them. Of a thread only the root post is counted.
+  views, Threads reposts, quotes and shares together as shares, and no likes when the account
+  hides them. Of a thread only the root post is counted.
 - The scheduler reads every 15 minutes (`metrics::tick`, one instance at a time): a target
   published in the last 30 days that was never read, or last tried over an hour ago while the
   post is under 48 hours old, over 12 hours ago after that. A round takes at most 500 targets,
   the longest unread first, grouped by account and asked in one call per 25 (Bluesky,
-  `app.bsky.feed.getPosts`) or 50 (YouTube `videos.list?part=statistics`); Graph takes one post a call (v26 has no
-  `/?ids=`). 8 accounts at once, and starts no call after 5 minutes.
+  `app.bsky.feed.getPosts`) or 50 (YouTube `videos.list?part=statistics`); Graph and Threads
+  take one post a call (Graph v26 has no `/?ids=`, Threads insights is per media). 8 accounts
+  at once, and starts no call after 5 minutes.
 - A read that fails keeps the numbers of the one before and waits twice as long per failed try,
   a day at most. A post the platform does not show keeps its last numbers and is asked for
   again a week later, 4 times; an account that needs a reconnect is skipped, and connecting it

@@ -16741,7 +16741,7 @@ mod teams {
                     assert_eq!(
                         q["scope"],
                         "threads_basic,threads_content_publish,threads_manage_replies,threads_delete,\
-                         threads_read_replies,threads_manage_mentions"
+                         threads_read_replies,threads_manage_mentions,threads_manage_insights"
                     );
                     let set = res
                         .iter_headers_by_name("set-cookie")
@@ -48130,6 +48130,33 @@ mod teams {
                     (StatusCode::OK, Json(json!({ "posts": posts })))
                 }
 
+                async fn threads_insights(
+                    h: HeaderMap,
+                    Path((_version, id)): Path<(String, String)>,
+                    Query(q): Query<HashMap<String, String>>,
+                ) -> Answer {
+                    assert_eq!(q["metric"], "views,likes,replies,reposts,quotes,shares");
+                    if let Some(refused) =
+                        taken("threads", &h, "page-token", std::slice::from_ref(&id))
+                    {
+                        return refused;
+                    }
+                    let Some(one) = known(&id) else {
+                        let err = json!({"message": "Object does not exist", "code": 100,
+                            "error_subcode": 33});
+                        return (StatusCode::BAD_REQUEST, Json(json!({ "error": err })));
+                    };
+                    let data: Vec<Value> =
+                        ["views", "likes", "replies", "reposts", "quotes", "shares"]
+                            .iter()
+                            .filter_map(|name| {
+                                Some(json!({"name": name, "period": "lifetime",
+                                "values": [{"value": one.get(*name)?}]}))
+                            })
+                            .collect();
+                    (StatusCode::OK, Json(json!({"data": data})))
+                }
+
                 async fn videos(h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Answer {
                     assert_eq!(q["part"], "statistics");
                     let ids: Vec<String> = q["id"].split(',').map(str::to_owned).collect();
@@ -48196,6 +48223,7 @@ mod teams {
                         .route("/xrpc/com.atproto.server.createSession", post(session))
                         .route("/xrpc/app.bsky.feed.getPosts", get(get_posts))
                         .route("/youtube/v3/videos", get(videos))
+                        .route("/v1.0/{id}/insights", get(threads_insights))
                         .route("/{version}/{id}", get(graph));
                     tokio::spawn(async move { axum::serve(listener, app).await });
                     base
@@ -48221,6 +48249,7 @@ mod teams {
                     config.bluesky.plc = bluesky;
                     config.youtube.api_url = base.clone();
                     config.meta.graph_url = base.clone();
+                    config.threads.graph_url = base.clone();
                     let db = app::connect(&config).await.expect("database reachable");
                     let quiet = "INSERT INTO post_metrics (target_id, post_id, team_id, platform, \
                         fetched_at, error) SELECT t.id, p.id, p.team_id, p.platform, now(), 'gone' \
@@ -48303,7 +48332,7 @@ mod teams {
                     let remote = match platform {
                         "bluesky" => format!("at://did:plc:me/app.bsky.feed.post/{n}"),
                         "facebook" => format!("1234_{}", u64::from_str_radix(n, 16).unwrap()),
-                        "instagram" => u64::from_str_radix(n, 16).unwrap().to_string(),
+                        "instagram" | "threads" => u64::from_str_radix(n, 16).unwrap().to_string(),
                         _ => n[..11].to_owned(),
                     };
                     let sql = format!(
@@ -48417,6 +48446,16 @@ mod teams {
                     let (i, hidden) = &made["instagram"];
                     put(&i.remote, json!({"like_count": 9, "comments_count": 1}));
                     put(&hidden.remote, json!({"comments_count": 4}));
+                    let (t, second) = &made["threads"];
+                    put(
+                        &t.remote,
+                        json!({"likes": 3, "replies": 2, "reposts": 1, "quotes": 1,
+                            "shares": 1, "views": 40}),
+                    );
+                    put(
+                        &second.remote,
+                        json!({"likes": 4, "replies": 0, "reposts": 0, "quotes": 0, "views": 5}),
+                    );
 
                     // Before the first read a target has no metrics.
                     assert_eq!(
@@ -48432,6 +48471,8 @@ mod teams {
                         (shared, json!([1, 0, 3, n])),
                         (i, json!([9, 1, n, n])),
                         (hidden, json!([n, 4, n, n])),
+                        (t, json!([3, 2, 3, 40])),
+                        (second, json!([4, 0, 0, 5])),
                     ] {
                         let p = read_post(&s, &cookie, &made.post).await;
                         assert_eq!(counts(&p), want, "{}", p["platform"]);
@@ -48442,6 +48483,7 @@ mod teams {
                         ("youtube", vec![2]),
                         ("facebook", vec![1, 1]),
                         ("instagram", vec![1, 1]),
+                        ("threads", vec![1, 1]),
                     ] {
                         let asked: Vec<usize> = calls(network).iter().map(Vec::len).collect();
                         assert_eq!(asked, sizes, "{network}");
@@ -48452,7 +48494,7 @@ mod teams {
                         .iter()
                         .flat_map(|c| c.1.clone())
                         .collect();
-                    for platform in ["threads", "linkedin", "x", "tiktok"] {
+                    for platform in ["linkedin", "x", "tiktok"] {
                         let (one, two) = &made[platform];
                         for m in [one, two] {
                             assert!(!asked.contains(&m.remote), "{platform} was called");
@@ -48909,7 +48951,7 @@ mod teams {
                     let body = res.json::<Value>();
                     assert_eq!(
                         body["supported"],
-                        json!(["bluesky", "facebook", "instagram", "youtube"])
+                        json!(["bluesky", "facebook", "instagram", "threads", "youtube"])
                     );
                     assert_eq!(body["totals"], sums(4, 16, 4, 2, 120));
                     let supported = |s: Value, on: bool| with(s, "supported", json!(on));
@@ -48922,7 +48964,7 @@ mod teams {
                             ),
                             supported(
                                 with(sums(1, 0, 0, 0, 0), "platform", json!("threads")),
-                                false
+                                true
                             ),
                             supported(
                                 with(sums(1, 11, 3, 0, 120), "platform", json!("youtube")),
@@ -49341,8 +49383,8 @@ mod teams {
                     res.assert_json(&json!({"error": "read_only_token"}));
 
                     // A platform without metrics is never called: the post comes back as it is.
-                    let th = account(&db, &team, "threads", &base).await;
-                    let t = published(&db, at, &th, "threads", &ago(10)).await;
+                    let th = account(&db, &team, "linkedin", &base).await;
+                    let t = published(&db, at, &th, "linkedin", &ago(10)).await;
                     let before = CALLS.lock().unwrap().len();
                     for _ in 0..2 {
                         let res = refresh(cookie.clone(), t.post.clone()).await;

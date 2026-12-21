@@ -1,6 +1,7 @@
 //! Post metrics: the likes, comments, shares and views of published targets, read from the
-//! platforms that give them with the scopes an account already has (`SUPPORTED`; the root post
-//! of a thread only), one latest row per target in `post_metrics`, no history.
+//! platforms that give them with the scopes an account has (`SUPPORTED`; the root post of a
+//! thread only), one latest row per target in `post_metrics`, no history. Threads needs
+//! `threads_manage_insights`, which Meta has not approved on Cloud yet.
 //!
 //! `tick` (every 15 minutes) reads the due targets, grouped by account and batched as each
 //! platform allows. A batch is claimed first (`claim`, one statement, which is also the
@@ -27,9 +28,9 @@ use crate::services::connectors::{bluesky::PostError, meta::Uncounted};
 
 use crate::services::publish;
 
-/// The platforms whose counts are read. Threads, LinkedIn, X and TikTok would need scopes or
-/// paid access the accounts do not have, so they are never called.
-pub const SUPPORTED: [&str; 4] = ["bluesky", "facebook", "instagram", "youtube"];
+/// The platforms whose counts are read. LinkedIn, X and TikTok would need scopes or paid
+/// access the accounts do not have, so they are never called.
+pub const SUPPORTED: [&str; 5] = ["bluesky", "facebook", "instagram", "threads", "youtube"];
 pub const EVERY_SECS: u64 = 15 * 60;
 const LOCK: i64 = 0x004d_4554_5249_4353;
 /// No batch starts after this much of a round; what is left stays due.
@@ -198,6 +199,32 @@ async fn meta_counts(
     Ok(found)
 }
 
+/// Threads' insight metrics for one post: a `data` list of `name` and `values[0].value`.
+/// Shares are reposts, quotes and shares together.
+fn threads_counts(v: &Json) -> Counts {
+    let value = |name: &str| -> Option<i64> {
+        v["data"]
+            .as_array()?
+            .iter()
+            .find(|m| m["name"].as_str() == Some(name))
+            .and_then(|m| m["values"].as_array())
+            .and_then(|values| values.first())
+            .and_then(|first| num(&first["value"]))
+    };
+    let reposts = value("reposts");
+    let quotes = value("quotes");
+    let shares = value("shares");
+    Counts {
+        likes: value("likes"),
+        comments: value("replies"),
+        shares: match (reposts, quotes, shares) {
+            (None, None, None) => None,
+            (r, q, s) => Some(r.unwrap_or(0) + q.unwrap_or(0) + s.unwrap_or(0)),
+        },
+        views: value("views"),
+    }
+}
+
 /// The counts of the posts `ids` of one account, by remote id; a post the platform no longer
 /// has is left out.
 async fn fetch(
@@ -223,6 +250,23 @@ async fn fetch(
                 .iter()
                 .filter_map(|p| Some((p["uri"].as_str()?.to_owned(), Ok(counts(p)))))
                 .collect())
+        }
+        "threads" => {
+            let mut found = HashMap::new();
+            for id in ids {
+                match app.connectors.threads.insights(token, id).await {
+                    Ok(v) => {
+                        found.insert((*id).to_owned(), Ok(threads_counts(&v)));
+                    }
+                    Err(e @ (PostError::Reconnect | PostError::Denied)) => {
+                        return Err(why(e));
+                    }
+                    Err(PostError::Failed(msg)) => {
+                        found.insert((*id).to_owned(), Err(msg));
+                    }
+                }
+            }
+            Ok(found)
         }
         "youtube" => {
             let videos = app

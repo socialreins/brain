@@ -16,11 +16,12 @@ const GRAPH_URL: &str = "https://graph.threads.com";
 const VERSION: &str = "v1.0";
 /// `threads_read_replies` (read replies to our posts and our own replies) and
 /// `threads_manage_mentions` (read posts that tag us) feed the inbox; `threads_manage_replies`
-/// writes a reply and hides or shows one. The last three are not yet in the Meta App Review:
-/// until they are, only the app's testers can grant them.
+/// writes a reply and hides or shows one; `threads_manage_insights` reads a post's counts for
+/// Analytics. The last four are not yet in the Meta App Review: until they are, only the app's
+/// testers can grant them.
 pub(crate) const SCOPES: &str =
     "threads_basic,threads_content_publish,threads_manage_replies,threads_delete,\
-threads_read_replies,threads_manage_mentions";
+threads_read_replies,threads_manage_mentions,threads_manage_insights";
 /// What a reply, a mention or a post in the context above one carries.
 const POST_FIELDS: &str = "id,text,username,permalink,timestamp,media_type,media_url,\
 thumbnail_url,gif_url,is_reply,is_reply_owned_by_me,replied_to,root_post,has_replies,\
@@ -644,6 +645,24 @@ impl Threads {
         self.inbox_call(Method::GET, &path, token, &q, None).await
     }
 
+    /// The lifetime counts of post `id`: views, likes, replies, reposts, quotes and shares.
+    /// Needs `threads_manage_insights`.
+    pub async fn insights(&self, token: &str, id: &str) -> Result<Value, PostError> {
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(failed("This is not a Threads post id."));
+        }
+        let q = [("metric", "views,likes,replies,reposts,quotes,shares")];
+        self.call(
+            Method::GET,
+            &format!("{VERSION}/{id}/insights"),
+            Some(token),
+            &q,
+            None,
+            "Insights",
+        )
+        .await
+    }
+
     /// One post or reply, as the account sees it.
     pub async fn post(&self, token: &str, id: &str) -> Result<Value, InboxError> {
         if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
@@ -729,7 +748,7 @@ mod tests {
         assert_eq!(
             q["scope"],
             "threads_basic,threads_content_publish,threads_manage_replies,threads_delete,\
-             threads_read_replies,threads_manage_mentions"
+             threads_read_replies,threads_manage_mentions,threads_manage_insights"
         );
         assert_eq!(q["state"], "st");
         assert_eq!(q["response_type"], "code");
