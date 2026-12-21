@@ -20,7 +20,6 @@ use chrono_tz::Tz;
 use laravel::db;
 use laravel::model::{create, update};
 use socialreins_core::team;
-use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::http::handlers::auth::{internal, Body, FromWeb};
