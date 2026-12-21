@@ -15339,7 +15339,7 @@ mod teams {
                     .await;
                     assert_eq!(res.status_code(), 204, "{}", res.text());
                     // The link they shared answers 404 at once; the owner's stays open.
-                    open(&s, &member_token).await.assert_status(404);
+                    assert_eq!(open(&s, &member_token).await.status_code(), 404);
                     open(&s, &owner_token).await.assert_status_ok();
                     let list = req(&s, Method::GET, "/v1/review-links", &t.owner)
                         .await
