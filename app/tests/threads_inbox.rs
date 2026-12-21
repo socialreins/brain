@@ -676,6 +676,10 @@ async fn a_queued_reply_is_answered_at_once_then_sent_in_the_background() {
         .await
         .json::<Value>();
     assert_eq!(item_json["replies"][0]["text"], "queued hello");
+    assert!(
+        item_json.get("pending_reply").is_none(),
+        "finished jobs are not pending"
+    );
     // A refusal comes back as a failed job with what the reply route would have said.
     e.mock.mode.store(5, Ordering::SeqCst);
     let other = e.item("203").await;
@@ -759,6 +763,39 @@ async fn a_queued_reply_is_answered_at_once_then_sent_in_the_background() {
             .status_code(),
         404
     );
+    // A reply queued or sending is on the item itself, with what it will post, so a reloaded
+    // page keeps showing it as Sending.
+    let pending = Uuid::now_v7();
+    e.sql(&format!(
+        "INSERT INTO reply_jobs (id, team_id, inbox_item_id, user_id, input, state, started_at) \
+         SELECT '{pending}', team_id, id, NULL, \
+           '{{\"text\":\"still going\",\"images\":[{{\"url\":\"https://brain.test/a.png\",\"alt\":\"A cat\"}}]}}', \
+           'sending', now() FROM inbox_items WHERE id = '{item}'"
+    ))
+    .await;
+    let seen = e
+        .get(&format!("/v1/inbox-items/{item}"))
+        .await
+        .json::<Value>();
+    assert_eq!(seen["pending_reply"]["id"], json!(pending.to_string()));
+    assert_eq!(seen["pending_reply"]["state"], "sending");
+    assert_eq!(seen["pending_reply"]["input"]["text"], "still going");
+    assert_eq!(
+        seen["pending_reply"]["input"]["images"][0]["url"],
+        "https://brain.test/a.png"
+    );
+    assert_eq!(seen["pending_reply"]["input"]["images"][0]["alt"], "A cat");
+    // A job that ended failed or unsure is not pending; the page shows the item as it was.
+    e.sql(&format!(
+        "UPDATE reply_jobs SET state = 'failed', status = 422, error = 'invalid_text', \
+         finished_at = now() WHERE id = '{pending}'"
+    ))
+    .await;
+    let seen = e
+        .get(&format!("/v1/inbox-items/{item}"))
+        .await
+        .json::<Value>();
+    assert!(seen.get("pending_reply").is_none(), "{seen}");
 }
 
 #[tokio::test]

@@ -14,7 +14,7 @@ use axum::body::to_bytes;
 use uuid::Uuid;
 
 use crate::{
-    http::handlers::inbox::{reply_now, ReplyInput},
+    http::{handlers::inbox::reply_now, resources::inbox::ReplyInput},
     state::AppState,
 };
 

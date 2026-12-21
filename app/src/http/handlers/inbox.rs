@@ -19,7 +19,6 @@ use chrono::{DateTime, FixedOffset, NaiveDate, TimeZone, Utc};
 use chrono_tz::Tz;
 use laravel::db;
 use laravel::model::{create, update};
-use serde::{Deserialize, Serialize};
 use socialreins_core::team;
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -35,8 +34,8 @@ use crate::http::requests::inbox::{
 use crate::http::resources::inbox::{
     Assignee, Author, BulkChanged, BulkItemResult, BulkModerated, BulkModeratedItem, CommentCounts,
     Conversation, ConversationPage, Count, ForeignIds, Inbox, Item, ItemPage, Moderation,
-    PostCount, PostSummary, Reaction, Refreshed, Reply, ReplyItems, ReplyJob, ReplyTo, ReplyWindow,
-    StillThere, ThreadContext, ThreadPost, Video,
+    PendingReply, PostCount, PostSummary, Reaction, Refreshed, Reply, ReplyInput, ReplyItems,
+    ReplyJob, ReplyTo, ReplyWindow, StillThere, ThreadContext, ThreadPost, Video,
 };
 use crate::http::resources::waitlist::Error;
 use crate::models::InboxReaction;
@@ -58,58 +57,6 @@ use crate::{
 const MAX_INBOXES: u64 = 50;
 const PAGE: u64 = 50;
 const MAX_PAGE: u64 = 100;
-
-#[derive(Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReplyInput {
-    /// A public reply for comments and mentions (at most 300 graphemes), a DM in the
-    /// conversation for DMs (at most 1000).
-    pub text: String,
-    /// For a DM: once the reply went out, every open item of its conversation is marked `done`.
-    #[serde(default)]
-    pub conversation: bool,
-    /// Pictures on the reply (`text` is still required). A public reply on Bluesky takes up to 4
-    /// (300 graphemes of text at most); a Facebook or Instagram DM takes up to 4, each sent as a
-    /// message before the text; a public reply to a Facebook comment takes 1. On Facebook and
-    /// Instagram a picture is a JPEG, PNG or GIF of at most 8 MB, and has no alt text. Any other
-    /// reply (an Instagram comment, Threads, X, LinkedIn, YouTube, Telegram): `422
-    /// images_not_supported`. More than the network takes: `422 too_many_images`.
-    #[serde(default)]
-    pub images: Vec<ReplyImage>,
-    /// The AI suggestion `text` started from, when the person picked one (and maybe changed
-    /// it). Leave it out for a reply typed by hand. It is a hint, never trusted: the reply's
-    /// `origin` is decided from the suggestions kept for the item, and a hint that names none
-    /// of them changes nothing about the send.
-    #[serde(default)]
-    pub suggestion: Option<ReplySuggestion>,
-}
-
-/// The suggestion a reply started from.
-#[derive(Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReplySuggestion {
-    /// The `set_id` the suggestions call answered with the picked suggestion. Without it, the
-    /// newest set kept for the item is meant.
-    #[serde(default)]
-    pub set_id: Option<Uuid>,
-    /// The suggestion's position in that call's `suggestions`, from 0.
-    pub index: u32,
-}
-
-/// A picture on a reply.
-#[derive(Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReplyImage {
-    /// The `url` of a finished upload of the team (`POST /v1/uploads`). On Bluesky: a JPEG, PNG,
-    /// WebP or GIF; over 1 MB it is shrunk to a JPEG that fits, except a GIF, which is refused.
-    /// On Facebook and Instagram: a JPEG, PNG or GIF of at most 8 MB (WebP is refused, nothing
-    /// is shrunk); Meta fetches it from brain's link.
-    pub url: String,
-    /// What the picture shows, for people who cannot see it: at most 1000 characters. Kept on
-    /// Bluesky; Facebook and Instagram have no alt text on a message or comment, so it is ignored.
-    #[serde(default)]
-    pub alt: String,
-}
 
 fn reply(status: StatusCode, code: &str) -> Response {
     error(status, code).into_response()
@@ -560,6 +507,31 @@ pub(crate) async fn items_json(
             edit_ratio: r.edit_ratio,
         });
     }
+    // The reply queued or sending for each item, so a reloaded page keeps showing it.
+    let mut pending: HashMap<Uuid, PendingReply> = HashMap::new();
+    let ids: Vec<Uuid> = rows.iter().map(|i| i.id).collect();
+    if !ids.is_empty() {
+        let active = db
+            .query_all_raw(sql(
+                "SELECT id, inbox_item_id, state, CAST(input AS text) AS input FROM reply_jobs \
+                 WHERE inbox_item_id = ANY($1) AND state IN ('queued', 'sending') \
+                 ORDER BY created_at ASC",
+                vec![ids.into()],
+            ))
+            .await?;
+        for r in active {
+            let input = serde_json::from_str::<ReplyInput>(&r.try_get::<String>("", "input")?)
+                .map_err(|e| DbErr::Custom(format!("reply job input: {e}")))?;
+            pending.insert(
+                r.try_get("", "inbox_item_id")?,
+                PendingReply {
+                    id: r.try_get("", "id")?,
+                    state: r.try_get("", "state")?,
+                    input,
+                },
+            );
+        }
+    }
     let now = chrono::Utc::now();
     Ok(rows
         .into_iter()
@@ -620,6 +592,7 @@ pub(crate) async fn items_json(
                 .filter(|_| i.kind == "dm"),
             inbox_ids: held.remove(&i.id).unwrap_or_default(),
             replies: by_item.remove(&i.id).unwrap_or_default(),
+            pending_reply: pending.remove(&i.id),
             reactions: by_reaction.remove(&i.id).unwrap_or_default(),
             my_reaction: meta_inbox::my_reaction(&i),
             can_react: meta_inbox::reactable(&i) && !comment_chats.contains(&i.id),

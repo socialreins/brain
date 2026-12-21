@@ -1,7 +1,7 @@
 //! What `inbox` answers: the shapes its handlers serialise.
 use crate::services::inbox::{self, Filters};
 use chrono::{DateTime, FixedOffset};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -125,6 +125,10 @@ pub struct Item {
     pub read_by_them_at: Option<DateTime<FixedOffset>>,
     /// Replies sent from SocialReins, oldest first.
     pub replies: Vec<Reply>,
+    /// A reply to it queued or sending: after a reload the web app shows it as Sending and polls
+    /// `GET /v1/reply-jobs/{id}`. Absent when nothing is on its way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_reply: Option<PendingReply>,
     /// A DM replying to one of the account's stories (Instagram).
     pub story_reply: bool,
     pub story_id: Option<String>,
@@ -400,6 +404,68 @@ pub struct ReplyJob {
     /// For `sent`: the item as it stands with the reply on it, as the reply route answers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub item: Option<Item>,
+}
+
+/// A reply to an item that is queued or sending: what it will post and its job.
+#[derive(Serialize, ToSchema)]
+pub struct PendingReply {
+    pub id: Uuid,
+    /// `queued` or `sending`.
+    pub state: String,
+    pub input: ReplyInput,
+}
+
+/// The body of a reply, queued or sent at once.
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReplyInput {
+    /// A public reply for comments and mentions (at most 300 graphemes), a DM in the
+    /// conversation for DMs (at most 1000).
+    pub text: String,
+    /// For a DM: once the reply went out, every open item of its conversation is marked `done`.
+    #[serde(default)]
+    pub conversation: bool,
+    /// Pictures on the reply (`text` is still required). A public reply on Bluesky takes up to 4
+    /// (300 graphemes of text at most); a Facebook or Instagram DM takes up to 4, each sent as a
+    /// message before the text; a public reply to a Facebook comment takes 1. On Facebook and
+    /// Instagram a picture is a JPEG, PNG or GIF of at most 8 MB, and has no alt text. Any other
+    /// reply (an Instagram comment, Threads, X, LinkedIn, YouTube, Telegram): `422
+    /// images_not_supported`. More than the network takes: `422 too_many_images`.
+    #[serde(default)]
+    pub images: Vec<ReplyImage>,
+    /// The AI suggestion `text` started from, when the person picked one (and maybe changed
+    /// it). Leave it out for a reply typed by hand. It is a hint, never trusted: the reply's
+    /// `origin` is decided from the suggestions kept for the item, and a hint that names none
+    /// of them changes nothing about the send.
+    #[serde(default)]
+    pub suggestion: Option<ReplySuggestion>,
+}
+
+/// The suggestion a reply started from.
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReplySuggestion {
+    /// The `set_id` the suggestions call answered with the picked suggestion. Without it, the
+    /// newest set kept for the item is meant.
+    #[serde(default)]
+    pub set_id: Option<Uuid>,
+    /// The suggestion's position in that call's `suggestions`, from 0.
+    pub index: u32,
+}
+
+/// A picture on a reply.
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReplyImage {
+    /// The `url` of a finished upload of the team (`POST /v1/uploads`). On Bluesky: a JPEG, PNG,
+    /// WebP or GIF; over 1 MB it is shrunk to a JPEG that fits, except a GIF, which is refused.
+    /// On Facebook and Instagram: a JPEG, PNG or GIF of at most 8 MB (WebP is refused, nothing
+    /// is shrunk); Meta fetches it from brain's link.
+    pub url: String,
+    /// What the picture shows, for people who cannot see it: at most 1000 characters. Kept on
+    /// Bluesky; Facebook and Instagram have no alt text on a message or comment, so it is ignored.
+    #[serde(default)]
+    pub alt: String,
 }
 
 /// Whether a Facebook or Instagram comment is still on the network.
