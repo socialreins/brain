@@ -16,6 +16,8 @@ name = "brain-laravel"
 path = "src/main.rs"
 
 [dependencies]
+argon2 = "0.5"
+password-hash = { version = "0.5", features = ["getrandom"] }
 async-trait = "0.1"
 axum = "0.8"
 base64 = "0.23"

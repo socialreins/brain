@@ -296,6 +296,21 @@ async fn cors_allows_the_site_only() {
     );
     let other = preflight("https://evil.example").await;
     assert!(other.maybe_header("access-control-allow-origin").is_none());
+    let locked = s
+        .method(axum::http::Method::OPTIONS, "/v1/public/review/x/unlock")
+        .add_header("origin", "https://socialreins.com")
+        .add_header("access-control-request-method", "POST")
+        .add_header(
+            "access-control-request-headers",
+            "content-type, x-review-unlock",
+        )
+        .await;
+    assert!(locked
+        .header("access-control-allow-headers")
+        .to_str()
+        .unwrap()
+        .to_ascii_lowercase()
+        .contains("x-review-unlock"));
 }
 
 #[tokio::test]
@@ -15609,6 +15624,123 @@ mod teams {
                         .try_get::<i64>("", "n")
                         .unwrap();
                     assert_eq!(count, 4);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_password_protects_the_posts_until_the_client_unlocks() {
+                    let (s, db, _) = on_mock().await;
+                    let t = team(&s, &db).await;
+                    let a = draft(&s, &t, "first words").await;
+                    for bad in ["abc", "a\u{0}bc"] {
+                        let res = req(&s, Method::POST, "/v1/review-links", &t.member)
+                            .json(&json!({"name": "June", "post_ids": [a], "password": bad}))
+                            .await;
+                        assert_eq!(res.status_code(), 422, "{bad:?}: {}", res.text());
+                        res.assert_json(&json!({"error": "invalid_link", "field": "password"}));
+                    }
+                    let res = req(&s, Method::POST, "/v1/review-links", &t.member)
+                        .json(&json!({"name": "June", "post_ids": [a],
+                            "password": "secret-pass"}))
+                        .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let made = res.json::<Value>();
+                    let id = made["link"]["id"].as_str().unwrap().to_owned();
+                    let token = made["token"].as_str().unwrap().to_owned();
+                    assert_eq!(made["link"]["password_protected"], true);
+                    let body = made.to_string();
+                    assert!(
+                        !body.contains("secret-pass") && !body.contains("$argon2"),
+                        "{body}"
+                    );
+                    let hash = db
+                        .query_one_raw(app::database::Statement::from_string(
+                            app::database::DbBackend::Postgres,
+                            format!(
+                                "SELECT password_hash AS v FROM review_links WHERE id = '{id}'"
+                            ),
+                        ))
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .try_get::<String>("", "v")
+                        .unwrap();
+                    assert!(hash.starts_with("$argon2"), "{hash}");
+                    assert_ne!(hash, "secret-pass");
+
+                    // Locked: no posts and no names of them leave until the password is given.
+                    let res = open(&s, &token).await;
+                    assert_eq!(res.status_code(), 401);
+                    res.assert_json(&json!({"error": "password_required"}));
+                    assert!(!res.text().contains("first words"));
+                    let unlock_url = format!("/v1/public/review/{token}/unlock");
+                    let wrong = s.post(&unlock_url).json(&json!({"password": "nope"})).await;
+                    assert_eq!(wrong.status_code(), 401);
+                    wrong.assert_json(&json!({"error": "wrong_password"}));
+                    let empty = s.post(&unlock_url).json(&json!({"password": ""})).await;
+                    assert_eq!(empty.status_code(), 422);
+                    empty.assert_json(&json!({"error": "invalid_password"}));
+                    let unlocked = s
+                        .post(&unlock_url)
+                        .json(&json!({"password": "secret-pass"}))
+                        .await;
+                    assert_eq!(unlocked.status_code(), 200, "{}", unlocked.text());
+                    let unlock = unlocked.json::<Value>()["unlock"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                    assert!(!unlock.contains("secret-pass"));
+
+                    let res = open(&s, &token)
+                        .add_header("x-review-unlock", &unlock)
+                        .await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    let page = res.json::<Value>();
+                    let item = page["posts"][0]["id"].as_str().unwrap().to_owned();
+                    let version = page["posts"][0]["version"].as_str().unwrap().to_owned();
+                    assert_eq!(open(&s, &token).await.status_code(), 401);
+                    for bad in ["bad", &format!("{unlock}x")] {
+                        let res = open(&s, &token).add_header("x-review-unlock", bad).await;
+                        assert_eq!(res.status_code(), 401, "{bad}");
+                    }
+                    // Answering needs the same unlock.
+                    let res = answer(
+                        &s,
+                        &token,
+                        &item,
+                        json!({"decision": "approved", "version": version}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 401);
+                    res.assert_json(&json!({"error": "password_required"}));
+                    let res = answer(
+                        &s,
+                        &token,
+                        &item,
+                        json!({"decision": "approved", "version": version}),
+                    )
+                    .add_header("x-review-unlock", &unlock)
+                    .await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+
+                    // The team's list shows the lock, never the hash or password.
+                    let list = req(&s, Method::GET, "/v1/review-links", &t.owner).await;
+                    let list = list.json::<Value>();
+                    assert_eq!(list[0]["password_protected"], true);
+                    let text = list.to_string();
+                    assert!(
+                        !text.contains("$argon2") && !text.contains("secret-pass"),
+                        "{text}"
+                    );
+                    // A link without a password has nothing to unlock and opens as before.
+                    let (_, plain) = link(&s, &t.member, &[&a]).await;
+                    let res = s
+                        .post(&format!("/v1/public/review/{plain}/unlock"))
+                        .json(&json!({"password": "anything"}))
+                        .await;
+                    assert_eq!(res.status_code(), 422);
+                    res.assert_json(&json!({"error": "no_password"}));
+                    open(&s, &plain).await.assert_status_ok();
                 }
 
                 #[tokio::test]

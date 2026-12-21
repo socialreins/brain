@@ -14934,7 +14934,7 @@
         "tags": [
           "review"
         ],
-        "summary": "Public: the posts of a link. `404` for any token that is unknown, malformed, revoked or\nexpired (the same answer for all). Never cached, no referrer, not indexed. `429` past 60 reads\na minute for an address or 600 an hour for the link.",
+        "summary": "Public: the posts of a link. `404` for any token that is unknown, malformed, revoked or\nexpired (the same answer for all). A password-protected link answers `401 password_required`\nuntil the client sends its unlock token as `X-Review-Unlock`. Never cached, no referrer, not\nindexed. `429` past 60 reads a minute for an address or 600 an hour for the link.",
         "operationId": "public",
         "parameters": [
           {
@@ -14960,6 +14960,15 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PublicReview"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -15027,6 +15036,15 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Decided"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -26807,6 +26825,13 @@
             "type": "string",
             "description": "What the client sees as the page's title: 1 to 60 characters."
           },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional password the client must enter before seeing the posts: 4 to 100 characters."
+          },
           "post_ids": {
             "type": "array",
             "items": {
@@ -30198,7 +30223,8 @@
           "status",
           "posts",
           "approved",
-          "changes"
+          "changes",
+          "password_protected"
         ],
         "properties": {
           "approved": {
@@ -30232,6 +30258,10 @@
           },
           "name": {
             "type": "string"
+          },
+          "password_protected": {
+            "type": "boolean",
+            "description": "Whether the client must enter a password before seeing the posts."
           },
           "posts": {
             "type": "integer",

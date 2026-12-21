@@ -80,9 +80,11 @@ pub fn wrap<S: Clone + Send + Sync + 'static>(router: Router<S>, config: &Config
             Method::DELETE,
         ])
         // `X-Team`: the web app names the team of each call (`teams::InTeam`).
+        // `X-Review-Unlock`: a password-protected review link's short-lived unlock token.
         .allow_headers([
             header::CONTENT_TYPE,
             header::HeaderName::from_static(crate::http::handlers::teams::TEAM_HEADER),
+            header::HeaderName::from_static(crate::http::handlers::review::UNLOCK_HEADER),
         ])
         // `x-total-count`: the capped lists (broadcasts, newsletters) say in it how many rows
         // there are in all. Browsers hide response headers from cross-origin scripts unless

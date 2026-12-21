@@ -23,6 +23,8 @@ pub struct NewLinkInput {
     pub post_ids: Vec<Uuid>,
     /// 1 to 90, default 14.
     pub expires_in_days: Option<i64>,
+    /// Optional password the client must enter before seeing the posts: 4 to 100 characters.
+    pub password: Option<String>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -43,10 +45,20 @@ pub struct NewLink {
     pub days: i64,
     /// Sorted, each once.
     pub post_ids: Vec<Uuid>,
+    /// The password as typed, when the link is protected.
+    pub password: Option<String>,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct UnlockInput {
+    /// The password chosen when the link was made.
+    #[serde(default)]
+    pub password: String,
 }
 
 impl NewLinkInput {
-    /// The name, the lifetime and the posts, or the `field` `422 invalid_link` names.
+    /// The name, the lifetime, the posts and the optional password, or the `field` `422
+    /// invalid_link` names.
     pub fn validated(self) -> Result<NewLink, Invalid> {
         let bad = |field| Invalid::field("invalid_link", field);
         let name = name_up_to(&self.name, MAX_NAME).ok_or(bad("name"))?;
@@ -60,11 +72,35 @@ impl NewLinkInput {
         if post_ids.is_empty() || post_ids.len() > MAX_POSTS {
             return Err(bad("post_ids"));
         }
+        let password = self
+            .password
+            .filter(|p| !p.is_empty())
+            .map(|p| {
+                let n = p.chars().count();
+                if (4..=100).contains(&n) && !p.chars().any(char::is_control) {
+                    Ok(p)
+                } else {
+                    Err(bad("password"))
+                }
+            })
+            .transpose()?;
         Ok(NewLink {
             name,
             days,
             post_ids,
+            password,
         })
+    }
+}
+
+impl UnlockInput {
+    /// The password typed, when it is not empty; else `422 invalid_password`.
+    pub fn validated(&self) -> Result<&str, Invalid> {
+        if self.password.is_empty() || self.password.chars().count() > 100 {
+            Err(Invalid::code("invalid_password"))
+        } else {
+            Ok(&self.password)
+        }
     }
 }
 
@@ -128,6 +164,7 @@ mod tests {
             name: name.into(),
             post_ids: ids,
             expires_in_days: days,
+            password: None,
         }
     }
 
@@ -151,6 +188,7 @@ mod tests {
             .validated()
             .unwrap();
         assert_eq!((ok.name.as_str(), ok.days), ("A", 14));
+        assert_eq!(ok.password, None);
         assert_eq!(ok.post_ids, vec![Uuid::nil(), Uuid::max()]);
         assert!(link("a", Some(90), many[..50].to_vec()).validated().is_ok());
     }
@@ -161,6 +199,54 @@ mod tests {
             version: version.into(),
             comment: comment.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn a_password_is_optional_and_plain() {
+        let password = |value: Option<&str>| {
+            let mut l = link("A", None, vec![Uuid::nil()]);
+            l.password = value.map(str::to_owned);
+            l
+        };
+        assert_eq!(password(None).validated().unwrap().password, None);
+        assert_eq!(password(Some("")).validated().unwrap().password, None);
+        assert_eq!(
+            password(Some("  secret  "))
+                .validated()
+                .unwrap()
+                .password
+                .as_deref(),
+            Some("  secret  ")
+        );
+        assert_eq!(
+            password(Some("abc"))
+                .validated()
+                .err()
+                .and_then(|i| i.field),
+            Some("password")
+        );
+        assert_eq!(
+            password(Some("a\u{0}bc"))
+                .validated()
+                .err()
+                .and_then(|i| i.field),
+            Some("password")
+        );
+        match (UnlockInput {
+            password: "".into(),
+        })
+        .validated()
+        {
+            Err(i) => assert_eq!(i.code, "invalid_password"),
+            Ok(_) => panic!("empty password accepted"),
+        }
+        assert_eq!(
+            UnlockInput {
+                password: "pw".into()
+            }
+            .validated(),
+            Ok("pw")
+        );
     }
 
     #[test]

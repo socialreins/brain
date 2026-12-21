@@ -16,12 +16,17 @@ use std::collections::HashMap;
 use crate::database::{
     ConnectionTrait, DbBackend, DbErr, QueryResult, Statement, TransactionTrait,
 };
+use argon2::{
+    password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+    Argon2,
+};
 use axum::{
     extract::Path,
-    http::{header, HeaderValue, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{DateTime, Duration, FixedOffset, Utc};
 use socialreins_core::token;
 use uuid::Uuid;
@@ -32,11 +37,11 @@ use crate::http::handlers::auth::{internal, Body};
 use crate::http::handlers::idempotency::IDEMPOTENCY;
 use crate::http::handlers::library::lock;
 use crate::http::handlers::waitlist::error;
-use crate::http::requests::review::{DecisionInput, NewLinkInput};
+use crate::http::requests::review::{DecisionInput, NewLinkInput, UnlockInput};
 use crate::http::requests::Invalid;
 use crate::http::resources::review::{
     ClientReview, Decided, NewReviewLink, PublicReview, PublicReviewPost, ReviewLink,
-    ReviewLinkDetail, ReviewPost,
+    ReviewLinkDetail, ReviewPost, Unlocked,
 };
 use crate::http::resources::waitlist::Error;
 use crate::services::rate_limit::ClientIp;
@@ -50,6 +55,10 @@ const MAX_ANSWERS_PER_POST: i64 = 20;
 /// The answers of `POST /public/review/{token}/posts/{item}/decision` are small; this covers 1000
 /// characters of any script in a JSON body.
 pub(crate) const MAX_BODY_BYTES: usize = 8 * 1024;
+/// Header carrying a password-protected link's short-lived unlock token.
+pub const UNLOCK_HEADER: &str = "x-review-unlock";
+/// How long one unlock lasts after the right password.
+const UNLOCK_HOURS: i64 = 12;
 
 /// What a client sees of a post, hashed: the same expression on every query, so "the post as the
 /// client saw it" means one thing. It leaves out the approval, the status and every label, which
@@ -106,6 +115,7 @@ fn link_of(r: &QueryResult) -> Result<ReviewLink, DbErr> {
         posts: r.try_get("", "posts")?,
         approved: r.try_get("", "approved")?,
         changes: r.try_get("", "changes")?,
+        password_protected: r.try_get("", "password_protected")?,
     })
 }
 
@@ -123,7 +133,7 @@ async fn links_of(
 ) -> Result<Vec<ReviewLink>, DbErr> {
     let sql = format!(
         "SELECT l.id, l.name, l.created_by, l.created_at, l.expires_at, l.revoked_at, \
-         count(i.id) AS posts, \
+         (l.password_hash IS NOT NULL) AS password_protected, count(i.id) AS posts, \
          count(*) FILTER (WHERE d.decision = 'approved' AND d.seen = {FINGERPRINT}) AS approved, \
          count(*) FILTER (WHERE d.decision = 'changes' AND d.seen = {FINGERPRINT}) AS changes \
          FROM review_links l LEFT JOIN review_items i ON i.link_id = l.id \
@@ -190,10 +200,17 @@ pub async fn create(
         Ok(link) => link,
         Err(invalid) => return invalid.into_response(),
     };
-    let (name, days, ids) = (link.name, link.days, link.post_ids);
+    let (name, days, ids, password) = (link.name, link.days, link.post_ids, link.password);
     if !app.limiters.review_make.hit(&app.db, a.key()).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
+    let password_hash = match password {
+        Some(p) => match hash_password(&p) {
+            Ok(h) => Some(h),
+            Err(e) => return internal(e, "review password hash"),
+        },
+        None => None,
+    };
     let team = a.team.id;
     let secret = token::new();
     let id = Uuid::now_v7();
@@ -235,8 +252,8 @@ pub async fn create(
         }
         let expires = Utc::now() + Duration::days(days);
         txn.execute_raw(stmt(
-            "INSERT INTO review_links (id, team_id, token_hash, name, created_by, expires_at) \
-             VALUES ($1, $2, $3, $4, $5, $6)",
+            "INSERT INTO review_links (id, team_id, token_hash, name, created_by, expires_at, \
+             password_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)",
             vec![
                 id.into(),
                 team.into(),
@@ -244,6 +261,7 @@ pub async fn create(
                 name.into(),
                 a.user_id.into(),
                 expires.fixed_offset().into(),
+                password_hash.into(),
             ],
         ))
         .await?;
@@ -370,19 +388,24 @@ fn token_ok(t: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// An open link (not revoked, not expired) with the one password check it needs.
+struct OpenLink {
+    id: Uuid,
+    name: String,
+    expires_at: DateTime<FixedOffset>,
+    password_hash: Option<String>,
+}
+
 /// The open link behind `secret`: not revoked, not expired. The stored hash is compared again in
 /// constant time, so the lookup is only a way to find the row.
-async fn open_link(
-    db: &impl ConnectionTrait,
-    secret: &str,
-) -> Result<Option<(Uuid, String, DateTime<FixedOffset>)>, DbErr> {
+async fn open_link(db: &impl ConnectionTrait, secret: &str) -> Result<Option<OpenLink>, DbErr> {
     if !token_ok(secret) {
         return Ok(None);
     }
     let want = token::hash(secret);
     let row = db
         .query_one_raw(stmt(
-            "SELECT id, name, expires_at, token_hash FROM review_links \
+            "SELECT id, name, expires_at, token_hash, password_hash FROM review_links \
              WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > now()",
             vec![want.clone().into()],
         ))
@@ -394,36 +417,150 @@ async fn open_link(
     if !token::same(&got, &want) {
         return Ok(None);
     }
-    Ok(Some((
-        row.try_get("", "id")?,
-        row.try_get("", "name")?,
-        row.try_get("", "expires_at")?,
-    )))
+    Ok(Some(OpenLink {
+        id: row.try_get("", "id")?,
+        name: row.try_get("", "name")?,
+        expires_at: row.try_get("", "expires_at")?,
+        password_hash: row.try_get("", "password_hash")?,
+    }))
+}
+
+/// An argon2id PHC string for a password set on a review link.
+fn hash_password(password: &str) -> Result<String, argon2::password_hash::Error> {
+    let salt = SaltString::generate(&mut OsRng);
+    Ok(Argon2::default()
+        .hash_password(password.as_bytes(), &salt)?
+        .to_string())
+}
+
+fn password_matches(hash: &str, password: &str) -> bool {
+    PasswordHash::new(hash).is_ok_and(|hash| {
+        Argon2::default()
+            .verify_password(password.as_bytes(), &hash)
+            .is_ok()
+    })
+}
+
+/// A sealed token for a link and an expiry, at most 12 hours from now and never past the link's
+/// own expiry. The visitor sends it back as `X-Review-Unlock`.
+fn unlock_token(app: &AppState, link: &OpenLink) -> Option<String> {
+    let now = Utc::now().timestamp();
+    let expiry = (now + UNLOCK_HOURS * 3600).min(link.expires_at.timestamp());
+    if expiry <= now {
+        return None;
+    }
+    let plain = format!("review|{}|{expiry}", link.id);
+    Some(URL_SAFE_NO_PAD.encode(app.cipher.encrypt(plain.as_bytes())))
+}
+
+fn unlock_ok(app: &AppState, link: &OpenLink, value: Option<&str>) -> bool {
+    let Some(value) = value else {
+        return false;
+    };
+    let Ok(sealed) = URL_SAFE_NO_PAD.decode(value.trim()) else {
+        return false;
+    };
+    let Some(plain) = app.cipher.decrypt(&sealed) else {
+        return false;
+    };
+    let Ok(text) = String::from_utf8(plain) else {
+        return false;
+    };
+    let Some(rest) = text.strip_prefix("review|") else {
+        return false;
+    };
+    let Some((id, expiry)) = rest.split_once('|') else {
+        return false;
+    };
+    id == link.id.to_string()
+        && expiry
+            .parse::<i64>()
+            .is_ok_and(|expiry| expiry > Utc::now().timestamp())
+}
+
+/// Public: unlocks a password-protected link for 12 hours (not past its own expiry). `404` for
+/// an unknown, revoked or expired link; `422 no_password` when it takes none; `401 wrong_password`;
+/// `429` past 10 tries a minute from an address or 30 an hour for a link.
+#[utoipa::path(post, path = "/public/review/{token}/unlock", tag = "review",
+    params(("token" = String, Path)), request_body = UnlockInput,
+    responses((status = 200, body = Unlocked), (status = 401, body = Error),
+        (status = 404, body = Error), (status = 422, body = Error), (status = 429, body = Error)))]
+pub async fn unlock(
+    State(app): State<AppState>,
+    ClientIp(ip): ClientIp,
+    Path(secret): Path<String>,
+    Body(input): Body<UnlockInput>,
+) -> Response {
+    private(unlock_in(&app, ip, &secret, input).await)
+}
+
+async fn unlock_in(
+    app: &AppState,
+    ip: Option<std::net::IpAddr>,
+    secret: &str,
+    input: UnlockInput,
+) -> Response {
+    if !app.limiters.review_unlock.allow(&app.db, ip).await {
+        return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+    }
+    let link = match open_link(&app.db, secret).await {
+        Ok(Some(link)) => link,
+        Ok(None) => return reply(StatusCode::NOT_FOUND, "not_found"),
+        Err(e) => return internal(e, "review unlock"),
+    };
+    if !app.limiters.review_link_unlock.hit(&app.db, link.id).await {
+        return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+    }
+    let Some(hash) = link.password_hash.as_deref() else {
+        return reply(StatusCode::UNPROCESSABLE_ENTITY, "no_password");
+    };
+    let password = match input.validated() {
+        Ok(password) => password,
+        Err(invalid) => return invalid.into_response(),
+    };
+    if !password_matches(hash, password) {
+        return reply(StatusCode::UNAUTHORIZED, "wrong_password");
+    }
+    match unlock_token(app, &link) {
+        Some(unlock) => Json(Unlocked { unlock }).into_response(),
+        None => reply(StatusCode::NOT_FOUND, "not_found"),
+    }
 }
 
 /// Public: the posts of a link. `404` for any token that is unknown, malformed, revoked or
-/// expired (the same answer for all). Never cached, no referrer, not indexed. `429` past 60 reads
-/// a minute for an address or 600 an hour for the link.
+/// expired (the same answer for all). A password-protected link answers `401 password_required`
+/// until the client sends its unlock token as `X-Review-Unlock`. Never cached, no referrer, not
+/// indexed. `429` past 60 reads a minute for an address or 600 an hour for the link.
 #[utoipa::path(get, path = "/public/review/{token}", tag = "review",
     params(("token" = String, Path)),
     responses((status = 200, body = PublicReview,
             headers(("Cache-Control" = String, description = "`no-store`"))),
-        (status = 404, body = Error), (status = 429, body = Error)))]
+        (status = 401, body = Error), (status = 404, body = Error), (status = 429, body = Error)))]
 pub async fn public(
     State(app): State<AppState>,
     ClientIp(ip): ClientIp,
+    headers: HeaderMap,
     Path(secret): Path<String>,
 ) -> Response {
     if !app.limiters.review_read.allow(&app.db, ip).await {
         return private(reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited"));
     }
+    let supplied = headers
+        .get(UNLOCK_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
     let found = async {
-        let Some((link, name, expires_at)) = open_link(&app.db, &secret).await? else {
+        let Some(link) = open_link(&app.db, &secret).await? else {
             return Ok(Err(StatusCode::NOT_FOUND));
         };
-        if !app.limiters.review_link_read.hit(&app.db, link).await {
+        if !app.limiters.review_link_read.hit(&app.db, link.id).await {
             return Ok(Err(StatusCode::TOO_MANY_REQUESTS));
         }
+        if link.password_hash.is_some() && !unlock_ok(&app, &link, supplied.as_deref()) {
+            return Ok(Err(StatusCode::UNAUTHORIZED));
+        }
+        let name = link.name;
+        let expires_at = link.expires_at;
         let sql = format!(
             "SELECT i.id, {OPEN} AS open, p.platform, p.body, p.media, p.media_alt, p.thread, \
              p.first_comment, p.scheduled_at, {FINGERPRINT} AS version, d.decision, d.comment, \
@@ -432,7 +569,11 @@ pub async fn public(
              WHERE i.link_id = $1 ORDER BY p.scheduled_at NULLS LAST, p.created_at, p.id"
         );
         let mut posts = Vec::new();
-        for r in app.db.query_all_raw(stmt(&sql, vec![link.into()])).await? {
+        for r in app
+            .db
+            .query_all_raw(stmt(&sql, vec![link.id.into()]))
+            .await?
+        {
             let id: Uuid = r.try_get("", "id")?;
             let open: bool = r.try_get("", "open")?;
             let version: String = r.try_get("", "version")?;
@@ -494,10 +635,10 @@ pub async fn public(
         Ok(Ok(page)) => Json(page).into_response(),
         Ok(Err(status)) => reply(
             status,
-            if status == StatusCode::NOT_FOUND {
-                "not_found"
-            } else {
-                "rate_limited"
+            match status {
+                StatusCode::NOT_FOUND => "not_found",
+                StatusCode::UNAUTHORIZED => "password_required",
+                _ => "rate_limited",
             },
         ),
         Err(e) => internal(e, "review read"),
@@ -511,15 +652,21 @@ pub async fn public(
 /// the link. Nothing is written but the answer.
 #[utoipa::path(post, path = "/public/review/{token}/posts/{item}/decision", tag = "review",
     params(("token" = String, Path), ("item" = Uuid, Path)), request_body = DecisionInput,
-    responses((status = 200, body = Decided), (status = 404, body = Error),
-        (status = 409, body = Error), (status = 422, body = Error), (status = 429, body = Error)))]
+    responses((status = 200, body = Decided), (status = 401, body = Error),
+        (status = 404, body = Error), (status = 409, body = Error), (status = 422, body = Error),
+        (status = 429, body = Error)))]
 pub async fn decide(
     State(app): State<AppState>,
     ClientIp(ip): ClientIp,
+    headers: HeaderMap,
     Path((secret, item)): Path<(String, Uuid)>,
     Body(input): Body<DecisionInput>,
 ) -> Response {
-    private(decide_in(&app, ip, &secret, item, input).await)
+    let unlock = headers
+        .get(UNLOCK_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    private(decide_in(&app, ip, &secret, item, input, unlock.as_deref()).await)
 }
 
 async fn decide_in(
@@ -528,16 +675,21 @@ async fn decide_in(
     secret: &str,
     item: Uuid,
     input: DecisionInput,
+    unlock: Option<&str>,
 ) -> Response {
     if !app.limiters.review_decide.allow(&app.db, ip).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let link = match open_link(&app.db, secret).await {
-        Ok(Some((link, _, _))) => link,
+        Ok(Some(link)) => link,
         Ok(None) => return reply(StatusCode::NOT_FOUND, "not_found"),
         Err(e) => return internal(e, "review decide"),
     };
-    if !app.limiters.review_link_decide.hit(&app.db, link).await {
+    if link.password_hash.is_some() && !unlock_ok(app, &link, unlock) {
+        return reply(StatusCode::UNAUTHORIZED, "password_required");
+    }
+    let link_id = link.id;
+    if !app.limiters.review_link_decide.hit(&app.db, link_id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let comment = match input.validated() {
@@ -565,7 +717,7 @@ async fn decide_in(
     );
     let values = vec![
         item.into(),
-        link.into(),
+        link_id.into(),
         Uuid::now_v7().into(),
         input.decision.clone().into(),
         comment.clone().into(),
@@ -594,7 +746,7 @@ async fn decide_in(
     };
     if let Some(at) = at {
         // The link and the time are the record; no address, agent or token is kept.
-        tracing::info!(link = %link, item = %item, decision = %input.decision, "review answer");
+        tracing::info!(link = %link_id, item = %item, decision = %input.decision, "review answer");
         if let Some(decision_id) = decision_id {
             crate::services::chat::queue_review_answer(&app.db, decision_id).await;
         }

@@ -278,6 +278,7 @@ POST /v1/public/newsletter/verify
 POST /v1/public/pages/{code}/report
 POST /v1/public/pages/{code}/subscribe
 POST /v1/public/review/{token}/posts/{item}/decision
+POST /v1/public/review/{token}/unlock
 POST /v1/public/testimonials/{team}/report
 POST /v1/review-links
 POST /v1/snippets

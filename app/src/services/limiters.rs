@@ -48,8 +48,10 @@ pub struct Limiters {
     /// link's own reads and answers per hour, and a person's new links per hour.
     pub review_read: Arc<RateLimiter>,
     pub review_decide: Arc<RateLimiter>,
+    pub review_unlock: Arc<RateLimiter>,
     pub review_link_read: Arc<RateLimiter>,
     pub review_link_decide: Arc<RateLimiter>,
+    pub review_link_unlock: Arc<RateLimiter>,
     pub review_make: Arc<RateLimiter>,
     /// Per-IP limit on `GET /v1/public/testimonials/{team}`, a team's public wall.
     pub wall: Arc<RateLimiter>,
@@ -90,6 +92,7 @@ impl Limiters {
             short_link: Arc::new(RateLimiter::per_minute("short-link", 120)),
             review_read: Arc::new(RateLimiter::per_minute("review-read", 60)),
             review_decide: Arc::new(RateLimiter::per_minute("review-decide", 20)),
+            review_unlock: Arc::new(RateLimiter::per_minute("review-unlock", 10)),
             review_link_read: Arc::new(RateLimiter::new(
                 "review-link-read",
                 600,
@@ -98,6 +101,11 @@ impl Limiters {
             review_link_decide: Arc::new(RateLimiter::new(
                 "review-link-decide",
                 60,
+                std::time::Duration::from_secs(3600),
+            )),
+            review_link_unlock: Arc::new(RateLimiter::new(
+                "review-link-unlock",
+                30,
                 std::time::Duration::from_secs(3600),
             )),
             review_make: Arc::new(RateLimiter::new(

@@ -677,6 +677,7 @@ column review_links.created_by uuid null=YES default=
 column review_links.expires_at timestamptz null=NO default=
 column review_links.id uuid null=NO default=
 column review_links.name text null=NO default=
+column review_links.password_hash text null=YES default=
 column review_links.revoked_at timestamptz null=YES default=
 column review_links.team_id uuid null=NO default=
 column review_links.token_hash text null=NO default=

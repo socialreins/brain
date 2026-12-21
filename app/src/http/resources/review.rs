@@ -22,6 +22,8 @@ pub struct ReviewLink {
     pub approved: i64,
     /// Posts the client asked changes for, as they stand now.
     pub changes: i64,
+    /// Whether the client must enter a password before seeing the posts.
+    pub password_protected: bool,
 }
 
 /// A link just made: the one time its token is given.
@@ -96,6 +98,13 @@ pub struct PublicReview {
     pub name: String,
     pub expires_at: DateTime<FixedOffset>,
     pub posts: Vec<PublicReviewPost>,
+}
+
+/// A short-lived token a password-protected link gives after the right password. Send it as
+/// `X-Review-Unlock` to read the posts and to answer them.
+#[derive(Serialize, ToSchema)]
+pub struct Unlocked {
+    pub unlock: String,
 }
 
 #[derive(Serialize, ToSchema)]

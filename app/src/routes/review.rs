@@ -7,5 +7,6 @@ super::endpoints! {
     get "/v1/review-links/{id}", Flow::V1, review::MAX_BODY_BYTES => review::show;
     post "/v1/review-links", Flow::V1, review::MAX_BODY_BYTES => review::create;
     delete "/v1/review-links/{id}", Flow::V1, review::MAX_BODY_BYTES => review::revoke;
+    post "/v1/public/review/{token}/unlock", Flow::V1, review::MAX_BODY_BYTES => review::unlock;
     post "/v1/public/review/{token}/posts/{item}/decision", Flow::V1, review::MAX_BODY_BYTES => review::decide;
 }
