@@ -415,7 +415,6 @@ pub struct PendingReply {
     pub input: ReplyInput,
 }
 
-/// The body of a reply, queued or sent at once.
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReplyInput {
