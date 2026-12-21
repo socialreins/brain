@@ -49192,7 +49192,7 @@ mod teams {
 
                     // A network with no metrics, a bad zone, a missing one and no sign-in.
                     for (query, code) in [
-                        ("?platform=threads&tz=UTC", "unsupported_platform"),
+                        ("?platform=linkedin&tz=UTC", "unsupported_platform"),
                         ("?platform=bluesky&tz=Mars/Base", "invalid_tz"),
                         ("?platform=bluesky", "invalid_query"),
                     ] {
