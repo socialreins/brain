@@ -829,9 +829,19 @@ impl Meta {
         self.finished(token, std::slice::from_ref(&container), until)
             .await?;
         let form = [("creation_id", container.as_str())];
-        let made = self
+        let made = match self
             .post(&format!("{ig}/media_publish"), token, &form, "Publish")
-            .await?;
+            .await
+        {
+            Ok(made) => made,
+            // Meta sometimes refuses a fresh, FINISHED container with this message (the
+            // container is gone, so nothing was published). Mark it unsent so the target's
+            // one automatic retry makes a new container and publishes it.
+            Err(PostError::Failed(msg)) if msg.contains("Media ID is not available") => {
+                return Err(failed(super::unsent(msg, true)));
+            }
+            Err(e) => return Err(e),
+        };
         let id = id_of(&made).ok_or_else(|| failed("Publish: Meta sent no id."))?;
         // Best effort: the post is up, so a failed lookup only leaves the link out. Bounded, so
         // a slow lookup cannot run past the publish timeout and lose the live post's id.
@@ -1426,6 +1436,58 @@ mod tests {
         m.graph_url = base;
         m.poll_every = Duration::from_millis(20);
         (m, checks)
+    }
+
+    #[tokio::test]
+    async fn media_id_not_available_at_publish_is_unsent_and_retryable() {
+        use axum::{
+            extract::Path,
+            routing::{get, post},
+            Json, Router,
+        };
+        let router = Router::new()
+            .route(
+                "/v1.0/{ig}/media",
+                post(|| async { Json(json!({"id": "101"})) }),
+            )
+            .route(
+                "/v1.0/{ig}/media_publish",
+                post(|| async {
+                    (
+                        axum::http::StatusCode::BAD_REQUEST,
+                        Json(json!({"error": {
+                            "message": "Media ID is not available",
+                            "type": "OAuthException",
+                            "code": 100
+                        }})),
+                    )
+                }),
+            )
+            .route(
+                "/v1.0/{id}",
+                get(|Path(_id): Path<String>| async { Json(json!({"status_code": "FINISHED"})) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        crate::http::task::spawn(async move { axum::serve(listener, router).await });
+        let mut m = Meta::new(None, "v1.0").unwrap();
+        m.graph_url = base;
+        m.poll_every = Duration::from_millis(20);
+        let items = [Item {
+            url: "https://x.test/a.jpg",
+            video: false,
+            alt: "",
+        }];
+        let err = m
+            .publish_instagram("1", "tok", "hi", &items, None)
+            .await
+            .unwrap_err();
+        let PostError::Failed(msg) = err else {
+            panic!("expected Failed");
+        };
+        assert!(msg.contains("Media ID is not available"), "{msg}");
+        assert!(msg.contains(crate::services::connectors::UNSENT), "{msg}");
+        assert!(crate::services::publish::retry_safe(&msg), "{msg}");
     }
 
     #[tokio::test]
