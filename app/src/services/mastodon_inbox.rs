@@ -83,7 +83,7 @@ fn time(v: &Value) -> Option<DateTime<FixedOffset>> {
 }
 
 /// The account's server and its id there (`external_id` is `<id>@<server>`).
-fn place(account: &SocialAccount) -> Option<(&str, &str)> {
+pub(crate) fn place(account: &SocialAccount) -> Option<(&str, &str)> {
     let host = account.meta["host"].as_str()?;
     let (id, _) = account.external_id.split_once('@')?;
     Some((host, id))
@@ -91,7 +91,7 @@ fn place(account: &SocialAccount) -> Option<(&str, &str)> {
 
 /// A status's HTML as text: a paragraph and a line break keep their lines, every other tag goes
 /// (a shortened link's hidden parts are plain text between tags, so the whole address stays).
-fn plain(html: &str) -> String {
+pub(crate) fn plain(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
     while let Some(open) = rest.find('<') {

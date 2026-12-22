@@ -4478,6 +4478,7 @@ mod teams {
                 .route("/clip.mp4", get(|| async { mp4_file() }))
                 .route("/xrpc/com.atproto.repo.createRecord", post(create_record))
                 .route("/xrpc/com.atproto.repo.deleteRecord", post(delete_record))
+                .route("/xrpc/com.atproto.repo.listRecords", get(list_records))
                 .route(
                     "/xrpc/app.bsky.notification.listNotifications",
                     get(list_notifications),
@@ -5067,6 +5068,22 @@ mod teams {
             (
                 axum::http::StatusCode::OK,
                 Json(json!({"uri": uri, "cid": "bafycid"})),
+            )
+        }
+
+        /// The posts `listRecords` gives, newest first, whatever the account.
+        static LISTED: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
+
+        async fn list_records(
+            headers: axum::http::HeaderMap,
+        ) -> (axum::http::StatusCode, Json<Value>) {
+            if !authorized(&headers) {
+                return (axum::http::StatusCode::UNAUTHORIZED, Json(json!({})));
+            }
+            let records = LISTED.lock().unwrap().clone();
+            (
+                axum::http::StatusCode::OK,
+                Json(json!({"records": records})),
             )
         }
 
@@ -12282,6 +12299,77 @@ mod teams {
                     assert_eq!(p["status"], "published", "{p}");
                     assert_eq!(p["targets"][0]["retried"], true);
                     assert_eq!(p["targets"][0]["error"], Value::Null);
+                }
+
+                /// A Bluesky post that "may have posted" is settled by looking at the account: found
+                /// there it is published, and once nothing is there Retry is offered.
+                #[tokio::test]
+                #[serial]
+                async fn an_unknown_bluesky_post_is_settled_by_looking_at_the_account() {
+                    use app::{jobs::unknown_outcome, services::publish};
+                    let (s, db, state) = on_mock().await;
+                    let (cookie, team_id, _) = owner_with_account(&s, &db).await;
+                    let set = default_set(&db, &team_id).await.to_string();
+                    let unknown = "Publish: Bluesky could not be reached. It may have posted, check the account.";
+                    let mut ids = Vec::new();
+                    for body in ["went out _so_", "never went _so_"] {
+                        let id =
+                            id_of(&create(&s, &cookie, input(&set, body, Some(&past()))).await);
+                        exec(
+                            &db,
+                            format!(
+                                "UPDATE posts SET status = 'failed', scheduled_at = \
+                                 now() - interval '20 minutes' WHERE id = '{id}'; "
+                            ),
+                        )
+                        .await;
+                        exec(
+                            &db,
+                            format!(
+                                "INSERT INTO post_targets (id, post_id, social_account_id, status, \
+                                 error, updated_at) SELECT gen_random_uuid(), '{id}', id, 'failed', \
+                                 '{unknown}', now() - interval '15 minutes' FROM social_accounts \
+                                 WHERE team_id = '{team_id}'"
+                            ),
+                        )
+                        .await;
+                        ids.push(id);
+                    }
+                    // The record key holds when the PDS took the post: 18 minutes ago.
+                    let key = |minutes: i64| {
+                        let at = (Utc::now() - Duration::minutes(minutes)).timestamp_micros();
+                        let n = (at as u64) << 10;
+                        (0..13)
+                            .rev()
+                            .map(|i| {
+                                let d = (n >> (5 * i)) & 31;
+                                b"234567abcdefghijklmnopqrstuvwxyz"[d as usize] as char
+                            })
+                            .collect::<String>()
+                    };
+                    let record = |minutes: i64, text: &str| {
+                        json!({"uri": format!("at://did:plc:x/app.bsky.feed.post/{}", key(minutes)),
+                            "cid": "bafyfound", "value": {"text": text}})
+                    };
+                    let found = record(18, "went out _so_");
+                    // Older than the attempt, so not the second post, though the text is the same.
+                    *LISTED.lock().unwrap() = vec![found.clone(), record(60, "never went _so_")];
+                    unknown_outcome::tick(&state).await.unwrap();
+                    let p = get_post(&s, &cookie, &ids[0]).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    assert_eq!(p["targets"][0]["error"], Value::Null);
+                    let link = p["targets"][0]["remote_url"].as_str().unwrap();
+                    assert!(link.starts_with("https://bsky.app/profile/"), "{link}");
+                    // Another post in the window: the second is left to its owner.
+                    let p = get_post(&s, &cookie, &ids[1]).await;
+                    assert_eq!(p["targets"][0]["error"], unknown);
+                    LISTED.lock().unwrap().remove(0);
+                    unknown_outcome::tick(&state).await.unwrap();
+                    let p = get_post(&s, &cookie, &ids[1]).await;
+                    let why = p["targets"][0]["error"].as_str().unwrap();
+                    assert_eq!(why, unknown_outcome::not_posted("Bluesky"));
+                    assert!(!publish::outcome_unknown(Some(why)));
+                    LISTED.lock().unwrap().clear();
                 }
 
                 /// A store or a media host that fails for a moment sent nothing, so the target
@@ -23736,6 +23824,55 @@ mod teams {
                     assert!(STATUSES.lock().unwrap()[statuses..]
                         .iter()
                         .all(|(_, b)| b["status"] != "Longer than ten"));
+                }
+
+                /// A Mastodon post that "may have posted" is settled by looking at the account.
+                #[tokio::test]
+                #[serial]
+                async fn an_unknown_mastodon_post_is_settled_by_looking_at_the_account() {
+                    use app::jobs::unknown_outcome;
+                    let (s, db, state, _, cookie, team_id, set) = team().await;
+                    let mut ids = Vec::new();
+                    for body in ["it went out _mo_", "it never went _mo_"] {
+                        let id = id_of(&create(&s, &cookie, toot(&set, body)).await);
+                        for sql in [
+                            format!(
+                                "UPDATE posts SET status = 'failed', scheduled_at = \
+                                 now() - interval '20 minutes' WHERE id = '{id}'"
+                            ),
+                            format!(
+                                "INSERT INTO post_targets (id, post_id, social_account_id, status, \
+                                 error, updated_at) SELECT gen_random_uuid(), '{id}', id, 'failed', \
+                                 'Timed out; it may have posted, check the account.', \
+                                 now() - interval '15 minutes' FROM social_accounts \
+                                 WHERE team_id = '{team_id}'"
+                            ),
+                        ] {
+                            app::database::ConnectionTrait::execute_unprepared(&db, &sql)
+                                .await
+                                .unwrap();
+                        }
+                        ids.push(id);
+                    }
+                    let at = (Utc::now() - Duration::minutes(18)).to_rfc3339();
+                    *OWN.lock().unwrap() = vec![json!({"id": "777", "created_at": at,
+                        "url": "https://mastodon.test/@ann/777", "visibility": "public",
+                        "content": "<p>it went out _mo_</p>"})];
+                    unknown_outcome::tick(&state).await.unwrap();
+                    let p = get_post(&s, &cookie, &ids[0]).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    assert_eq!(
+                        p["targets"][0]["remote_url"],
+                        "https://mastodon.test/@ann/777"
+                    );
+                    OWN.lock().unwrap().clear();
+                    unknown_outcome::tick(&state).await.unwrap();
+                    let p = get_post(&s, &cookie, &ids[1]).await;
+                    assert_eq!(p["status"], "failed", "{p}");
+                    assert_eq!(
+                        p["targets"][0]["error"],
+                        unknown_outcome::not_posted("Mastodon")
+                    );
                 }
 
                 #[tokio::test]

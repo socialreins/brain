@@ -1,31 +1,40 @@
-//! Settles a Threads post whose outcome is unknown ("may have posted": a deploy or crash cut it
-//! off, or it timed out) by looking at the account. Threads lists the account's own posts by
-//! time, so a post made between the attempt's start (the post's planned time) and the moment it
+//! Settles a Threads, Bluesky or Mastodon post whose outcome is unknown ("may have posted": a
+//! deploy or crash cut it off, it timed out, or the call got no answer) by looking at the
+//! account. Each lists the account's own posts by time (`posts`), so a post made between the attempt's start (the post's planned time) and the moment it
 //! was called failed is the attempt's, if any:
 //! - one with the same text: it went out, so the target is published with its link;
 //! - none at all: it did not go out, so the target fails as retryable (nothing is resent here);
 //! - anything else (other posts, a post with no text, a full page, a failed call): left as it is
 //!   for the owner, and looked at again next round.
 //!
-//! shortcut: Threads only; Bluesky, Facebook and Instagram could be listed the same way. A post
+//! shortcut: Facebook and Instagram could be listed the same way. A post
 //! left as it is is looked at every round for `WITHIN_DAYS`, a few cheap calls per account.
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement};
 use chrono::{DateTime, FixedOffset};
-use serde_json::Value;
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::{models::SocialAccount, state::AppState};
 
-use crate::services::inbox;
+use crate::services::{connectors::bluesky, inbox, mastodon_inbox};
 
 use crate::services::post_events;
 
 use crate::services::publish;
 
-/// What a target fails with once Threads shows nothing went out. It holds none of
+/// What a target fails with once `network` shows nothing went out. It holds none of
 /// `publish::MAY_HAVE_POSTED`, so Retry is offered.
-pub const NOT_POSTED: &str = "Did not go out: publishing stopped midway, and SocialReins checked \
-                              Threads and found no post from the account at that time.";
+pub fn not_posted(network: &str) -> String {
+    format!(
+        "Did not go out: publishing stopped midway, and SocialReins checked {network} and found \
+         no post from the account at that time."
+    )
+}
+
+/// A failure this fresh is left for the next round: the platform may still be taking the post.
+const SETTLE_SECONDS: i32 = 120;
+/// Fewer statuses than this is all a Mastodon account has: no server's page is shorter.
+const SHORT_PAGE: usize = 20;
 /// Unknown outcomes this old are left to the owner.
 const WITHIN_DAYS: i32 = 7;
 /// Room for clocks: a post's planned time and Threads' timestamps.
@@ -80,6 +89,69 @@ fn time(v: &Value) -> Option<DateTime<FixedOffset>> {
         .ok()
 }
 
+/// The account's own posts in `window`, as Threads lists them (`data` of `id`, `text`,
+/// `permalink`, `timestamp`, and Bluesky's `cid`); `None` when they could not be read, or not for
+/// sure back to the start of the window.
+async fn posts(app: &AppState, acc: &SocialAccount, window: (i64, i64)) -> Option<Value> {
+    let token = inbox::secret(app, acc)?;
+    let failed =
+        |e: String| tracing::warn!(error = %e, account = %acc.id, "unknown outcome check failed");
+    let at = |unix: i64| DateTime::from_timestamp(unix, 0).map(|t| t.to_rfc3339());
+    match acc.provider.as_str() {
+        "threads" => app
+            .connectors
+            .threads
+            .posts_between(&acc.external_id, &token, window)
+            .await
+            .map_err(|e| failed(format!("{e:?}")))
+            .ok(),
+        "bluesky" => {
+            let creds = publish::creds(acc, &token);
+            let own = app.connectors.bluesky.posts_since(&creds, window.0).await;
+            let own = own.map_err(|e| failed(format!("{e:?}"))).ok()??;
+            let data: Vec<Value> = own
+                .iter()
+                .filter(|p| p.at <= window.1)
+                .map(|p| {
+                    json!({"id": p.uri, "cid": p.cid, "text": p.text, "timestamp": at(p.at),
+                        "permalink": bluesky::post_url(&p.uri)})
+                })
+                .collect();
+            Some(json!({ "data": data }))
+        }
+        "mastodon" => {
+            let (host, me) = mastodon_inbox::place(acc)?;
+            let own = app.connectors.mastodon.statuses(host, &token, me).await;
+            let own = own.map_err(|e| failed(format!("{e:?}"))).ok()?;
+            statuses_in(&own, window)
+        }
+        _ => None,
+    }
+}
+
+/// Mastodon's newest statuses as `posts` gives them, those in `window` only; `None` when they do
+/// not reach back to its start.
+fn statuses_in(own: &[Value], window: (i64, i64)) -> Option<Value> {
+    let made: Vec<i64> = own
+        .iter()
+        .map(|s| time(&s["created_at"]).map(|t| t.timestamp()))
+        .collect::<Option<_>>()?;
+    if own.len() >= SHORT_PAGE && made.last().is_none_or(|oldest| *oldest >= window.0) {
+        return None;
+    }
+    let data: Vec<Value> = own
+        .iter()
+        .zip(made)
+        .filter(|(_, at)| (window.0..=window.1).contains(at))
+        .map(|(s, _)| {
+            let link = s["url"].as_str().filter(|u| u.starts_with("https://"));
+            json!({"id": s["id"], "timestamp": s["created_at"], "permalink": link,
+                "text": mastodon_inbox::plain(s["content"].as_str().unwrap_or_default())})
+        })
+        .collect();
+    Some(json!({ "data": data }))
+}
+
 /// One round: (published, not posted) targets settled.
 pub async fn tick(app: &AppState) -> Result<(u64, u64), DbErr> {
     app.within(tick_in_scope(app)).await
@@ -94,12 +166,17 @@ async fn tick_in_scope(app: &AppState) -> Result<(u64, u64), DbErr> {
              extract(epoch FROM COALESCE(p.scheduled_at, p.created_at))::bigint AS since, \
              extract(epoch FROM t.updated_at)::bigint AS until \
              FROM post_targets t JOIN posts p ON p.id = t.post_id \
-             WHERE p.platform = 'threads' AND t.status = 'failed' AND t.remote_id IS NULL \
+             WHERE p.platform IN ('threads', 'bluesky', 'mastodon') AND t.status = 'failed' AND t.remote_id IS NULL \
              AND t.parts = '[]'::jsonb AND jsonb_array_length(p.thread) = 0 \
              AND t.social_account_id IS NOT NULL AND t.error LIKE '%may have posted%' \
              AND t.updated_at > now() - make_interval(days => $1) \
+             AND t.updated_at < now() - make_interval(secs => $3) \
              ORDER BY t.updated_at DESC LIMIT $2",
-            vec![WITHIN_DAYS.into(), BATCH.into()],
+            vec![
+                WITHIN_DAYS.into(),
+                BATCH.into(),
+                f64::from(SETTLE_SECONDS).into(),
+            ],
         ))
         .await?;
     let (mut up, mut down) = (0, 0);
@@ -121,31 +198,25 @@ async fn tick_in_scope(app: &AppState) -> Result<(u64, u64), DbErr> {
         else {
             continue;
         };
-        let Some(token) = inbox::secret(app, &acc) else {
-            continue;
+        let network = match acc.provider.as_str() {
+            "bluesky" => "Bluesky",
+            "mastodon" => "Mastodon",
+            _ => "Threads",
         };
-        let posts = match app
-            .connectors
-            .threads
-            .posts_between(&acc.external_id, &token, window)
-            .await
-        {
-            Ok(p) => p,
-            Err(e) => {
-                tracing::warn!(error = ?e, target = %id, "threads unknown outcome check failed");
-                continue;
-            }
+        let Some(posts) = posts(app, &acc, window).await else {
+            continue;
         };
         let changed = match judge(&posts, &body, window) {
             Found::Posted(remote, url) => {
-                let at = posts["data"]
+                let made = posts["data"]
                     .as_array()
-                    .and_then(|l| l.iter().find(|p| p["id"] == remote.as_str()))
-                    .and_then(|p| time(&p["timestamp"]));
+                    .and_then(|l| l.iter().find(|p| p["id"] == remote.as_str()));
+                let at = made.and_then(|p| time(&p["timestamp"]));
+                let cid = made.and_then(|p| p["cid"].as_str()).map(str::to_owned);
                 let n = update(
                     app,
                     "UPDATE post_targets SET status = 'published', remote_id = $3, \
-                     remote_url = $4, error = NULL, published_at = COALESCE($5, now()), \
+                     remote_url = $4, remote_cid = COALESCE($6, remote_cid), error = NULL, published_at = COALESCE($5, now()), \
                      comment_status = CASE WHEN EXISTS (SELECT 1 FROM posts WHERE \
                        id = post_targets.post_id AND first_comment IS NOT NULL) THEN 'failed' END, \
                      comment_error = CASE WHEN EXISTS (SELECT 1 FROM posts WHERE \
@@ -153,27 +224,33 @@ async fn tick_in_scope(app: &AppState) -> Result<(u64, u64), DbErr> {
                        THEN 'Not posted: publishing stopped before the first comment went out.' END, \
                      updated_at = now() WHERE id = $1 AND status = 'failed' AND error = $2 \
                      AND remote_id IS NULL",
-                    vec![id.into(), error.into(), remote.into(), url.into(), at.into()],
+                    vec![id.into(), error.into(), remote.into(), url.into(), at.into(), cid.into()],
                 )
                 .await?;
                 if n {
                     up += 1;
-                    post_events::note_target(&app.db, id, "published", Some("Found on Threads"))
-                        .await;
+                    post_events::note_target(
+                        &app.db,
+                        id,
+                        "published",
+                        Some(&format!("Found on {network}")),
+                    )
+                    .await;
                 }
                 n
             }
             Found::NotPosted => {
+                let why = not_posted(network);
                 let n = update(
                     app,
                     "UPDATE post_targets SET error = $3, updated_at = now() \
                      WHERE id = $1 AND status = 'failed' AND error = $2 AND remote_id IS NULL",
-                    vec![id.into(), error.into(), NOT_POSTED.into()],
+                    vec![id.into(), error.into(), why.clone().into()],
                 )
                 .await?;
                 if n {
                     down += 1;
-                    post_events::note_target(&app.db, id, "failed", Some(NOT_POSTED)).await;
+                    post_events::note_target(&app.db, id, "failed", Some(&why)).await;
                 }
                 n
             }
@@ -198,12 +275,38 @@ async fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     const W: (i64, i64) = (1_000_000, 1_000_600);
     // 1_000_300 is 1970-01-12T13:51:40Z.
     fn post(id: &str, text: &str, at: &str) -> Value {
         json!({"id": id, "text": text, "timestamp": at, "permalink": format!("https://t/{id}")})
+    }
+
+    #[test]
+    fn statuses_count_only_when_they_reach_back_to_the_window() {
+        let status = |id: &str, at: &str| {
+            json!({"id": id, "created_at": at, "url": format!("https://m.test/@a/{id}"),
+                "content": "<p>hi <a href=\"https://x.test/\"><span class=\"invisible\">https://</span>\
+                    <span>x.test/</span></a></p>"})
+        };
+        let (inside, before) = ("1970-01-12T13:51:40.000Z", "1970-01-12T13:00:00.000Z");
+        let got = statuses_in(&[status("1", inside), status("0", before)], W).unwrap();
+        assert_eq!(
+            judge(&got, "hi https://x.test/", W),
+            Found::Posted("1".into(), Some("https://m.test/@a/1".into()))
+        );
+        assert_eq!(
+            statuses_in(&[status("0", before)], W).map(|p| judge(&p, "hi", W)),
+            Some(Found::NotPosted)
+        );
+        assert!(statuses_in(&[], W).is_some());
+        // A full page of newer statuses says nothing about the window; one that reaches past
+        // its start does.
+        let mut page = vec![status("9", "1970-01-13T00:00:00.000Z"); 40];
+        assert!(statuses_in(&page, W).is_none());
+        page.push(status("0", before));
+        assert!(statuses_in(&page, W).is_some());
+        assert!(statuses_in(&[json!({"id": "1"})], W).is_none());
     }
 
     #[test]

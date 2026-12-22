@@ -1466,7 +1466,7 @@ async fn a_cut_off_post_is_settled_by_looking_at_the_account() {
     for &(_, t) in &rows[1..] {
         let r = read(t).await;
         assert_eq!(r.0.as_deref(), Some("failed"));
-        assert_eq!(r.3.as_deref(), Some(unknown_outcome::NOT_POSTED));
+        assert_eq!(r.3, Some(unknown_outcome::not_posted("Threads")));
         assert!(!app::services::publish::outcome_unknown(r.3.as_deref()));
         assert_eq!(r.4.as_deref(), Some("failed"));
     }

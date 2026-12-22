@@ -1508,6 +1508,52 @@ impl Bluesky {
         Err(InboxError::Reconnect)
     }
 
+    /// The posts and replies in the account's own repo made at or after unix time `since`, newest
+    /// first, as `(uri, cid, text, made at)`; `None` when that cannot be told for sure (more than
+    /// `SINCE_PAGES` pages, or a record key that holds no time). The time is the one in the
+    /// record key, which the PDS gives: `createdAt` is whatever the app that posted wrote.
+    pub async fn posts_since(
+        &self,
+        c: &Creds<'_>,
+        since: i64,
+    ) -> Result<Option<Vec<OwnPost>>, InboxError> {
+        let (mut out, mut cursor) = (Vec::new(), None::<String>);
+        for _ in 0..SINCE_PAGES {
+            let mut query = vec![
+                ("repo", c.did),
+                ("collection", POST_COLLECTION),
+                ("limit", "100"),
+            ];
+            query.extend(cursor.as_deref().map(|at| ("cursor", at)));
+            let page = self
+                .xrpc(c, "com.atproto.repo.listRecords", &query, None)
+                .await?;
+            let Some(records) = page["records"].as_array() else {
+                return Ok(None);
+            };
+            for r in records {
+                let uri = r["uri"].as_str().unwrap_or_default();
+                let Some(at) = post_key(uri).and_then(|(_, key)| key_time(key)) else {
+                    return Ok(None);
+                };
+                if at < since {
+                    return Ok(Some(out));
+                }
+                out.push(OwnPost {
+                    uri: uri.to_owned(),
+                    cid: r["cid"].as_str().unwrap_or_default().to_owned(),
+                    text: r["value"]["text"].as_str().unwrap_or_default().to_owned(),
+                    at,
+                });
+            }
+            cursor = page["cursor"].as_str().map(str::to_owned);
+            if cursor.is_none() || records.is_empty() {
+                return Ok(Some(out));
+            }
+        }
+        Ok(None)
+    }
+
     /// The posts `uris` (at most 25, `app.bsky.feed.getPosts`) with their counts, as the account
     /// sees them. A post that is gone is left out.
     pub async fn posts(&self, c: &Creds<'_>, uris: &[&str]) -> Result<Vec<Value>, InboxError> {
@@ -2210,6 +2256,33 @@ pub fn post_record_with(
     record
 }
 
+/// Pages of 100 `posts_since` reads at most.
+const SINCE_PAGES: usize = 5;
+
+/// A post in the account's own repo (`posts_since`).
+pub struct OwnPost {
+    pub uri: String,
+    pub cid: String,
+    pub text: String,
+    /// When the PDS took it, in unix seconds.
+    pub at: i64,
+}
+
+/// The unix time in a record key the PDS made: 13 characters of sortable base 32, the
+/// microseconds above 10 bits of clock id. `None` for any other key.
+fn key_time(key: &str) -> Option<i64> {
+    const DIGITS: &[u8] = b"234567abcdefghijklmnopqrstuvwxyz";
+    if key.len() != 13 {
+        return None;
+    }
+    let mut n: u64 = 0;
+    for b in key.bytes() {
+        let digit = DIGITS.iter().position(|d| *d == b)? as u64;
+        n = n.checked_mul(32)?.checked_add(digit)?;
+    }
+    i64::try_from((n >> 10) / 1_000_000).ok()
+}
+
 /// A post's `(at:// uri, cid)`.
 pub type Ref<'a> = (&'a str, &'a str);
 
@@ -2300,6 +2373,16 @@ mod tests {
             "at://did:plc:a b/app.bsky.feed.post/3k",
         ] {
             assert_eq!(post_url(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_record_key_holds_its_time() {
+        // A post of 2023-07-01 or so on the real network, and keys that hold no time.
+        let at = key_time("3jzfcijpj2z2a").unwrap();
+        assert!((1_687_000_000..1_690_000_000).contains(&at), "{at}");
+        for bad in ["self", "", "3jzfcijpj2z2", "3jzfcijpj2z21", "zzzzzzzzzzzzz"] {
+            assert_eq!(key_time(bad), None, "{bad}");
         }
     }
 
