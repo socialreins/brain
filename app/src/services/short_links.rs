@@ -163,28 +163,32 @@ pub async fn codes(
             wanted.push(url);
         }
     }
-    let mut known = HashMap::new();
     if wanted.is_empty() {
-        return Ok(known);
+        return Ok(HashMap::new());
     }
-    let rows = db
-        .query_all_raw(sql(
-            "SELECT url, code FROM short_links WHERE post_id = $1",
-            vec![post.id.into()],
-        ))
-        .await?;
-    for r in rows {
-        known.insert(
-            r.try_get::<String>("", "url")?,
-            r.try_get::<String>("", "code")?,
-        );
-    }
+    let mut known = known(db, post.id).await?;
     wanted.retain(|url| !known.contains_key(url));
     for url in wanted {
         let code = mint(db, post, &url).await?;
         known.insert(url, code);
     }
     Ok(known)
+}
+
+/// The codes `post` already has, by link. Makes none.
+pub async fn known(
+    db: &impl ConnectionTrait,
+    post: Uuid,
+) -> Result<HashMap<String, String>, DbErr> {
+    let rows = db
+        .query_all_raw(sql(
+            "SELECT url, code FROM short_links WHERE post_id = $1",
+            vec![post.into()],
+        ))
+        .await?;
+    rows.iter()
+        .map(|r| Ok((r.try_get("", "url")?, r.try_get("", "code")?)))
+        .collect()
 }
 
 /// The code of `url` for `post`, made now unless another target of the post made it a moment

@@ -3537,6 +3537,21 @@ async fn publish_claimed(
     }
 }
 
+/// The post's text as publishing sent it: its links tagged and shortened as the post says
+/// (`publish_claimed`), with the codes it already has. Makes no code, so a link that never got
+/// one stays as written.
+pub async fn sent_body(app: &AppState, post: &Post) -> Result<String, DbErr> {
+    let tags = utm_tags(app, post).await?;
+    let base = (post.short_links == Some(true)).then_some(app.site.short_link_base.as_str());
+    let planned =
+        crate::services::short_links::body(&post.platform, &post.body, tags.as_ref(), base);
+    let codes = match base {
+        Some(_) => crate::services::short_links::known(&app.db, post.id).await?,
+        None => HashMap::new(),
+    };
+    Ok(planned.sent(base.unwrap_or_default(), &codes))
+}
+
 /// The UTM tags this post's links get on its network (`crate::services::utm`), or `None` for none. The
 /// list's name is read only when the tags are on and no template names a campaign.
 async fn utm_tags(

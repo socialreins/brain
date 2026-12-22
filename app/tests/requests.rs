@@ -12372,6 +12372,80 @@ mod teams {
                     LISTED.lock().unwrap().clear();
                 }
 
+                /// A post whose links went out tagged and shortened is found by the text that was
+                /// sent, not the one that is stored, and looking for it makes no code.
+                #[tokio::test]
+                #[serial]
+                async fn an_unknown_post_is_found_by_the_links_it_went_out_with() {
+                    use app::jobs::unknown_outcome;
+                    let (s, db, state) = on_mock().await;
+                    let (cookie, team_id, _) = owner_with_account(&s, &db).await;
+                    let set = default_set(&db, &team_id).await.to_string();
+                    let tagged = "https://example.com/a?utm_source=bluesky&utm_medium=social&utm_campaign=may";
+                    let unknown = "Timed out; it may have posted, check the account.";
+                    for short in [false, true] {
+                        let mut post = input(&set, "see https://example.com/a now", Some(&past()));
+                        post["utm"] = json!({"on": true, "campaign": "may"});
+                        post["short_links"] = json!(short);
+                        let id = id_of(&create(&s, &cookie, post).await);
+                        exec(
+                            &db,
+                            format!(
+                                "UPDATE posts SET status = 'failed', scheduled_at = \
+                                 now() - interval '20 minutes' WHERE id = '{id}'"
+                            ),
+                        )
+                        .await;
+                        exec(
+                            &db,
+                            format!(
+                                "INSERT INTO post_targets (id, post_id, social_account_id, status, \
+                                 error, updated_at) SELECT gen_random_uuid(), '{id}', id, 'failed', \
+                                 '{unknown}', now() - interval '15 minutes' FROM social_accounts \
+                                 WHERE team_id = '{team_id}'"
+                            ),
+                        )
+                        .await;
+                        let link = if short {
+                            format!("{}/l/AbcdEfg", state.site.short_link_base)
+                        } else {
+                            tagged.to_owned()
+                        };
+                        let n =
+                            ((Utc::now() - Duration::minutes(18)).timestamp_micros() as u64) << 10;
+                        let key: String = (0..13)
+                            .rev()
+                            .map(|i| {
+                                let d = (n >> (5 * i)) & 31;
+                                b"234567abcdefghijklmnopqrstuvwxyz"[d as usize] as char
+                            })
+                            .collect();
+                        *LISTED.lock().unwrap() = vec![json!({
+                            "uri": format!("at://did:plc:x/app.bsky.feed.post/{key}"),
+                            "cid": "bafyfound", "value": {"text": format!("see {link} now")}})];
+                        if short {
+                            // No code yet: nothing matches, and none is made by looking.
+                            unknown_outcome::tick(&state).await.unwrap();
+                            let p = get_post(&s, &cookie, &id).await;
+                            assert_eq!(p["targets"][0]["error"], unknown);
+                            // Fails if the look made a code: one row per post and link.
+                            exec(
+                                &db,
+                                format!(
+                                    "INSERT INTO short_links (id, code, team_id, post_id, platform, \
+                                     url) VALUES (gen_random_uuid(), 'AbcdEfg', '{team_id}', \
+                                     '{id}', 'bluesky', '{tagged}')"
+                                ),
+                            )
+                            .await;
+                        }
+                        unknown_outcome::tick(&state).await.unwrap();
+                        let p = get_post(&s, &cookie, &id).await;
+                        assert_eq!(p["status"], "published", "short links {short}: {p}");
+                    }
+                    LISTED.lock().unwrap().clear();
+                }
+
                 /// A store or a media host that fails for a moment sent nothing, so the target
                 /// goes out again by itself, once.
                 #[tokio::test]

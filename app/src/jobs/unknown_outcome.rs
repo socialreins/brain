@@ -3,7 +3,7 @@
 //! looking at the account. Each lists the account's own posts by time (`posts`), so a post made
 //! between the attempt's start (the post's planned time) and the moment it was called failed is
 //! the attempt's, if any:
-//! - one with the same text: it went out, so the target is published with its link;
+//! - one with the text that was sent (links tagged and shortened, `publish::sent_body`): it went out, so the target is published with its link;
 //! - none at all: it did not go out, so the target fails as retryable (nothing is resent here);
 //! - anything else (other posts, a post with no text, a full page, a failed call): left as it is
 //!   for the owner, and looked at again next round.
@@ -17,7 +17,10 @@ use chrono::{DateTime, FixedOffset};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::{models::SocialAccount, state::AppState};
+use crate::{
+    models::{Post, SocialAccount},
+    state::AppState,
+};
 
 use crate::services::{connectors::bluesky, inbox, mastodon_inbox};
 
@@ -249,7 +252,7 @@ async fn tick_in_scope(app: &AppState) -> Result<(u64, u64), DbErr> {
         .db
         .query_all_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
-            "SELECT t.id, t.post_id, t.social_account_id, t.error, p.body, p.media, p.instagram, \
+            "SELECT t.id, t.post_id, t.social_account_id, t.error, p.media, p.instagram, \
              extract(epoch FROM COALESCE(p.scheduled_at, p.created_at))::bigint AS since, \
              extract(epoch FROM t.updated_at)::bigint AS until \
              FROM post_targets t JOIN posts p ON p.id = t.post_id \
@@ -274,7 +277,7 @@ async fn tick_in_scope(app: &AppState) -> Result<(u64, u64), DbErr> {
             row.try_get("", "post_id")?,
             row.try_get("", "social_account_id")?,
         );
-        let (error, body): (String, String) = (row.try_get("", "error")?, row.try_get("", "body")?);
+        let error: String = row.try_get("", "error")?;
         let media: Value = row.try_get("", "media")?;
         let instagram: Option<Value> = row.try_get("", "instagram")?;
         if !publish::outcome_unknown(Some(&error)) {
@@ -288,6 +291,10 @@ async fn tick_in_scope(app: &AppState) -> Result<(u64, u64), DbErr> {
         else {
             continue;
         };
+        let Some(sent) = Post::find(post).await.map_err(crate::models::db_err)? else {
+            continue;
+        };
+        let body = publish::sent_body(app, &sent).await?;
         let network = match acc.provider.as_str() {
             "bluesky" => "Bluesky",
             "mastodon" => "Mastodon",
