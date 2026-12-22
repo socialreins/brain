@@ -1,4 +1,4 @@
-//! A Threads, Bluesky or Mastodon post cut off midway: look at the account and settle it (`unknown_outcome`).
+//! A post cut off midway: look at the account and settle it (`unknown_outcome`).
 use std::time::Duration;
 
 use crate::state::AppState;

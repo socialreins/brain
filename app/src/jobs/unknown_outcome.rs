@@ -1,14 +1,17 @@
-//! Settles a Threads, Bluesky or Mastodon post whose outcome is unknown ("may have posted": a
-//! deploy or crash cut it off, it timed out, or the call got no answer) by looking at the
-//! account. Each lists the account's own posts by time (`posts`), so a post made between the attempt's start (the post's planned time) and the moment it
-//! was called failed is the attempt's, if any:
+//! Settles a Threads, Bluesky, Mastodon, Facebook or Instagram post whose outcome is unknown
+//! ("may have posted": a deploy or crash cut it off, it timed out, or the call got no answer) by
+//! looking at the account. Each lists the account's own posts by time (`posts`), so a post made
+//! between the attempt's start (the post's planned time) and the moment it was called failed is
+//! the attempt's, if any:
 //! - one with the same text: it went out, so the target is published with its link;
 //! - none at all: it did not go out, so the target fails as retryable (nothing is resent here);
 //! - anything else (other posts, a post with no text, a full page, a failed call): left as it is
 //!   for the owner, and looked at again next round.
 //!
-//! shortcut: Facebook and Instagram could be listed the same way. A post
-//! left as it is is looked at every round for `WITHIN_DAYS`, a few cheap calls per account.
+//! A Facebook Reel and an Instagram trial reel may be up without being listed, so an empty list
+//! says nothing about them (`may_be_unlisted`): they are only ever found, never called unsent.
+//!
+//! A post left as it is is looked at every round for `WITHIN_DAYS`, a few cheap calls per account.
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement};
 use chrono::{DateTime, FixedOffset};
 use serde_json::{json, Value};
@@ -125,7 +128,91 @@ async fn posts(app: &AppState, acc: &SocialAccount, window: (i64, i64)) -> Optio
             let own = own.map_err(|e| failed(format!("{e:?}"))).ok()?;
             statuses_in(&own, window)
         }
+        "facebook" => {
+            let (since, until) = (window.0.to_string(), window.1.to_string());
+            let q = [
+                ("fields", "id,message,created_time,permalink_url,from{id}"),
+                ("since", since.as_str()),
+                ("until", until.as_str()),
+                ("limit", "50"),
+            ];
+            let path = format!("{}/feed", acc.external_id);
+            let got = app.connectors.meta.history(&token, &path, &q).await;
+            page_posts(
+                &got.map_err(|e| failed(format!("{e:?}"))).ok()?,
+                &acc.external_id,
+            )
+        }
+        "instagram" => {
+            let (since, until) = (window.0.to_string(), window.1.to_string());
+            let q = [
+                ("fields", "id,caption,timestamp,permalink"),
+                ("since", since.as_str()),
+                ("until", until.as_str()),
+                ("limit", "50"),
+            ];
+            let path = format!("{}/media", acc.external_id);
+            let got = app.connectors.meta.history(&token, &path, &q).await;
+            instagram_media(&got.map_err(|e| failed(format!("{e:?}"))).ok()?)
+        }
         _ => None,
+    }
+}
+
+/// A link the network gave, when it is one to show.
+fn https(v: &Value) -> Option<&str> {
+    v.as_str().filter(|u| u.starts_with("https://"))
+}
+
+/// A Page's feed as `posts` gives it, without what visitors wrote there; `None` when the page of
+/// posts is full (it may not reach back to the window) or a post has no time.
+fn page_posts(got: &Value, page: &str) -> Option<Value> {
+    let list = got["data"].as_array().filter(|l| l.len() < 50)?;
+    let mut data = Vec::new();
+    for p in list {
+        time(&p["created_time"])?;
+        if p["from"]["id"].as_str().is_some_and(|from| from != page) {
+            continue;
+        }
+        data.push(
+            json!({"id": p["id"], "text": p["message"], "timestamp": p["created_time"],
+            "permalink": https(&p["permalink_url"])}),
+        );
+    }
+    Some(json!({ "data": data }))
+}
+
+/// Instagram's media as `posts` gives them; `None` as for `page_posts`.
+fn instagram_media(got: &Value) -> Option<Value> {
+    let list = got["data"].as_array().filter(|l| l.len() < 50)?;
+    let mut data = Vec::new();
+    for m in list {
+        time(&m["timestamp"])?;
+        data.push(
+            json!({"id": m["id"], "text": m["caption"], "timestamp": m["timestamp"],
+            "permalink": https(&m["permalink"])}),
+        );
+    }
+    Some(json!({ "data": data }))
+}
+
+/// Whether the network may hold this post without listing it: Meta lists a Page's Reels apart
+/// from its feed, and does not say whether a trial reel is listed. One file that is not plainly
+/// an image counts as a video.
+fn may_be_unlisted(provider: &str, media: &Value, instagram: Option<&Value>) -> bool {
+    match provider {
+        "facebook" => match media.as_array().map(Vec::as_slice) {
+            Some([one]) => {
+                let url = one.as_str().unwrap_or_default().to_ascii_lowercase();
+                let path = url.split(['?', '#']).next().unwrap_or_default();
+                ![".jpg", ".jpeg", ".png", ".gif"]
+                    .iter()
+                    .any(|e| path.ends_with(e))
+            }
+            _ => false,
+        },
+        "instagram" => instagram.is_some_and(|i| !i["trial_reel"].is_null()),
+        _ => false,
     }
 }
 
@@ -162,11 +249,12 @@ async fn tick_in_scope(app: &AppState) -> Result<(u64, u64), DbErr> {
         .db
         .query_all_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
-            "SELECT t.id, t.post_id, t.social_account_id, t.error, p.body, \
+            "SELECT t.id, t.post_id, t.social_account_id, t.error, p.body, p.media, p.instagram, \
              extract(epoch FROM COALESCE(p.scheduled_at, p.created_at))::bigint AS since, \
              extract(epoch FROM t.updated_at)::bigint AS until \
              FROM post_targets t JOIN posts p ON p.id = t.post_id \
-             WHERE p.platform IN ('threads', 'bluesky', 'mastodon') AND t.status = 'failed' AND t.remote_id IS NULL \
+             WHERE p.platform IN ('threads', 'bluesky', 'mastodon', 'facebook', 'instagram') \
+             AND t.status = 'failed' AND t.remote_id IS NULL \
              AND t.parts = '[]'::jsonb AND jsonb_array_length(p.thread) = 0 \
              AND t.social_account_id IS NOT NULL AND t.error LIKE '%may have posted%' \
              AND t.updated_at > now() - make_interval(days => $1) \
@@ -187,6 +275,8 @@ async fn tick_in_scope(app: &AppState) -> Result<(u64, u64), DbErr> {
             row.try_get("", "social_account_id")?,
         );
         let (error, body): (String, String) = (row.try_get("", "error")?, row.try_get("", "body")?);
+        let media: Value = row.try_get("", "media")?;
+        let instagram: Option<Value> = row.try_get("", "instagram")?;
         if !publish::outcome_unknown(Some(&error)) {
             continue;
         }
@@ -201,6 +291,8 @@ async fn tick_in_scope(app: &AppState) -> Result<(u64, u64), DbErr> {
         let network = match acc.provider.as_str() {
             "bluesky" => "Bluesky",
             "mastodon" => "Mastodon",
+            "facebook" => "Facebook",
+            "instagram" => "Instagram",
             _ => "Threads",
         };
         let Some(posts) = posts(app, &acc, window).await else {
@@ -239,6 +331,7 @@ async fn tick_in_scope(app: &AppState) -> Result<(u64, u64), DbErr> {
                 }
                 n
             }
+            Found::NotPosted if may_be_unlisted(&acc.provider, &media, instagram.as_ref()) => false,
             Found::NotPosted => {
                 let why = not_posted(network);
                 let n = update(
@@ -307,6 +400,50 @@ mod tests {
         page.push(status("0", before));
         assert!(statuses_in(&page, W).is_some());
         assert!(statuses_in(&[json!({"id": "1"})], W).is_none());
+    }
+
+    #[test]
+    fn a_page_lists_its_own_posts_and_a_full_page_says_nothing() {
+        let at = "1970-01-12T13:51:40+0000";
+        let by = |id: &str, from: &str| {
+            json!({"id": id, "message": "hi", "created_time": at, "from": {"id": from},
+                "permalink_url": format!("https://f.test/{id}")})
+        };
+        // A visitor wrote the same words on the Page: not the Page's post.
+        let got = page_posts(&json!({"data": [by("1_2", "7")]}), "1").unwrap();
+        assert_eq!(judge(&got, "hi", W), Found::NotPosted);
+        let got = page_posts(&json!({"data": [by("1_2", "7"), by("1_3", "1")]}), "1").unwrap();
+        let up = Found::Posted("1_3".into(), Some("https://f.test/1_3".into()));
+        assert_eq!(judge(&got, "hi", W), up);
+        // Fifty visitors' posts are a full page, though none counts.
+        assert!(page_posts(&json!({"data": vec![by("1_2", "7"); 50]}), "1").is_none());
+        assert!(page_posts(&json!({"data": [{"id": "1_2"}]}), "1").is_none());
+        assert!(page_posts(&json!({"error": {}}), "1").is_none());
+        assert!(instagram_media(&json!({"data": [{"id": "2"}]})).is_none());
+        assert!(instagram_media(&json!({"error": {}})).is_none());
+    }
+
+    #[test]
+    fn reels_that_may_not_be_listed_are_never_called_unsent() {
+        let one = |url: &str| json!([url]);
+        for (url, unlisted) in [
+            ("https://a.test/x.JPG?v=1", false),
+            ("https://a.test/x.png", false),
+            ("https://a.test/x.mp4", true),
+            ("https://a.test/x", true),
+            ("https://a.test/x?f=.jpg", true),
+        ] {
+            assert_eq!(
+                may_be_unlisted("facebook", &one(url), None),
+                unlisted,
+                "{url}"
+            );
+        }
+        assert!(!may_be_unlisted("facebook", &json!([]), None));
+        let (video, trial) = (one("https://a.test/x.mp4"), json!({"trial_reel": "MANUAL"}));
+        assert!(!may_be_unlisted("instagram", &video, None));
+        assert!(may_be_unlisted("instagram", &video, Some(&trial)));
+        assert!(!may_be_unlisted("threads", &video, None));
     }
 
     #[test]

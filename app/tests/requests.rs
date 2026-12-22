@@ -27345,6 +27345,8 @@ mod teams {
                     std::sync::Mutex::new(Vec::new());
                 /// The Graph edges the backfill asked for, `node/edge`, oldest first.
                 static READS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+                /// What the Page and the Instagram account list when asked with links.
+                static UP: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
                 /// Every rupload `file_url`, and every deleted id.
                 static UPLOADS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
                 static REMOVED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -27570,7 +27572,11 @@ mod teams {
                                 t.format("%Y-%m-%dT%H:%M:%S+0000").to_string()
                             };
                             let platform = q.get("platform").map(String::as_str);
+                            let linked = q.get("fields").is_some_and(|f| f.contains("permalink"));
                             ok(match (node.as_str(), edge.as_str(), platform) {
+                                ("101", "feed", _) | ("1784", "media", _) if linked => {
+                                    json!({"data": UP.lock().unwrap().clone()})
+                                }
                                 ("101", "feed", _) => json!({"data": [
                                     {"id": "101_9", "created_time": ago(60)},
                                     {"id": "101_1", "created_time": ago(60 * 24 * 30)}]}),
@@ -28040,6 +28046,82 @@ mod teams {
                     publish::tick(state).await.unwrap();
                     let calls = CALLS.lock().unwrap()[before..].to_vec();
                     (get_post(s, cookie, &id).await, calls)
+                }
+
+                /// A Facebook or Instagram post that "may have posted" is settled by looking at the
+                /// account: found there it is published, with nothing there Retry is offered, and a
+                /// Facebook Reel, which the feed may leave out, stays with its owner.
+                #[tokio::test]
+                #[serial]
+                async fn an_unknown_meta_post_is_settled_by_looking_at_the_account() {
+                    use app::jobs::unknown_outcome;
+                    let (s, db, state, base) = on_meta(true).await;
+                    let (cookie, team_id) = owner_connected(&s, &db).await;
+                    let set = default_set(&db, &team_id).await.to_string();
+                    let unknown = "Publish: Meta could not be reached. It may have posted, check the account.";
+                    for (platform, name) in [("facebook", "Facebook"), ("instagram", "Instagram")] {
+                        let mut ids = Vec::new();
+                        for (body, file) in [
+                            ("went out", "/img.jpg"),
+                            ("never went", "/img.jpg"),
+                            ("a reel", "/clip.mp4"),
+                        ] {
+                            let mut post = meta_post(&set, platform, body);
+                            post["media"] = json!(["https://a.example/x.jpg"]);
+                            let res = create(&s, &cookie, post).await;
+                            assert_eq!(res.status_code(), 201, "{}", res.text());
+                            let id = id_of(&res);
+                            set_media(&db, &base, &id, &[file]).await;
+                            exec(
+                                &db,
+                                format!(
+                                    "UPDATE posts SET status = 'failed', scheduled_at = \
+                                     now() - interval '20 minutes' WHERE id = '{id}'"
+                                ),
+                            )
+                            .await;
+                            exec(
+                                &db,
+                                format!(
+                                    "INSERT INTO post_targets (id, post_id, social_account_id, \
+                                     status, error, updated_at) SELECT gen_random_uuid(), '{id}', \
+                                     id, 'failed', '{unknown}', now() - interval '15 minutes' \
+                                     FROM social_accounts WHERE team_id = '{team_id}' \
+                                     AND provider = '{platform}'"
+                                ),
+                            )
+                            .await;
+                            ids.push(id);
+                        }
+                        let at = (chrono::Utc::now() - chrono::Duration::minutes(18))
+                            .format("%Y-%m-%dT%H:%M:%S+0000")
+                            .to_string();
+                        let link = format!("https://{platform}.example/up");
+                        *UP.lock().unwrap() = vec![json!({"id": "101_77", "message": "went out",
+                            "caption": "went out", "from": {"id": "101"}, "created_time": at,
+                            "timestamp": at, "permalink_url": link, "permalink": link})];
+                        unknown_outcome::tick(&state).await.unwrap();
+                        let p = get_post(&s, &cookie, &ids[0]).await;
+                        assert_eq!(p["status"], "published", "{p}");
+                        assert_eq!(p["targets"][0]["remote_url"], link);
+                        assert_eq!(p["targets"][0]["error"], Value::Null);
+                        // Another post in the window: the rest is left to its owner.
+                        let p = get_post(&s, &cookie, &ids[1]).await;
+                        assert_eq!(p["targets"][0]["error"], unknown);
+
+                        UP.lock().unwrap().clear();
+                        unknown_outcome::tick(&state).await.unwrap();
+                        let gone = unknown_outcome::not_posted(name);
+                        let p = get_post(&s, &cookie, &ids[1]).await;
+                        assert_eq!(p["targets"][0]["error"], gone);
+                        let p = get_post(&s, &cookie, &ids[2]).await;
+                        let reel = if platform == "facebook" {
+                            unknown
+                        } else {
+                            &gone
+                        };
+                        assert_eq!(p["targets"][0]["error"], reel, "{platform}");
+                    }
                 }
 
                 /// Facebook and Instagram get the words as `message` or `caption` and a first comment
