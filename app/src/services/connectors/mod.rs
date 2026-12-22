@@ -59,6 +59,8 @@ impl Connectors {
                     config.linkedin.community_api_cell(),
                     config.linkedin.community_api,
                 ),
+                x_post_stats: (config.x.post_stats_cell(), config.x.post_stats),
+                tiktok_video_list: (config.tiktok.video_list_cell(), config.tiktok.video_list),
             },
         );
         Self {

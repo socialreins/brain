@@ -1,7 +1,11 @@
 //! Post metrics: the likes, comments, shares and views of published targets, read from the
-//! platforms that give them with the scopes an account has (`SUPPORTED`; the root post of a
+//! platforms that give them with the scopes an account has (`supported`; the root post of a
 //! thread only), one latest row per target in `post_metrics`, no history. Threads needs
-//! `threads_manage_insights`, which Meta has not approved on Cloud yet.
+//! `threads_manage_insights`, which Meta has not approved on Cloud yet. LinkedIn, TikTok and X
+//! are read only once the admin ticked that the network approved the app for it, or (X) that its
+//! price is fine. X bills each post it returns and LinkedIn counts four calls a post against a
+//! small daily limit, so both are read once a UTC day for a week (`SPARSE`), and X stops at a
+//! month's limit for the whole install (`x_left`, `x_spend`).
 //!
 //! `tick` (every 15 minutes) reads the due targets, grouped by account and batched as each
 //! platform allows. A batch is claimed first (`claim`, one statement, which is also the
@@ -28,16 +32,33 @@ use crate::services::connectors::{bluesky::PostError, meta::Uncounted};
 
 use crate::services::publish;
 
-/// The platforms whose counts are read. LinkedIn, X and TikTok would need scopes or paid
-/// access the accounts do not have, so they are never called.
-pub const SUPPORTED: [&str; 6] = [
-    "bluesky",
-    "facebook",
-    "instagram",
-    "mastodon",
-    "threads",
-    "youtube",
-];
+/// The platforms whose counts are read now, in alphabetical order. LinkedIn, TikTok and X need an
+/// approval or money, so each is never called until its tick in the admin console is on.
+pub fn supported(app: &AppState) -> Vec<&'static str> {
+    let c = &app.connectors;
+    [
+        ("bluesky", true),
+        ("facebook", true),
+        ("instagram", true),
+        ("linkedin", c.linkedin.community_api()),
+        ("mastodon", true),
+        ("pinterest", true),
+        ("threads", true),
+        ("tiktok", c.tiktok.video_list()),
+        ("x", c.x.post_stats()),
+        ("youtube", true),
+    ]
+    .into_iter()
+    .filter_map(|(platform, on)| on.then_some(platform))
+    .collect()
+}
+/// Read once a UTC day, from an hour after publishing to a week: a read costs money (X) or a
+/// share of a small daily limit (LinkedIn).
+const SPARSE: &str = "p.platform IN ('x', 'linkedin')";
+/// What LinkedIn gives of a member's own post, one a call: likes, comments, shares, views.
+const LINKEDIN_KINDS: [&str; 4] = ["REACTION", "COMMENT", "RESHARE", "IMPRESSION"];
+/// The first day of this UTC month, which a row of `x_stats_usage` is for.
+const MONTH: &str = "date_trunc('month', now() AT TIME ZONE 'UTC')::date";
 pub const EVERY_SECS: u64 = 15 * 60;
 const LOCK: i64 = 0x004d_4554_5249_4353;
 /// No batch starts after this much of a round; what is left stays due.
@@ -57,16 +78,20 @@ const GONE_TRIES: i32 = 4;
 
 /// When the tick reads a target again: never read, or last tried over an hour ago (12 hours once
 /// the post is two days old), doubled per failed try up to a day; a `gone` one a week after its
-/// last try, `GONE_TRIES` times. Not after 30 days.
+/// last try, `GONE_TRIES` times. Not after 30 days. A `SPARSE` platform has its own rule.
 fn due_now() -> String {
     format!(
-        "t.published_at > now() - interval '30 days' AND (m.target_id IS NULL \
+        "CASE WHEN {SPARSE} THEN t.published_at > now() - interval '7 days' \
+           AND t.published_at <= now() - interval '1 hour' \
+           AND (m.target_id IS NULL OR m.fetched_at < \
+             date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') \
+         ELSE t.published_at > now() - interval '30 days' AND (m.target_id IS NULL \
          OR (m.error = 'gone' AND m.attempts <= {GONE_TRIES} \
            AND m.fetched_at <= now() - interval '7 days') \
          OR (m.error IS DISTINCT FROM 'gone' AND m.fetched_at <= now() - LEAST( \
            (CASE WHEN t.published_at > now() - interval '48 hours' THEN interval '1 hour' \
              ELSE interval '12 hours' END) * power(2, LEAST(m.attempts, 10)), \
-           interval '24 hours')))"
+           interval '24 hours'))) END"
     )
 }
 
@@ -94,12 +119,52 @@ fn sql(text: &str, values: Vec<Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, text, values)
 }
 
-/// The published targets of supported platforms that match `cond`, the longest unread first, at
-/// most `PER_TICK`. An account that needs a reconnect is left out, as is a disconnected one.
-async fn due(db: &impl ConnectionTrait, cond: &str, values: Vec<Value>) -> Result<Vec<Due>, DbErr> {
-    let platforms = SUPPORTED.map(|p| format!("'{p}'")).join(", ");
+/// How many more X posts may be read this month.
+async fn x_left(db: &impl ConnectionTrait, limit: i64) -> Result<i64, DbErr> {
+    let text = format!("SELECT reads FROM x_stats_usage WHERE month = {MONTH}");
+    let spent: i64 = match db.query_one_raw(sql(&text, vec![])).await? {
+        Some(r) => r.try_get("", "reads")?,
+        None => 0,
+    };
+    Ok((limit - spent).max(0))
+}
+
+/// Counts `n` X posts against the month before they are asked for, whatever X then answers.
+/// `false`, and nothing counted, when they would pass `limit`: two instances cannot spend the
+/// same reads.
+async fn x_spend(db: &impl ConnectionTrait, n: i64, limit: i64) -> Result<bool, DbErr> {
     let text = format!(
-        "SELECT t.id AS target, t.social_account_id AS account, t.remote_id, \
+        "INSERT INTO x_stats_usage (month, reads) SELECT {MONTH}, $1::bigint \
+         WHERE $1::bigint <= $2::bigint \
+         ON CONFLICT (month) DO UPDATE SET reads = x_stats_usage.reads + excluded.reads \
+           WHERE x_stats_usage.reads + excluded.reads <= $2::bigint"
+    );
+    let done = db
+        .execute_raw(sql(&text, vec![n.into(), limit.into()]))
+        .await?;
+    Ok(done.rows_affected() == 1)
+}
+
+/// The published targets of supported platforms that match `cond`, the longest unread first, at
+/// most `PER_TICK`. An account that needs a reconnect is left out, as is a disconnected one, and
+/// X once its month is spent. TikTok's id of a video is in its link (`remote_id` is the publish
+/// id), which only a public video has.
+async fn due(
+    app: &AppState,
+    db: &impl ConnectionTrait,
+    cond: &str,
+    values: Vec<Value>,
+) -> Result<Vec<Due>, DbErr> {
+    let mut platforms = supported(app);
+    if platforms.contains(&"x") && x_left(db, app.connectors.x.stats_reads).await? == 0 {
+        platforms.retain(|p| *p != "x");
+    }
+    let platforms: Vec<String> = platforms.iter().map(|p| format!("'{p}'")).collect();
+    let platforms = platforms.join(", ");
+    let video = "substring(t.remote_url from '/video/([0-9]+)$')";
+    let text = format!(
+        "SELECT t.id AS target, t.social_account_id AS account, \
+           CASE WHEN p.platform = 'tiktok' THEN {video} ELSE t.remote_id END AS remote_id, \
            t.published_at <= now() - interval '1 hour' AS old, \
            COALESCE(m.fetched_at > now() - interval '1 minute', false) AS recent \
          FROM post_targets t \
@@ -108,6 +173,7 @@ async fn due(db: &impl ConnectionTrait, cond: &str, values: Vec<Value>) -> Resul
          LEFT JOIN post_metrics m ON m.target_id = t.id \
          WHERE t.status = 'published' AND t.remote_id IS NOT NULL AND t.published_at IS NOT NULL \
            AND p.platform IN ({platforms}) \
+           AND (p.platform <> 'tiktok' OR {video} IS NOT NULL) \
            AND COALESCE(a.meta->>'reconnect', 'false') <> 'true' AND {cond} \
          ORDER BY m.fetched_at ASC NULLS FIRST, t.id LIMIT {PER_TICK}"
     );
@@ -126,8 +192,8 @@ async fn due(db: &impl ConnectionTrait, cond: &str, values: Vec<Value>) -> Resul
 }
 
 /// The targets of post `id` a refresh may read, whatever their age.
-pub async fn of_post(db: &DatabaseConnection, id: Uuid) -> Result<Vec<Due>, DbErr> {
-    due(db, "p.id = $1", vec![id.into()]).await
+pub async fn of_post(app: &AppState, id: Uuid) -> Result<Vec<Due>, DbErr> {
+    due(app, &app.db, "p.id = $1", vec![id.into()]).await
 }
 
 /// Marks `batch` as tried now and returns the targets this call got: one tried within the last
@@ -230,6 +296,79 @@ fn threads_counts(v: &Json) -> Counts {
         },
         views: value("views"),
     }
+}
+
+/// X's counts: shares are reposts and quotes together. X is renaming `retweet_count` to
+/// `repost_count`, so either is read.
+fn x_counts(m: &Json) -> Counts {
+    let reposts = num(&m["repost_count"]).or_else(|| num(&m["retweet_count"]));
+    Counts {
+        likes: num(&m["like_count"]),
+        comments: num(&m["reply_count"]),
+        shares: reposts.map(|n| n + num(&m["quote_count"]).unwrap_or(0)),
+        views: num(&m["impression_count"]),
+    }
+}
+
+/// LinkedIn's counts. A Page's posts come in one call; a member's own take one a number, and a
+/// refusal of one post's numbers is that post's error.
+async fn linkedin_counts(
+    app: &AppState,
+    account: &SocialAccount,
+    token: &str,
+    ids: &[&str],
+) -> Result<HashMap<String, Read>, String> {
+    let linkedin = &app.connectors.linkedin;
+    // LinkedIn may leave out a post nobody saw yet, so one that is missing is asked for again,
+    // never called gone.
+    let missing = || Err("not_found".to_owned());
+    let mut found: HashMap<String, Read> =
+        ids.iter().map(|id| ((*id).to_owned(), missing())).collect();
+    if let Some(page) = crate::services::linkedin_inbox::organization(&account.meta) {
+        let all = linkedin
+            .page_statistics(token, page, ids)
+            .await
+            .map_err(why)?;
+        // A like of an advert that is taken back counts below zero.
+        let count = |v: &Json| num(v).map(|n| n.max(0));
+        for (id, s) in all {
+            let counts = Counts {
+                likes: count(&s["likeCount"]),
+                comments: count(&s["commentCount"]),
+                shares: count(&s["shareCount"]),
+                views: count(&s["impressionCount"]),
+            };
+            found.insert(id, Ok(counts));
+        }
+        return Ok(found);
+    }
+    for id in ids {
+        let mut got = [None; LINKEDIN_KINDS.len()];
+        let mut refused = None;
+        for (slot, kind) in got.iter_mut().zip(LINKEDIN_KINDS) {
+            match linkedin.member_statistic(token, id, kind).await {
+                Ok(n) => *slot = n,
+                Err(PostError::Failed(msg)) => {
+                    refused = Some(msg);
+                    break;
+                }
+                Err(e) => return Err(why(e)),
+            }
+        }
+        let [likes, comments, shares, views] = got;
+        let read = match refused {
+            Some(msg) => Err(msg),
+            None if got == [None; LINKEDIN_KINDS.len()] => missing(),
+            None => Ok(Counts {
+                likes,
+                comments,
+                shares,
+                views,
+            }),
+        };
+        found.insert((*id).to_owned(), read);
+    }
+    Ok(found)
 }
 
 /// The counts of the posts `ids` of one account, by remote id; a post the platform no longer
@@ -341,6 +480,45 @@ async fn fetch(
             })
             .await
         }
+        "x" => {
+            let posts = app.connectors.x.statistics(token, ids).await.map_err(why)?;
+            Ok(posts
+                .into_iter()
+                .map(|(id, m)| (id, Ok(x_counts(&m))))
+                .collect())
+        }
+        "tiktok" => {
+            let videos = app.connectors.tiktok.statistics(token, ids).await;
+            let counts = |v: &Json| Counts {
+                likes: num(&v["like_count"]),
+                comments: num(&v["comment_count"]),
+                shares: num(&v["share_count"]),
+                views: num(&v["view_count"]),
+            };
+            Ok(videos
+                .map_err(why)?
+                .iter()
+                .filter_map(|v| Some((v["id"].as_str()?.to_owned(), Ok(counts(v)))))
+                .collect())
+        }
+        "pinterest" => {
+            let mut found = HashMap::new();
+            for id in ids {
+                // As for Mastodon: what fails here fails for the account.
+                let pin = app.connectors.pinterest.metrics(token, id).await;
+                if let Some(m) = pin.map_err(why)? {
+                    let counts = Counts {
+                        likes: num(&m["reaction"]),
+                        comments: num(&m["comment"]),
+                        shares: num(&m["save"]),
+                        views: num(&m["impression"]),
+                    };
+                    found.insert((*id).to_owned(), Ok(counts));
+                }
+            }
+            Ok(found)
+        }
+        "linkedin" => linkedin_counts(app, account, token, ids).await,
         _ => Err("unsupported".into()),
     }
 }
@@ -387,7 +565,8 @@ async fn record(
     Ok(())
 }
 
-/// Reads the targets of one account, a batch at a time (25 for Bluesky, 50 for the others). An
+/// Reads the targets of one account, a batch at a time (25 for Bluesky, 20 for TikTok, 50 for the
+/// others). An
 /// account whose token cannot be had (it needs a reconnect, or its renewal failed) is skipped:
 /// its targets are claimed all the same, so they wait their turn again (an hour, or 12) and do
 /// not fill the front of every round while the account is out.
@@ -406,19 +585,37 @@ async fn read_account(
     let Ok(token) = publish::credential(app, &account).await else {
         return claim(&app.db, &rows).await.map(|_| ());
     };
-    let size = if account.provider == "bluesky" {
-        25
-    } else {
-        50
+    let size = match account.provider.as_str() {
+        "bluesky" => 25,
+        "tiktok" => crate::services::connectors::tiktok::STATS_BATCH,
+        _ => 50,
     };
+    let x_limit = (account.provider == "x").then_some(app.connectors.x.stats_reads);
     for batch in rows.chunks(size) {
         if Instant::now() >= until {
+            break;
+        }
+        // What is left of X's month; a target past it stays unclaimed.
+        let batch = match x_limit {
+            Some(limit) => {
+                let left = usize::try_from(x_left(&app.db, limit).await?).unwrap_or(usize::MAX);
+                &batch[..left.min(batch.len())]
+            }
+            None => batch,
+        };
+        if batch.is_empty() {
             break;
         }
         let mine = claim(&app.db, batch).await?;
         let batch: Vec<&Due> = batch.iter().filter(|d| mine.contains(&d.target)).collect();
         if batch.is_empty() {
             continue;
+        }
+        if let Some(limit) = x_limit {
+            let n = i64::try_from(batch.len()).unwrap_or(i64::MAX);
+            if !x_spend(&app.db, n, limit).await? {
+                break;
+            }
         }
         let ids: Vec<&str> = batch.iter().map(|d| d.remote_id.as_str()).collect();
         let got = fetch(app, &account, &token, &ids).await;
@@ -477,7 +674,7 @@ async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
     if !locked {
         return Ok(());
     }
-    let rows = due(&lock, &due_now(), vec![]).await?;
+    let rows = due(app, &lock, &due_now(), vec![]).await?;
     lock.commit().await?;
     read(app, rows, Instant::now() + ROUND).await;
     Ok(())

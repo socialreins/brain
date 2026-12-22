@@ -23,7 +23,7 @@ use crate::http::resources::analytics::{
     Analytics, BestTimes, DayTotals, PlatformTotals, Slot, Totals,
 };
 use crate::http::resources::waitlist::Error;
-use crate::services::metrics::SUPPORTED;
+use crate::services::metrics::supported;
 use crate::{models::Post as PostRow, state::AppState};
 
 /// Most days one call covers.
@@ -170,13 +170,14 @@ pub async fn get_analytics(app: &AppState, a: &Actor, q: AnalyticsQuery) -> Resp
         )
         .await?;
         top.sort_by_key(|p| ids.iter().position(|id| *id == p.id));
+        let read = supported(app);
         Ok::<_, DbErr>(Analytics {
-            supported: SUPPORTED.map(str::to_owned).to_vec(),
+            supported: read.iter().map(|p| (*p).to_owned()).collect(),
             totals,
             by_platform: platforms
                 .into_iter()
                 .map(|(platform, totals)| PlatformTotals {
-                    supported: SUPPORTED.contains(&platform.as_str()),
+                    supported: read.contains(&platform.as_str()),
                     platform,
                     totals,
                 })
@@ -276,7 +277,7 @@ pub async fn best_times(
     let Ok(Query(q)) = q else {
         return error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query").into_response();
     };
-    if !SUPPORTED.contains(&q.platform.as_str()) {
+    if !supported(&app).contains(&q.platform.as_str()) {
         return error(StatusCode::UNPROCESSABLE_ENTITY, "unsupported_platform").into_response();
     }
     let Ok(zone) = q.tz.parse::<Tz>() else {

@@ -13,12 +13,17 @@ use serde_json::{json, Value};
 use utoipa::ToSchema;
 
 use super::bluesky::PostError;
-use crate::services::provider_apps::Creds;
+use crate::services::provider_apps::{Creds, Tick};
 
 const AUTH_URL: &str = "https://www.tiktok.com/v2/auth/authorize/";
 const API_URL: &str = "https://open.tiktokapis.com";
 /// Read the profile, and post directly. TikTok joins scopes with commas.
 pub(crate) const SCOPES: &str = "user.info.basic,video.upload,video.publish";
+/// Asked only after TikTok approved the Display API for the app (`video_list`): the numbers of
+/// the account's own public videos. Publishing never needs it.
+pub(crate) const STATS_SCOPE: &str = "video.list";
+/// Videos one `statistics` call may name.
+pub const STATS_BATCH: usize = 20;
 /// Used when TikTok leaves `expires_in` out.
 const DEFAULT_EXPIRES_IN: i64 = 86_400;
 /// Longest one post (init, TikTok downloading the media, publishing) may take.
@@ -155,6 +160,10 @@ pub struct TikTok {
     pub api_url: String,
     /// How often the publish status is asked; tests shorten it.
     pub poll_every: Duration,
+    /// `TIKTOK_VIDEO_LIST=true`: set only once TikTok approved the Display API for this app.
+    pub video_list: bool,
+    /// The tick saved in the admin console: it replaces `video_list` while set.
+    list_saved: Tick,
     client: reqwest::Client,
 }
 
@@ -310,6 +319,8 @@ impl TikTok {
             auth_url: AUTH_URL.into(),
             api_url: API_URL.into(),
             poll_every: Duration::from_secs(3),
+            video_list: false,
+            list_saved: Tick::new(None),
             client,
         })
     }
@@ -317,6 +328,17 @@ impl TikTok {
     /// The credentials' cell, shared with `ProviderApps`, which swaps it when an admin saves them.
     pub fn app_cell(&self) -> Creds {
         self.app.clone()
+    }
+
+    /// Whether the app holds the Display API: the tick saved in the console, else
+    /// `TIKTOK_VIDEO_LIST`.
+    pub fn video_list(&self) -> bool {
+        self.list_saved.get().unwrap_or(self.video_list)
+    }
+
+    /// The saved tick's cell, shared with `ProviderApps`.
+    pub fn video_list_cell(&self) -> Tick {
+        self.list_saved.clone()
     }
 
     /// Whether the client key and secret are set, so accounts can be connected.
@@ -331,9 +353,15 @@ impl TikTok {
     /// grant, and a silent bounce back denies them that.
     pub fn authorize_url(&self, redirect_uri: &str, state: &str) -> Option<String> {
         let (key, _) = self.app.get()?;
+        // TikTok refuses a scope the app was not approved for, and with it the whole connect.
+        let scopes = if self.video_list() {
+            format!("{SCOPES},{STATS_SCOPE}")
+        } else {
+            SCOPES.to_owned()
+        };
         let params = [
             ("client_key", key.as_str()),
-            ("scope", SCOPES),
+            ("scope", scopes.as_str()),
             ("response_type", "code"),
             ("redirect_uri", redirect_uri),
             ("state", state),
@@ -459,6 +487,23 @@ impl TikTok {
             avatar_url: text(&user["avatar_url"]),
             username,
         })
+    }
+
+    /// The numbers of the account's own videos `ids` (at most `STATS_BATCH`; `video.list`): `id`,
+    /// `like_count`, `comment_count`, `share_count` and `view_count` of each. One TikTok does not
+    /// show, a private one too, is left out.
+    pub async fn statistics(&self, token: &str, ids: &[&str]) -> Result<Vec<Value>, PostError> {
+        let req = self
+            .client
+            .post(format!("{}/v2/video/query/", self.api_url))
+            .query(&[(
+                "fields",
+                "id,like_count,comment_count,share_count,view_count",
+            )])
+            .bearer_auth(token)
+            .json(&json!({ "filters": { "video_ids": ids } }));
+        let data = self.send(req, "Statistics").await?;
+        Ok(data["videos"].as_array().cloned().unwrap_or_default())
     }
 
     /// What the account may post: its privacy options, among other limits.
@@ -667,6 +712,24 @@ pub fn video_url(username: &str, id: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_stats_scope_is_asked_for_only_after_the_approval() {
+        let mut t = TikTok::new(Some(("key".into(), "secret".into()))).unwrap();
+        let url = |t: &TikTok| t.authorize_url("https://a.example/cb", "st").unwrap();
+        assert!(!url(&t).contains("video.list"));
+        t.video_list = true;
+        assert!(
+            url(&t).contains("video.publish%2Cvideo.list"),
+            "{}",
+            url(&t)
+        );
+        // The tick saved in the console wins.
+        t.video_list_cell().set(Some(false));
+        assert!(!url(&t).contains("video.list"));
+        // An account that said no to it still publishes.
+        assert!(token(Some(SCOPES)).has_all_scopes());
+    }
 
     #[test]
     fn the_authorize_url_asks_for_the_posting_scopes() {

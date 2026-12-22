@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::bluesky::PostError;
-use crate::services::provider_apps::Creds;
+use crate::services::provider_apps::{Creds, Tick};
 
 pub mod inbox;
 
@@ -51,6 +51,10 @@ const CREDITS: &str = "X says this app is out of API credits (X bills API use by
 const USAGE_CAPPED: &str = "X's usage cap for this app is reached. Raise the cap in the X \
                             developer console, or wait for it to reset.";
 
+/// X posts all accounts together may have read for their stats in a UTC month, unless
+/// `X_STATS_MONTHLY_READS` says otherwise: X bills $0.005 for each, so $5.
+pub const DEFAULT_STATS_READS: i64 = 1000;
+
 /// The X app (`X_CLIENT_ID`, `X_CLIENT_SECRET`). No `Debug`: it holds the secret.
 #[derive(Clone)]
 pub struct X {
@@ -61,6 +65,12 @@ pub struct X {
     pub auth_url: String,
     pub api_url: String,
     pub poll_every: Duration,
+    /// `X_POST_STATS=true`: read the numbers of published posts, which X bills. Off by default.
+    pub post_stats: bool,
+    /// The tick saved in the admin console: it replaces `post_stats` while set.
+    stats_saved: Tick,
+    /// `X_STATS_MONTHLY_READS`.
+    pub stats_reads: i64,
     client: reqwest::Client,
 }
 
@@ -265,6 +275,9 @@ impl X {
             auth_url: AUTH_URL.into(),
             api_url: API_URL.into(),
             poll_every: Duration::from_secs(1),
+            post_stats: false,
+            stats_saved: Tick::new(None),
+            stats_reads: DEFAULT_STATS_READS,
             client,
         })
     }
@@ -272,6 +285,16 @@ impl X {
     /// The credentials' cell, shared with `ProviderApps`, which swaps it when an admin saves them.
     pub fn app_cell(&self) -> Creds {
         self.app.clone()
+    }
+
+    /// Whether post stats are read: the tick saved in the console, else `X_POST_STATS`.
+    pub fn post_stats(&self) -> bool {
+        self.stats_saved.get().unwrap_or(self.post_stats)
+    }
+
+    /// The saved tick's cell, shared with `ProviderApps`.
+    pub fn post_stats_cell(&self) -> Tick {
+        self.stats_saved.clone()
     }
 
     /// Whether the client id and secret are set, so accounts can be connected.
@@ -552,6 +575,30 @@ impl X {
             info = answer["data"]["processing_info"].clone();
         }
         Err(failed("X did not finish processing the media in time."))
+    }
+
+    /// The `public_metrics` of the posts `ids` (at most 100), by id. One X does not show is left
+    /// out. X bills each post it returns, so only `metrics` calls this, within its limits.
+    pub async fn statistics(
+        &self,
+        token: &str,
+        ids: &[&str],
+    ) -> Result<Vec<(String, Value)>, PostError> {
+        let ids: Vec<&str> = ids.iter().filter_map(|id| plain_id(id)).collect();
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let req = self.api(Method::GET, "/2/tweets", token).query(&[
+            ("ids", ids.join(",").as_str()),
+            ("tweet.fields", "public_metrics"),
+        ]);
+        let body = self.send(req, "Statistics", false).await?;
+        Ok(body["data"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| Some((p["id"].as_str()?.to_owned(), p["public_metrics"].clone())))
+            .collect())
     }
 
     /// Takes a tweet down (`tweet.write`). A tweet already gone counts as down.

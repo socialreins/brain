@@ -1204,9 +1204,12 @@ feed posts without anyone looking. A set token sees and writes the feeds of its 
 ## Analytics
 
 Brain reads how published posts did from the platforms that say so with the access an account
-already has: Bluesky, Facebook Pages, Instagram, Mastodon, Threads and YouTube. Threads needs
+already has: Bluesky, Facebook Pages, Instagram, Mastodon, Pinterest, Threads and YouTube. Threads needs
 `threads_manage_insights` (not approved on Cloud yet; accounts reconnect once it is).
-LinkedIn, X and TikTok are never called. One latest set of numbers is kept per target
+LinkedIn, TikTok and X are read only once their tick is on (Admin, Social apps): LinkedIn with the
+Community Management API, TikTok with the Display API (`video.list`), X because it bills about
+$0.005 for each post read. None of the three, nor Pinterest, has been tried on a real account yet.
+One latest set of numbers is kept per target
 (`post_metrics`), no history.
 
 - Every target of a post carries `metrics`: `null` before the first read and on the other
@@ -1214,7 +1217,9 @@ LinkedIn, X and TikTok are never called. One latest set of numbers is kept per t
   does not give is `null`: Bluesky and Mastodon have no views (shares are reposts and quotes together),
   YouTube no shares, Facebook no views (likes are every reaction), Instagram no shares and no
   views, Threads reposts, quotes and shares together as shares, and no likes when the account
-  hides them. Of a thread only the root post is counted.
+  hides them, Pinterest saves as shares and impressions as views, LinkedIn impressions as views,
+  X reposts and quotes together as shares, TikTok only for a public video. Of a thread only the
+  root post is counted.
 - The scheduler reads every 15 minutes (`metrics::tick`, one instance at a time): a target
   published in the last 30 days that was never read, or last tried over an hour ago while the
   post is under 48 hours old, over 12 hours ago after that. A round takes at most 500 targets,
@@ -1222,7 +1227,10 @@ LinkedIn, X and TikTok are never called. One latest set of numbers is kept per t
   `app.bsky.feed.getPosts`) or 50 (YouTube `videos.list?part=statistics`); Graph, Threads and
   Mastodon take one post a call (Graph v26 has no `/?ids=`, Threads insights is per media,
   Mastodon servers before 4.3 have no batch). 8 accounts
-  at once, and starts no call after 5 minutes.
+  at once, and starts no call after 5 minutes. X (50 a call) and LinkedIn (4 calls for a profile's
+  post, one for up to 50 of a Page's) are read once a UTC day instead, from an hour after publishing
+  for 7 days. X stops for the month at `X_STATS_MONTHLY_READS` posts, all accounts together
+  (`x_stats_usage`), Refresh stats included.
 - A read that fails keeps the numbers of the one before and waits twice as long per failed try,
   a day at most. A post the platform does not show keeps its last numbers and is asked for
   again a week later, 4 times; an account that needs a reconnect is skipped, and connecting it
@@ -1389,6 +1397,9 @@ Port 5432 taken? Run `PG_PORT=55433 docker compose up -d postgres` and use that 
 | `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET` | no | Both to connect LinkedIn profiles (redirect URI `{BRAIN_URL}/connect/linkedin/callback`). Publishing with connected accounts needs neither. Or set the app in the admin panel (Social apps) |
 | `X_CLIENT_ID`, `X_CLIENT_SECRET` | no | Both to connect X accounts (a Web App client, redirect URI `{BRAIN_URL}/connect/x/callback`). Publishing with a live token needs neither, renewing one does. Or set the app in the admin panel (Social apps) |
 | `LINKEDIN_COMMUNITY_API` | no | Or tick "LinkedIn approved the Community Management API" on the LinkedIn card (Admin, Settings, Social apps): a saved tick replaces this. `true` only after LinkedIn approved the Community Management API for the app (default false). Off, no LinkedIn comment is read or answered and automations cannot be saved on a LinkedIn account (`linkedin_needs_approval`). On, a LinkedIn **Page** connected with `r_organization_social_feed` and `w_organization_social_feed` is polled every 3 hours (its 5 newest posts, at most 80 reads and 100 calls a day) and automations answer and like its comments; a personal profile never can (`linkedin_personal_profile`). Nothing connects a Page yet |
+| `X_POST_STATS` | no | `true` reads the likes, replies, reposts and views of X posts published here (default false). X bills about $0.005 for each post read. Or tick it on the X card (Admin, Social apps): a saved tick replaces this. See "Analytics" |
+| `X_STATS_MONTHLY_READS` | no | X posts read for their stats in a UTC month, all accounts together (0 to 1000000, default 1000, about $5) |
+| `TIKTOK_VIDEO_LIST` | no | `true` only after TikTok approved the Display API (`video.list`) for the app (default false): connecting asks for it, and post stats of public videos are read. Set too early, TikTok refuses every connect. Or tick it on the TikTok card (Admin, Social apps): a saved tick replaces this |
 | `YOUTUBE_INBOX_UNITS` | no | YouTube quota units a day (0 to 10000, default 4000) that every channel together may spend reading comments in the inbox, out of Google's 10,000 a day for the whole project, so reading never uses up what uploads need. Resets at midnight Pacific time |
 | `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET` | no | Connect TikTok accounts (redirect URI `{BRAIN_URL}/connect/tiktok/callback`). Or set the app in the admin panel (Social apps) |
 | `PINTEREST_APP_ID`, `PINTEREST_APP_SECRET` | no | Both to connect Pinterest accounts (redirect URI `{BRAIN_URL}/connect/pinterest/callback`). Publishing with a live token needs neither, renewing one does. Or set the app in the admin panel (Social apps) |

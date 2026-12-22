@@ -533,6 +533,28 @@ impl Pinterest {
         }
     }
 
+    /// A pin's lifetime numbers (`pin_metrics.lifetime_metrics` of `GET /pins/{id}`, `pins:read`):
+    /// `reaction`, `comment`, `save`, `impression`. Null for a pin Pinterest has none for yet;
+    /// `None` for a pin that is gone.
+    pub async fn metrics(&self, token: &str, id: &str) -> Result<Option<Value>, PostError> {
+        if pin_url(id).is_none() {
+            return Err(failed("This is not a Pinterest pin id."));
+        }
+        let req = self
+            .client
+            .get(self.url(&format!("/pins/{id}")))
+            .query(&[("pin_metrics", "true")])
+            .bearer_auth(token);
+        let (status, body) = self.raw(req, "Statistics").await?;
+        if status == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            return Err(refusal(status, &body, "Statistics"));
+        }
+        Ok(Some(body["pin_metrics"]["lifetime_metrics"].clone()))
+    }
+
     /// Deletes a pin. One already gone counts as down.
     pub async fn delete_pin(&self, token: &str, id: &str) -> Result<(), PostError> {
         if pin_url(id).is_none() {

@@ -969,6 +969,8 @@ column x_inbox.social_account_id uuid null=NO default=
 column x_inbox.spent_micros int8 null=NO default=0
 column x_inbox.units_owed int4 null=NO default=0
 column x_inbox.updated_at timestamptz null=NO default=now()
+column x_stats_usage.month date null=NO default=
+column x_stats_usage.reads int8 null=NO default=
 column youtube_inbox.daily_units int4 null=NO default=300
 column youtube_inbox.enabled bool null=NO default=false
 column youtube_inbox.errors int4 null=NO default=0
@@ -1407,6 +1409,7 @@ constraint webhook_deliveries webhook_deliveries_target_id_event_key UNIQUE (tar
 constraint webhook_deliveries webhook_deliveries_team_id_fkey FOREIGN KEY (team_id) REFERENCES team_webhooks(team_id) ON DELETE CASCADE
 constraint x_inbox x_inbox_pkey PRIMARY KEY (social_account_id)
 constraint x_inbox x_inbox_social_account_id_fkey FOREIGN KEY (social_account_id) REFERENCES social_accounts(id) ON DELETE CASCADE
+constraint x_stats_usage x_stats_usage_pkey PRIMARY KEY (month)
 constraint youtube_inbox youtube_inbox_pkey PRIMARY KEY (social_account_id)
 constraint youtube_inbox youtube_inbox_social_account_id_fkey FOREIGN KEY (social_account_id) REFERENCES social_accounts(id) ON DELETE CASCADE
 constraint youtube_threads youtube_threads_pkey PRIMARY KEY (social_account_id, thread_id)
@@ -1722,6 +1725,7 @@ index webhook_deliveries CREATE UNIQUE INDEX webhook_deliveries_pkey ON public.w
 index webhook_deliveries CREATE UNIQUE INDEX webhook_deliveries_target_id_event_key ON public.webhook_deliveries USING btree (target_id, event)
 index x_inbox CREATE INDEX x_inbox_due_idx ON public.x_inbox USING btree (next_poll_at) WHERE enabled
 index x_inbox CREATE UNIQUE INDEX x_inbox_pkey ON public.x_inbox USING btree (social_account_id)
+index x_stats_usage CREATE UNIQUE INDEX x_stats_usage_pkey ON public.x_stats_usage USING btree (month)
 index youtube_inbox CREATE INDEX youtube_inbox_due_idx ON public.youtube_inbox USING btree (next_poll_at) WHERE enabled
 index youtube_inbox CREATE UNIQUE INDEX youtube_inbox_pkey ON public.youtube_inbox USING btree (social_account_id)
 index youtube_threads CREATE INDEX youtube_threads_seen_idx ON public.youtube_threads USING btree (seen_at)

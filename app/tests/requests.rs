@@ -18234,7 +18234,8 @@ mod teams {
                         .unwrap()
                         .to_owned();
                     let pages_scope = "openid profile email w_member_social rw_organization_admin \
-                        r_organization_social_feed w_organization_social_feed w_organization_social";
+                        r_organization_social_feed w_organization_social_feed w_organization_social \
+                        r_member_postAnalytics";
                     let (st, flow) = begin_scopes(&s, &cookie, pages_scope).await;
                     let both = format!("{cookie}; {flow}");
                     assert_eq!(
@@ -49337,6 +49338,115 @@ mod teams {
                     (StatusCode::OK, Json(one))
                 }
 
+                /// X's `GET /2/tweets`.
+                async fn x_posts(h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Answer {
+                    assert_eq!(q["tweet.fields"], "public_metrics");
+                    let ids: Vec<String> = q["ids"].split(',').map(str::to_owned).collect();
+                    if let Some(refused) = taken("x", &h, "page-token", &ids) {
+                        return refused;
+                    }
+                    let data: Vec<Value> = ids
+                        .iter()
+                        .filter_map(|id| Some(json!({"id": id, "public_metrics": known(id)?})))
+                        .collect();
+                    (StatusCode::OK, Json(json!({ "data": data })))
+                }
+
+                /// TikTok's `POST /v2/video/query/`.
+                async fn tiktok_videos(
+                    h: HeaderMap,
+                    Query(q): Query<HashMap<String, String>>,
+                    Json(b): Json<Value>,
+                ) -> Answer {
+                    assert_eq!(
+                        q["fields"],
+                        "id,like_count,comment_count,share_count,view_count"
+                    );
+                    let ids: Vec<String> =
+                        serde_json::from_value(b["filters"]["video_ids"].clone()).unwrap();
+                    assert!(ids.len() <= 20, "TikTok takes 20 a call");
+                    if let Some(refused) = taken("tiktok", &h, "page-token", &ids) {
+                        return refused;
+                    }
+                    let videos: Vec<Value> = ids
+                        .iter()
+                        .filter_map(|id| {
+                            let mut one = known(id)?;
+                            one["id"] = json!(id);
+                            Some(one)
+                        })
+                        .collect();
+                    let ok = json!({"code": "ok", "message": ""});
+                    (
+                        StatusCode::OK,
+                        Json(json!({"data": {"videos": videos}, "error": ok})),
+                    )
+                }
+
+                /// Pinterest's `GET /v5/pins/{id}?pin_metrics=true`.
+                async fn pin(
+                    h: HeaderMap,
+                    Path(id): Path<String>,
+                    Query(q): Query<HashMap<String, String>>,
+                ) -> Answer {
+                    assert_eq!(q["pin_metrics"], "true");
+                    if let Some(refused) =
+                        taken("pinterest", &h, "page-token", std::slice::from_ref(&id))
+                    {
+                        return refused;
+                    }
+                    match known(&id) {
+                        Some(m) => (
+                            StatusCode::OK,
+                            Json(json!({"id": id, "pin_metrics": {"lifetime_metrics": m}})),
+                        ),
+                        None => (
+                            StatusCode::NOT_FOUND,
+                            Json(json!({"code": 50, "message": "Pin not found."})),
+                        ),
+                    }
+                }
+
+                /// LinkedIn's numbers of a member's own post, one a call.
+                async fn linkedin_member(h: HeaderMap, RawQuery(q): RawQuery) -> Answer {
+                    let q = q.unwrap();
+                    let rest = q.strip_prefix("q=entity&entity=(share:").expect(&q);
+                    let (id, rest) = rest.split_once(")&queryType=").expect(&q);
+                    let kind = rest.strip_suffix("&aggregation=TOTAL").expect(&q);
+                    let id = id.replace("%3A", ":");
+                    let asked = [format!("{id} {kind}")];
+                    if let Some(refused) = taken("linkedin", &h, "page-token", &asked) {
+                        return refused;
+                    }
+                    let one = known(&id).and_then(|s| s.get(kind).cloned());
+                    let elements: Vec<Value> =
+                        one.iter().map(|count| json!({ "count": count })).collect();
+                    (StatusCode::OK, Json(json!({ "elements": elements })))
+                }
+
+                /// LinkedIn's numbers of a Page's posts, in one call.
+                async fn linkedin_page(h: HeaderMap, RawQuery(q): RawQuery) -> Answer {
+                    let q = q.unwrap();
+                    let page = "q=organizationalEntity&organizationalEntity=\
+                                urn%3Ali%3Aorganization%3A4242&shares=List(";
+                    let ids = q.strip_prefix(page).and_then(|l| l.strip_suffix(')'));
+                    let ids: Vec<String> = ids
+                        .expect(&q)
+                        .split(',')
+                        .map(|id| id.replace("%3A", ":"))
+                        .collect();
+                    if let Some(refused) = taken("linkedin page", &h, "page-token", &ids) {
+                        return refused;
+                    }
+                    let elements: Vec<Value> = ids
+                        .iter()
+                        .filter_map(|id| {
+                            Some(json!({"share": id, "totalShareStatistics": known(id)?}))
+                        })
+                        .collect();
+                    (StatusCode::OK, Json(json!({ "elements": elements })))
+                }
+
                 async fn networks() -> String {
                     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -49349,6 +49459,14 @@ mod teams {
                         .route("/youtube/v3/videos", get(videos))
                         .route("/v1.0/{id}/insights", get(threads_insights))
                         .route("/api/v1/statuses/{id}", get(status))
+                        .route("/2/tweets", get(x_posts))
+                        .route("/v2/video/query/", post(tiktok_videos))
+                        .route("/pins/{id}", get(pin))
+                        .route("/rest/memberCreatorPostAnalytics", get(linkedin_member))
+                        .route(
+                            "/rest/organizationalEntityShareStatistics",
+                            get(linkedin_page),
+                        )
                         .route("/{version}/{id}", get(graph));
                     tokio::spawn(async move { axum::serve(listener, app).await });
                     base
@@ -49362,6 +49480,13 @@ mod teams {
                 /// their base. Every target other tests left behind is marked `gone`, so a
                 /// round reads only what the test made.
                 async fn on_networks() -> (TestServer, DatabaseConnection, AppState, String) {
+                    on_networks_with(|_| {}).await
+                }
+
+                /// `on_networks`, with the configuration changed by `set`.
+                async fn on_networks_with(
+                    set: impl FnOnce(&mut Config),
+                ) -> (TestServer, DatabaseConnection, AppState, String) {
                     let base = networks().await;
                     CALLS.lock().unwrap().clear();
                     DOWN.store(false, Ordering::SeqCst);
@@ -49376,7 +49501,13 @@ mod teams {
                     config.meta.graph_url = base.clone();
                     config.threads.graph_url = base.clone();
                     config.mastodon.test_origin = Some(base.clone());
+                    config.x.api_url = base.clone();
+                    config.tiktok.api_url = base.clone();
+                    config.pinterest.api_url = base.clone();
+                    config.linkedin.api_url = base.clone();
+                    set(&mut config);
                     let db = app::connect(&config).await.expect("database reachable");
+                    exec(&db, "DELETE FROM x_stats_usage".into()).await;
                     let quiet = "INSERT INTO post_metrics (target_id, post_id, team_id, platform, \
                         fetched_at, error) SELECT t.id, p.id, p.team_id, p.platform, now(), 'gone' \
                         FROM post_targets t JOIN posts p ON p.id = t.post_id \
@@ -49458,8 +49589,11 @@ mod teams {
                     let remote = match platform {
                         "bluesky" => format!("at://did:plc:me/app.bsky.feed.post/{n}"),
                         "facebook" => format!("1234_{}", u64::from_str_radix(n, 16).unwrap()),
-                        "instagram" | "threads" | "mastodon" => {
+                        "instagram" | "threads" | "mastodon" | "x" | "pinterest" => {
                             u64::from_str_radix(n, 16).unwrap().to_string()
+                        }
+                        "linkedin" => {
+                            format!("urn:li:share:{}", u64::from_str_radix(n, 16).unwrap())
                         }
                         _ => n[..11].to_owned(),
                     };
@@ -49646,6 +49780,226 @@ mod teams {
                             assert_eq!(p["targets"][0]["metrics"], n, "{platform}");
                         }
                     }
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn networks_behind_a_tick_are_read_once_it_is_on() {
+                    let (s, db, state, base) = on_networks_with(|c| {
+                        c.x.post_stats = true;
+                        c.tiktok.video_list = true;
+                        c.linkedin.community_api = true;
+                    })
+                    .await;
+                    let (cookie, team, set) = owner(&s, &db).await;
+                    let at = (team.as_str(), set.as_str());
+                    let n = Value::Null;
+
+                    let x = account(&db, &team, "x", &base).await;
+                    let old_name = published(&db, at, &x, "x", &ago(90)).await;
+                    put(
+                        &old_name.remote,
+                        json!({"like_count": 4, "reply_count": 1, "retweet_count": 2,
+                            "quote_count": 3, "impression_count": 500, "bookmark_count": 9}),
+                    );
+                    let new_name = published(&db, at, &x, "x", &ago(90)).await;
+                    put(
+                        &new_name.remote,
+                        json!({"like_count": 0, "reply_count": 0, "repost_count": 1,
+                            "quote_count": 0, "impression_count": 7}),
+                    );
+
+                    // TikTok knows a video by the id in its link; a private one has no link, so
+                    // there is nothing to ask for.
+                    let tt = account(&db, &team, "tiktok", &base).await;
+                    let video = published(&db, at, &tt, "tiktok", &ago(90)).await;
+                    exec(
+                        &db,
+                        format!(
+                            "UPDATE post_targets SET remote_url = \
+                             'https://www.tiktok.com/@me/video/7077642457847991554' \
+                             WHERE id = '{}'",
+                            video.target
+                        ),
+                    )
+                    .await;
+                    put(
+                        "7077642457847991554",
+                        json!({"like_count": 11, "comment_count": 2, "share_count": 3,
+                            "view_count": 900}),
+                    );
+                    let private = published(&db, at, &tt, "tiktok", &ago(90)).await;
+
+                    // Pinterest needs no tick. A pin it has no numbers for yet is not an error.
+                    let pin = account(&db, &team, "pinterest", &base).await;
+                    let saved = published(&db, at, &pin, "pinterest", &ago(90)).await;
+                    put(
+                        &saved.remote,
+                        json!({"reaction": 6, "comment": 1, "save": 8, "impression": 70,
+                            "pin_click": 4}),
+                    );
+                    let quiet = published(&db, at, &pin, "pinterest", &ago(90)).await;
+                    put(&quiet.remote, n.clone());
+
+                    let me = account(&db, &team, "linkedin", &base).await;
+                    let mine = published(&db, at, &me, "linkedin", &ago(90)).await;
+                    put(
+                        &mine.remote,
+                        json!({"REACTION": 5, "COMMENT": 1, "RESHARE": 0, "IMPRESSION": 120}),
+                    );
+                    let page = account(&db, &team, "linkedin", &base).await;
+                    exec(
+                        &db,
+                        format!(
+                            "UPDATE social_accounts SET meta = meta || \
+                             '{{\"organization\": \"urn:li:organization:4242\"}}' \
+                             WHERE id = '{page}'"
+                        ),
+                    )
+                    .await;
+                    let ours = published(&db, at, &page, "linkedin", &ago(90)).await;
+                    put(
+                        &ours.remote,
+                        json!({"likeCount": -1, "commentCount": 2, "shareCount": 3,
+                            "impressionCount": 44, "clickCount": 1}),
+                    );
+                    let unseen = published(&db, at, &page, "linkedin", &ago(90)).await;
+
+                    metrics::tick(&state).await.unwrap();
+                    for (made, want) in [
+                        (&old_name, json!([4, 1, 5, 500])),
+                        (&new_name, json!([0, 0, 1, 7])),
+                        (&video, json!([11, 2, 3, 900])),
+                        (&saved, json!([6, 1, 8, 70])),
+                        (&quiet, json!([n, n, n, n])),
+                        (&mine, json!([5, 1, 0, 120])),
+                        (&ours, json!([0, 2, 3, 44])),
+                    ] {
+                        let p = read_post(&s, &cookie, &made.post).await;
+                        assert_eq!(counts(&p), want, "{p}");
+                    }
+                    assert_eq!(row(&db, &private.target).await, n);
+                    // LinkedIn left it out: asked for again, not called gone.
+                    assert_eq!(row(&db, &unseen.target).await["error"], "not_found");
+                    let sizes = |network: &str| -> Vec<usize> {
+                        calls(network).iter().map(Vec::len).collect()
+                    };
+                    assert_eq!(sizes("x"), [2]);
+                    assert_eq!(sizes("tiktok"), [1]);
+                    assert_eq!(sizes("pinterest"), [1, 1]);
+                    assert_eq!(sizes("linkedin"), [1; 4], "one number a call");
+                    assert_eq!(sizes("linkedin page"), [2]);
+
+                    // The report and the best times follow the ticks.
+                    let res = s
+                        .get("/v1/analytics")
+                        .add_header("cookie", cookie.as_str())
+                        .await;
+                    assert_eq!(
+                        res.json::<Value>()["supported"],
+                        json!([
+                            "bluesky",
+                            "facebook",
+                            "instagram",
+                            "linkedin",
+                            "mastodon",
+                            "pinterest",
+                            "threads",
+                            "tiktok",
+                            "x",
+                            "youtube"
+                        ])
+                    );
+                    let res = s
+                        .get("/v1/analytics/best-times?platform=x&tz=UTC")
+                        .add_header("cookie", cookie.as_str())
+                        .await;
+                    res.assert_status_ok();
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn x_is_read_once_a_day_for_a_week_and_stops_at_the_months_limit() {
+                    let (s, db, state, base) = on_networks_with(|c| {
+                        c.x.post_stats = true;
+                        c.x.stats_reads = 5;
+                    })
+                    .await;
+                    let (cookie, team, set) = owner(&s, &db).await;
+                    let a = account(&db, &team, "x", &base).await;
+                    let at = (team.as_str(), set.as_str());
+                    let day = 24 * 60;
+                    let spent = || async {
+                        let sql = "SELECT COALESCE(sum(reads), 0)::bigint AS n FROM x_stats_usage";
+                        let stmt = Statement::from_string(DbBackend::Postgres, sql);
+                        let row = db.query_one_raw(stmt).await.unwrap().unwrap();
+                        row.try_get::<i64>("", "n").unwrap()
+                    };
+                    let mut want = Vec::new();
+                    let mut first = None;
+                    // (published minutes ago, last read minutes ago, due)
+                    for (published_ago, read_ago, due) in [
+                        (10, None, false),
+                        (90, None, true),
+                        (3 * day, Some(0), false),
+                        (3 * day, Some(day), true),
+                        (8 * day, None, false),
+                        (8 * day, Some(2 * day), false),
+                    ] {
+                        let m = published(&db, at, &a, "x", &ago(published_ago)).await;
+                        if let Some(minutes) = read_ago {
+                            read_before(&db, &m.target, minutes, ["1", "1", "1", "1"]).await;
+                        }
+                        put(&m.remote, json!({"like_count": 2}));
+                        if due {
+                            want.push(m.remote.clone());
+                            first.get_or_insert(m);
+                        }
+                    }
+                    metrics::tick(&state).await.unwrap();
+                    let mut asked = calls("x").concat();
+                    asked.sort();
+                    want.sort();
+                    assert_eq!(asked, want);
+                    assert_eq!(spent().await, 2);
+                    // Read today: nothing more to ask.
+                    metrics::tick(&state).await.unwrap();
+                    assert_eq!(calls("x").len(), 1);
+
+                    // Four more are due and three may still be read.
+                    let mut more = Vec::new();
+                    for _ in 0..4 {
+                        let m = published(&db, at, &a, "x", &ago(90)).await;
+                        put(&m.remote, json!({"like_count": 3}));
+                        more.push(m);
+                    }
+                    metrics::tick(&state).await.unwrap();
+                    assert_eq!(calls("x").last().unwrap().len(), 3);
+                    assert_eq!(spent().await, 5);
+                    // The month is spent: not the round, nor a person's refresh, asks X.
+                    metrics::tick(&state).await.unwrap();
+                    let first = first.unwrap();
+                    read_before(&db, &first.target, 5, ["2", "NULL", "NULL", "NULL"]).await;
+                    let res = req(
+                        &s,
+                        Method::POST,
+                        &format!("/v1/posts/{}/metrics/refresh", first.post),
+                        &cookie,
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    assert_eq!(counts(&res.json()), json!([2, null, null, null]));
+                    assert_eq!(calls("x").len(), 2);
+                    assert_eq!(spent().await, 5);
+                    // Last month's reads do not count against this one.
+                    exec(
+                        &db,
+                        "UPDATE x_stats_usage SET month = (month - interval '1 month')::date"
+                            .into(),
+                    )
+                    .await;
+                    metrics::tick(&state).await.unwrap();
+                    assert_eq!(calls("x").len(), 3);
                 }
 
                 #[tokio::test]
@@ -50140,6 +50494,7 @@ mod teams {
                             "facebook",
                             "instagram",
                             "mastodon",
+                            "pinterest",
                             "threads",
                             "youtube"
                         ])
@@ -61240,7 +61595,8 @@ mod admin_console {
                 "rw_organization_admin",
                 "r_organization_social_feed",
                 "w_organization_social_feed",
-                "w_organization_social"
+                "w_organization_social",
+                "r_member_postAnalytics"
             ]
         );
         for p in list.as_array().unwrap() {
@@ -61299,7 +61655,15 @@ mod admin_console {
             (linkedin["on"].clone(), linkedin["source"].clone()),
             (json!(false), json!("none"))
         );
-        for p in ["threads", "x", "tiktok", "pinterest", "google"] {
+        for p in ["x", "tiktok"] {
+            let flag = &app_of(&list, p)["flag"];
+            assert_eq!(
+                (flag["on"].clone(), flag["source"].clone()),
+                (json!(false), json!("none")),
+                "{p}"
+            );
+        }
+        for p in ["threads", "pinterest", "google"] {
             assert_eq!(app_of(&list, p)["flag"], Value::Null, "{p} has no tick");
         }
 
@@ -61343,7 +61707,7 @@ mod admin_console {
         );
 
         // Not a network with a tick, not a network at all.
-        for p in ["x", "google", "myspace", "bluesky"] {
+        for p in ["threads", "google", "myspace", "bluesky"] {
             let res = tick(p, true).await;
             assert_eq!(error_of(&res), (404, "not_found".into()), "{p}");
         }

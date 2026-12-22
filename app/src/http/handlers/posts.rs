@@ -2829,7 +2829,7 @@ pub async fn refresh_metrics(
         let Some(post) = find(&app.db, &a, id).await? else {
             return Ok(not_found());
         };
-        let rows = metrics::of_post(&app.db, id).await?;
+        let rows = metrics::of_post(&app, id).await?;
         if !rows.is_empty() && rows.iter().all(|d| d.recent) {
             return Ok(reply(StatusCode::TOO_MANY_REQUESTS, "refreshed_recently"));
         }

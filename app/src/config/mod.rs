@@ -390,13 +390,23 @@ impl Config {
                 youtube.inbox_units = inbox_units(var("YOUTUBE_INBOX_UNITS"))?;
                 youtube
             },
-            x: X::new(var("X_CLIENT_ID").zip(var("X_CLIENT_SECRET")))?,
+            x: {
+                let mut x = X::new(var("X_CLIENT_ID").zip(var("X_CLIENT_SECRET")))?;
+                x.post_stats = flag("X_POST_STATS")?;
+                x.stats_reads = x_stats_reads(var("X_STATS_MONTHLY_READS"))?;
+                x
+            },
             telegram: crate::services::connectors::telegram::Telegram::new(&base_url(
                 "TELEGRAM_API_URL",
                 var("TELEGRAM_API_URL"),
                 crate::services::connectors::telegram::API_URL,
             )?)?,
-            tiktok: TikTok::new(var("TIKTOK_CLIENT_KEY").zip(var("TIKTOK_CLIENT_SECRET")))?,
+            tiktok: {
+                let mut tiktok =
+                    TikTok::new(var("TIKTOK_CLIENT_KEY").zip(var("TIKTOK_CLIENT_SECRET")))?;
+                tiktok.video_list = flag("TIKTOK_VIDEO_LIST")?;
+                tiktok
+            },
             pinterest: Pinterest::new(var("PINTEREST_APP_ID").zip(var("PINTEREST_APP_SECRET")))?,
             mastodon: Mastodon::new()?,
             meta: {
@@ -625,6 +635,16 @@ fn inbox_units(value: Option<String>) -> Result<i64, String> {
         None => Ok(crate::services::connectors::youtube::DEFAULT_INBOX_UNITS),
         Some(Ok(n)) if (0..=10_000).contains(&n) => Ok(n),
         Some(_) => Err("YOUTUBE_INBOX_UNITS: a number of units from 0 to 10000".into()),
+    }
+}
+
+/// `X_STATS_MONTHLY_READS`: X posts all accounts together may have read for their stats in a UTC
+/// month, 0 to 1,000,000 (default 1,000, about $5 at X's price).
+fn x_stats_reads(value: Option<String>) -> Result<i64, String> {
+    match value.map(|v| v.trim().parse::<i64>()) {
+        None => Ok(crate::services::connectors::x::DEFAULT_STATS_READS),
+        Some(Ok(n)) if (0..=1_000_000).contains(&n) => Ok(n),
+        Some(_) => Err("X_STATS_MONTHLY_READS: a number of posts from 0 to 1000000".into()),
     }
 }
 

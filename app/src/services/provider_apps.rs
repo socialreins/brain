@@ -191,6 +191,7 @@ pub const NETWORKS: [Network; 7] = [
             "r_organization_social_feed",
             "w_organization_social_feed",
             "w_organization_social",
+            "r_member_postAnalytics",
         ],
         notes: &[
             "This connects a personal profile. LinkedIn tokens last about 60 days and only approved partner apps get a refresh token, so you reconnect when SocialReins shows the account as expiring.",
@@ -199,7 +200,7 @@ pub const NETWORKS: [Network; 7] = [
         flag: Some(FlagDef {
             key: "apps.linkedin.community_api",
             label: "LinkedIn approved the Community Management API",
-            help: "Tick it only after LinkedIn approved the app for the Community Management API. SocialReins then asks for the Page scopes, adds the Pages the signed-in member administers, and reads and answers comments on them. Left off, it asks only for the profile scopes and makes no Page call.",
+            help: "Tick it only after LinkedIn approved the app for the Community Management API. SocialReins then asks for the Page scopes, adds the Pages the signed-in member administers, reads and answers comments on them, and reads post stats. Left off, it asks only for the profile scopes and makes no Page call.",
         }),
     },
     Network {
@@ -226,7 +227,11 @@ pub const NETWORKS: [Network; 7] = [
             "Choose the Web App type so X gives you a Client ID and Secret. New OAuth 2.0 apps have no permission menu: SocialReins asks for the scopes below when an account connects, and a person may untick the inbox four and still publish.",
             "X charges for API use under its own plans, and reading counts: each post, user and DM it returns is billed.",
         ],
-        flag: None,
+        flag: Some(FlagDef {
+            key: "apps.x.post_stats",
+            label: "Read post stats from X, which X bills",
+            help: "Reads the likes, replies, reposts and views of X posts published here: once a day for a post's first 7 days, and when someone presses Refresh stats. X bills about $0.005 for each post read. All accounts together stop at 1,000 reads a month, about $5, unless X_STATS_MONTHLY_READS on the server says otherwise. Left off, no post is read for its stats.",
+        }),
     },
     Network {
         key: "tiktok",
@@ -237,12 +242,22 @@ pub const NETWORKS: [Network; 7] = [
         callbacks: &["/connect/tiktok/callback"],
         extra: None,
         webhooks: &[],
-        scopes: &["user.info.basic", "video.upload", "video.publish"],
+        scopes: &[
+            "user.info.basic",
+            "video.upload",
+            "video.publish",
+            "video.list",
+        ],
         notes: &[
             "Until TikTok approves your app, an unaudited app can only post to an account whose own privacy is set to private in TikTok, and every post it makes stays private.",
             "Add your own TikTok account as a target user while the app is in the sandbox.",
+            "video.list is only for post stats and is asked for only after the tick below.",
         ],
-        flag: None,
+        flag: Some(FlagDef {
+            key: "apps.tiktok.video_list",
+            label: "TikTok approved the Display API (video.list)",
+            help: "Tick it only after TikTok approved your app for video.list. SocialReins then asks for it when an account connects and reads the likes, comments, shares and views of its public videos. Accounts connected before need to connect again. Ticked too early, TikTok refuses every connect.",
+        }),
     },
     Network {
         key: "pinterest",
@@ -513,6 +528,10 @@ pub struct Wiring {
     pub meta_human_agent: (Tick, bool),
     /// The Community Management API tick and what `LINKEDIN_COMMUNITY_API` said.
     pub linkedin_community_api: (Tick, bool),
+    /// The X post stats tick and what `X_POST_STATS` said.
+    pub x_post_stats: (Tick, bool),
+    /// The TikTok Display API tick and what `TIKTOK_VIDEO_LIST` said.
+    pub tiktok_video_list: (Tick, bool),
 }
 
 /// A saved row: `(id, sealed secret, sealed extra)`.
@@ -593,8 +612,13 @@ impl ProviderApps {
                 None,
                 Some(w.linkedin_community_api),
             ),
-            make("x", vec![creds(&w.x)], None, None),
-            make("tiktok", vec![creds(&w.tiktok)], None, None),
+            make("x", vec![creds(&w.x)], None, Some(w.x_post_stats)),
+            make(
+                "tiktok",
+                vec![creds(&w.tiktok)],
+                None,
+                Some(w.tiktok_video_list),
+            ),
             make("pinterest", vec![creds(&w.pinterest)], None, None),
             make(
                 "google",
@@ -983,7 +1007,7 @@ mod tests {
                 "threads" => words(threads::SCOPES),
                 "linkedin" => words(&format!("{} {}", linkedin::SCOPES, linkedin::PAGE_SCOPES)),
                 "x" => words(&format!("{} {}", x::SCOPES, x::INBOX_SCOPES)),
-                "tiktok" => words(tiktok::SCOPES),
+                "tiktok" => words(&format!("{},{}", tiktok::SCOPES, tiktok::STATS_SCOPE)),
                 "pinterest" => words(pinterest::SCOPES),
                 "google" => words(&format!(
                     "{} {}",
@@ -1012,7 +1036,7 @@ mod tests {
             .filter(|n| n.flag.is_some())
             .map(|n| n.key)
             .collect();
-        assert_eq!(with_tick, ["meta", "linkedin"]);
+        assert_eq!(with_tick, ["meta", "linkedin", "x", "tiktok"]);
         let keys: HashSet<_> = NETWORKS
             .iter()
             .filter_map(|n| n.flag.as_ref().map(|f| f.key))

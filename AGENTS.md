@@ -603,8 +603,10 @@ cargo run -p socialreins-brain
   (`sending`) one back, as `release` does when the round ran out of time before the send began
   (`HAND_BACK`: `pending`, or `skipped` when the broadcast was cancelled).
 - `app/src/services/metrics.rs` and `http/handlers/analytics.rs`: post metrics (`post_metrics`, one latest
-  row per published target, no history) from Bluesky, Facebook, Instagram and YouTube
-  (`metrics::SUPPORTED`; never add a platform that needs a new scope). `metrics::tick` (every 15
+  row per published target, no history) from the networks `metrics::supported`
+  names: LinkedIn, TikTok and X only while their tick in the console is on (`provider_apps::FlagDef`), since they need
+  an approval or money; never read one that needs a new scope without such a tick. `SPARSE` (X, LinkedIn) is once a UTC
+  day for a week, and every X post read is counted first against the month's limit (`x_spend`). `metrics::tick` (every 15
   minutes, own advisory lock held only while it reads what is due) and
   `POST /v1/posts/{id}/metrics/refresh` both go through `claim`, one statement that marks a batch
   as tried, so a target is never read twice within a minute and no connection is held while a

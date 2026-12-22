@@ -21,8 +21,9 @@ pub const API_VERSION: &str = "202610";
 pub(crate) const SCOPES: &str = "openid profile email w_member_social";
 /// Asked only after LinkedIn approved the Community Management API (`community_api`): list the
 /// Company Pages the member administers (`rw_organization_admin`), post and comment as a Page
-/// (`w_organization_social`), and read and answer comments on its posts (the two feed scopes).
-pub(crate) const PAGE_SCOPES: &str = "rw_organization_admin r_organization_social_feed w_organization_social_feed w_organization_social";
+/// (`w_organization_social`), read and answer comments on its posts (the two feed scopes), and
+/// read the numbers of the member's own posts (`r_member_postAnalytics`, part of the same API).
+pub(crate) const PAGE_SCOPES: &str = "rw_organization_admin r_organization_social_feed w_organization_social_feed w_organization_social r_member_postAnalytics";
 /// Used when LinkedIn leaves `expires_in` out.
 const DEFAULT_EXPIRES_IN: i64 = 60 * 24 * 3600;
 /// Video and document status checks: now, then after 1, 2, ... `POLLS - 1` times `poll_every`.
@@ -149,6 +150,15 @@ fn encoded(urn: &str) -> Option<String> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'-'));
     plain.then(|| urn.replace(':', "%3A"))
+}
+
+/// A post's kind (`share` or `ugcPost`) and its URN as one query value: the two kinds LinkedIn
+/// keeps numbers for.
+fn statistics_id(urn: &str) -> Option<(&'static str, String)> {
+    let kind = ["share", "ugcPost"]
+        .into_iter()
+        .find(|k| urn.starts_with(&format!("urn:li:{k}:")))?;
+    Some((kind, encoded(urn)?))
 }
 
 /// Longest comment or reply LinkedIn takes, in characters. LinkedIn's Comments API page (read
@@ -890,6 +900,72 @@ impl LinkedIn {
             .send(self.rest(Method::GET, &path, token), "Post")
             .await?;
         Ok(body["commentary"].as_str().unwrap_or_default().to_owned())
+    }
+
+    /// One number of the member's own post `urn` for its lifetime (`memberCreatorPostAnalytics`,
+    /// `r_member_postAnalytics`): `kind` is `IMPRESSION`, `REACTION`, `COMMENT` or `RESHARE`, one
+    /// a call. `None` when LinkedIn gives none.
+    pub async fn member_statistic(
+        &self,
+        token: &str,
+        urn: &str,
+        kind: &str,
+    ) -> Result<Option<i64>, PostError> {
+        let Some((field, id)) = statistics_id(urn) else {
+            return Err(failed("This is not a LinkedIn post id."));
+        };
+        let field = if field == "ugcPost" { "ugc" } else { field };
+        // Rest.li reads the parentheses and colons of the entity itself, so the query is written
+        // out, not built.
+        let path = format!(
+            "memberCreatorPostAnalytics?q=entity&entity=({field}:{id})&queryType={kind}&aggregation=TOTAL"
+        );
+        let (_, body) = self
+            .send(self.rest(Method::GET, &path, token), "Statistics")
+            .await?;
+        Ok(body["elements"][0]["count"].as_i64())
+    }
+
+    /// The lifetime numbers of the posts `urns` of the Page `organization`, by URN
+    /// (`organizationalEntityShareStatistics`, `rw_organization_admin`): `likeCount`,
+    /// `commentCount`, `shareCount` and `impressionCount`. A post LinkedIn has no numbers for is
+    /// left out.
+    pub async fn page_statistics(
+        &self,
+        token: &str,
+        organization: &str,
+        urns: &[&str],
+    ) -> Result<Vec<(String, Value)>, PostError> {
+        let Some(page) = organization_id(organization).and_then(|_| encoded(organization)) else {
+            return Err(failed("This is not a LinkedIn Page."));
+        };
+        let mut found = Vec::new();
+        for (kind, list) in [("share", "shares"), ("ugcPost", "ugcPosts")] {
+            let ids: Vec<String> = urns
+                .iter()
+                .filter_map(|u| statistics_id(u))
+                .filter(|(k, _)| *k == kind)
+                .map(|(_, id)| id)
+                .collect();
+            if ids.is_empty() {
+                continue;
+            }
+            let path = format!(
+                "organizationalEntityShareStatistics?q=organizationalEntity&organizationalEntity={page}&{list}=List({})",
+                ids.join(",")
+            );
+            let (_, body) = self
+                .send(self.rest(Method::GET, &path, token), "Statistics")
+                .await?;
+            let all = body["elements"].as_array().into_iter().flatten();
+            found.extend(all.filter_map(|e| {
+                Some((
+                    e[kind].as_str()?.to_owned(),
+                    e["totalShareStatistics"].clone(),
+                ))
+            }));
+        }
+        Ok(found)
     }
 
     /// Answers `parent` (a comment URN) on `post` as `actor` (`urn:li:organization:...`): `POST
