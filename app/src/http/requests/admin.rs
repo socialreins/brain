@@ -51,6 +51,12 @@ pub struct DisableShortLink {
 }
 
 #[derive(Deserialize, ToSchema)]
+pub struct DisableTeamShortLinks {
+    /// `true` switches all of the team's short links off, `false` gives them back.
+    pub disabled: bool,
+}
+
+#[derive(Deserialize, ToSchema)]
 pub struct HideWall {
     /// `true` takes the wall down for everyone, `false` gives it back.
     pub hidden: bool,

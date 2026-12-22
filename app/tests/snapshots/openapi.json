@@ -1980,6 +1980,75 @@
       }
     },
     "/admin/short-links/{code}": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "The short link `code`: where it goes, whose it is and what is switched off. Looking counts no\nclick. `404` for an unknown code.",
+        "operationId": "short_link",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminShortLink"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
       "put": {
         "tags": [
           "admin"
@@ -2362,6 +2431,80 @@
             }
           }
         ],
+        "responses": {
+          "204": {},
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/teams/{id}/short-links": {
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Switches all short links of a team off, or back on, for a team that sends people to phishing\npages: the links it has and the ones it makes while this is on answer `410 gone` and count\nnothing, and the team cannot undo it. Giving them back leaves a link that was switched off by\nitself off. `204`; `404` for an unknown team.",
+        "operationId": "disable_team_short_links",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DisableTeamShortLinks"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "204": {},
           "401": {
@@ -15093,7 +15236,7 @@
         "tags": [
           "short links"
         ],
-        "summary": "Where the short link `code` goes, for the web app's `/l/<code>` redirect, and the click\ncounted in the same call. No sign-in. `200 {\"url\"}`: redirect the visitor there (`302`).\n`404 not_found`: no such link, ever. `410 gone`: an admin switched the link off, or its post\nor team was deleted. A team without a live plan keeps its links working: they are already\nout in the world.",
+        "summary": "Where the short link `code` goes, for the web app's `/l/<code>` redirect, and the click\ncounted in the same call. No sign-in. `200 {\"url\"}`: redirect the visitor there (`302`).\n`404 not_found`: no such link, ever. `410 gone`: an admin switched the link or\nall of its team's links off, or its post or team was deleted. A team without a live plan keeps its links working: they are already\nout in the world.",
         "description": "A click is counted (one more for the link and the UTC day, nothing else) only when the\ncall carries the visitor's own `User-Agent` in `X-Visitor-User-Agent` and it is a\nbrowser's: a missing or empty one, a crawler and a link-preview fetcher\n(`socialreins_core::bio::is_visit`, the list link in bio uses) are answered without a count.\nSo the web app sends the header for a visitor's `GET` and leaves it out for anything it\ndoes not want counted (a `HEAD`, a prefetch). The header is read and dropped: no address,\nagent, cookie or visitor id is stored.\n\n`429` past 120 a minute for an address; the web server's own calls (`X-Web-Key`) are not\nlimited. Never cached (`Cache-Control: no-store`).",
         "operationId": "resolve",
         "parameters": [
@@ -21232,12 +21375,14 @@
       },
       "AdminShortLink": {
         "type": "object",
-        "description": "A short link as the console sees it after a change.",
+        "description": "A short link as the console sees it.",
         "required": [
           "code",
           "url",
           "disabled",
           "team",
+          "team_id",
+          "team_disabled",
           "platform",
           "clicks"
         ],
@@ -21251,7 +21396,8 @@
             "type": "string"
           },
           "disabled": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Switched off by itself."
           },
           "platform": {
             "type": "string"
@@ -21259,6 +21405,14 @@
           "team": {
             "type": "string",
             "description": "The team's slug, else its code."
+          },
+          "team_disabled": {
+            "type": "boolean",
+            "description": "All of the team's short links are switched off, this one with them."
+          },
+          "team_id": {
+            "type": "string",
+            "format": "uuid"
           },
           "url": {
             "type": "string",
@@ -24385,6 +24539,18 @@
           "disabled": {
             "type": "boolean",
             "description": "`true` switches the link off for everyone, `false` gives it back."
+          }
+        }
+      },
+      "DisableTeamShortLinks": {
+        "type": "object",
+        "required": [
+          "disabled"
+        ],
+        "properties": {
+          "disabled": {
+            "type": "boolean",
+            "description": "`true` switches all of the team's short links off, `false` gives them back."
           }
         }
       },

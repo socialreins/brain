@@ -55,6 +55,8 @@ pub mod teams {
         pub wall_hidden: bool,
         /// When the take-down started; `null` while the wall is up.
         pub wall_hidden_at: Option<DateTimeWithTimeZone>,
+        /// When an admin switched all of the team's short links off; `null` while they work.
+        pub short_links_off_at: Option<DateTimeWithTimeZone>,
         pub created_at: DateTimeWithTimeZone,
         pub updated_at: DateTimeWithTimeZone,
     }

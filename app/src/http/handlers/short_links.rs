@@ -1,6 +1,7 @@
 //! Short links (`crate::services::short_links`): where a code goes, for the web app's `/l/<code>`
 //! redirect (no sign-in, and the one place a click is counted), and a post's own links with
-//! their clicks. The admin switch for one link is in `admin.rs`.
+//! their clicks. The admin switches for one link and for all of a team's
+//! are in `admin.rs`.
 use crate::database::FromQueryResult;
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement};
 use axum::{
@@ -32,16 +33,18 @@ fn sql(text: &str, values: Vec<crate::database::Value>) -> Statement {
 
 /// The destination and, when `$2`, the day's count, in one statement: a link switched off a
 /// moment ago is not counted, and what is counted is what is answered.
-const RESOLVE: &str = "WITH l AS (SELECT id, url, disabled_at FROM short_links WHERE code = $1), \
+const RESOLVE: &str = "WITH l AS (SELECT s.id, s.url, \
+        s.disabled_at IS NOT NULL OR t.short_links_off_at IS NOT NULL AS disabled \
+      FROM short_links s JOIN teams t ON t.id = s.team_id WHERE s.code = $1), \
     hit AS (INSERT INTO short_link_clicks (link_id, day, clicks) \
-      SELECT id, (now() AT TIME ZONE 'UTC')::date, 1 FROM l WHERE $2 AND disabled_at IS NULL \
+      SELECT id, (now() AT TIME ZONE 'UTC')::date, 1 FROM l WHERE $2 AND NOT disabled \
       ON CONFLICT (link_id, day) DO UPDATE SET clicks = short_link_clicks.clicks + 1) \
-    SELECT url, disabled_at IS NOT NULL AS disabled FROM l";
+    SELECT url, disabled FROM l";
 
 /// Where the short link `code` goes, for the web app's `/l/<code>` redirect, and the click
 /// counted in the same call. No sign-in. `200 {"url"}`: redirect the visitor there (`302`).
-/// `404 not_found`: no such link, ever. `410 gone`: an admin switched the link off, or its post
-/// or team was deleted. A team without a live plan keeps its links working: they are already
+/// `404 not_found`: no such link, ever. `410 gone`: an admin switched the link or
+/// all of its team's links off, or its post or team was deleted. A team without a live plan keeps its links working: they are already
 /// out in the world.
 ///
 /// A click is counted (one more for the link and the UTC day, nothing else) only when the
@@ -130,8 +133,8 @@ pub async fn of_post(State(app): State<AppState>, a: Actor, PostId(id): PostId) 
         let list = "SELECT l.code, $2 || '/l/' || l.code AS short_url, l.url, \
             COALESCE((SELECT sum(c.clicks) FROM short_link_clicks c WHERE c.link_id = l.id), 0)::bigint \
               AS clicks, \
-            l.disabled_at IS NOT NULL AS disabled, l.created_at \
-            FROM short_links l WHERE l.post_id = $1 ORDER BY l.created_at, l.id";
+            l.disabled_at IS NOT NULL OR t.short_links_off_at IS NOT NULL AS disabled, l.created_at \
+            FROM short_links l JOIN teams t ON t.id = l.team_id WHERE l.post_id = $1 ORDER BY l.created_at, l.id";
         let stmt = sql(
             list,
             vec![id.into(), app.site.short_link_base.clone().into()],

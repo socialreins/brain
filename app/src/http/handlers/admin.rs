@@ -22,9 +22,10 @@ use uuid::Uuid;
 use crate::http::handlers::auth::{internal, signup_rules, Body, CurrentUser, FromWeb};
 use crate::http::handlers::waitlist::{error, is_admin, like, Reply};
 use crate::http::requests::admin::{
-    CompPlan, DisableShortLink, FailedPostsQuery, HideConfigWarning, HideWall, InviteBody,
-    InviteQuery, ListQuery, NewAdmin, NewAppFlag, NewCredits, NewServerSettings, NewSetupState,
-    NewSignupSettings, NewSocialApp, NewStorageBudget, RunDiagnostics, TakeDown, TestMail,
+    CompPlan, DisableShortLink, DisableTeamShortLinks, FailedPostsQuery, HideConfigWarning,
+    HideWall, InviteBody, InviteQuery, ListQuery, NewAdmin, NewAppFlag, NewCredits,
+    NewServerSettings, NewSetupState, NewSignupSettings, NewSocialApp, NewStorageBudget,
+    RunDiagnostics, TakeDown, TestMail,
 };
 use crate::http::resources::admin::{
     AccountTotals, AdminEntry, AdminList, AdminShortLink, AdminTeam, AdminTeams, AdminUser,
@@ -889,6 +890,53 @@ pub async fn take_down(
     }
 }
 
+const SHORT_LINK: &str =
+    "SELECT l.code, l.url, l.platform, l.disabled_at IS NOT NULL AS disabled, \
+    COALESCE(t.slug, t.code) AS team, t.id AS team_id, \
+    t.short_links_off_at IS NOT NULL AS team_disabled, \
+    COALESCE((SELECT sum(c.clicks) FROM short_link_clicks c WHERE c.link_id = l.id), 0)::bigint \
+      AS clicks \
+    FROM short_links l JOIN teams t ON t.id = l.team_id WHERE l.code = $1";
+
+async fn read_short_link(app: &AppState, code: &str) -> Result<Option<AdminShortLink>, DbErr> {
+    let row = app
+        .db
+        .query_one_raw(stmt(SHORT_LINK, [code.into()]))
+        .await?;
+    row.map(|row| {
+        Ok(AdminShortLink {
+            code: row.try_get("", "code")?,
+            url: row.try_get("", "url")?,
+            disabled: row.try_get("", "disabled")?,
+            team: row.try_get("", "team")?,
+            team_id: row.try_get("", "team_id")?,
+            team_disabled: row.try_get("", "team_disabled")?,
+            platform: row.try_get("", "platform")?,
+            clicks: row.try_get("", "clicks")?,
+        })
+    })
+    .transpose()
+}
+
+/// The short link `code`: where it goes, whose it is and what is switched off. Looking counts no
+/// click. `404` for an unknown code.
+#[utoipa::path(get, path = "/admin/short-links/{code}", tag = "admin",
+    security(("session" = [])), params(("code" = String, Path,)),
+    responses((status = 200, body = AdminShortLink), (status = 401, body = Error),
+        (status = 403, body = Error), (status = 404, body = Error),
+        (status = 500, body = Error)))]
+pub async fn short_link(
+    State(app): State<AppState>,
+    _: Admin,
+    Path(code): Path<String>,
+) -> Response {
+    match read_short_link(&app, &code).await {
+        Ok(Some(link)) => Json(link).into_response(),
+        Ok(None) => reply(StatusCode::NOT_FOUND, "not_found"),
+        Err(e) => internal(e, "admin short link"),
+    }
+}
+
 /// Switches the short link `code` off, or back on, for a phishing report: while off,
 /// `GET /public/short-links/{code}` answers `410 gone` and counts nothing, and the team cannot
 /// undo it. The code stays the post's, so publishing the post again sends the same dead link.
@@ -906,33 +954,17 @@ pub async fn disable_short_link(
     Path(code): Path<String>,
     Body(body): Body<DisableShortLink>,
 ) -> Response {
-    let sql = "UPDATE short_links l \
-               SET disabled_at = CASE WHEN $2 THEN COALESCE(l.disabled_at, now()) END \
-               FROM teams t WHERE l.code = $1 AND t.id = l.team_id \
-               RETURNING l.url, l.platform, COALESCE(t.slug, t.code) AS team, \
-                 COALESCE((SELECT sum(c.clicks) FROM short_link_clicks c WHERE c.link_id = l.id), 0)::bigint \
-                   AS clicks";
-    let done = app
-        .db
-        .query_one_raw(stmt(sql, [code.clone().into(), body.disabled.into()]))
-        .await;
-    let row = match done {
-        Ok(Some(row)) => row,
-        Ok(None) => return reply(StatusCode::NOT_FOUND, "not_found"),
-        Err(e) => return internal(e, "short link disable"),
+    let sql = "UPDATE short_links \
+               SET disabled_at = CASE WHEN $2 THEN COALESCE(disabled_at, now()) END \
+               WHERE code = $1";
+    let done = async {
+        app.db
+            .execute_raw(stmt(sql, [code.clone().into(), body.disabled.into()]))
+            .await?;
+        read_short_link(&app, &code).await
     };
-    let read = (|| {
-        Ok::<_, DbErr>(AdminShortLink {
-            url: row.try_get("", "url")?,
-            platform: row.try_get("", "platform")?,
-            team: row.try_get("", "team")?,
-            clicks: row.try_get("", "clicks")?,
-            disabled: body.disabled,
-            code: code.clone(),
-        })
-    })();
-    match read {
-        Ok(link) => {
+    match done.await {
+        Ok(Some(link)) => {
             tracing::info!(
                 admin = %current.0.0.email,
                 code = %link.code,
@@ -942,7 +974,46 @@ pub async fn disable_short_link(
             );
             Json(link).into_response()
         }
+        Ok(None) => reply(StatusCode::NOT_FOUND, "not_found"),
         Err(e) => internal(e, "short link disable"),
+    }
+}
+
+/// Switches all short links of a team off, or back on, for a team that sends people to phishing
+/// pages: the links it has and the ones it makes while this is on answer `410 gone` and count
+/// nothing, and the team cannot undo it. Giving them back leaves a link that was switched off by
+/// itself off. `204`; `404` for an unknown team.
+#[utoipa::path(put, path = "/admin/teams/{id}/short-links", tag = "admin",
+    security(("session" = [])), params(("id" = Uuid, Path,)),
+    request_body = DisableTeamShortLinks,
+    responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
+        (status = 404, body = Error), (status = 500, body = Error)))]
+pub async fn disable_team_short_links(
+    _: FromWeb,
+    State(app): State<AppState>,
+    current: Admin,
+    Path(id): Path<Uuid>,
+    Body(body): Body<DisableTeamShortLinks>,
+) -> Response {
+    let sql = "UPDATE teams SET \
+               short_links_off_at = CASE WHEN $2 THEN COALESCE(short_links_off_at, now()) END \
+               WHERE id = $1";
+    let done = app
+        .db
+        .execute_raw(stmt(sql, [id.into(), body.disabled.into()]))
+        .await;
+    match done {
+        Ok(r) if r.rows_affected() == 1 => {
+            tracing::info!(
+                admin = %current.0.0.email,
+                team = %id,
+                disabled = body.disabled,
+                "team short links switch"
+            );
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(_) => reply(StatusCode::NOT_FOUND, "not_found"),
+        Err(e) => internal(e, "team short links disable"),
     }
 }
 

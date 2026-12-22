@@ -229,15 +229,19 @@ pub struct PageReports {
     pub reports: Vec<PageReportRow>,
 }
 
-/// A short link as the console sees it after a change.
+/// A short link as the console sees it.
 #[derive(Serialize, ToSchema)]
 pub struct AdminShortLink {
     pub code: String,
     /// Where the link goes.
     pub url: String,
+    /// Switched off by itself.
     pub disabled: bool,
     /// The team's slug, else its code.
     pub team: String,
+    pub team_id: Uuid,
+    /// All of the team's short links are switched off, this one with them.
+    pub team_disabled: bool,
     pub platform: String,
     /// Clicks counted so far, all days together.
     pub clicks: i64,
