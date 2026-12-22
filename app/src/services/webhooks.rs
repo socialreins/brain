@@ -1,6 +1,6 @@
 //! Outbound webhooks: one https URL per team, signed with HMAC-SHA256 (see
 //! `socialreins_core::webhook`). A target's status change queues its event in
-//! `webhook_deliveries` in the same statement (`with_event`), once per target and event; a tick
+//! `webhook_deliveries` in the same statement (`with_event`), once per target, event and try (`next_try`); a tick
 //! every minute sends due rows, retrying with backoff. The URL must be public: names resolve
 //! through `PublicOnly` and reqwest connects to exactly the checked addresses, with redirects
 //! off.
@@ -214,6 +214,24 @@ pub fn with_event(update: &str) -> String {
            ON CONFLICT (channel_id, dedupe_key) DO NOTHING) \
          SELECT post_id FROM changed"
     )
+}
+
+/// Lets the targets `ids`, about to be sent again, fire `publishing` and `failed` once more (and
+/// tell the chat channels): `with_event` queues an event once per target, so the ones of the
+/// last try that are settled go. One still waiting for its delivery stays, and stands for both.
+pub async fn next_try(db: &impl ConnectionTrait, ids: &[Uuid]) -> Result<(), DbErr> {
+    let settled = format!("(delivered_at IS NOT NULL OR attempts >= {MAX_ATTEMPTS})");
+    db.execute_raw(sql(
+        &format!(
+            "WITH hooks AS (DELETE FROM webhook_deliveries WHERE target_id = ANY($1) \
+               AND event IN ('post.target.publishing', 'post.target.failed') AND {settled}) \
+             DELETE FROM chat_deliveries WHERE event = 'post_failed' AND {settled} \
+               AND dedupe_key IN (SELECT t::text || ':failed' FROM unnest($1::uuid[]) t)"
+        ),
+        vec![ids.to_vec().into()],
+    ))
+    .await?;
+    Ok(())
 }
 
 /// Delivered or given-up deliveries older than 30 days, for the hourly purge.

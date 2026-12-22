@@ -1105,7 +1105,8 @@ loop guard matches is read again every hour. The pause switch, cool-down, daily 
 Webhooks: a team may set one public `https://` URL (at most 2000 characters, no credentials,
 not `localhost` or a private address). Each post target fires `post.target.publishing` when it
 is claimed, then `post.target.published`, `post.target.failed` or `post.target.deleted`, at most
-once each, so a post that went out to some accounts and not others shows as one event per
+once each for every try (a retry, by hand or the automatic one, fires `publishing` again and then
+its own outcome), so a post that went out to some accounts and not others shows as one event per
 account, and a consumer can tell a leg on its way from one still scheduled. Every delivery is a `POST` of
 JSON with these headers: `SocialReins-Event` (the type), `SocialReins-Delivery` (the delivery
 id, the same on retries) and `SocialReins-Signature: t=<unix seconds>,v1=<hex>`. The body:

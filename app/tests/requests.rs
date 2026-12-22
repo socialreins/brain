@@ -52800,6 +52800,99 @@ mod teams {
                 assert_eq!(published["data"]["group_id"], made["group_id"]);
             }
 
+            /// A target sent again tells a new start and a new outcome, to the webhook and to the
+            /// chat channels; an event of the last try still on its way is not sent twice.
+            #[tokio::test]
+            #[serial]
+            async fn a_retry_that_fails_again_says_so() {
+                let (s, db, state) = on_mock().await;
+                let hook = receiver().await;
+                let (cookie, team_id, _) = owner_with_account(&s, &db).await;
+                let set = default_set(&db, &team_id).await.to_string();
+                let res = put(&s, &cookie, &format!("{hook}/hook")).await;
+                assert_eq!(res.status_code(), 201);
+                exec(
+                    &db,
+                    "INSERT INTO chat_channels (id, team_id, kind, name, url, host, last4, events) \
+                     VALUES (gen_random_uuid(), $1, 'slack', 'c', '\\x00', '127.0.0.1', 'dddd', '{post_failed}')",
+                    &team_id,
+                )
+                .await;
+                let body = json!({"social_set_id": set, "platform": "bluesky",
+                    "body": "REJECT me", "media": [], "scheduled_at": null});
+                let res = req(&s, Method::POST, "/v1/posts", &cookie)
+                    .json(&body)
+                    .await;
+                let id = res.json::<Value>()["id"].as_str().unwrap().to_owned();
+                let send = |verb: &'static str| {
+                    let (s, cookie, id) = (&s, cookie.clone(), id.clone());
+                    async move {
+                        let path = format!("/v1/posts/{id}/{verb}");
+                        let res = req(s, Method::POST, &path, &cookie).await;
+                        assert_eq!(res.status_code(), 202, "{}", res.text());
+                        for _ in 0..100 {
+                            let p = s
+                                .get(&format!("/v1/posts/{id}"))
+                                .add_header("cookie", &cookie)
+                                .await
+                                .json::<Value>();
+                            if p["status"] != "queued" {
+                                assert_eq!(p["status"], "failed", "{p}");
+                                return;
+                            }
+                            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                        }
+                        panic!("post {id} stayed queued");
+                    }
+                };
+                let sent = |event: &'static str| {
+                    HITS.lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|h| h.1["socialreins-event"] == event)
+                        .count()
+                };
+                let chats = || {
+                    sql_text(
+                        &db,
+                        format!(
+                            "SELECT count(*)::text AS v FROM chat_deliveries d \
+                             JOIN chat_channels c ON c.id = d.channel_id \
+                             WHERE c.team_id = '{team_id}' AND d.delivered_at IS NULL"
+                        ),
+                    )
+                };
+
+                HITS.lock().unwrap().clear();
+                send("publish").await;
+                // Sent again before the first failure was told: one event stands for both.
+                send("retry").await;
+                webhooks::tick(&state).await.unwrap();
+                assert_eq!(sent("post.target.publishing"), 1);
+                assert_eq!(sent("post.target.failed"), 1);
+                exec(
+                    &db,
+                    "UPDATE chat_deliveries SET delivered_at = now() WHERE channel_id IN \
+                     (SELECT id FROM chat_channels WHERE team_id = $1)",
+                    &team_id,
+                )
+                .await;
+                assert_eq!(chats().await, "0");
+
+                // Told, then sent again: a new start and a new failure.
+                send("retry").await;
+                assert_eq!(chats().await, "1");
+                webhooks::tick(&state).await.unwrap();
+                assert_eq!(sent("post.target.publishing"), 2);
+                assert_eq!(sent("post.target.failed"), 2);
+                let hits = HITS.lock().unwrap().clone();
+                let ids: std::collections::HashSet<_> = hits
+                    .iter()
+                    .map(|h| h.1["socialreins-delivery"].to_str().unwrap().to_owned())
+                    .collect();
+                assert_eq!(ids.len(), 4, "each with its own delivery id");
+            }
+
             #[tokio::test]
             #[serial]
             async fn target_events_fire_once_signed_and_retry() {

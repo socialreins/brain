@@ -2470,9 +2470,10 @@ async fn requeue(
         DbBackend::Postgres,
         "UPDATE post_targets SET status = 'pending', error = NULL, retry_at = NULL, \
          updated_at = $1 WHERE id = ANY($2)",
-        [now.into(), again.into()],
+        [now.into(), again.clone().into()],
     ))
     .await?;
+    crate::services::webhooks::next_try(&txn, &again).await?;
     txn.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
         "UPDATE posts SET status = 'queued', updated_at = $1 WHERE id = ANY($2)",
@@ -2506,8 +2507,8 @@ fn publish_in_background(app: &AppState, ids: Vec<Uuid>) {
 /// `409 publish_in_progress` while the post is `queued` or a target is `pending` or
 /// `publishing`, `409 nothing_to_retry` when no target failed. At most 10 publish, retry or
 /// take-down calls a minute per user. A retry does not count against the daily publish cap
-/// again. Webhooks: a target fires `post.target.failed` once, so a retry that fails again sends
-/// no second one.
+/// again. Webhooks: a retry fires `post.target.publishing` again, then `post.target.published` or
+/// `post.target.failed`, each with a new delivery id.
 #[utoipa::path(post, path = "/posts/{id}/retry", tag = "posts",
     security(("session" = []), ("api_token" = [])),
     params(("id" = String, Path, description = ID_PARAM), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),

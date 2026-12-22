@@ -2869,6 +2869,10 @@ async fn fail_target(db: &DatabaseConnection, id: Uuid, msg: &str) -> Result<(),
             vec![id.into(), msg.into(), RETRY_AFTER_MINUTES.into()],
         );
         if let Some(row) = db.query_one_raw(again).await? {
+            // The target is safely waiting: an event that cannot be cleared must not fail it.
+            if let Err(e) = crate::services::webhooks::next_try(db, &[id]).await {
+                tracing::error!(error = %e, target = %id, "events of the last try not cleared");
+            }
             let at: chrono::DateTime<chrono::FixedOffset> = row.try_get("", "retry_at")?;
             crate::services::post_events::note_target(
                 db,
@@ -2965,7 +2969,7 @@ pub async fn claim_target(db: &DatabaseConnection, id: Uuid) -> Result<bool, DbE
         return Ok(false);
     }
     // Read back through `with_event`, which queues `post.target.publishing` for the row as it is
-    // now, once per target and event. The guard means it stamps the claimed status and nothing
+    // now, once per target, event and try. The guard means it stamps the claimed status and nothing
     // else, even if the row moved between the two statements (it cannot: the claim holds it).
     let queued = sql(
         &with_event(
