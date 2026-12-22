@@ -11266,6 +11266,105 @@ mod teams {
 
                 #[tokio::test]
                 #[serial]
+                async fn an_admin_switches_all_links_of_a_team_off_and_back_on() {
+                    let (s, db, state) = on_mock_admin().await;
+                    let (owner, team_id, _) = owner_with_account(&s, &db).await;
+                    let set = default_set(&db, &team_id).await.to_string();
+                    let publish = async |cookie: &str, set: &str, path: &str| {
+                        let text = format!(
+                            "see https://example.com/{path}/a and https://example.com/{path}/b {}",
+                            mark()
+                        );
+                        let mut body = input(set, &text, Some(&past()));
+                        body["short_links"] = json!(true);
+                        let id = published((&s, &state), cookie, body).await;
+                        let links = links_of(&s, cookie, &id).await;
+                        let code = |i: usize| links[i]["code"].as_str().unwrap().to_owned();
+                        (id, code(0), code(1))
+                    };
+                    let (id, one, two) = publish(&owner, &set, "old").await;
+                    let (other, other_team, _) = owner_with_account(&s, &db).await;
+                    let other_set = default_set(&db, &other_team).await.to_string();
+                    let (_, theirs, _) = publish(&other, &other_set, "other").await;
+                    let visit = async |code: &str| {
+                        resolve(&s, code)
+                            .add_header("x-visitor-user-agent", BROWSER)
+                            .await
+                            .status_code()
+                            .as_u16()
+                    };
+                    let team_switch = |cookie: &str, team: &str, disabled: bool| {
+                        let path = format!("/v1/admin/teams/{team}/short-links");
+                        req(&s, Method::PUT, &path, cookie).json(&json!({"disabled": disabled}))
+                    };
+                    let look = |cookie: &str, code: &str| {
+                        let path = format!("/v1/admin/short-links/{code}");
+                        req(&s, Method::GET, &path, cookie)
+                    };
+                    // Only an admin looks a link up or switches a team's links, never the team.
+                    assert_eq!(look(&owner, &one).await.status_code(), 403);
+                    let res = team_switch(&owner, &team_id, true).await;
+                    assert_eq!(res.status_code(), 403);
+                    assert_eq!(visit(&one).await, 200);
+
+                    let admin = sign_in(&s, &db, LINKS_ADMIN).await.unwrap();
+                    let team = current(&s, &owner).await["code"].clone();
+                    let res = look(&admin, &one).await;
+                    res.assert_status_ok();
+                    let before = res.json::<Value>();
+                    assert_eq!(
+                        (&before["code"], &before["url"], &before["team"]),
+                        (&json!(one), &json!("https://example.com/old/a"), &team)
+                    );
+                    assert_eq!(
+                        (
+                            &before["team_id"],
+                            &before["disabled"],
+                            &before["team_disabled"]
+                        ),
+                        (&json!(team_id), &json!(false), &json!(false))
+                    );
+                    // Looking is not a click.
+                    let again = look(&admin, &one).await.json::<Value>();
+                    assert_eq!(again["clicks"], before["clicks"]);
+                    assert_eq!(look(&admin, "ZZZZZZZ").await.status_code(), 404);
+
+                    // One link is off by itself, then all of them.
+                    let path = format!("/v1/admin/short-links/{two}");
+                    req(&s, Method::PUT, &path, &admin)
+                        .json(&json!({"disabled": true}))
+                        .await
+                        .assert_status_ok();
+                    let res = team_switch(&admin, &team_id, true).await;
+                    assert_eq!(res.status_code(), 204);
+                    assert_eq!(visit(&one).await, 410);
+                    assert_eq!(visit(&two).await, 410);
+                    assert_eq!(visit(&theirs).await, 200, "another team's links work");
+                    let off = look(&admin, &one).await.json::<Value>();
+                    assert_eq!(
+                        (&off["disabled"], &off["team_disabled"], &off["clicks"]),
+                        (&json!(false), &json!(true), &before["clicks"]),
+                        "off with the team, and not counted"
+                    );
+                    // The team sees its links are off, and one it makes now is off as well.
+                    let links = links_of(&s, &owner, &id).await;
+                    assert!(links.iter().all(|l| l["disabled"] == true), "{links:?}");
+                    let (_, new, _) = publish(&owner, &set, "new").await;
+                    assert_eq!(visit(&new).await, 410);
+
+                    // Back on: all but the one that was switched off by itself.
+                    let res = team_switch(&admin, &team_id, false).await;
+                    assert_eq!(res.status_code(), 204);
+                    assert_eq!(visit(&one).await, 200);
+                    assert_eq!(visit(&new).await, 200);
+                    assert_eq!(visit(&two).await, 410);
+                    let none = uuid::Uuid::now_v7().to_string();
+                    let res = team_switch(&admin, &none, true).await;
+                    assert_eq!(res.status_code(), 404);
+                }
+
+                #[tokio::test]
+                #[serial]
                 async fn an_admin_switches_a_link_off_and_a_deleted_one_is_gone() {
                     let (s, db, state) = on_mock_admin().await;
                     let (owner, team_id, _) = owner_with_account(&s, &db).await;
@@ -11301,7 +11400,8 @@ mod teams {
                     res.assert_status_ok();
                     let team = current(&s, &owner).await["code"].clone();
                     res.assert_json(&json!({"code": one, "url": "https://example.com/one",
-                        "disabled": true, "team": team, "platform": "bluesky", "clicks": 2}));
+                        "disabled": true, "team": team, "team_id": team_id, "team_disabled": false,
+                        "platform": "bluesky", "clicks": 2}));
                     // Gone for everyone, and not counted; the post's other link still works.
                     let res = visit(&one).await;
                     assert_eq!(res.status_code(), 410);
@@ -11367,7 +11467,9 @@ mod teams {
                         .get("security")
                         .is_none());
                     assert!(paths["/posts/{id}/short-links"]["get"].is_object());
+                    assert!(paths["/admin/short-links/{code}"]["get"].is_object());
                     assert!(paths["/admin/short-links/{code}"]["put"].is_object());
+                    assert!(paths["/admin/teams/{id}/short-links"]["put"].is_object());
                     let schemas = &doc["components"]["schemas"];
                     assert!(schemas["Post"]["properties"]["short_links"].is_object());
                     assert!(schemas["Post"]["properties"]["clicks"].is_object());

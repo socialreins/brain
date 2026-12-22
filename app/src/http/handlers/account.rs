@@ -130,7 +130,8 @@ pub const MEMBER: &[Part] = &[
         "id, name, code, slug, created_at",
         "updated_at, public_pages, newsletter, require_approval, newsletter_sender_name, \
          newsletter_sender_address, newsletter_sender_logo, automations_paused, likes_answer, nav_counts, comment_digest, \
-         storage_budget_bytes, wall_hidden, wall_hidden_at, utm, short_links",
+         storage_budget_bytes, wall_hidden, wall_hidden_at, utm, short_links, \
+         short_links_off_at",
         "id = $1",
     )),
     part(
@@ -173,7 +174,7 @@ pub const TEAM_PARTS: &[Part] = &[
         "id, name, code, slug, created_at, updated_at, public_pages, newsletter, require_approval, \
          newsletter_sender_name, newsletter_sender_address, newsletter_sender_logo, \
          automations_paused, likes_answer, nav_counts, comment_digest, storage_budget_bytes, wall_hidden, wall_hidden_at, utm, \
-         short_links", "", "id = $1")),
+         short_links, short_links_off_at", "", "id = $1")),
     keyed(one(part("billing", "subscriptions",
         "plan_id, status, trial_ends_at, current_period_end, cancel_at_period_end, created_at",
         "team_id, provider, provider_customer_id, provider_subscription_id, updated_at, \

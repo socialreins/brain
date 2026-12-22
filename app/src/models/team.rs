@@ -53,6 +53,9 @@ pub struct Team {
     pub wall_hidden: bool,
     /// When the take-down started; `null` while the wall is up.
     pub wall_hidden_at: Option<Timestamp>,
+    /// When an admin switched all of the team's short links off; `null` while they work.
+    /// The team cannot clear it.
+    pub short_links_off_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

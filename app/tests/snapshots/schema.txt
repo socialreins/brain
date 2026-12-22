@@ -893,6 +893,7 @@ column teams.newsletter_sender_name text null=YES default=
 column teams.public_pages bool null=NO default=false
 column teams.require_approval bool null=NO default=false
 column teams.short_links bool null=NO default=false
+column teams.short_links_off_at timestamptz null=YES default=
 column teams.slug text null=YES default=
 column teams.storage_budget_bytes int8 null=YES default=
 column teams.updated_at timestamptz null=NO default=now()
