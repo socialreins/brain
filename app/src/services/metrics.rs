@@ -283,7 +283,7 @@ async fn fetch(
             for id in ids {
                 // What fails here fails for the account (a dead token, a limit, a server that is
                 // down), so the rest of the batch is not asked for.
-                let status = app.connectors.mastodon.status(host, token, id).await;
+                let status = app.connectors.mastodon.read_status(host, token, id).await;
                 if let Some(s) = status.map_err(why)? {
                     let quotes = num(&s["quotes_count"]).unwrap_or(0);
                     let counts = Counts {

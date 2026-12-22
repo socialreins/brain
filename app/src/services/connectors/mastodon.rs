@@ -558,7 +558,7 @@ impl Mastodon {
 
     /// Status `id` as the server has it now (its counts), `None` when it is gone. One status a
     /// call: asking for several at once needs Mastodon 4.3.
-    pub async fn status(
+    pub async fn read_status(
         &self,
         host: &str,
         token: &str,
