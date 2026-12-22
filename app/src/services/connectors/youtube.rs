@@ -952,7 +952,7 @@ mod tests {
             PostError::Reconnect | PostError::Denied => panic!(),
         }
         match err(502, Value::Null) {
-            PostError::Failed(m) => assert_eq!(m, "Upload: HTTP 502"),
+            PostError::Failed(m) => assert_eq!(m, "Upload: HTTP 502. Nothing was posted."),
             PostError::Reconnect | PostError::Denied => panic!(),
         }
     }

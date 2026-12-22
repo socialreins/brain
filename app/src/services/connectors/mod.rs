@@ -255,7 +255,13 @@ pub const UNSENT: &str = "Nothing was posted.";
 /// `msg`, marked `UNSENT` when `sure` says nothing was posted.
 pub fn unsent(msg: String, sure: bool) -> String {
     if sure {
-        format!("{msg} {UNSENT}")
+        // A platform's own words often come without a full stop.
+        let stop = if msg.ends_with(['.', '!', '?']) {
+            ""
+        } else {
+            "."
+        };
+        format!("{msg}{stop} {UNSENT}")
     } else {
         msg
     }
@@ -314,6 +320,10 @@ pub(crate) mod tests {
             "Publish: X could not be reached. Nothing was posted."
         );
         assert_eq!(unsent("Timed out.".into(), false), "Timed out.");
+        assert_eq!(
+            unsent("Upload: HTTP 502".into(), true),
+            "Upload: HTTP 502. Nothing was posted."
+        );
         let bluesky::PostError::Failed(kept) = maybe_sent(bluesky::PostError::Failed(marked))
         else {
             panic!("still a failure");
