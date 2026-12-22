@@ -1,7 +1,9 @@
 //! Mastodon in the inbox: replies to the account's posts (kind `comment`) and posts that mention
 //! it (kind `mention`), read into `inbox_items` like the other networks'. A private mention
-//! (`visibility: direct`) is left out: it is a message between people, and Comments is no place
-//! to show or answer one.
+//! (`visibility: direct`), which is how Mastodon does messages, is a `dm` in the conversation
+//! with whoever wrote it. It is answered by a person only: every one is stored as already
+//! automated. Mastodon keeps a stranger's private mention out of the notifications (`filtered`,
+//! its default since 4.3), so those are asked for too; anything else it filtered stays out.
 //!
 //! A new item is handed to the automations once the read is over, so a reply already written on
 //! Mastodon keeps them quiet. What the first read of an account finds, what is older than a day
@@ -184,15 +186,28 @@ fn fresh(host: &str, status: &Value, kind: &'static str) -> Option<Fresh> {
     })
 }
 
-/// The item of a notification, if it is one for the inbox: a mention, not private and not
-/// written by the account itself. A reply to one of its statuses is a `comment`.
+fn private(status: &Value) -> bool {
+    status["visibility"] == "direct"
+}
+
+/// The item of a notification, if it is one for the inbox: a mention not written by the account
+/// itself. A private one is a `dm`, a reply to one of its statuses a `comment`. Of what the
+/// server filtered, only a private mention counts, and none by an account its moderators limited.
 fn item_of(host: &str, me: &str, notice: &Value) -> Option<Fresh> {
     let status = &notice["status"];
-    if notice["type"] != "mention"
-        || status["visibility"] == "direct"
-        || status["account"]["id"] == me
-    {
+    if notice["type"] != "mention" || status["account"]["id"] == me {
         return None;
+    }
+    if notice["filtered"] == true && (!private(status) || status["account"]["limited"] == true) {
+        return None;
+    }
+    if private(status) {
+        let f = fresh(host, status, "dm")?;
+        return Some(Fresh {
+            parent: None,
+            convo_id: Some(f.author.did.clone()),
+            ..f
+        });
     }
     let kind = if status["in_reply_to_account_id"] == me {
         "comment"
@@ -200,6 +215,23 @@ fn item_of(host: &str, me: &str, notice: &Value) -> Option<Fresh> {
         "mention"
     };
     fresh(host, status, kind)
+}
+
+/// A private status the account `me` wrote itself, as a message to the person it answers, or to
+/// the one person it names. `None` when that is nobody or several people.
+fn message_to(host: &str, me: &str, status: &Value) -> Option<Fresh> {
+    let named = status["mentions"].as_array().map_or(&[][..], Vec::as_slice);
+    let to = text(status, "in_reply_to_account_id")
+        .filter(|id| id != me)
+        .or_else(|| match named {
+            [one] => text(one, "id"),
+            _ => None,
+        })?;
+    Some(Fresh {
+        parent: None,
+        convo_id: Some(format!("{to}@{host}")),
+        ..fresh(host, status, "dm")?
+    })
 }
 
 /// A reply under a reply sent from here belongs to the thread that one answered.
@@ -271,7 +303,7 @@ async fn store(
     let mut new = Vec::new();
     for (mut f, bot) in items {
         rooted(&app.db, account.id, &mut f).await?;
-        let quiet = first || bot || f.at < old;
+        let quiet = first || bot || f.kind == "dm" || f.at < old;
         let billing = app.billing.on();
         let stored = inbox::store_with(&app.db, account, f, (false, quiet), billing).await?;
         new.extend(stored.filter(|_| !quiet));
@@ -374,7 +406,7 @@ pub async fn read(app: &AppState, account: &SocialAccount) -> Result<Vec<InboxIt
     Ok(new)
 }
 
-/// Replies the account wrote on Mastodon itself answer what they are under. Asked for only while
+/// Replies and messages the account wrote on Mastodon itself answer what they are under. Asked for only while
 /// an item of the last `inbox::ANSWERED_DAYS` days waits for an answer.
 async fn answered(
     app: &AppState,
@@ -383,8 +415,8 @@ async fn answered(
 ) -> Result<Result<(), InboxError>, DbErr> {
     let stmt = sql(
         "SELECT EXISTS (SELECT 1 FROM inbox_items WHERE social_account_id = $1 \
-         AND kind IN ('comment', 'mention') AND replied_at IS NULL \
-         AND received_at > now() - make_interval(days => $2)) AS waits",
+         AND (kind IN ('comment', 'mention') OR (kind = 'dm' AND state = 'open')) \
+         AND replied_at IS NULL AND received_at > now() - make_interval(days => $2)) AS waits",
         vec![account.id.into(), inbox::ANSWERED_DAYS.into()],
     );
     let waits: bool = match app.db.query_one_raw(stmt).await? {
@@ -398,8 +430,13 @@ async fn answered(
         Ok(own) => own,
         Err(e) => return Ok(Err(inbox_error(e))),
     };
-    for status in own.iter().filter(|s| s["visibility"] != "direct") {
-        if let Some(reply) = fresh(host, status, "comment").filter(|f| f.parent.is_some()) {
+    // Oldest first, so a message is answered by the first one written after it.
+    for status in own.iter().rev() {
+        if private(status) {
+            if let Some(sent) = message_to(host, me, status) {
+                inbox::sent_elsewhere(&app.db, account.id, &sent).await?;
+            }
+        } else if let Some(reply) = fresh(host, status, "comment").filter(|f| f.parent.is_some()) {
             inbox::answered_elsewhere(&app.db, account.id, &reply).await?;
         }
     }
@@ -508,8 +545,8 @@ fn names(text: &str, acct: &str, host: &str) -> bool {
     })
 }
 
-/// A public reply under `item` as `account`; the id of the reply. It is as visible as the status
-/// it answers and starts with its author's handle, as Mastodon's own apps do: without the
+/// A reply under `item` as `account`; the id of the reply. It is as visible as the status it
+/// answers (a `dm` is always answered in private) and starts with its author's handle, as Mastodon's own apps do: without the
 /// mention its author would not be told. The status is read first, so one that is gone is told
 /// before anything is sent.
 pub async fn send(
@@ -518,7 +555,7 @@ pub async fn send(
     item: &InboxItem,
     text: &str,
 ) -> Result<String, InboxError> {
-    if !matches!(item.kind.as_str(), "comment" | "mention") {
+    if !matches!(item.kind.as_str(), "comment" | "mention" | "dm") {
         return Err(InboxError::Invalid("not_repliable"));
     }
     let (Some(token), Some((host, _))) = (inbox::secret(app, account), place(account)) else {
@@ -537,6 +574,11 @@ pub async fn send(
         return Err(InboxError::Mastodon(
             "The server did not say who wrote this post.".into(),
         ));
+    };
+    let visibility = if item.kind == "dm" {
+        "direct".to_owned()
+    } else {
+        visibility
     };
     let words = if names(text, &acct, host) {
         text.to_owned()
@@ -577,7 +619,7 @@ pub async fn above(
         .ok_or(InboxError::Invalid("mastodon_post_gone"))?;
     let public: Vec<Fresh> = found
         .iter()
-        .filter(|s| s["visibility"] != "direct")
+        .filter(|s| !private(s))
         .filter_map(|s| fresh(host, s, "comment"))
         .collect();
     let skip = public.len().saturating_sub(CONTEXT_LEVELS);
@@ -624,12 +666,13 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_to_us_is_a_comment_a_tag_a_mention_and_a_private_one_nothing() {
+    fn a_reply_to_us_is_a_comment_a_tag_a_mention_and_a_private_one_a_message() {
         let kind = |n: &Value| item_of("m.example", "109", n).map(|f| f.kind);
         assert_eq!(kind(&notice("public", "7", Some("109"))), Some("comment"));
         assert_eq!(kind(&notice("unlisted", "7", Some("8"))), Some("mention"));
         assert_eq!(kind(&notice("private", "7", None)), Some("mention"));
-        assert_eq!(kind(&notice("direct", "7", Some("109"))), None);
+        assert_eq!(kind(&notice("direct", "7", Some("109"))), Some("dm"));
+        assert_eq!(kind(&notice("direct", "109", Some("7"))), None);
         assert_eq!(kind(&notice("public", "109", Some("109"))), None);
         let mut follow = notice("public", "7", None);
         follow["type"] = "follow".into();
@@ -639,6 +682,35 @@ mod tests {
         assert_eq!(f.author.did, "7@m.example");
         assert_eq!(f.author.handle.as_deref(), Some("bob@far.example"));
         assert_eq!(f.root.0.as_deref(), Some("400"));
+    }
+
+    #[test]
+    fn of_what_the_server_filtered_only_a_private_mention_is_read() {
+        let mut stranger = notice("direct", "7", None);
+        stranger["filtered"] = true.into();
+        let f = item_of("m.example", "109", &stranger).unwrap();
+        assert_eq!((f.kind, f.convo_id.as_deref()), ("dm", Some("7@m.example")));
+        assert!(f.parent.is_none() && f.root.0.is_none());
+        stranger["status"]["account"]["limited"] = true.into();
+        assert!(item_of("m.example", "109", &stranger).is_none());
+        let mut public = notice("public", "7", Some("109"));
+        public["filtered"] = true.into();
+        assert!(item_of("m.example", "109", &public).is_none());
+    }
+
+    #[test]
+    fn a_message_of_ours_goes_to_whom_it_answers_or_the_one_it_names() {
+        let to = |answers: Option<&str>, named: &[&str]| {
+            let mut status = notice("direct", "109", answers)["status"].clone();
+            status["mentions"] = named.iter().map(|id| json!({ "id": id })).collect();
+            message_to("m.example", "109", &status).and_then(|f| f.convo_id)
+        };
+        assert_eq!(to(Some("7"), &["7", "8"]).as_deref(), Some("7@m.example"));
+        assert_eq!(to(None, &["8"]).as_deref(), Some("8@m.example"));
+        // A second message under our own first one.
+        assert_eq!(to(Some("109"), &["8"]).as_deref(), Some("8@m.example"));
+        assert_eq!(to(None, &["7", "8"]), None);
+        assert_eq!(to(None, &[]), None);
     }
 
     #[test]

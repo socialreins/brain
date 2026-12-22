@@ -851,17 +851,21 @@ same target cannot post twice. The saved id is the status id and the link the st
 take down is `DELETE /api/v1/statuses/{id}` (a status already gone counts as down).
 
 **Mastodon inbox.** Every 5 minutes brain reads the account's mentions
-(`GET /api/v1/notifications?types[]=mention`, scope `read:notifications`) into the inbox: a reply
-to one of its statuses is a `comment`, any other a `mention`. A private mention (`visibility:
-direct`) is left out. The first read goes back 7 days; later ones ask for what is newer than the
+(`GET /api/v1/notifications?types[]=mention&include_filtered=true`, scope `read:notifications`) into
+the inbox: a reply to one of its statuses is a `comment`, any other a `mention`. A private mention
+(`visibility: direct`) is a `dm`, in the conversation with whoever wrote it. Mastodon filters the
+private mentions of people the account does not follow by default, so filtered ones are read too,
+except from an account the server's moderators limited; anything else that was filtered is left out.
+A `dm` is answered in private (`direct`), by a person only: automations and broadcasts leave it
+alone. Everyone a private reply names with `@` can read it. The first read goes back 7 days; later ones ask for what is newer than the
 last one read (`min_id`), so none is skipped. While an item is unanswered the account's newest
-statuses are read too, and a reply it wrote on Mastodon answers the item. A reply sent from here is
+statuses are read too, and a reply or message it wrote on Mastodon answers the item. A reply sent from here is
 as visible as the status it answers, starts with its author's `@handle` unless the text already
 names them (it counts against the server's limit, else `too_long`), and carries an
 `Idempotency-Key` made of the item and the text, so trying the same reply again cannot post it
 twice; `mastodon_unsure` says it may be up. An account connected before this scope was asked for
 answers `replies_denied` on `GET /v1/connections` until it is connected again; posting and stats
-do not need it. Mastodon has no direct messages or likes here yet.
+do not need it. Nothing is liked here yet.
 
 Automations on Mastodon take `comment_received` and `mention_received` with every condition, and
 answer with a public reply (plain or AI), `tag_contact`, `assign`, `notify_team` or

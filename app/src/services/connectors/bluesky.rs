@@ -1027,8 +1027,8 @@ impl InboxError {
             Self::Invalid("threads_no_dm") => "Threads has no direct messages, so nothing was \
                                                sent."
                 .into(),
-            Self::Invalid("mastodon_no_dm") => "Only public replies go out on Mastodon from here, \
-                                                so nothing was sent."
+            Self::Invalid("mastodon_no_dm") => "On Mastodon a private message is answered only \
+                                                by a person, so nothing was sent."
                 .into(),
             Self::Invalid("mastodon_post_gone") => "The post was deleted, or its server does not \
                                                     show it to this account. Nothing was sent."

@@ -408,8 +408,9 @@ cargo run -p socialreins-brain
   (`mastodon_length`: a link counts 23). The status's `Idempotency-Key` is the target id
   (`connectors::TARGET`, `target_key`). No refresh job: Mastodon tokens do not expire. Inbox:
   `services/mastodon_inbox.rs` polls mentions every 5 minutes from `social_accounts.mastodon_cursor`
-  (`min_id`, so none is skipped; empty: read, and there was nothing), leaves private mentions out and
-  hands new items to the automations, but never what a first read finds, a day-old item or a bot's
+  (`min_id`, so none is skipped; empty: read, and there was nothing), keeps a private
+  mention as a `dm` that only a person answers (`include_filtered`: servers filter a stranger's) and
+  hands the other new items to the automations, but never what a first read finds, a day-old item or a bot's
   (stored as already automated). A change to
   `mastodon::SCOPES` registers the app again per server (`mastodon_apps.scopes`); older accounts
   get `meta.replies_denied` until they reconnect.

@@ -1534,7 +1534,7 @@ pub fn fits(via: Via, text: &str) -> bool {
 /// `text` fits a reply on `platform`: Facebook takes comments of 8000 characters and messages of
 /// 2000; Instagram comments of 2200 characters and messages of 1000 bytes; X replies of 280
 /// weighted characters and messages of 10,000; Threads replies of 500 characters with an emoji
-/// counted as its UTF-8 bytes, and no messages; Mastodon statuses of 500, and no messages; any other platform is held to `fits`.
+/// counted as its UTF-8 bytes, and no messages; Mastodon statuses of 500, private ones too; any other platform is held to `fits`.
 pub fn fits_on(platform: &str, via: Via, text: &str) -> bool {
     let chars = text.chars().count();
     let some = !text.trim().is_empty();
@@ -1548,10 +1548,7 @@ pub fn fits_on(platform: &str, via: Via, text: &str) -> bool {
         ("threads", Via::Public) => socialreins_core::post::validate("threads", text, &[]).is_ok(),
         ("threads", Via::Dm) => false,
         // Mastodon's own limit; an account's server may take more (`fits_for`).
-        ("mastodon", Via::Public) => {
-            socialreins_core::post::validate("mastodon", text, &[]).is_ok()
-        }
-        ("mastodon", Via::Dm) => false,
+        ("mastodon", _) => socialreins_core::post::validate("mastodon", text, &[]).is_ok(),
         ("youtube", Via::Public) => some && chars <= 10_000,
         ("youtube", Via::Dm) => false,
         ("linkedin", Via::Public) => {
@@ -1569,7 +1566,7 @@ pub fn fits_on(platform: &str, via: Via, text: &str) -> bool {
 pub fn fits_for(account: &SocialAccount, via: Via, text: &str) -> bool {
     match account.provider.as_str() {
         "x" => crate::services::x_automation::fits(&account.meta, via, text),
-        "mastodon" if via == Via::Public => {
+        "mastodon" => {
             let most = crate::services::connectors::mastodon::Limits::from_meta(&account.meta);
             !text.trim().is_empty()
                 && socialreins_core::post::mastodon_length(text) as u64 <= most.max_characters
@@ -1746,7 +1743,12 @@ async fn send_inner(
     if account.provider == "threads" && via == Via::Dm {
         return Ok(Err(InboxError::Invalid("threads_no_dm")));
     }
-    if account.provider == "mastodon" && via == Via::Dm {
+    // A private message there is answered by a person, never by an automation or a broadcast, and
+    // a public post takes no private reply.
+    if account.provider == "mastodon"
+        && via == Via::Dm
+        && (item.kind != "dm" || automation_id.is_some())
+    {
         return Ok(Err(InboxError::Invalid("mastodon_no_dm")));
     }
     if account.provider == "youtube" && via == Via::Dm {
@@ -2125,6 +2127,9 @@ mod tests {
         assert!(!fits_on("linkedin", Via::Public, &"a".repeat(1251)));
         assert!(!fits_on("linkedin", Via::Public, "  "));
         assert!(!fits_on("linkedin", Via::Dm, "hello"));
+        // A private mention on Mastodon is a status, held to the same length.
+        assert!(fits_on("mastodon", Via::Dm, &"a".repeat(500)));
+        assert!(!fits_on("mastodon", Via::Dm, &"a".repeat(501)));
     }
 
     #[test]

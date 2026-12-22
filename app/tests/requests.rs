@@ -23296,6 +23296,8 @@ mod teams {
                             );
                         }
                         assert_eq!(q["types[]"], "mention");
+                        // Without it a stranger's private mention is never seen.
+                        assert_eq!(q["include_filtered"], "true");
                         let limit: usize = q["limit"].parse().unwrap();
                         let bound = |k: &str| q.get(k).map(|v| v.parse::<u64>().unwrap());
                         let at = |n: &Value| n["id"].as_str().unwrap().parse::<u64>().unwrap();
@@ -24046,7 +24048,7 @@ mod teams {
 
                 #[tokio::test]
                 #[serial]
-                async fn replies_and_mentions_reach_the_inbox_once_and_private_ones_never() {
+                async fn replies_mentions_and_private_ones_reach_the_inbox_once() {
                     let (_, db, state, _, _, team_id, _) = team().await;
                     OWN.lock().unwrap().push(status("400", US, None, "public"));
                     let mut old = status("401", BOB, Some(("400", "109")), "public");
@@ -24064,6 +24066,7 @@ mod teams {
                     let first = [
                         "comment 402 bob@far.example open t Text of 402 | Text of 400",
                         "mention 403 bob@far.example open t Text of 403 |",
+                        "dm 404 bob@far.example open t Text of 404 |",
                     ];
                     assert_eq!(items(&db, &team_id, cols).await, first);
                     // Nothing new: nothing changes.
@@ -24075,7 +24078,8 @@ mod teams {
                     }
                     read(&db, &state, &team_id).await;
                     let all = items(&db, &team_id, "i.remote_id").await;
-                    let want: Vec<String> = ["402".to_owned(), "403".to_owned()]
+                    let want: Vec<String> = ["402", "403", "404"]
+                        .map(str::to_owned)
                         .into_iter()
                         .chain((500..590).map(|n| n.to_string()))
                         .collect();
@@ -24181,6 +24185,86 @@ mod teams {
                         .unwrap()
                         .unwrap();
                     assert_eq!(row.try_get::<String>("", "state").unwrap(), "done");
+                }
+
+                /// The server filtered `status`, as it does a stranger's private mention.
+                fn told_filtered(status: Value) {
+                    told(status);
+                    NOTICES.lock().unwrap()[0]["filtered"] = json!(true);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_private_mention_is_a_message_answered_in_private_by_a_person_only() {
+                    let (s, db, state, _, cookie, team_id, _) = team().await;
+                    read(&db, &state, &team_id).await;
+                    told_filtered(status("402", BOB, None, "direct"));
+                    let mut limited = status("403", ("9", "spam"), None, "direct");
+                    limited["account"]["limited"] = json!(true);
+                    told_filtered(limited);
+                    told_filtered(status("404", ("8", "cat"), None, "public"));
+                    read(&db, &state, &team_id).await;
+                    // Only Bob's, in his conversation and already past the automations.
+                    let cols = "i.kind, i.remote_id, i.convo_id, i.automated_at IS NOT NULL";
+                    let host = mastodon_account(&db, &team_id).await.meta["host"].clone();
+                    let bob = format!("7@{}", host.as_str().unwrap());
+                    assert_eq!(
+                        items(&db, &team_id, cols).await,
+                        [format!("dm 402 {bob} t")]
+                    );
+
+                    let id = items(&db, &team_id, "i.id").await.remove(0);
+                    let (code, body) = answer(&s, &cookie, &id, "Hello Bob").await;
+                    assert_eq!(code, 201, "{body}");
+                    assert_eq!(body["replies"][0]["kind"], "dm");
+                    let sent = STATUSES.lock().unwrap().last().cloned().unwrap().1;
+                    assert_eq!(
+                        sent,
+                        json!({"status": "@bob@far.example Hello Bob", "in_reply_to_id": "402",
+                            "visibility": "direct"})
+                    );
+
+                    // An automation may not write one, whatever calls it.
+                    let account = mastodon_account(&db, &team_id).await;
+                    let item =
+                        app::models::InboxItem::of_team(account.team_id, id.parse().unwrap());
+                    let item = state.within(item).await.unwrap().unwrap();
+                    let from = STATUSES.lock().unwrap().len();
+                    let auto = Some(uuid::Uuid::now_v7());
+                    let via = app::services::inbox::Via::Dm;
+                    let sent = app::services::inbox::send(
+                        &state,
+                        &account,
+                        &item,
+                        via,
+                        "Hi",
+                        &[],
+                        None,
+                        auto,
+                    )
+                    .await
+                    .unwrap();
+                    assert_eq!(sent.unwrap_err().code(), "mastodon_no_dm");
+                    assert_eq!(STATUSES.lock().unwrap().len(), from);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_message_written_on_mastodon_answers_its_conversation_only() {
+                    let (_, db, state, _, _, team_id, _) = team().await;
+                    told(status("402", BOB, None, "direct"));
+                    told(status("403", ("8", "cat"), None, "direct"));
+                    read(&db, &state, &team_id).await;
+                    OWN.lock()
+                        .unwrap()
+                        .insert(0, status("410", US, Some(("402", "7")), "direct"));
+                    read(&db, &state, &team_id).await;
+                    // Read again: it is kept once.
+                    read(&db, &state, &team_id).await;
+                    let cols = "i.remote_id, i.state, (SELECT string_agg(r.kind || ' ' || r.text, \
+                        ',') FROM inbox_replies r WHERE r.inbox_item_id = i.id)";
+                    let kept = ["402 done dm Text of 410", "403 open"];
+                    assert_eq!(items(&db, &team_id, cols).await, kept);
                 }
 
                 /// An automation of `actions` on `on`, switched on three days ago.

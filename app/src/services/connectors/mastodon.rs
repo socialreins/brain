@@ -614,7 +614,9 @@ impl Mastodon {
         }
     }
 
-    /// One page of the account's mentions (replies to it are among them), newest first.
+    /// One page of the account's mentions (replies to it are among them), newest first. With
+    /// those its server filtered (`filtered`), where a stranger's private mention lands; a server
+    /// before 4.3 filters none and ignores the ask.
     pub async fn notifications(
         &self,
         host: &str,
@@ -622,7 +624,11 @@ impl Mastodon {
         page: Page<'_>,
     ) -> Result<Vec<Value>, PostError> {
         let limit = PAGE.to_string();
-        let mut query = vec![("types[]", "mention"), ("limit", limit.as_str())];
+        let mut query = vec![
+            ("types[]", "mention"),
+            ("include_filtered", "true"),
+            ("limit", limit.as_str()),
+        ];
         match page {
             Page::Newest => {}
             Page::Before(id) => query.push(("max_id", id)),
