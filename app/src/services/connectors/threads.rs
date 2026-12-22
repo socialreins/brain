@@ -611,6 +611,25 @@ impl Threads {
             .await
     }
 
+    /// The account's own replies between two unix times, as `posts_between` gives its posts, each
+    /// with the post it answers (`replied_to`). Needs `threads_read_replies`.
+    pub async fn replies_between(
+        &self,
+        user: &str,
+        token: &str,
+        (since, until): (i64, i64),
+    ) -> Result<Value, InboxError> {
+        let (since, until) = (since.to_string(), until.to_string());
+        let q = [
+            ("fields", "id,text,permalink,timestamp,replied_to"),
+            ("since", since.as_str()),
+            ("until", until.as_str()),
+            ("limit", "50"),
+        ];
+        self.inbox_call(Method::GET, &format!("{user}/replies"), token, &q, None)
+            .await
+    }
+
     /// Every reply under the post `media`, at any depth, newest first, one page. Needs
     /// `threads_read_replies`.
     pub async fn conversation(

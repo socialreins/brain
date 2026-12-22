@@ -3541,10 +3541,14 @@ async fn publish_claimed(
 /// (`publish_claimed`), with the codes it already has. Makes no code, so a link that never got
 /// one stays as written.
 pub async fn sent_body(app: &AppState, post: &Post) -> Result<String, DbErr> {
+    sent_text(app, post, &post.body).await
+}
+
+/// `sent_body` for `text`, the body of one of the post's thread parts.
+pub async fn sent_text(app: &AppState, post: &Post, text: &str) -> Result<String, DbErr> {
     let tags = utm_tags(app, post).await?;
     let base = (post.short_links == Some(true)).then_some(app.site.short_link_base.as_str());
-    let planned =
-        crate::services::short_links::body(&post.platform, &post.body, tags.as_ref(), base);
+    let planned = crate::services::short_links::body(&post.platform, text, tags.as_ref(), base);
     let codes = match base {
         Some(_) => crate::services::short_links::known(&app.db, post.id).await?,
         None => HashMap::new(),

@@ -12372,6 +12372,129 @@ mod teams {
                     LISTED.lock().unwrap().clear();
                 }
 
+                /// A thread that "may have posted" is settled by the one post in doubt: its first,
+                /// then each part, a reply to the one before. What is found is saved, and the rest
+                /// waits for Retry.
+                #[tokio::test]
+                #[serial]
+                async fn an_unknown_thread_is_settled_part_by_part() {
+                    use app::database::ConnectionTrait as _;
+                    use app::{jobs::unknown_outcome, services::publish};
+                    let (s, db, state) = on_mock().await;
+                    let (cookie, team_id, _) = owner_with_account(&s, &db).await;
+                    let set = default_set(&db, &team_id).await.to_string();
+                    let mut post = input(&set, "one _th_", Some(&past()));
+                    post["thread"] = json!([{"body": "two _th_"}, {"body": "three _th_"}]);
+                    let id = id_of(&create(&s, &cookie, post).await);
+                    let unknown = "Timed out; it may have posted, check the account.";
+                    exec(
+                        &db,
+                        format!(
+                            "UPDATE posts SET status = 'failed', scheduled_at = \
+                             now() - interval '20 minutes' WHERE id = '{id}'"
+                        ),
+                    )
+                    .await;
+                    exec(
+                        &db,
+                        format!(
+                            "INSERT INTO post_targets (id, post_id, social_account_id, status, \
+                             error, updated_at) SELECT gen_random_uuid(), '{id}', id, 'failed', \
+                             '{unknown}', now() - interval '15 minutes' FROM social_accounts \
+                             WHERE team_id = '{team_id}'"
+                        ),
+                    )
+                    .await;
+                    // A record made `seconds` after the first, 18 minutes ago.
+                    let uri = |seconds: i64| {
+                        let at = Utc::now() - Duration::minutes(18) + Duration::seconds(seconds);
+                        let n = (at.timestamp_micros() as u64) << 10;
+                        let key: String = (0..13)
+                            .rev()
+                            .map(|i| {
+                                let d = (n >> (5 * i)) & 31;
+                                b"234567abcdefghijklmnopqrstuvwxyz"[d as usize] as char
+                            })
+                            .collect();
+                        format!("at://did:plc:x/app.bsky.feed.post/{key}")
+                    };
+                    let record = |uri: &str, text: &str, parent: Option<&str>| {
+                        let mut value = json!({ "text": text });
+                        if let Some(p) = parent {
+                            value["reply"] = json!({"parent": {"uri": p}, "root": {"uri": p}});
+                        }
+                        json!({"uri": uri, "cid": "bafyfound", "value": value})
+                    };
+                    // The attempt failed again, not knowing.
+                    let again = || {
+                        exec(
+                            &db,
+                            format!(
+                                "UPDATE post_targets SET error = '{unknown}', \
+                                 updated_at = now() - interval '10 minutes' WHERE post_id = '{id}'"
+                            ),
+                        )
+                    };
+                    let (one, two, three) = (uri(0), uri(5), uri(10));
+                    // A reply written to somebody else meanwhile is no reason to doubt.
+                    let other = record(&uri(3), "thanks", Some("at://did:plc:y/x/1"));
+                    let first = record(&one, "one _th_", None);
+                    *LISTED.lock().unwrap() = vec![other.clone(), first.clone()];
+                    unknown_outcome::tick(&state).await.unwrap();
+                    let p = get_post(&s, &cookie, &id).await;
+                    let t = &p["targets"][0];
+                    assert_eq!(
+                        (&t["status"], &t["remote_id"]),
+                        (&json!("failed"), &json!(one))
+                    );
+                    let why = unknown_outcome::part_not_posted("Bluesky", 1, 2);
+                    assert_eq!(t["error"], why);
+                    assert!(!publish::outcome_unknown(Some(&why)));
+
+                    // The next part: the same words under another post are not it.
+                    again().await;
+                    let stray = record(&uri(6), "two _th_", Some("at://did:plc:y/x/1"));
+                    *LISTED.lock().unwrap() = vec![stray.clone(), first.clone()];
+                    unknown_outcome::tick(&state).await.unwrap();
+                    let p = get_post(&s, &cookie, &id).await;
+                    assert_eq!(p["targets"][0]["error"], why);
+                    again().await;
+                    let second = record(&two, "two _th_", Some(&one));
+                    *LISTED.lock().unwrap() = vec![stray, second.clone(), first.clone()];
+                    unknown_outcome::tick(&state).await.unwrap();
+                    let p = get_post(&s, &cookie, &id).await;
+                    let why = unknown_outcome::part_not_posted("Bluesky", 2, 2);
+                    assert_eq!(p["targets"][0]["error"], why);
+
+                    // Something else under the part before it: left to the owner.
+                    again().await;
+                    let unlike = record(&three, "other words", Some(&two));
+                    *LISTED.lock().unwrap() = vec![unlike, second.clone(), first.clone()];
+                    unknown_outcome::tick(&state).await.unwrap();
+                    let p = get_post(&s, &cookie, &id).await;
+                    assert_eq!(p["targets"][0]["error"], unknown);
+                    // The last one: the whole thread is up.
+                    let last = record(&three, "three _th_", Some(&two));
+                    *LISTED.lock().unwrap() = vec![last, second, first];
+                    unknown_outcome::tick(&state).await.unwrap();
+                    let p = get_post(&s, &cookie, &id).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    assert_eq!(p["targets"][0]["error"], Value::Null);
+                    let kept = db
+                        .query_one_raw(app::database::Statement::from_string(
+                            app::database::DbBackend::Postgres,
+                            format!("SELECT parts FROM post_targets WHERE post_id = '{id}'"),
+                        ))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    let parts: Value = kept.try_get("", "parts").unwrap();
+                    assert_eq!(parts[0]["remote_id"], json!(two));
+                    assert_eq!(parts[1]["remote_id"], json!(three));
+                    assert_eq!(parts[1]["cid"], "bafyfound");
+                    LISTED.lock().unwrap().clear();
+                }
+
                 /// A post whose links went out tagged and shortened is found by the text that was
                 /// sent, not the one that is stored, and looking for it makes no code.
                 #[tokio::test]

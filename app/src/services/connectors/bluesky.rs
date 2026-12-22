@@ -1543,6 +1543,9 @@ impl Bluesky {
                     uri: uri.to_owned(),
                     cid: r["cid"].as_str().unwrap_or_default().to_owned(),
                     text: r["value"]["text"].as_str().unwrap_or_default().to_owned(),
+                    parent: r["value"]["reply"]["parent"]["uri"]
+                        .as_str()
+                        .map(str::to_owned),
                     at,
                 });
             }
@@ -2264,6 +2267,8 @@ pub struct OwnPost {
     pub uri: String,
     pub cid: String,
     pub text: String,
+    /// The post it answers.
+    pub parent: Option<String>,
     /// When the PDS took it, in unix seconds.
     pub at: i64,
 }
