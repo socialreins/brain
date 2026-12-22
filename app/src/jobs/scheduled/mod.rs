@@ -15,6 +15,7 @@ pub mod inbox_digest;
 pub mod inbox_mail;
 pub mod inbox_retention;
 pub mod linkedin_inbox;
+pub mod mastodon_inbox;
 pub mod meta_backfill;
 pub mod metrics;
 pub mod newsletters;

@@ -811,7 +811,7 @@ Mastodon needs no app credentials: it is always offered
 each server the first time an account there is connected (`POST /api/v1/apps`, client name
 `SocialReins`, website `https://socialreins.com`, redirect `{BRAIN_URL}/connect/mastodon/callback`).
 The client id and the sealed secret are kept per server in `mastodon_apps` and reused by every
-later connect on that server (a changed `BRAIN_URL` registers again; a server that no longer
+later connect on that server (a changed `BRAIN_URL` or a new set of scopes, `mastodon_apps.scopes`, registers again; a server that no longer
 knows the app, `invalid_client` at the code swap, has its row dropped so the next connect
 registers again). `GET /connections/mastodon/redirect?host=` takes the server as typed
 (`mastodon.social`, `https://mastodon.social/@ann` or `@ann@mastodon.social`) and normalises it:
@@ -848,8 +848,21 @@ processing is asked about (`GET /api/v1/media/{id}`, `206` while it works) every
 up to three minutes (more for a large video). The status is `POST /api/v1/statuses` with
 `visibility: public` and an `Idempotency-Key` of `socialreins-<target id>`, so a repeat of the
 same target cannot post twice. The saved id is the status id and the link the status's `url`. A
-take down is `DELETE /api/v1/statuses/{id}` (a status already gone counts as down). No inbox,
-metrics or automations read Mastodon yet.
+take down is `DELETE /api/v1/statuses/{id}` (a status already gone counts as down).
+
+**Mastodon inbox.** Every 5 minutes brain reads the account's mentions
+(`GET /api/v1/notifications?types[]=mention`, scope `read:notifications`) into the inbox: a reply
+to one of its statuses is a `comment`, any other a `mention`. A private mention (`visibility:
+direct`) is left out. The first read goes back 7 days; later ones ask for what is newer than the
+last one read (`min_id`), so none is skipped. While an item is unanswered the account's newest
+statuses are read too, and a reply it wrote on Mastodon answers the item. A reply sent from here is
+as visible as the status it answers, starts with its author's `@handle` unless the text already
+names them (it counts against the server's limit, else `too_long`), and carries an
+`Idempotency-Key` made of the item and the text, so trying the same reply again cannot post it
+twice; `mastodon_unsure` says it may be up. An account connected before this scope was asked for
+answers `replies_denied` on `GET /v1/connections` until it is connected again; posting and stats
+do not need it. Mastodon has no direct messages, likes, or automations here yet.
+
 Telegram needs no app of ours and has no OAuth: a team makes a bot with @BotFather, adds it to
 its channel or group, and connects the chat with `POST /v1/connections/telegram`
 (`{"bot_token","chat"}`, owner or admin). Both are checked for shape before anything leaves brain

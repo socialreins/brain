@@ -22881,7 +22881,7 @@ mod teams {
                 use app::services::connectors::mastodon::{Mastodon, SCOPES};
                 use axum::{
                     body::Bytes,
-                    extract::{Form, Path},
+                    extract::{Form, Path, Query},
                     http::{HeaderMap, StatusCode},
                     routing::{delete, get, post},
                     Json, Router,
@@ -22910,8 +22910,12 @@ mod teams {
                 static MAX_CHARS: AtomicU64 = AtomicU64::new(500);
                 /// 0: all works, 1: the token was revoked, 2: the server refuses the status, 3: it
                 /// limits the rate, 4: the instance answer is not Mastodon's, 5: the server no
-                /// longer knows the app.
+                /// longer knows the app, 6: the token may not read notifications, 7: it breaks
+                /// on a status it was sent.
                 static MODE: AtomicU64 = AtomicU64::new(0);
+                /// The account's notifications, newest first, and the statuses it wrote.
+                static NOTICES: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
+                static OWN: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
 
                 type Answer = (StatusCode, Json<Value>);
 
@@ -22963,6 +22967,8 @@ mod teams {
                 async fn mock_mastodon() -> String {
                     MODE.store(0, Ordering::SeqCst);
                     MAX_CHARS.store(500, Ordering::SeqCst);
+                    NOTICES.lock().unwrap().clear();
+                    OWN.lock().unwrap().clear();
                     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                     let base = format!("http://{}", listener.local_addr().unwrap());
                     let instance = || async {
@@ -23096,6 +23102,7 @@ mod teams {
                                 "Validation failed: Text character limit of 300 exceeded",
                             ),
                             3 => refused(StatusCode::TOO_MANY_REQUESTS, "Too many requests"),
+                            7 => refused(StatusCode::BAD_GATEWAY, "Bad gateway"),
                             _ => {
                                 let id = format!("11{}", NEXT.fetch_add(1, Ordering::SeqCst));
                                 (
@@ -23116,6 +23123,65 @@ mod teams {
                         }
                         (StatusCode::OK, Json(json!({"id": id})))
                     };
+                    let notices = |h: HeaderMap, Query(q): Query<HashMap<String, String>>| async move {
+                        if !bearer_ok(&h) {
+                            return revoked();
+                        }
+                        if MODE.load(Ordering::SeqCst) == 6 {
+                            return refused(
+                                StatusCode::FORBIDDEN,
+                                "This action is outside the authorized scopes",
+                            );
+                        }
+                        assert_eq!(q["types[]"], "mention");
+                        let limit: usize = q["limit"].parse().unwrap();
+                        let bound = |k: &str| q.get(k).map(|v| v.parse::<u64>().unwrap());
+                        let at = |n: &Value| n["id"].as_str().unwrap().parse::<u64>().unwrap();
+                        let mut found = NOTICES.lock().unwrap().clone();
+                        found.retain(|n| {
+                            bound("max_id").is_none_or(|b| at(n) < b)
+                                && bound("min_id").is_none_or(|b| at(n) > b)
+                        });
+                        // `min_id` gives what is just newer than it, not the newest there is.
+                        let skip = if q.contains_key("min_id") {
+                            found.len().saturating_sub(limit)
+                        } else {
+                            0
+                        };
+                        let page: Vec<Value> = found.into_iter().skip(skip).take(limit).collect();
+                        (StatusCode::OK, Json(json!(page)))
+                    };
+                    let own = |Path(id): Path<String>| async move {
+                        assert_eq!(id, "109");
+                        (StatusCode::OK, Json(json!(*OWN.lock().unwrap())))
+                    };
+                    // A status the account may see: one it was told about or one it wrote.
+                    let find = |id: &str| {
+                        let told = NOTICES.lock().unwrap();
+                        let own = OWN.lock().unwrap();
+                        let mut all = told.iter().map(|n| &n["status"]).chain(own.iter());
+                        all.find(|s| s["id"] == id).cloned()
+                    };
+                    let show = move |h: HeaderMap, Path(id): Path<String>| async move {
+                        if !bearer_ok(&h) {
+                            return revoked();
+                        }
+                        match find(&id) {
+                            Some(s) => (StatusCode::OK, Json(s)),
+                            None => refused(StatusCode::NOT_FOUND, "Record not found"),
+                        }
+                    };
+                    let context = move |Path(id): Path<String>| async move {
+                        let Some(status) = find(&id) else {
+                            return refused(StatusCode::NOT_FOUND, "Record not found");
+                        };
+                        let up = status["in_reply_to_id"].as_str().and_then(find);
+                        let up: Vec<Value> = up.into_iter().collect();
+                        (
+                            StatusCode::OK,
+                            Json(json!({"ancestors": up, "descendants": []})),
+                        )
+                    };
                     let mut mp4 = vec![0u8; 256];
                     mp4[..12].copy_from_slice(b"\0\0\0\x18ftypisom");
                     let app = Router::new()
@@ -23126,7 +23192,10 @@ mod teams {
                         .route("/api/v2/media", post(upload))
                         .route("/api/v1/media/{id}", get(media))
                         .route("/api/v1/statuses", post(status))
-                        .route("/api/v1/statuses/{id}", delete(unpost))
+                        .route("/api/v1/statuses/{id}", delete(unpost).get(show))
+                        .route("/api/v1/statuses/{id}/context", get(context))
+                        .route("/api/v1/notifications", get(notices))
+                        .route("/api/v1/accounts/{id}/statuses", get(own))
                         .route("/a.jpg", get(|| async { jpeg() }))
                         .route("/b.jpg", get(|| async { jpeg() }))
                         .route(
@@ -23697,6 +23766,253 @@ mod teams {
                         .await;
                     assert_eq!(res.status_code(), 201, "{}", res.text());
                     assert_eq!(res.json::<Value>()["posts"][0]["platform"], "mastodon");
+                }
+
+                /// A status `id` by `acct` (id `by`) that answers `to` (status, its author's id).
+                fn status(
+                    id: &str,
+                    (by, acct): (&str, &str),
+                    to: Option<(&str, &str)>,
+                    visibility: &str,
+                ) -> Value {
+                    json!({"id": id, "created_at": chrono::Utc::now().to_rfc3339(),
+                        "visibility": visibility, "spoiler_text": "",
+                        "content": format!("<p>Text of {id}</p>"),
+                        "url": format!("https://mastodon.test/@{acct}/{id}"),
+                        "in_reply_to_id": to.map(|t| t.0), "in_reply_to_account_id": to.map(|t| t.1),
+                        "media_attachments": [], "account": {"id": by, "acct": acct,
+                            "display_name": acct, "avatar": "https://files.mastodon.test/a.png"}})
+                }
+
+                /// The server tells the account about `status`.
+                fn told(status: Value) {
+                    let mut all = NOTICES.lock().unwrap();
+                    let notice = json!({"id": status["id"], "type": "mention",
+                        "created_at": status["created_at"], "status": status});
+                    all.insert(0, notice);
+                }
+
+                const BOB: (&str, &str) = ("7", "bob@far.example");
+                const US: (&str, &str) = ("109", "ann");
+
+                async fn read(db: &DatabaseConnection, state: &AppState, team_id: &str) {
+                    let account = mastodon_account(db, team_id).await;
+                    app::services::mastodon_inbox::read(state, &account)
+                        .await
+                        .unwrap();
+                }
+
+                /// `cols` of the account's items (`i`, with the caption `p` of what each is
+                /// under), one text an item, oldest status first.
+                async fn items(db: &DatabaseConnection, team_id: &str, cols: &str) -> Vec<String> {
+                    use app::database::{ConnectionTrait, DbBackend, Statement};
+                    let account = mastodon_account(db, team_id).await.id;
+                    let sql = format!(
+                        "SELECT concat_ws(' ', {cols}) AS v FROM inbox_items i \
+                         LEFT JOIN inbox_posts p ON p.social_account_id = i.social_account_id \
+                           AND p.remote_id = i.root_remote_id \
+                         WHERE i.social_account_id = '{account}' ORDER BY i.remote_id::bigint"
+                    );
+                    let rows = db
+                        .query_all_raw(Statement::from_string(DbBackend::Postgres, sql))
+                        .await
+                        .unwrap();
+                    rows.iter().map(|r| r.try_get("", "v").unwrap()).collect()
+                }
+
+                async fn answer(
+                    s: &TestServer,
+                    cookie: &str,
+                    id: &str,
+                    text: &str,
+                ) -> (u16, Value) {
+                    let path = format!("/v1/inbox-items/{id}/reply");
+                    let res = req(s, Method::POST, &path, cookie)
+                        .json(&json!({ "text": text }))
+                        .await;
+                    (res.status_code().as_u16(), res.json::<Value>())
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn replies_and_mentions_reach_the_inbox_once_and_private_ones_never() {
+                    let (_, db, state, _, _, team_id, _) = team().await;
+                    OWN.lock().unwrap().push(status("400", US, None, "public"));
+                    let mut old = status("401", BOB, Some(("400", "109")), "public");
+                    old["created_at"] =
+                        json!((chrono::Utc::now() - chrono::Duration::days(10)).to_rfc3339());
+                    told(old);
+                    told(status("402", BOB, Some(("400", "109")), "public"));
+                    told(status("403", BOB, None, "unlisted"));
+                    told(status("404", BOB, Some(("400", "109")), "direct"));
+                    told(status("405", US, Some(("400", "109")), "public"));
+                    // The scheduled round picks up a new account by itself.
+                    app::services::mastodon_inbox::tick(&state).await.unwrap();
+                    let cols = "i.kind, i.remote_id, i.author_handle, i.state, \
+                        i.automated_at IS NOT NULL, i.text, '|', p.text";
+                    let first = [
+                        "comment 402 bob@far.example open t Text of 402 | Text of 400",
+                        "mention 403 bob@far.example open t Text of 403 |",
+                    ];
+                    assert_eq!(items(&db, &team_id, cols).await, first);
+                    // Nothing new: nothing changes.
+                    read(&db, &state, &team_id).await;
+                    assert_eq!(items(&db, &team_id, cols).await, first);
+                    // More than two pages came since: every one is read, none is skipped.
+                    for n in 0..90 {
+                        told(status(&(500 + n).to_string(), BOB, None, "public"));
+                    }
+                    read(&db, &state, &team_id).await;
+                    let all = items(&db, &team_id, "i.remote_id").await;
+                    let want: Vec<String> = ["402".to_owned(), "403".to_owned()]
+                        .into_iter()
+                        .chain((500..590).map(|n| n.to_string()))
+                        .collect();
+                    assert_eq!(all, want);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_reply_names_the_author_and_is_as_visible_as_what_it_answers() {
+                    let (s, db, state, _, cookie, team_id, _) = team().await;
+                    OWN.lock().unwrap().push(status("400", US, None, "public"));
+                    told(status("402", BOB, Some(("400", "109")), "unlisted"));
+                    told(status("403", BOB, None, "public"));
+                    read(&db, &state, &team_id).await;
+                    let ids = items(&db, &team_id, "i.id").await;
+                    let sent = STATUSES.lock().unwrap().len();
+
+                    // No clear answer: it may be up, and the same words go with the same key.
+                    MODE.store(7, Ordering::SeqCst);
+                    let (code, body) = answer(&s, &cookie, &ids[0], "Thank you").await;
+                    assert_eq!((code, &body["error"]), (422, &json!("mastodon_unsure")));
+                    // A refusal posted nothing.
+                    MODE.store(2, Ordering::SeqCst);
+                    let (code, body) = answer(&s, &cookie, &ids[0], "Thank you").await;
+                    assert_eq!((code, &body["error"]), (422, &json!("mastodon_failed")));
+                    MODE.store(0, Ordering::SeqCst);
+                    let (code, body) = answer(&s, &cookie, &ids[0], "Thank you").await;
+                    assert_eq!(code, 201, "{body}");
+                    assert_eq!(body["state"], "done");
+                    let made = STATUSES.lock().unwrap()[sent..].to_vec();
+                    assert_eq!(made.len(), 3);
+                    assert!(!made[0].0.is_empty() && made.iter().all(|m| m.0 == made[0].0));
+                    assert_eq!(
+                        made[2].1,
+                        json!({"status": "@bob@far.example Thank you", "in_reply_to_id": "402",
+                            "visibility": "unlisted"})
+                    );
+
+                    // The author named by hand is not named twice.
+                    let (code, body) = answer(&s, &cookie, &ids[1], "@bob@far.example yes").await;
+                    assert_eq!(code, 201, "{body}");
+                    let last = STATUSES.lock().unwrap().last().cloned().unwrap().1;
+                    assert_eq!(last["status"], "@bob@far.example yes");
+                    // The server's limit holds with the name in it, which counts as `@bob`.
+                    let sent = STATUSES.lock().unwrap().len();
+                    let (code, body) = answer(&s, &cookie, &ids[1], &"a".repeat(496)).await;
+                    assert_eq!((code, &body["error"]), (422, &json!("too_long")));
+                    // A post that is gone takes no reply.
+                    NOTICES.lock().unwrap().clear();
+                    let (code, body) = answer(&s, &cookie, &ids[1], "late").await;
+                    assert_eq!((code, &body["error"]), (422, &json!("mastodon_post_gone")));
+                    assert_eq!(STATUSES.lock().unwrap().len(), sent);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_reply_written_on_mastodon_answers_and_the_thread_shows_what_is_above() {
+                    let (s, db, state, base, cookie, team_id, _) = team().await;
+                    OWN.lock().unwrap().push(status("400", US, None, "public"));
+                    told(status("402", BOB, Some(("400", "109")), "public"));
+                    read(&db, &state, &team_id).await;
+                    assert_eq!(items(&db, &team_id, "i.state").await, ["open"]);
+                    OWN.lock()
+                        .unwrap()
+                        .insert(0, status("410", US, Some(("402", "7")), "public"));
+                    read(&db, &state, &team_id).await;
+                    let done = items(&db, &team_id, "i.state, i.replied_at IS NOT NULL").await;
+                    assert_eq!(done, ["done t"]);
+
+                    let id = items(&db, &team_id, "i.id").await.remove(0);
+                    let path = format!("/v1/inbox-items/{id}/thread");
+                    let res = req(&s, Method::GET, &path, &cookie).await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    let body = res.json::<Value>();
+                    assert_eq!(body["truncated"], false);
+                    assert_eq!(body["posts"].as_array().unwrap().len(), 1);
+                    assert_eq!(body["posts"][0]["text"], "Text of 400");
+
+                    // What is written under that reply stays in the same thread.
+                    told(status("420", BOB, Some(("410", "109")), "public"));
+                    read(&db, &state, &team_id).await;
+                    let roots = items(&db, &team_id, "i.remote_id, i.root_remote_id").await;
+                    assert_eq!(roots, ["402 400", "420 400"]);
+
+                    // Another account of the team, on another server, is the team answering.
+                    let first = mastodon_account(&db, &team_id).await;
+                    let second = fresh_host();
+                    connect_on(&s, &base, &cookie, &second).await;
+                    let acct = format!("ann@{second}");
+                    told(status("430", ("8", &acct), Some(("400", "109")), "public"));
+                    app::services::mastodon_inbox::read(&state, &first)
+                        .await
+                        .unwrap();
+                    use app::database::{ConnectionTrait, DbBackend, Statement};
+                    let sql = format!(
+                        "SELECT state FROM inbox_items WHERE remote_id = '430' \
+                         AND social_account_id = '{}'",
+                        first.id
+                    );
+                    let row = db
+                        .query_one_raw(Statement::from_string(DbBackend::Postgres, sql))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(row.try_get::<String>("", "state").unwrap(), "done");
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn an_account_from_before_the_inbox_is_asked_to_reconnect_once() {
+                    use app::database::ConnectionTrait;
+                    let (s, db, state, base, cookie, team_id, _) = team().await;
+                    let account = mastodon_account(&db, &team_id).await;
+                    let host = account.meta["host"].as_str().unwrap().to_owned();
+                    // Registered on its server before notifications were asked for.
+                    db.execute_unprepared(&format!(
+                        "UPDATE mastodon_apps SET scopes = 'profile write:statuses' \
+                         WHERE host = '{host}'"
+                    ))
+                    .await
+                    .unwrap();
+                    told(status("403", BOB, None, "public"));
+                    MODE.store(6, Ordering::SeqCst);
+                    app::services::mastodon_inbox::tick(&state).await.unwrap();
+                    let shown = list(&s, &cookie).await;
+                    assert_eq!(shown[0]["replies_denied"], true);
+                    // Posting goes on, so the account is not flagged as broken.
+                    assert_eq!(shown[0]["status"], "ok");
+                    MODE.store(0, Ordering::SeqCst);
+                    app::services::mastodon_inbox::tick(&state).await.unwrap();
+                    assert!(items(&db, &team_id, "i.remote_id").await.is_empty());
+
+                    let before = apps_on(&db, &host).await;
+                    connect_on(&s, &base, &cookie, &host).await;
+                    let after = apps_on(&db, &host).await;
+                    assert_eq!(after.len(), 1);
+                    assert_ne!(
+                        after[0].0, before[0].0,
+                        "registered again with today's scopes"
+                    );
+                    assert!(list(&s, &cookie).await[0].get("replies_denied").is_none());
+                    app::services::mastodon_inbox::tick(&state).await.unwrap();
+                    assert_eq!(items(&db, &team_id, "i.remote_id").await, ["403"]);
+
+                    // A revoked token is the account's state.
+                    MODE.store(1, Ordering::SeqCst);
+                    read(&db, &state, &team_id).await;
+                    assert_eq!(list(&s, &cookie).await[0]["status"], "reconnect");
                 }
             }
 

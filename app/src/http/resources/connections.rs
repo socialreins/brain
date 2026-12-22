@@ -29,7 +29,7 @@ pub struct Connection {
     /// must be connected again. Absent otherwise.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub reconnect: bool,
-    /// Threads: Threads refused reading replies because the account was connected without that
+    /// Threads and Mastodon: reading replies was refused because the account was connected without that
     /// permission, so replies do not reach the inbox until it is connected again (the web says
     /// "reconnect to enable replies"). Absent otherwise.
     #[serde(skip_serializing_if = "std::ops::Not::not")]

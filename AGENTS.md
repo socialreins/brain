@@ -406,8 +406,12 @@ cargo run -p socialreins-brain
   server and `meta.limits` the server's limits, which `publish::Mastodon::status` holds a status
   to before any upload; core `post.rs` holds a post to Mastodon's defaults when saved
   (`mastodon_length`: a link counts 23). The status's `Idempotency-Key` is the target id
-  (`connectors::TARGET`, `target_key`). No refresh job: Mastodon tokens do not expire. No inbox,
-  metrics or automations yet.
+  (`connectors::TARGET`, `target_key`). No refresh job: Mastodon tokens do not expire. Inbox:
+  `services/mastodon_inbox.rs` polls mentions every 5 minutes from `social_accounts.mastodon_cursor`
+  (`min_id`, so none is skipped), leaves private mentions out and stores every item as already
+  automated: no automation reads Mastodon until it joins `automations::AUTOMATED`. A change to
+  `mastodon::SCOPES` registers the app again per server (`mastodon_apps.scopes`); older accounts
+  get `meta.replies_denied` until they reconnect.
 - `app/src/services/meta_inbox.rs` and `http/handlers/meta_webhook.rs`: `/webhooks/meta`. The signature of
   the raw body is checked before anything is parsed; items are stored before the `200` (unique
   on account and remote id, so redeliveries are harmless), names, links and automations run

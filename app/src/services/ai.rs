@@ -636,7 +636,7 @@ fn norm(platform: &str, via: Via) -> &'static str {
     match (platform, via) {
         (_, Via::Dm) => "a chat message, from a few words to one short line",
         ("threads" | "x", _) => "a few words, one short sentence at most",
-        ("bluesky", _) => "a few words to one short sentence",
+        ("bluesky" | "mastodon", _) => "a few words to one short sentence",
         ("instagram", _) => "a few casual words to one short sentence",
         ("linkedin", _) => "a few words to one sentence, warm and never stiff",
         ("youtube", _) => "a few words to one sentence, like talking to a viewer",

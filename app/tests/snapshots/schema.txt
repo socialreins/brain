@@ -418,6 +418,7 @@ column mastodon_apps.client_secret bytea null=NO default=
 column mastodon_apps.created_at timestamptz null=NO default=now()
 column mastodon_apps.host text null=NO default=
 column mastodon_apps.redirect_uri text null=NO default=
+column mastodon_apps.scopes text null=NO default='profile write:statuses write:media read:statuses'::text
 column media_library.created_at timestamptz null=NO default=now()
 column media_library.created_by uuid null=YES default=
 column media_library.id uuid null=NO default=
@@ -745,6 +746,8 @@ column social_accounts.id uuid null=NO default=
 column social_accounts.inbox_error_at timestamptz null=YES default=
 column social_accounts.inbox_read_at timestamptz null=YES default=
 column social_accounts.inbox_retry_at timestamptz null=YES default=
+column social_accounts.mastodon_cursor text null=YES default=
+column social_accounts.mastodon_synced_at timestamptz null=YES default=
 column social_accounts.messages_resume_at timestamptz null=YES default=
 column social_accounts.messages_seen_at timestamptz null=YES default=
 column social_accounts.meta jsonb null=NO default='{}'::jsonb

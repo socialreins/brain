@@ -19,8 +19,23 @@ use super::bluesky::{PostError, PublicOnly};
 use crate::services::media::Blob;
 
 /// Asked for when the app is registered and at every connect: posting, uploading media, reading
-/// the account (`profile`, Mastodon 4.3 and later) and the statuses it posted.
-pub const SCOPES: &str = "profile write:statuses write:media read:statuses";
+/// the account (`profile`, Mastodon 4.3 and later), the statuses it posted, and its notifications
+/// for the inbox. A server's app is registered again when this changes (`mastodon_apps.scopes`),
+/// and an account keeps what it was connected with until it is connected again.
+pub const SCOPES: &str = "profile write:statuses write:media read:statuses read:notifications";
+/// What a rate limited call says.
+pub const RATE_LIMITED: &str =
+    "The Mastodon server is limiting this account or SocialReins for now. Try again in a little while.";
+/// Notifications asked for in one page.
+pub const PAGE: usize = 40;
+
+/// Which page of notifications to read: the newest, what is just older than one, or what is
+/// immediately newer than one.
+pub enum Page<'a> {
+    Newest,
+    Before(&'a str),
+    After(&'a str),
+}
 /// The name and site the server shows on its consent page.
 const CLIENT_NAME: &str = "SocialReins";
 const WEBSITE: &str = "https://socialreins.com";
@@ -200,11 +215,7 @@ fn refusal(status: StatusCode, body: &Value, step: &str) -> PostError {
         401 => PostError::Reconnect,
         403 if msg.to_ascii_lowercase().contains("scope") => PostError::Denied,
         422 => failed(format!("{step}: the Mastodon server refused it: {msg}")),
-        429 => failed(super::unsent(
-            "The Mastodon server is limiting this account or SocialReins for now. Try again in a little while."
-                .into(),
-            true,
-        )),
+        429 => failed(super::unsent(RATE_LIMITED.into(), true)),
         _ => failed(format!("{step}: {msg}")),
     }
 }
@@ -581,6 +592,125 @@ impl Mastodon {
         } else {
             Err(super::maybe_sent(refusal(status, &body, "Stats")))
         }
+    }
+
+    /// A list the account may read, newest first.
+    async fn list(
+        &self,
+        host: &str,
+        token: &str,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<Vec<Value>, PostError> {
+        let req = self
+            .client
+            .get(self.url(host, path))
+            .query(query)
+            .bearer_auth(token)
+            .timeout(Duration::from_secs(15));
+        match self.send(req, "Inbox").await.map_err(super::maybe_sent)? {
+            Value::Array(all) => Ok(all),
+            _ => Err(failed("Inbox: the server's answer could not be read.")),
+        }
+    }
+
+    /// One page of the account's mentions (replies to it are among them), newest first.
+    pub async fn notifications(
+        &self,
+        host: &str,
+        token: &str,
+        page: Page<'_>,
+    ) -> Result<Vec<Value>, PostError> {
+        let limit = PAGE.to_string();
+        let mut query = vec![("types[]", "mention"), ("limit", limit.as_str())];
+        match page {
+            Page::Newest => {}
+            Page::Before(id) => query.push(("max_id", id)),
+            Page::After(id) => query.push(("min_id", id)),
+        }
+        self.list(host, token, "/api/v1/notifications", &query)
+            .await
+    }
+
+    /// The newest statuses of account `id`, without its boosts.
+    pub async fn statuses(
+        &self,
+        host: &str,
+        token: &str,
+        id: &str,
+    ) -> Result<Vec<Value>, PostError> {
+        if !valid_id(id) {
+            return Err(failed("This is not a Mastodon account id."));
+        }
+        let query = [("exclude_reblogs", "true"), ("limit", "40")];
+        self.list(
+            host,
+            token,
+            &format!("/api/v1/accounts/{id}/statuses"),
+            &query,
+        )
+        .await
+    }
+
+    /// The statuses above status `id`, the first of the thread first; `None` when it is gone.
+    pub async fn ancestors(
+        &self,
+        host: &str,
+        token: &str,
+        id: &str,
+    ) -> Result<Option<Vec<Value>>, PostError> {
+        if !valid_id(id) {
+            return Err(failed("This is not a Mastodon status id."));
+        }
+        let req = self
+            .client
+            .get(self.url(host, &format!("/api/v1/statuses/{id}/context")))
+            .bearer_auth(token)
+            .timeout(Duration::from_secs(15));
+        let (status, body) = self.raw(req, "Thread").await.map_err(super::maybe_sent)?;
+        match &body["ancestors"] {
+            Value::Array(all) if status.is_success() => Ok(Some(all.clone())),
+            _ if status == StatusCode::NOT_FOUND => Ok(None),
+            _ if status.is_success() => {
+                Err(failed("Thread: the server's answer could not be read."))
+            }
+            _ => Err(super::maybe_sent(refusal(status, &body, "Thread"))),
+        }
+    }
+
+    /// Posts `text` under status `to`, as visible as `visibility` says; the reply's id. `key` is
+    /// the `Idempotency-Key`, as for `post`. A refusal (4xx) says that nothing was posted.
+    pub async fn reply(
+        &self,
+        host: &str,
+        token: &str,
+        (to, visibility): (&str, &str),
+        text: &str,
+        key: &str,
+    ) -> Result<String, PostError> {
+        if !valid_id(to) {
+            return Err(failed("This is not a Mastodon status id."));
+        }
+        let req = self
+            .client
+            .post(self.url(host, "/api/v1/statuses"))
+            .bearer_auth(token)
+            .header("Idempotency-Key", key)
+            .json(&json!({"status": text, "in_reply_to_id": to, "visibility": visibility}));
+        let (status, made) = self.raw(req, "Reply").await?;
+        if !status.is_success() {
+            return Err(match refusal(status, &made, "Reply") {
+                PostError::Failed(msg) if !msg.ends_with(super::UNSENT) => {
+                    failed(super::unsent(msg, status.is_client_error()))
+                }
+                other => other,
+            });
+        }
+        made["id"]
+            .as_str()
+            .filter(|i| valid_id(i))
+            .map(str::to_owned)
+            .ok_or_else(|| failed("Reply: the server sent no status id."))
     }
 
     /// Deletes a status. One already gone counts as down.

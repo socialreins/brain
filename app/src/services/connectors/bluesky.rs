@@ -813,9 +813,11 @@ const INBOX_BUDGET: Duration = Duration::from_secs(20);
 
 /// The `InboxError::code` of a Threads failure that may have posted.
 pub const THREADS_UNSURE: &str = "threads_unsure";
+/// The same of a Mastodon reply.
+pub const MASTODON_UNSURE: &str = "mastodon_unsure";
 
 /// Error codes whose send may have gone out: a reply job that ends with one is `unsure`.
-pub const MAY_HAVE_SENT: &[&str] = &[THREADS_UNSURE];
+pub const MAY_HAVE_SENT: &[&str] = &[THREADS_UNSURE, MASTODON_UNSURE];
 
 /// Why an inbox call failed. `code` is stored on automation runs and sent to the API.
 #[derive(Debug, PartialEq, Eq)]
@@ -862,6 +864,14 @@ pub enum InboxError {
     /// Threads gave no clear answer to a reply or a post (no `UNSENT` mark), so it may be up;
     /// the scrubbed reason. A reply job that ends with this ends `unsure`, never `failed`.
     ThreadsUnsure(String),
+    /// The Mastodon server refused the token: connect the account again.
+    MastodonReconnect,
+    /// The account was connected before its replies were asked for: connecting it again does.
+    MastodonDenied,
+    /// The Mastodon server refused the call, or could not be reached; the scrubbed reason.
+    Mastodon(String),
+    /// The Mastodon server gave no clear answer to a reply, so it may be up; the scrubbed reason.
+    MastodonUnsure(String),
     /// YouTube refused the channel's token or a permission is missing: connect the channel again.
     YouTubeReconnect,
     /// YouTube refused the call, or could not be reached; what to tell a person.
@@ -900,6 +910,10 @@ impl InboxError {
             Self::ThreadsDenied => "threads_permission_missing",
             Self::Threads(_) => "threads_failed",
             Self::ThreadsUnsure(_) => THREADS_UNSURE,
+            Self::MastodonReconnect => "mastodon_reconnect_required",
+            Self::MastodonDenied => "mastodon_permission_missing",
+            Self::Mastodon(_) => "mastodon_failed",
+            Self::MastodonUnsure(_) => MASTODON_UNSURE,
             Self::YouTubeReconnect => "youtube_reconnect_required",
             Self::YouTube(_) => "youtube_failed",
             Self::LinkedInReconnect => "linkedin_reconnect_required",
@@ -996,6 +1010,12 @@ impl InboxError {
             Self::Invalid("threads_no_dm") => "Threads has no direct messages, so nothing was \
                                                sent."
                 .into(),
+            Self::Invalid("mastodon_no_dm") => "Only public replies go out on Mastodon from here, \
+                                                so nothing was sent."
+                .into(),
+            Self::Invalid("mastodon_post_gone") => "The post was deleted, or its server does not \
+                                                    show it to this account. Nothing was sent."
+                .into(),
             Self::Invalid("threads_no_action") => {
                 "Threads does not let apps like, repost, follow, \
                                                    mute or block, so nothing was done."
@@ -1077,6 +1097,17 @@ impl InboxError {
             Self::Threads(why) => format!("Threads did not take it: {why}"),
             Self::ThreadsUnsure(why) => format!(
                 "Threads did not take it: {why} It may have been posted: check Threads before \
+                 trying again."
+            ),
+            Self::MastodonReconnect => "The Mastodon server refused the account's token. Connect \
+                                        the account again under Accounts."
+                .into(),
+            Self::MastodonDenied => "The account was connected without the permission for \
+                                     replies. Connect it again under Accounts."
+                .into(),
+            Self::Mastodon(why) => format!("Mastodon did not take it: {why}"),
+            Self::MastodonUnsure(why) => format!(
+                "Mastodon did not take it: {why} It may have been posted: check Mastodon before \
                  trying again."
             ),
             Self::YouTubeReconnect => "YouTube refused the channel's token or a permission is \

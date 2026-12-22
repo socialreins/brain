@@ -67,15 +67,20 @@ fn unseal(app: &AppState, sealed: &str) -> Option<Flow> {
     serde_json::from_slice(&app.cipher.decrypt(&bytes)?).ok()
 }
 
-/// The client id SocialReins has on `host` for this brain's callback, registering it there the
-/// first time. Two connects registering at once both keep the row that won.
+/// The client id SocialReins has on `host` for this brain's callback and today's scopes,
+/// registering it there the first time. Two connects registering at once both keep the row that won.
 async fn client_id(app: &AppState, host: &str) -> Result<String, &'static str> {
     let redirect = oauth::redirect_uri(app, PROVIDER);
     let find = || async {
         app.db
             .query_one_raw(stmt(
-                "SELECT client_id FROM mastodon_apps WHERE host = $1 AND redirect_uri = $2",
-                vec![host.into(), redirect.clone().into()],
+                "SELECT client_id FROM mastodon_apps \
+                 WHERE host = $1 AND redirect_uri = $2 AND scopes = $3",
+                vec![
+                    host.into(),
+                    redirect.clone().into(),
+                    mastodon::SCOPES.into(),
+                ],
             ))
             .await
             .and_then(|row| {
@@ -98,20 +103,24 @@ async fn client_id(app: &AppState, host: &str) -> Result<String, &'static str> {
             return Err("mastodon_failed");
         }
     };
-    // A row for an old callback (`BRAIN_URL` changed) is replaced; one for this callback is kept.
+    // A row for an old callback (`BRAIN_URL` changed) or older scopes is replaced (tokens the old
+    // app gave stay good on the server); one for this callback and these scopes is kept.
     let saved = app
         .db
         .execute_raw(stmt(
-            "INSERT INTO mastodon_apps (host, client_id, client_secret, redirect_uri) \
-             VALUES ($1, $2, $3, $4) ON CONFLICT (host) DO UPDATE SET \
+            "INSERT INTO mastodon_apps (host, client_id, client_secret, redirect_uri, scopes) \
+             VALUES ($1, $2, $3, $4, $5) ON CONFLICT (host) DO UPDATE SET \
              client_id = EXCLUDED.client_id, client_secret = EXCLUDED.client_secret, \
-             redirect_uri = EXCLUDED.redirect_uri, created_at = now() \
-             WHERE mastodon_apps.redirect_uri <> EXCLUDED.redirect_uri",
+             redirect_uri = EXCLUDED.redirect_uri, scopes = EXCLUDED.scopes, \
+             created_at = now() \
+             WHERE mastodon_apps.redirect_uri <> EXCLUDED.redirect_uri \
+             OR mastodon_apps.scopes <> EXCLUDED.scopes",
             vec![
                 host.into(),
                 id.into(),
                 app.cipher.encrypt(secret.as_bytes()).into(),
                 redirect.clone().into(),
+                mastodon::SCOPES.into(),
             ],
         ))
         .await;

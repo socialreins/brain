@@ -497,6 +497,7 @@ async fn dm_refusal(
 ) -> Result<Option<&'static str>, DbErr> {
     let code = match account.provider.as_str() {
         "threads" => Some("threads_no_dm"),
+        "mastodon" => Some("mastodon_no_dm"),
         "youtube" => Some("youtube_no_dm"),
         "linkedin" => Some("linkedin_no_dm"),
         "bluesky" if !account.dm_access => Some("no_dm_access"),

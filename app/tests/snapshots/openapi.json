@@ -8752,7 +8752,7 @@
         "tags": [
           "inbox"
         ],
-        "summary": "Replies to an item from its account, once (never retried): a public reply in the thread for\na comment or mention, a DM in the conversation for a DM. `201` with the item and its\nreplies. A comment or mention is `done` once the reply went out (answered is not open work);\na DM's state is left alone, unless `conversation: true`: then every open item of its\nconversation is `done` once the reply went out. Every member; at most 10 a minute per user, shared with publishing; `409\nreply_in_progress` while another reply to the item is going out. Failures:\n`422` with `error` (`reconnect_required`, `no_dm_access`, `dm_not_allowed`, `too_long`,\n`not_repliable`, `bluesky_refused`, `bluesky_unreachable`; on Facebook and Instagram\n`meta_reconnect_required`, `meta_failed`, `outside_window`, `dm_unavailable`; on Threads\n`threads_unsure` when the reply may have been posted) and a `message`, or `429`.",
+        "summary": "Replies to an item from its account, once (never retried): a public reply in the thread for\na comment or mention, a DM in the conversation for a DM. `201` with the item and its\nreplies. A comment or mention is `done` once the reply went out (answered is not open work);\na DM's state is left alone, unless `conversation: true`: then every open item of its\nconversation is `done` once the reply went out. Every member; at most 10 a minute per user, shared with publishing; `409\nreply_in_progress` while another reply to the item is going out. Failures:\n`422` with `error` (`reconnect_required`, `no_dm_access`, `dm_not_allowed`, `too_long`,\n`not_repliable`, `bluesky_refused`, `bluesky_unreachable`; on Facebook and Instagram\n`meta_reconnect_required`, `meta_failed`, `outside_window`, `dm_unavailable`; on Threads\n`threads_unsure` and on Mastodon `mastodon_unsure` when the reply may have been posted) and a `message`, or `429`.",
         "operationId": "send_reply",
         "parameters": [
           {
@@ -9029,7 +9029,7 @@
         "tags": [
           "inbox"
         ],
-        "summary": "What a comment, mention, like or repost sits under, read from Bluesky (or, for a Threads reply\nor mention, from Threads) as the account sees it: the parent post and the earlier replies\nabove it. `422 not_a_thread` for a DM or a\nfollow, `422 post_unavailable` when the post is gone, blocked or hidden, `429 rate_limited` past 60 reads a minute per user, and the other send errors (`429`,\n`reconnect_required`) when Bluesky cannot be read.",
+        "summary": "What a comment, mention, like or repost sits under, read from Bluesky (or, for a Threads or\nMastodon reply or mention, from there) as the account sees it: the parent post and the earlier replies\nabove it. `422 not_a_thread` for a DM or a\nfollow, `422 post_unavailable` when the post is gone, blocked or hidden, `429 rate_limited` past 60 reads a minute per user, and the other send errors (`429`,\n`reconnect_required`) when Bluesky cannot be read.",
         "operationId": "thread",
         "parameters": [
           {
@@ -23708,7 +23708,7 @@
           },
           "replies_denied": {
             "type": "boolean",
-            "description": "Threads: Threads refused reading replies because the account was connected without that\npermission, so replies do not reach the inbox until it is connected again (the web says\n\"reconnect to enable replies\"). Absent otherwise."
+            "description": "Threads and Mastodon: reading replies was refused because the account was connected without that\npermission, so replies do not reach the inbox until it is connected again (the web says\n\"reconnect to enable replies\"). Absent otherwise."
           },
           "set_ids": {
             "type": "array",

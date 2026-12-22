@@ -1942,8 +1942,8 @@ pub async fn item_replies(State(app): State<AppState>, t: InTeam, ItemId(id): It
     }
 }
 
-/// What a comment, mention, like or repost sits under, read from Bluesky (or, for a Threads reply
-/// or mention, from Threads) as the account sees it: the parent post and the earlier replies
+/// What a comment, mention, like or repost sits under, read from Bluesky (or, for a Threads or
+/// Mastodon reply or mention, from there) as the account sees it: the parent post and the earlier replies
 /// above it. `422 not_a_thread` for a DM or a
 /// follow, `422 post_unavailable` when the post is gone, blocked or hidden, `429 rate_limited` past 60 reads a minute per user, and the other send errors (`429`,
 /// `reconnect_required`) when Bluesky cannot be read.
@@ -1957,8 +1957,10 @@ pub async fn thread(State(app): State<AppState>, t: InTeam, ItemId(id): ItemId) 
         Ok(None) => return not_found(),
         Err(e) => return internal(e, "inbox item read"),
     };
-    if item.platform == "threads" && matches!(item.kind.as_str(), "comment" | "mention") {
-        return threads_thread(&app, &t, &item).await;
+    if matches!(item.platform.as_str(), "threads" | "mastodon")
+        && matches!(item.kind.as_str(), "comment" | "mention")
+    {
+        return posts_above(&app, &t, &item).await;
     }
     // The post to read upwards from: the item's own, or what a like or repost points at.
     let uri = match item.kind.as_str() {
@@ -2008,9 +2010,9 @@ pub async fn thread(State(app): State<AppState>, t: InTeam, ItemId(id): ItemId) 
     }
 }
 
-/// The thread context of a Threads reply or mention: the posts it answers, read as the account
-/// sees them (`threads_inbox::above`).
-async fn threads_thread(app: &AppState, t: &InTeam, item: &InboxItem) -> Response {
+/// The thread context of a Threads or Mastodon reply or mention: the posts it answers, read as
+/// the account sees them (`threads_inbox::above`, `mastodon_inbox::above`).
+async fn posts_above(app: &AppState, t: &InTeam, item: &InboxItem) -> Response {
     if !app.limiters.live.hit(&app.db, t.current.0.id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
@@ -2022,7 +2024,12 @@ async fn threads_thread(app: &AppState, t: &InTeam, item: &InboxItem) -> Respons
         Ok(None) => return not_found(),
         Err(e) => return internal(e, "account read"),
     };
-    match crate::services::threads_inbox::above(app, &account, item).await {
+    let found = if item.platform == "mastodon" {
+        crate::services::mastodon_inbox::above(app, &account, item).await
+    } else {
+        crate::services::threads_inbox::above(app, &account, item).await
+    };
+    match found {
         Ok((posts, truncated)) => Json(ThreadContext {
             truncated,
             posts: posts
@@ -2322,7 +2329,7 @@ fn send_error(e: &InboxError) -> Response {
 /// `422` with `error` (`reconnect_required`, `no_dm_access`, `dm_not_allowed`, `too_long`,
 /// `not_repliable`, `bluesky_refused`, `bluesky_unreachable`; on Facebook and Instagram
 /// `meta_reconnect_required`, `meta_failed`, `outside_window`, `dm_unavailable`; on Threads
-/// `threads_unsure` when the reply may have been posted) and a `message`, or `429`.
+/// `threads_unsure` and on Mastodon `mastodon_unsure` when the reply may have been posted) and a `message`, or `429`.
 #[utoipa::path(post, path = "/inbox-items/{id}/reply", tag = "inbox", request_body = ReplyInput,
     params(("id" = String, Path, description = ID_PARAM)),
     responses((status = 201, body = Item), (status = 401, body = Error),
@@ -2358,8 +2365,10 @@ pub(crate) async fn reply_now(
         Via::Public
     };
     let text = input.text.trim();
-    // X's limit depends on the account's plan, so it is checked once the account is read.
-    if item.platform != "x" && !inbox::fits_on(&item.platform, via, text) {
+    // X's limit depends on the account's plan and Mastodon's on its server, so those are checked
+    // once the account is read.
+    let by_account = matches!(item.platform.as_str(), "x" | "mastodon");
+    if !by_account && !inbox::fits_on(&item.platform, via, text) {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_text");
     }
     if !app.limiters.post.hit(&app.db, user_id).await {
@@ -2373,7 +2382,7 @@ pub(crate) async fn reply_now(
         Ok(None) => return not_found(),
         Err(e) => return internal(e, "account read"),
     };
-    if item.platform == "x" && !inbox::fits_for(&account, via, text) {
+    if by_account && !inbox::fits_for(&account, via, text) {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_text");
     }
     // Read and shrunk before the lock, so a slow picture does not hold it; a picture that fails

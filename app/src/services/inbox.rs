@@ -38,7 +38,7 @@ pub const KINDS: [&str; 3] = ["comment", "mention", "dm"];
 pub const ACTIVITY: [&str; 3] = ["follow", "like", "repost"];
 /// The condition on `inbox_items i` that leaves activity out.
 pub const NOT_ACTIVITY: &str = " AND i.kind NOT IN ('follow', 'like', 'repost')";
-pub const PLATFORMS: [&str; 8] = [
+pub const PLATFORMS: [&str; 9] = [
     "facebook",
     "instagram",
     "threads",
@@ -47,6 +47,7 @@ pub const PLATFORMS: [&str; 8] = [
     "x",
     "tiktok",
     "youtube",
+    "mastodon",
 ];
 /// Accounts read at once across the process.
 static ACCOUNT_SLOTS: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(16));
@@ -124,10 +125,11 @@ pub fn attachment_only(text: &str) -> bool {
 }
 
 /// Platforms whose accounts have an inbox.
-pub const INBOX_PLATFORMS: [&str; 6] = [
+pub const INBOX_PLATFORMS: [&str; 7] = [
     "bluesky",
     "facebook",
     "instagram",
+    "mastodon",
     "threads",
     "x",
     "youtube",
@@ -1407,7 +1409,8 @@ pub async fn store_with(
 }
 
 /// Whether `f` was written by another account the team has connected on the same network, by
-/// its id there or, when the network gave one, its handle (any case).
+/// its id there or, when the network gave one, its handle (any case; a Mastodon account's is
+/// kept with a leading `@`).
 async fn by_teammate(
     db: &impl ConnectionTrait,
     account: &SocialAccount,
@@ -1416,7 +1419,7 @@ async fn by_teammate(
     let stmt = sql(
         "SELECT EXISTS (SELECT 1 FROM social_accounts a WHERE a.team_id = $1 AND a.provider = $2 \
          AND a.id <> $3 AND (a.external_id = $4 \
-           OR ($5::text IS NOT NULL AND lower(a.handle) = lower($5)))) AS ok",
+           OR ($5::text IS NOT NULL AND lower(ltrim(a.handle, '@')) = lower($5)))) AS ok",
         vec![
             account.team_id.into(),
             account.provider.clone().into(),
@@ -1534,7 +1537,7 @@ pub fn fits(via: Via, text: &str) -> bool {
 /// `text` fits a reply on `platform`: Facebook takes comments of 8000 characters and messages of
 /// 2000; Instagram comments of 2200 characters and messages of 1000 bytes; X replies of 280
 /// weighted characters and messages of 10,000; Threads replies of 500 characters with an emoji
-/// counted as its UTF-8 bytes, and no messages; any other platform is held to `fits`.
+/// counted as its UTF-8 bytes, and no messages; Mastodon statuses of 500, and no messages; any other platform is held to `fits`.
 pub fn fits_on(platform: &str, via: Via, text: &str) -> bool {
     let chars = text.chars().count();
     let some = !text.trim().is_empty();
@@ -1547,6 +1550,11 @@ pub fn fits_on(platform: &str, via: Via, text: &str) -> bool {
         ("x", Via::Dm) => some && chars <= 10_000,
         ("threads", Via::Public) => socialreins_core::post::validate("threads", text, &[]).is_ok(),
         ("threads", Via::Dm) => false,
+        // Mastodon's own limit; an account's server may take more (`fits_for`).
+        ("mastodon", Via::Public) => {
+            socialreins_core::post::validate("mastodon", text, &[]).is_ok()
+        }
+        ("mastodon", Via::Dm) => false,
         ("youtube", Via::Public) => some && chars <= 10_000,
         ("youtube", Via::Dm) => false,
         ("linkedin", Via::Public) => {
@@ -1559,10 +1567,16 @@ pub fn fits_on(platform: &str, via: Via, text: &str) -> bool {
     }
 }
 
-/// `fits_on` for `account`: an X account on a paid plan takes replies of 25,000, as X counts.
+/// `fits_on` for `account`: an X account on a paid plan takes replies of 25,000, as X counts, and
+/// a Mastodon account what its server takes.
 pub fn fits_for(account: &SocialAccount, via: Via, text: &str) -> bool {
     match account.provider.as_str() {
         "x" => crate::services::x_automation::fits(&account.meta, via, text),
+        "mastodon" if via == Via::Public => {
+            let most = crate::services::connectors::mastodon::Limits::from_meta(&account.meta);
+            !text.trim().is_empty()
+                && socialreins_core::post::mastodon_length(text) as u64 <= most.max_characters
+        }
         other => fits_on(other, via, text),
     }
 }
@@ -1726,7 +1740,7 @@ async fn send_inner(
     if !meta
         && !matches!(
             account.provider.as_str(),
-            "bluesky" | "x" | "threads" | "youtube" | "linkedin" | "telegram"
+            "bluesky" | "x" | "threads" | "youtube" | "linkedin" | "telegram" | "mastodon"
         )
     {
         return Ok(Err(InboxError::Invalid("unsupported_platform")));
@@ -1734,6 +1748,9 @@ async fn send_inner(
     // Threads and YouTube have no DMs: say so, rather than "too long".
     if account.provider == "threads" && via == Via::Dm {
         return Ok(Err(InboxError::Invalid("threads_no_dm")));
+    }
+    if account.provider == "mastodon" && via == Via::Dm {
+        return Ok(Err(InboxError::Invalid("mastodon_no_dm")));
     }
     if account.provider == "youtube" && via == Via::Dm {
         return Ok(Err(InboxError::Invalid("youtube_no_dm")));
@@ -1779,6 +1796,8 @@ async fn send_inner(
         crate::services::x_inbox::send(app, account, item, via, text).await
     } else if account.provider == "threads" {
         crate::services::threads_inbox::send(app, account, item, text).await
+    } else if account.provider == "mastodon" {
+        crate::services::mastodon_inbox::send(app, account, item, text).await
     } else if account.provider == "youtube" {
         crate::services::youtube_inbox::send(app, account, item, text).await
     } else if account.provider == "linkedin" {
@@ -1803,6 +1822,7 @@ async fn send_inner(
                 e,
                 InboxError::Reconnect
                     | InboxError::ThreadsReconnect
+                    | InboxError::MastodonReconnect
                     | InboxError::TelegramReconnect
             ) && !meta
             {
