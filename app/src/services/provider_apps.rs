@@ -1041,7 +1041,7 @@ mod tests {
             .iter()
             .filter_map(|n| n.flag.as_ref().map(|f| f.key))
             .collect();
-        assert_eq!(keys.len(), 2);
+        assert_eq!(keys.len(), with_tick.len(), "each tick has its own key");
         assert!(keys.iter().all(|k| k.starts_with("apps.")));
         for n in &NETWORKS {
             assert!(

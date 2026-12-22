@@ -49871,13 +49871,20 @@ mod teams {
                         (&new_name, json!([0, 0, 1, 7])),
                         (&video, json!([11, 2, 3, 900])),
                         (&saved, json!([6, 1, 8, 70])),
-                        (&quiet, json!([n, n, n, n])),
                         (&mine, json!([5, 1, 0, 120])),
                         (&ours, json!([0, 2, 3, 44])),
                     ] {
                         let p = read_post(&s, &cookie, &made.post).await;
                         assert_eq!(counts(&p), want, "{p}");
                     }
+                    let p = read_post(&s, &cookie, &quiet.post).await;
+                    assert_eq!(p["targets"][0]["metrics"], n);
+                    let read = row(&db, &quiet.target).await;
+                    assert_eq!(
+                        (&read["error"], &read["attempts"]),
+                        (&n, &json!(0)),
+                        "{read}"
+                    );
                     assert_eq!(row(&db, &private.target).await, n);
                     // LinkedIn left it out: asked for again, not called gone.
                     assert_eq!(row(&db, &unseen.target).await["error"], "not_found");
