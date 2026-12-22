@@ -254,7 +254,10 @@ impl Threads {
         }
         let msg = format!("{step}: {}", reason(&body, status));
         let about = super::meta::about_the_request(status, &body);
-        Err((failed(super::unsent(msg, false)), about))
+        Err((
+            failed(super::unsent(msg, super::server_trouble(step, status))),
+            about,
+        ))
     }
 
     /// Swaps an authorization code for a short-lived token, then that for a 60-day one.

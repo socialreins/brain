@@ -212,7 +212,10 @@ fn refusal(
     if dead {
         return PostError::Reconnect;
     }
-    failed(format!("{step}: {}", describe(status, headers, body)))
+    failed(super::unsent(
+        format!("{step}: {}", describe(status, headers, body)),
+        super::server_trouble(step, status),
+    ))
 }
 
 /// A numeric id (tweet or media) as one path segment. Only plain ids pass.

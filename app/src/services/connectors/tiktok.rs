@@ -274,7 +274,10 @@ fn refusal(status: StatusCode, body: &Value, step: &str) -> PostError {
         (_, "reached_active_user_cap") => {
             failed("TikTok's limit on accounts using SocialReins is reached for now.")
         }
-        _ => failed(format!("{step}: {}", reason(body, status))),
+        _ => failed(super::unsent(
+            format!("{step}: {}", reason(body, status)),
+            super::server_trouble(step, status),
+        )),
     }
 }
 

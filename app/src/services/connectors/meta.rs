@@ -159,7 +159,7 @@ fn post_error(refused: Refused, step: &str) -> PostError {
             let throttled = status.as_u16() == 429 || matches!(code, Some(4 | 17 | 32 | 613));
             failed(super::unsent(
                 format!("{step}: {}", reason(&body, status)),
-                throttled,
+                throttled || super::server_trouble(step, status),
             ))
         }
     }
@@ -622,7 +622,7 @@ impl Meta {
                     for m in many {
                         let photo = [("url", m.url), ("published", "false")];
                         let made = self
-                            .post(&format!("{page}/photos"), token, &photo, "Photo")
+                            .post(&format!("{page}/photos"), token, &photo, "Upload")
                             .await
                             .map_err(super::before_post)?;
                         let id = id_of(&made).ok_or_else(|| failed("Photo: Meta sent no id."))?;

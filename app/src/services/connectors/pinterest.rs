@@ -167,7 +167,10 @@ fn refusal(status: StatusCode, body: &Value, step: &str) -> PostError {
                 .into(),
             true,
         )),
-        _ => failed(format!("{step}: {msg}")),
+        _ => failed(super::unsent(
+            format!("{step}: {msg}"),
+            super::server_trouble(step, status),
+        )),
     }
 }
 
@@ -495,7 +498,10 @@ impl Pinterest {
                 status = sent.status().as_u16(),
                 "pinterest refused a video upload"
             );
-            return Err(failed("Video: Pinterest refused the upload."));
+            return Err(failed(super::unsent(
+                "Video: Pinterest refused the upload.".into(),
+                sent.status().is_server_error(),
+            )));
         }
         self.processed(token, id).await?;
         Ok(id.to_owned())

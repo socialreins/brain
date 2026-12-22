@@ -245,8 +245,8 @@ pub fn extra_polls() -> u32 {
 }
 
 /// Ends a publish failure that certainly made nothing on the platform: the call was refused for
-/// a rate limit, its connection never opened, or it got no answer and only prepared the post
-/// (`before_post`). Only the connectors add it (`unsent`), and only on calls that come before the
+/// a rate limit, its connection never opened, or it got no answer or a 5xx and only
+/// prepared the post (`before_post`, `server_trouble`). Only the connectors add it (`unsent`), and only on calls that come before the
 /// one that creates the post or are that call, so `publish::retry_safe` can send such a target
 /// once more. Every other failure, a 5xx or a dropped call that creates the post included, may
 /// have posted and is never retried.
@@ -282,6 +282,19 @@ pub fn before_post(e: bluesky::PostError) -> bluesky::PostError {
         }
         other => other,
     }
+}
+
+/// Steps that only prepare a post: the platform holds no post while one runs. A connector never
+/// names the call that creates the post, or one after it, by any of these unless it takes the
+/// mark off again (`maybe_sent`).
+const PREPARING: [&str; 7] = [
+    "Account", "Create", "Media", "Reel", "Status", "Upload", "Video",
+];
+
+/// Whether `step` answered with a server error while the post was still being prepared: nothing
+/// was posted, and the platform may be well again in five minutes.
+pub fn server_trouble(step: &str, status: reqwest::StatusCode) -> bool {
+    status.is_server_error() && PREPARING.contains(&step)
 }
 
 /// A request that failed before its connection opened sent nothing.
@@ -321,12 +334,31 @@ pub(crate) mod tests {
         base
     }
 
+    /// A server that answers every call with a `503`.
+    pub(super) async fn in_trouble() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let router =
+            axum::Router::new().fallback(|| async { axum::http::StatusCode::SERVICE_UNAVAILABLE });
+        crate::http::task::spawn(async move { axum::serve(listener, router).await });
+        base
+    }
+
+    #[test]
+    fn only_a_server_error_while_preparing_is_trouble_that_can_pass() {
+        let status = |n| reqwest::StatusCode::from_u16(n).unwrap();
+        assert!(server_trouble("Upload", status(503)));
+        assert!(!server_trouble("Upload", status(400)));
+        assert!(!server_trouble("Publish", status(503)));
+        assert!(!server_trouble("Post", status(500)));
+        assert!(!server_trouble("Photo", status(500)));
+    }
+
     /// Whether a publish that failed with `e` is sent again by itself.
     pub(super) fn again(e: bluesky::PostError) -> bool {
         let bluesky::PostError::Failed(msg) = e else {
             panic!("expected Failed");
         };
-        assert!(msg.contains("could not be reached."), "{msg}");
         crate::services::publish::retry_safe(&msg)
     }
 
@@ -349,8 +381,18 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_dropped_call_before_the_post_is_sent_again_and_the_post_itself_never() {
+        every_network(hangs_up().await).await;
+    }
+
+    #[tokio::test]
+    async fn a_server_error_before_the_post_is_sent_again_and_at_the_post_itself_never() {
+        every_network(in_trouble().await).await;
+    }
+
+    /// Publishes on every network whose server is `down`: a post with a step before it is sent
+    /// again, one whose first call is the post itself is not.
+    async fn every_network(down: String) {
         use crate::services::media::Blob;
-        let down = hangs_up().await;
         let png = Blob::Held(vec![1u8; 16].into());
 
         let mut c = linkedin::LinkedIn::new(None).unwrap();

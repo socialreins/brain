@@ -367,7 +367,7 @@ impl LinkedIn {
             _ => {}
         }
         let msg = format!("{step}: {}", reason(&body, status));
-        let sure = status.as_u16() == 429;
+        let sure = status.as_u16() == 429 || super::server_trouble(step, status);
         Err((failed(super::unsent(msg, sure)), Some(status.as_u16())))
     }
 

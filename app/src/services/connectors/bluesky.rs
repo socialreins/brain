@@ -544,7 +544,11 @@ impl Bluesky {
                 "Bluesky is rate limiting this account.".into(),
                 true,
             ))),
-            _ => Err(failed(format!("Bluesky refused it ({code})."))),
+            _ => Err(failed(crate::services::connectors::unsent(
+                format!("Bluesky refused it ({code})."),
+                // A file is not a post; `createRecord` may have made one.
+                status.is_server_error() && method == "com.atproto.repo.uploadBlob",
+            ))),
         }
     }
 
@@ -705,7 +709,10 @@ impl Bluesky {
             return Err(if status == StatusCode::UNAUTHORIZED || expired {
                 PostError::Reconnect
             } else {
-                failed(format!("Bluesky refused the video upload ({code})."))
+                failed(crate::services::connectors::unsent(
+                    format!("Bluesky refused the video upload ({code})."),
+                    status.is_server_error(),
+                ))
             });
         };
         let res = self
@@ -734,12 +741,15 @@ impl Bluesky {
         } else if let Some(job_id) = job["jobId"].as_str().filter(|_| known) {
             self.finished_video(job_id).await?
         } else {
-            return Err(failed(match status {
-                StatusCode::TOO_MANY_REQUESTS => {
-                    "Bluesky is rate limiting this account.".to_owned()
-                }
-                _ => format!("Bluesky refused the video ({}).", xrpc_code(&up, status)),
-            }));
+            let limited = status == StatusCode::TOO_MANY_REQUESTS;
+            let msg = match limited {
+                true => "Bluesky is rate limiting this account.".to_owned(),
+                false => format!("Bluesky refused the video ({}).", xrpc_code(&up, status)),
+            };
+            return Err(failed(crate::services::connectors::unsent(
+                msg,
+                limited || status.is_server_error(),
+            )));
         };
         let mut embed = serde_json::json!({ "$type": "app.bsky.embed.video", "video": blob });
         let moov = moov(bytes).await.unwrap_or_default();
@@ -2228,9 +2238,14 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn a_dropped_login_or_upload_is_sent_again_and_the_post_itself_never() {
-        use crate::services::connectors::tests::{again, hangs_up};
-        let down = hangs_up().await;
+    async fn a_login_or_upload_that_fails_is_sent_again_and_the_post_itself_never() {
+        use crate::services::connectors::tests::{hangs_up, in_trouble};
+        while_down(hangs_up().await).await;
+        while_down(in_trouble().await).await;
+    }
+
+    async fn while_down(down: String) {
+        use crate::services::connectors::tests::again;
         let mut b = Bluesky::new(&down, &down).unwrap();
         b.allow_insecure_pds = true;
         b.video = down.clone();
