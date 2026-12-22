@@ -2904,6 +2904,17 @@ const UNFINISHED: &str = "jsonb_array_length(t.parts) < \
 
 const TIMED_OUT: &str = "Timed out; it may have posted, check the account.";
 
+/// What a publish call that got no answer fails with. Every step before the post marks such a
+/// failure `UNSENT` (`connectors::before_post`), so one without the mark is the call that creates
+/// the post: the platform may have taken it, and a retry could post twice.
+fn unanswered(msg: String) -> String {
+    if msg.ends_with("could not be reached.") {
+        format!("{msg} It may have posted, check the account.")
+    } else {
+        msg
+    }
+}
+
 /// What a thread part that went out but could not be saved fails its target with.
 fn unsaved_part(n: usize, total: usize) -> String {
     format!(
@@ -3085,7 +3096,7 @@ async fn send(
         )),
         Ok((Err(PublishError::Reconnect), _)) => Err(refused(app, publisher, account).await),
         Ok((Err(PublishError::Denied), _)) => Err(denied(publisher)),
-        Ok((Err(PublishError::Failed(msg)), _)) => Err(msg),
+        Ok((Err(PublishError::Failed(msg)), _)) => Err(unanswered(msg)),
         Err(_) => Err(TIMED_OUT.to_owned()),
     }
 }
@@ -3995,6 +4006,17 @@ mod tests {
             assert!(!outcome_unknown(Some(sure)), "{sure}");
         }
         assert!(!outcome_unknown(None));
+        // No answer to the call that creates the post: never offered for a retry.
+        let dropped = unanswered("Publish: X could not be reached.".into());
+        assert!(outcome_unknown(Some(&dropped)), "{dropped}");
+        assert!(!retry_safe(&dropped) && credit_kept(&dropped));
+        // Marked, or a plain refusal: as it was.
+        for msg in [
+            "Upload: X could not be reached. Nothing was posted.",
+            "X refused it (403).",
+        ] {
+            assert_eq!(unanswered(msg.into()), msg);
+        }
     }
 
     #[test]
