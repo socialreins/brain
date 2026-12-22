@@ -120,8 +120,7 @@ fn remote_of(app: &AppState, v: &serde_json::Value, now: DateTime<Utc>) -> Optio
         status: v["status"].as_str()?.to_owned(),
         plan: v["items"]["data"][0]["price"]["id"]
             .as_str()
-            .and_then(|p| app.stripe.plan_of(p))
-            .map(str::to_owned),
+            .and_then(|p| app.billing.stripe().plan_of(p).map(str::to_owned)),
         team: v["metadata"]["team_id"]
             .as_str()
             .and_then(|t| t.parse().ok()),
@@ -156,7 +155,7 @@ async fn locals(app: &AppState) -> Result<Vec<Local>, DbErr> {
 /// The differences found now, or `None` when there is nothing to check (billing off, or no
 /// Stripe key). `Err` holds why Stripe or the database could not be read, in a few words.
 pub async fn check(app: &AppState) -> Option<Result<Vec<Mismatch>, String>> {
-    if !app.site.billing_enabled || !app.stripe.can_read() {
+    if !app.billing.on() || !app.billing.stripe().can_read() {
         return None;
     }
     Some(read(app).await)
@@ -166,7 +165,8 @@ async fn read(app: &AppState) -> Result<Vec<Mismatch>, String> {
     let mut remote = Vec::new();
     // One list, so a subscription that changes state meanwhile is read once, not twice or never.
     let all = app
-        .stripe
+        .billing
+        .stripe()
         .subscriptions()
         .await
         .map_err(|e| format!("Stripe could not be read ({})", e.1))?;

@@ -38,7 +38,7 @@ pub fn connectors(app: &mut Registrar, state: &AppState) {
 /// The services the domain code calls: payments, AI steps, mail, settings saved in the admin
 /// console, sealing and passkeys, site admins, outgoing webhooks, post media and the feed reader.
 pub fn services(app: &mut Registrar, state: &AppState) {
-    app.instance(state.stripe.clone());
+    app.instance(state.billing.clone());
     app.instance(state.ai.clone());
     app.instance(state.mailer.clone());
     crate::mail::provider(app, &state.mailer);

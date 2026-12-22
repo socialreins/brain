@@ -1549,7 +1549,7 @@ fn server_settings(app: &AppState) -> ServerSettings {
                 } else {
                     match g.key {
                         "ai" => Some(app.ai.key().is_some()),
-                        "billing" => Some(app.site.billing_enabled && app.stripe.configured()),
+                        "billing" => Some(app.billing.on() && app.billing.stripe().configured()),
                         "site" => Some(app.site.turnstile.is_some()),
                         "monitoring" => Some(app.settings.error_tracking().is_some()),
                         "server" => Some(
@@ -1628,7 +1628,8 @@ pub async fn server_settings_list(State(app): State<AppState>, _: Admin) -> Resp
 /// Saves settings together, all or none, and applies them at once with no restart (other replicas
 /// follow within a minute). Needs a sign-in from the last 10 minutes (else `403 reauth_required`).
 /// `404` for a key that is not a setting; `422`: `invalid_value`, `mail_from_required` (a mail
-/// provider needs the address it sends from).
+/// provider needs the address it sends from), `billing_incomplete` (billing on without the
+/// Stripe key, webhook secret and prices teams need to pay).
 #[utoipa::path(put, path = "/admin/server-settings", tag = "admin", security(("session" = [])),
     request_body = NewServerSettings,
     responses((status = 200, body = ServerSettings), (status = 400, body = Error),

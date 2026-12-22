@@ -27,7 +27,6 @@ pub struct Site {
     /// `/auth` endpoints.
     pub web_origins: Vec<HeaderValue>,
     pub registration_disabled: bool,
-    pub billing_enabled: bool,
     /// `INBOX_RETENTION_DAYS`: how long inbox items are kept, 0 keeps everything
     /// (`jobs::purges::purge_old_inbox_items`).
     pub inbox_retention_days: i64,
@@ -65,7 +64,6 @@ impl Site {
             short_link_base: config.short_link_base.clone(),
             web_origins: config.cors_origins.clone(),
             registration_disabled: config.registration_disabled,
-            billing_enabled: config.billing_enabled,
             inbox_retention_days: config.inbox_retention_days,
             owner_email: config.owner_email.clone(),
             signup_domains: config.signup_domains.clone(),

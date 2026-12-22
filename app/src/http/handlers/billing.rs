@@ -59,7 +59,7 @@ pub(crate) fn plan_limit(limit: Limit) -> Response {
 /// `Some(reply)` when the team's plan has no automation (automations, broadcasts and
 /// newsletters); `None` when it does, or billing is off.
 pub(crate) async fn needs_automation(app: &AppState, team: uuid::Uuid) -> Option<Response> {
-    match billing::limits_of(app.site.billing_enabled, &app.db, team).await {
+    match billing::limits_of(app.billing.on(), &app.db, team).await {
         Ok(l) if l.automation => None,
         Ok(_) => Some(plan_limit(Limit::Automation)),
         Err(e) => Some(internal(e, "plan read")),
@@ -69,7 +69,7 @@ pub(crate) async fn needs_automation(app: &AppState, team: uuid::Uuid) -> Option
 /// `Some(402 plan_limit "plan")` when billing is on and the team has no live plan: publishing
 /// now or retrying waits for one. `None` otherwise.
 pub(crate) async fn needs_plan(app: &AppState, team: uuid::Uuid) -> Option<Response> {
-    if !app.site.billing_enabled {
+    if !app.billing.on() {
         return None;
     }
     match billing::has_plan(&app.db, team).await {
@@ -87,23 +87,24 @@ async fn scheduled_change(
     sub: Option<&billing::Subscription>,
 ) -> Option<PlanChange> {
     let s = sub?;
+    let stripe = app.billing.stripe();
     if s.provider.as_deref() != Some("stripe")
         || !billing::live(&s.status)
         || s.cancel_at_period_end
-        || !app.stripe.can_read()
+        || !stripe.can_read()
     {
         return None;
     }
     let id = s.provider_subscription_id.as_deref()?;
     let (price, at) = tokio::time::timeout(
         std::time::Duration::from_secs(4),
-        app.stripe.scheduled_change(id, Utc::now().timestamp()),
+        stripe.scheduled_change(id, Utc::now().timestamp()),
     )
     .await
     .ok()?
     .ok()??;
-    let plan = app.stripe.plan_of(&price)?;
-    let interval = if app.stripe.price_of(plan, "month") == Some(price.as_str()) {
+    let plan = stripe.plan_of(&price)?;
+    let interval = if stripe.price_of(plan, "month") == Some(price.as_str()) {
         "month"
     } else {
         "year"
@@ -158,8 +159,8 @@ pub async fn show(State(app): State<AppState>, t: InTeam) -> Response {
             Ok(Some(_))
         );
     let next = scheduled_change(&app, sub.as_ref()).await;
-    let shelf = if app.site.billing_enabled {
-        app.stripe.shelf_prices().await
+    let shelf = if app.billing.on() {
+        app.billing.stripe().shelf_prices().await
     } else {
         Default::default()
     };
@@ -181,11 +182,17 @@ pub async fn show(State(app): State<AppState>, t: InTeam) -> Response {
         x500: shelf.x500.map(money),
     };
     Json(Billing {
-        enabled: app.site.billing_enabled,
+        enabled: app.billing.on(),
         trial_available,
-        offers: app.stripe.offers().into_iter().map(String::from).collect(),
+        offers: app
+            .billing
+            .stripe()
+            .offers()
+            .into_iter()
+            .map(String::from)
+            .collect(),
         prices,
-        limits: limits(billing::effective(app.site.billing_enabled, sub.as_ref())),
+        limits: limits(billing::effective(app.billing.on(), sub.as_ref())),
         plan: sub.map(|s| Plan {
             id: s.plan_id,
             name: s.plan_name,

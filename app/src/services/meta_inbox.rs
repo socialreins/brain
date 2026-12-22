@@ -609,7 +609,7 @@ pub async fn ingest(app: &AppState, payload: &Value, fresh: &mut Stored) -> Resu
                     continue;
                 }
                 if let Some(item) =
-                    inbox::store(&app.db, &account, event.clone(), app.site.billing_enabled).await?
+                    inbox::store(&app.db, &account, event.clone(), app.billing.on()).await?
                 {
                     fresh.push((account.clone(), item));
                 }
@@ -1730,15 +1730,9 @@ pub async fn backfill(
             || answered.contains(&event.remote_id);
         // A late `stop` must not undo a newer `start` the webhook already stored.
         let opt = !newer_message(app, account, &event).await?;
-        if inbox::store_with(
-            &app.db,
-            account,
-            event,
-            (opt, stale),
-            app.site.billing_enabled,
-        )
-        .await?
-        .is_some()
+        if inbox::store_with(&app.db, account, event, (opt, stale), app.billing.on())
+            .await?
+            .is_some()
         {
             added += 1;
         }

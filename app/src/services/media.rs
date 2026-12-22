@@ -1671,7 +1671,7 @@ pub async fn sweep(app: &AppState) -> Result<u64, DbErr> {
     let mut gone = app.media.release(&app.db, None, SWEEP_DAYS).await?;
     gone += app
         .media
-        .release_uploads(&app.db, UPLOAD_HOURS, app.site.billing_enabled)
+        .release_uploads(&app.db, UPLOAD_HOURS, app.billing.on())
         .await?;
     gone += app.media.release_orphans(&app.db, TEMP_AGE).await?;
     gone += crate::services::pictures::sweep(app, TEMP_AGE).await?;

@@ -44,7 +44,7 @@ const BATCH: i64 = 200;
 
 /// Credits given back and posts they were for in this run.
 pub async fn sweep(app: &AppState) -> Result<(i64, u64), DbErr> {
-    if !app.site.billing_enabled {
+    if !app.billing.on() {
         return Ok((0, 0));
     }
     let rows = app

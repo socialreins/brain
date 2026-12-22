@@ -526,9 +526,7 @@ async fn store_new(
                 if n.kind == "like" {
                     like_answers(app, &account, n).await;
                 }
-                if let Some(item) =
-                    store_notification(db, &account, n, app.site.billing_enabled).await?
-                {
+                if let Some(item) = store_notification(db, &account, n, app.billing.on()).await? {
                     fresh.push(item);
                 }
             }
@@ -585,8 +583,7 @@ async fn store_new(
     {
         Ok(read) => {
             for m in read.found.iter().rev() {
-                if let Some(item) = store_message(db, &account, m, app.site.billing_enabled).await?
-                {
+                if let Some(item) = store_message(db, &account, m, app.billing.on()).await? {
                     fresh.push(item);
                 }
             }

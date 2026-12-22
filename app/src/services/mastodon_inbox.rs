@@ -272,7 +272,7 @@ async fn store(
     for (mut f, bot) in items {
         rooted(&app.db, account.id, &mut f).await?;
         let quiet = first || bot || f.at < old;
-        let billing = app.site.billing_enabled;
+        let billing = app.billing.on();
         let stored = inbox::store_with(&app.db, account, f, (false, quiet), billing).await?;
         new.extend(stored.filter(|_| !quiet));
     }

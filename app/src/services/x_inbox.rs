@@ -401,7 +401,7 @@ async fn keep<T>(
         }
         round
             .fresh
-            .extend(inbox::store(&app.db, account, fresh, app.site.billing_enabled).await?);
+            .extend(inbox::store(&app.db, account, fresh, app.billing.on()).await?);
     }
     Ok(())
 }
@@ -580,7 +580,7 @@ async fn poll(app: &AppState, id: Uuid) -> Result<(), DbErr> {
     if !s.enabled || s.paused_reason.is_some() {
         return Ok(());
     }
-    if app.site.billing_enabled {
+    if app.billing.on() {
         if !billing::has_plan(db, account.team_id).await? {
             return note(db, id, "The team's plan has ended, so X is not read.").await;
         }
@@ -606,7 +606,7 @@ async fn poll(app: &AppState, id: Uuid) -> Result<(), DbErr> {
     // Credits for what was read: whole credits for each `READS_PER_CREDIT` items, the rest
     // carried. A team that cannot pay is noted and not read again until it can (the check above).
     let mut owed = s.units_owed + round.reads;
-    if app.site.billing_enabled && owed >= READS_PER_CREDIT {
+    if app.billing.on() && owed >= READS_PER_CREDIT {
         let due = i64::from(owed / READS_PER_CREDIT);
         let kind = billing::Kind::X;
         // Pays what the team has; what it cannot pay stays owed, and the check above keeps
@@ -625,7 +625,7 @@ async fn poll(app: &AppState, id: Uuid) -> Result<(), DbErr> {
             note(db, id, "The team has no X credits. Add some to read X.").await?;
         }
     }
-    let owed = if app.site.billing_enabled { owed } else { 0 };
+    let owed = if app.billing.on() { owed } else { 0 };
     let ok = stop.is_none();
     db.execute_raw(sql(
         "UPDATE x_inbox SET spent_micros = (CASE WHEN period < \
@@ -781,7 +781,7 @@ async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
 /// A reply or an action costs the team one `x` credit with billing on: taken before the call,
 /// and the reference to give back with, or `None` with billing off.
 async fn hold(app: &AppState, team: Uuid, what: &str) -> Result<Option<String>, InboxError> {
-    if !app.site.billing_enabled {
+    if !app.billing.on() {
         return Ok(None);
     }
     let reference = format!("xsend:{what}:{}", Uuid::now_v7());

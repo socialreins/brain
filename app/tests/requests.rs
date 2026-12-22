@@ -25406,7 +25406,7 @@ mod teams {
                 async fn posts_stop_when_the_plan_ends() {
                     use app::services::billing::{self, Kind};
                     let (s, db, mut state, _, mock, cookie, team_id, set) = team().await;
-                    state.site.billing_enabled = true;
+                    state.billing = billing::Module::new(true, (*state.billing.stripe()).clone());
                     let team: uuid::Uuid = team_id.parse().unwrap();
                     billing::grant(&db, team, Kind::X, 5, "test", None)
                         .await
@@ -25458,7 +25458,7 @@ mod teams {
                 async fn x_posts_spend_credits_when_billing_is_on() {
                     use app::services::billing::{self, Kind};
                     let (s, db, mut state, _, mock, cookie, team_id, set) = team().await;
-                    state.site.billing_enabled = true;
+                    state.billing = billing::Module::new(true, (*state.billing.stripe()).clone());
                     let team: uuid::Uuid = team_id.parse().unwrap();
                     on_plan(&db, team, "active").await;
                     let before = mock.tweets.lock().unwrap().len();
@@ -25525,7 +25525,7 @@ mod teams {
                 async fn credits_for_x_posts_that_failed_come_back() {
                     use app::services::billing::{self, Kind};
                     let (s, db, mut state, _, _, cookie, team_id, set) = team().await;
-                    state.site.billing_enabled = true;
+                    state.billing = billing::Module::new(true, (*state.billing.stripe()).clone());
                     let team: uuid::Uuid = team_id.parse().unwrap();
                     on_plan(&db, team, "active").await;
                     billing::grant(&db, team, Kind::X, 6, "test", None)
@@ -25556,7 +25556,7 @@ mod teams {
                     use app::services::billing::{self, Kind};
                     use futures_util::FutureExt;
                     let (s, db, mut state, _, mock, cookie, team_id, set) = team().await;
-                    state.site.billing_enabled = true;
+                    state.billing = billing::Module::new(true, (*state.billing.stripe()).clone());
                     let team: uuid::Uuid = team_id.parse().unwrap();
                     on_plan(&db, team, "active").await;
                     billing::grant(&db, team, Kind::X, 3, "test", None)
@@ -25617,7 +25617,7 @@ mod teams {
                 async fn the_last_x_credit_pays_for_one_post_even_when_posts_are_due_together() {
                     use app::services::billing::{self, Kind};
                     let (s, db, mut state, _, mock, cookie, team_id, set) = team().await;
-                    state.site.billing_enabled = true;
+                    state.billing = billing::Module::new(true, (*state.billing.stripe()).clone());
                     let team: uuid::Uuid = team_id.parse().unwrap();
                     on_plan(&db, team, "active").await;
                     billing::grant(&db, team, Kind::X, 1, "test", None)
@@ -63411,7 +63411,7 @@ mod admin_console {
 
     #[tokio::test]
     #[serial]
-    async fn the_billing_settings_are_listed_and_a_save_waits_for_a_restart() {
+    async fn the_billing_settings_are_listed_and_a_save_counts_at_once() {
         let c = console(|_| {}).await;
         let admin = c.admin().await;
         let billing = group_of(&c.get(SETTINGS, &admin).await, "billing");
@@ -63439,7 +63439,7 @@ mod admin_console {
             ]
         );
         for s in billing["settings"].as_array().unwrap() {
-            assert_eq!(s["restart"], true, "{}", s["key"]);
+            assert_eq!(s["restart"], false, "{}", s["key"]);
         }
         let secrets: Vec<&str> = billing["settings"]
             .as_array()
@@ -63457,7 +63457,10 @@ mod admin_console {
             "BILLING_ENABLED"
         );
         assert_eq!(billing["configured"], false);
-        assert_eq!(billing["restart_pending"], false);
+        assert_eq!(billing["restart_pending"], Value::Null);
+        let team = c.get("/v1/team/billing", &admin).await;
+        assert_eq!(team["enabled"], false);
+        assert_eq!(team["limits"]["automation"], true);
 
         let saved = save_settings(&c, &admin, stripe()).await;
         saved.assert_status_ok();
@@ -63472,11 +63475,22 @@ mod admin_console {
             setting_of(&billing, "billing.stripe_secret_key")["has_value"],
             true
         );
-        assert_eq!(
-            billing["configured"], false,
-            "the running server is not billing yet"
-        );
-        assert_eq!(billing["restart_pending"], true);
+        assert_eq!(billing["configured"], true, "no restart is needed");
+        assert_eq!(billing["restart_pending"], Value::Null);
+        // The running server holds teams to a plan from the next request, and sells one.
+        let team = c.get("/v1/team/billing", &admin).await;
+        assert_eq!(team["enabled"], true);
+        assert_eq!(team["limits"]["automation"], false);
+        assert_eq!(team["offers"], json!(["scheduler", "automation"]));
+        // What teams pay with cannot be taken away while they need it.
+        let kept = c
+            .req(
+                Method::DELETE,
+                &format!("{SETTINGS}/billing.price_scheduler"),
+                &admin,
+            )
+            .await;
+        assert_eq!(error_of(&kept), (422, "billing_incomplete".into()));
 
         let removed = c
             .req(
@@ -63487,14 +63501,17 @@ mod admin_console {
             .await;
         removed.assert_status_ok();
         assert_eq!(
-            group_of(&removed.json::<Value>(), "billing")["restart_pending"],
-            true
+            group_of(&removed.json::<Value>(), "billing")["configured"],
+            false
         );
+        let team = c.get("/v1/team/billing", &admin).await;
+        assert_eq!(team["enabled"], false);
+        assert_eq!(team["limits"]["automation"], true);
         save_settings(&c, &admin, json!({"billing.enabled": "true"}))
             .await
             .assert_status_ok();
-        let all = c.get(SETTINGS, &admin).await;
-        assert_eq!(group_of(&all, "billing")["restart_pending"], true);
+        let team = c.get("/v1/team/billing", &admin).await;
+        assert_eq!(team["enabled"], true);
         c.done().await;
     }
 
@@ -63517,6 +63534,17 @@ mod admin_console {
             let res = save_settings(&c, &admin, body.clone()).await;
             assert_eq!(error_of(&res), (422, "invalid_value".into()), "{body}");
         }
+        // Billing on with no way to pay would lock every team out: one missing value is enough.
+        for missing in STRIPE.iter().map(|(k, _)| *k).skip(1) {
+            let mut body = stripe();
+            body.as_object_mut().unwrap().remove(missing);
+            let res = save_settings(&c, &admin, body).await;
+            assert_eq!(
+                error_of(&res),
+                (422, "billing_incomplete".into()),
+                "{missing}"
+            );
+        }
         let rows =
             c.db.query_all_raw(app::database::Statement::from_string(
                 app::database::DbBackend::Postgres,
@@ -63534,18 +63562,26 @@ mod admin_console {
 
     #[tokio::test]
     #[serial]
-    async fn saved_billing_settings_are_used_when_the_server_starts() {
+    async fn saved_billing_settings_reach_every_replica() {
         let c = console(|_| {}).await;
         let admin = c.admin().await;
         save_settings(&c, &admin, stripe()).await.assert_status_ok();
         let config = Config::from_env().unwrap();
-        let mut state = AppState::new(c.db.clone(), &config);
-        assert!(!state.site.billing_enabled && !state.stripe.configured());
+        let state = AppState::new(c.db.clone(), &config);
+        assert!(!state.billing.on() && !state.billing.stripe().configured());
+        // Another replica reads what is saved every minute, and a copy of the state follows.
+        let copy = state.clone();
         state.settings.load(&c.db).await.unwrap();
-        state.use_saved_settings().unwrap();
-        assert!(state.site.billing_enabled);
-        assert!(state.stripe.configured());
-        assert!(!state.settings.restart_pending("billing"));
+        assert!(copy.billing.on() && copy.billing.stripe().configured());
+        let stripe = copy.billing.stripe();
+        state.settings.load(&c.db).await.unwrap();
+        assert!(
+            std::sync::Arc::ptr_eq(&stripe, &copy.billing.stripe()),
+            "the same values keep the prices already read"
+        );
+        c.sql("DELETE FROM app_settings").await;
+        state.settings.load(&c.db).await.unwrap();
+        assert!(!copy.billing.on() && !copy.billing.stripe().configured());
         c.done().await;
     }
 

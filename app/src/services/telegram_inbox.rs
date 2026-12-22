@@ -291,9 +291,7 @@ pub async fn ingest(
             let Some(account) = route(app, owner, chat, private).await? else {
                 return Ok(());
             };
-            if let Some(item) =
-                inbox::store(&app.db, &account, *item, app.site.billing_enabled).await?
-            {
+            if let Some(item) = inbox::store(&app.db, &account, *item, app.billing.on()).await? {
                 fresh.push((account, item));
             }
         }

@@ -166,7 +166,7 @@ pub struct Features {
 
 async fn answer(app: &AppState, t: &InTeam) -> Result<AiSettings, DbErr> {
     let r = row_of(&app.db, t.team.id).await?;
-    let usage = if r.source == "ours" && !app.site.billing_enabled {
+    let usage = if r.source == "ours" && !app.billing.on() {
         let now = Utc::now();
         let bucket = rules::ai_cap_bucket(t.team.id);
         let used = crate::services::rate_limit::count_since(
@@ -219,7 +219,7 @@ async fn answer(app: &AppState, t: &InTeam) -> Result<AiSettings, DbErr> {
             },
         },
         ours_available: app.ai.key().is_some(),
-        metered: app.site.billing_enabled,
+        metered: app.billing.on(),
         usage,
         key,
         auto_automation,

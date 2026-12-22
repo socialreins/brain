@@ -795,7 +795,7 @@ pub async fn run_team(
 /// self-hosted install) and on the team's own AI key; else `weekly` with a live plan and
 /// `daily` on a plan that has it (`plans.learn_daily`, the top plan).
 pub async fn allowed(app: &AppState, team: Uuid, source: &str) -> Result<Vec<&'static str>, DbErr> {
-    if !app.site.billing_enabled || source == "own" {
+    if !app.billing.on() || source == "own" {
         return Ok(SCHEDULES.to_vec());
     }
     let sub = billing::subscription(&app.db, team).await?;
@@ -1030,7 +1030,7 @@ async fn schedule_of(app: &AppState, team: Uuid, settings: &Row) -> Result<Sched
         cost: cost(
             usize::try_from(levels).unwrap_or(1),
             &settings.source,
-            app.site.billing_enabled,
+            app.billing.on(),
         ),
     })
 }

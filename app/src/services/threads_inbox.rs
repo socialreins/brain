@@ -501,14 +501,8 @@ async fn store(
     let mut fresh = Vec::new();
     for f in items.into_iter().filter(|f| !held.contains(&f.remote_id)) {
         let stale = first || f.at < old || f.at < crate::models::chrono_of(account.created_at);
-        if let Some(item) = inbox::store_with(
-            &app.db,
-            account,
-            f,
-            (false, stale),
-            app.site.billing_enabled,
-        )
-        .await?
+        if let Some(item) =
+            inbox::store_with(&app.db, account, f, (false, stale), app.billing.on()).await?
         {
             if !stale {
                 fresh.push(item);

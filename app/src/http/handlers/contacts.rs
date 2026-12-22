@@ -417,7 +417,7 @@ async fn import_rows(
     team: Uuid,
     rows: Vec<ImportRow>,
 ) -> Result<Result<ImportSummary, Response>, DbErr> {
-    let limits = billing::limits_of(app.site.billing_enabled, &app.db, team).await?;
+    let limits = billing::limits_of(app.billing.on(), &app.db, team).await?;
     let txn = app.db.begin().await?;
     // One import at a time per team, so a plan's contact cap cannot be passed by two at once.
     let lock = stmt(

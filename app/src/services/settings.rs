@@ -137,10 +137,10 @@ pub const DEFS: &[Def] = &[
         key: "billing.enabled",
         group: "billing",
         label: "Charge for plans",
-        help: "Type true to limit each team to the plan it pays for (Stripe is then needed). Leave empty for a server where nothing is limited or charged.",
+        help: "Limits each team to the plan it pays for. It needs the Stripe values below. While it is off, nothing is limited or charged.",
         secret: false,
         env: "BILLING_ENABLED",
-        restart: true,
+        restart: false,
     },
     Def {
         key: "billing.stripe_secret_key",
@@ -149,7 +149,7 @@ pub const DEFS: &[Def] = &[
         help: "In the Stripe dashboard: Developers, API keys. A key that starts with sk_ or rk_.",
         secret: true,
         env: "STRIPE_SECRET_KEY",
-        restart: true,
+        restart: false,
     },
     Def {
         key: "billing.stripe_webhook_secret",
@@ -158,7 +158,7 @@ pub const DEFS: &[Def] = &[
         help: "Add a webhook endpoint in Stripe that points to your API address followed by /webhooks/stripe, then copy its signing secret (starts with whsec_).",
         secret: true,
         env: "STRIPE_WEBHOOK_SECRET",
-        restart: true,
+        restart: false,
     },
     Def {
         key: "billing.price_scheduler",
@@ -167,7 +167,7 @@ pub const DEFS: &[Def] = &[
         help: "The price ID from Stripe's product catalog (starts with price_). Each plan and period needs its own price.",
         secret: false,
         env: "STRIPE_PRICE_SCHEDULER",
-        restart: true,
+        restart: false,
     },
     Def {
         key: "billing.price_scheduler_yearly",
@@ -176,7 +176,7 @@ pub const DEFS: &[Def] = &[
         help: "The price ID for the yearly Scheduler price (starts with price_).",
         secret: false,
         env: "STRIPE_PRICE_SCHEDULER_YEARLY",
-        restart: true,
+        restart: false,
     },
     Def {
         key: "billing.price_automation",
@@ -185,7 +185,7 @@ pub const DEFS: &[Def] = &[
         help: "The price ID for the monthly Automation price (starts with price_).",
         secret: false,
         env: "STRIPE_PRICE_AUTOMATION",
-        restart: true,
+        restart: false,
     },
     Def {
         key: "billing.price_automation_yearly",
@@ -194,7 +194,7 @@ pub const DEFS: &[Def] = &[
         help: "The price ID for the yearly Automation price (starts with price_).",
         secret: false,
         env: "STRIPE_PRICE_AUTOMATION_YEARLY",
-        restart: true,
+        restart: false,
     },
     Def {
         key: "billing.price_agency",
@@ -203,7 +203,7 @@ pub const DEFS: &[Def] = &[
         help: "Optional. The Agency plan is offered once both its prices are set (starts with price_).",
         secret: false,
         env: "STRIPE_PRICE_AGENCY",
-        restart: true,
+        restart: false,
     },
     Def {
         key: "billing.price_agency_yearly",
@@ -212,7 +212,7 @@ pub const DEFS: &[Def] = &[
         help: "Optional. The yearly Agency price (starts with price_).",
         secret: false,
         env: "STRIPE_PRICE_AGENCY_YEARLY",
-        restart: true,
+        restart: false,
     },
     Def {
         key: "billing.price_x100",
@@ -221,7 +221,7 @@ pub const DEFS: &[Def] = &[
         help: "Optional. A one-time price for 100 X post credits (starts with price_).",
         secret: false,
         env: "STRIPE_PRICE_X100",
-        restart: true,
+        restart: false,
     },
     Def {
         key: "billing.price_x500",
@@ -230,7 +230,7 @@ pub const DEFS: &[Def] = &[
         help: "Optional. A one-time price for 500 X post credits (starts with price_).",
         secret: false,
         env: "STRIPE_PRICE_X500",
-        restart: true,
+        restart: false,
     },
     Def {
         key: "site.turnstile_site_key",
@@ -455,6 +455,11 @@ impl S3Params {
     }
 }
 
+/// Whether the effective values switch billing on.
+fn billing_on(get: impl Fn(&str) -> Option<String>) -> bool {
+    get("billing.enabled").is_some_and(|v| v == "true")
+}
+
 /// Stripe as the effective billing values make it, or `invalid_value` when they do not hold
 /// together (a key or a price of the wrong shape, an Agency plan with one price, a price used
 /// twice).
@@ -579,6 +584,10 @@ struct Inner {
     mailer: Live<Arc<Mailer>>,
     resend_endpoint: String,
     ai: Live<crate::services::ai::AiOver>,
+    billing: crate::services::billing::Module,
+    /// The billing values last put in force, so a round that finds the same ones keeps the prices
+    /// already read from Stripe.
+    billing_last: Mutex<Option<Vec<Option<String>>>>,
     /// The storage in force when the server started: a change since needs a restart.
     storage_at_start: Mutex<Option<Option<S3Params>>>,
     /// The values of every other group with `restart` settings, at start.
@@ -598,6 +607,7 @@ impl AppSettings {
         mailer: Live<Arc<Mailer>>,
         resend_endpoint: String,
         ai: Live<crate::services::ai::AiOver>,
+        billing: crate::services::billing::Module,
     ) -> Self {
         Self(Arc::new(Inner {
             cipher,
@@ -607,6 +617,8 @@ impl AppSettings {
             mailer,
             resend_endpoint,
             ai,
+            billing,
+            billing_last: Mutex::new(None),
             storage_at_start: Mutex::new(None),
             at_start: Mutex::new(HashMap::new()),
             lock: tokio::sync::Mutex::new(()),
@@ -768,12 +780,6 @@ impl AppSettings {
         ))
     }
 
-    /// Whether billing is on in the values in force.
-    pub fn billing_on(&self) -> bool {
-        self.get("billing.enabled")
-            .is_some_and(|(v, _)| v == "true")
-    }
-
     /// Turnstile and the contact address as the values in force make them.
     pub fn site(
         &self,
@@ -796,11 +802,6 @@ impl AppSettings {
             get("google_drive.picker_api_key")?,
             get("google_drive.app_id")?,
         ))
-    }
-
-    /// Stripe as the values in force make it.
-    pub fn stripe(&self) -> Result<crate::services::stripe::Stripe, &'static str> {
-        stripe_from(|k| self.get(k).map(|(v, _)| v))
     }
 
     /// The mail provider in force: `resend`, `smtp`, `log` or `none`.
@@ -836,10 +837,11 @@ impl AppSettings {
         Ok(None)
     }
 
-    /// Puts what the values in force make in place: the mailer and the AI key.
+    /// Puts what the values in force make in place: the mailer, the AI key and billing.
     fn apply(&self) {
         let saved = self.0.saved.get();
         self.apply_ai(&saved);
+        self.apply_billing(&saved);
         if saved.is_empty() {
             self.0.mailer.set(Arc::new(self.0.base.clone()));
             return;
@@ -860,6 +862,36 @@ impl AppSettings {
             key: saved.get("ai.anthropic_api_key").cloned(),
             cap: saved.get("ai.daily_cap").and_then(|v| v.parse().ok()),
         });
+    }
+
+    /// Billing and its Stripe: what is saved over the environment's, or the environment's alone
+    /// while nothing of the group is saved. Values that make no Stripe keep the last one.
+    fn apply_billing(&self, saved: &HashMap<String, String>) {
+        let group = || DEFS.iter().filter(|d| d.group == "billing");
+        let get = |k: &str| Self::get_in(saved, &self.0.env, k).map(|(v, _)| v);
+        let values = group()
+            .any(|d| saved.contains_key(d.key))
+            .then(|| group().map(|d| get(d.key)).collect::<Vec<_>>());
+        let mut last = self
+            .0
+            .billing_last
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if *last == values {
+            return;
+        }
+        if values.is_none() {
+            self.0.billing.reset();
+        } else {
+            match stripe_from(get) {
+                Ok(stripe) => self.0.billing.set(billing_on(get), stripe),
+                Err(code) => tracing::warn!(
+                    code,
+                    "the saved billing settings do not hold together: keeping the last ones"
+                ),
+            }
+        }
+        *last = values;
     }
 
     async fn rows(db: &impl ConnectionTrait) -> Result<Vec<SettingRow>, DbErr> {
@@ -1012,6 +1044,11 @@ impl AppSettings {
             next.insert(def.key.to_owned(), value.clone());
         }
         self.validate(&next)?;
+        if set.iter().any(|(d, _)| d.group == "billing")
+            || clear.iter().any(|k| k.starts_with("billing."))
+        {
+            self.validate_billing(&next)?;
+        }
         let txn = db.begin().await?;
         for key in &clear {
             delete(&txn, key).await?;
@@ -1045,9 +1082,24 @@ impl AppSettings {
         let mut next = self.0.saved.get();
         next.remove(key);
         self.validate(&next)?;
+        if key.starts_with("billing.") {
+            self.validate_billing(&next)?;
+        }
         delete(db, key).await?;
         self.0.saved.set(next);
         self.apply();
+        Ok(())
+    }
+
+    /// Whether teams could pay: billing that is on without the key, the webhook's secret and the
+    /// prices would hold every team to a plan it cannot buy. Asked only when billing is what
+    /// changes, so an environment that says so already never blocks another page.
+    fn validate_billing(&self, saved: &HashMap<String, String>) -> Result<(), SaveError> {
+        let get = |k: &str| Self::get_in(saved, &self.0.env, k).map(|(v, _)| v);
+        let stripe = stripe_from(get).map_err(SaveError::Invalid)?;
+        if billing_on(get) && !(stripe.configured() && stripe.webhook_on()) {
+            return Err(SaveError::Invalid("billing_incomplete"));
+        }
         Ok(())
     }
 

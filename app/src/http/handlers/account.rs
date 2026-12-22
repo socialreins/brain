@@ -721,7 +721,7 @@ async fn erase(app: &AppState, user: &User) -> Result<Erased, DbErr> {
     // finds it ended (`resource_missing`) and goes on.
     let mut cancelled = 0_i32;
     for sub in &subs {
-        match app.stripe.cancel(sub).await {
+        match app.billing.stripe().cancel(sub).await {
             Ok(()) => cancelled += 1,
             // Stripe has already ended it, which is what we wanted.
             Err(e) if e.1 == "resource_missing" => {}

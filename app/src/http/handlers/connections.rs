@@ -386,7 +386,7 @@ pub(crate) async fn save_account(
     refresh: impl IntoIterator<Item = AccountColumn>,
 ) -> Result<(bool, Connection), DbErr> {
     let txn = app.db.begin().await?;
-    if app.site.billing_enabled {
+    if app.billing.on() {
         // One connect at a time per team, so two cannot both take the last place.
         txn.execute_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
@@ -436,7 +436,7 @@ pub(crate) async fn save_account(
         // The same account disconnected within 30 days gets its history back.
         crate::services::account_archive::restore(&txn, &account).await;
     }
-    if created && app.site.billing_enabled {
+    if created && app.billing.on() {
         let max = crate::services::billing::limits_of(true, &txn, team_id)
             .await?
             .accounts;

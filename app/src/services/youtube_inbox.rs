@@ -397,7 +397,7 @@ impl Sweep<'_> {
             self.account,
             fresh_of(c),
             (true, self.first),
-            self.app.site.billing_enabled,
+            self.app.billing.on(),
         )
         .await?;
         if let Some(item) = stored {

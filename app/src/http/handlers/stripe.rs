@@ -79,7 +79,7 @@ pub(crate) async fn trial_offer(app: &AppState, email: &str) -> Result<Option<St
 /// payment method only when checkout collected one), and a failed read is treated the same, so
 /// such a trial falls back to the person key alone. The fingerprint itself is never logged.
 async fn trial_card(app: &AppState, subscription: &str) -> Option<String> {
-    match app.stripe.card_fingerprint(subscription).await {
+    match app.billing.stripe().card_fingerprint(subscription).await {
         Ok(card) => card,
         Err(e) => {
             tracing::warn!(status = ?e.0, code = %e.1, "stripe payment method not read");
@@ -97,7 +97,7 @@ fn gate(app: &AppState, t: &InTeam) -> Option<Response> {
     if !t.current.recent() {
         return Some(reply(StatusCode::FORBIDDEN, "reauth_required"));
     }
-    if !app.site.billing_enabled || !app.stripe.configured() {
+    if !app.billing.on() || !app.billing.stripe().configured() {
         return Some(reply(
             StatusCode::SERVICE_UNAVAILABLE,
             "billing_unavailable",
@@ -158,7 +158,8 @@ pub async fn checkout(
     if let Some(res) = gate(&app, &t) {
         return res;
     }
-    let Some(price) = app.stripe.price_of(&body.plan, &body.interval) else {
+    let stripe = app.billing.stripe();
+    let Some(price) = stripe.price_of(&body.plan, &body.interval) else {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_plan");
     };
     let sub = match held(&app, t.team.id).await {
@@ -207,8 +208,7 @@ pub async fn checkout(
         Some(customer) => form.push(("customer".to_owned(), customer)),
         None => form.push(("customer_email".to_owned(), t.current.0.email.clone())),
     }
-    match app
-        .stripe
+    match stripe
         .checkout(&form, &checkout_key(t.team.id, price, &form))
         .await
     {
@@ -238,10 +238,11 @@ pub async fn buy_credits(
     if let Some(res) = gate(&app, &t) {
         return res;
     }
-    if !app.stripe.packs_on() {
+    let stripe = app.billing.stripe();
+    if !stripe.packs_on() {
         return reply(StatusCode::SERVICE_UNAVAILABLE, "billing_unavailable");
     }
-    let Some(price) = app.stripe.pack_price(&body.pack) else {
+    let Some(price) = stripe.pack_price(&body.pack) else {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_pack");
     };
     let customer = match held(&app, t.team.id).await {
@@ -280,8 +281,7 @@ pub async fn buy_credits(
         Some(customer) => form.push(("customer".to_owned(), customer)),
         None => form.push(("customer_email".to_owned(), t.current.0.email.clone())),
     }
-    match app
-        .stripe
+    match stripe
         .checkout(&form, &checkout_key(t.team.id, price, &form))
         .await
     {
@@ -311,7 +311,7 @@ pub async fn portal(_: FromWeb, State(app): State<AppState>, t: InTeam) -> Respo
         return reply(StatusCode::CONFLICT, "no_customer");
     };
     let back = format!("{}/billing", app.site.web_url);
-    match app.stripe.portal(&customer, &back).await {
+    match app.billing.stripe().portal(&customer, &back).await {
         Ok(url) => Json(Redirect { url }).into_response(),
         Err(e) => {
             tracing::error!(status = ?e.0, code = %e.1, "stripe portal failed");
@@ -376,9 +376,8 @@ async fn apply_subscription(
             .transpose()?,
     };
     let item = &sub["items"]["data"][0];
-    let plan = item["price"]["id"]
-        .as_str()
-        .and_then(|p| app.stripe.plan_of(p));
+    let stripe = app.billing.stripe();
+    let plan = item["price"]["id"].as_str().and_then(|p| stripe.plan_of(p));
     let status = sub["status"].as_str().and_then(status_of);
     let (Some(team), Some(plan), Some(status)) = (team, plan, status) else {
         tracing::warn!(subscription = id, "stripe subscription event ignored");
@@ -791,14 +790,15 @@ async fn take_back(
 /// The owners are mailed when a live plan ends, on `customer.subscription.trial_will_end` and on
 /// the first `invoice.payment_failed` of an invoice. Every other event is taken and ignored.
 pub async fn receive(State(app): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    if !app.stripe.webhook_on() {
+    let stripe = app.billing.stripe();
+    if !stripe.webhook_on() {
         return reply(StatusCode::NOT_FOUND, "not_found");
     }
     let signature = headers
         .get("stripe-signature")
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default();
-    if !app.stripe.signed(&body, signature, Utc::now().timestamp()) {
+    if !stripe.signed(&body, signature, Utc::now().timestamp()) {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
     let Ok(event) = serde_json::from_slice::<Value>(&body) else {
@@ -942,7 +942,7 @@ pub async fn receive(State(app): State<AppState>, headers: HeaderMap, body: Byte
             // After the commit, so a failed call leaves the event taken; it is logged for a
             // person to cancel (and refund) in Stripe.
             if let Some(sub) = extra {
-                if let Err(e) = app.stripe.cancel(&sub).await {
+                if let Err(e) = app.billing.stripe().cancel(&sub).await {
                     tracing::error!(subscription = %sub, status = ?e.0, code = %e.1, "extra stripe subscription not cancelled");
                     let text = format!(
                         "Stripe subscription {sub} is a second live plan for a team and could not be \

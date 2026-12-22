@@ -905,7 +905,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Saves settings together, all or none, and applies them at once with no restart (other replicas\nfollow within a minute). Needs a sign-in from the last 10 minutes (else `403 reauth_required`).\n`404` for a key that is not a setting; `422`: `invalid_value`, `mail_from_required` (a mail\nprovider needs the address it sends from).",
+        "summary": "Saves settings together, all or none, and applies them at once with no restart (other replicas\nfollow within a minute). Needs a sign-in from the last 10 minutes (else `403 reauth_required`).\n`404` for a key that is not a setting; `422`: `invalid_value`, `mail_from_required` (a mail\nprovider needs the address it sends from), `billing_incomplete` (billing on without the\nStripe key, webhook secret and prices teams need to pay).",
         "operationId": "save_server_settings",
         "requestBody": {
           "content": {

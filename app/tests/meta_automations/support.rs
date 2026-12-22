@@ -461,7 +461,7 @@ impl Env {
             button_payload: None,
             attachments: sent.attachments,
         };
-        inbox::store(&self.db, account, fresh, self.state.site.billing_enabled)
+        inbox::store(&self.db, account, fresh, self.state.billing.on())
             .await
             .unwrap()
             .expect("a new item")

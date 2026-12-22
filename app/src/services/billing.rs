@@ -1,6 +1,7 @@
 //! Cloud billing: what a team's plan allows, and its prepaid credits.
 //!
-//! `BILLING_ENABLED` is off on a self-hosted install, so nothing is capped there. When it is on,
+//! `BILLING_ENABLED` (or the switch in the admin console, `Module`) is off on a self-hosted
+//! install, so nothing is capped there. When it is on,
 //! `effective` answers from the team's subscription; a team with no live subscription may do
 //! nothing. Credits cover what costs money per use (`x` posts, `ai` calls). `credit_ledger` holds
 //! signed amounts; a balance is their sum. `grant` and `spend` take a `reference`, an idempotency
@@ -8,7 +9,52 @@
 use crate::database::{
     ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, TransactionTrait, Value,
 };
+use std::sync::Arc;
 use uuid::Uuid;
+
+use crate::services::{provider_apps::Live, stripe::Stripe};
+
+/// Billing as a part of the server that is on or off: whether plans limit teams, and the Stripe
+/// that sells them. Every copy of the state shares it, so what an admin saves in the console
+/// (`settings::AppSettings`) counts at once, with no restart.
+#[derive(Clone)]
+pub struct Module {
+    now: Live<(bool, Arc<Stripe>)>,
+    /// What the environment says: in force while nothing of the group is saved.
+    base: (bool, Arc<Stripe>),
+}
+
+impl Module {
+    pub fn new(on: bool, stripe: Stripe) -> Self {
+        let base = (on, Arc::new(stripe));
+        Self {
+            now: Live::new(base.clone()),
+            base,
+        }
+    }
+
+    /// Whether a team's plan decides what it may use.
+    pub fn on(&self) -> bool {
+        self.now.get().0
+    }
+
+    /// The Stripe in force. It answers while billing is off too, since a plan sold before still
+    /// has its webhook and is still cancelled with its team.
+    pub fn stripe(&self) -> Arc<Stripe> {
+        self.now.get().1
+    }
+
+    /// Puts what an admin saved in force. Tests' mock address stays.
+    pub fn set(&self, on: bool, mut stripe: Stripe) {
+        stripe.api_url.clone_from(&self.base.1.api_url);
+        self.now.set((on, Arc::new(stripe)));
+    }
+
+    /// Back to what the environment says.
+    pub fn reset(&self) {
+        self.now.set(self.base.clone());
+    }
+}
 
 /// What the credits pay for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

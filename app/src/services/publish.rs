@@ -1581,7 +1581,7 @@ async fn claim_flights(app: &AppState, only: Option<Uuid>) -> Result<Vec<(Flight
     let running: Vec<Uuid> = in_flight(|flying| flying.iter().copied().collect());
     let room = (CLAIM_BATCH - running.len() as i64).max(0);
     let mut flights = Vec::new();
-    for (id, team) in claim(&app.db, room, app.site.billing_enabled, only).await? {
+    for (id, team) in claim(&app.db, room, app.billing.on(), only).await? {
         if in_flight(|flying| flying.insert(id)) {
             flights.push((Flight(id), team));
         } else if let Err(e) = unclaim(&app.db, id, None).await {
@@ -2237,7 +2237,7 @@ async fn publish_post_in_scope(app: &AppState, id: Uuid) -> Result<(), DbErr> {
     // A team whose plan ended keeps its posts, scheduled, and the claim skips them until it pays.
     // A post already fanned out (a retry) never goes back to `scheduled`: its pending targets
     // fail with the reason and it settles as `published` or `failed` again.
-    if app.site.billing_enabled && !crate::services::billing::has_plan(db, post.team_id).await? {
+    if app.billing.on() && !crate::services::billing::has_plan(db, post.team_id).await? {
         if !post.fanned_out {
             return unclaim(db, id, Some(PLAN_ENDED)).await;
         }
@@ -3335,7 +3335,7 @@ async fn publish_claimed(
     // On Cloud an X post costs the team one credit each, the root and every thread part. They
     // are taken here, before anything is sent, so posts due together cannot spend the same
     // credit; `publish_target` gives back what did not go out. A crash in between keeps them.
-    if post.platform == "x" && app.site.billing_enabled {
+    if post.platform == "x" && app.billing.on() {
         let todo = i64::from(resumed.is_none()) + thread.len().saturating_sub(saved.len()) as i64;
         if todo > 0 {
             let reference = format!("{id}:{}", Uuid::now_v7());

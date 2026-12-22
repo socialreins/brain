@@ -708,7 +708,7 @@ pub async fn destroy(
         // Last, so what can fail in the database fails before the one step that cannot be undone
         // (as in deleting an account). A retry finds the plan ended (`resource_missing`) and goes on.
         if let Some(sub) = sub {
-            match app.stripe.cancel(&sub).await {
+            match app.billing.stripe().cancel(&sub).await {
                 Ok(()) => {}
                 Err(e) if e.1 == "resource_missing" => {}
                 Err(e) => {
@@ -1033,7 +1033,7 @@ async fn send_invitation(app: &AppState, t: &InTeam, email: String, role: Role) 
     );
     // Re-inviting a pending address replaces its invitation, so the old link stops working.
     let replaced = db::transaction(async |_| {
-        if app.site.billing_enabled {
+        if app.billing.on() {
             // One invitation at a time per team, so two cannot both take the last seat.
             db::query!("SELECT 1 FROM teams WHERE id = {team_id} FOR NO KEY UPDATE")
                 .select()
@@ -1239,13 +1239,8 @@ pub async fn accept(
         // The seat check shares the lock, so two accepts cannot both take the last one. The
         // invitation holds its own seat, so only members count; an existing member takes none.
         if membership(inv.team_id, user.id).await?.is_none()
-            && crate::services::billing::members_full(
-                app.site.billing_enabled,
-                &app.db,
-                inv.team_id,
-                None,
-            )
-            .await?
+            && crate::services::billing::members_full(app.billing.on(), &app.db, inv.team_id, None)
+                .await?
         {
             return Ok(Some(None));
         }

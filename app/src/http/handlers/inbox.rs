@@ -910,7 +910,7 @@ pub async fn create(
             Err(res) => return Ok(Err(res)),
         };
         let team = t.team.id;
-        let limits = billing::limits_of(app.site.billing_enabled, &app.db, team).await?;
+        let limits = billing::limits_of(app.billing.on(), &app.db, team).await?;
         let (id, name, filters) = (Uuid::now_v7(), c.name, serde_json::json!(c.filters));
         let account_ids = c.account_ids;
         let ids = account_ids.clone();

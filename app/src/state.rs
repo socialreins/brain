@@ -22,7 +22,8 @@ pub struct AppState {
     /// The providers an account can be connected to (`services::connectors`).
     pub connectors: crate::services::connectors::Connectors,
     pub webauthn: Arc<Webauthn>,
-    pub stripe: crate::services::stripe::Stripe,
+    /// Cloud billing, on or off, and its Stripe. Follows what is saved in the console.
+    pub billing: crate::services::billing::Module,
     /// AI steps in automations (`ai.rs`).
     pub ai: crate::services::ai::Ai,
     /// Follows the mail settings saved in the console (`settings.rs`).
@@ -48,7 +49,7 @@ pub struct AppState {
 impl AppState {
     /// Settings that only take effect at start are applied once, before the state is shared: media
     /// goes to the bucket saved in the admin console, when one is, in place of the environment's
-    /// store, the largest video follows the saved cap, and billing, Turnstile and the contact address follow the saved settings (`settings.rs`). Files already
+    /// store, the largest video follows the saved cap, and Turnstile and the contact address follow the saved settings (`settings.rs`). Files already
     /// stored stay where they are, which is why neither changes while running.
     pub fn use_saved_settings(&mut self) -> Result<(), String> {
         if self.settings.group_saved("storage") {
@@ -57,12 +58,6 @@ impl AppState {
                     crate::config::s3_store(&params, crate::services::media::STORE_TIMEOUT, None)?;
                 self.media.dir = None;
             }
-        }
-        if self.settings.group_saved("billing") {
-            let mut stripe = self.settings.stripe().map_err(str::to_owned)?;
-            stripe.api_url.clone_from(&self.stripe.api_url);
-            self.stripe = stripe;
-            self.site.billing_enabled = self.settings.billing_on();
         }
         if self.settings.group_saved("site") {
             let (turnstile, contact_to) = self.settings.site().map_err(str::to_owned)?;
@@ -145,6 +140,8 @@ impl AppState {
             cipher: config.cipher.clone(),
         });
         let (mailer, mailer_cell) = Mailer::shared(config.mailer.clone());
+        let billing =
+            crate::services::billing::Module::new(config.billing_enabled, config.stripe.clone());
         let settings = crate::services::settings::AppSettings::new(
             config.cipher.clone(),
             config.settings_env.clone(),
@@ -152,6 +149,7 @@ impl AppState {
             mailer_cell,
             config.resend_endpoint.clone(),
             config.ai.over.clone(),
+            billing.clone(),
         );
         Self {
             db,
@@ -159,7 +157,7 @@ impl AppState {
             connectors,
             site: crate::config::site::Site::new(config),
             webauthn: config.webauthn.clone(),
-            stripe: config.stripe.clone(),
+            billing,
             ai: config.ai.clone(),
             mailer,
             settings,

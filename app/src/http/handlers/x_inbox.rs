@@ -93,7 +93,7 @@ pub async fn show(State(app): State<AppState>, t: InTeam, Path(id): Path<Uuid>) 
         let s = x_inbox::load(&app.db, id)
             .await?
             .unwrap_or_else(Settings::off);
-        Ok::<_, crate::database::DbErr>(Some(json(&account, &s, app.site.billing_enabled)))
+        Ok::<_, crate::database::DbErr>(Some(json(&account, &s, app.billing.on())))
     };
     match found.await {
         Ok(Some(j)) => Json(j).into_response(),
@@ -154,9 +154,7 @@ pub async fn update(
         let s = x_inbox::load(&app.db, id)
             .await?
             .unwrap_or_else(Settings::off);
-        Ok::<_, crate::database::DbErr>(
-            Json(json(&account, &s, app.site.billing_enabled)).into_response(),
-        )
+        Ok::<_, crate::database::DbErr>(Json(json(&account, &s, app.billing.on())).into_response())
     };
     done.await.unwrap_or_else(|e| internal(e, "x inbox save"))
 }
@@ -185,7 +183,7 @@ pub async fn resume(
         let s = x_inbox::load(&app.db, id)
             .await?
             .unwrap_or_else(Settings::off);
-        Ok::<_, crate::database::DbErr>(Some(json(&account, &s, app.site.billing_enabled)))
+        Ok::<_, crate::database::DbErr>(Some(json(&account, &s, app.billing.on())))
     };
     match done.await {
         Ok(Some(j)) => Json(j).into_response(),

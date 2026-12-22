@@ -3303,7 +3303,7 @@ pub(crate) async fn ai_pay_as(
         _ => return Err(("skipped", "ai_off")),
     };
     // Billing off is a free install, but our own key is never open: a team gets so many calls a day.
-    if !app.site.billing_enabled && app.ai.cap() > 0 {
+    if !app.billing.on() && app.ai.cap() > 0 {
         let cap = [(ai_cap_bucket(team), app.ai.cap())];
         match crate::services::rate_limit::daily_reserve(&app.db, &cap).await {
             Ok(Some(slot)) => paid.slot = slot,
@@ -3314,7 +3314,7 @@ pub(crate) async fn ai_pay_as(
             }
         }
     }
-    if app.site.billing_enabled {
+    if app.billing.on() {
         let monthly = billing::limits_of(true, &app.db, team)
             .await
             .map(|l| l.ai_monthly.unwrap_or(0));
