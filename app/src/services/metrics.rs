@@ -30,7 +30,14 @@ use crate::services::publish;
 
 /// The platforms whose counts are read. LinkedIn, X and TikTok would need scopes or paid
 /// access the accounts do not have, so they are never called.
-pub const SUPPORTED: [&str; 5] = ["bluesky", "facebook", "instagram", "threads", "youtube"];
+pub const SUPPORTED: [&str; 6] = [
+    "bluesky",
+    "facebook",
+    "instagram",
+    "mastodon",
+    "threads",
+    "youtube",
+];
 pub const EVERY_SECS: u64 = 15 * 60;
 const LOCK: i64 = 0x004d_4554_5249_4353;
 /// No batch starts after this much of a round; what is left stays due.
@@ -264,6 +271,29 @@ async fn fetch(
                     Err(PostError::Failed(msg)) => {
                         found.insert((*id).to_owned(), Err(msg));
                     }
+                }
+            }
+            Ok(found)
+        }
+        "mastodon" => {
+            let Some(host) = account.meta["host"].as_str() else {
+                return Err("no_server".into());
+            };
+            let mut found = HashMap::new();
+            for id in ids {
+                // What fails here fails for the account (a dead token, a limit, a server that is
+                // down), so the rest of the batch is not asked for.
+                let status = app.connectors.mastodon.status(host, token, id).await;
+                if let Some(s) = status.map_err(why)? {
+                    let quotes = num(&s["quotes_count"]).unwrap_or(0);
+                    let counts = Counts {
+                        likes: num(&s["favourites_count"]),
+                        comments: num(&s["replies_count"]),
+                        // Servers count quotes from Mastodon 4.5.
+                        shares: num(&s["reblogs_count"]).map(|n| n + quotes),
+                        views: None,
+                    };
+                    found.insert((*id).to_owned(), Ok(counts));
                 }
             }
             Ok(found)

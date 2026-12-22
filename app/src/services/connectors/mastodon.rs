@@ -1,6 +1,7 @@
 //! Mastodon (an account on any server): the server check
 //! (`/api/v2/instance`), registering SocialReins as an app on a server, the OAuth code swap with
-//! PKCE, the account, and posting a status with up to 4 images or one video, or deleting one.
+//! PKCE, the account, posting a status with up to 4 images or one video, reading one back for its
+//! counts, or deleting one.
 //!
 //! A server is named by the user, so every call goes through `PublicOnly`: a name that resolves to
 //! a private, loopback or reserved address is refused, and the connection goes to exactly the
@@ -553,6 +554,33 @@ impl Mastodon {
             .filter(|u| u.starts_with("https://") || self.test_origin.is_some())
             .map(str::to_owned);
         Ok((id.to_owned(), url))
+    }
+
+    /// Status `id` as the server has it now (its counts), `None` when it is gone. One status a
+    /// call: asking for several at once needs Mastodon 4.3.
+    pub async fn status(
+        &self,
+        host: &str,
+        token: &str,
+        id: &str,
+    ) -> Result<Option<Value>, PostError> {
+        if !valid_id(id) {
+            return Err(failed("This is not a Mastodon status id."));
+        }
+        let req = self
+            .client
+            .get(self.url(host, &format!("/api/v1/statuses/{id}")))
+            .bearer_auth(token)
+            .timeout(Duration::from_secs(15));
+        // A read posts nothing, so its failures do not say that nothing was posted.
+        let (status, body) = self.raw(req, "Stats").await.map_err(super::maybe_sent)?;
+        if status.is_success() && body.is_object() {
+            Ok(Some(body))
+        } else if status == StatusCode::NOT_FOUND {
+            Ok(None)
+        } else {
+            Err(super::maybe_sent(refusal(status, &body, "Stats")))
+        }
     }
 
     /// Deletes a status. One already gone counts as down.

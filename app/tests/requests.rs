@@ -48172,6 +48172,29 @@ mod teams {
                     (StatusCode::OK, Json(json!({ "posts": posts })))
                 }
 
+                /// A Mastodon status, one a call: the public API has no batch before 4.3.
+                async fn status(h: HeaderMap, Path(id): Path<String>) -> Answer {
+                    if let Some(refused) =
+                        taken("mastodon", &h, "page-token", std::slice::from_ref(&id))
+                    {
+                        return refused;
+                    }
+                    match known(&id) {
+                        Some(mut one) if one["limited"] != true => {
+                            one["id"] = json!(id);
+                            (StatusCode::OK, Json(one))
+                        }
+                        Some(_) => (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            Json(json!({"error": "Too many requests"})),
+                        ),
+                        None => (
+                            StatusCode::NOT_FOUND,
+                            Json(json!({"error": "Record not found"})),
+                        ),
+                    }
+                }
+
                 async fn threads_insights(
                     h: HeaderMap,
                     Path(id): Path<String>,
@@ -48266,6 +48289,7 @@ mod teams {
                         .route("/xrpc/app.bsky.feed.getPosts", get(get_posts))
                         .route("/youtube/v3/videos", get(videos))
                         .route("/v1.0/{id}/insights", get(threads_insights))
+                        .route("/api/v1/statuses/{id}", get(status))
                         .route("/{version}/{id}", get(graph));
                     tokio::spawn(async move { axum::serve(listener, app).await });
                     base
@@ -48292,6 +48316,7 @@ mod teams {
                     config.youtube.api_url = base.clone();
                     config.meta.graph_url = base.clone();
                     config.threads.graph_url = base.clone();
+                    config.mastodon.test_origin = Some(base.clone());
                     let db = app::connect(&config).await.expect("database reachable");
                     let quiet = "INSERT INTO post_metrics (target_id, post_id, team_id, platform, \
                         fetched_at, error) SELECT t.id, p.id, p.team_id, p.platform, now(), 'gone' \
@@ -48342,7 +48367,7 @@ mod teams {
                             provider.into(),
                             format!("did:plc:{}", fresh()).into(),
                             cipher().encrypt(token).into(),
-                            json!({ "pds": base }).into(),
+                            json!({ "pds": base, "host": "mastodon.test" }).into(),
                         ],
                     );
                     db.execute_raw(stmt).await.unwrap();
@@ -48374,7 +48399,9 @@ mod teams {
                     let remote = match platform {
                         "bluesky" => format!("at://did:plc:me/app.bsky.feed.post/{n}"),
                         "facebook" => format!("1234_{}", u64::from_str_radix(n, 16).unwrap()),
-                        "instagram" | "threads" => u64::from_str_radix(n, 16).unwrap().to_string(),
+                        "instagram" | "threads" | "mastodon" => {
+                            u64::from_str_radix(n, 16).unwrap().to_string()
+                        }
                         _ => n[..11].to_owned(),
                     };
                     let sql = format!(
@@ -48456,6 +48483,7 @@ mod teams {
                         "facebook",
                         "instagram",
                         "threads",
+                        "mastodon",
                         "linkedin",
                         "x",
                         "tiktok",
@@ -48498,6 +48526,17 @@ mod teams {
                         &second.remote,
                         json!({"likes": 4, "replies": 0, "reposts": 0, "quotes": 0, "views": 5}),
                     );
+                    let (m, quoted) = &made["mastodon"];
+                    put(
+                        &m.remote,
+                        json!({"favourites_count": 6, "replies_count": 2, "reblogs_count": 3}),
+                    );
+                    // Servers from 4.5 count quotes too.
+                    put(
+                        &quoted.remote,
+                        json!({"favourites_count": 0, "replies_count": 0, "reblogs_count": 1,
+                            "quotes_count": 2}),
+                    );
 
                     // Before the first read a target has no metrics.
                     assert_eq!(
@@ -48515,6 +48554,8 @@ mod teams {
                         (hidden, json!([n, 4, n, n])),
                         (t, json!([3, 2, 3, 40])),
                         (second, json!([4, 0, 0, 5])),
+                        (m, json!([6, 2, 3, n])),
+                        (quoted, json!([0, 0, 3, n])),
                     ] {
                         let p = read_post(&s, &cookie, &made.post).await;
                         assert_eq!(counts(&p), want, "{}", p["platform"]);
@@ -48526,6 +48567,7 @@ mod teams {
                         ("facebook", vec![1, 1]),
                         ("instagram", vec![1, 1]),
                         ("threads", vec![1, 1]),
+                        ("mastodon", vec![1, 1]),
                     ] {
                         let asked: Vec<usize> = calls(network).iter().map(Vec::len).collect();
                         assert_eq!(asked, sizes, "{network}");
@@ -48544,6 +48586,47 @@ mod teams {
                             let p = read_post(&s, &cookie, &m.post).await;
                             assert_eq!(p["targets"][0]["metrics"], n, "{platform}");
                         }
+                    }
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_mastodon_status_gone_or_a_server_that_limits_keeps_the_old_counts() {
+                    let (s, db, state, base) = on_networks().await;
+                    let (_, team, set) = owner(&s, &db).await;
+                    let at = (team.as_str(), set.as_str());
+                    let a = account(&db, &team, "mastodon", &base).await;
+                    let gone = published(&db, at, &a, "mastodon", &ago(90)).await;
+                    read_before(&db, &gone.target, 61, ["5", "1", "2", "NULL"]).await;
+                    metrics::tick(&state).await.unwrap();
+                    let r = row(&db, &gone.target).await;
+                    assert_eq!(r["error"], "gone", "{r}");
+                    assert_eq!(r["likes"], 5);
+
+                    // A limit is the account's: the rest of the batch is not asked for.
+                    let b = account(&db, &team, "mastodon", &base).await;
+                    for _ in 0..3 {
+                        let m = published(&db, at, &b, "mastodon", &ago(10)).await;
+                        put(&m.remote, json!({"limited": true}));
+                        read_before(&db, &m.target, 61, ["7", "0", "0", "NULL"]).await;
+                    }
+                    CALLS.lock().unwrap().clear();
+                    metrics::tick(&state).await.unwrap();
+                    assert_eq!(calls("mastodon").len(), 1);
+                    let sql = format!(
+                        "SELECT to_jsonb(m) AS j FROM post_metrics m \
+                         JOIN post_targets t ON t.id = m.target_id \
+                         WHERE t.social_account_id = '{b}'"
+                    );
+                    let stmt = Statement::from_string(DbBackend::Postgres, sql);
+                    let rows = db.query_all_raw(stmt).await.unwrap();
+                    assert_eq!(rows.len(), 3);
+                    for r in rows {
+                        let r: Value = r.try_get("", "j").unwrap();
+                        assert_eq!((&r["likes"], &r["attempts"]), (&json!(7), &json!(1)), "{r}");
+                        let error = r["error"].as_str().unwrap();
+                        assert!(error.contains("limiting"), "{r}");
+                        assert!(!error.contains("posted"), "{r}");
                     }
                 }
 
