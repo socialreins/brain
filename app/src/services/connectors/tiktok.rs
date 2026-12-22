@@ -727,8 +727,6 @@ mod tests {
         // The tick saved in the console wins.
         t.video_list_cell().set(Some(false));
         assert!(!url(&t).contains("video.list"));
-        // An account that said no to it still publishes.
-        assert!(token(Some(SCOPES)).has_all_scopes());
     }
 
     #[test]
@@ -754,6 +752,7 @@ mod tests {
 
     #[test]
     fn a_token_needs_every_scope() {
+        // `video.list` is not among them: an account that said no to it still publishes.
         let token = |scope: Option<&str>| Token {
             access_token: "t".into(),
             expires_in: 1,
