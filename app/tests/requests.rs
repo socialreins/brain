@@ -52852,15 +52852,16 @@ mod teams {
                         .filter(|h| h.1["socialreins-event"] == event)
                         .count()
                 };
-                let chats = || {
-                    sql_text(
-                        &db,
-                        format!(
-                            "SELECT count(*)::text AS v FROM chat_deliveries d \
-                             JOIN chat_channels c ON c.id = d.channel_id \
-                             WHERE c.team_id = '{team_id}' AND d.delivered_at IS NULL"
-                        ),
-                    )
+                let chats = || async {
+                    let stmt = Statement::from_sql_and_values(
+                        DbBackend::Postgres,
+                        "SELECT count(*) AS n FROM chat_deliveries d \
+                         JOIN chat_channels c ON c.id = d.channel_id \
+                         WHERE c.team_id = $1 AND d.delivered_at IS NULL",
+                        [team_id.parse::<uuid::Uuid>().unwrap().into()],
+                    );
+                    let row = db.query_one_raw(stmt).await.unwrap().unwrap();
+                    row.try_get::<i64>("", "n").unwrap()
                 };
 
                 HITS.lock().unwrap().clear();
@@ -52877,11 +52878,11 @@ mod teams {
                     &team_id,
                 )
                 .await;
-                assert_eq!(chats().await, "0");
+                assert_eq!(chats().await, 0);
 
                 // Told, then sent again: a new start and a new failure.
                 send("retry").await;
-                assert_eq!(chats().await, "1");
+                assert_eq!(chats().await, 1);
                 webhooks::tick(&state).await.unwrap();
                 assert_eq!(sent("post.target.publishing"), 2);
                 assert_eq!(sent("post.target.failed"), 2);
