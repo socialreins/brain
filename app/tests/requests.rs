@@ -28054,7 +28054,10 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn an_unknown_meta_post_is_settled_by_looking_at_the_account() {
-                    use app::jobs::unknown_outcome;
+                    use app::{database::ConnectionTrait, jobs::unknown_outcome};
+                    async fn exec(db: &DatabaseConnection, sql: String) {
+                        db.execute_unprepared(&sql).await.unwrap();
+                    }
                     let (s, db, state, base) = on_meta(true).await;
                     let (cookie, team_id) = owner_connected(&s, &db).await;
                     let set = default_set(&db, &team_id).await.to_string();
