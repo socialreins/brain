@@ -49076,7 +49076,14 @@ mod teams {
                     let body = res.json::<Value>();
                     assert_eq!(
                         body["supported"],
-                        json!(["bluesky", "facebook", "instagram", "threads", "youtube"])
+                        json!([
+                            "bluesky",
+                            "facebook",
+                            "instagram",
+                            "mastodon",
+                            "threads",
+                            "youtube"
+                        ])
                     );
                     assert_eq!(body["totals"], sums(4, 16, 4, 2, 120));
                     let supported = |s: Value, on: bool| with(s, "supported", json!(on));
