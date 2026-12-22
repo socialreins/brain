@@ -497,7 +497,7 @@ async fn dm_refusal(
 ) -> Result<Option<&'static str>, DbErr> {
     let code = match account.provider.as_str() {
         "threads" => Some("threads_no_dm"),
-        "mastodon" => Some("mastodon_no_dm"),
+        "mastodon" if item.kind != "dm" => Some("mastodon_no_dm"),
         "youtube" => Some("youtube_no_dm"),
         "linkedin" => Some("linkedin_no_dm"),
         "bluesky" if !account.dm_access => Some("no_dm_access"),
@@ -511,7 +511,7 @@ async fn dm_refusal(
         "facebook" | "instagram" => {
             crate::services::meta_inbox::dm_refusal(app, account, item).await?
         }
-        "bluesky" | "x" => None,
+        "bluesky" | "x" | "mastodon" => None,
         _ => Some("unsupported_platform"),
     };
     Ok(code)
