@@ -6,6 +6,7 @@ pub mod site;
 pub mod urls;
 pub mod warning;
 
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use axum::http::HeaderValue;
@@ -729,6 +730,12 @@ fn base_url(name: &str, value: Option<String>, default: &str) -> Result<String, 
 
 fn webauthn(rp_id: Option<String>, rp_origin: &str) -> Result<Arc<Webauthn>, String> {
     let url = Url::parse(rp_origin).map_err(|_| "PASSKEY_RP_ORIGIN: not a URL")?;
+    // A passkey belongs to a domain name, never to an IP address. An install reached by address (a
+    // home network) still has to start: the relying party is then a name no such browser is on, so
+    // passkeys stay out of use and email links work.
+    if rp_id.is_none() && urls::host(rp_origin).is_some_and(|h| h.parse::<IpAddr>().is_ok()) {
+        return webauthn(None, "http://localhost");
+    }
     let rp_id = rp_id.unwrap_or_else(|| url.host_str().unwrap_or_default().into());
     WebauthnBuilder::new(&rp_id, &url)
         .and_then(|b| b.rp_name("SocialReins").build())
@@ -855,6 +862,20 @@ mod tests {
         assert!(id("example.com").is_ok());
         assert!(id("other.com").is_err());
         assert!(id("ample.com").is_err());
+    }
+
+    #[test]
+    fn an_ip_address_as_the_web_address_starts_without_passkeys() {
+        for url in [
+            "http://192.168.1.10:3000",
+            "https://203.0.113.9",
+            "http://127.0.0.1:3000",
+            "http://[::1]:3000",
+        ] {
+            assert!(super::webauthn(None, url).is_ok(), "{url}");
+        }
+        // An id someone chose is still held to the origin.
+        assert!(super::webauthn(Some("example.com".into()), "http://192.168.1.10:3000").is_err());
     }
 
     #[test]
