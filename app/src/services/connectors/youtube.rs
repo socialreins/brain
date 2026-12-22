@@ -453,7 +453,9 @@ impl YouTube {
             .header("X-Upload-Content-Length", total)
             .header("X-Upload-Content-Type", content_type)
             .json(&meta);
-        let (headers, _) = self.send(req, "Upload").await?;
+        // This only opens the upload: there is no video until its bytes are in.
+        let opened = self.send(req, "Upload").await;
+        let (headers, _) = opened.map_err(super::before_post)?;
         let session = headers
             .get("location")
             .and_then(|v| v.to_str().ok())

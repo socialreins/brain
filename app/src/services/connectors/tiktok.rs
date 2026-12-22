@@ -501,7 +501,7 @@ impl TikTok {
         media: &Media<'_>,
         options: Option<&Options>,
     ) -> Result<Posted, PostError> {
-        let creator = self.creator_info(token).await?;
+        let creator = self.creator_info(token).await.map_err(super::before_post)?;
         if !creator.can_post {
             return Err(failed(creator.reason.unwrap_or_else(|| CANNOT_POST.into())));
         }

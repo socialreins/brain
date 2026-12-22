@@ -434,7 +434,7 @@ impl X {
         }
         let mut ids = Vec::new();
         for (i, m) in media.iter().enumerate() {
-            let id = self.upload(token, m).await?;
+            let id = self.upload(token, m).await.map_err(super::before_post)?;
             // The tweet is not made yet, and a refusal only costs the description.
             if !m.alt.is_empty() && !VIDEO_TYPES.contains(&m.content_type) {
                 if let Err(e) = self.describe(token, &id, m.alt).await {

@@ -3197,10 +3197,13 @@ async fn publish_claimed(
     }
     let secret = match credential(app, &account).await {
         Ok(secret) => secret,
-        Err(PublishError::Reconnect | PublishError::Denied) => {
-            return fail_target(db, id, publisher.reconnect()).await
+        // Renewing a token comes before the post: no answer to it means nothing was posted.
+        Err(e) => {
+            return match crate::services::connectors::before_post(e) {
+                PublishError::Failed(msg) => fail_target(db, id, &msg).await,
+                _ => fail_target(db, id, publisher.reconnect()).await,
+            }
         }
-        Err(PublishError::Failed(msg)) => return fail_target(db, id, &msg).await,
     };
     let media: Vec<String> = serde_json::from_value(post.media.clone()).unwrap_or_default();
     let alt: Vec<String> = post

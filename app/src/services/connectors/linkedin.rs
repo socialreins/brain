@@ -566,17 +566,22 @@ impl LinkedIn {
         let content = if pdfs == 1 {
             let id = self
                 .upload_document(&author, token, media[0].bytes.held()?)
-                .await?;
+                .await
+                .map_err(super::before_post)?;
             Some(json!({"media": {"id": id, "title": document_title(text)}}))
         } else if videos == 1 {
-            let id = self.upload_video(&author, token, media[0].bytes).await?;
+            let id = self
+                .upload_video(&author, token, media[0].bytes)
+                .await
+                .map_err(super::before_post)?;
             Some(json!({"media": {"id": id}}))
         } else if media.is_empty() {
             None
         } else {
             let mut ids = Vec::new();
             for m in media {
-                ids.push(self.upload_image(&author, token, m).await?);
+                let id = self.upload_image(&author, token, m).await;
+                ids.push(id.map_err(super::before_post)?);
             }
             let alt = |i: usize| media[i].alt;
             if let [one] = ids.as_slice() {

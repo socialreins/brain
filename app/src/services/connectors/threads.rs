@@ -431,7 +431,7 @@ impl Threads {
                 super::alt_note(n, &e);
                 self.container(user, token, params).await
             }
-            Err((e, false)) => Err(e),
+            Err((e, false)) => Err(super::before_post(e)),
         }
     }
 
@@ -451,7 +451,8 @@ impl Threads {
                 Some(&form),
                 "Create",
             )
-            .await?;
+            .await
+            .map_err(super::before_post)?;
         id_of(&made).ok_or_else(|| failed("Create: Threads sent no id."))
     }
 
@@ -473,7 +474,8 @@ impl Threads {
                         None,
                         "Status",
                     )
-                    .await?;
+                    .await
+                    .map_err(super::before_post)?;
                 match s["status"].as_str() {
                     Some("FINISHED") => {}
                     Some(code @ ("ERROR" | "EXPIRED")) => {

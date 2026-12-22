@@ -245,10 +245,11 @@ pub fn extra_polls() -> u32 {
 }
 
 /// Ends a publish failure that certainly made nothing on the platform: the call was refused for
-/// a rate limit, or its connection never opened. Only the connectors add it (`unsent`), and only
-/// on calls that come before the one that creates the post or are that call, so
-/// `publish::retry_safe` can send such a target once more. Every other failure, a 5xx or a
-/// dropped connection included, may have posted and is never retried.
+/// a rate limit, its connection never opened, or it got no answer and only prepared the post
+/// (`before_post`). Only the connectors add it (`unsent`), and only on calls that come before the
+/// one that creates the post or are that call, so `publish::retry_safe` can send such a target
+/// once more. Every other failure, a 5xx or a dropped call that creates the post included, may
+/// have posted and is never retried.
 pub const UNSENT: &str = "Nothing was posted.";
 
 /// `msg`, marked `UNSENT` when `sure` says nothing was posted.
@@ -271,13 +272,25 @@ pub fn maybe_sent(e: bluesky::PostError) -> bluesky::PostError {
     }
 }
 
+/// `e` of a call that comes before the one that creates the post (a sign-in, an upload, a
+/// container, a status check): when it got no answer, nothing was posted, so it is marked
+/// `UNSENT`. A refusal is left as it is. Never for the call that creates the post, or after it.
+pub fn before_post(e: bluesky::PostError) -> bluesky::PostError {
+    match e {
+        bluesky::PostError::Failed(msg) if msg.ends_with("could not be reached.") => {
+            bluesky::PostError::Failed(unsent(msg, true))
+        }
+        other => other,
+    }
+}
+
 /// A request that failed before its connection opened sent nothing.
 pub fn never_sent(e: &reqwest::Error) -> bool {
     e.is_connect()
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -293,6 +306,143 @@ mod tests {
             panic!("still a failure");
         };
         assert_eq!(kept, "Publish: X could not be reached.");
+    }
+
+    /// A server that takes each connection, reads the call and hangs up without an answer.
+    pub(super) async fn hangs_up() -> String {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        crate::http::task::spawn(async move {
+            while let Ok((mut call, _)) = listener.accept().await {
+                let _ = call.read(&mut [0u8; 4096]).await;
+            }
+        });
+        base
+    }
+
+    /// Whether a publish that failed with `e` is sent again by itself.
+    pub(super) fn again(e: bluesky::PostError) -> bool {
+        let bluesky::PostError::Failed(msg) = e else {
+            panic!("expected Failed");
+        };
+        assert!(msg.contains("could not be reached."), "{msg}");
+        crate::services::publish::retry_safe(&msg)
+    }
+
+    #[test]
+    fn only_a_call_without_an_answer_is_marked_before_the_post() {
+        let mark = |msg: &str| match before_post(bluesky::PostError::Failed(msg.into())) {
+            bluesky::PostError::Failed(msg) => msg,
+            _ => panic!("still a failure"),
+        };
+        let marked = "Upload: X could not be reached. Nothing was posted.";
+        assert_eq!(mark("Upload: X could not be reached."), marked);
+        assert_eq!(mark(marked), marked, "once");
+        let refused = "Upload: the file is too large.";
+        assert_eq!(mark(refused), refused);
+        assert!(matches!(
+            before_post(bluesky::PostError::Reconnect),
+            bluesky::PostError::Reconnect
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_dropped_call_before_the_post_is_sent_again_and_the_post_itself_never() {
+        use crate::services::media::Blob;
+        let down = hangs_up().await;
+        let png = Blob::Held(vec![1u8; 16].into());
+
+        let mut c = linkedin::LinkedIn::new(None).unwrap();
+        c.api_url = down.clone();
+        for kind in ["image/png", "video/mp4", "application/pdf"] {
+            let file = [linkedin::File {
+                bytes: &png,
+                content_type: kind,
+                alt: "",
+            }];
+            let e = c.publish_post("urn:li:person:a", "t", "hi", &file).await;
+            assert!(again(e.unwrap_err()), "linkedin {kind}");
+        }
+        let e = c.publish_post("urn:li:person:a", "t", "hi", &[]).await;
+        assert!(!again(e.unwrap_err()), "linkedin text");
+
+        let mut c = x::X::new(None).unwrap();
+        c.api_url = down.clone();
+        let file = [x::File {
+            bytes: &png,
+            content_type: "image/png",
+            alt: "",
+        }];
+        let e = c.publish_post("t", "hi", &file, None).await;
+        assert!(again(e.unwrap_err()), "x image");
+        let e = c.publish_post("t", "hi", &[], None).await;
+        assert!(!again(e.unwrap_err()), "x text");
+
+        let mut c = meta::Meta::new(None, "v1.0").unwrap();
+        c.graph_url = down.clone();
+        c.rupload_url = down.clone();
+        let item = |video, alt| threads::Item {
+            url: "https://x.test/a",
+            video,
+            alt,
+        };
+        for one in [item(false, ""), item(false, "a cat"), item(true, "")] {
+            let e = c.publish_instagram("1", "t", "hi", &[one], None).await;
+            assert!(again(e.err().unwrap()), "instagram");
+        }
+        let album = [item(false, ""), item(false, "")];
+        let e = c.publish_facebook("1", "t", "hi", &album).await;
+        assert!(again(e.unwrap_err()), "facebook album");
+        let e = c.publish_facebook("1", "t", "hi", &[item(true, "")]).await;
+        assert!(again(e.unwrap_err()), "facebook reel");
+        // One photo is posted by the call that sends it, like a text.
+        let e = c.publish_facebook("1", "t", "hi", &[item(false, "")]).await;
+        assert!(!again(e.unwrap_err()), "facebook photo");
+        let e = c.publish_facebook("1", "t", "hi", &[]).await;
+        assert!(!again(e.unwrap_err()), "facebook text");
+
+        let mut c = threads::Threads::new(None).unwrap();
+        c.graph_url = down.clone();
+        let e = c.publish_post("1", "t", "hi", &[], None).await;
+        assert!(again(e.err().unwrap()), "threads");
+
+        let mut c = tiktok::TikTok::new(None).unwrap();
+        c.api_url = down.clone();
+        let media = tiktok::Media::Video("https://x.test/a.mp4");
+        let e = c.post("t", "hi", &media, None).await;
+        assert!(again(e.err().unwrap()), "tiktok");
+
+        let mut c = youtube::YouTube::new(None).unwrap();
+        c.api_url = down.clone();
+        let e = c
+            .upload("t", ("hi", ""), (&png, "video/mp4"), "public")
+            .await;
+        assert!(again(e.unwrap_err()), "youtube");
+
+        let mut c = pinterest::Pinterest::new(None).unwrap();
+        c.api_url = format!("{down}/v5");
+        let pin = pinterest::Pin {
+            board_id: "1",
+            title: None,
+            description: "",
+            link: None,
+            alt: None,
+        };
+        let video = pinterest::Media::Video(&png, "video/mp4");
+        let e = c.post("t", &pin, &video).await;
+        assert!(again(e.unwrap_err()), "pinterest video");
+        let image = pinterest::Media::Image("https://x.test/a.png");
+        let e = c.post("t", &pin, &image).await;
+        assert!(!again(e.unwrap_err()), "pinterest image");
+
+        let mut c = mastodon::Mastodon::new().unwrap();
+        c.test_origin = Some(down);
+        let file = [(&png, "image/png", "")];
+        let e = c.post("m.test", "t", "hi", &file, "k").await;
+        assert!(again(e.err().unwrap()), "mastodon image");
+        let e = c.post("m.test", "t", "hi", &[], "k").await;
+        assert!(!again(e.err().unwrap()), "mastodon text");
     }
 
     #[tokio::test]

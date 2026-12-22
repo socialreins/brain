@@ -473,7 +473,7 @@ impl Mastodon {
             .bearer_auth(token)
             .timeout(limit)
             .multipart(form);
-        let (status, body) = self.raw(req, "Media").await?;
+        let (status, body) = self.raw(req, "Media").await.map_err(super::before_post)?;
         if !status.is_success() {
             tracing::warn!(
                 status = status.as_u16(),

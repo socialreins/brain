@@ -15,6 +15,7 @@ use reqwest::{StatusCode, Url};
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::Value;
 
+use crate::services::connectors::before_post;
 use crate::services::inbox::Attachment;
 
 use crate::services::media::Blob;
@@ -575,7 +576,8 @@ impl Bluesky {
                     true,
                 )),
                 InboxError::Invalid(_) => failed("The account's Bluesky server is not supported."),
-                _ => failed("Bluesky could not be reached."),
+                // The session comes before every call, so nothing was posted.
+                _ => before_post(failed("Bluesky could not be reached.")),
             })?;
             match call(s).await {
                 Err(PostError::Reconnect) if !fresh => self.forget(c),
@@ -612,7 +614,10 @@ impl Bluesky {
             let [(bytes, mime, _)] = media else {
                 return Err(failed(MIXED_MEDIA));
             };
-            record["embed"] = self.video_embed(&s, did, bytes, mime).await?;
+            record["embed"] = self
+                .video_embed(&s, did, bytes, mime)
+                .await
+                .map_err(before_post)?;
         } else {
             let mut images = Vec::new();
             for (i, (bytes, mime, alt)) in media.iter().enumerate() {
@@ -630,7 +635,8 @@ impl Bluesky {
                         bytes.held()?.into(),
                         mime,
                     )
-                    .await?;
+                    .await
+                    .map_err(before_post)?;
                 if !up["blob"].is_object() {
                     return Err(failed("Bluesky did not take an image."));
                 }
@@ -796,6 +802,7 @@ impl Bluesky {
                 .map(|_| ())
         })
         .await
+        .map_err(crate::services::connectors::maybe_sent)
     }
 }
 
@@ -2219,6 +2226,38 @@ fn full_access(jwt: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_dropped_login_or_upload_is_sent_again_and_the_post_itself_never() {
+        use crate::services::connectors::tests::{again, hangs_up};
+        let down = hangs_up().await;
+        let mut b = Bluesky::new(&down, &down).unwrap();
+        b.allow_insecure_pds = true;
+        b.video = down.clone();
+        let c = Creds {
+            pds: &down,
+            did: "did:plc:a",
+            password: "p",
+        };
+        let e = b.publish_post(&c, "hi", &[], None).await;
+        assert!(again(e.unwrap_err()), "login");
+        // Signed in: the upload is the first call, and with no media the post is.
+        let live = Live {
+            pds: down.clone(),
+            jwt: "j".into(),
+            exp: now_secs() + 3600,
+            privileged: false,
+        };
+        let key = format!("{}:{}", c.did, socialreins_core::token::hash(c.password));
+        b.sessions.lock().unwrap().insert(key, live);
+        let file = Blob::Held(vec![1u8; 16].into());
+        for kind in ["image/png", "video/mp4"] {
+            let e = b.publish_post(&c, "hi", &[(&file, kind, "")], None).await;
+            assert!(again(e.unwrap_err()), "{kind}");
+        }
+        let e = b.publish_post(&c, "hi", &[], None).await;
+        assert!(!again(e.unwrap_err()), "post");
+    }
 
     #[test]
     fn images_embed_pairs_each_blob_with_its_alt_text_in_order() {

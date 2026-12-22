@@ -405,7 +405,10 @@ impl Pinterest {
                 "items": urls.iter().map(|u| json!({"url": u})).collect::<Vec<_>>(),
             }),
             Media::Video(blob, content_type) => {
-                let id = self.upload_video(token, blob, content_type).await?;
+                let id = self
+                    .upload_video(token, blob, content_type)
+                    .await
+                    .map_err(super::before_post)?;
                 json!({"source_type": "video_id", "media_id": id, "cover_image_key_frame_time": 1})
             }
         };
@@ -482,7 +485,10 @@ impl Pinterest {
             .await
             .map_err(|e| {
                 tracing::warn!(error = %e.without_url(), "pinterest video upload failed");
-                failed("Video: the upload to Pinterest failed.")
+                failed(super::unsent(
+                    "Video: the upload to Pinterest failed.".into(),
+                    true,
+                ))
             })?;
         if !sent.status().is_success() {
             tracing::warn!(

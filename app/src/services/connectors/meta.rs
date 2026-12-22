@@ -623,7 +623,8 @@ impl Meta {
                         let photo = [("url", m.url), ("published", "false")];
                         let made = self
                             .post(&format!("{page}/photos"), token, &photo, "Photo")
-                            .await?;
+                            .await
+                            .map_err(super::before_post)?;
                         let id = id_of(&made).ok_or_else(|| failed("Photo: Meta sent no id."))?;
                         attached.push(serde_json::json!({ "media_fbid": id }).to_string());
                     }
@@ -658,7 +659,8 @@ impl Meta {
         let path = format!("{page}/video_reels");
         let started = self
             .post(&path, token, &[("upload_phase", "start")], "Reel")
-            .await?;
+            .await
+            .map_err(super::before_post)?;
         let video = id_of(&serde_json::json!({ "id": started["video_id"].clone() }))
             .filter(|v| graph_id(v))
             .ok_or_else(|| failed("Reel: Meta sent no video id."))?;
@@ -671,13 +673,16 @@ impl Meta {
             ))
             .header("authorization", format!("OAuth {token}"))
             .header("file_url", url);
-        self.send(upload, None, None, "Upload").await?;
+        self.send(upload, None, None, "Upload")
+            .await
+            .map_err(super::before_post)?;
         // A large video gets more checks (`extra_polls`), each after the longest wait.
         let polls = POLLS + super::extra_polls();
         for i in 1..=polls {
             let got = self
                 .get(&video, token, &[("fields", "status")], "Status")
-                .await?;
+                .await
+                .map_err(super::before_post)?;
             let status = &got["status"];
             if let Some(code @ ("error" | "expired" | "upload_failed")) =
                 status["video_status"].as_str()
@@ -881,7 +886,7 @@ impl Meta {
                 super::alt_note(n, &why);
                 self.container(path, token, form).await
             }
-            Err(refused) => Err(post_error(refused, "Create")),
+            Err(refused) => Err(super::before_post(post_error(refused, "Create"))),
         }
     }
 
@@ -906,7 +911,7 @@ impl Meta {
                     reason(&body, status)
                 )))
             }
-            Err(refused) => Err(post_error(refused, "Create")),
+            Err(refused) => Err(super::before_post(post_error(refused, "Create"))),
         }
     }
 
@@ -916,7 +921,10 @@ impl Meta {
         token: &str,
         form: &[(&str, &str)],
     ) -> Result<String, PostError> {
-        let made = self.post(path, token, form, "Create").await?;
+        let made = self
+            .post(path, token, form, "Create")
+            .await
+            .map_err(super::before_post)?;
         id_of(&made).ok_or_else(|| failed("Create: Meta sent no id."))
     }
 
@@ -933,7 +941,10 @@ impl Meta {
             let mut still = Vec::new();
             for c in left {
                 let fields = [("fields", "status_code,status")];
-                let s = self.get(c, token, &fields, "Status").await?;
+                let s = self
+                    .get(c, token, &fields, "Status")
+                    .await
+                    .map_err(super::before_post)?;
                 match s["status_code"].as_str() {
                     Some("FINISHED" | "PUBLISHED") => {}
                     Some(code @ ("ERROR" | "EXPIRED")) => {
