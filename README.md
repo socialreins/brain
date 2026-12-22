@@ -861,7 +861,17 @@ names them (it counts against the server's limit, else `too_long`), and carries 
 `Idempotency-Key` made of the item and the text, so trying the same reply again cannot post it
 twice; `mastodon_unsure` says it may be up. An account connected before this scope was asked for
 answers `replies_denied` on `GET /v1/connections` until it is connected again; posting and stats
-do not need it. Mastodon has no direct messages, likes, or automations here yet.
+do not need it. Mastodon has no direct messages or likes here yet.
+
+Automations on Mastodon take `comment_received` and `mention_received` with every condition, and
+answer with a public reply (plain or AI), `tag_contact`, `assign`, `notify_team` or
+`stop_automations`. With only Mastodon accounts in scope, any other trigger is refused at save and in
+"Test this automation" (`mastodon_unsupported_trigger`), and so are a DM (`mastodon_no_dm`) and a like
+or hide (`mastodon_replies_only`); on a scope with other networks they are skipped per item, and the
+fallback public reply answers for the DM. Never answered: what an account's first read finds,
+anything older than a day when first read, a bot's post (`account.bot`), a reply already answered on
+Mastodon, and any connected Mastodon account, found by its handle since each server has its own id for
+the same person (`own_account`, `connected_account`).
 
 Telegram needs no app of ours and has no OAuth: a team makes a bot with @BotFather, adds it to
 its channel or group, and connects the chat with `POST /v1/connections/telegram`

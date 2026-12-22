@@ -584,7 +584,7 @@ fn caption(v: &Value) -> inbox::Caption {
 
 /// Runs the automations of the items a pass found, in the background, so a reply goes out after
 /// about 30 seconds without holding up the next account (nor this slot).
-fn hand_on(app: &AppState, account: &SocialAccount, items: Vec<InboxItem>) {
+pub(crate) fn hand_on(app: &AppState, account: &SocialAccount, items: Vec<InboxItem>) {
     let (app, account) = (app.clone(), account.clone());
     crate::http::task::spawn(async move {
         for item in items {

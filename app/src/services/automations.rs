@@ -159,7 +159,7 @@ pub struct Conditions {
     #[serde(default)]
     pub post_remote_ids: Vec<String>,
     /// `comment_received` and `mention_received` only: only items from these networks
-    /// (`AUTOMATED`); empty: any. At most 7.
+    /// (`AUTOMATED`); empty: any. At most 8.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub networks: Vec<String>,
     /// Any of these, case-insensitive, in the comment; at most 20 of 1 to 100 characters.
@@ -815,11 +815,12 @@ pub fn validate_steps(
 }
 
 /// Networks whose inbox can fire an automation.
-pub const AUTOMATED: [&str; 7] = [
+pub const AUTOMATED: [&str; 8] = [
     "bluesky",
     "facebook",
     "instagram",
     "linkedin",
+    "mastodon",
     "threads",
     "x",
     "youtube",
@@ -856,8 +857,10 @@ const META_PRIVATE_REPLY_MINUTES: u32 = 7 * 24 * 60;
 /// apps no messaging) and a comment cannot be hidden (`linkedin_no_hide`: only deleted, which an
 /// automation never does); a reply holds 1250 characters (an AI reply; an automation's own text
 /// stays within the shared 300). Whether the account can read comments at all is its
-/// capability (`linkedin_inbox::capability`), checked where accounts are known. A mixed scope
-/// is left to fail item by item.
+/// capability (`linkedin_inbox::capability`), checked where accounts are known. When every account
+/// is Mastodon, only a reply and a mention can fire it (`mastodon_unsupported_trigger`), no DM may
+/// be sent (`mastodon_no_dm`) and nothing is liked or hidden (`mastodon_replies_only`: neither is
+/// asked for when an account connects). A mixed scope is left to fail item by item.
 pub fn network_limits(
     trigger: &str,
     providers: &[&str],
@@ -895,6 +898,31 @@ pub fn network_limits(
         )
     {
         return Err("x_unsupported_trigger");
+    }
+    // Mastodon: replies and mentions, answered in public.
+    if !providers.is_empty() && providers.iter().all(|p| *p == "mastodon") {
+        if !matches!(trigger, "comment_received" | "mention_received") {
+            return Err("mastodon_unsupported_trigger");
+        }
+        let steps = steps.unwrap_or_default();
+        let dm = actions
+            .iter()
+            .any(|a| a.via_text().is_some_and(|s| s.0 == Via::Dm))
+            || steps
+                .iter()
+                .any(|x| x.sends().is_some_and(|s| s.0 == Via::Dm));
+        if dm {
+            return Err("mastodon_no_dm");
+        }
+        let react = actions
+            .iter()
+            .any(|a| matches!(a, Action::LikeComment | Action::HideComment))
+            || steps
+                .iter()
+                .any(|x| matches!(x, Step::LikeComment | Step::HideComment));
+        if react {
+            return Err("mastodon_replies_only");
+        }
     }
     // Threads has replies and mentions only: no follow, story or button, and no DM at all.
     if !providers.is_empty() && providers.iter().all(|p| *p == "threads") {
@@ -1797,10 +1825,16 @@ async fn loop_guard(
     let accounts =
         SocialAccount::query().filter(SocialAccount::provider.eq(account.provider.as_str()));
     // Threads names an author by username only, never by the numeric id its accounts are kept
-    // under, so its accounts are found by handle.
+    // under, so its accounts are found by handle. So are Mastodon's (kept with a leading `@`):
+    // each server has its own id for the same person.
     let accounts = if account.provider == "threads" {
         let author = item.author_id.as_str();
         accounts.filter(laravel::db::raw!("lower(handle) = lower({author}::text)"))
+    } else if account.provider == "mastodon" {
+        let author = item.author_handle.as_deref().unwrap_or_default();
+        accounts.filter(laravel::db::raw!(
+            "lower(ltrim(handle, '@')) = lower({author}::text)"
+        ))
     } else {
         accounts.filter(SocialAccount::external_id.eq(item.author_id.as_str()))
     };
@@ -2957,6 +2991,8 @@ fn outcome(kind: &str, sent: Result<Result<String, InboxError>, DbErr>) -> Actio
                 "outside_window"
                 | "already_replied"
                 | "dm_unavailable"
+                | "mastodon_no_dm"
+                | "mastodon_post_gone"
                 | "threads_no_dm"
                 | "threads_replies_closed"
                 | "youtube_no_dm"
@@ -3075,6 +3111,7 @@ async fn act(
                         | "outside_window"
                         | "already_replied"
                         | "dm_unavailable"
+                        | "mastodon_no_dm"
                         | "threads_no_dm"
                         | "youtube_no_dm"
                         | "linkedin_no_dm"
@@ -4503,6 +4540,59 @@ mod tests {
             r("send_dm", "skipped", Some("no_dm_access")),
         ];
         assert_eq!(summary(&tagged), ("skipped", Some("no_dm_access".into())));
+    }
+
+    #[test]
+    fn mastodon_takes_public_replies_to_replies_and_mentions_only() {
+        let only = &["mastodon"];
+        let reply = Action::ReplyPublicly { text: "hi".into() };
+        let dm = Action::SendDm { text: "hi".into() };
+        let flow = [Step::SendDm {
+            text: "hi".into(),
+            buttons: vec![],
+        }];
+        for trigger in ["comment_received", "mention_received"] {
+            let limits = |actions: &[Action], steps| network_limits(trigger, only, actions, steps);
+            assert_eq!(limits(&[reply.clone(), Action::NotifyTeam], None), Ok(()));
+            assert_eq!(
+                limits(std::slice::from_ref(&dm), None),
+                Err("mastodon_no_dm")
+            );
+            assert_eq!(limits(&[], Some(&flow)), Err("mastodon_no_dm"));
+            for act in [Action::LikeComment, Action::HideComment] {
+                assert_eq!(limits(&[act], None), Err("mastodon_replies_only"));
+            }
+            for step in [[Step::LikeComment], [Step::HideComment]] {
+                assert_eq!(
+                    network_limits(trigger, only, &[], Some(&step)),
+                    Err("mastodon_replies_only")
+                );
+            }
+            assert_eq!(
+                limits(&[Action::RepostComment], None),
+                Err("bluesky_only_action")
+            );
+        }
+        for trigger in [
+            "dm_received",
+            "new_follower",
+            "story_reply",
+            "button_clicked",
+        ] {
+            assert_eq!(
+                network_limits(trigger, only, &[], None),
+                Err("mastodon_unsupported_trigger")
+            );
+        }
+        // Mixed with another network, each item is judged when it comes, and a DM to a Mastodon
+        // item is skipped, not failed.
+        assert_eq!(
+            network_limits("comment_received", &["mastodon", "bluesky"], &[dm], None),
+            Ok(())
+        );
+        let sent: Result<Result<String, InboxError>, DbErr> =
+            Ok(Err(InboxError::Invalid("mastodon_no_dm")));
+        assert_eq!(outcome("send_dm", sent).status, "skipped");
     }
 
     #[test]

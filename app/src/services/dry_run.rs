@@ -735,6 +735,13 @@ async fn plan_send(
             ..step(kind, "would_skip")
         };
     }
+    if via == Via::Dm && account.provider == "mastodon" {
+        // Only a public reply goes out on Mastodon from here.
+        return PlannedStep {
+            reason: Some("mastodon_no_dm".into()),
+            ..step(kind, "would_skip")
+        };
+    }
     if via == Via::Dm && account.provider == "threads" {
         // Threads has no DM and no private reply: only a public reply can answer.
         return PlannedStep {

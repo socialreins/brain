@@ -1,8 +1,12 @@
 //! Mastodon in the inbox: replies to the account's posts (kind `comment`) and posts that mention
 //! it (kind `mention`), read into `inbox_items` like the other networks'. A private mention
 //! (`visibility: direct`) is left out: it is a message between people, and Comments is no place
-//! to show or answer one. No automation answers a Mastodon item yet (`automations::AUTOMATED`),
-//! so each is stored as already automated.
+//! to show or answer one.
+//!
+//! A new item is handed to the automations once the read is over, so a reply already written on
+//! Mastodon keeps them quiet. What the first read of an account finds, what is older than a day
+//! and what a bot wrote (`account.bot`: two bots would answer each other) is stored as already
+//! automated.
 //!
 //! Reading is by polling every 5 minutes. The first read goes back `inbox::FIRST_DAYS` days,
 //! newest first; every later one asks for what is immediately newer than the last notification
@@ -38,7 +42,7 @@ use crate::services::connectors::{
 };
 
 use crate::services::inbox::{self, Attachment, Fresh};
-use crate::services::threads_inbox::Above;
+use crate::services::threads_inbox::{hand_on, Above};
 
 /// An account is read again this long after its last read. A tick claims `READ_CHUNK` accounts at
 /// a time, oldest read first, reads `READ_SLOTS` at once and claims the next chunk until nothing
@@ -57,6 +61,8 @@ const PAGES: usize = 5;
 const RETRY_MINUTES: i32 = 15;
 /// After a server refuses the token, this long.
 const PAUSE_MINUTES: i32 = 60;
+/// Items older than this when first read are stored as already automated.
+const AUTOMATE_WITHIN_HOURS: i64 = 24;
 /// Posts shown above an item.
 const CONTEXT_LEVELS: usize = 6;
 
@@ -252,20 +258,28 @@ async fn failed(app: &AppState, account: &SocialAccount, e: &InboxError) -> Resu
     Ok(())
 }
 
-/// Stores the items of one page, oldest first.
+/// Stores the items of one page (each with whether a bot wrote it), oldest first, and gives back
+/// the new ones an automation may answer. `first`: the account was never read to the end.
 async fn store(
     app: &AppState,
     account: &SocialAccount,
-    mut items: Vec<Fresh>,
-) -> Result<(), DbErr> {
-    items.sort_by_key(|f| f.at);
-    for mut f in items {
+    mut items: Vec<(Fresh, bool)>,
+    first: bool,
+) -> Result<Vec<InboxItem>, DbErr> {
+    items.sort_by_key(|(f, _)| f.at);
+    let old = Utc::now() - Duration::hours(AUTOMATE_WITHIN_HOURS);
+    let mut new = Vec::new();
+    for (mut f, bot) in items {
         rooted(&app.db, account.id, &mut f).await?;
-        inbox::store_with(&app.db, account, f, (false, true), app.site.billing_enabled).await?;
+        let quiet = first || bot || f.at < old;
+        let billing = app.site.billing_enabled;
+        let stored = inbox::store_with(&app.db, account, f, (false, quiet), billing).await?;
+        new.extend(stored.filter(|_| !quiet));
     }
-    Ok(())
+    Ok(new)
 }
 
+/// The last notification read; empty when the account was read and had none.
 async fn cursor(db: &impl ConnectionTrait, account: Uuid) -> Result<Option<String>, DbErr> {
     let stmt = sql(
         "SELECT mastodon_cursor FROM social_accounts WHERE id = $1",
@@ -286,15 +300,19 @@ async fn keep_cursor(db: &impl ConnectionTrait, account: Uuid, at: &str) -> Resu
 }
 
 /// One read of `account`: its new replies and mentions, the replies it wrote on Mastodon, and
-/// the text of the posts they sit under.
-pub async fn read(app: &AppState, account: &SocialAccount) -> Result<(), DbErr> {
+/// the text of the posts they sit under. Gives back the new items an automation may answer; when
+/// it stops on a database error instead, `automations::sweep` takes up what it stored.
+pub async fn read(app: &AppState, account: &SocialAccount) -> Result<Vec<InboxItem>, DbErr> {
+    let mut new = Vec::new();
     let (Some(token), Some((host, me))) = (inbox::secret(app, account), place(account)) else {
-        return Ok(());
+        return Ok(new);
     };
     let deadline = Instant::now() + READ_BUDGET;
     let m = &app.connectors.mastodon;
     let floor = Utc::now() - Duration::days(inbox::FIRST_DAYS);
-    let mut after = cursor(&app.db, account.id).await?;
+    let read_to = cursor(&app.db, account.id).await?;
+    let first_read = read_to.is_none();
+    let mut after = read_to.filter(|id| !id.is_empty());
     // Without a cursor: back from the newest, whose id is the cursor once the way back is done.
     let mut newest: Option<String> = None;
     let mut before: Option<String> = None;
@@ -313,7 +331,7 @@ pub async fn read(app: &AppState, account: &SocialAccount) -> Result<(), DbErr> 
             Ok(found) => found,
             Err(e) => {
                 failed(app, account, &inbox_error(e)).await?;
-                return Ok(());
+                return Ok(new);
             }
         };
         let (Some(first), Some(last)) = (
@@ -324,8 +342,9 @@ pub async fn read(app: &AppState, account: &SocialAccount) -> Result<(), DbErr> 
         };
         let wanted = |n: &&Value| time(&n["created_at"]).is_some_and(|at| at >= floor);
         let items = found.iter().filter(|n| after.is_some() || wanted(n));
-        let items = items.filter_map(|n| item_of(host, me, n)).collect();
-        store(app, account, items).await?;
+        let bot = |n: &Value| n["status"]["account"]["bot"] == true;
+        let items = items.filter_map(|n| Some((item_of(host, me, n)?, bot(n))));
+        new.extend(store(app, account, items.collect(), first_read).await?);
         if after.is_some() {
             keep_cursor(&app.db, account.id, &first).await?;
             after = Some(first);
@@ -341,18 +360,18 @@ pub async fn read(app: &AppState, account: &SocialAccount) -> Result<(), DbErr> 
             break;
         }
     }
-    if let Some(id) = newest.filter(|_| whole) {
-        keep_cursor(&app.db, account.id, &id).await?;
+    if whole && (newest.is_some() || first_read) {
+        keep_cursor(&app.db, account.id, &newest.unwrap_or_default()).await?;
     }
     if let Err(e) = answered(app, account, (host, me, &token)).await? {
         failed(app, account, &e).await?;
-        return Ok(());
+        return Ok(new);
     }
     // A failure costs the caption, not the reply.
     if let Err(e) = captions(app, account, (host, &token)).await {
         tracing::warn!(error = %e, account = %account.id, "mastodon post captions not read");
     }
-    Ok(())
+    Ok(new)
 }
 
 /// Replies the account wrote on Mastodon itself answer what they are under. Asked for only while
@@ -456,7 +475,9 @@ async fn round(app: &AppState) -> Result<usize, DbErr> {
                 return;
             };
             let done = match SocialAccount::find(id).await.map_err(crate::models::db_err) {
-                Ok(Some(account)) => read(&app, &account).await,
+                Ok(Some(account)) => read(&app, &account)
+                    .await
+                    .map(|items| hand_on(&app, &account, items)),
                 Ok(None) => return,
                 Err(e) => Err(e),
             };

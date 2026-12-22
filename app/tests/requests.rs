@@ -23972,6 +23972,245 @@ mod teams {
                     assert_eq!(row.try_get::<String>("", "state").unwrap(), "done");
                 }
 
+                /// An automation of `actions` on `on`, switched on three days ago.
+                async fn automation(
+                    s: &TestServer,
+                    db: &DatabaseConnection,
+                    (cookie, on): (&str, Value),
+                    (trigger, actions): (&str, Value),
+                    fallback: Option<&str>,
+                ) -> String {
+                    let mut body = json!({"name": "t", "trigger": trigger, "conditions": on,
+                        "actions": actions});
+                    if let Some(text) = fallback {
+                        body["fallback_public_reply"] = json!(text);
+                    }
+                    let res = req(s, Method::POST, "/v1/automations", cookie)
+                        .json(&body)
+                        .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let id = id_of(&res);
+                    let sql = format!(
+                        "UPDATE automations SET activated_at = now() - interval '3 days' \
+                         WHERE id = '{id}'"
+                    );
+                    app::database::ConnectionTrait::execute_unprepared(db, &sql)
+                        .await
+                        .unwrap();
+                    id
+                }
+
+                /// Runs a due round, and waits until automations are done with every item.
+                async fn round(db: &DatabaseConnection, state: &AppState, team_id: &str) {
+                    let account = mastodon_account(db, team_id).await.id;
+                    let sql = format!(
+                        "UPDATE social_accounts SET mastodon_synced_at = \
+                         CASE WHEN id = '{account}' THEN NULL ELSE now() END \
+                         WHERE provider = 'mastodon'"
+                    );
+                    app::database::ConnectionTrait::execute_unprepared(db, &sql)
+                        .await
+                        .unwrap();
+                    app::services::mastodon_inbox::tick(state).await.unwrap();
+                    for _ in 0..100 {
+                        let open = items(db, team_id, "i.automated_at IS NULL").await;
+                        if !open.contains(&"t".to_owned()) {
+                            return;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    }
+                    panic!("automations never finished");
+                }
+
+                /// The ids of the statuses answered since `from` of `STATUSES`.
+                fn answered_since(from: usize) -> Vec<(String, String)> {
+                    let made = STATUSES.lock().unwrap()[from..].to_vec();
+                    let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+                    made.iter()
+                        .filter(|(_, b)| b["in_reply_to_id"].is_string())
+                        .map(|(_, b)| (text(&b["in_reply_to_id"]), text(&b["status"])))
+                        .collect()
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn an_automation_answers_new_replies_and_mentions_never_old_ones_or_bots() {
+                    let (s, db, state, _, cookie, team_id, _) = team().await;
+                    let account = mastodon_account(&db, &team_id).await.id;
+                    let on = json!({"account_ids": [account], "networks": ["mastodon"]});
+                    let thanks = json!([{"type": "reply_publicly", "text": "Thanks"}]);
+                    let who = (cookie.as_str(), on);
+                    let on_reply = ("comment_received", thanks.clone());
+                    let reply = automation(&s, &db, who.clone(), on_reply, None).await;
+                    automation(&s, &db, who, ("mention_received", thanks), None).await;
+                    // Connected two days ago, so its age keeps nothing back.
+                    let sql = format!(
+                        "UPDATE social_accounts SET created_at = now() - interval '2 days' \
+                         WHERE id = '{account}'"
+                    );
+                    app::database::ConnectionTrait::execute_unprepared(&db, &sql)
+                        .await
+                        .unwrap();
+                    let from = STATUSES.lock().unwrap().len();
+                    OWN.lock().unwrap().push(status("400", US, None, "public"));
+                    // What waited before the first read is never answered.
+                    told(status("402", BOB, Some(("400", "109")), "public"));
+                    round(&db, &state, &team_id).await;
+                    assert!(answered_since(from).is_empty());
+
+                    // Then a reply, a mention, one a day old, a bot's, and one answered by hand
+                    // on Mastodon before this round.
+                    let mut old = status("403", ("8", "cat"), Some(("400", "109")), "public");
+                    old["created_at"] =
+                        json!((chrono::Utc::now() - chrono::Duration::hours(30)).to_rfc3339());
+                    told(old);
+                    let mut bot = status("404", ("9", "robot"), Some(("400", "109")), "public");
+                    bot["account"]["bot"] = json!(true);
+                    told(bot);
+                    told(status("405", ("10", "dan"), Some(("400", "109")), "public"));
+                    told(status(
+                        "406",
+                        ("11", "eve"),
+                        Some(("400", "109")),
+                        "unlisted",
+                    ));
+                    told(status("407", ("12", "fay"), None, "public"));
+                    let by_hand = status("410", US, Some(("405", "10")), "public");
+                    OWN.lock().unwrap().insert(0, by_hand);
+                    round(&db, &state, &team_id).await;
+                    let mut got = answered_since(from);
+                    got.sort();
+                    let want = [("406", "@eve Thanks"), ("407", "@fay Thanks")];
+                    assert_eq!(got, want.map(|(a, b)| (a.to_owned(), b.to_owned())));
+                    // Nothing is answered twice.
+                    round(&db, &state, &team_id).await;
+                    assert_eq!(answered_since(from).len(), 2);
+                    let path = format!("/v1/automations/{reply}/runs");
+                    let runs = req(&s, Method::GET, &path, &cookie).await.json::<Value>();
+                    assert_eq!(runs["runs"].as_array().unwrap().len(), 1, "{runs}");
+                    assert_eq!(runs["runs"][0]["status"], "sent");
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn the_first_item_of_a_quiet_account_is_answered() {
+                    let (s, db, state, _, cookie, team_id, _) = team().await;
+                    let account = mastodon_account(&db, &team_id).await.id;
+                    // Nothing was there on the first read.
+                    round(&db, &state, &team_id).await;
+                    let on = json!({"account_ids": [account]});
+                    let thanks = json!([{"type": "reply_publicly", "text": "Thanks"}]);
+                    let when = ("mention_received", thanks);
+                    automation(&s, &db, (&cookie, on), when, None).await;
+                    let from = STATUSES.lock().unwrap().len();
+                    told(status("403", BOB, None, "public"));
+                    round(&db, &state, &team_id).await;
+                    let want = ("403".to_owned(), "@bob@far.example Thanks".to_owned());
+                    assert_eq!(answered_since(from), [want]);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn an_automation_never_answers_a_connected_account_and_falls_back_in_public()
+                {
+                    let (s, db, state, _, cookie, team_id, _) = team().await;
+                    round(&db, &state, &team_id).await;
+                    // An account of another team, on another server.
+                    let stranger = uuid::Uuid::now_v7();
+                    let (_, theirs, _) = user(&s, &db).await;
+                    let other = current(&s, &theirs).await["id"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                    let host = fresh_host();
+                    let sql = format!(
+                        "INSERT INTO social_accounts (id, team_id, provider, external_id, handle, \
+                         access_token, meta) VALUES ('{stranger}', '{other}', 'mastodon', \
+                         '5@{host}', '@Zoe@{host}', '\\x00', '{{\"reconnect\": true}}')"
+                    );
+                    app::database::ConnectionTrait::execute_unprepared(&db, &sql)
+                        .await
+                        .unwrap();
+                    // For any account, so a DM may be asked for: here its fallback goes out.
+                    let dm = json!([{"type": "send_dm", "text": "Hello"}]);
+                    let when = ("comment_received", dm);
+                    let who = (cookie.as_str(), json!({}));
+                    let id = automation(&s, &db, who, when, Some("Hello here")).await;
+                    let from = STATUSES.lock().unwrap().len();
+                    let zoe = format!("zoe@{host}");
+                    told(status("402", ("77", &zoe), Some(("400", "109")), "public"));
+                    round(&db, &state, &team_id).await;
+                    assert!(answered_since(from).is_empty());
+                    told(status("403", BOB, Some(("400", "109")), "public"));
+                    round(&db, &state, &team_id).await;
+                    let want = ("403".to_owned(), "@bob@far.example Hello here".to_owned());
+                    assert_eq!(answered_since(from), [want]);
+                    let path = format!("/v1/automations/{id}/runs");
+                    let runs = req(&s, Method::GET, &path, &cookie).await.json::<Value>();
+                    let mut why: Vec<&str> = runs["runs"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter_map(|r| r["reason"].as_str())
+                        .collect();
+                    why.sort();
+                    assert_eq!(why, ["connected_account", "mastodon_no_dm"]);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn saving_and_testing_an_automation_say_what_mastodon_cannot_do() {
+                    let (s, db, _, _, cookie, team_id, _) = team().await;
+                    let account = mastodon_account(&db, &team_id).await.id;
+                    let test = |on: Value, trigger: &str, actions: Value| {
+                        json!({"automation": {"name": "t", "trigger": trigger, "conditions": on,
+                                "actions": actions},
+                            "sample": {"account_id": account, "text": "hello"}})
+                    };
+                    let here = json!({"account_ids": [account]});
+                    let hello = json!([{"type": "reply_publicly", "text": "hi"}]);
+                    let dm = json!([{"type": "send_dm", "text": "hi"}]);
+                    let like = json!([{"type": "like_comment"}]);
+                    for (trigger, actions, code) in [
+                        ("comment_received", &dm, "mastodon_no_dm"),
+                        ("comment_received", &like, "mastodon_replies_only"),
+                        ("new_follower", &dm, "mastodon_unsupported_trigger"),
+                    ] {
+                        let body = test(here.clone(), trigger, actions.clone());
+                        let saved = req(&s, Method::POST, "/v1/automations", &cookie)
+                            .json(&body["automation"])
+                            .await;
+                        let tried = req(&s, Method::POST, "/v1/automations/test", &cookie)
+                            .json(&body)
+                            .await;
+                        for res in [saved, tried] {
+                            assert_eq!(res.status_code(), 422, "{}", res.text());
+                            assert_eq!(res.json::<Value>()["error"], code);
+                        }
+                    }
+                    // For any account, the plan says it step by step.
+                    let all =
+                        json!([hello[0], dm[0], like[0], {"type": "tag_contact", "tag": "fan"}]);
+                    let res = req(&s, Method::POST, "/v1/automations/test", &cookie)
+                        .json(&test(json!({}), "comment_received", all))
+                        .await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    let got = res.json::<Value>();
+                    let steps: Vec<(&str, Option<&str>)> = got["steps"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|s| (s["status"].as_str().unwrap(), s["reason"].as_str()))
+                        .collect();
+                    let want = [
+                        ("would_send", None),
+                        ("would_skip", Some("mastodon_no_dm")),
+                        ("would_skip", Some("not_supported")),
+                        ("would_tag", None),
+                    ];
+                    assert_eq!(steps, want, "{got}");
+                }
+
                 #[tokio::test]
                 #[serial]
                 async fn an_account_from_before_the_inbox_is_asked_to_reconnect_once() {

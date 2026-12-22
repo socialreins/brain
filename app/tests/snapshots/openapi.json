@@ -23483,7 +23483,7 @@
             "items": {
               "type": "string"
             },
-            "description": "`comment_received` and `mention_received` only: only items from these networks\n(`AUTOMATED`); empty: any. At most 7."
+            "description": "`comment_received` and `mention_received` only: only items from these networks\n(`AUTOMATED`); empty: any. At most 8."
           },
           "payloads": {
             "type": "array",
