@@ -33230,11 +33230,12 @@ mod teams {
                         assert_eq!(res.status_code(), 422, "{path}?{bad}");
                     }
                 }
-                let nine = ["x"; 9].join(",");
+                // One more than there are networks.
+                let many = ["x"; 10].join(",");
                 let res = call(
                     &s,
                     Method::GET,
-                    &format!("/v1/inboxes/{inbox}/count?platforms={nine}"),
+                    &format!("/v1/inboxes/{inbox}/count?platforms={many}"),
                     &cookie,
                     &tcode,
                 )
