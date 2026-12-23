@@ -31,6 +31,8 @@ pub struct BioPage {
     pub avatar_url: Option<String>,
     /// Off until the team turns it on: the public page is `404` while it is off.
     pub enabled: bool,
+    /// Whether an admin of the server took the page down: it is `404` whatever `enabled` says.
+    pub taken_down: bool,
     /// In the order they show.
     pub links: Vec<BioLink>,
     pub updated_at: DateTime<FixedOffset>,

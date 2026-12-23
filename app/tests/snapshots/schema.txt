@@ -149,6 +149,7 @@ column bio_pages.enabled bool null=NO default=false
 column bio_pages.handle text null=NO default=
 column bio_pages.id uuid null=NO default=
 column bio_pages.social_set_id uuid null=NO default=
+column bio_pages.taken_down_at timestamptz null=YES default=
 column bio_pages.team_id uuid null=NO default=
 column bio_pages.title text null=NO default=
 column bio_pages.updated_at timestamptz null=NO default=now()
@@ -484,6 +485,7 @@ column oauth_states.state_hash text null=NO default=
 column oauth_states.team_id uuid null=YES default=
 column oauth_states.user_id uuid null=YES default=
 column oauth_states.verifier text null=NO default=
+column page_reports.bio_id uuid null=YES default=
 column page_reports.contact text null=YES default=
 column page_reports.created_at timestamptz null=NO default=now()
 column page_reports.id uuid null=NO default=
@@ -1197,8 +1199,9 @@ constraint oauth_codes oauth_codes_user_id_fkey FOREIGN KEY (user_id) REFERENCES
 constraint oauth_states oauth_states_pkey PRIMARY KEY (state_hash)
 constraint oauth_states oauth_states_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
 constraint oauth_states oauth_states_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-constraint page_reports page_reports_kind_check CHECK ((kind = ANY (ARRAY['page'::text, 'wall'::text])))
-constraint page_reports page_reports_named CHECK ((((kind = 'page'::text) AND (page_id IS NOT NULL)) OR ((kind = 'wall'::text) AND (team_id IS NOT NULL))))
+constraint page_reports page_reports_bio_id_fkey FOREIGN KEY (bio_id) REFERENCES bio_pages(id) ON DELETE SET NULL
+constraint page_reports page_reports_kind_check CHECK ((kind = ANY (ARRAY['page'::text, 'wall'::text, 'bio'::text])))
+constraint page_reports page_reports_named CHECK ((((kind = 'page'::text) AND (page_id IS NOT NULL)) OR ((kind = ANY (ARRAY['wall'::text, 'bio'::text])) AND (team_id IS NOT NULL))))
 constraint page_reports page_reports_page_id_fkey FOREIGN KEY (page_id) REFERENCES post_pages(id) ON DELETE CASCADE
 constraint page_reports page_reports_pkey PRIMARY KEY (id)
 constraint page_reports page_reports_reason_check CHECK ((reason = ANY (ARRAY['phishing'::text, 'spam'::text, 'illegal'::text, 'other'::text])))
@@ -1574,6 +1577,7 @@ index oauth_states CREATE UNIQUE INDEX oauth_states_pkey ON public.oauth_states 
 index page_reports CREATE INDEX page_reports_created_idx ON public.page_reports USING btree (created_at DESC)
 index page_reports CREATE INDEX page_reports_page_idx ON public.page_reports USING btree (page_id, created_at DESC)
 index page_reports CREATE INDEX page_reports_team_idx ON public.page_reports USING btree (team_id, created_at DESC)
+index page_reports CREATE UNIQUE INDEX page_reports_bio_reporter ON public.page_reports USING btree (bio_id, contact) WHERE ((kind = 'bio'::text) AND (contact IS NOT NULL))
 index page_reports CREATE UNIQUE INDEX page_reports_pkey ON public.page_reports USING btree (id)
 index page_reports CREATE UNIQUE INDEX page_reports_wall_reporter ON public.page_reports USING btree (target, contact) WHERE ((kind = 'wall'::text) AND (contact IS NOT NULL))
 index passkey_challenges CREATE INDEX passkey_challenges_expires_at_idx ON public.passkey_challenges USING btree (expires_at)

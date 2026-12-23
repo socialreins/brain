@@ -281,12 +281,12 @@ pub async fn public(
 
 const REASONS: [&str; 4] = ["phishing", "spam", "illegal", "other"];
 const MAX_REPORT_CHARS: usize = 1000;
-/// Reports a day: from one IP address, about one page, and in all.
+/// Reports a day that are mailed, for each kind: from one IP address, about one target, and in all.
 const REPORTS_PER_IP: i64 = 10;
-const REPORTS_PER_PAGE: i64 = 20;
+const REPORTS_PER_TARGET: i64 = 20;
 const REPORTS_PER_DAY: i64 = 200;
 
-/// Checks a public report's reason, note and email, shared by page and wall reports: the trimmed
+/// Checks a public report's reason, note and email, shared by the three kinds of report: the trimmed
 /// note and the reporter's normalised address. The `Err` code is `invalid_reason`,
 /// `invalid_message` or `invalid_email`.
 pub(crate) fn checked_report(body: &NewReport) -> Result<(String, Option<String>), &'static str> {
@@ -314,6 +314,73 @@ pub(crate) fn checked_report(body: &NewReport) -> Result<(String, Option<String>
         None => None,
     };
     Ok((message.to_owned(), contact))
+}
+
+/// What a stored report is about: its `kind` as `page_reports` has it, its row's id and its public
+/// address.
+pub(crate) struct Reported<'a> {
+    pub kind: &'static str,
+    pub id: Uuid,
+    pub path: String,
+    pub address: &'a str,
+    pub team: &'a str,
+}
+
+/// Mails a stored report to `CONTACT_TO`. The report is kept whatever happens here, so a flood
+/// cannot silence real reports: the caps only decide whether it is also mailed, and the admin list
+/// always has it.
+pub(crate) async fn mail_report(
+    app: &AppState,
+    ip: Option<std::net::IpAddr>,
+    told: Reported<'_>,
+    reason: &str,
+    message: &str,
+    contact: Option<&str>,
+) {
+    let Reported {
+        kind,
+        id,
+        path,
+        address,
+        team,
+    } = told;
+    let mut caps = vec![
+        (format!("{kind}-report:{kind}:{id}"), REPORTS_PER_TARGET),
+        (format!("{kind}-report:all"), REPORTS_PER_DAY),
+    ];
+    if let Some(ip) = ip {
+        let key = format!(
+            "{kind}-report:ip:{}",
+            crate::services::rate_limit::bucket(ip)
+        );
+        caps.push((key, REPORTS_PER_IP));
+    }
+    let mailed = match crate::services::rate_limit::daily_reserve(&app.db, &caps).await {
+        Ok(slot) => slot.is_some(),
+        Err(e) => {
+            tracing::error!(error = %e, kind, "report cap not read");
+            false
+        }
+    };
+    let (true, Some(to)) = (mailed, app.site.contact_to.clone()) else {
+        return;
+    };
+    let name = match kind {
+        "wall" => "Wall",
+        "bio" => "Link in bio page",
+        _ => "Page",
+    };
+    let web = &app.site.web_url;
+    let text = format!(
+        "{name}: {web}{path}\nTeam: {}\nReason: {reason}\nFrom: {}\n\n{message}\n\nTake it down in the admin console: {web}/admin/reports\n",
+        team::inert(team),
+        contact.unwrap_or("not given"),
+    );
+    let subject = format!("{name} report ({reason}): {address}");
+    if let Err(e) = crate::mail::send_reply_to(&to, contact, &subject, text).await {
+        // The report is stored, so the admin list has it.
+        tracing::error!(error = %e, kind, "report mail not sent");
+    }
 }
 
 /// Public: reports the page with `code` to the operators ("Report this page" on `/p/<code>`). The
@@ -383,38 +450,13 @@ pub async fn report(
     if let Err(e) = stored {
         return internal(e, "report insert");
     }
-    // The report is stored whatever happens next, so a flood cannot silence real reports; the caps
-    // only decide whether it is also mailed (the admin list always has it).
-    let mut caps = vec![
-        (format!("page-report:page:{}", page.id), REPORTS_PER_PAGE),
-        ("page-report:all".to_owned(), REPORTS_PER_DAY),
-    ];
-    if let Some(ip) = ip {
-        let key = format!("page-report:ip:{}", crate::services::rate_limit::bucket(ip));
-        caps.push((key, REPORTS_PER_IP));
-    }
-    let mailed = match crate::services::rate_limit::daily_reserve(&app.db, &caps).await {
-        Ok(slot) => slot.is_some(),
-        Err(e) => {
-            tracing::error!(error = %e, "page report cap not read");
-            false
-        }
+    let told = Reported {
+        kind: "page",
+        id: page.id,
+        path: format!("/p/{code}"),
+        address: &code,
+        team: &team.name,
     };
-    if let (true, Some(to)) = (mailed, app.site.contact_to.clone()) {
-        let text = format!(
-            "Page: {}/p/{code}\nTeam: {}\nReason: {}\nFrom: {}\n\n{message}\n\nTake it down in the admin console: {}/admin/reports\n",
-            app.site.web_url,
-            team::inert(&team.name),
-            body.reason,
-            contact.as_deref().unwrap_or("not given"),
-            app.site.web_url,
-        );
-        let subject = format!("Page report ({}): {code}", body.reason);
-        let sent = crate::mail::send_reply_to(&to, contact.as_deref(), &subject, text);
-        if let Err(e) = sent.await {
-            // The report is stored, so the admin list has it.
-            tracing::error!(error = %e, "page report mail not sent");
-        }
-    }
+    mail_report(&app, ip, told, &body.reason, &message, contact.as_deref()).await;
     (StatusCode::ACCEPTED, Json(serde_json::json!({}))).into_response()
 }

@@ -205,10 +205,10 @@ pub struct Invited {
 #[derive(Serialize, ToSchema)]
 pub struct PageReportRow {
     pub id: Uuid,
-    /// `page` for a public post page, `wall` for a team's public wall.
+    /// `page` for a public post page, `wall` for a team's public wall, `bio` for a link in bio page.
     pub kind: String,
     /// The target's address: the page's `code` (`/p/{code}`), or the team's address now
-    /// (`/wall/{target}`).
+    /// (`/wall/{target}`), or the link in bio page's handle now (`/l/{target}`).
     pub target: String,
     pub team_id: Uuid,
     pub team: String,

@@ -88,6 +88,7 @@ pub mod youtube_inbox;
     testimonials::report_wall,
     bio::public,
     bio::go,
+    bio::report_bio,
     bio::show,
     bio::save,
     bio::remove,

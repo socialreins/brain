@@ -340,6 +340,79 @@
         ]
       }
     },
+    "/admin/bio/{handle}/takedown": {
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Takes the link in bio page with `handle` down, or gives it back: the public page and its buttons\nanswer `404` whatever the team's own switch says, and the team cannot undo it, rename its way\nout or delete the page. `204`; `404` for an unknown handle.",
+        "operationId": "take_down_bio",
+        "parameters": [
+          {
+            "name": "handle",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TakeDown"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {},
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/admin/config-warnings/{id}": {
       "put": {
         "tags": [
@@ -730,7 +803,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "The latest 200 reports of public pages and walls (\"Report this page\", \"Report this wall\"),\nnewest first.",
+        "summary": "The latest 200 reports of public pages, walls and link in bio pages (\"Report this page\",\n\"Report this wall\"), newest first.",
         "operationId": "page_reports",
         "responses": {
           "200": {
@@ -4770,7 +4843,7 @@
         "tags": [
           "bio"
         ],
-        "summary": "Takes the page of a set down for good: its address is free again and its counts are gone.\nOwners and admins.",
+        "summary": "Takes the page of a set down for good: its address is free again and its counts are gone.\nOwners and admins. `409 taken_down` while an admin of the server has it down, so the same page\ncannot be made again.",
         "operationId": "remove",
         "parameters": [
           {
@@ -4808,6 +4881,15 @@
             }
           },
           "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
             "content": {
               "application/json": {
                 "schema": {
@@ -14404,7 +14486,7 @@
         "tags": [
           "bio"
         ],
-        "summary": "The public page: `404` while it is off, unknown, or its set is deleted. No sign-in; limited\nper IP.",
+        "summary": "The public page: `404` while it is off, taken down by an admin, unknown, or its set is\ndeleted. No sign-in; limited per IP.",
         "operationId": "public",
         "parameters": [
           {
@@ -14502,6 +14584,116 @@
             }
           },
           "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/public/bio/{handle}/report": {
+      "post": {
+        "tags": [
+          "bio"
+        ],
+        "summary": "Public: reports the link in bio page with `handle` to the operators (\"Report this page\" on\n`/l/<handle>`). The report is stored and mailed to `CONTACT_TO`; an admin can then take the page\ndown (`PUT /admin/bio/{handle}/takedown`). `404` unless the page is live. `422 invalid_reason`,\n`invalid_message`, `invalid_email`; `429` past 5 an hour for an address (the contact form's\nlimit). Past the daily caps (10 a day for an address, 20 for a page, 200 in all) the report is\nstill stored and shown to admins, only the mail is not sent. One reporter (their email) reports\none page once: a repeat is accepted and stored once.",
+        "operationId": "report_bio",
+        "parameters": [
+          {
+            "name": "handle",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewReport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
             "content": {
               "application/json": {
                 "schema": {
@@ -22665,6 +22857,7 @@
           "title",
           "bio",
           "enabled",
+          "taken_down",
           "links",
           "updated_at"
         ],
@@ -22696,6 +22889,10 @@
           "social_set_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "taken_down": {
+            "type": "boolean",
+            "description": "Whether an admin of the server took the page down: it is `404` whatever `enabled` says."
           },
           "title": {
             "type": "string",
@@ -27753,7 +27950,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "`page` for a public post page, `wall` for a team's public wall."
+            "description": "`page` for a public post page, `wall` for a team's public wall, `bio` for a link in bio page."
           },
           "message": {
             "type": "string"
@@ -27773,7 +27970,7 @@
           },
           "target": {
             "type": "string",
-            "description": "The target's address: the page's `code` (`/p/{code}`), or the team's address now\n(`/wall/{target}`)."
+            "description": "The target's address: the page's `code` (`/p/{code}`), or the team's address now\n(`/wall/{target}`), or the link in bio page's handle now (`/l/{target}`)."
           },
           "team": {
             "type": "string"

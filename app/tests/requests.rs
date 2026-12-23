@@ -44168,6 +44168,117 @@ mod teams {
 
                 #[tokio::test]
                 #[serial]
+                async fn a_link_in_bio_page_is_reported_once_and_an_admin_takes_it_down() {
+                    let (s, db, seen) = with_mail(None).await;
+                    let (owner, _, _) = owner_with_account(&s, &db).await;
+                    let b = uuid::Uuid::now_v7().into_bytes();
+                    let net = format!("10.{}.{}", b[14], b[15]);
+                    let tail = uuid::Uuid::now_v7().simple().to_string()[20..].to_owned();
+                    let handle = format!("rep-{tail}");
+                    let body = |handle: &str, enabled: bool| {
+                        json!({"handle": handle, "title": "Acme", "bio": "", "enabled": enabled,
+                            "links": [{"label": "Shop", "url": "https://shop.example.com/"}]})
+                    };
+                    let put = |body: Value| req(&s, Method::PUT, "/v1/bio", &owner).json(&body);
+                    let read = |handle: &str| s.get(&format!("/v1/public/bio/{handle}"));
+                    let report = |handle: &str, body: Value, ip: &str| {
+                        s.post(&format!("/v1/public/bio/{handle}/report"))
+                            .add_header("x-forwarded-for", format!("{net}.{ip}"))
+                            .json(&body)
+                    };
+                    // A page that is off is not public, so there is nothing to report.
+                    let page = put(body(&handle, false)).await;
+                    assert_eq!(page.status_code(), 200, "{}", page.text());
+                    assert_eq!(page.json::<Value>()["taken_down"], false);
+                    let spam = json!({"reason": "spam"});
+                    let res = report(&handle, spam.clone(), "1").await;
+                    assert_eq!(res.status_code(), 404);
+                    let page = put(body(&handle, true)).await.json::<Value>();
+                    let link = page["links"][0]["id"].as_str().unwrap().to_owned();
+                    let go = |handle: &str| s.get(&format!("/v1/public/bio/{handle}/go/{link}"));
+                    assert_eq!(go(&handle).await.status_code(), 302);
+                    let res = report(&handle, json!({"reason": "rude"}), "2").await;
+                    assert_eq!(res.status_code(), 422);
+                    assert_eq!(res.json::<Value>()["error"], "invalid_reason");
+
+                    // Stored and mailed; the same reporter again is accepted and is still one report.
+                    let before = seen.lock().unwrap().len();
+                    let mut told = json!({"reason": "phishing", "message": "asks for passwords",
+                        "email": "Reporter@Example.com"});
+                    let res = report(&handle.to_uppercase(), told.clone(), "3").await;
+                    assert_eq!(res.status_code(), 202, "{}", res.text());
+                    told["reason"] = json!("spam");
+                    assert_eq!(report(&handle, told, "4").await.status_code(), 202);
+                    let sent = seen.lock().unwrap()[before..].to_vec();
+                    assert_eq!(sent.len(), 1, "{sent:?}");
+                    let mail = sent[0].to_string();
+                    assert!(
+                        mail.contains(&format!("http://localhost:3000/l/{handle}"))
+                            && mail.contains("asks for passwords")
+                            && mail.contains("reporter@example.com"),
+                        "{mail}"
+                    );
+                    assert_eq!(report(&handle, spam.clone(), "5").await.status_code(), 202);
+
+                    let admin = sign_in(&s, &db, PAGES_ADMIN).await.unwrap();
+                    let takedown = |cookie: &str, handle: &str, down: bool| {
+                        let path = format!("/v1/admin/bio/{handle}/takedown");
+                        req(&s, Method::PUT, &path, cookie).json(&json!({"taken_down": down}))
+                    };
+                    let row = |list: Value, target: &str| {
+                        let rows = list["reports"].as_array().unwrap().clone();
+                        rows.into_iter()
+                            .find(|r| {
+                                r["kind"] == "bio"
+                                    && r["target"] == target
+                                    && r["reason"] == "phishing"
+                            })
+                            .unwrap()
+                    };
+                    let list = || req(&s, Method::GET, "/v1/admin/page-reports", &admin);
+                    let shown = row(list().await.json::<Value>(), &handle);
+                    assert_eq!(shown["reports"], 2);
+                    assert_eq!(shown["taken_down"], false);
+                    // Only an admin may.
+                    assert_eq!(takedown(&owner, &handle, true).await.status_code(), 403);
+                    assert_eq!(
+                        takedown(&admin, "nobody-at-all", true).await.status_code(),
+                        404
+                    );
+                    assert_eq!(takedown(&admin, &handle, true).await.status_code(), 204);
+                    assert_eq!(read(&handle).await.status_code(), 404);
+                    assert_eq!(go(&handle).await.status_code(), 404);
+                    assert_eq!(report(&handle, spam, "6").await.status_code(), 404);
+
+                    // The team sees it, and neither a save, a rename nor a delete undoes it.
+                    let new = format!("ren-{tail}");
+                    let page = put(body(&new, true)).await;
+                    assert_eq!(page.status_code(), 200, "{}", page.text());
+                    assert_eq!(page.json::<Value>()["taken_down"], true);
+                    for handle in [&handle, &new] {
+                        let res = read(handle).await;
+                        assert_eq!(res.status_code(), 404);
+                        assert_eq!(res.json::<Value>(), json!({"error": "not_found"}));
+                    }
+                    let res = req(&s, Method::DELETE, "/v1/bio", &owner).await;
+                    assert_eq!(res.status_code(), 409);
+                    assert_eq!(res.json::<Value>()["error"], "taken_down");
+                    // The console follows the rename.
+                    let shown = row(list().await.json::<Value>(), &new);
+                    assert_eq!(shown["taken_down"], true);
+
+                    // Given back, it answers again; deleted, its reports stay with the handle.
+                    assert_eq!(takedown(&admin, &new, false).await.status_code(), 204);
+                    assert_eq!(read(&new).await.status_code(), 200);
+                    let res = req(&s, Method::DELETE, "/v1/bio", &owner).await;
+                    assert_eq!(res.status_code(), 204);
+                    let shown = row(list().await.json::<Value>(), &handle);
+                    assert_eq!(shown["taken_down"], false);
+                    assert_eq!(shown["reports"], 2);
+                }
+
+                #[tokio::test]
+                #[serial]
                 async fn a_visitor_subscribes_by_a_confirmed_link_and_managers_read_the_list() {
                     let (s, db, seen) = with_mail(None).await;
                     let (owner, team_id, account) = owner_with_account(&s, &db).await;

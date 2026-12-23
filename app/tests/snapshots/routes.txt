@@ -274,6 +274,7 @@ POST /v1/posts/{id}/metrics/refresh
 POST /v1/posts/{id}/publish
 POST /v1/posts/{id}/reject
 POST /v1/posts/{id}/retry
+POST /v1/public/bio/{handle}/report
 POST /v1/public/newsletter/unsubscribe
 POST /v1/public/newsletter/verify
 POST /v1/public/pages/{code}/report
@@ -312,6 +313,7 @@ POST /webhooks/stripe
 POST /webhooks/telegram/{account_id}
 POST /webhooks/threads
 PUT /mcp
+PUT /v1/admin/bio/{handle}/takedown
 PUT /v1/admin/config-warnings/{id}
 PUT /v1/admin/pages/{code}/takedown
 PUT /v1/admin/server-settings

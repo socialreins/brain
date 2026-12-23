@@ -23,6 +23,7 @@ super::endpoints! {
     get "/v1/admin/short-links/{code}", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::short_link;
     put "/v1/admin/short-links/{code}", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::disable_short_link;
     put "/v1/admin/walls/{team}/takedown", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::hide_wall;
+    put "/v1/admin/bio/{handle}/takedown", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::take_down_bio;
     put "/v1/admin/teams/{id}/short-links", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::disable_team_short_links;
     put "/v1/admin/teams/{id}/plan", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::comp_plan;
     delete "/v1/admin/teams/{id}/plan", Flow::V1, crate::http::limits::MAX_ADMIN_BODY_BYTES => admin::end_comp_plan;

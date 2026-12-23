@@ -821,18 +821,21 @@ pub async fn remove(_: FromWeb, _: Admin, Path(id): Path<Uuid>) -> Response {
 }
 
 const PAGE_REPORTS: &str = "SELECT r.id, r.kind, \
-    CASE WHEN r.kind = 'wall' THEN coalesce(t.slug, t.code) ELSE r.target END AS target, \
+    CASE WHEN r.kind = 'wall' THEN coalesce(t.slug, t.code) ELSE coalesce(b.handle, r.target) END \
+        AS target, \
     r.team_id, t.name AS team, r.reason, r.message, r.contact, r.created_at, \
-    CASE WHEN r.kind = 'wall' THEN t.wall_hidden ELSE p.taken_down_at IS NOT NULL END AS taken_down, \
+    CASE WHEN r.kind = 'wall' THEN t.wall_hidden \
+        ELSE coalesce(p.taken_down_at, b.taken_down_at) IS NOT NULL END AS taken_down, \
     (SELECT count(*) FROM page_reports x WHERE x.kind = r.kind AND \
-        CASE WHEN r.kind = 'wall' THEN x.team_id = r.team_id ELSE x.page_id = r.page_id END) \
+        CASE r.kind WHEN 'wall' THEN x.team_id = r.team_id WHEN 'page' THEN x.page_id = r.page_id \
+        ELSE coalesce(x.bio_id = r.bio_id, x.target = r.target AND x.team_id = r.team_id) END) \
         AS reports \
     FROM page_reports r JOIN teams t ON t.id = r.team_id \
-    LEFT JOIN post_pages p ON p.id = r.page_id \
+    LEFT JOIN post_pages p ON p.id = r.page_id LEFT JOIN bio_pages b ON b.id = r.bio_id \
     ORDER BY r.created_at DESC, r.id DESC LIMIT 200";
 
-/// The latest 200 reports of public pages and walls ("Report this page", "Report this wall"),
-/// newest first.
+/// The latest 200 reports of public pages, walls and link in bio pages ("Report this page",
+/// "Report this wall"), newest first.
 #[utoipa::path(get, path = "/admin/page-reports", tag = "admin", security(("session" = [])),
     responses((status = 200, body = PageReports), (status = 401, body = Error),
         (status = 403, body = Error), (status = 500, body = Error)))]
@@ -1050,6 +1053,42 @@ pub async fn hide_wall(
         }
         Ok(_) => reply(StatusCode::NOT_FOUND, "not_found"),
         Err(e) => internal(e, "wall takedown"),
+    }
+}
+
+/// Takes the link in bio page with `handle` down, or gives it back: the public page and its buttons
+/// answer `404` whatever the team's own switch says, and the team cannot undo it, rename its way
+/// out or delete the page. `204`; `404` for an unknown handle.
+#[utoipa::path(put, path = "/admin/bio/{handle}/takedown", tag = "admin",
+    security(("session" = [])), params(("handle" = String, Path,)), request_body = TakeDown,
+    responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
+        (status = 404, body = Error), (status = 500, body = Error)))]
+pub async fn take_down_bio(
+    _: FromWeb,
+    State(app): State<AppState>,
+    current: Admin,
+    Path(handle): Path<String>,
+    Body(body): Body<TakeDown>,
+) -> Response {
+    let handle = handle.trim().to_ascii_lowercase();
+    let sql = "UPDATE bio_pages SET taken_down_at = CASE WHEN $2 THEN COALESCE(taken_down_at, now()) END \
+               WHERE handle = $1";
+    let done = app
+        .db
+        .execute_raw(stmt(sql, [handle.clone().into(), body.taken_down.into()]))
+        .await;
+    match done {
+        Ok(r) if r.rows_affected() == 1 => {
+            tracing::info!(
+                admin = %current.0.0.email,
+                handle = %handle,
+                taken_down = body.taken_down,
+                "link in bio take-down"
+            );
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(_) => reply(StatusCode::NOT_FOUND, "not_found"),
+        Err(e) => internal(e, "bio takedown"),
     }
 }
 
@@ -2002,6 +2041,7 @@ pub async fn storage_budget(
     disable_short_link,
     disable_team_short_links,
     hide_wall,
+    take_down_bio,
     comp_plan,
     end_comp_plan,
     grant_credits,

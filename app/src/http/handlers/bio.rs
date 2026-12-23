@@ -16,9 +16,11 @@ use uuid::Uuid;
 
 use crate::http::extract::State;
 use crate::http::handlers::auth::{internal, Body, FromWeb};
+use crate::http::handlers::pages::{checked_report, mail_report, Reported};
 use crate::http::handlers::teams::InTeam;
 use crate::http::handlers::waitlist::error;
 use crate::http::requests::bio::{BioInput, SetQuery};
+use crate::http::requests::pages::NewReport;
 use crate::http::requests::Invalid;
 use crate::http::resources::bio::{BioLink, BioPage, PublicBio, PublicLink};
 use crate::http::resources::waitlist::Error;
@@ -41,12 +43,14 @@ struct PageRow {
     bio: String,
     avatar_url: Option<String>,
     enabled: bool,
+    taken_down: bool,
     updated_at: DateTime<FixedOffset>,
 }
 
-crate::database::from_query_result!(PageRow: id, social_set_id, handle, title, bio, avatar_url, enabled, updated_at);
+crate::database::from_query_result!(PageRow: id, social_set_id, handle, title, bio, avatar_url, enabled, taken_down, updated_at);
 
-const PAGE_COLS: &str = "id, social_set_id, handle, title, bio, avatar_url, enabled, updated_at";
+const PAGE_COLS: &str = "id, social_set_id, handle, title, bio, avatar_url, enabled, \
+    taken_down_at IS NOT NULL AS taken_down, updated_at";
 
 fn sql(text: &str, values: Vec<crate::database::Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, text, values)
@@ -92,6 +96,7 @@ async fn load(db: &impl ConnectionTrait, team: Uuid, set: Uuid) -> Result<Option
         bio: p.bio,
         avatar_url: p.avatar_url,
         enabled: p.enabled,
+        taken_down: p.taken_down,
         links,
         updated_at: p.updated_at,
     }))
@@ -257,10 +262,11 @@ pub async fn save(
 }
 
 /// Takes the page of a set down for good: its address is free again and its counts are gone.
-/// Owners and admins.
+/// Owners and admins. `409 taken_down` while an admin of the server has it down, so the same page
+/// cannot be made again.
 #[utoipa::path(delete, path = "/bio", tag = "bio", params(SetQuery),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
-        (status = 404, body = Error)))]
+        (status = 404, body = Error), (status = 409, body = Error)))]
 pub async fn remove(
     _: FromWeb,
     State(app): State<AppState>,
@@ -275,17 +281,26 @@ pub async fn remove(
     }
     let gone = async {
         let Some(set) = set_of(&app.db, t.team.id, q.social_set_id).await? else {
-            return Ok(false);
+            return Ok(Some(StatusCode::NOT_FOUND));
         };
         let del = sql(
-            "DELETE FROM bio_pages WHERE team_id = $1 AND social_set_id = $2",
+            "DELETE FROM bio_pages WHERE team_id = $1 AND social_set_id = $2 \
+             AND taken_down_at IS NULL",
             vec![t.team.id.into(), set.into()],
         );
-        Ok::<_, DbErr>(app.db.execute_raw(del).await?.rows_affected() > 0)
+        if app.db.execute_raw(del).await?.rows_affected() > 0 {
+            return Ok(None);
+        }
+        let left = load(&app.db, t.team.id, set).await?;
+        Ok::<_, DbErr>(Some(match left {
+            Some(_) => StatusCode::CONFLICT,
+            None => StatusCode::NOT_FOUND,
+        }))
     };
     match gone.await {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
-        Ok(false) => reply(StatusCode::NOT_FOUND, "not_found"),
+        Ok(None) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Some(StatusCode::CONFLICT)) => reply(StatusCode::CONFLICT, "taken_down"),
+        Ok(Some(_)) => reply(StatusCode::NOT_FOUND, "not_found"),
         Err(e) => internal(e, "bio remove"),
     }
 }
@@ -311,7 +326,8 @@ async fn moved(db: &impl ConnectionTrait, handle: &str) -> Result<Option<String>
         };
         at = row.try_get("", "moved_to")?;
         let q = "SELECT 1 FROM bio_pages p JOIN social_sets s ON s.id = p.social_set_id \
-                 WHERE p.handle = $1 AND p.enabled AND s.deleted_at IS NULL";
+                 WHERE p.handle = $1 AND p.enabled AND p.taken_down_at IS NULL \
+                 AND s.deleted_at IS NULL";
         if db
             .query_one_raw(sql(q, vec![at.clone().into()]))
             .await?
@@ -323,8 +339,8 @@ async fn moved(db: &impl ConnectionTrait, handle: &str) -> Result<Option<String>
     Ok(None)
 }
 
-/// The public page: `404` while it is off, unknown, or its set is deleted. No sign-in; limited
-/// per IP.
+/// The public page: `404` while it is off, taken down by an admin, unknown, or its set is
+/// deleted. No sign-in; limited per IP.
 #[utoipa::path(get, path = "/public/bio/{handle}", tag = "bio",
     params(("handle" = String, Path)),
     responses((status = 200, body = PublicBio,
@@ -346,7 +362,8 @@ pub async fn public(
     let found = async {
         let q = "SELECT p.id, p.handle, p.title, p.bio, p.avatar_url FROM bio_pages p \
                  JOIN social_sets s ON s.id = p.social_set_id \
-                 WHERE p.handle = $1 AND p.enabled AND s.deleted_at IS NULL";
+                 WHERE p.handle = $1 AND p.enabled AND p.taken_down_at IS NULL \
+                 AND s.deleted_at IS NULL";
         let Some(row) = app
             .db
             .query_one_raw(sql(q, vec![handle.clone().into()]))
@@ -423,11 +440,11 @@ pub async fn go(
     let q = if counts {
         "UPDATE bio_links l SET clicks = l.clicks + 1 FROM bio_pages p, social_sets s \
          WHERE l.id = $2 AND l.page_id = p.id AND p.handle = $1 AND p.enabled AND l.enabled \
-         AND s.id = p.social_set_id AND s.deleted_at IS NULL RETURNING l.url"
+         AND p.taken_down_at IS NULL AND s.id = p.social_set_id AND s.deleted_at IS NULL RETURNING l.url"
     } else {
         "SELECT l.url FROM bio_links l, bio_pages p, social_sets s \
          WHERE l.id = $2 AND l.page_id = p.id AND p.handle = $1 AND p.enabled AND l.enabled \
-         AND s.id = p.social_set_id AND s.deleted_at IS NULL"
+         AND p.taken_down_at IS NULL AND s.id = p.social_set_id AND s.deleted_at IS NULL"
     };
     let row = app
         .db
@@ -457,4 +474,96 @@ pub async fn go(
         HeaderValue::from_static("noindex, nofollow"),
     );
     res
+}
+
+/// Public: reports the link in bio page with `handle` to the operators ("Report this page" on
+/// `/l/<handle>`). The report is stored and mailed to `CONTACT_TO`; an admin can then take the page
+/// down (`PUT /admin/bio/{handle}/takedown`). `404` unless the page is live. `422 invalid_reason`,
+/// `invalid_message`, `invalid_email`; `429` past 5 an hour for an address (the contact form's
+/// limit). Past the daily caps (10 a day for an address, 20 for a page, 200 in all) the report is
+/// still stored and shown to admins, only the mail is not sent. One reporter (their email) reports
+/// one page once: a repeat is accepted and stored once.
+#[utoipa::path(post, path = "/public/bio/{handle}/report", tag = "bio",
+    params(("handle" = String, Path)), request_body = NewReport,
+    responses((status = 202, body = serde_json::Value), (status = 400, body = Error),
+        (status = 404, body = Error), (status = 413, body = Error), (status = 415, body = Error),
+        (status = 422, body = Error), (status = 429, body = Error), (status = 500, body = Error),
+        (status = 503, body = Error)))]
+pub async fn report_bio(
+    State(app): State<AppState>,
+    ClientIp(ip): ClientIp,
+    Path(handle): Path<String>,
+    request: axum::extract::Request,
+) -> Response {
+    use axum::extract::FromRequest;
+    if !app.limiters.contact.allow(&app.db, ip).await {
+        return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+    }
+    let body = match Json::<NewReport>::from_request(request, &()).await {
+        Ok(Json(body)) => body,
+        Err(r) => return crate::http::handlers::waitlist::rejected(&r).into_response(),
+    };
+    let (message, contact) = match checked_report(&body) {
+        Ok(checked) => checked,
+        Err(code) => return reply(StatusCode::UNPROCESSABLE_ENTITY, code),
+    };
+    if let Err(r) = crate::services::turnstile::check(
+        app.site.turnstile.as_ref(),
+        body.turnstile_token.as_deref(),
+        ip,
+    )
+    .await
+    {
+        return r.into_response();
+    }
+    let Some(handle) = handle_in(&handle) else {
+        return reply(StatusCode::NOT_FOUND, "not_found");
+    };
+    let stored = async {
+        let q = "SELECT p.id, p.team_id, t.name FROM bio_pages p \
+                 JOIN social_sets s ON s.id = p.social_set_id JOIN teams t ON t.id = p.team_id \
+                 WHERE p.handle = $1 AND p.enabled AND p.taken_down_at IS NULL \
+                 AND s.deleted_at IS NULL";
+        let Some(row) = app
+            .db
+            .query_one_raw(sql(q, vec![handle.clone().into()]))
+            .await?
+        else {
+            return Ok(None);
+        };
+        let id: Uuid = row.try_get("", "id")?;
+        let team: Uuid = row.try_get("", "team_id")?;
+        let name: String = row.try_get("", "name")?;
+        let insert = sql(
+            "INSERT INTO page_reports (id, kind, target, team_id, bio_id, reason, message, contact) \
+             VALUES ($1, 'bio', $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING",
+            vec![
+                Uuid::now_v7().into(),
+                handle.clone().into(),
+                team.into(),
+                id.into(),
+                body.reason.clone().into(),
+                message.clone().into(),
+                contact.clone().into(),
+            ],
+        );
+        let new = app.db.execute_raw(insert).await?.rows_affected() > 0;
+        Ok::<_, DbErr>(Some((id, name, new)))
+    };
+    match stored.await {
+        Ok(Some((id, name, true))) => {
+            let told = Reported {
+                kind: "bio",
+                id,
+                path: format!("/l/{handle}"),
+                address: &handle,
+                team: &name,
+            };
+            mail_report(&app, ip, told, &body.reason, &message, contact.as_deref()).await;
+        }
+        Ok(Some(_)) => {}
+        Ok(None) => return reply(StatusCode::NOT_FOUND, "not_found"),
+        Err(e) => return internal(e, "bio report"),
+    }
+    (StatusCode::ACCEPTED, Json(serde_json::json!({}))).into_response()
 }

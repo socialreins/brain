@@ -2,7 +2,7 @@
 //! the author are copied when it is made, so a purged inbox item (`INBOX_RETENTION_DAYS`) never
 //! empties it, and `permission` records whether the person agreed to it being published again.
 //! Any member adds one; only the person who did, or an owner or admin, changes or removes it.
-use super::pages::checked_report;
+use super::pages::{checked_report, mail_report, Reported};
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement};
 use crate::http::extract::State;
 use crate::http::requests::pages::NewReport;
@@ -379,12 +379,6 @@ pub async fn wall(
     }
 }
 
-/// Reports a day: from one IP address, about one wall, and in all. The IP address has the same
-/// 5 an hour as the page report, through the contact form's limit.
-const WALL_REPORTS_PER_IP: i64 = 10;
-const WALL_REPORTS_PER_WALL: i64 = 20;
-const WALL_REPORTS_PER_DAY: i64 = 200;
-
 /// Public: reports the wall of `team` (slug or code) to the operators ("Report this wall" on
 /// `/wall/<team>`). The report is stored and mailed to `CONTACT_TO`; an admin can then take the
 /// wall down (`PUT /admin/walls/{team}/takedown`). `404` unless that team has a wall an admin has
@@ -461,41 +455,13 @@ pub async fn report_wall(
         Ok(_) => {}
         Err(e) => return internal(e, "wall report insert"),
     }
-    // The report is stored whatever happens next, so a flood cannot silence real reports; the caps
-    // only decide whether it is also mailed (the admin list always has it).
-    let mut caps = vec![
-        (
-            format!("wall-report:wall:{}", row.id),
-            WALL_REPORTS_PER_WALL,
-        ),
-        ("wall-report:all".to_owned(), WALL_REPORTS_PER_DAY),
-    ];
-    if let Some(ip) = ip {
-        let key = format!("wall-report:ip:{}", crate::services::rate_limit::bucket(ip));
-        caps.push((key, WALL_REPORTS_PER_IP));
-    }
-    let mailed = match crate::services::rate_limit::daily_reserve(&app.db, &caps).await {
-        Ok(slot) => slot.is_some(),
-        Err(e) => {
-            tracing::error!(error = %e, "wall report cap not read");
-            false
-        }
+    let told = Reported {
+        kind: "wall",
+        id: row.id,
+        path: format!("/wall/{address}"),
+        address: &address,
+        team: &row.name,
     };
-    if let (true, Some(to)) = (mailed, app.site.contact_to.clone()) {
-        let text = format!(
-            "Wall: {}/wall/{address}\nTeam: {}\nReason: {}\nFrom: {}\n\n{message}\n\nTake it down in the admin console: {}/admin/reports\n",
-            app.site.web_url,
-            team::inert(&row.name),
-            body.reason,
-            contact.as_deref().unwrap_or("not given"),
-            app.site.web_url,
-        );
-        let subject = format!("Wall report ({}): {address}", body.reason);
-        let sent = crate::mail::send_reply_to(&to, contact.as_deref(), &subject, text);
-        if let Err(e) = sent.await {
-            // The report is stored, so the admin list has it.
-            tracing::error!(error = %e, "wall report mail not sent");
-        }
-    }
+    mail_report(&app, ip, told, &body.reason, &message, contact.as_deref()).await;
     (StatusCode::ACCEPTED, Json(json!({}))).into_response()
 }
