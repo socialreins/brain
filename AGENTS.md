@@ -711,7 +711,10 @@ cargo run -p socialreins-brain
   router the server runs), then the handler. Tests are judged by what they assert (status, JSON body,
   rows written, mail sent, the error shape), not by lines run; a test that only calls a handler and
   checks it did not panic does not count. A bug fix starts as a failing regression test. `laravel-rust`
-  is pinned `=0.3.0`: a framework upgrade is its own PR.
+  is pinned `=0.5.0`: a framework upgrade is its own PR.
+  When a connection drops, the framework runs a statement outside a transaction once more, writes too, so a write
+  that must not happen twice (credits, a post, a mail) binds its own id, has a unique index, checks the state it
+  leaves, or runs in a transaction.
   How a route is added: its area lists it in `app/src/routes/<area>.rs` (`get "/v1/posts", Flow::V1, MAX_BODY_BYTES => posts::list;`); the flow puts around the handler what every
   route had (body limit, the `/v1` prefix, idempotency, catch-panic). First add it to `TABLE_ROUTES` in
   `app/tests/front.rs` and see the test fail, then add the entry; `every_documented_route_is_answered_by_laravel`

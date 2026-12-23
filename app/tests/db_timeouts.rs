@@ -61,6 +61,51 @@ async fn a_long_statement_and_a_forgotten_transaction_are_cut() {
         .expect("answers on a new connection");
 }
 
+/// A statement whose connection died is run once more on a new one, so a Postgres restart is not an
+/// error for whoever asked. Inside a transaction it is an error: what ran before it is gone.
+#[tokio::test]
+#[serial]
+async fn a_dropped_connection_costs_a_statement_nothing_and_a_transaction_everything() {
+    let mut config = Config::from_env().expect("DATABASE_URL must point at a test Postgres");
+    let other = connect(&config).await.expect("database reachable");
+    config.database_max_connections = 1;
+    let db = connect(&config).await.expect("database reachable");
+    let bucket = format!("dropped-{}", uuid::Uuid::now_v7());
+    let hit = format!("INSERT INTO rate_limit_hits (bucket) VALUES ('{bucket}')");
+
+    kill(&other, pid(&db).await).await;
+    let done = db.execute_unprepared(&hit).await.expect("run once more");
+    assert_eq!(done.rows_affected(), 1);
+
+    let txn = db.begin().await.unwrap();
+    txn.execute_unprepared(&hit).await.unwrap();
+    kill(&other, pid(&txn).await).await;
+    assert!(txn.execute_unprepared(&hit).await.is_err());
+    drop(txn);
+
+    let count = format!("SELECT count(*) FROM rate_limit_hits WHERE bucket = '{bucket}'");
+    let row = other
+        .query_one_raw(Statement::from_string(DbBackend::Postgres, count))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.try_get_by_index::<i64>(0).unwrap(), 1);
+}
+
+async fn pid(db: &impl ConnectionTrait) -> i32 {
+    let stmt = Statement::from_string(DbBackend::Postgres, "SELECT pg_backend_pid()");
+    let row = db.query_one_raw(stmt).await.unwrap().unwrap();
+    row.try_get_by_index(0).unwrap()
+}
+
+/// Ends a session of the pool, and waits until Postgres has let it go.
+async fn kill(db: &DatabaseConnection, pid: i32) {
+    let end = format!("SELECT pg_terminate_backend({pid}, 5000)");
+    let stmt = Statement::from_string(DbBackend::Postgres, end);
+    let row = db.query_one_raw(stmt).await.unwrap().unwrap();
+    assert!(row.try_get_by_index::<bool>(0).unwrap(), "session ended");
+}
+
 /// A migration that cannot take its table lock fails the boot instead of queueing every writer
 /// behind it: the pool migrations run on carries the fixed 15 second timeout.
 #[tokio::test]

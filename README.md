@@ -12,7 +12,7 @@ brain is the whole backend: sign-in (email link, passkey, Google), teams and inv
 
 ## Stack
 
-Rust, [Laravel Rust](https://crates.io/crates/laravel-rust) 0.3 (on [Axum](https://github.com/tokio-rs/axum) 0.8)
+Rust, [Laravel Rust](https://crates.io/crates/laravel-rust) 0.5 (on [Axum](https://github.com/tokio-rs/axum) 0.8)
 on Postgres, OpenAPI docs generated with [utoipa](https://github.com/juhaku/utoipa).
 
 ```
