@@ -836,6 +836,29 @@ mod auth {
         assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
     }
 
+    /// Chrome holds `form-action` against where the post redirects to as well as where it goes, so
+    /// a policy without the web app's origin leaves the button dead when web has its own address.
+    #[tokio::test]
+    #[serial]
+    async fn the_link_page_lets_its_form_land_on_the_web_app() {
+        let (s, db) = server_where(|c| c.web_url = "https://web.example/base".into()).await;
+        let secret = link(&db, &unique_email(), Duration::minutes(15)).await;
+        let page = s.get(&format!("/auth/magic/{secret}")).await;
+        page.assert_status_ok();
+        let csp = page
+            .header("content-security-policy")
+            .to_str()
+            .expect("content security policy")
+            .to_owned();
+        assert!(
+            csp.contains("form-action 'self' https://web.example;"),
+            "{csp}"
+        );
+        let (to, cookie) = open(&s, &secret).await;
+        assert!(cookie.is_some());
+        assert!(to.starts_with("https://web.example/"), "{to}");
+    }
+
     #[tokio::test]
     #[serial]
     async fn a_link_cannot_switch_a_signed_in_browser_to_another_account() {
@@ -61309,6 +61332,31 @@ mod admin_console {
         n["waitlist"]["approved"].as_i64().unwrap()
     }
 
+    /// With billing on, the invite says to pick a plan and that the first starts with a trial.
+    #[tokio::test]
+    #[serial]
+    async fn an_invite_names_the_trial_when_billing_is_on() {
+        let c = console(|c| {
+            c.signup_domains = vec!["only-this.test".into(), ADMIN.into()];
+            c.billing_enabled = true;
+        })
+        .await;
+        let admin = c.admin().await;
+        let email = unique_email();
+        let id = verified_signup(&c, &email, 1).await;
+        c.req(Method::POST, "/v1/admin/waitlist-invites", &admin)
+            .json(&json!({"ids": [id]}))
+            .await
+            .assert_status_ok();
+        let mails = c.approval_mails(&email);
+        let text = mails[0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("7-day free trial") && text.contains("3. Connect a social account"),
+            "{text}"
+        );
+        c.done().await;
+    }
+
     /// The batch invites the oldest verified signups once each: the preview names them, the
     /// confirm approves and mails them, a repeat or an unverified id sends nothing, and an
     /// invited address signs up although the rules refuse it.
@@ -61359,7 +61407,11 @@ mod admin_console {
             assert_eq!(mails.len(), 1, "one invite each");
             let text = mails[0]["text"].as_str().unwrap();
             assert!(
-                text.contains("7-day free trial") && text.contains("/signup"),
+                !text.contains("trial") && !text.contains("Plans page"),
+                "billing is off, so there is no plan to pick: {text}"
+            );
+            assert!(
+                text.contains("/signup") && text.contains("2. Connect a social account"),
                 "{text}"
             );
         }

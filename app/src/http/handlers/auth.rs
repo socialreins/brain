@@ -441,7 +441,7 @@ pub async fn confirm_page(
     };
     let current_email = current.as_ref().map(|c| c.0.email.as_str());
     let (status, title, body) = match current_email {
-        Some(current) if current != link.email => return mismatch_page(current, &link.email),
+        Some(current) if current != link.email => return mismatch_page(&app, current, &link.email),
         current => {
             let label = match current {
                 Some(_) => "Continue",
@@ -462,11 +462,11 @@ pub async fn confirm_page(
             )
         }
     };
-    sign_in_page(status, title, body)
+    sign_in_page(&app, status, title, body)
 }
 
 /// The account-conflict page, also used when a form opened before the browser signed in is posted.
-fn mismatch_page(current: &str, target: &str) -> Response {
+fn mismatch_page(app: &AppState, current: &str, target: &str) -> Response {
     let body = format!(
         "<p>This browser is signed in as <strong>{}</strong>.</p>\
          <p>The link is for <strong>{}</strong>. It was not used. Sign out before opening it again,\
@@ -474,11 +474,20 @@ fn mismatch_page(current: &str, target: &str) -> Response {
         escape(current),
         escape(target)
     );
-    sign_in_page(StatusCode::CONFLICT, "Use another account?", body)
+    sign_in_page(app, StatusCode::CONFLICT, "Use another account?", body)
 }
 
 /// One HTML response for the confirmation and conflict pages.
-fn sign_in_page(status: StatusCode, title: &str, body: String) -> Response {
+///
+/// Chrome checks `form-action` on every redirect after the post too, and a used link redirects to
+/// the web app, so the policy names that origin: without it the button does nothing when web and
+/// brain have separate addresses.
+fn sign_in_page(app: &AppState, status: StatusCode, title: &str, body: String) -> Response {
+    let policy = format!(
+        "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; \
+         form-action 'self' {}; base-uri 'none'; frame-ancestors 'none'",
+        origin(&app.site.web_url)
+    );
     let page = format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width\"><title>{title}</title>\
@@ -495,15 +504,11 @@ fn sign_in_page(status: StatusCode, title: &str, body: String) -> Response {
     (
         status,
         [
-            (header::CACHE_CONTROL, "no-store"),
+            (header::CACHE_CONTROL, "no-store".to_owned()),
             // Not no-referrer: that makes the browser send `Origin: null` on the form post.
-            (header::REFERRER_POLICY, "same-origin"),
-            (header::X_FRAME_OPTIONS, "DENY"),
-            (
-                header::CONTENT_SECURITY_POLICY,
-                "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; \
-                 form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
-            ),
+            (header::REFERRER_POLICY, "same-origin".to_owned()),
+            (header::X_FRAME_OPTIONS, "DENY".to_owned()),
+            (header::CONTENT_SECURITY_POLICY, policy),
         ],
         Html(page),
     )
@@ -541,7 +546,7 @@ pub async fn redeem(
     // hand-built post cannot bypass the warning page, and leave the link usable in its own browser.
     match signed_in(&app, &headers).await {
         Ok(Some(current)) if current.0.email != link.email => {
-            return mismatch_page(&current.0.email, &link.email);
+            return mismatch_page(&app, &current.0.email, &link.email);
         }
         Ok(_) => {}
         Err(e) => return internal(e, "session lookup"),

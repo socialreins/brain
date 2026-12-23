@@ -417,14 +417,20 @@ pub async fn failed_posts(
     }
 }
 
-/// The invite mail: how to start, with a link to `{WEB_URL}/signup`.
+/// The invite mail: how to start, with a link to `{WEB_URL}/signup`. The step about plans is there
+/// only while billing is on: with it off there is no plan to pick.
 async fn send_invite(app: &AppState, email: &str) -> Result<(), String> {
+    let steps = if app.billing.on() {
+        "2. On the Plans page, pick a plan. A first plan starts with a 7-day free trial.\n\
+         3. Connect a social account, then write a post and publish or schedule it."
+    } else {
+        "2. Connect a social account, then write a post and publish or schedule it."
+    };
     let text = format!(
         "Good news: you are off the SocialReins waitlist and can now create your account.\n\n\
          How to start:\n\
          1. Open the link below and sign in with this email address. We email you a link, no password.\n\
-         2. On the Plans page, pick a plan. A first plan starts with a 7-day free trial.\n\
-         3. Connect a social account, then write a post and publish or schedule it.\n\n\
+         {steps}\n\n\
          Create my account:\n\n{}/signup\n\n\
          If you did not join the waitlist, ignore this email.\n",
         app.site.web_url
