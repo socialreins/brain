@@ -121,7 +121,7 @@ fn denied(body: &Value) -> bool {
 }
 
 /// What connecting a profile says when Threads will not let it use apps at all.
-pub const NOT_ELIGIBLE: &str = "Threads lets only public profiles of people over 18 use apps.";
+pub const NOT_ELIGIBLE: &str = "Threads lets only public profiles of people 18 or older use apps.";
 
 /// Threads' "this profile isn't eligible to use the Threads API": from 2027-03-22 it answers this
 /// for a private profile or one of a person under 18, and revokes the tokens such a profile gave.
