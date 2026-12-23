@@ -699,6 +699,9 @@ cargo run -p socialreins-brain
 - Ship through a pull request with green CI. No direct pushes to `main`.
 - Do not re-run CI on an older `main` commit once a newer one is merged: Railway deploys the
   re-run commit over the newer one, and re-running CI on the newer commit does not deploy it again.
+- Railway waits for CI: a merge deploys only after every workflow on its `main` commit (`ci`, `image`,
+  `audit`) passes, about 15 minutes. A failed or cancelled one skips that commit; the next merge carries
+  it. After a merge, check that `/version` answers the new commit.
 - Never force-push.
 - Never commit or log secrets. `.env` is gitignored; `Config` has no `Debug` because
   `DATABASE_URL` holds a password.
