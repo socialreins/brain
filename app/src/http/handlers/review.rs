@@ -17,7 +17,7 @@ use crate::database::{
     ConnectionTrait, DbBackend, DbErr, QueryResult, Statement, TransactionTrait,
 };
 use argon2::{
-    password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+    password_hash::{phc::PasswordHash, PasswordHasher, PasswordVerifier},
     Argon2,
 };
 use axum::{
@@ -427,9 +427,8 @@ async fn open_link(db: &impl ConnectionTrait, secret: &str) -> Result<Option<Ope
 
 /// An argon2id PHC string for a password set on a review link.
 fn hash_password(password: &str) -> Result<String, argon2::password_hash::Error> {
-    let salt = SaltString::generate(&mut OsRng);
     Ok(Argon2::default()
-        .hash_password(password.as_bytes(), &salt)?
+        .hash_password(password.as_bytes())?
         .to_string())
 }
 
@@ -770,7 +769,21 @@ async fn decide_in(
 
 #[cfg(test)]
 mod tests {
-    use super::token_ok;
+    use super::{hash_password, password_matches, token_ok};
+
+    /// A password set before an upgrade of the hashing library must still open its link.
+    #[test]
+    fn a_review_password_opens_with_a_new_hash_and_an_older_one() {
+        let new = hash_password("password").unwrap();
+        assert!(new.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"), "{new}");
+        assert_ne!(new, hash_password("password").unwrap());
+        let old = "$argon2id$v=19$m=65536,t=2,p=1$c29tZXNhbHQ$CTFhFdXPJO1aFaMaO6Mm5c8y7cJHAph8ArZWb2GRPPc";
+        for hash in [new.as_str(), old] {
+            assert!(password_matches(hash, "password"));
+            assert!(!password_matches(hash, "sassword"));
+        }
+        assert!(!password_matches("not a hash", "password"));
+    }
 
     #[test]
     fn a_token_is_64_lower_case_hex() {
