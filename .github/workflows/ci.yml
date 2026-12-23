@@ -6,7 +6,8 @@ on:
 
 # A new push to the same branch cancels the run still going.
 concurrency:
-  group: ci-${{ github.ref }}
+  # Each commit on main has its own group: Railway deploys a commit whose tests were cancelled.
+  group: ci-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 permissions:
