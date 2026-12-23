@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::http::extract::State;
 use crate::http::handlers::connections::{save_account, AccountColumn, NewAccount};
 use crate::http::handlers::{teams::InTeam, waitlist::Reply};
-use crate::services::connectors::bluesky::PostError;
+use crate::services::connectors::{bluesky::PostError, threads::NOT_ELIGIBLE};
 use crate::services::oauth::{self, Callback};
 use crate::state::AppState;
 
@@ -57,6 +57,10 @@ pub async fn callback(
     };
     let (token, me) = match fetched.await {
         Ok(found) => found,
+        Err(PostError::Failed(why)) if why == NOT_ELIGIBLE => {
+            tracing::info!("threads connect: the profile is private or under 18");
+            return fail("threads_not_eligible");
+        }
         Err(PostError::Failed(why)) => {
             tracing::warn!(why, "threads connect failed");
             return fail("threads_failed");

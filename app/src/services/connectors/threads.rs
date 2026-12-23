@@ -120,6 +120,23 @@ fn denied(body: &Value) -> bool {
         .is_some_and(|c| c == 10 || (200..300).contains(&c))
 }
 
+/// What connecting a profile says when Threads will not let it use apps at all.
+pub const NOT_ELIGIBLE: &str = "Threads lets only public profiles of people over 18 use apps.";
+
+/// Threads' "this profile isn't eligible to use the Threads API": from 2027-03-22 it answers this
+/// for a private profile or one of a person under 18, and revokes the tokens such a profile gave.
+/// Meta announced the sentence by mail and documents no code for it (read 2026-12-23), so the
+/// words are what tells it, whatever the code. Both parts are asked for: other refusals say
+/// "eligible" about a post.
+fn not_eligible(body: &Value) -> bool {
+    let msg = body["error"]["message"]
+        .as_str()
+        .or(body["error_message"].as_str())
+        .unwrap_or_default()
+        .to_lowercase();
+    msg.contains("eligible") && msg.contains("threads api")
+}
+
 /// What a Graph refusal means for the account: `Reconnect` for a dead token, `Denied` for a
 /// missing permission, else nothing.
 pub(super) fn dead_or_denied(body: &Value) -> Option<PostError> {
@@ -243,6 +260,17 @@ impl Threads {
         let body: Value = res.json().await.unwrap_or(Value::Null);
         if status.is_success() {
             return Ok(body);
+        }
+        // While connecting, say why; later it is a token that no longer works, and connecting
+        // again tells the person the reason.
+        if not_eligible(&body) {
+            let connecting = matches!(step, "Code" | "Token" | "Profile");
+            let e = if connecting {
+                failed(NOT_ELIGIBLE)
+            } else {
+                PostError::Reconnect
+            };
+            return Err((e, false));
         }
         if let Some(refusal) = dead_or_denied(&body) {
             return Err((refusal, false));
@@ -565,6 +593,9 @@ impl Threads {
         if rate_limited(status, &body) {
             return Err(InboxError::RateLimited);
         }
+        if not_eligible(&body) {
+            return Err(InboxError::ThreadsReconnect);
+        }
         Err(match dead_or_denied(&body) {
             Some(PostError::Reconnect) => InboxError::ThreadsReconnect,
             Some(_) => InboxError::ThreadsDenied,
@@ -801,6 +832,21 @@ mod tests {
             assert_eq!(code(c), Some(PostError::Denied), "{c}");
         }
         assert_eq!(code(300), None);
+    }
+
+    #[test]
+    fn a_profile_threads_shuts_out_is_told_from_other_refusals() {
+        let says = |m: &str| not_eligible(&json!({"error": {"message": m, "code": 10}}));
+        assert!(says("This profile isn't eligible to use the Threads API."));
+        assert!(says("The profile is not eligible to use the threads api"));
+        assert!(says("Ineligible profile for the Threads API"));
+        // The sign-in calls word an error at the top level.
+        assert!(not_eligible(
+            &json!({"error_message": "Profile not eligible to use the Threads API", "code": 400})
+        ));
+        assert!(!says("This post is not eligible for a link attachment"));
+        assert!(!says("The Threads API is down"));
+        assert!(!not_eligible(&Value::Null));
     }
 
     #[test]

@@ -17004,6 +17004,9 @@ mod teams {
                     matches!(t, Some("Bearer long" | "Bearer refreshed"))
                 }
 
+                /// What Threads says of a private profile, or one of a person under 18.
+                const SHUT_OUT: &str = "The profile isn't eligible to use the Threads API.";
+
                 /// The Graph API, plus an image and a video for posts to point at.
                 async fn mock_threads() -> String {
                     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -17014,7 +17017,9 @@ mod teams {
                             && f.get("grant_type").map(String::as_str)
                                 == Some("authorization_code")
                             && f.get("code").map(String::as_str) == Some("good");
-                        if good {
+                        if f.get("code").map(String::as_str) == Some("private") {
+                            refused(10, SHUT_OUT)
+                        } else if good {
                             ok(json!({"access_token": "short", "user_id": 1789}))
                         } else {
                             refused(100, "Invalid code")
@@ -17036,7 +17041,9 @@ mod teams {
                         let good = q.get("grant_type").map(String::as_str)
                             == Some("th_refresh_token")
                             && q.get("access_token").map(String::as_str) == Some("long");
-                        if good {
+                        if q.get("access_token").map(String::as_str) == Some("shut") {
+                            refused(10, SHUT_OUT)
+                        } else if good {
                             ok(json!({"access_token": "refreshed", "expires_in": 5_184_000}))
                         } else {
                             refused(190, "expired")
@@ -17380,6 +17387,14 @@ mod teams {
                         finish(&s, &both, &q).await,
                         (None, Some("threads_failed".into()))
                     );
+                    // A private profile, or one of a person under 18.
+                    let (state, flow) = begin(&s, &cookie).await;
+                    let both = format!("{cookie}; {flow}");
+                    let q = format!("code=private&state={state}");
+                    assert_eq!(
+                        finish(&s, &both, &q).await,
+                        (None, Some("threads_not_eligible".into()))
+                    );
                     let (state, flow) = begin(&s, &cookie).await;
                     set_role(&db, user_id, "member").await;
                     let both = format!("{cookie}; {flow}");
@@ -17712,6 +17727,22 @@ mod teams {
                     let left = app::models::chrono_of(row.token_expires_at.unwrap())
                         - Utc::now().fixed_offset();
                     assert!(left > Duration::days(59), "{left}");
+                    // A profile Threads shuts out later (made private, say) needs a reconnect,
+                    // whatever code the refusal has: connecting again names the reason.
+                    assert_ne!(row.meta["reconnect"], json!(true));
+                    let shut = social_accounts::ActiveModel {
+                        id: Set(row.id),
+                        access_token: Set(cipher().encrypt(b"shut")),
+                        ..Default::default()
+                    };
+                    social_accounts::Entity::update(shut)
+                        .exec(&crate::entities::fx().await)
+                        .await
+                        .unwrap();
+                    expire_in(10).await.unwrap();
+                    threads::refresh_tokens(&state).await.unwrap();
+                    let row = threads_account(&db, &team_id).await;
+                    assert_eq!(row.meta["reconnect"], json!(true));
                 }
 
                 #[tokio::test]
