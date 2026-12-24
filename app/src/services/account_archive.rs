@@ -5,7 +5,9 @@
 //! `archive` runs inside the disconnect's transaction before the account is deleted: one JSON
 //! snapshot per table in `TABLES` (`to_jsonb` of each row). `restore` runs inside the connect's
 //! transaction when `save_account` made a new row: it puts the rows back with the new account's
-//! id, the same row ids, and `ON CONFLICT DO NOTHING`. Both are best effort and each inside a
+//! id, the same row ids, and `ON CONFLICT DO NOTHING`. A flow that was waiting comes back ended:
+//! it must not send after days away. What named the account by id outside a foreign key
+//! (`NAMED`) names the new one. Both are best effort and each inside a
 //! savepoint: a snapshot or a restore that fails (a row that points at something deleted since)
 //! leaves the disconnect or the connect as it was before this existed, and the history is gone
 //! as it was. `purge` deletes the archives past their days.
@@ -42,6 +44,27 @@ const TABLES: [(&str, &str); 9] = [
     ("automation_misses", "inbox_item_id IN ITEMS"),
 ];
 
+/// What names an account by its id with no foreign key: the table with the rows that do
+/// (`$1` the team, `$2` the account's id as text), and what points them at the new id (`$3`). An
+/// id is unique text of one length, so it is replaced as text. A post already fanned out has its
+/// targets and is left alone.
+const NAMED: [(&str, &str); 3] = [
+    (
+        "automations WHERE team_id = $1 AND conditions->'account_ids' ? $2::text",
+        "conditions = jsonb_set(conditions, '{account_ids}', \
+         replace((conditions->'account_ids')::text, $2::text, $3::text)::jsonb)",
+    ),
+    (
+        "saved_views WHERE team_id = $1 AND strpos(filters::text, $2::text) > 0",
+        "filters = replace(filters::text, $2::text, $3::text)::jsonb",
+    ),
+    (
+        "posts WHERE team_id = $1 AND NOT fanned_out \
+         AND status IN ('draft', 'scheduled', 'queued') AND account_ids ? $2::text",
+        "account_ids = replace(account_ids::text, $2::text, $3::text)::jsonb",
+    ),
+];
+
 fn stmt(sql: &str, values: impl IntoIterator<Item = crate::database::Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
@@ -54,7 +77,8 @@ fn find(table: &str, rule: &str) -> String {
 }
 
 /// Keeps `account`'s history for `KEEP_DAYS`, replacing an older snapshot of the same account.
-/// Nothing is kept for an account with no items, or for a LinkedIn one. Never fails the disconnect.
+/// Nothing is kept for an account with no items that nothing names, or for a LinkedIn one. Never
+/// fails the disconnect.
 pub async fn archive(txn: &DatabaseTransaction, account: &SocialAccount) {
     if let Err(e) = try_archive(txn, account).await {
         tracing::warn!(error = %e, account = %account.id, "account history not kept");
@@ -84,7 +108,7 @@ async fn snapshot(sp: &DatabaseTransaction, account: &SocialAccount) -> Result<(
             [account.id.into()],
         ))
         .await?;
-    if any.is_none() {
+    if any.is_none() && !named(sp, account).await? {
         return Ok(());
     }
     sp.execute_raw(stmt(
@@ -96,7 +120,8 @@ async fn snapshot(sp: &DatabaseTransaction, account: &SocialAccount) -> Result<(
         ],
     ))
     .await?;
-    let id = Uuid::now_v7();
+    // The account's own id, so a restore knows which id the automations and posts still name.
+    let id = account.id;
     sp.execute_raw(stmt(
         "INSERT INTO account_archives (id, team_id, provider, external_id, handle, expires_at) \
          VALUES ($1, $2, $3, $4, $5, now() + make_interval(days => $6))",
@@ -124,6 +149,18 @@ async fn snapshot(sp: &DatabaseTransaction, account: &SocialAccount) -> Result<(
     Ok(())
 }
 
+/// Whether anything of the team names `account` (`NAMED`).
+async fn named(sp: &DatabaseTransaction, account: &SocialAccount) -> Result<bool, DbErr> {
+    for (rows, _) in NAMED {
+        let sql = format!("SELECT 1 AS one FROM {rows} LIMIT 1");
+        let values = [account.team_id.into(), account.id.to_string().into()];
+        if sp.query_one_raw(stmt(&sql, values)).await?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Puts back the history kept for `account`, a newly made row, if the team disconnected the same
 /// account within `KEEP_DAYS`. Never fails the connect.
 pub async fn restore(txn: &DatabaseTransaction, account: &SocialAccount) {
@@ -148,6 +185,8 @@ async fn try_restore(txn: &DatabaseTransaction, account: &SocialAccount) -> Resu
         return Ok(());
     };
     let id: Uuid = found.try_get("", "id")?;
+    // Before the rows are pointed at the new account: they say which id the old one had.
+    rename(txn, id, account).await?;
     // Contacts and items first, together and with the rows pointed at the new account: with no
     // items there is no history to speak of. The rest each on their own savepoint, so one table
     // that cannot go back does not stop the others.
@@ -162,7 +201,13 @@ async fn try_restore(txn: &DatabaseTransaction, account: &SocialAccount) -> Resu
     }
     for (table, _) in &TABLES[2..] {
         let sp = txn.begin().await?;
-        match put_back(&sp, id, table).await {
+        let back = async {
+            if *table == "automation_runs" {
+                end_waiting(&sp, id).await?;
+            }
+            put_back(&sp, id, table).await
+        };
+        match back.await {
             Ok(()) => sp.commit().await?,
             Err(e) => {
                 sp.rollback().await?;
@@ -173,6 +218,63 @@ async fn try_restore(txn: &DatabaseTransaction, account: &SocialAccount) -> Resu
     txn.execute_raw(stmt(
         "DELETE FROM account_archives WHERE id = $1",
         [id.into()],
+    ))
+    .await
+    .map(|_| ())
+}
+
+/// Points what still names the old account (`NAMED`) at `account`, each on its own savepoint.
+async fn rename(
+    txn: &DatabaseTransaction,
+    archive: Uuid,
+    account: &SocialAccount,
+) -> Result<(), DbErr> {
+    // An archive from before its id was the account's has the old id in its items.
+    let old = txn
+        .query_one_raw(stmt(
+            "SELECT COALESCE((SELECT rows->0->>'social_account_id' FROM account_archive_rows \
+             WHERE archive_id = $1 AND tbl = 'inbox_items'), $1::uuid::text) AS old",
+            [archive.into()],
+        ))
+        .await?;
+    let Some(old) = old else {
+        return Ok(());
+    };
+    let old: String = old.try_get("", "old")?;
+    for (rows, set) in NAMED {
+        let Some((table, rule)) = rows.split_once(' ') else {
+            continue;
+        };
+        let sql = format!("UPDATE {table} SET {set} {rule}");
+        let values = [
+            account.team_id.into(),
+            old.clone().into(),
+            account.id.to_string().into(),
+        ];
+        let sp = txn.begin().await?;
+        match sp.execute_raw(stmt(&sql, values)).await {
+            Ok(_) => sp.commit().await?,
+            Err(e) => {
+                sp.rollback().await?;
+                tracing::warn!(error = %e, table, "the old account id is still named");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Ends the kept runs that were waiting (or taken up and not started), as switching the
+/// automation off does: their next message was for a time that has passed.
+async fn end_waiting(sp: &DatabaseTransaction, archive: Uuid) -> Result<(), DbErr> {
+    sp.execute_raw(stmt(
+        "UPDATE account_archive_rows r SET rows = COALESCE((SELECT jsonb_agg(CASE \
+           WHEN e->>'status' = 'waiting' \
+                OR (e->>'status' = 'running' AND e->>'resume_at' IS NOT NULL) \
+           THEN e || '{\"status\": \"skipped\", \"reason\": \"automation_changed\", \
+                      \"resume_at\": null}'::jsonb \
+           ELSE e END) FROM jsonb_array_elements(r.rows) e), '[]'::jsonb) \
+         WHERE r.archive_id = $1 AND r.tbl = 'automation_runs'",
+        [archive.into()],
     ))
     .await
     .map(|_| ())
