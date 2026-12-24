@@ -39,6 +39,28 @@ fn a_cast_after_an_array_placeholder_stays() {
 }
 
 #[test]
+fn a_nul_character_never_reaches_postgres() {
+    let bound = |values: Vec<Value>| {
+        let stmt = Statement::from_sql_and_values(DbBackend::Postgres, "SELECT 1", values);
+        format!("{:?}", value::prepare(stmt).unwrap().1)
+    };
+    let odd = serde_json::json!({"a\u{0}": ["b\u{0}c", 1, null]});
+    let plain = serde_json::json!({"a": ["bc", 1, null]});
+    assert_eq!(
+        bound(vec![
+            "x\u{0}y".into(),
+            odd.into(),
+            vec!["p\u{0}q".to_owned()].into()
+        ]),
+        bound(vec![
+            "xy".into(),
+            plain.into(),
+            vec!["pq".to_owned()].into()
+        ]),
+    );
+}
+
+#[test]
 fn values_convert_from_what_services_pass() {
     assert_eq!(Value::from(None::<String>), Value::String(None));
     assert_eq!(Value::from(5u64), Value::BigInt(Some(5)));

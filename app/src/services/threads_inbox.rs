@@ -76,6 +76,10 @@ const READ_BUDGET: Wait = Wait::from_secs(25);
 /// Pages one list is followed for, and the most posts whose replies one pass reads.
 const PAGES: usize = 3;
 const MAX_POSTS: usize = 40;
+/// The newest posts every pass reads first; the rest take turns, `TURN_STEP` further a pass
+/// (`in_turn`), so an account with more busy posts than one pass reads misses none of them.
+const NEWEST: usize = 10;
+const TURN_STEP: usize = 7;
 /// Items older than this when first read are stored as already automated.
 const AUTOMATE_WITHIN_HOURS: i64 = 24;
 /// After Threads rate limits an account's read, it is left alone this long.
@@ -331,7 +335,7 @@ pub async fn read(
     let mut posts: Vec<String> = Vec::new();
     let since = floor.format("%Y-%m-%d").to_string();
     let mut after: Option<String> = None;
-    'pages: for _ in 0..PAGES {
+    for _ in 0..PAGES {
         if Instant::now() >= deadline {
             break;
         }
@@ -349,9 +353,6 @@ pub async fn read(
             if let (true, true, Some(i)) = (young, p["has_replies"] == true, id(&p["id"])) {
                 posts.push(i);
             }
-            if posts.len() >= MAX_POSTS {
-                break 'pages;
-            }
         }
         after = text(&page["paging"]["cursors"], "after")
             .filter(|_| page["paging"]["next"].is_string());
@@ -359,14 +360,23 @@ pub async fn read(
             break;
         }
     }
-    // What this pass read, so the slow pass after it never reads one of them again.
-    let read: Vec<String> = posts.clone();
+    let every = if first || full {
+        FULL_EVERY_MINUTES
+    } else {
+        FAST_EVERY_MINUTES
+    };
+    let turn = Utc::now().timestamp() / (every * 60);
+    let posts = in_turn(posts, usize::try_from(turn).unwrap_or(0));
+    // What this pass read, so the slow pass after it never reads one of them again. A post it had
+    // no time for is not one of them.
+    let mut read: Vec<String> = Vec::new();
     if !denied(account, "replies_denied") {
         for post in &posts {
             if Instant::now() >= deadline {
                 tracing::warn!(account = %account.id, "threads read out of time");
                 break;
             }
+            read.push(post.clone());
             let mut all: Vec<Value> = Vec::new();
             let mut after: Option<String> = None;
             for _ in 0..PAGES {
@@ -406,6 +416,18 @@ pub async fn read(
     }
     let items = store(app, account, found, first).await?;
     Ok((items, read))
+}
+
+/// The posts one pass reads, of `posts` newest first: the `NEWEST` first, then the others from
+/// where this `turn` starts, `MAX_POSTS` in all.
+fn in_turn(mut posts: Vec<String>, turn: usize) -> Vec<String> {
+    if posts.len() > NEWEST {
+        let rest = &mut posts[NEWEST..];
+        let start = (turn % rest.len()) * TURN_STEP % rest.len();
+        rest.rotate_left(start);
+    }
+    posts.truncate(MAX_POSTS);
+    posts
 }
 
 /// The slow pass: every `OLDER_EVERY_MINUTES`, the conversations of a few posts that still hold
@@ -859,6 +881,24 @@ pub async fn above(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn every_busy_post_gets_its_turn_and_the_newest_are_always_read() {
+        let posts = |n: usize| (0..n).map(|i| i.to_string()).collect::<Vec<_>>();
+        assert_eq!(in_turn(posts(3), 5), posts(3));
+        assert_eq!(in_turn(vec![], 5), posts(0));
+        for n in [11, 24, 41, 80, 150] {
+            let mut seen = std::collections::HashSet::new();
+            for turn in 1000..1000 + n {
+                let got = in_turn(posts(n), turn);
+                assert_eq!(got.len(), n.min(MAX_POSTS));
+                assert_eq!(got[..NEWEST], posts(n)[..NEWEST]);
+                // Only the first few of the rest: a pass may run out of time there.
+                seen.extend(got.into_iter().take(NEWEST + TURN_STEP));
+            }
+            assert_eq!(seen.len(), n, "{n} posts");
+        }
+    }
 
     fn reply(id: &str, to: &str, mine: bool) -> Value {
         json!({"id": id, "text": "t", "username": if mine { "us" } else { "ann" },

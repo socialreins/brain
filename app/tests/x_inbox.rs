@@ -184,7 +184,8 @@ async fn env(scope: &str, billing: bool) -> Env {
     *mock.mentions.lock().unwrap() = json!({
         "data": [
             tweet("30", "7", "@us love this", Some(("20", "1"))),
-            tweet("29", "8", "hello @us", None),
+            // A NUL, which Postgres refuses: the round stores the mention all the same.
+            tweet("29", "8", "hello\u{0} @us", None),
             tweet("28", "1", "@us our own reply", Some(("20", "1")))],
         "includes": {"users": users()},
         "meta": {"newest_id": "30", "oldest_id": "28", "result_count": 3}});

@@ -1080,7 +1080,8 @@ reads the last 2 days of the profile's posts that have replies (`/{user}/threads
 `/{post}/conversation`) and its mentions (`/{user}/mentions`); an hourly pass reads the whole 7
 days again (gap recovery) and probes `/{user}/replies` for the permission; a new connection reads
 7 days once and stores every item as already automated, and so is anything older than a day when
-first read, so no automation answers old items. A reply to a post older than 7 days is not read. A reply is kept when it is directly under the
+first read, so no automation answers old items. A pass reads the 10 newest of those posts first and the
+others in turn, at most 40, so one it had no time for is read by a later pass. A reply to a post older than 7 days is not read. A reply is kept when it is directly under the
 post or under one of the profile's own replies (`is_reply_owned_by_me`), and the profile's own
 are skipped. Threads names an author by username only, so the username is the contact's key (a
 private profile is its own contact). `threads_read_replies` reads replies and

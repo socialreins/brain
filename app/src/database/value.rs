@@ -128,6 +128,29 @@ impl From<&[String]> for Value {
     }
 }
 
+/// Postgres keeps no NUL character in text or `jsonb`: a query that binds one fails. Somebody
+/// else's comment may hold one, and a round that stores it would fail again each time it reads
+/// it, so it is left out here, for every query.
+fn without_nul(mut text: String) -> String {
+    text.retain(|c| c != '\0');
+    text
+}
+
+/// `without_nul` of every string and key in `v`.
+fn json_without_nul(v: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value as J;
+    match v {
+        J::String(s) => J::String(without_nul(s)),
+        J::Array(list) => J::Array(list.into_iter().map(json_without_nul).collect()),
+        J::Object(map) => J::Object(
+            map.into_iter()
+                .map(|(k, v)| (without_nul(k), json_without_nul(v)))
+                .collect(),
+        ),
+        v => v,
+    }
+}
+
 impl Value {
     /// What the driver binds, and the SQL type of an array (the elements are read back as it).
     fn bound(self) -> (laravel::db::Value<'static>, Option<&'static str>) {
@@ -138,11 +161,11 @@ impl Value {
             Self::Int(v) => (L::Integer(v), None),
             Self::BigInt(v) => (L::BigInteger(v), None),
             Self::Double(v) => (L::Double(v), None),
-            Self::String(v) => (L::Text(v.map(Cow::Owned)), None),
+            Self::String(v) => (L::Text(v.map(without_nul).map(Cow::Owned)), None),
             Self::Bytes(v) => (L::Binary(v.map(Cow::Owned)), None),
             Self::Uuid(v) => (L::Uuid(v), None),
             Self::Time(v) => (L::Timestamp(v.map(timestamp_of)), None),
-            Self::Json(v) => (v.map_or(L::Json(None), L::json), None),
+            Self::Json(v) => (v.map(json_without_nul).map_or(L::Json(None), L::json), None),
             Self::Date(v) => (
                 L::Date(v.and_then(|d| {
                     laravel::time::civil::Date::new(
@@ -155,7 +178,11 @@ impl Value {
                 None,
             ),
             Self::UuidArray(v) => (v.map_or(L::Json(None), L::json), Some("uuid")),
-            Self::TextArray(v) => (v.map_or(L::Json(None), L::json), Some("text")),
+            Self::TextArray(v) => (
+                v.map(|l| l.into_iter().map(without_nul).collect::<Vec<_>>())
+                    .map_or(L::Json(None), L::json),
+                Some("text"),
+            ),
             Self::IntArray(v) => (v.map_or(L::Json(None), L::json), Some("int")),
         }
     }
