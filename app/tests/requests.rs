@@ -31811,6 +31811,7 @@ mod teams {
                     let pricing = make(json!({
                         "name": "Pricing", "trigger": "button_clicked",
                         "conditions": {"payloads": ["pricing"]},
+                        "cooldown_minutes": 0,
                         "actions": [{"type": "send_dm", "text": "From 9 a month"}],
                     }))
                     .await;
