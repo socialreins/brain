@@ -543,27 +543,32 @@ pub(crate) async fn items_json(
     Ok(rows
         .into_iter()
         .map(|i| Item {
-            moderation: matches!(i.platform.as_str(), "facebook" | "instagram" | "youtube")
-                .then(|| i.kind == "comment")
-                .filter(|comment| *comment)
-                .map(|_| {
-                    let flag = |k: &str| i.moderation[k].as_bool() == Some(true);
-                    let youtube = i.platform == "youtube";
-                    Moderation {
-                        // A YouTube comment is hidden while held for review, deleted once rejected.
-                        hidden: flag(if youtube { "held" } else { "hidden" }),
-                        liked: flag("liked"),
-                        deleted: flag(if youtube { "rejected" } else { "deleted" }),
-                        can: if youtube {
-                            crate::services::youtube_inbox::moderations(&i)
-                        } else {
-                            meta_inbox::moderations(&i)
-                        }
-                        .into_iter()
-                        .map(String::from)
-                        .collect(),
+            moderation: matches!(
+                i.platform.as_str(),
+                "facebook" | "instagram" | "youtube" | "linkedin"
+            )
+            .then(|| i.kind == "comment")
+            .filter(|comment| *comment)
+            .map(|_| {
+                let flag = |k: &str| i.moderation[k].as_bool() == Some(true);
+                let youtube = i.platform == "youtube";
+                Moderation {
+                    // A YouTube comment is hidden while held for review, deleted once rejected.
+                    hidden: flag(if youtube { "held" } else { "hidden" }),
+                    liked: flag("liked"),
+                    deleted: flag(if youtube { "rejected" } else { "deleted" }),
+                    can: if youtube {
+                        crate::services::youtube_inbox::moderations(&i)
+                    } else if i.platform == "linkedin" {
+                        crate::services::linkedin_inbox::moderations(&i)
+                    } else {
+                        meta_inbox::moderations(&i)
                     }
-                }),
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
+                }
+            }),
             video: i
                 .root_remote_id
                 .as_ref()
@@ -2675,7 +2680,8 @@ async fn item_and_account(
 
 /// Moderates a Facebook or Instagram comment on the platform: hide or show it, delete it (owners
 /// and admins only; the item becomes `done` and cannot be answered), or like it as the Page
-/// (Instagram as the account). Needs `pages_manage_engagement` (Facebook) or `instagram_manage_comments`
+/// (Instagram as the account). A comment on a LinkedIn Page's post takes a like or its removal,
+/// as the Page. Needs `pages_manage_engagement` (Facebook) or `instagram_manage_comments`
 /// and, for a like, `instagram_manage_engagement` (Instagram). Every member for the rest; at most 60 a minute per user. `200` with the item. `422` with `invalid_action`, or `not_supported` for an
 /// action the item cannot take (a Bluesky item), or a Meta refusal worded as
 /// for a reply (`meta_reconnect_required`, `meta_denied`, `meta_failed`, `rate_limited`).
@@ -2726,6 +2732,10 @@ pub async fn moderate_item(
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let done = match (meta_action, yt_action, input.reply_id) {
+        (Some(a @ (Moderate::Like | Moderate::Unlike)), _, _) if item.platform == "linkedin" => {
+            let on = a == Moderate::Like;
+            crate::services::linkedin_inbox::set_like(&app, &account, &item, on).await
+        }
         (Some(a), _, _) => meta_inbox::moderate(&app, &account, &item, a).await,
         (_, Some(a), _) => youtube_inbox::moderate(&app, &account, &item, a).await,
         (_, _, Some(reply)) => youtube_inbox::delete_reply(&app, &account, &item, reply).await,

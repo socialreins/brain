@@ -24,7 +24,8 @@
 //!
 //! LinkedIn pushes nothing on the Development tier, so a ready Page is polled: the comments of its
 //! newest posts (`POSTS`, published through SocialReins in the last `POST_DAYS` days), one call
-//! each, every `POLL_MINUTES`. The Development tier allows 100 calls a day for a member and 500
+//! each, every `POLL_MINUTES`, and the replies under at most `THREADS` comments that have new ones,
+//! one call each. The Development tier allows 100 calls a day for a member and 500
 //! for the app, so a Page reads at most `READ_CALLS` a day and writes (replies, likes) up to
 //! `DAILY_CALLS`, counted in `meta.linkedin_inbox`. A failed round waits for the next interval and
 //! is never retried.
@@ -54,6 +55,8 @@ pub const PAGE_SCOPES: [&str; 2] = ["r_organization_social_feed", "w_organizatio
 pub const POLL_MINUTES: i64 = 180;
 const POSTS: i64 = 5;
 const POST_DAYS: i64 = 14;
+/// Comments whose replies one round reads: with `POSTS` this is 80 calls a day, `READ_CALLS`.
+const THREADS: usize = 5;
 /// Calls a Page may spend a day reading, and reading plus writing (LinkedIn's per-member limit on
 /// the Development tier is 100).
 pub const READ_CALLS: i64 = 80;
@@ -218,7 +221,13 @@ pub async fn send(
         return Err(InboxError::Invalid("not_repliable"));
     };
     let (org, token) = writable(app, account).await?;
-    let parent = (org.as_str(), post, item.remote_id.as_str());
+    // LinkedIn shows one level of replies: a reply is answered under the comment it belongs to.
+    let under = item
+        .parent_remote_id
+        .as_deref()
+        .filter(|p| p.starts_with("urn:li:comment:"))
+        .unwrap_or(&item.remote_id);
+    let parent = (org.as_str(), post, under);
     app.connectors
         .linkedin
         .reply(&token, parent, text)
@@ -248,6 +257,59 @@ pub async fn like(
         .map_err(refused)
 }
 
+/// What a person may do to a comment besides answering it.
+pub fn moderations(item: &InboxItem) -> Vec<&'static str> {
+    if item.platform != "linkedin" || item.kind != "comment" {
+        return Vec::new();
+    }
+    vec![if item.moderation["liked"].as_bool() == Some(true) {
+        "unlike"
+    } else {
+        "like"
+    }]
+}
+
+/// A person's like of a comment as the Page, or the like taken back, kept on the item.
+pub async fn set_like(
+    app: &AppState,
+    account: &SocialAccount,
+    item: &InboxItem,
+    on: bool,
+) -> Result<Result<(), InboxError>, DbErr> {
+    let done = if on {
+        like(app, account, item).await
+    } else {
+        unlike(app, account, item).await
+    };
+    if let Err(e) = done {
+        return Ok(Err(e));
+    }
+    app.db
+        .execute_raw(sql(
+            "UPDATE inbox_items SET moderation = moderation || $2::jsonb WHERE id = $1",
+            vec![item.id.into(), serde_json::json!({ "liked": on }).into()],
+        ))
+        .await?;
+    Ok(Ok(()))
+}
+
+/// Takes the Page's like of a comment back, once.
+async fn unlike(
+    app: &AppState,
+    account: &SocialAccount,
+    item: &InboxItem,
+) -> Result<(), InboxError> {
+    if item.kind != "comment" {
+        return Err(InboxError::Invalid("not_supported"));
+    }
+    let (org, token) = writable(app, account).await?;
+    app.connectors
+        .linkedin
+        .unlike_comment(&token, &org, &item.remote_id)
+        .await
+        .map_err(refused)
+}
+
 fn fresh_of(post: &str, c: &Comment) -> Option<Fresh> {
     let who = c.actor.rsplit(':').next().filter(|w| !w.is_empty())?;
     Some(Fresh {
@@ -272,7 +334,54 @@ fn fresh_of(post: &str, c: &Comment) -> Option<Fresh> {
     })
 }
 
-/// Reads the comments of one Page's newest posts.
+/// Keeps what a read of `post` found: the Page's own comments, written on LinkedIn, answer the
+/// comment they are under, and the others are stored.
+async fn keep(
+    app: &AppState,
+    account: &SocialAccount,
+    (post, own): (&str, &str),
+    comments: &[Comment],
+) -> Result<(), DbErr> {
+    for c in comments.iter().filter(|c| c.actor == own) {
+        if let Some(f) = fresh_of(post, c) {
+            inbox::answered_elsewhere(&app.db, account.id, &f).await?;
+        }
+    }
+    for c in comments.iter().filter(|c| c.actor != own) {
+        let Some(mut f) = fresh_of(post, c) else {
+            continue;
+        };
+        let (words, remote) = (std::mem::take(&mut f.text), f.remote_id.clone());
+        // Stored as already automated, so the sweep never takes it.
+        inbox::store_with(&app.db, account, f, (false, true), app.billing.on()).await?;
+        keep_text(&app.db, account.id, &remote, &words).await?;
+    }
+    Ok(())
+}
+
+/// Whether LinkedIn counts more replies under a comment than the inbox holds, ours included.
+async fn has_new_replies(
+    db: &impl ConnectionTrait,
+    account: Uuid,
+    c: &Comment,
+) -> Result<bool, DbErr> {
+    if c.replies <= 0 {
+        return Ok(false);
+    }
+    let row = db
+        .query_one_raw(sql(
+            "SELECT (SELECT count(*) FROM inbox_items WHERE social_account_id = $1 \
+               AND parent_remote_id = $2) + (SELECT count(*) FROM inbox_replies r \
+               JOIN inbox_items i ON i.id = r.inbox_item_id WHERE i.social_account_id = $1 \
+               AND (i.remote_id = $2 OR i.parent_remote_id = $2)) AS n",
+            vec![account.into(), c.urn.clone().into()],
+        ))
+        .await?;
+    let held: i64 = row.map_or(Ok(0), |r| r.try_get("", "n"))?;
+    Ok(c.replies > held)
+}
+
+/// Reads the comments of one Page's newest posts, and the replies under them.
 async fn poll(app: &AppState, id: Uuid) -> Result<(), DbErr> {
     let Some(account) = SocialAccount::find(id)
         .await
@@ -300,6 +409,7 @@ async fn poll(app: &AppState, id: Uuid) -> Result<(), DbErr> {
         .iter()
         .filter_map(|r| r.try_get("", "remote_id").ok())
         .collect();
+    let mut threads = THREADS;
     for post in &posts {
         if !reserve(&app.db, id, READ_CALLS).await? {
             return Ok(());
@@ -317,20 +427,27 @@ async fn poll(app: &AppState, id: Uuid) -> Result<(), DbErr> {
                 continue;
             }
         };
-        // The account's own comments, written on LinkedIn, answer the comment they are under.
-        for c in comments.iter().filter(|c| c.actor == own) {
-            if let Some(f) = fresh_of(post, c) {
-                inbox::answered_elsewhere(&app.db, account.id, &f).await?;
-            }
-        }
-        for c in comments.iter().filter(|c| c.actor != own) {
-            let Some(mut f) = fresh_of(post, c) else {
+        keep(app, &account, (post, &own), &comments).await?;
+        // LinkedIn lists the replies to a comment only when asked by the comment's own URN.
+        for c in &comments {
+            if threads == 0 || !has_new_replies(&app.db, id, c).await? {
                 continue;
+            }
+            threads -= 1;
+            if !reserve(&app.db, id, READ_CALLS).await? {
+                return Ok(());
+            }
+            let mut replies = match app.connectors.linkedin.comments(&token, &c.urn).await {
+                Ok(r) => r,
+                Err(_) => {
+                    tracing::warn!(account = %id, "linkedin replies read failed");
+                    continue;
+                }
             };
-            let (words, remote) = (std::mem::take(&mut f.text), f.remote_id.clone());
-            // Stored as already automated, so the sweep never takes it.
-            inbox::store_with(&app.db, &account, f, (false, true), app.billing.on()).await?;
-            keep_text(&app.db, account.id, &remote, &words).await?;
+            for r in &mut replies {
+                r.parent.get_or_insert_with(|| c.urn.clone());
+            }
+            keep(app, &account, (post, &own), &replies).await?;
         }
     }
     // The text of the posts these comments sit under, once each. A failure costs the caption, not

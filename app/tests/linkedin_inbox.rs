@@ -38,6 +38,10 @@ struct Mock {
     /// (method, path, query, body)
     calls: Mutex<Vec<(String, String, String, Value)>>,
     comments: Mutex<Vec<Value>>,
+    /// The replies LinkedIn lists under a comment, asked by the comment's own URN.
+    replies: Mutex<Vec<Value>>,
+    /// Refuses every reaction with 403.
+    no_reactions: Mutex<bool>,
     /// A read of a path holding this answers 404.
     gone: Mutex<Option<String>>,
 }
@@ -76,18 +80,25 @@ async fn handler(State(m): State<Arc<Mock>>, method: Method, uri: Uri, body: Byt
         {
             StatusCode::NOT_FOUND.into_response()
         }
+        ("GET", p) if p.contains("urn%3Ali%3Acomment") && p.ends_with("/comments") => {
+            Json(json!({"elements": m.replies.lock().unwrap().clone()})).into_response()
+        }
         ("GET", p) if p.ends_with("/comments") => {
             Json(json!({"elements": m.comments.lock().unwrap().clone()})).into_response()
         }
         ("POST", p) if p.ends_with("/comments") => {
             let mut h = HeaderMap::new();
-            h.insert(
-                "x-restli-id",
-                HeaderValue::from_static("urn:li:comment:(urn:li:activity:7001,555)"),
-            );
+            // The bare id, as LinkedIn's Comments API page shows it.
+            h.insert("x-restli-id", HeaderValue::from_static("555"));
             (StatusCode::CREATED, h).into_response()
         }
+        (_, p) if p.starts_with("/rest/reactions") && *m.no_reactions.lock().unwrap() => {
+            StatusCode::FORBIDDEN.into_response()
+        }
         ("POST", "/rest/reactions") => StatusCode::CREATED.into_response(),
+        ("DELETE", p) if p.starts_with("/rest/reactions/") => {
+            StatusCode::NO_CONTENT.into_response()
+        }
         _ => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -605,4 +616,108 @@ async fn a_post_that_cannot_be_read_does_not_stop_the_others() {
         "both posts were asked"
     );
     assert_eq!(e.items().await.len(), 1, "the readable post was read");
+}
+
+fn urn(n: u32) -> String {
+    format!("urn:li:comment:(urn:li:activity:7001,{n})")
+}
+
+#[tokio::test]
+#[serial]
+async fn a_person_likes_a_comment_as_the_page_and_takes_it_back() {
+    let e = env(true, page()).await;
+    e.published().await;
+    *e.mock.comments.lock().unwrap() = vec![comment(1, "urn:li:person:ann", "hi", 5)];
+    e.tick().await;
+    let id = e.items().await[0].id;
+    let path = format!("/v1/inbox-items/{id}/moderate");
+    let shown = e.get(&format!("/v1/inbox-items/{id}")).await;
+    assert_eq!(shown["moderation"]["can"], json!(["like"]), "{shown}");
+
+    let liked = e.act_on(&path, json!({"action": "like"})).await;
+    assert_eq!(liked.status_code(), 200, "{}", liked.text());
+    let liked = liked.json::<Value>();
+    assert_eq!(liked["moderation"]["liked"], true);
+    assert_eq!(liked["moderation"]["can"], json!(["unlike"]));
+    assert_eq!(
+        e.mock.seen("POST", "/rest/reactions"),
+        vec![(
+            "/rest/reactions?actor=urn%3Ali%3Aorganization%3A99".to_owned(),
+            json!({"root": urn(1), "reactionType": "LIKE"})
+        )]
+    );
+
+    let back = e.act_on(&path, json!({"action": "unlike"})).await;
+    assert_eq!(back.status_code(), 200, "{}", back.text());
+    assert_eq!(back.json::<Value>()["moderation"]["liked"], false);
+    let gone = e.mock.seen("DELETE", "/rest/reactions/");
+    assert_eq!(gone.len(), 1);
+    assert_eq!(
+        gone[0].0,
+        "/rest/reactions/(actor:urn%3Ali%3Aorganization%3A99,\
+         entity:urn%3Ali%3Acomment%3A%28urn%3Ali%3Aactivity%3A7001%2C1%29)?"
+    );
+
+    // Nothing else is offered or sent, and a refusal leaves the item as it was.
+    let before = e.mock.count();
+    for action in ["hide", "delete", "hold"] {
+        let no = e.act_on(&path, json!({ "action": action })).await;
+        assert_eq!(no.status_code(), 422, "{action}");
+    }
+    assert_eq!(e.mock.count(), before);
+    *e.mock.no_reactions.lock().unwrap() = true;
+    let no = e.act_on(&path, json!({"action": "like"})).await;
+    assert_eq!(no.status_code(), 422, "{}", no.text());
+    assert_ne!(e.items().await[0].moderation["liked"], true);
+}
+
+#[tokio::test]
+#[serial]
+async fn the_replies_under_a_comment_are_read_once_and_ours_shows_once() {
+    let e = env(true, page()).await;
+    e.published().await;
+    let mut top = comment(1, "urn:li:person:ann", "hi", 50);
+    top["commentsSummary"] = json!({"aggregatedTotalComments": 1});
+    *e.mock.comments.lock().unwrap() = vec![top, comment(9, "urn:li:person:cat", "alone", 40)];
+    let mut nested = comment(2, "urn:li:person:bob", "me too", 30);
+    nested["parentComment"] = json!(urn(1));
+    *e.mock.replies.lock().unwrap() = vec![nested];
+    e.tick().await;
+    let items = e.items().await;
+    let bob = items.iter().find(|i| i.author_id == "bob").expect("read");
+    assert_eq!(items.len(), 3);
+    assert_eq!(bob.parent_remote_id, Some(urn(1)));
+    assert_eq!(bob.root_remote_id.as_deref(), Some(POST));
+    assert!(bob.automated_at.is_some(), "no automation takes it");
+    let asked = || {
+        e.mock
+            .seen("GET", "/rest/socialActions/urn%3Ali%3Acomment")
+            .len()
+    };
+    assert_eq!(asked(), 1, "only the comment that has replies is asked");
+    e.tick().await;
+    assert_eq!(asked(), 1, "nothing new under it");
+
+    // An answer to a reply goes under the comment it belongs to, kept by the URN the list uses.
+    let sent = linkedin_inbox::send(&e.state, &e.model().await, bob, "thanks").await;
+    assert_eq!(sent.unwrap(), urn(555));
+    let posts = e.mock.seen("POST", "/rest/socialActions/");
+    assert_eq!(posts[0].1["parentComment"], urn(1));
+    e.sql(&format!(
+        "INSERT INTO inbox_replies (id, inbox_item_id, kind, text, remote_id) \
+         VALUES (gen_random_uuid(), '{}', 'public', 'thanks', '{}')",
+        bob.id,
+        urn(555)
+    ))
+    .await;
+    let mut ours = comment(555, ORG, "thanks", 1);
+    ours["parentComment"] = json!(urn(1));
+    e.mock.replies.lock().unwrap().push(ours);
+    e.mock.comments.lock().unwrap()[0]["commentsSummary"] = json!({"aggregatedTotalComments": 3});
+    e.tick().await;
+    assert_eq!(asked(), 2);
+    let replies = e
+        .count("SELECT count(*) AS n FROM inbox_replies r JOIN inbox_items i ON i.id = r.inbox_item_id")
+        .await;
+    assert_eq!(replies, 1, "our own reply is not stored again");
 }

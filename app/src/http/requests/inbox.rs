@@ -166,7 +166,8 @@ pub struct BulkChange {
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ModerateInput {
-    /// `hide`, `unhide`, `delete`, `like` or `unlike` on Facebook and Instagram; `hold`,
+    /// `hide`, `unhide`, `delete`, `like` or `unlike` on Facebook and Instagram; `like` or
+    /// `unlike` on a LinkedIn Page's comment; `hold`,
     /// `publish`, `reject`, `ban` or `delete_reply` on YouTube. The item's `moderation.can` says
     /// which work on it.
     pub action: String,

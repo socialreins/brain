@@ -141,7 +141,7 @@ pub struct Item {
     /// Photos, videos, stickers, files and links it carries, https only, at most 10. Meta's
     /// links expire after a while; `remote_url` keeps working.
     pub attachments: Vec<inbox::Attachment>,
-    /// Facebook and Instagram comments: what was done to it from the inbox and what may still be
+    /// Facebook, Instagram, YouTube and LinkedIn comments: what was done to it from the inbox and what may still be
     /// (`POST /inbox-items/{id}/moderate`); `null` for any other item.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub moderation: Option<Moderation>,
@@ -237,16 +237,16 @@ pub struct ReplyTo {
     pub liked: bool,
 }
 
-/// What was done to a Facebook or Instagram comment from the inbox, and what may be.
+/// What was done to a comment on the network from the inbox, and what may be.
 #[derive(Serialize, ToSchema)]
 pub struct Moderation {
     pub hidden: bool,
-    /// Liked as the Page (Facebook) or as the account (Instagram).
+    /// Liked as the Page (Facebook, LinkedIn) or as the account (Instagram).
     pub liked: bool,
     /// Deleted on the platform; the item is `done` and cannot be answered.
     pub deleted: bool,
-    /// Actions that work on it now: `hide` or `unhide`, `delete`, and on Facebook `like` or
-    /// `unlike`. Deleting needs an owner or admin.
+    /// Actions that work on it now: `hide` or `unhide`, `delete`, and `like` or `unlike` (the
+    /// only ones on LinkedIn). Deleting needs an owner or admin.
     pub can: Vec<String>,
 }
 

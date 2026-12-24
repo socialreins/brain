@@ -248,6 +248,8 @@ pub struct Comment {
     pub at_ms: i64,
     /// The comment this one answers, when it is a reply.
     pub parent: Option<String>,
+    /// How many replies LinkedIn says it has (`commentsSummary`, left out when there are none).
+    pub replies: i64,
 }
 
 fn comment_of(v: &Value) -> Option<Comment> {
@@ -263,6 +265,27 @@ fn comment_of(v: &Value) -> Option<Comment> {
         text: v["message"]["text"].as_str().unwrap_or_default().to_owned(),
         at_ms: v["created"]["time"].as_i64()?,
         parent: v["parentComment"].as_str().map(str::to_owned),
+        replies: v["commentsSummary"]["aggregatedTotalComments"]
+            .as_i64()
+            .unwrap_or_default(),
+    })
+}
+
+/// The URN of a comment LinkedIn just made under `parent`: the `commentUrn` of the body, or the
+/// bare id of the `x-restli-id` header put on the parent's thread. The comments list names a
+/// comment by its URN, so a bare id would show the same reply twice.
+fn new_comment_urn(parent: &str, header: Option<&str>, body: &Value) -> Option<String> {
+    if let Some(urn) = body["commentUrn"].as_str().filter(|u| !u.is_empty()) {
+        return Some(urn.to_owned());
+    }
+    let id = header.or(body["id"].as_str()).filter(|v| !v.is_empty())?;
+    let thread = parent
+        .strip_prefix("urn:li:comment:(")
+        .and_then(|r| r.split_once(','))
+        .map(|(thread, _)| thread);
+    Some(match thread {
+        Some(t) if id.bytes().all(|b| b.is_ascii_digit()) => format!("urn:li:comment:({t},{id})"),
+        _ => id.to_owned(),
     })
 }
 
@@ -899,13 +922,14 @@ impl LinkedIn {
             .ok_or_else(|| failed("Comment: LinkedIn sent no comment id."))
     }
 
-    /// The comments on a post (`GET /rest/socialActions/{post}/comments`), replies included, as
-    /// LinkedIn lists them; one page, never retried. For a Page's post this needs
+    /// The comments on a post, or the replies to a comment (`GET /rest/socialActions/{post or
+    /// comment}/comments`), as LinkedIn lists them; one page, never retried. A post's list holds
+    /// its own comments, and `replies` says which have more under them. For a Page's post this needs
     /// `r_organization_social_feed` and an administrator's token; a member's own post cannot be
     /// read by an app at all (`r_member_social_feed` is closed). An entry that is not a comment
     /// is left out.
     pub async fn comments(&self, token: &str, post: &str) -> Result<Vec<Comment>, PostError> {
-        let Some(path) = encoded(post).map(|e| format!("socialActions/{e}/comments")) else {
+        let Some(path) = urn_segment(post).map(|e| format!("socialActions/{e}/comments")) else {
             return Err(failed("This is not a LinkedIn post id."));
         };
         let (_, body) = self
@@ -998,7 +1022,7 @@ impl LinkedIn {
 
     /// Answers `parent` (a comment URN) on `post` as `actor` (`urn:li:organization:...`): `POST
     /// /rest/socialActions/{parent}/comments` with `parentComment`, which needs
-    /// `w_organization_social_feed`. The new comment's id. Once, never retried.
+    /// `w_organization_social_feed`. The new comment's URN. Once, never retried.
     pub async fn reply(
         &self,
         token: &str,
@@ -1019,12 +1043,8 @@ impl LinkedIn {
         });
         let req = self.rest(Method::POST, &path, token).json(&body);
         let (headers, body) = self.send(req, "Reply").await?;
-        headers
-            .get("x-restli-id")
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned)
-            .or_else(|| body["id"].as_str().map(str::to_owned))
-            .filter(|v| !v.is_empty())
+        let header = headers.get("x-restli-id").and_then(|v| v.to_str().ok());
+        new_comment_urn(parent, header, &body)
             .ok_or_else(|| failed(super::in_doubt("Reply: LinkedIn sent no comment id.")))
     }
 
@@ -1044,6 +1064,22 @@ impl LinkedIn {
             .rest(Method::POST, &format!("reactions?actor={who}"), token)
             .json(&body);
         self.send(req, "Like").await.map(|_| ())
+    }
+
+    /// Takes `actor`'s like of `comment` back (`DELETE /rest/reactions/(actor:..,entity:..)`,
+    /// `w_organization_social_feed`). LinkedIn answers 204. Once, never retried.
+    pub async fn unlike_comment(
+        &self,
+        token: &str,
+        actor: &str,
+        comment: &str,
+    ) -> Result<(), PostError> {
+        let (Some(who), Some(what)) = (urn_segment(actor), urn_segment(comment)) else {
+            return Err(failed("This is not a LinkedIn comment id."));
+        };
+        let path = format!("reactions/(actor:{who},entity:{what})");
+        let req = self.rest(Method::DELETE, &path, token);
+        self.send(req, "Unlike").await.map(|_| ())
     }
 
     /// Takes a post down (`w_member_social`). LinkedIn answers 204 also for one already gone.
@@ -1075,6 +1111,24 @@ mod tests {
         assert_eq!(super::organization_id("urn:li:organization:"), None);
         assert_eq!(super::organization_id("urn:li:organization:abc"), None);
         assert_eq!(super::organization_id("urn:li:person:99"), None);
+    }
+
+    #[test]
+    fn a_new_reply_is_named_as_the_comments_list_names_it() {
+        let parent = "urn:li:comment:(urn:li:activity:6666,1)";
+        let whole = "urn:li:comment:(urn:li:activity:6666,2)";
+        let none = serde_json::Value::Null;
+        let body = serde_json::json!({"id": "2", "commentUrn": whole});
+        let urn = |h, b| super::new_comment_urn(parent, h, b);
+        assert_eq!(urn(Some("2"), &body).as_deref(), Some(whole));
+        assert_eq!(urn(Some("2"), &none).as_deref(), Some(whole));
+        assert_eq!(
+            urn(None, &serde_json::json!({"id": "2"})).as_deref(),
+            Some(whole)
+        );
+        assert_eq!(urn(Some(whole), &none).as_deref(), Some(whole));
+        assert_eq!(urn(Some(""), &none), None);
+        assert_eq!(urn(None, &none), None);
     }
 
     #[test]

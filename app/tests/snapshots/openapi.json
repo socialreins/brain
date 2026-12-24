@@ -8765,7 +8765,7 @@
         "tags": [
           "inbox"
         ],
-        "summary": "Moderates a Facebook or Instagram comment on the platform: hide or show it, delete it (owners\nand admins only; the item becomes `done` and cannot be answered), or like it as the Page\n(Instagram as the account). Needs `pages_manage_engagement` (Facebook) or `instagram_manage_comments`\nand, for a like, `instagram_manage_engagement` (Instagram). Every member for the rest; at most 60 a minute per user. `200` with the item. `422` with `invalid_action`, or `not_supported` for an\naction the item cannot take (a Bluesky item), or a Meta refusal worded as\nfor a reply (`meta_reconnect_required`, `meta_denied`, `meta_failed`, `rate_limited`).",
+        "summary": "Moderates a Facebook or Instagram comment on the platform: hide or show it, delete it (owners\nand admins only; the item becomes `done` and cannot be answered), or like it as the Page\n(Instagram as the account). A comment on a LinkedIn Page's post takes a like or its removal,\nas the Page. Needs `pages_manage_engagement` (Facebook) or `instagram_manage_comments`\nand, for a like, `instagram_manage_engagement` (Instagram). Every member for the rest; at most 60 a minute per user. `200` with the item. `422` with `invalid_action`, or `not_supported` for an\naction the item cannot take (a Bluesky item), or a Meta refusal worded as\nfor a reply (`meta_reconnect_required`, `meta_denied`, `meta_failed`, `rate_limited`).",
         "operationId": "moderate_item",
         "parameters": [
           {
@@ -27014,7 +27014,7 @@
         "properties": {
           "action": {
             "type": "string",
-            "description": "`hide`, `unhide`, `delete`, `like` or `unlike` on Facebook and Instagram; `hold`,\n`publish`, `reject`, `ban` or `delete_reply` on YouTube. The item's `moderation.can` says\nwhich work on it."
+            "description": "`hide`, `unhide`, `delete`, `like` or `unlike` on Facebook and Instagram; `like` or\n`unlike` on a LinkedIn Page's comment; `hold`,\n`publish`, `reject`, `ban` or `delete_reply` on YouTube. The item's `moderation.can` says\nwhich work on it."
           },
           "reply_id": {
             "type": [
@@ -27029,7 +27029,7 @@
       },
       "Moderation": {
         "type": "object",
-        "description": "What was done to a Facebook or Instagram comment from the inbox, and what may be.",
+        "description": "What was done to a comment on the network from the inbox, and what may be.",
         "required": [
           "hidden",
           "liked",
@@ -27042,7 +27042,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Actions that work on it now: `hide` or `unhide`, `delete`, and on Facebook `like` or\n`unlike`. Deleting needs an owner or admin."
+            "description": "Actions that work on it now: `hide` or `unhide`, `delete`, and `like` or `unlike` (the\nonly ones on LinkedIn). Deleting needs an owner or admin."
           },
           "deleted": {
             "type": "boolean",
@@ -27053,7 +27053,7 @@
           },
           "liked": {
             "type": "boolean",
-            "description": "Liked as the Page (Facebook) or as the account (Instagram)."
+            "description": "Liked as the Page (Facebook, LinkedIn) or as the account (Instagram)."
           }
         }
       },
