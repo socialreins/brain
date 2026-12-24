@@ -300,6 +300,13 @@ fn parse_dms(body: &Value) -> DmEvents {
         .into_iter()
         .flatten()
         .filter(|e| e["event_type"] == "MessageCreate")
+        // A group's conversation has an id of its own, a private one is "<person>-<person>".
+        // A group is left out: an answer to it would look private and reach everybody in it.
+        .filter(|e| {
+            e["dm_conversation_id"]
+                .as_str()
+                .is_some_and(|c| c.contains('-'))
+        })
         .filter_map(|e| {
             let sender = users
                 .iter()
@@ -555,6 +562,23 @@ mod tests {
         assert_eq!(got.items[0].conversation_id, "7-1");
         assert_eq!((got.events, got.users), (2, 1));
         assert_eq!(got.cost_micros(), 30_000);
+    }
+
+    #[test]
+    fn dm_events_of_a_group_are_left_out_and_still_billed() {
+        let got = parse_dms(&json!({
+            "data": [
+                {"id": "5", "event_type": "MessageCreate", "text": "hi all", "sender_id": "7",
+                 "dm_conversation_id": "1846987139428634624",
+                 "created_at": "2026-11-20T10:00:00.000Z"},
+                {"id": "6", "event_type": "MessageCreate", "text": "hi", "sender_id": "7",
+                 "dm_conversation_id": "7-1", "created_at": "2026-11-20T10:00:00.000Z"}
+            ],
+            "includes": {"users": [{"id": "7", "username": "ann"}]}
+        }));
+        let kept: Vec<_> = got.items.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(kept, ["6"]);
+        assert_eq!(got.events, 2);
     }
 
     #[test]

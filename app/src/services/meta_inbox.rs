@@ -572,7 +572,8 @@ pub fn reads(entry: &Value) -> Vec<Read> {
 /// What `ingest` stored, for `follow_up`.
 pub type Stored = Vec<(SocialAccount, InboxItem)>;
 
-/// Stores what a signed delivery holds for every connected account it names, in any team, and
+/// Stores what a signed delivery holds for every connected account it names, in any team whose
+/// token still works, and
 /// pushes the accounts and new items to `fresh` for `follow_up`. Unknown accounts, items already
 /// stored and the account's own comments are left out. On an error `fresh` still holds what was
 /// stored before it: a redelivery finds those items already there, so their follow-up (and
@@ -602,6 +603,13 @@ pub async fn ingest(app: &AppState, payload: &Value, fresh: &mut Stored) -> Resu
             .await
             .map_err(crate::models::db_err)?;
         for account in accounts {
+            // Meta refused this team's token (`flag_reconnect`): its person may have lost the
+            // Page, whose messages keep coming because another team connected it. They are not
+            // for this one. Connected again, it reads what it missed of the last 7 days
+            // (`backfill`).
+            if account.meta["reconnect"].as_bool() == Some(true) {
+                continue;
+            }
             for event in &found {
                 if is_ours(app, &account, event).await? {
                     // A reply the Page wrote on Facebook or Instagram: it answers its parent.
@@ -2044,9 +2052,16 @@ pub async fn refresh_team(app: &AppState, team: Uuid) -> Result<(usize, usize), 
     let claim = sql(
         "UPDATE social_accounts SET meta_synced_at = now() WHERE team_id = $1 \
          AND provider IN ('facebook', 'instagram') AND meta_synced_at IS NOT NULL \
-         AND meta_synced_at < now() - make_interval(secs => $2) \
-         AND COALESCE(meta->>'reconnect', 'false') <> 'true' RETURNING id",
-        vec![team.into(), (REFRESH_MIN_SECONDS as f64).into()],
+         AND id IN (SELECT id FROM social_accounts WHERE team_id = $1 \
+           AND provider IN ('facebook', 'instagram') \
+           AND meta_synced_at < now() - make_interval(secs => $2) \
+           AND COALESCE(meta->>'reconnect', 'false') <> 'true' \
+           ORDER BY meta_synced_at LIMIT $3 FOR UPDATE SKIP LOCKED) RETURNING id",
+        vec![
+            team.into(),
+            (REFRESH_MIN_SECONDS as f64).into(),
+            REFRESH_ACCOUNTS.into(),
+        ],
     );
     let ids: Vec<Uuid> = app
         .db
@@ -2056,11 +2071,10 @@ pub async fn refresh_team(app: &AppState, team: Uuid) -> Result<(usize, usize), 
         .filter_map(|r| r.try_get("", "id").ok())
         .collect();
     let mut reads = Vec::new();
-    for id in ids.iter().take(REFRESH_ACCOUNTS) {
+    for id in ids {
         let app = app.clone();
-        let id = *id;
         reads.push(crate::http::task::spawn(async move {
-            let _slot = SLOTS.acquire().await.ok()?;
+            let _slot = REFRESH_SLOTS.acquire().await.ok()?;
             let account = SocialAccount::find(id)
                 .await
                 .map_err(crate::models::db_err)
@@ -2087,7 +2101,10 @@ pub async fn refresh_team(app: &AppState, team: Uuid) -> Result<(usize, usize), 
 /// An account read this recently is not read again by Refresh.
 const REFRESH_MIN_SECONDS: i64 = 20;
 /// Accounts one Refresh reads at most.
-const REFRESH_ACCOUNTS: usize = 10;
+const REFRESH_ACCOUNTS: i64 = 10;
+/// Reads for Refresh at once across the process, apart from `SLOTS`: a team that keeps clicking
+/// never holds up the hourly read of the others.
+static REFRESH_SLOTS: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(BACKFILL_SLOTS));
 /// A Refresh waits this long for its reads, and answers then.
 const REFRESH_BUDGET: Wait = Wait::from_secs(40);
 

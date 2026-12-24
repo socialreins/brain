@@ -29852,6 +29852,35 @@ mod teams {
                     assert!(page.iter().all(|i| i["contact_id"] == first[0]["id"]));
                 }
 
+                /// A team whose token Meta refused may have lost the Page: what another team's
+                /// connection still brings in is not stored for it, until it connects again.
+                #[tokio::test]
+                #[serial]
+                async fn a_team_that_must_reconnect_gets_no_deliveries_of_the_page() {
+                    let (s, db, _, _) = on_meta(true).await;
+                    clean(&db).await;
+                    let (_, team_id) = owner_connected(&s, &db).await;
+                    let set = |meta: &str| {
+                        format!(
+                            "UPDATE social_accounts SET meta = {meta} \
+                             WHERE team_id = '{team_id}' AND provider = 'facebook'"
+                        )
+                    };
+                    db.execute_unprepared(&set("meta || '{\"reconnect\": true}'"))
+                        .await
+                        .unwrap();
+                    let private = page_message("101", "m_1", "777", "hello");
+                    assert_eq!(deliver(&s, &private).await.status_code(), 200);
+                    let comment = page_comment("101_9_5", "Love it", "777", now());
+                    assert_eq!(deliver(&s, &comment).await.status_code(), 200);
+                    assert!(stored(&db, &team_id).await.is_empty());
+                    db.execute_unprepared(&set("meta - 'reconnect'"))
+                        .await
+                        .unwrap();
+                    assert_eq!(deliver(&s, &private).await.status_code(), 200);
+                    assert_eq!(stored(&db, &team_id).await.len(), 1);
+                }
+
                 /// Hide, show, delete and like a comment from the inbox, on the platform and on the item.
                 #[tokio::test]
                 #[serial]

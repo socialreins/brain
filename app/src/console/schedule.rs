@@ -9,6 +9,9 @@ use crate::state::AppState;
 /// The longest wait after panics in a row.
 const BACKOFF_MAX: Duration = Duration::from_secs(300);
 
+/// Far longer than any round takes (they budget minutes for themselves).
+const MAX_ROUND: Duration = Duration::from_secs(60 * 60);
+
 /// How long to wait after the `panics`-th panic in a row: one period, doubling, up to
 /// `BACKOFF_MAX` (the next tick still waits out its own period). A round that always panics
 /// is retried slower and slower, never in a hot loop.
@@ -23,6 +26,9 @@ fn backoff(period: Duration, panics: u32) -> Duration {
 /// bounded back-off and carries on, instead of ending for good with `/health` still ok.
 /// Dropping the returned future (the runtime stopping) aborts the round with it. Rounds are
 /// not waited for beyond their own return: a round that starts longer work spawns it itself.
+///
+/// A round that runs for `MAX_ROUND` is stuck (a database host that vanished without closing its
+/// connections never answers): it is aborted, as a crash would end it, and the next one starts.
 pub(crate) async fn every<S, F, Fut>(
     name: &'static str,
     (delay, period): (Duration, Duration),
@@ -42,7 +48,11 @@ pub(crate) async fn every<S, F, Fut>(
         // A JoinSet, not `tokio::spawn`: dropping it aborts the round.
         let mut run = tokio::task::JoinSet::new();
         run.spawn(round(state.clone()));
-        match run.join_next().await {
+        let Ok(done) = tokio::time::timeout(MAX_ROUND, run.join_next()).await else {
+            tracing::error!(job = name, "background round stuck, aborted");
+            continue;
+        };
+        match done {
             Some(Err(e)) => {
                 panics = panics.saturating_add(1);
                 tracing::error!(job = name, error = %e, consecutive_panics = panics, "background round panicked");
@@ -213,6 +223,25 @@ mod tests {
         tokio::time::sleep(50 * MS).await;
         assert_eq!(dropped.load(SeqCst), 1, "the round outlived the loop");
         assert_eq!(started.load(SeqCst), 1, "a round started after the stop");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stuck_round_is_aborted_and_the_next_one_runs() {
+        let started = Arc::new(AtomicU32::new(0));
+        let job = tokio::spawn(every(
+            "test",
+            (Duration::ZERO, 60 * 1000 * MS),
+            started.clone(),
+            |started| async move {
+                started.fetch_add(1, SeqCst);
+                std::future::pending::<()>().await;
+            },
+        ));
+        tokio::time::sleep(MAX_ROUND / 2).await;
+        assert_eq!(started.load(SeqCst), 1);
+        tokio::time::sleep(MAX_ROUND).await;
+        assert_eq!(started.load(SeqCst), 2);
+        job.abort();
     }
 
     #[tokio::test]

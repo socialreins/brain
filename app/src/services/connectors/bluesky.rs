@@ -1087,7 +1087,8 @@ impl InboxError {
             Self::Invalid("reply_not_found") => "That reply is not on this comment.".into(),
             Self::Invalid("youtube_write_budget") => "This channel used the 40 replies and \
                                                      moderation calls it may make a day (each \
-                                                     costs 50 of YouTube's quota units). Try \
+                                                     costs 50 of YouTube's quota units), or \
+                                                     all channels here used theirs. Try \
                                                      again after midnight Pacific time."
                 .into(),
             Self::Invalid("rejected") => "This comment was rejected, so it takes no reply.".into(),

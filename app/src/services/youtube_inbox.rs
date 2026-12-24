@@ -51,6 +51,8 @@ use crate::services::connectors::{
 
 use crate::services::inbox::{self, Fresh};
 
+use crate::services::rate_limit;
+
 pub const DEFAULT_POLL_MINUTES: i32 = 30;
 pub const MIN_POLL_MINUTES: i32 = 10;
 pub const MAX_POLL_MINUTES: i32 = 1440;
@@ -1020,9 +1022,37 @@ fn flag(item: &InboxItem, key: &str) -> bool {
     item.moderation[key].as_bool() == Some(true)
 }
 
-/// `reserve_write` as the inbox words it.
+/// The writes of all channels together, in `rate_limit_hits`: unlike `youtube_inbox`, a
+/// disconnect does not delete it.
+pub const SHARED_WRITES: &str = "youtube:inbox:writes";
+
+/// How many writes all channels together may make in 24 hours: as many units as reads may use
+/// (`YOUTUBE_INBOX_UNITS`), and never fewer than one channel's, so a few busy channels cannot
+/// spend the Google project's quota, which every team's uploads need too.
+fn shared_writes(inbox_units: i64) -> i64 {
+    inbox_units.max(MAX_WRITE_UNITS.into()) / i64::from(WRITE_UNITS)
+}
+
+/// The hit of `shared_writes` and `reserve_write`: `false` when either is spent.
+async fn reserve_both(app: &AppState, account: Uuid) -> Result<bool, DbErr> {
+    let cap = [(
+        SHARED_WRITES.to_owned(),
+        shared_writes(app.connectors.youtube.inbox_units),
+    )];
+    let Some(hit) = rate_limit::daily_reserve(&app.db, &cap).await? else {
+        tracing::warn!("all YouTube channels together used the day's replies and moderation");
+        return Ok(false);
+    };
+    let own = reserve_write(&app.db, account).await;
+    if !matches!(own, Ok(true)) {
+        rate_limit::daily_refund(&app.db, &hit).await;
+    }
+    own
+}
+
+/// `reserve_both` as the inbox words it.
 async fn reserve(app: &AppState, account: &SocialAccount) -> Result<(), InboxError> {
-    match reserve_write(&app.db, account.id).await {
+    match reserve_both(app, account.id).await {
         Ok(true) => Ok(()),
         Ok(false) => Err(InboxError::Invalid("youtube_write_budget")),
         Err(e) => {

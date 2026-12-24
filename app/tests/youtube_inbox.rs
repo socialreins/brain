@@ -182,7 +182,8 @@ async fn env(billing: bool) -> Env {
     // Rows other runs left on would be read by this test's ticks, through this test's mock.
     db.execute_unprepared(
         "UPDATE youtube_inbox SET enabled = false, units_today = 0, write_units_today = 0; \
-         DELETE FROM youtube_videos",
+         DELETE FROM youtube_videos; \
+         DELETE FROM rate_limit_hits WHERE bucket = 'youtube:inbox:writes'",
     )
     .await
     .unwrap();
@@ -958,6 +959,42 @@ async fn a_channel_cannot_spend_more_than_its_write_budget_and_nothing_is_sent_f
             .await
             .status_code(),
         422
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn all_channels_together_cannot_spend_the_quota_uploads_need() {
+    let e = env(false).await;
+    e.read_in().await;
+    let top = e.item("UgxTHREAD1").await;
+    // One write short of what all channels may make in a day (4000 units, 50 each).
+    e.sql(
+        "INSERT INTO rate_limit_hits (bucket) \
+         SELECT 'youtube:inbox:writes' FROM generate_series(1, 79)",
+    )
+    .await;
+    // A write the channel's own budget refuses gives its place back.
+    let own = |units: i32| {
+        format!(
+            "UPDATE youtube_inbox SET write_units_today = {units} WHERE social_account_id = '{}'",
+            e.account
+        )
+    };
+    e.sql(&own(2000)).await;
+    let hold = || e.act(top, "moderate", json!({"action": "hold"}));
+    assert_eq!(hold().await.status_code(), 422);
+    e.sql(&own(0)).await;
+    hold().await.assert_status_ok();
+    // The day's places are gone, whatever this channel has left.
+    let res = e.act(top, "moderate", json!({"action": "reject"})).await;
+    assert_eq!(res.status_code(), 422);
+    assert_eq!(res.json::<Value>()["error"], "youtube_write_budget");
+    assert_eq!(
+        e.mock
+            .seen("POST", "/youtube/v3/comments/setModerationStatus")
+            .len(),
+        1
     );
 }
 
