@@ -234,9 +234,10 @@ async fn what_named_the_account_names_it_again() {
     for status in ["draft", "scheduled", "published"] {
         e.sql(&format!(
             "INSERT INTO posts (id, team_id, social_set_id, platform, body, status, account_ids, \
-             fanned_out) SELECT gen_random_uuid(), '{team}', \
+             fanned_out, scheduled_at) SELECT gen_random_uuid(), '{team}', \
              (SELECT id FROM social_sets WHERE team_id = '{team}' LIMIT 1), 'facebook', 'Hi', \
-             '{status}', '[\"{old}\"]'::jsonb, '{status}' = 'published'",
+             '{status}', '[\"{old}\"]'::jsonb, '{status}' = 'published', \
+             now() + interval '1 day'",
             team = e.team
         ))
         .await;

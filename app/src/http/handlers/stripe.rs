@@ -350,8 +350,9 @@ enum Outcome {
 
 /// Writes one subscription event. Which team: the id in the subscription's metadata, else the
 /// team already holding that subscription. A price that is no plan keeps the plan the team holds
-/// that subscription for. An event for no team, for such a price on another subscription, or older than the last one applied changes nothing. `card` is the trial's card fingerprint
-/// (read from Stripe by the caller), when checkout collected a card.
+/// that subscription for. An event for no team, for such a price on another subscription, or
+/// older than the last one applied changes nothing. `card` is the trial's card fingerprint (read
+/// from Stripe by the caller), when checkout collected a card.
 async fn apply_subscription(
     app: &AppState,
     db: &impl ConnectionTrait,
