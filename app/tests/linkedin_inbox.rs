@@ -1,6 +1,7 @@
 //! LinkedIn comments and automations against a mock LinkedIn (no real call). The capability is
 //! off until LinkedIn approves the Community Management API and a Page holds its scopes: these
-//! tests cover the states, the refusals, the poll, a reply and a like. Needs `DATABASE_URL` like
+//! tests cover the states, the refusals, the poll, and LinkedIn's rules for members' comments:
+//! nothing answers them by itself, their text goes after two days, and it is copied nowhere. Needs `DATABASE_URL` like
 //! the request tests.
 #[path = "support/entities.rs"]
 mod entities;
@@ -12,7 +13,7 @@ use app::{config::Config, connect, state::AppState};
 
 use app::services::connectors::{bluesky::InboxError, linkedin::LinkedIn};
 
-use app::database::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
+use app::database::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, TransactionTrait};
 use app::services::linkedin_inbox;
 use axum::{
     body::Bytes,
@@ -238,6 +239,20 @@ impl Env {
             .map(|r| app::models::InboxItem::from_result(r).unwrap())
             .collect()
     }
+    /// `sql` (which names its team's table `i`) for this test's team.
+    async fn count(&self, sql: &str) -> i64 {
+        let sql = format!(
+            "{sql} WHERE i.team_id = (SELECT team_id FROM social_accounts WHERE id = '{}')",
+            self.account
+        );
+        self.db
+            .query_one_raw(Statement::from_string(DbBackend::Postgres, sql))
+            .await
+            .unwrap()
+            .unwrap()
+            .try_get("", "n")
+            .unwrap()
+    }
     async fn model(&self) -> app::models::SocialAccount {
         entities::account(&self.db, self.account).await
     }
@@ -312,9 +327,14 @@ async fn a_personal_profile_and_a_page_without_scopes_are_told_apart() {
         e.account
     ))
     .await;
-    assert_eq!(status(&e.get("/v1/automations/linkedin").await), "ready");
+    // A Page that can read comments still runs no automation: LinkedIn's terms forbid it.
+    assert_eq!(
+        status(&e.get("/v1/automations/linkedin").await),
+        "linkedin_no_automations"
+    );
     let res = e.act_on("/v1/automations", body).await;
-    assert_eq!(res.status_code(), 201, "{}", res.text());
+    assert_eq!(res.status_code(), 422, "{}", res.text());
+    assert_eq!(res.json::<Value>()["error"], "linkedin_no_automations");
     // What LinkedIn never offers apps is refused with its own reasons.
     for (trigger, actions, why) in [
         (
@@ -347,24 +367,22 @@ async fn a_personal_profile_and_a_page_without_scopes_are_told_apart() {
 
 #[tokio::test]
 #[serial]
-async fn the_poll_reads_a_page_stores_history_as_automated_and_answers_new_comments() {
+async fn the_poll_stores_new_comments_and_no_automation_answers_them() {
     let e = env(true, page()).await;
     e.published().await;
     *e.mock.comments.lock().unwrap() = vec![
         comment(1, "urn:li:person:ann", "first!", 120),
         comment(2, ORG, "our own reply", 100),
     ];
-    let body = e.automation(
-        "comment_received",
-        json!([{"type": "reply_publicly", "text": "Thanks {name}!"}, {"type": "like_comment"}]),
-    );
+    // An automation for every account of the team is saved, and leaves LinkedIn alone.
+    let body = json!({"name": "Thanks", "trigger": "comment_received", "conditions": {},
+        "actions": [{"type": "reply_publicly", "text": "Thanks {name}!"}, {"type": "like_comment"}]});
     let res = e.act_on("/v1/automations", body).await;
-    assert_eq!(res.status_code(), 201);
+    assert_eq!(res.status_code(), 201, "{}", res.text());
     let id = res.json::<Value>()["id"].as_str().unwrap().to_owned();
     e.tick().await;
     let items = e.items().await;
     assert_eq!(items.len(), 1, "the Page's own comment is not stored");
-    assert!(items[0].automated_at.is_some(), "the first read is history");
     assert_eq!(items[0].root_remote_id.as_deref(), Some(POST));
     assert_eq!(items[0].author_id, "ann");
     assert_eq!(
@@ -376,46 +394,152 @@ async fn the_poll_reads_a_page_stores_history_as_automated_and_answers_new_comme
             .len(),
         1
     );
-    assert!(
-        e.mock.seen("POST", "").is_empty(),
-        "history is never answered"
-    );
-    // A comment that arrives later is answered once, in public, as the Page, and liked.
     e.mock
         .comments
         .lock()
         .unwrap()
         .push(comment(3, "urn:li:person:bob", "great post", 0));
     e.tick().await;
-    assert_eq!(e.items().await.len(), 2);
-    let sent = e.mock.seen("POST", "/rest/socialActions/");
+    let items = e.items().await;
+    assert_eq!(items.len(), 2);
+    // Waiting for a person, and marked so the sweep never hands one to an automation.
+    assert!(items
+        .iter()
+        .all(|i| i.state == "open" && i.automated_at.is_some()));
+    // Handed over all the same, it is left alone.
+    let account = e.model().await;
+    for item in &items {
+        app::services::automations::run(&e.state, &account, item)
+            .await
+            .unwrap();
+    }
+    assert!(e.mock.seen("POST", "").is_empty(), "nothing is sent");
     let runs = e.get(&format!("/v1/automations/{id}/runs")).await;
-    assert_eq!(sent.len(), 1, "{sent:?} {runs}");
-    assert!(sent[0]
-        .0
-        .contains("urn%3Ali%3Acomment%3A%28urn%3Ali%3Aactivity%3A7001%2C3%29"));
-    assert_eq!(sent[0].1["actor"], ORG);
-    assert_eq!(sent[0].1["object"], POST);
-    assert_eq!(
-        sent[0].1["parentComment"],
-        "urn:li:comment:(urn:li:activity:7001,3)"
-    );
-    assert!(sent[0].1["message"]["text"]
-        .as_str()
-        .unwrap()
-        .starts_with("Thanks "));
-    let liked = e.mock.seen("POST", "/rest/reactions");
-    assert_eq!(liked.len(), 1);
-    assert!(liked[0].0.contains("actor=urn%3Ali%3Aorganization%3A99"));
-    assert_eq!(
-        liked[0].1["root"],
-        "urn:li:comment:(urn:li:activity:7001,3)"
-    );
-    assert_eq!(liked[0].1["reactionType"], "LIKE");
+    assert!(!runs.to_string().contains("great post"), "{runs}");
+    let ran = e
+        .count("SELECT count(*) AS n FROM automation_runs r JOIN inbox_items i ON i.id = r.inbox_item_id")
+        .await;
+    assert_eq!(ran, 0);
     // Reading again within the interval does nothing.
     let before = e.mock.count();
     linkedin_inbox::tick(&e.state).await.unwrap();
     assert_eq!(e.mock.count(), before);
+}
+
+#[tokio::test]
+#[serial]
+async fn a_members_comment_loses_its_text_within_two_days_and_a_read_does_not_bring_it_back() {
+    let e = env(true, page()).await;
+    e.published().await;
+    *e.mock.comments.lock().unwrap() = vec![
+        comment(1, "urn:li:person:ann", "old words", 5),
+        comment(2, "urn:li:person:bob", "new words", 5),
+    ];
+    e.tick().await;
+    let age = |text: &str, hours: i64| {
+        format!(
+            "UPDATE inbox_items SET created_at = now() - interval '{hours} hours', ai_draft = 'about it' \
+             WHERE social_account_id = '{}' AND text = '{text}'",
+            e.account
+        )
+    };
+    e.sql(&age("old words", 47)).await;
+    e.sql(&age("new words", 40)).await;
+    linkedin_inbox::purge(&e.db).await.unwrap();
+    let texts = || async {
+        let mut t: Vec<_> = e
+            .items()
+            .await
+            .into_iter()
+            .map(|i| (i.author_id, i.text, i.ai_draft.is_some()))
+            .collect();
+        t.sort();
+        t
+    };
+    let want = vec![
+        ("ann".to_owned(), String::new(), false),
+        ("bob".to_owned(), "new words".to_owned(), true),
+    ];
+    assert_eq!(texts().await, want);
+    // The comment is still on the post, so the next read meets it again.
+    e.tick().await;
+    assert_eq!(texts().await, want);
+    // Its place on LinkedIn stays, so a person can open it there.
+    assert!(e.items().await.iter().all(|i| i.permalink.is_some()));
+}
+
+#[tokio::test]
+#[serial]
+async fn the_purge_leaves_other_networks_alone() {
+    let e = env(true, page()).await;
+    e.published().await;
+    *e.mock.comments.lock().unwrap() = vec![comment(1, "urn:li:person:ann", "words", 5)];
+    e.tick().await;
+    e.sql(&format!(
+        "UPDATE inbox_items SET platform = 'bluesky', created_at = now() - interval '90 hours' \
+         WHERE social_account_id = '{}'",
+        e.account
+    ))
+    .await;
+    linkedin_inbox::purge(&e.db).await.unwrap();
+    assert_eq!(e.items().await[0].text, "words");
+}
+
+#[tokio::test]
+#[serial]
+async fn a_members_comment_is_copied_nowhere() {
+    let e = env(true, page()).await;
+    e.published().await;
+    *e.mock.comments.lock().unwrap() = vec![comment(1, "urn:li:person:ann", "MEMBERWORDS", 5)];
+    e.tick().await;
+    let item = e.items().await.remove(0);
+    // No contact: a commenter on LinkedIn is not somebody to tag, list or write to.
+    assert_eq!(item.contact_id, None);
+    assert_eq!(e.count("SELECT count(*) AS n FROM contacts i").await, 0);
+    // Not to an AI provider, and not kept as a testimonial.
+    let path = format!("/v1/inbox-items/{}/suggestions", item.id);
+    let res = e.act_on(&path, json!({})).await;
+    assert_eq!(res.status_code(), 422, "{}", res.text());
+    assert_eq!(res.json::<Value>()["error"], "linkedin_no_ai");
+    let res = e
+        .act_on("/v1/testimonials", json!({"inbox_item_id": item.id}))
+        .await;
+    assert_eq!(res.status_code(), 422, "{}", res.text());
+    assert_eq!(res.json::<Value>()["error"], "linkedin_no_testimonial");
+    // Not in the account export.
+    let res =
+        e.s.post("/v1/account/export")
+            .add_header("origin", WEB)
+            .add_header("cookie", e.cookie.clone())
+            .await;
+    assert_eq!(res.status_code(), 200);
+    assert!(!res.text().contains("MEMBERWORDS"));
+    // Not in a mail or a Slack or Discord message.
+    let quoted =
+        e.db.query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            format!(
+                "SELECT {} AS q FROM inbox_items i WHERE i.id = '{}'",
+                app::mail::inbox_mail::QUOTED,
+                item.id
+            ),
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get::<String>("", "q")
+        .unwrap();
+    assert!(!quoted.contains("MEMBERWORDS") && !quoted.is_empty());
+    // Not in what a disconnect keeps.
+    let account = e.model().await;
+    let txn = e.db.begin().await.unwrap();
+    app::services::account_archive::archive(&txn, &account).await;
+    txn.commit().await.unwrap();
+    assert_eq!(
+        e.count("SELECT count(*) AS n FROM account_archives i")
+            .await,
+        0
+    );
 }
 
 #[tokio::test]

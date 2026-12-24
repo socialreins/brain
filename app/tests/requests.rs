@@ -18567,7 +18567,7 @@ mod teams {
                         .iter()
                         .any(|s| s == "r_organization_social_feed"));
 
-                    // The Page can run comment automations; the personal profile cannot.
+                    // LinkedIn lets no app automate: neither the Page nor the personal profile can.
                     let status = s
                         .get("/v1/automations/linkedin")
                         .add_header("cookie", cookie.as_str())
@@ -18585,8 +18585,8 @@ mod teams {
                         of(profile["id"].as_str().unwrap()),
                         "linkedin_personal_profile"
                     );
-                    assert_eq!(of(one["id"].as_str().unwrap()), "ready");
-                    assert_eq!(of(two["id"].as_str().unwrap()), "ready");
+                    assert_eq!(of(one["id"].as_str().unwrap()), "linkedin_no_automations");
+                    assert_eq!(of(two["id"].as_str().unwrap()), "linkedin_no_automations");
 
                     // Reconnecting keeps the three rows.
                     let (st, flow) = begin_scopes(&s, &cookie, pages_scope).await;
