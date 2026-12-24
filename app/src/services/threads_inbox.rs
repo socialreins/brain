@@ -757,7 +757,9 @@ fn reply_error(e: PostError) -> InboxError {
         PostError::Reconnect => InboxError::ThreadsReconnect,
         PostError::Denied => InboxError::ThreadsDenied,
         PostError::Failed(why) if why.contains(RATE_LIMITED) => InboxError::RateLimited,
-        PostError::Failed(why) if !why.contains(UNSENT) => InboxError::ThreadsUnsure(why),
+        PostError::Failed(why) if !why.contains(UNSENT) => {
+            InboxError::ThreadsUnsure(crate::services::connectors::without_doubt(&why))
+        }
         PostError::Failed(why) => InboxError::Threads(why),
     }
 }

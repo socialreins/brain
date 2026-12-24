@@ -1066,7 +1066,12 @@ pub async fn send(
     let token = token_of(app, account).await?;
     reserve(app, account).await?;
     let sent = app.connectors.youtube.reply(&token, top, text).await;
-    sent.map_err(refused)
+    sent.map_err(|e| match e {
+        PostError::Failed(why) if crate::services::connectors::reply_in_doubt(&why) => {
+            InboxError::Unsure(crate::services::connectors::without_doubt(&why))
+        }
+        e => refused(e),
+    })
 }
 
 /// What a person can do to a comment of a channel's video, besides reply.

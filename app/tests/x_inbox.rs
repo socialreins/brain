@@ -710,6 +710,20 @@ async fn replies_dms_and_actions_go_out_once_and_say_why_when_refused() {
         .await;
     assert_eq!(res.status_code(), 422);
     assert_eq!(res.json::<Value>()["error"], "dm_not_allowed");
+    // A server error says nothing about the message: it may have gone out.
+    e.mock.mode.store(6, Ordering::SeqCst);
+    let res = e
+        .post(
+            &format!("/v1/inbox-items/{dm}/reply"),
+            json!({"text": "hi"}),
+        )
+        .await;
+    assert_eq!(res.status_code(), 422);
+    let said = res.json::<Value>();
+    assert_eq!(said["error"], "send_unsure", "{said}");
+    let why = said["message"].as_str().unwrap();
+    assert!(why.contains("It may have been sent"), "{why}");
+    assert!(!why.contains("may have posted"), "said once: {why}");
 }
 
 #[tokio::test]

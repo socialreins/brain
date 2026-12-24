@@ -157,9 +157,11 @@ fn post_error(refused: Refused, step: &str) -> PostError {
             // A throttle (codes 4, 17, 32 and 613, or a `429`) refused the call outright.
             let code = body["error"]["code"].as_i64();
             let throttled = status.as_u16() == 429 || matches!(code, Some(4 | 17 | 32 | 613));
-            failed(super::unsent(
+            failed(super::answered(
                 format!("{step}: {}", reason(&body, status)),
-                throttled || super::server_trouble(step, status),
+                step,
+                status,
+                throttled,
             ))
         }
     }
@@ -206,6 +208,20 @@ fn instagram_like_denied(e: InboxError) -> InboxError {
              again under Accounts and allow it. Meta said: {said}"
         )),
         other => other,
+    }
+}
+
+/// `inbox_error` of a reply or message: one Meta answered with a server error, or that got no
+/// answer after its connection opened, may have gone out.
+fn sent_error(refused: Refused) -> InboxError {
+    let doubt = match &refused {
+        Refused::Unreachable => true,
+        Refused::NeverSent => false,
+        Refused::Graph(status, _) => status.is_server_error(),
+    };
+    match inbox_error(refused) {
+        InboxError::Meta(why) if doubt => InboxError::Unsure(why),
+        e => e,
     }
 }
 
@@ -643,7 +659,7 @@ impl Meta {
                         .await?
                 }
             };
-        id_of(&made).ok_or_else(|| failed("Post: Meta sent no id."))
+        id_of(&made).ok_or_else(|| failed(super::in_doubt("Post: Meta sent no id.")))
     }
 
     /// A Reel: start an upload session, have Meta fetch the file, wait for it, then publish.
@@ -843,11 +859,12 @@ impl Meta {
             // container is gone, so nothing was published). Mark it unsent so the target's
             // one automatic retry makes a new container and publishes it.
             Err(PostError::Failed(msg)) if msg.contains("Media ID is not available") => {
-                return Err(failed(super::unsent(msg, true)));
+                return Err(failed(super::unsent(super::without_doubt(&msg), true)));
             }
             Err(e) => return Err(e),
         };
-        let id = id_of(&made).ok_or_else(|| failed("Publish: Meta sent no id."))?;
+        let id =
+            id_of(&made).ok_or_else(|| failed(super::in_doubt("Publish: Meta sent no id.")))?;
         // Best effort: the post is up, so a failed lookup only leaves the link out. Bounded, so
         // a slow lookup cannot run past the publish timeout and lose the live post's id.
         let lookup = self.get(&id, token, &[("fields", "permalink")], "Link");
@@ -1014,6 +1031,20 @@ impl Meta {
             .map_err(inbox_error)
     }
 
+    /// Sends a reply or a message, once: `inbox_call` as a POST, worded by `sent_error`.
+    async fn inbox_send(
+        &self,
+        path: &str,
+        token: &str,
+        form: Params<'_>,
+    ) -> Result<Value, InboxError> {
+        let url = format!("{}/{}/{path}", self.graph_url, self.version);
+        let req = self.client.request(Method::POST, url);
+        self.raw(req, Some(token), Some(form), "Inbox")
+            .await
+            .map_err(sent_error)
+    }
+
     /// A read of what the inbox may have missed (`meta_inbox::backfill`): Graph's answer for
     /// `path` (a Page's posts, comments or conversations, an Instagram media's comments), or why
     /// not, worded as for a send. One page; the caller follows `paging.cursors.after`.
@@ -1057,10 +1088,8 @@ impl Meta {
             form.push(("attachment_url", url));
         }
         let path = format!("{comment}/{edge}");
-        let made = self
-            .inbox_call(Method::POST, &path, token, Some(&form))
-            .await?;
-        id_of(&made).ok_or_else(|| InboxError::Meta("Meta sent no id.".into()))
+        let made = self.inbox_send(&path, token, &form).await?;
+        id_of(&made).ok_or_else(|| InboxError::Unsure("Meta sent no id.".into()))
     }
 
     /// Moderates a comment with the Page token: hide or show it (`is_hidden` on Facebook, `hide`
@@ -1252,10 +1281,8 @@ impl Meta {
             form.push(("messaging_type", "RESPONSE"));
         }
         let path = format!("{page}/messages");
-        let made = self
-            .inbox_call(Method::POST, &path, token, Some(&form))
-            .await?;
-        text(&made["message_id"]).ok_or_else(|| InboxError::Meta("Meta sent no id.".into()))
+        let made = self.inbox_send(&path, token, &form).await?;
+        text(&made["message_id"]).ok_or_else(|| InboxError::Unsure("Meta sent no id.".into()))
     }
 
     /// Marks the conversation with `person` seen: Messenger's `sender_action=mark_seen` on

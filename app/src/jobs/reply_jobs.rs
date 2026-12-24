@@ -203,6 +203,9 @@ mod tests {
         assert_eq!((o.state, o.status), ("unsure", Some(422)));
         assert_eq!(o.error.as_deref(), Some("threads_unsure"));
         assert_eq!(o.message.as_deref(), Some("words"));
+        // So may one on any other network that answered with a server error, or not at all.
+        let o = ended(StatusCode::UNPROCESSABLE_ENTITY, "send_unsure").await;
+        assert_eq!((o.state, o.status), ("unsure", Some(422)));
         // A 5xx is unsure too, as before.
         let o = ended(StatusCode::INTERNAL_SERVER_ERROR, "internal").await;
         assert_eq!(o.state, "unsure");

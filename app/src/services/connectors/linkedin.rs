@@ -377,8 +377,8 @@ impl LinkedIn {
             _ => {}
         }
         let msg = format!("{step}: {}", reason(&body, status));
-        let sure = status.as_u16() == 429 || super::server_trouble(step, status);
-        Err((failed(super::unsent(msg, sure)), Some(status.as_u16())))
+        let msg = super::answered(msg, step, status, status.as_u16() == 429);
+        Err((failed(msg), Some(status.as_u16())))
     }
 
     /// A `/rest` call, pinned to `API_VERSION`.
@@ -651,7 +651,7 @@ impl LinkedIn {
             .and_then(|v| v.to_str().ok())
             .filter(|v| !v.is_empty())
             .map(str::to_owned)
-            .ok_or_else(|| failed("Publish: LinkedIn sent no post id."))
+            .ok_or_else(|| failed(super::in_doubt("Publish: LinkedIn sent no post id.")))
     }
 
     /// `initializeUpload` of `kind` (`images` or `videos`): the `value` object.
@@ -897,7 +897,7 @@ impl LinkedIn {
             return Err(failed("This is not a LinkedIn post id."));
         };
         let (_, body) = self
-            .send(self.rest(Method::GET, &path, token), "Post")
+            .send(self.rest(Method::GET, &path, token), "Lookup")
             .await?;
         Ok(body["commentary"].as_str().unwrap_or_default().to_owned())
     }
@@ -997,7 +997,7 @@ impl LinkedIn {
             .map(str::to_owned)
             .or_else(|| body["id"].as_str().map(str::to_owned))
             .filter(|v| !v.is_empty())
-            .ok_or_else(|| failed("Reply: LinkedIn sent no comment id."))
+            .ok_or_else(|| failed(super::in_doubt("Reply: LinkedIn sent no comment id.")))
     }
 
     /// Likes `comment` as `actor` (`POST /rest/reactions?actor=...`, `w_organization_social_feed`).

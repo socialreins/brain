@@ -300,7 +300,19 @@ fn send_error(e: CallError, step: &str) -> PostError {
             "{step}: Telegram did not answer; it may have posted, check the chat."
         )),
         CallError::Refused(r) if r.status == 429 => failed(super::unsent(limited(&r), true)),
+        CallError::Refused(r) if r.status >= 500 => match refusal(&r, step) {
+            PostError::Failed(msg) => failed(super::in_doubt(msg)),
+            e => e,
+        },
         CallError::Refused(r) => refusal(&r, step),
+    }
+}
+
+/// Whether a failed send may have gone out: no answer after the request left, or a server error.
+fn may_be_up(e: &CallError) -> bool {
+    match e {
+        CallError::NoAnswer { sure } => !sure,
+        CallError::Refused(r) => r.status >= 500,
     }
 }
 
@@ -602,9 +614,9 @@ impl Telegram {
     /// post is never left up half: the failure to report. When Telegram may have taken the text
     /// (no answer), nothing is deleted: the media and perhaps the text are up.
     async fn undo(&self, token: &str, chat_id: i64, ids: &[i64], e: CallError) -> PostError {
-        if matches!(e, CallError::NoAnswer { sure: false }) {
+        if may_be_up(&e) {
             return failed(
-                "The media is up, but Telegram did not answer for the text that follows it: \
+                "The media is up, but Telegram gave no clear answer for the text that follows it: \
                  the text may have posted, check the chat.",
             );
         }
@@ -802,19 +814,17 @@ impl Telegram {
             body["reply_parameters"] =
                 json!({ "message_id": id, "allow_sending_without_reply": true });
         }
-        let sent = self
-            .ask(token, "sendMessage", body)
-            .await
-            .map_err(inbox_error)?;
+        let sent = self.ask(token, "sendMessage", body).await.map_err(|e| {
+            if may_be_up(&e) {
+                InboxError::Unsure("Telegram gave no clear answer.".into())
+            } else {
+                inbox_error(e)
+            }
+        })?;
         sent["message_id"]
             .as_i64()
             .filter(|id| *id > 0)
-            .ok_or_else(|| {
-                InboxError::Telegram(
-                    "Telegram took the message but named none: it may be sent, check the chat."
-                        .into(),
-                )
-            })
+            .ok_or_else(|| InboxError::Unsure("Telegram took the message but named none.".into()))
     }
 
     /// Sets the bot's one reaction on a message, or takes it back with `None`

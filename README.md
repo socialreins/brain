@@ -916,8 +916,8 @@ The target's `remote_id` holds every message id the post made, comma separated, 
 chat has no public link, so it is null. A `401`, a bot that was removed from the chat and a lost
 right to post fail the target with a message that asks to connect the chat again, and flag the
 account `reconnect`. A flood limit (`429`, with Telegram's `retry_after` in the message) fails the
-target as "nothing was posted" and so gets the one automatic retry. A call Telegram never answered
-"may have posted" and is not retried. A take down deletes every message of the post
+target as "nothing was posted" and so gets the one automatic retry. A call Telegram never answered,
+or answered with a server error, "may have posted" and is not retried. A take down deletes every message of the post
 (`deleteMessage`, the newest first; one already gone counts as down). Telegram lets a bot delete a
 message only for 48 hours after it was sent: after that the take down answers
 `422 takedown_failed` with Telegram's reason and the post stays as it is. Telegram has no comment

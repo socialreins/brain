@@ -188,7 +188,12 @@ pub async fn send(
         .linkedin
         .reply(&token, parent, text)
         .await
-        .map_err(refused)
+        .map_err(|e| match e {
+            PostError::Failed(why) if crate::services::connectors::reply_in_doubt(&why) => {
+                InboxError::Unsure(crate::services::connectors::without_doubt(&why))
+            }
+            e => refused(e),
+        })
 }
 
 /// Likes a comment as the Page, once.

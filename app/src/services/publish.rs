@@ -2790,9 +2790,9 @@ struct XHold {
 }
 
 impl XHold {
-    /// A call that failed with an unknown outcome (a timeout, a cut-off: `outcome_unknown`, or a
-    /// dropped connection) may have been taken and billed by X, so it stays paid for. A 5xx
-    /// answer is not told apart from a refusal and is still given back.
+    /// A call that failed with an unknown outcome (a timeout, a cut-off, a 5xx answer:
+    /// `outcome_unknown`, or a dropped connection) may have been taken and billed by X, so it
+    /// stays paid for.
     fn failed(&mut self, msg: &str) {
         if credit_kept(msg) {
             self.sent += 1;
@@ -4029,6 +4029,10 @@ mod tests {
         let dropped = unanswered("Publish: X could not be reached.".into());
         assert!(outcome_unknown(Some(&dropped)), "{dropped}");
         assert!(!retry_safe(&dropped) && credit_kept(&dropped));
+        // Nor is a server error on that call, or a success that names no post.
+        let odd = crate::services::connectors::in_doubt("Publish: HTTP 502");
+        assert!(outcome_unknown(Some(&odd)), "{odd}");
+        assert!(!retry_safe(&odd) && credit_kept(&odd));
         // Marked, or a plain refusal: as it was.
         for msg in [
             "Upload: X could not be reached. Nothing was posted.",

@@ -866,7 +866,11 @@ pub async fn send(
             if clearly_refused(&e) {
                 give_back(app, account.team_id, held).await;
             }
-            Err(refused(e, via))
+            // As `clearly_refused`: a call that may have sent it is never "not sent".
+            Err(match e {
+                e if clearly_refused(&e) => refused(e, via),
+                e => InboxError::Unsure(crate::services::connectors::without_doubt(&e.message())),
+            })
         }
     }
 }

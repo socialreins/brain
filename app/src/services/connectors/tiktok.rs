@@ -283,9 +283,11 @@ fn refusal(status: StatusCode, body: &Value, step: &str) -> PostError {
         (_, "reached_active_user_cap") => {
             failed("TikTok's limit on accounts using SocialReins is reached for now.")
         }
-        _ => failed(super::unsent(
+        _ => failed(super::answered(
             format!("{step}: {}", reason(body, status)),
-            super::server_trouble(step, status),
+            step,
+            status,
+            false,
         )),
     }
 }
@@ -654,7 +656,7 @@ impl TikTok {
         }
         let data = answer["data"].clone();
         let Some(publish_id) = data["publish_id"].as_str().filter(|p| !p.is_empty()) else {
-            return Err(failed("Post: TikTok sent no post id."));
+            return Err(failed(super::in_doubt("Post: TikTok sent no post id.")));
         };
         self.wait(token, publish_id).await
     }

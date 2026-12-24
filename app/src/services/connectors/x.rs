@@ -222,9 +222,11 @@ fn refusal(
     if dead {
         return PostError::Reconnect;
     }
-    failed(super::unsent(
+    failed(super::answered(
         format!("{step}: {}", describe(status, headers, body)),
-        super::server_trouble(step, status),
+        step,
+        status,
+        false,
     ))
 }
 
@@ -485,7 +487,7 @@ impl X {
             .as_str()
             .and_then(plain_id)
             .map(str::to_owned)
-            .ok_or_else(|| failed("Publish: X sent no post id."))
+            .ok_or_else(|| failed(super::in_doubt("Publish: X sent no post id.")))
     }
 
     /// Sets the alt text of an uploaded image (`POST /2/media/metadata`, up to 1000 characters).

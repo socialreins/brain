@@ -274,9 +274,7 @@ impl YouTube {
             .as_str()
             .filter(|i| !i.is_empty())
             .map(str::to_owned)
-            .ok_or_else(|| {
-                failed("Reply: YouTube sent no comment id. It may have gone out, check the video.")
-            })
+            .ok_or_else(|| failed(super::super::in_doubt("Reply: YouTube sent no comment id.")))
     }
 
     /// Sets the moderation status of a comment on the channel's videos (`comments.

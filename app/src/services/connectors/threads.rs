@@ -282,10 +282,7 @@ impl Threads {
         }
         let msg = format!("{step}: {}", reason(&body, status));
         let about = super::meta::about_the_request(status, &body);
-        Err((
-            failed(super::unsent(msg, super::server_trouble(step, status))),
-            about,
-        ))
+        Err((failed(super::answered(msg, step, status, false)), about))
     }
 
     /// Swaps an authorization code for a short-lived token, then that for a 60-day one.
@@ -412,7 +409,8 @@ impl Threads {
                 "Publish",
             )
             .await?;
-        let id = id_of(&made).ok_or_else(|| failed("Publish: Threads sent no id."))?;
+        let id =
+            id_of(&made).ok_or_else(|| failed(super::in_doubt("Publish: Threads sent no id.")))?;
         // Best effort: the post is up, so a failed lookup only leaves the link out.
         let fields = [("fields", "permalink")];
         let link = self

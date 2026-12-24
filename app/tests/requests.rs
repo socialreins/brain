@@ -5073,6 +5073,13 @@ mod teams {
                 return (axum::http::StatusCode::BAD_REQUEST, Json(leak));
             }
             RECORDS.lock().unwrap().push(b.clone());
+            // Taken, and then the server fails, or it answers without saying what it made.
+            if text.contains("TOOKIT") {
+                return refused(502, "UpstreamFailure");
+            }
+            if text.contains("NAMELESS") {
+                return (axum::http::StatusCode::OK, Json(json!({})));
+            }
             let prefix = if text.contains("STICKY") {
                 "sticky"
             } else {
@@ -12424,6 +12431,33 @@ mod teams {
                     assert_eq!(p["status"], "published", "{p}");
                     assert_eq!(p["targets"][0]["retried"], true);
                     assert_eq!(p["targets"][0]["error"], Value::Null);
+                }
+
+                /// A server error, or an answer that names no post, from the call that makes the
+                /// post says nothing about it: it is not sent again, by itself or by Retry.
+                #[tokio::test]
+                #[serial]
+                async fn a_server_error_on_the_call_that_posts_is_never_sent_twice() {
+                    use app::services::publish;
+                    let (s, db, state) = on_mock().await;
+                    let (cookie, team_id, _) = owner_with_account(&s, &db).await;
+                    let set = default_set(&db, &team_id).await.to_string();
+                    for body in ["TOOKIT", "NAMELESS"] {
+                        let sent = RECORDS.lock().unwrap().len();
+                        let id =
+                            id_of(&create(&s, &cookie, input(&set, body, Some(&past()))).await);
+                        publish::tick(&state).await.unwrap();
+                        let p = get_post(&s, &cookie, &id).await;
+                        assert_eq!(p["status"], "failed", "{p}");
+                        let why = p["targets"][0]["error"].as_str().unwrap();
+                        assert!(why.contains("may have posted"), "{why}");
+                        let url = format!("/v1/posts/{id}/retry");
+                        let res = req(&s, Method::POST, &url, &cookie).await;
+                        assert_eq!(res.status_code(), 409, "{}", res.text());
+                        assert_eq!(res.json::<Value>()["error"], "outcome_unknown");
+                        publish::tick(&state).await.unwrap();
+                        assert_eq!(RECORDS.lock().unwrap().len(), sent + 1, "{body}");
+                    }
                 }
 
                 /// A Bluesky post that "may have posted" is settled by looking at the account: found

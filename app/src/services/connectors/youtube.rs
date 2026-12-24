@@ -206,9 +206,11 @@ fn refusal(status: StatusCode, body: &Value, step: &str) -> PostError {
         (_, "uploadLimitExceeded") => {
             failed("This channel reached YouTube's limit on uploads for now. Try again later.")
         }
-        _ => failed(super::unsent(
+        _ => failed(super::answered(
             format!("{step}: {}", reason(body, status)),
-            super::server_trouble(step, status),
+            step,
+            status,
+            false,
         )),
     }
 }

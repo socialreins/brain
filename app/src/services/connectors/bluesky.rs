@@ -544,9 +544,15 @@ impl Bluesky {
                 "Bluesky is rate limiting this account.".into(),
                 true,
             ))),
+            // `createRecord` may have made the post before the server failed.
+            _ if status.is_server_error() && method == "com.atproto.repo.createRecord" => {
+                Err(failed(crate::services::connectors::in_doubt(format!(
+                    "Bluesky refused it ({code})."
+                ))))
+            }
             _ => Err(failed(crate::services::connectors::unsent(
                 format!("Bluesky refused it ({code})."),
-                // A file is not a post; `createRecord` may have made one.
+                // A file is not a post.
                 status.is_server_error() && method == "com.atproto.repo.uploadBlob",
             ))),
         }
@@ -659,7 +665,9 @@ impl Bluesky {
             (Some(uri), Some(cid)) if post_key(uri).is_some() => {
                 Ok((uri.to_owned(), cid.to_owned()))
             }
-            _ => Err(failed("Bluesky did not return the post's id.")),
+            _ => Err(failed(crate::services::connectors::in_doubt(
+                "Bluesky did not return the post's id.",
+            ))),
         }
     }
 
@@ -832,9 +840,11 @@ const INBOX_BUDGET: Duration = Duration::from_secs(20);
 pub const THREADS_UNSURE: &str = "threads_unsure";
 /// The same of a Mastodon reply.
 pub const MASTODON_UNSURE: &str = "mastodon_unsure";
+/// The same of a reply or message on any other network.
+pub const SEND_UNSURE: &str = "send_unsure";
 
 /// Error codes whose send may have gone out: a reply job that ends with one is `unsure`.
-pub const MAY_HAVE_SENT: &[&str] = &[THREADS_UNSURE, MASTODON_UNSURE];
+pub const MAY_HAVE_SENT: &[&str] = &[THREADS_UNSURE, MASTODON_UNSURE, SEND_UNSURE];
 
 /// Why an inbox call failed. `code` is stored on automation runs and sent to the API.
 #[derive(Debug, PartialEq, Eq)]
@@ -889,6 +899,9 @@ pub enum InboxError {
     Mastodon(String),
     /// The Mastodon server gave no clear answer to a reply, so it may be up; the scrubbed reason.
     MastodonUnsure(String),
+    /// Bluesky, Meta, X, YouTube, LinkedIn or Telegram gave no clear answer to a reply or a
+    /// message (a server error, no id, or a call cut off), so it may be up; the scrubbed reason.
+    Unsure(String),
     /// YouTube refused the channel's token or a permission is missing: connect the channel again.
     YouTubeReconnect,
     /// YouTube refused the call, or could not be reached; what to tell a person.
@@ -931,6 +944,7 @@ impl InboxError {
             Self::MastodonDenied => "mastodon_permission_missing",
             Self::Mastodon(_) => "mastodon_failed",
             Self::MastodonUnsure(_) => MASTODON_UNSURE,
+            Self::Unsure(_) => SEND_UNSURE,
             Self::YouTubeReconnect => "youtube_reconnect_required",
             Self::YouTube(_) => "youtube_failed",
             Self::LinkedInReconnect => "linkedin_reconnect_required",
@@ -1127,6 +1141,10 @@ impl InboxError {
                 "Mastodon did not take it: {why} It may have been posted: check Mastodon before \
                  trying again."
             ),
+            Self::Unsure(why) => format!(
+                "{}. It may have been sent: check the conversation before trying again.",
+                why.trim_end_matches('.')
+            ),
             Self::YouTubeReconnect => "YouTube refused the channel's token or a permission is \
                                        missing. Connect the channel again under Accounts."
                 .into(),
@@ -1141,6 +1159,17 @@ impl InboxError {
                 .into(),
             Self::Telegram(why) => why.clone(),
         }
+    }
+}
+
+/// What a reply or message that failed says: a server error, or a call that got no answer, may
+/// have sent it.
+fn sent_error(e: InboxError) -> InboxError {
+    match e {
+        InboxError::Unreachable | InboxError::Refused { status: 500.., .. } => {
+            InboxError::Unsure("Bluesky gave no clear answer.".into())
+        }
+        e => e,
     }
 }
 
@@ -1939,9 +1968,12 @@ impl Bluesky {
         }
         let body =
             serde_json::json!({ "repo": c.did, "collection": POST_COLLECTION, "record": record });
+        // Signed in first: a sign-in that fails sent nothing, so only the send itself is in doubt.
+        self.live(c, false).await?;
         let made = self
             .xrpc(c, "com.atproto.repo.createRecord", &[], Some(&body))
-            .await?;
+            .await
+            .map_err(sent_error)?;
         let uri = made["uri"].as_str().filter(|u| post_key(u).is_some());
         Ok(uri.unwrap_or_default().to_owned())
     }
@@ -1987,6 +2019,7 @@ impl Bluesky {
             message["facets"] = facets.into();
         }
         let body = serde_json::json!({ "convoId": convo, "message": message });
+        self.live(c, false).await?;
         let sent = self
             .xrpc(c, "chat.bsky.convo.sendMessage", &[], Some(&body))
             .await
@@ -1996,7 +2029,7 @@ impl Bluesky {
                 }
                 // The chat service answers 400 when the recipient's settings refuse the sender.
                 InboxError::Refused { status: 400, .. } => InboxError::DmNotAllowed,
-                e => e,
+                e => sent_error(e),
             })?;
         Ok(sent["id"].as_str().unwrap_or_default().to_owned())
     }

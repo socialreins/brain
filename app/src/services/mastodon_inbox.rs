@@ -595,7 +595,9 @@ pub async fn send(
     m.reply(host, &token, to, &words, &key)
         .await
         .map_err(|e| match e {
-            PostError::Failed(why) if !why.contains(UNSENT) => InboxError::MastodonUnsure(why),
+            PostError::Failed(why) if !why.contains(UNSENT) => {
+                InboxError::MastodonUnsure(crate::services::connectors::without_doubt(&why))
+            }
             e => inbox_error(e),
         })
 }

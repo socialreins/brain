@@ -167,9 +167,11 @@ fn refusal(status: StatusCode, body: &Value, step: &str) -> PostError {
                 .into(),
             true,
         )),
-        _ => failed(super::unsent(
+        _ => failed(super::answered(
             format!("{step}: {msg}"),
-            super::server_trouble(step, status),
+            step,
+            status,
+            false,
         )),
     }
 }
@@ -437,7 +439,7 @@ impl Pinterest {
         let made = self.send(req, "Post").await?;
         match made["id"].as_str().filter(|i| !i.is_empty()) {
             Some(id) => Ok(id.to_owned()),
-            None => Err(failed("Post: Pinterest sent no pin id.")),
+            None => Err(failed(super::in_doubt("Post: Pinterest sent no pin id."))),
         }
     }
 

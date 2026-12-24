@@ -305,6 +305,49 @@ pub fn server_trouble(step: &str, status: reqwest::StatusCode) -> bool {
     status.is_server_error() && PREPARING.contains(&step)
 }
 
+/// Steps that make the post or the reply itself: the platform may hold it whatever it answers.
+const CREATING: [&str; 4] = ["Photo", "Post", "Publish", "Reply"];
+
+/// Ends a failure of the call that makes the post when the platform's answer does not say
+/// whether it did: a server error, or a success that names no post. It holds one of
+/// `publish::MAY_HAVE_POSTED`, so a retry leaves it alone and `unknown_outcome` looks for it.
+pub const IN_DOUBT: &str = "It may have posted, check the account.";
+
+/// `msg`, marked `IN_DOUBT`.
+pub fn in_doubt(msg: impl Into<String>) -> String {
+    let msg = msg.into();
+    let stop = if msg.ends_with(['.', '!', '?']) {
+        ""
+    } else {
+        "."
+    };
+    format!("{msg}{stop} {IN_DOUBT}")
+}
+
+/// `msg` without the `IN_DOUBT` mark, for a caller that says it in its own words.
+pub fn without_doubt(msg: &str) -> String {
+    msg.replace(&format!(" {IN_DOUBT}"), "")
+}
+
+/// What a call the platform answered with an error `status` fails with: `UNSENT` when it was
+/// `refused` outright (a rate limit) or only prepared the post (`server_trouble`), `IN_DOUBT`
+/// for a server error on the call that makes the post, else `msg` as it is.
+pub fn answered(msg: String, step: &str, status: reqwest::StatusCode, refused: bool) -> String {
+    if refused || server_trouble(step, status) {
+        unsent(msg, true)
+    } else if status.is_server_error() && CREATING.contains(&step) {
+        in_doubt(msg)
+    } else {
+        msg
+    }
+}
+
+/// Whether a failed reply may have gone out all the same: the platform answered with a server
+/// error or no id (`IN_DOUBT`), or the call was cut off after its connection opened.
+pub fn reply_in_doubt(why: &str) -> bool {
+    !why.contains(UNSENT) && (why.contains(IN_DOUBT) || why.ends_with("could not be reached."))
+}
+
 /// A request that failed before its connection opened sent nothing.
 pub fn never_sent(e: &reqwest::Error) -> bool {
     e.is_connect()
@@ -364,6 +407,27 @@ pub(crate) mod tests {
         assert!(!server_trouble("Publish", status(503)));
         assert!(!server_trouble("Post", status(500)));
         assert!(!server_trouble("Photo", status(500)));
+        // The same rule as words: prepared only, may be up, and a plain refusal.
+        let said = |step: &str, code: u16| answered("Why".into(), step, status(code), false);
+        assert_eq!(said("Upload", 502), "Why. Nothing was posted.");
+        for step in CREATING {
+            assert_eq!(said(step, 502), format!("Why. {IN_DOUBT}"));
+            assert_eq!(said(step, 400), "Why");
+        }
+        assert_eq!(said("Delete", 502), "Why");
+        assert_eq!(
+            answered("Limited.".into(), "Post", status(429), true),
+            "Limited. Nothing was posted."
+        );
+        let doubt = in_doubt("Post: HTTP 502");
+        assert!(crate::services::publish::outcome_unknown(Some(&doubt)));
+        assert_eq!(without_doubt(&doubt), "Post: HTTP 502.");
+        assert!(reply_in_doubt(&doubt));
+        assert!(reply_in_doubt("Reply: LinkedIn could not be reached."));
+        assert!(!reply_in_doubt(
+            "Reply: LinkedIn could not be reached. Nothing was posted."
+        ));
+        assert!(!reply_in_doubt("Reply: the comment is gone."));
     }
 
     /// Whether a publish that failed with `e` is sent again by itself.
