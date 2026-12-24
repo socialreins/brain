@@ -1905,7 +1905,8 @@ pub const LATE: &str = "Not posted: it was due at";
 /// picks it up as left behind, as before. A `rejected` post is left alone: it is not going out and its series ends, as it
 /// did before this. Posts in `running` (this process is publishing them, maybe waiting for a
 /// slot) are left alone too. A post with a repeat rule yields its next copy here
-/// (`repeat::spawn`), so a late post never ends its series. Returns the posts.
+/// (`repeat::spawn`), so a late post never ends its series. A draft has no approval, so what it
+/// had is cleared: scheduling it again asks anew. Returns the posts.
 ///
 /// The posts are locked first, and only then are their targets looked at, in a new statement:
 /// `claim_target` takes the same lock before it starts a target, so a target that started
@@ -1964,6 +1965,14 @@ pub async fn draft_late(db: &DatabaseConnection, running: &[Uuid]) -> Result<Vec
     ))
     .await?;
     crate::services::repeat::spawn(&txn, &late, None).await?;
+    // Only after `spawn`: a copy takes its source's approval, and one without any would go out.
+    txn.execute_raw(sql(
+        "UPDATE posts SET approval = NULL, approval_note = NULL, approval_by = NULL, \
+         approval_at = NULL WHERE id = ANY($1)",
+        vec![late.clone().into()],
+    ))
+    .await?;
+    crate::mail::post_mail::request_over(&txn, &late).await?;
     for id in &late {
         crate::mail::post_mail::queue(&txn, *id, crate::mail::post_mail::Kind::Late).await?;
         crate::services::post_events::note(&txn, *id, None, "late_to_draft", None).await;

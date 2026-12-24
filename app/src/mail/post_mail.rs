@@ -9,8 +9,9 @@
 //!
 //! Approvals mail through the same notices: a member's save that waits for approval tells the
 //! team's owners and admins (`queue_awaiting`), and a decision tells the post's author
-//! (`queue_decision`). One row per post and kind, so saving again while it still waits, or
-//! deciding again, sends nothing new.
+//! (`queue_decision`). One row per post and kind, made new each round: saving again while it
+//! still waits, or deciding again, sends nothing new, but a request after a decision, or a
+//! decision after a new request, is mailed again.
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
 use uuid::Uuid;
 
@@ -91,12 +92,19 @@ pub async fn queue(db: &impl ConnectionTrait, post: Uuid, kind: Kind) -> Result<
 }
 
 /// Queues the notice that `post` waits for an owner or admin's approval, in the caller's
-/// transaction. One per post: a save of the same post while it still waits sends nothing new.
+/// transaction. One per round: a save of the same post while it still waits sends nothing new,
+/// one after a decision asks again.
 pub async fn queue_awaiting(db: &impl ConnectionTrait, post: Uuid) -> Result<(), DbErr> {
     let stmt = sql(
-        "INSERT INTO post_notices (post_id, team_id, kind) \
-         SELECT id, team_id, $2 FROM posts WHERE id = $1 AND approval = 'pending' \
-         ON CONFLICT (post_id, kind) DO NOTHING",
+        // `clock_timestamp()`, read under the post's row lock, so requests and decisions sort in
+        // the order they were made.
+        "INSERT INTO post_notices (post_id, team_id, kind, created_at) \
+         SELECT id, team_id, $2, clock_timestamp() FROM posts \
+         WHERE id = $1 AND approval = 'pending' \
+         ON CONFLICT (post_id, kind) DO UPDATE SET created_at = EXCLUDED.created_at, \
+           sent_at = NULL, tries = 0, retry_at = NULL \
+         WHERE EXISTS (SELECT 1 FROM post_notices d WHERE d.post_id = post_notices.post_id \
+           AND d.kind IN ('approved', 'rejected') AND d.created_at >= post_notices.created_at)",
         vec![post.into(), Kind::Awaiting.as_str().into()],
     );
     db.execute_raw(stmt).await?;
@@ -104,9 +112,19 @@ pub async fn queue_awaiting(db: &impl ConnectionTrait, post: Uuid) -> Result<(),
     Ok(())
 }
 
+/// Ends the approval request of each of `posts` without a decision to mail (a manager's own save
+/// approved it, or it went back to draft late), so the next request is mailed again.
+pub async fn request_over(db: &impl ConnectionTrait, posts: &[Uuid]) -> Result<(), DbErr> {
+    let stmt = sql(
+        "DELETE FROM post_notices WHERE post_id = ANY($1) AND kind = $2",
+        vec![posts.to_vec().into(), Kind::Awaiting.as_str().into()],
+    );
+    db.execute_raw(stmt).await.map(|_| ())
+}
+
 /// Queues the notice of a decision (`approve`, else changes requested), with the note and who
-/// decided, in the caller's transaction. One per post and decision: deciding again sends
-/// nothing new.
+/// decided, in the caller's transaction. One per round and decision: deciding again sends
+/// nothing new until the post was sent for approval again.
 pub async fn queue_decision(
     db: &impl ConnectionTrait,
     post: Uuid,
@@ -120,9 +138,13 @@ pub async fn queue_decision(
         Kind::Rejected
     };
     let stmt = sql(
-        "INSERT INTO post_notices (post_id, team_id, kind, note, decided_by) \
-         SELECT id, team_id, $2, $3, $4 FROM posts WHERE id = $1 \
-         ON CONFLICT (post_id, kind) DO NOTHING",
+        "INSERT INTO post_notices (post_id, team_id, kind, note, decided_by, created_at) \
+         SELECT id, team_id, $2, $3, $4, clock_timestamp() FROM posts WHERE id = $1 \
+         ON CONFLICT (post_id, kind) DO UPDATE SET created_at = EXCLUDED.created_at, \
+           sent_at = NULL, tries = 0, retry_at = NULL, note = EXCLUDED.note, \
+           decided_by = EXCLUDED.decided_by \
+         WHERE EXISTS (SELECT 1 FROM post_notices a WHERE a.post_id = post_notices.post_id \
+           AND a.kind = 'awaiting_approval' AND a.created_at > post_notices.created_at)",
         vec![
             post.into(),
             kind.as_str().into(),

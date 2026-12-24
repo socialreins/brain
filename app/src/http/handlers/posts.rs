@@ -1955,6 +1955,8 @@ pub async fn update_post(app: &AppState, a: &Actor, id: Uuid, mut input: PostInp
         // An edit that leaves it waiting for approval tells the owners and admins once.
         if approval == Some("pending") {
             crate::mail::post_mail::queue_awaiting(&txn, id).await?;
+        } else if found.approval.as_deref() == Some("pending") {
+            crate::mail::post_mail::request_over(&txn, &[id]).await?;
         }
         // A post moved to another set leaves the lists tied to its old set.
         let leave = Statement::from_sql_and_values(
@@ -2104,40 +2106,56 @@ pub async fn set_repeat(app: &AppState, a: &Actor, id: Uuid, rule: Option<Repeat
         if rule.is_some() && found.platform == "tiktok" {
             return Ok(reply(unprocessable, "repeat_not_supported"));
         }
-        // The post and the other scheduled posts of its group: one edit, by this actor.
+        // The post and the other scheduled posts of its group: one edit, by this actor. A
+        // rejected post stays rejected, and clearing a rule asks and approves nothing.
         let (approval, approval_by, approval_at) = approval_for(a, true);
-        let txn = app.db.begin().await?;
-        library::lock(&txn, "repeats", a.team.id).await?;
-        let done = txn
-            .execute_raw(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                format!(
-                    "UPDATE posts SET repeat = $1, approval = $2, approval_note = NULL, \
-                     approval_by = $3, approval_at = $4, updated_at = $5 \
-                     WHERE (id = $6 OR group_id = $7) AND team_id = $8 \
-                     AND social_set_id IN (SELECT id FROM social_sets WHERE deleted_at IS NULL) \
-                     AND status = 'scheduled' AND ($9::uuid IS NULL OR social_set_id = $9){}",
-                    if rule.is_some() {
-                        " AND platform <> 'tiktok'"
-                    } else {
-                        ""
-                    }
-                ),
-                [
-                    rule.map(|r| r.stored()).into(),
+        let ruled = rule.is_some();
+        let mut values: Vec<crate::database::Value> = vec![
+            Utc::now().fixed_offset().into(),
+            id.into(),
+            found.group_id.into(),
+            a.team.id.into(),
+            scope_of(a),
+        ];
+        let (change, only) = match rule {
+            Some(rule) => {
+                values.extend([
+                    rule.stored().into(),
                     approval.into(),
                     approval_by.into(),
                     approval_at.into(),
-                    Utc::now().fixed_offset().into(),
-                    id.into(),
-                    found.group_id.into(),
-                    a.team.id.into(),
-                    scope_of(a),
-                ],
+                ]);
+                (
+                    "repeat = $6, \
+                     approval = CASE WHEN approval = 'rejected' THEN approval ELSE $7 END, \
+                     approval_note = CASE WHEN approval = 'rejected' THEN approval_note END, \
+                     approval_by = CASE WHEN approval = 'rejected' THEN approval_by ELSE $8 END, \
+                     approval_at = CASE WHEN approval = 'rejected' THEN approval_at ELSE $9 END",
+                    " AND platform <> 'tiktok'",
+                )
+            }
+            None => ("repeat = NULL", ""),
+        };
+        let txn = app.db.begin().await?;
+        library::lock(&txn, "repeats", a.team.id).await?;
+        let changed = txn
+            .query_all_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                format!(
+                    "UPDATE posts SET {change}, updated_at = $1 \
+                     WHERE (id = $2 OR group_id = $3) AND team_id = $4 \
+                     AND social_set_id IN (SELECT id FROM social_sets WHERE deleted_at IS NULL) \
+                     AND status = 'scheduled' AND ($5::uuid IS NULL OR social_set_id = $5){only} \
+                     RETURNING id"
+                ),
+                values,
             ))
-            .await?;
-        // Zero: a tick took the post meanwhile.
-        if done.rows_affected() == 0 {
+            .await?
+            .iter()
+            .map(|r| r.try_get("", "id"))
+            .collect::<Result<Vec<Uuid>, DbErr>>()?;
+        // None: a tick took the post meanwhile.
+        if changed.is_empty() {
             return Ok(reply(StatusCode::CONFLICT, "not_scheduled"));
         }
         let repeating: i64 = txn
@@ -2155,6 +2173,14 @@ pub async fn set_repeat(app: &AppState, a: &Actor, id: Uuid, rule: Option<Repeat
         if repeating > MAX_REPEATS {
             return Ok(reply(unprocessable, "too_many_repeats"));
         }
+        // As a save does: ask for the posts that wait now, or end the request this one answered.
+        if ruled && approval == Some("pending") {
+            for post in changed {
+                crate::mail::post_mail::queue_awaiting(&txn, post).await?;
+            }
+        } else if ruled {
+            crate::mail::post_mail::request_over(&txn, &changed).await?;
+        }
         txn.commit().await?;
         match find(&app.db, a, id).await? {
             Some(p) => Ok(Json(one_json(&app.db, a, p).await?).into_response()),
@@ -2166,21 +2192,21 @@ pub async fn set_repeat(app: &AppState, a: &Actor, id: Uuid, rule: Option<Repeat
         .unwrap_or_else(|e: DbErr| internal(e, "post repeat"))
 }
 
-/// Makes a `scheduled` post repeat: when it is taken to publish (by the scheduler or publish
-/// now), the next copy is scheduled `interval` days, weeks or months later (a month keeps the
-/// day of the month and the time in UTC, or uses the month's last day; a time already past is
-/// skipped), carrying the rule with `remaining` one lower, and this post's rule is cleared. A
-/// post with `remaining: 1` yields its last copy, which has no rule, so `remaining: N` makes N
-/// copies in all. No copy is made once the next time is after `until`. The copy has the post's
-/// set, platform, content and `approval`, is in no list and has no public page; copies of one
-/// group share a new `group_id`.
+/// Makes a `scheduled` post repeat: when it is taken to publish (by the scheduler or publish now),
+/// the next copy is scheduled `interval` days, weeks or months later (a month keeps the day of the
+/// month, or uses the month's last day; every step keeps the time of day in the set's queue time
+/// zone, UTC without one; a time already past is skipped), carrying the rule with `remaining` one
+/// lower, and this post's rule is cleared. A post with `remaining: 1` yields its last copy, which
+/// has no rule, so `remaining: N` makes N copies in all. No copy is made once the next time is
+/// after `until`. The copy has the post's set, platform, content and `approval`, is in no list and
+/// has no public page; copies of one group share a new `group_id`.
 ///
-/// The rule is set on every other `scheduled` post of the post's group too. Any member may set
-/// it; it counts as an edit, so a member's puts the posts back to `approval: "pending"` while
-/// the team requires approval. `409 not_scheduled` for a post that is not `scheduled`, `422
-/// repeat_not_supported` for a TikTok post (TikTok needs a person to confirm every post), `422
-/// {"error":"invalid_repeat","field"}` for a value out of range, `422 too_many_repeats` over 200
-/// posts with a rule per team.
+/// The rule is set on every other `scheduled` post of the post's group too. Any member may set it;
+/// it counts as an edit, so a member's puts the posts back to `approval: "pending"` while the team
+/// requires approval, but a `rejected` post stays rejected. `409 not_scheduled` for a post that is
+/// not `scheduled`, `422 repeat_not_supported` for a TikTok post (TikTok needs a person to confirm
+/// every post), `422 {"error":"invalid_repeat","field"}` for a value out of range, `422
+/// too_many_repeats` over 200 posts with a rule per team.
 #[utoipa::path(put, path = "/posts/{id}/repeat", tag = "posts",
     security(("session" = []), ("api_token" = [])), request_body = Repeat,
     params(("id" = String, Path, description = ID_PARAM), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
@@ -2197,7 +2223,7 @@ pub async fn put_repeat(
 }
 
 /// Clears the repeat rule of a `scheduled` post and of the other `scheduled` posts of its
-/// group; an edit like setting one. `409 not_scheduled` for any other post.
+/// group. Their `approval` stays as it is. `409 not_scheduled` for any other post.
 #[utoipa::path(delete, path = "/posts/{id}/repeat", tag = "posts",
     security(("session" = []), ("api_token" = [])),
     params(("id" = String, Path, description = ID_PARAM), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
@@ -2739,9 +2765,9 @@ async fn decide_group(
 
 /// Approves a `scheduled` post that is `pending`, `rejected` or already `approved`, with an
 /// optional `{"note"}` (trimmed, at most 500 characters, else `422 invalid_note`); it goes out
-/// on the next tick, even when its time has passed. Owners and admins only (`403 forbidden`); an
-/// API token acts as an admin, with `approval_by` null. Any other post is `409
-/// not_awaiting_approval`.
+/// on the next tick, even when its time has passed by up to an hour (a later one has gone back to
+/// `draft`). Owners and admins only (`403 forbidden`); an API token acts as an admin, with
+/// `approval_by` null. Any other post is `409 not_awaiting_approval`.
 #[utoipa::path(post, path = "/posts/{id}/approve", tag = "posts",
     security(("session" = []), ("api_token" = [])), request_body(content = Option<Decision>),
     params(("id" = String, Path, description = ID_PARAM), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),

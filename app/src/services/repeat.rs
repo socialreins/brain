@@ -254,7 +254,21 @@ async fn copy(
     };
     let made = copy.insert_on(txn).await?;
     // The series keeps its labels: the copy is made by the scheduler, not by a person's edit.
-    crate::http::handlers::labels::copy(txn, from, made.id).await
+    crate::http::handlers::labels::copy(txn, from, made.id).await?;
+    // The copy waits for approval like its source: ask for it too, while the team requires it.
+    if made.approval.as_deref() == Some("pending") {
+        let required = txn
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT 1 FROM teams WHERE id = $1 AND require_approval",
+                [made.team_id.into()],
+            ))
+            .await?;
+        if required.is_some() {
+            post_mail::queue_awaiting(txn, made.id).await?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

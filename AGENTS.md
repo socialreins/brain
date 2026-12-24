@@ -316,8 +316,9 @@ cargo run -p socialreins-brain
   10 a team a day (`rate_limit::daily_reserve`). Post approvals use the same notices: a member's
   save into `pending` queues `awaiting_approval` for the team's owners and admins (not its
   author), and a decision queues `approved` or `rejected` (with its note and who decided it) for
-  the author, never the decider. One row per post and kind, so another save while it still
-  waits, or deciding again, sends nothing new.
+  the author, never the decider. One row per post and kind, made new each round: another save
+  while it still waits, or deciding again, sends nothing new, but a request after a decision (or
+  after `request_over`: a manager's save, or a late post back in draft) is mailed again.
 - `app/src/services/post_events.rs`: a post's real timeline (`post_events`), written where the publisher
   already acts: `target_claimed` and `attempt_started` (with its number) when a target is
   claimed, `published` (with the platform's id), `failed` (with the error), `retry_scheduled`

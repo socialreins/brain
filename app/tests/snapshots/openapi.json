@@ -13423,7 +13423,7 @@
         "tags": [
           "posts"
         ],
-        "summary": "Approves a `scheduled` post that is `pending`, `rejected` or already `approved`, with an\noptional `{\"note\"}` (trimmed, at most 500 characters, else `422 invalid_note`); it goes out\non the next tick, even when its time has passed. Owners and admins only (`403 forbidden`); an\nAPI token acts as an admin, with `approval_by` null. Any other post is `409\nnot_awaiting_approval`.",
+        "summary": "Approves a `scheduled` post that is `pending`, `rejected` or already `approved`, with an\noptional `{\"note\"}` (trimmed, at most 500 characters, else `422 invalid_note`); it goes out\non the next tick, even when its time has passed by up to an hour (a later one has gone back to\n`draft`). Owners and admins only (`403 forbidden`); an API token acts as an admin, with\n`approval_by` null. Any other post is `409 not_awaiting_approval`.",
         "operationId": "approve",
         "parameters": [
           {
@@ -14141,8 +14141,8 @@
         "tags": [
           "posts"
         ],
-        "summary": "Makes a `scheduled` post repeat: when it is taken to publish (by the scheduler or publish\nnow), the next copy is scheduled `interval` days, weeks or months later (a month keeps the\nday of the month and the time in UTC, or uses the month's last day; a time already past is\nskipped), carrying the rule with `remaining` one lower, and this post's rule is cleared. A\npost with `remaining: 1` yields its last copy, which has no rule, so `remaining: N` makes N\ncopies in all. No copy is made once the next time is after `until`. The copy has the post's\nset, platform, content and `approval`, is in no list and has no public page; copies of one\ngroup share a new `group_id`.",
-        "description": "The rule is set on every other `scheduled` post of the post's group too. Any member may set\nit; it counts as an edit, so a member's puts the posts back to `approval: \"pending\"` while\nthe team requires approval. `409 not_scheduled` for a post that is not `scheduled`, `422\nrepeat_not_supported` for a TikTok post (TikTok needs a person to confirm every post), `422\n{\"error\":\"invalid_repeat\",\"field\"}` for a value out of range, `422 too_many_repeats` over 200\nposts with a rule per team.",
+        "summary": "Makes a `scheduled` post repeat: when it is taken to publish (by the scheduler or publish now),\nthe next copy is scheduled `interval` days, weeks or months later (a month keeps the day of the\nmonth, or uses the month's last day; every step keeps the time of day in the set's queue time\nzone, UTC without one; a time already past is skipped), carrying the rule with `remaining` one\nlower, and this post's rule is cleared. A post with `remaining: 1` yields its last copy, which\nhas no rule, so `remaining: N` makes N copies in all. No copy is made once the next time is\nafter `until`. The copy has the post's set, platform, content and `approval`, is in no list and\nhas no public page; copies of one group share a new `group_id`.",
+        "description": "The rule is set on every other `scheduled` post of the post's group too. Any member may set it;\nit counts as an edit, so a member's puts the posts back to `approval: \"pending\"` while the team\nrequires approval, but a `rejected` post stays rejected. `409 not_scheduled` for a post that is\nnot `scheduled`, `422 repeat_not_supported` for a TikTok post (TikTok needs a person to confirm\nevery post), `422 {\"error\":\"invalid_repeat\",\"field\"}` for a value out of range, `422\ntoo_many_repeats` over 200 posts with a rule per team.",
         "operationId": "put_repeat",
         "parameters": [
           {
@@ -14246,7 +14246,7 @@
         "tags": [
           "posts"
         ],
-        "summary": "Clears the repeat rule of a `scheduled` post and of the other `scheduled` posts of its\ngroup; an edit like setting one. `409 not_scheduled` for any other post.",
+        "summary": "Clears the repeat rule of a `scheduled` post and of the other `scheduled` posts of its\ngroup. Their `approval` stays as it is. `409 not_scheduled` for any other post.",
         "operationId": "delete_repeat",
         "parameters": [
           {
