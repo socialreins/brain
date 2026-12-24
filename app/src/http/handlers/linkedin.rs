@@ -1,4 +1,8 @@
-//! Connect a LinkedIn profile through the shared OAuth flow (`oauth.rs`):
+//! Connect LinkedIn profiles and Company Pages, each through an app of its own (`linkedin::App`).
+//! `GET /connections/linkedin-pages/redirect` and `GET /connect/linkedin-pages/callback` add every
+//! Page the member administers as a `linkedin` account with `meta.organization`.
+//!
+//! A profile connects through the shared OAuth flow (`oauth.rs`):
 //! `GET /connections/linkedin/redirect`, then `GET /connect/linkedin/callback` (path registered
 //! with LinkedIn, fixed) swaps the code for a token (about 60 days), reads the member's OpenID
 //! profile and saves it as a `linkedin` account in that team's default set. A refresh token, which
@@ -15,20 +19,51 @@ use crate::http::handlers::connections::{save_account, AccountColumn, NewAccount
 use crate::http::handlers::{teams::InTeam, waitlist::Reply};
 use crate::services::connectors::{
     bluesky::PostError,
-    linkedin::{Page, Token},
+    linkedin::{App, Page, Token},
 };
 use crate::services::oauth::{self, Callback};
 use crate::state::AppState;
 
 const PROVIDER: &str = "linkedin";
+/// The name of the Pages connect: its paths, its state and where it lands. The accounts it makes are
+/// `PROVIDER`'s, told apart by `meta.organization`.
+const PAGES: &str = "linkedin-pages";
 /// Advisory lock key held by the instance refreshing tokens.
 const REFRESH_LOCK: i64 = 0x004c_4b44_5245_4652;
 
+fn flow_of(which: App) -> &'static str {
+    match which {
+        App::Profile => PROVIDER,
+        App::Pages => PAGES,
+    }
+}
+
+/// What a connect again replaces on an account that is there: it keeps the row and takes the new
+/// token and profile.
+const REFRESHED: [AccountColumn; 6] = [
+    AccountColumn::DisplayName,
+    AccountColumn::AvatarUrl,
+    AccountColumn::AccessToken,
+    AccountColumn::TokenExpiresAt,
+    AccountColumn::Meta,
+    AccountColumn::UpdatedAt,
+];
+
 /// `GET /connections/linkedin/redirect`: owners and admins of the current team only.
 pub async fn start(State(app): State<AppState>, t: Result<InTeam, Reply>) -> Response {
-    let how = (PROVIDER, app.connectors.linkedin.configured());
+    start_as(app, t, App::Profile).await
+}
+
+/// `GET /connections/linkedin-pages/redirect`: the same through the app for Company Pages.
+pub async fn start_pages(State(app): State<AppState>, t: Result<InTeam, Reply>) -> Response {
+    start_as(app, t, App::Pages).await
+}
+
+async fn start_as(app: AppState, t: Result<InTeam, Reply>, which: App) -> Response {
+    let linkedin = &app.connectors.linkedin;
+    let how = (flow_of(which), linkedin.configured(which));
     oauth::start(&app, t, how, |uri, state| {
-        app.connectors.linkedin.authorize_url(uri, state)
+        linkedin.authorize_url(which, uri, state)
     })
     .await
 }
@@ -62,20 +97,6 @@ fn page_meta(app: &AppState, token: &Token, page: &Page) -> serde_json::Value {
     meta
 }
 
-/// The scopes in LinkedIn's token answer. Empty when LinkedIn named none.
-fn scopes_of(token: &Token) -> Vec<String> {
-    token
-        .scope
-        .as_deref()
-        .map(|s| {
-            s.split([' ', ','])
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 /// `GET /connect/linkedin/callback`: LinkedIn sends the browser here with `code` and `state`, or
 /// with `error` when the user said no.
 pub async fn callback(
@@ -83,7 +104,7 @@ pub async fn callback(
     headers: HeaderMap,
     Query(q): Query<Callback>,
 ) -> Response {
-    let how = (PROVIDER, app.connectors.linkedin.configured());
+    let how = (PROVIDER, app.connectors.linkedin.configured(App::Profile));
     let (team_id, user_id, code) = match oauth::finish(&app, &headers, q, how).await {
         Ok(found) => found,
         Err(landing) => return *landing,
@@ -99,7 +120,7 @@ pub async fn callback(
         let token = app
             .connectors
             .linkedin
-            .exchange(&code, &oauth::redirect_uri(&app, PROVIDER))
+            .exchange(App::Profile, &code, &oauth::redirect_uri(&app, PROVIDER))
             .await?;
         let me = app.connectors.linkedin.me(&token.access_token).await?;
         Ok::<_, PostError>((token, me))
@@ -118,8 +139,6 @@ pub async fn callback(
     let now = Utc::now().fixed_offset();
     let new_id = Uuid::now_v7();
     let name = me.name.filter(|n| !n.trim().is_empty());
-    let sealed = app.cipher.encrypt(token.access_token.as_bytes());
-    let expires_at = Some(now + Duration::seconds(token.expires_in));
     let row = NewAccount {
         id: new_id,
         team_id,
@@ -128,81 +147,83 @@ pub async fn callback(
         handle: None,
         display_name: name,
         avatar_url: me.picture,
-        access_token: sealed.clone(),
-        token_expires_at: expires_at,
+        access_token: app.cipher.encrypt(token.access_token.as_bytes()),
+        token_expires_at: Some(now + Duration::seconds(token.expires_in)),
         meta: meta_of(&app, &token),
         dm_access: false,
         created_by: Some(user_id),
     };
-    // A reconnect keeps the row and takes the new token and profile.
-    let refresh = [
-        AccountColumn::DisplayName,
-        AccountColumn::AvatarUrl,
-        AccountColumn::AccessToken,
-        AccountColumn::TokenExpiresAt,
-        AccountColumn::Meta,
-        AccountColumn::UpdatedAt,
-    ];
-    if let Err(e) = save_account(&app, (team_id, new_id), row, refresh).await {
+    if let Err(e) = save_account(&app, (team_id, new_id), row, REFRESHED).await {
         if crate::services::billing::is_account_limit(&e) {
             return fail("plan_limit");
         }
         tracing::error!(error = %e, "linkedin account save failed");
         return fail("internal");
     }
-    // Once LinkedIn approved the Community Management API, the same sign-in also adds every
-    // Company Page the member administers as its own account. A reconnect keeps each existing
-    // Page's row. A Page the token cannot list leaves the profile connected.
-    if app.connectors.linkedin.community_api()
-        && scopes_of(&token)
-            .iter()
-            .any(|s| s == "rw_organization_admin")
-    {
-        let mut limited = false;
-        match app
-            .connectors
-            .linkedin
-            .administered_pages(&token.access_token)
-            .await
-        {
-            Ok(pages) => {
-                for page in pages {
-                    let page_id = Uuid::now_v7();
-                    let row = NewAccount {
-                        id: page_id,
-                        team_id,
-                        provider: PROVIDER.into(),
-                        external_id: page.urn.clone(),
-                        handle: None,
-                        display_name: Some(page.label()),
-                        avatar_url: None,
-                        access_token: sealed.clone(),
-                        token_expires_at: expires_at,
-                        meta: page_meta(&app, &token, &page),
-                        dm_access: false,
-                        created_by: Some(user_id),
-                    };
-                    if let Err(e) = save_account(&app, (team_id, page_id), row, refresh).await {
-                        if crate::services::billing::is_account_limit(&e) {
-                            limited = true;
-                            break;
-                        }
-                        tracing::error!(error = %e, "linkedin page account save failed");
-                    }
-                }
-            }
-            Err(PostError::Failed(why)) => {
-                tracing::warn!(why, "linkedin pages read failed");
-            }
-            Err(PostError::Reconnect | PostError::Denied) => {
-                tracing::warn!("linkedin refused the pages read");
-            }
+    oauth::landed(&app, PROVIDER, &[("connected", PROVIDER)])
+}
+
+/// `GET /connect/linkedin-pages/callback`: adds every Page the member administers as an account of
+/// its own. The app has no `openid`, so nothing is read or kept about who signed in.
+pub async fn callback_pages(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<Callback>,
+) -> Response {
+    let how = (PAGES, app.connectors.linkedin.configured(App::Pages));
+    let (team_id, user_id, code) = match oauth::finish(&app, &headers, q, how).await {
+        Ok(found) => found,
+        Err(landing) => return *landing,
+    };
+    let fail = |code| oauth::landed(&app, PAGES, &[("connect_error", code), ("provider", PAGES)]);
+    let fetched = async {
+        let linkedin = &app.connectors.linkedin;
+        let uri = oauth::redirect_uri(&app, PAGES);
+        let token = linkedin.exchange(App::Pages, &code, &uri).await?;
+        let pages = linkedin.administered_pages(&token.access_token).await?;
+        Ok::<_, PostError>((token, pages))
+    };
+    let (token, pages) = match fetched.await {
+        Ok(found) => found,
+        Err(e) => {
+            let why = match e {
+                PostError::Failed(why) => why,
+                _ => "refused".to_owned(),
+            };
+            tracing::warn!(why, "linkedin pages connect failed");
+            return fail("linkedin_failed");
         }
-        if limited {
-            return fail("plan_limit");
+    };
+    if pages.is_empty() {
+        return fail("linkedin_no_pages");
+    }
+    let expires_at = Utc::now().fixed_offset() + Duration::seconds(token.expires_in);
+    let sealed = app.cipher.encrypt(token.access_token.as_bytes());
+    for page in pages {
+        let id = Uuid::now_v7();
+        let row = NewAccount {
+            id,
+            team_id,
+            provider: PROVIDER.into(),
+            external_id: page.urn.clone(),
+            handle: None,
+            display_name: Some(page.label()),
+            avatar_url: None,
+            access_token: sealed.clone(),
+            token_expires_at: Some(expires_at),
+            meta: page_meta(&app, &token, &page),
+            dm_access: false,
+            created_by: Some(user_id),
+        };
+        if let Err(e) = save_account(&app, (team_id, id), row, REFRESHED).await {
+            if crate::services::billing::is_account_limit(&e) {
+                return fail("plan_limit");
+            }
+            tracing::error!(error = %e, "linkedin page account save failed");
+            return fail("internal");
         }
     }
-    oauth::landed(&app, PROVIDER, &[("connected", PROVIDER)])
+    oauth::landed(&app, PAGES, &[("connected", PAGES)])
 }
 
 /// Renews every LinkedIn token with 14 days or less left (or already expired) for accounts that
@@ -227,7 +248,8 @@ pub async fn refresh_tokens(app: &AppState) -> Result<u64, DbErr> {
     }
     let stmt = Statement::from_sql_and_values(
         DbBackend::Postgres,
-        "SELECT id, access_token, meta->>'refresh_token' AS refresh FROM social_accounts \
+        "SELECT id, access_token, meta->>'refresh_token' AS refresh, \
+         meta->>'organization' IS NOT NULL AS page FROM social_accounts \
          WHERE provider = $1 AND meta->>'refresh_token' IS NOT NULL \
          AND token_expires_at <= now() + interval '14 days'",
         [PROVIDER.into()],
@@ -252,7 +274,12 @@ pub async fn refresh_tokens(app: &AppState) -> Result<u64, DbErr> {
             tracing::warn!(account = %id, "linkedin refresh token unreadable");
             continue;
         };
-        let token = match app.connectors.linkedin.refresh(&old).await {
+        // A token is renewed by the app it was made with.
+        let which = match row.try_get("", "page")? {
+            true => App::Pages,
+            false => App::Profile,
+        };
+        let token = match app.connectors.linkedin.refresh(which, &old).await {
             Ok(t) => t,
             Err(PostError::Failed(why)) => {
                 tracing::warn!(account = %id, why, "linkedin token refresh failed");

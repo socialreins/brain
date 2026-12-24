@@ -5668,6 +5668,7 @@ mod teams {
                     "meta",
                     "threads",
                     "linkedin",
+                    "linkedin-pages",
                     "x",
                     "tiktok",
                     "youtube",
@@ -5678,7 +5679,7 @@ mod teams {
             );
             assert_eq!(body[0]["configured"], true);
             // Mastodon registers itself on each server: always on.
-            assert_eq!(body[8]["configured"], true);
+            assert_eq!(body[9]["configured"], true);
             // The web origin check on a state-changing route.
             let res = s
                 .post("/v1/connections/bluesky")
@@ -18059,7 +18060,26 @@ mod teams {
                     let token = |Form(f): Form<HashMap<String, String>>| async move {
                         let get = |k: &str| f.get(k).map(String::as_str).unwrap_or_default();
                         let app = get("client_id") == "lapp" && get("client_secret") == "lsecret";
+                        let pages = get("client_id") == "papp" && get("client_secret") == "psecret";
                         let code = (get("grant_type"), get("code"), get("refresh_token"));
+                        // The Pages app's own codes and refresh token: neither app takes the other's.
+                        if pages {
+                            return match code {
+                                ("authorization_code", "pages", _) => ok(json!({
+                                    "access_token": "lin", "expires_in": 5_184_000,
+                                    "refresh_token": "prefresh",
+                                    "scope": "rw_organization_admin,r_organization_social_feed,\
+                                              w_organization_social_feed,w_organization_social"})),
+                                ("authorization_code", "none", _) => ok(json!({
+                                    "access_token": "nopages", "expires_in": 5_184_000})),
+                                ("refresh_token", _, "prefresh") => ok(json!({
+                                    "access_token": "lrefreshed", "expires_in": 5_184_000})),
+                                _ => (
+                                    StatusCode::BAD_REQUEST,
+                                    Json(json!({"error": "invalid_request"})),
+                                ),
+                            };
+                        }
                         match (app, code) {
                             (true, ("authorization_code", "good", _)) => {
                                 ok(json!({"access_token": "lin", "expires_in": 5_184_000}))
@@ -18223,6 +18243,11 @@ mod teams {
                         StatusCode::NO_CONTENT.into_response()
                     };
                     let acls = |h: HeaderMap| async move {
+                        if h.get("authorization")
+                            .is_some_and(|v| v == "Bearer nopages")
+                        {
+                            return ok(json!({"elements": [], "paging": {"start": 0, "count": 0}}));
+                        }
                         if !rest_ok(&h) {
                             return expired();
                         }
@@ -18323,6 +18348,8 @@ mod teams {
                     l.api_url = base.clone();
                     l.poll_every = std::time::Duration::ZERO;
                     l.community_api = approved;
+                    l.pages_app_cell()
+                        .set(Some(("papp".to_owned(), "psecret".to_owned())));
                     config.linkedin = l;
                     let disk = object_store::local::LocalFileSystem::new_with_prefix(media_dir())
                         .unwrap()
@@ -18334,14 +18361,15 @@ mod teams {
                     (TestServer::new(app), db, state, base)
                 }
 
-                /// Starts a connect: (state, `sr_linkedin=...`), asking for `scope`.
-                async fn begin_scopes(
+                /// Starts the connect `flow` (`linkedin` or `linkedin-pages`): (state,
+                /// `sr_<flow>=...`), as the app `client` asking for `scope`.
+                async fn begin_as(
                     s: &TestServer,
                     cookie: &str,
-                    scope: &str,
+                    (flow, client, scope): (&str, &str, &str),
                 ) -> (String, String) {
                     let res = s
-                        .get("/connections/linkedin/redirect")
+                        .get(&format!("/connections/{flow}/redirect"))
                         .add_header("cookie", cookie)
                         .await;
                     let (to, q) = location(&res);
@@ -18349,28 +18377,51 @@ mod teams {
                         to.starts_with("https://www.linkedin.com/oauth/v2/authorization?"),
                         "{to}"
                     );
-                    assert_eq!(q["client_id"], "lapp");
+                    assert_eq!(q["client_id"], client);
                     assert_eq!(q["response_type"], "code");
                     assert_eq!(
                         q["redirect_uri"],
-                        "http://localhost:8080/connect/linkedin/callback"
+                        format!("http://localhost:8080/connect/{flow}/callback")
                     );
                     assert_eq!(q["scope"], scope);
                     let set = res
                         .iter_headers_by_name("set-cookie")
                         .map(|v| v.to_str().unwrap().to_owned())
-                        .find(|c| c.starts_with("sr_linkedin="))
+                        .find(|c| c.starts_with(&format!("sr_{flow}=")))
                         .unwrap();
-                    assert!(set.contains("HttpOnly") && set.contains("Path=/connect/linkedin"));
+                    assert!(
+                        set.contains("HttpOnly") && set.contains(&format!("Path=/connect/{flow};"))
+                    );
                     (
                         q["state"].clone(),
                         set.split(';').next().unwrap().to_owned(),
                     )
                 }
 
-                /// Starts a connect asking for the profile scopes only.
+                /// Starts the connect of a profile.
                 async fn begin(s: &TestServer, cookie: &str) -> (String, String) {
-                    begin_scopes(s, cookie, "openid profile email w_member_social").await
+                    let ask = ("linkedin", "lapp", "openid profile email w_member_social");
+                    begin_as(s, cookie, ask).await
+                }
+
+                /// Connects Pages with `code`: where it lands, as `finish`.
+                async fn connect_pages(
+                    s: &TestServer,
+                    cookie: &str,
+                    code: &str,
+                ) -> (Option<String>, Option<String>) {
+                    let scope = "rw_organization_admin r_organization_social_feed \
+                        w_organization_social_feed w_organization_social";
+                    let (state, flow) =
+                        begin_as(s, cookie, ("linkedin-pages", "papp", scope)).await;
+                    let both = format!("{cookie}; {flow}");
+                    finish_as(
+                        s,
+                        "linkedin-pages",
+                        &both,
+                        &format!("code={code}&state={state}"),
+                    )
+                    .await
                 }
 
                 /// LinkedIn's redirect back: where it lands, as `(connected, connect_error)`.
@@ -18379,8 +18430,17 @@ mod teams {
                     cookies: &str,
                     query: &str,
                 ) -> (Option<String>, Option<String>) {
+                    finish_as(s, "linkedin", cookies, query).await
+                }
+
+                async fn finish_as(
+                    s: &TestServer,
+                    flow: &str,
+                    cookies: &str,
+                    query: &str,
+                ) -> (Option<String>, Option<String>) {
                     let res = s
-                        .get(&format!("/connect/linkedin/callback?{query}"))
+                        .get(&format!("/connect/{flow}/callback?{query}"))
                         .add_header("cookie", cookies)
                         .await;
                     let (to, q) = location(&res);
@@ -18389,7 +18449,7 @@ mod teams {
                         "{to}"
                     );
                     if q.contains_key("connect_error") {
-                        assert_eq!(q["provider"], "linkedin");
+                        assert_eq!(q["provider"], flow);
                     }
                     (q.get("connected").cloned(), q.get("connect_error").cloned())
                 }
@@ -18504,26 +18564,23 @@ mod teams {
                     assert_eq!(again[0]["id"], a["id"]);
                 }
 
-                /// With the Community Management API approved, the same connect asks for the
-                /// Page scopes and adds every Company Page the member administers. The Pages
-                /// hold the comment permissions and publish as the Page; a reconnect keeps rows.
+                /// Company Pages connect through the app LinkedIn approved for them, which adds every
+                /// Page the member administers and no profile. The Pages hold the comment permissions,
+                /// publish as the Page and are renewed by that app; a reconnect keeps rows.
                 #[tokio::test]
                 #[serial]
-                async fn an_approved_connect_adds_the_administrated_pages_and_posts_as_them() {
+                async fn the_pages_app_adds_the_administrated_pages_and_posts_as_them() {
                     let (s, db, state, _) = on_linkedin_as(true, true).await;
                     let (_, cookie, _) = user(&s, &db).await;
                     let team_id = current(&s, &cookie).await["id"]
                         .as_str()
                         .unwrap()
                         .to_owned();
-                    let pages_scope = "openid profile email w_member_social rw_organization_admin \
-                        r_organization_social_feed w_organization_social_feed w_organization_social \
-                        r_member_postAnalytics";
-                    let (st, flow) = begin_scopes(&s, &cookie, pages_scope).await;
-                    let both = format!("{cookie}; {flow}");
+                    // The approval changes nothing for the app that connects profiles.
+                    connect_with(&s, &cookie, "good").await;
                     assert_eq!(
-                        finish(&s, &both, &format!("code=pages&state={st}")).await,
-                        (Some("linkedin".into()), None)
+                        connect_pages(&s, &cookie, "pages").await,
+                        (Some("linkedin-pages".into()), None)
                     );
                     let listed = list(&s, &cookie).await;
                     assert_eq!(listed.len(), 3, "{listed:?}");
@@ -18589,11 +18646,9 @@ mod teams {
                     assert_eq!(of(two["id"].as_str().unwrap()), "linkedin_no_automations");
 
                     // Reconnecting keeps the three rows.
-                    let (st, flow) = begin_scopes(&s, &cookie, pages_scope).await;
-                    let both = format!("{cookie}; {flow}");
                     assert_eq!(
-                        finish(&s, &both, &format!("code=pages&state={st}")).await,
-                        (Some("linkedin".into()), None)
+                        connect_pages(&s, &cookie, "pages").await,
+                        (Some("linkedin-pages".into()), None)
                     );
                     let again = list(&s, &cookie).await;
                     assert_eq!(again.len(), 3);
@@ -18619,11 +18674,36 @@ mod teams {
                     let said = COMMENTS.lock().unwrap()[comments].1.clone();
                     assert_eq!(said["actor"], "urn:li:organization:99");
                     assert_eq!(said["message"]["text"], "Page sources");
-                    drop(db);
+
+                    // Near its end, the Page's token is renewed, which only the Pages app can do.
+                    let page: uuid::Uuid = page_id.parse().unwrap();
+                    set_token(&db, page, "lin", 5).await;
+                    linkedin::refresh_tokens(&state).await.unwrap();
+                    let row = crate::entities::account(&db, page).await;
+                    assert_eq!(cipher().decrypt(&row.access_token).unwrap(), b"lrefreshed");
+                    assert_eq!(row.meta["organization"], "urn:li:organization:99");
                 }
 
-                /// Without approval, a connect never asks LinkedIn for the Page scopes or adds a
-                /// Page, even if the token answer happened to carry them.
+                /// Somebody who runs no Page is told so, and nothing is added.
+                #[tokio::test]
+                #[serial]
+                async fn a_member_without_pages_is_told_so() {
+                    let (s, db, _, _) = on_linkedin_as(true, true).await;
+                    let (_, cookie, _) = user(&s, &db).await;
+                    assert_eq!(
+                        connect_pages(&s, &cookie, "none").await,
+                        (None, Some("linkedin_no_pages".into()))
+                    );
+                    assert_eq!(
+                        connect_pages(&s, &cookie, "good").await,
+                        (None, Some("linkedin_failed".into())),
+                        "the other app's code"
+                    );
+                    assert!(list(&s, &cookie).await.is_empty());
+                }
+
+                /// Without approval no Page can be connected, and a profile's connect adds none even
+                /// if the token answer happened to carry the Page scopes.
                 #[tokio::test]
                 #[serial]
                 async fn without_approval_no_page_is_added_or_asked_for() {
@@ -18639,6 +18719,13 @@ mod teams {
                     assert_eq!(listed[0]["external_id"], "abc123");
                     let row = linkedin_account(&db, &team_id).await;
                     assert!(row.meta["organization"].is_null());
+                    let res = s
+                        .get("/connections/linkedin-pages/redirect")
+                        .add_header("cookie", &cookie)
+                        .await;
+                    let (_, q) = location(&res);
+                    assert_eq!(q["connect_error"], "not_configured");
+                    assert_eq!(q["provider"], "linkedin-pages");
                 }
 
                 #[tokio::test]
@@ -50338,7 +50425,18 @@ mod teams {
                     let quiet = published(&db, at, &pin, "pinterest", &ago(90)).await;
                     put(&quiet.remote, n.clone());
 
+                    // A profile as it connects today holds no permission for its numbers.
+                    let plain = account(&db, &team, "linkedin", &base).await;
+                    let silent = published(&db, at, &plain, "linkedin", &ago(90)).await;
                     let me = account(&db, &team, "linkedin", &base).await;
+                    exec(
+                        &db,
+                        format!(
+                            "UPDATE social_accounts SET meta = meta || \
+                             '{{\"scopes\": [\"r_member_postAnalytics\"]}}' WHERE id = '{me}'"
+                        ),
+                    )
+                    .await;
                     let mine = published(&db, at, &me, "linkedin", &ago(90)).await;
                     put(
                         &mine.remote,
@@ -50383,6 +50481,7 @@ mod teams {
                         "{read}"
                     );
                     assert_eq!(row(&db, &private.target).await, n);
+                    assert_eq!(row(&db, &silent.target).await, n);
                     // LinkedIn left it out: asked for again, not called gone.
                     assert_eq!(row(&db, &unseen.target).await["error"], "not_found");
                     let sizes = |network: &str| -> Vec<usize> {
@@ -62139,6 +62238,7 @@ mod admin_console {
                 "meta",
                 "threads",
                 "linkedin",
+                "linkedin-pages",
                 "x",
                 "tiktok",
                 "pinterest",
@@ -62216,7 +62316,14 @@ mod admin_console {
             app_of(&list, "threads")["webhook_uris"],
             json!(["http://localhost:8080/webhooks/threads"])
         );
-        for p in ["linkedin", "x", "tiktok", "pinterest", "google"] {
+        for p in [
+            "linkedin",
+            "linkedin-pages",
+            "x",
+            "tiktok",
+            "pinterest",
+            "google",
+        ] {
             assert_eq!(app_of(&list, p)["webhook_uris"], json!([]), "{p}");
         }
         let scopes = |p: &str| -> Vec<String> {
@@ -62231,16 +62338,15 @@ mod admin_console {
         assert!(scopes("threads").contains(&"threads_manage_replies".to_owned()));
         assert_eq!(
             scopes("linkedin"),
+            ["openid", "profile", "email", "w_member_social"]
+        );
+        assert_eq!(
+            scopes("linkedin-pages"),
             [
-                "openid",
-                "profile",
-                "email",
-                "w_member_social",
                 "rw_organization_admin",
                 "r_organization_social_feed",
                 "w_organization_social_feed",
-                "w_organization_social",
-                "r_member_postAnalytics"
+                "w_organization_social"
             ]
         );
         for p in list.as_array().unwrap() {
@@ -62294,7 +62400,7 @@ mod admin_console {
             (json!(true), json!("env")),
             "{meta}"
         );
-        let linkedin = &app_of(&list, "linkedin")["flag"];
+        let linkedin = &app_of(&list, "linkedin-pages")["flag"];
         assert_eq!(
             (linkedin["on"].clone(), linkedin["source"].clone()),
             (json!(false), json!("none"))
@@ -62307,7 +62413,7 @@ mod admin_console {
                 "{p}"
             );
         }
-        for p in ["threads", "pinterest", "google"] {
+        for p in ["threads", "linkedin", "pinterest", "google"] {
             assert_eq!(app_of(&list, p)["flag"], Value::Null, "{p} has no tick");
         }
 
@@ -62321,12 +62427,12 @@ mod admin_console {
             (json!(false), json!("saved"))
         );
         assert_eq!(body["source"], "none", "ticking saves no app");
-        let res = tick("linkedin", true).await;
+        let res = tick("linkedin-pages", true).await;
         res.assert_status_ok();
         assert_eq!(res.json::<Value>()["flag"]["on"], true);
         let list = c.get(APPS, &admin).await;
         assert_eq!(app_of(&list, "meta")["flag"]["on"], false);
-        assert_eq!(app_of(&list, "linkedin")["flag"]["source"], "saved");
+        assert_eq!(app_of(&list, "linkedin-pages")["flag"]["source"], "saved");
 
         // Another replica follows at its next refresh, from the same database.
         let mut config = Config::from_env().unwrap();

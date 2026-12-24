@@ -8,8 +8,8 @@
 //!   (`meta.scopes`, what LinkedIn said it granted).
 //!
 //! Without all three the account shows `needs_approval`, `personal_profile` or `needs_scope`, no
-//! LinkedIn call is made. Nothing connects a Page yet (that needs the same approval), so no
-//! account is ready today.
+//! LinkedIn call is made. Pages connect through an app of their own (`linkedin::App::Pages`),
+//! which is off until the same approval.
 //!
 //! LinkedIn's terms (read 2026-12-24) set what may happen to a member's comment, and the code
 //! keeps to them for every `linkedin` item:

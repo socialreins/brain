@@ -1272,7 +1272,7 @@ constraint posts posts_status_check CHECK ((status = ANY (ARRAY['draft'::text, '
 constraint posts posts_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
 constraint posts posts_thread_check CHECK ((jsonb_typeof(thread) = 'array'::text))
 constraint provider_apps provider_apps_pkey PRIMARY KEY (provider)
-constraint provider_apps provider_apps_provider_check CHECK ((provider = ANY (ARRAY['meta'::text, 'threads'::text, 'linkedin'::text, 'x'::text, 'tiktok'::text, 'pinterest'::text, 'google'::text])))
+constraint provider_apps provider_apps_provider_check CHECK ((provider = ANY (ARRAY['meta'::text, 'threads'::text, 'linkedin'::text, 'linkedin-pages'::text, 'x'::text, 'tiktok'::text, 'pinterest'::text, 'google'::text])))
 constraint provider_apps provider_apps_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
 constraint queue_schedules queue_schedules_pkey PRIMARY KEY (social_set_id)
 constraint queue_schedules queue_schedules_slots_check CHECK (((jsonb_typeof(slots) = 'array'::text) AND (jsonb_array_length(slots) <= 50)))

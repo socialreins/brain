@@ -162,7 +162,8 @@ pub struct Config {
     pub threads: Threads,
     /// `LINKEDIN_CLIENT_ID` and `LINKEDIN_CLIENT_SECRET`: connecting LinkedIn profiles, with the
     /// redirect URI `{BRAIN_URL}/connect/linkedin/callback`. Publishing with a connected
-    /// account's token needs neither.
+    /// account's token needs neither. `LINKEDIN_PAGES_CLIENT_ID` and `LINKEDIN_PAGES_CLIENT_SECRET`:
+    /// the second app, for Company Pages, with `{BRAIN_URL}/connect/linkedin-pages/callback`.
     pub linkedin: LinkedIn,
     /// `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` again: connecting YouTube channels, with the
     /// redirect URI `{BRAIN_URL}/connect/youtube/callback` (not the sign-in one). Publishing
@@ -381,6 +382,9 @@ impl Config {
             linkedin: {
                 let mut linkedin =
                     LinkedIn::new(var("LINKEDIN_CLIENT_ID").zip(var("LINKEDIN_CLIENT_SECRET")))?;
+                linkedin
+                    .pages_app_cell()
+                    .set(var("LINKEDIN_PAGES_CLIENT_ID").zip(var("LINKEDIN_PAGES_CLIENT_SECRET")));
                 linkedin.community_api = flag("LINKEDIN_COMMUNITY_API")?;
                 linkedin
             },

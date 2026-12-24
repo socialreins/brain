@@ -19,11 +19,15 @@ const API_URL: &str = "https://api.linkedin.com";
 /// before it sunsets.
 pub const API_VERSION: &str = "202610";
 pub(crate) const SCOPES: &str = "openid profile email w_member_social";
-/// Asked only after LinkedIn approved the Community Management API (`community_api`): list the
-/// Company Pages the member administers (`rw_organization_admin`), post and comment as a Page
-/// (`w_organization_social`), read and answer comments on its posts (the two feed scopes), and
-/// read the numbers of the member's own posts (`r_member_postAnalytics`, part of the same API).
-pub(crate) const PAGE_SCOPES: &str = "rw_organization_admin r_organization_social_feed w_organization_social_feed w_organization_social r_member_postAnalytics";
+/// What connecting Company Pages asks for, of the Pages app: list the Pages the member administers
+/// and read their numbers (`rw_organization_admin`), post and comment as a Page
+/// (`w_organization_social`), read and answer comments on its posts (the two feed scopes). Not
+/// `SCOPES`: LinkedIn gives the Community Management API only to an app with no other product, so
+/// that app has no `openid` to ask for.
+pub(crate) const PAGE_SCOPES: &str = "rw_organization_admin r_organization_social_feed w_organization_social_feed w_organization_social";
+/// The scope behind the numbers of a member's own posts. The Community Management API has it, so
+/// no profile holds it: profiles connect through the other app.
+pub(crate) const MEMBER_STATS_SCOPE: &str = "r_member_postAnalytics";
 /// Used when LinkedIn leaves `expires_in` out.
 const DEFAULT_EXPIRES_IN: i64 = 60 * 24 * 3600;
 /// Video and document status checks: now, then after 1, 2, ... `POLLS - 1` times `poll_every`.
@@ -43,19 +47,32 @@ const DOCUMENT_TITLE: &str = "Document";
 /// Longest document title brain sends, in graphemes so an emoji is never cut apart.
 const TITLE_CHARS: usize = 100;
 
-/// The LinkedIn app (`LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET`). No `Debug`: it holds the
-/// secret.
+/// The two apps LinkedIn makes an install have: it approves the Community Management API only for an
+/// app with no other product. A token belongs to the app it was made with, and so does its renewal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum App {
+    /// Profiles: Sign In with LinkedIn and Share on LinkedIn (`SCOPES`).
+    Profile,
+    /// Company Pages: the Community Management API (`PAGE_SCOPES`).
+    Pages,
+}
+
+/// LinkedIn's apps: for profiles (`LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET`) and for Company
+/// Pages (`LINKEDIN_PAGES_CLIENT_ID`, `LINKEDIN_PAGES_CLIENT_SECRET`). No `Debug`: it holds the
+/// secrets.
 #[derive(Clone)]
 pub struct LinkedIn {
     /// `(client id, client secret)`; connecting needs them, publishing with a stored token does not.
     app: Creds,
+    /// The same of the app for Company Pages.
+    pages_app: Creds,
     /// Tests point these at a mock, and shorten `poll_every`.
     pub auth_url: String,
     pub oauth_url: String,
     pub api_url: String,
     pub poll_every: Duration,
     /// `LINKEDIN_COMMUNITY_API=true`: set only once LinkedIn approved the Community Management API
-    /// for this app. Off, no LinkedIn comment is read and none is answered (`linkedin_inbox`).
+    /// for the Pages app. Off, no Page is connected, no LinkedIn comment is read and none is answered (`linkedin_inbox`).
     pub community_api: bool,
     /// The tick saved in the admin console: it replaces `community_api` while set.
     community_saved: Tick,
@@ -288,6 +305,7 @@ impl LinkedIn {
             .map_err(|e| format!("http client: {e}"))?;
         Ok(Self {
             app: Creds::new(app),
+            pages_app: Creds::new(None),
             auth_url: AUTH_URL.into(),
             oauth_url: OAUTH_URL.into(),
             api_url: API_URL.into(),
@@ -303,7 +321,12 @@ impl LinkedIn {
         self.app.clone()
     }
 
-    /// Whether the app holds the Community Management API: the tick saved in the console, else
+    /// `app_cell` of the Pages app.
+    pub fn pages_app_cell(&self) -> Creds {
+        self.pages_app.clone()
+    }
+
+    /// Whether the Pages app holds the Community Management API: the tick saved in the console, else
     /// `community_api` (`LINKEDIN_COMMUNITY_API`).
     pub fn community_api(&self) -> bool {
         self.community_saved.get().unwrap_or(self.community_api)
@@ -314,32 +337,32 @@ impl LinkedIn {
         self.community_saved.clone()
     }
 
-    /// Whether the client id and secret are set, so accounts can be connected.
-    pub fn configured(&self) -> bool {
-        self.app.get().is_some()
-    }
-
-    /// The scopes a connect asks for: the member's own, plus the Page scopes once LinkedIn
-    /// approved the Community Management API. Asking for the Page scopes before approval fails,
-    /// so a profile can still connect until then.
-    pub fn scopes(&self) -> String {
-        if self.community_api() {
-            format!("{SCOPES} {PAGE_SCOPES}")
-        } else {
-            SCOPES.to_owned()
+    fn creds(&self, app: App) -> Option<(String, String)> {
+        match app {
+            App::Profile => self.app.get(),
+            App::Pages => self.pages_app.get(),
         }
     }
 
-    /// Where `GET /connections/linkedin/redirect` sends the browser; `None` when not configured.
-    pub fn authorize_url(&self, redirect_uri: &str, state: &str) -> Option<String> {
-        let (id, _) = self.app.get()?;
-        let scopes = self.scopes();
+    /// Whether accounts of `app` can be connected: its client id and secret are set and, for
+    /// Pages, LinkedIn approved it (before that it refuses the Page scopes).
+    pub fn configured(&self, app: App) -> bool {
+        self.creds(app).is_some() && (app == App::Profile || self.community_api())
+    }
+
+    /// Where the connect of `app` sends the browser; `None` when it is not set up.
+    pub fn authorize_url(&self, app: App, redirect_uri: &str, state: &str) -> Option<String> {
+        let (id, _) = self.creds(app)?;
+        let scopes = match app {
+            App::Profile => SCOPES,
+            App::Pages => PAGE_SCOPES,
+        };
         let params = [
             ("response_type", "code"),
             ("client_id", id.as_str()),
             ("redirect_uri", redirect_uri),
             ("state", state),
-            ("scope", scopes.as_str()),
+            ("scope", scopes),
         ];
         Url::parse_with_params(&self.auth_url, params)
             .ok()
@@ -390,8 +413,8 @@ impl LinkedIn {
             .header("X-Restli-Protocol-Version", "2.0.0")
     }
 
-    async fn token(&self, form: &[(&str, &str)], step: &str) -> Result<Token, PostError> {
-        let Some((id, secret)) = self.app.get() else {
+    async fn token(&self, app: App, form: &[(&str, &str)], step: &str) -> Result<Token, PostError> {
+        let Some((id, secret)) = self.creds(app) else {
             return Err(failed("LinkedIn is not set up."));
         };
         let mut form = form.to_vec();
@@ -415,21 +438,26 @@ impl LinkedIn {
     }
 
     /// Swaps an authorization code for a token.
-    pub async fn exchange(&self, code: &str, redirect_uri: &str) -> Result<Token, PostError> {
+    pub async fn exchange(
+        &self,
+        app: App,
+        code: &str,
+        redirect_uri: &str,
+    ) -> Result<Token, PostError> {
         let form = [
             ("grant_type", "authorization_code"),
             ("code", code),
             ("redirect_uri", redirect_uri),
         ];
-        self.token(&form, "Code").await
+        self.token(app, &form, "Code").await
     }
 
-    pub async fn refresh(&self, refresh_token: &str) -> Result<Token, PostError> {
+    pub async fn refresh(&self, app: App, refresh_token: &str) -> Result<Token, PostError> {
         let form = [
             ("grant_type", "refresh_token"),
             ("refresh_token", refresh_token),
         ];
-        self.token(&form, "Refresh").await
+        self.token(app, &form, "Refresh").await
     }
 
     /// The signed-in member's OpenID profile.
@@ -1094,7 +1122,11 @@ mod tests {
     fn the_authorize_url_carries_the_scopes_and_state() {
         let l = LinkedIn::new(Some(("app".into(), "secret".into()))).unwrap();
         let url = l
-            .authorize_url("https://api.example/connect/linkedin/callback", "st")
+            .authorize_url(
+                App::Profile,
+                "https://api.example/connect/linkedin/callback",
+                "st",
+            )
             .unwrap();
         let parsed = Url::parse(&url).unwrap();
         let q: std::collections::HashMap<_, _> = parsed.query_pairs().into_owned().collect();
@@ -1106,8 +1138,31 @@ mod tests {
         assert!(!url.contains("secret"));
         assert!(LinkedIn::new(None)
             .unwrap()
-            .authorize_url("https://x", "st")
+            .authorize_url(App::Profile, "https://x", "st")
             .is_none());
+    }
+
+    #[test]
+    fn pages_have_an_app_of_their_own_that_waits_for_the_approval() {
+        let mut l = LinkedIn::new(Some(("app".into(), "secret".into()))).unwrap();
+        l.community_api = true;
+        // The approval says nothing about the app for profiles, which cannot hold it.
+        assert!(!l.configured(App::Pages));
+        assert!(l.authorize_url(App::Pages, "https://x", "st").is_none());
+        l.pages_app_cell()
+            .set(Some(("pages".into(), "secret2".into())));
+        assert!(l.configured(App::Pages));
+        let url = l.authorize_url(App::Pages, "https://x", "st").unwrap();
+        let q: std::collections::HashMap<_, _> = Url::parse(&url)
+            .unwrap()
+            .query_pairs()
+            .into_owned()
+            .collect();
+        assert_eq!(q["client_id"], "pages");
+        assert_eq!(q["scope"], PAGE_SCOPES);
+        assert!(!q["scope"].contains("openid"));
+        l.community_api = false;
+        assert!(!l.configured(App::Pages) && l.configured(App::Profile));
     }
 
     #[test]

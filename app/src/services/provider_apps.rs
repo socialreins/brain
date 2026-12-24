@@ -112,7 +112,7 @@ const THREADS_TOKEN: ExtraDef = ExtraDef {
 
 /// In the order the console lists them. The scopes are what each connector asks for (a test holds
 /// them to it), the notes what the install's own docs already say about review and limits.
-pub const NETWORKS: [Network; 7] = [
+pub const NETWORKS: [Network; 8] = [
     Network {
         key: "meta",
         name: "Facebook and Instagram",
@@ -175,7 +175,7 @@ pub const NETWORKS: [Network; 7] = [
     },
     Network {
         key: "linkedin",
-        name: "LinkedIn",
+        name: "LinkedIn profiles",
         id_label: "Client ID",
         secret_label: "Client secret",
         docs_url: "https://www.linkedin.com/developers/apps",
@@ -187,20 +187,37 @@ pub const NETWORKS: [Network; 7] = [
             "profile",
             "email",
             "w_member_social",
+        ],
+        notes: &[
+            "This connects a personal profile. LinkedIn tokens last about 60 days and only approved partner apps get a refresh token, so you reconnect when SocialReins shows the account as expiring.",
+            "Company Pages need a second LinkedIn app: see LinkedIn Pages.",
+        ],
+        flag: None,
+    },
+    Network {
+        key: "linkedin-pages",
+        name: "LinkedIn Pages",
+        id_label: "Client ID",
+        secret_label: "Client secret",
+        docs_url: "https://www.linkedin.com/developers/apps",
+        callbacks: &["/connect/linkedin-pages/callback"],
+        extra: None,
+        webhooks: &[],
+        scopes: &[
             "rw_organization_admin",
             "r_organization_social_feed",
             "w_organization_social_feed",
             "w_organization_social",
-            "r_member_postAnalytics",
         ],
         notes: &[
-            "This connects a personal profile. LinkedIn tokens last about 60 days and only approved partner apps get a refresh token, so you reconnect when SocialReins shows the account as expiring.",
-            "Connecting and posting as Company Pages, and reading and answering comments on their posts, need LinkedIn to approve the app for its Community Management API. Until then the connect asks only for the profile scopes, so a personal profile still connects. It never works for a personal profile's comments.",
+            "A second LinkedIn app, for Company Pages. LinkedIn approves its Community Management API only for a new app with no other product, so the app for profiles cannot be used here.",
+            "Save the app, then tick the approval below once LinkedIn granted it. Until then no Page can be connected.",
+            "A new approval is the Development tier: LinkedIn allows 500 calls a day for the app and 100 for each member.",
         ],
         flag: Some(FlagDef {
             key: "apps.linkedin.community_api",
             label: "LinkedIn approved the Community Management API",
-            help: "Tick it only after LinkedIn approved the app for the Community Management API. SocialReins then asks for the Page scopes, adds the Pages the signed-in member administers, reads and answers comments on them, and reads post stats. Left off, it asks only for the profile scopes and makes no Page call.",
+            help: "Tick it only after LinkedIn approved this app for the Community Management API. Add account then offers LinkedIn Pages, which adds the Pages the signed-in member administers, posts as them, shows and answers their comments, and reads their post stats. Left off, no Page can be connected and no Page call is made.",
         }),
     },
     Network {
@@ -514,6 +531,7 @@ pub struct Wiring {
     pub meta: (Creds, Word),
     pub threads: (Creds, Word),
     pub linkedin: Creds,
+    pub linkedin_pages: Creds,
     pub x: Creds,
     pub tiktok: Creds,
     pub pinterest: Creds,
@@ -606,9 +624,10 @@ impl ProviderApps {
                 Some((w.threads.1, w.threads_env_token)),
                 None,
             ),
+            make("linkedin", vec![creds(&w.linkedin)], None, None),
             make(
-                "linkedin",
-                vec![creds(&w.linkedin)],
+                "linkedin-pages",
+                vec![creds(&w.linkedin_pages)],
                 None,
                 Some(w.linkedin_community_api),
             ),
@@ -920,6 +939,7 @@ mod tests {
                 "meta",
                 "threads",
                 "linkedin",
+                "linkedin-pages",
                 "x",
                 "tiktok",
                 "pinterest",
@@ -1005,7 +1025,8 @@ mod tests {
             match key {
                 "meta" => words(meta::SCOPES),
                 "threads" => words(threads::SCOPES),
-                "linkedin" => words(&format!("{} {}", linkedin::SCOPES, linkedin::PAGE_SCOPES)),
+                "linkedin" => words(linkedin::SCOPES),
+                "linkedin-pages" => words(linkedin::PAGE_SCOPES),
                 "x" => words(&format!("{} {}", x::SCOPES, x::INBOX_SCOPES)),
                 "tiktok" => words(&format!("{},{}", tiktok::SCOPES, tiktok::STATS_SCOPE)),
                 "pinterest" => words(pinterest::SCOPES),
@@ -1036,7 +1057,7 @@ mod tests {
             .filter(|n| n.flag.is_some())
             .map(|n| n.key)
             .collect();
-        assert_eq!(with_tick, ["meta", "linkedin", "x", "tiktok"]);
+        assert_eq!(with_tick, ["meta", "linkedin-pages", "x", "tiktok"]);
         let keys: HashSet<_> = NETWORKS
             .iter()
             .filter_map(|n| n.flag.as_ref().map(|f| f.key))

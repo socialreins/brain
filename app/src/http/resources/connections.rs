@@ -75,7 +75,7 @@ pub struct Connection {
 
 #[derive(Serialize, ToSchema)]
 pub struct Provider {
-    /// `bluesky`, `meta`, `threads`, `linkedin`, `x`, `tiktok`, `youtube`, `pinterest`, `telegram` or `mastodon`.
+    /// `bluesky`, `meta`, `threads`, `linkedin` (profiles), `linkedin-pages` (Company Pages), `x`, `tiktok`, `youtube`, `pinterest`, `telegram` or `mastodon`.
     pub provider: String,
     /// Whether this install has the provider's app credentials; Bluesky and `telegram` (the
     /// team's own bot, `POST /connections/telegram`) need none.

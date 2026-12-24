@@ -435,6 +435,8 @@ const TABLE_ROUTES: &[(&str, &str)] = &[
     ("GET", "/connect/threads/callback"),
     ("GET", "/connections/linkedin/redirect"),
     ("GET", "/connect/linkedin/callback"),
+    ("GET", "/connections/linkedin-pages/redirect"),
+    ("GET", "/connect/linkedin-pages/callback"),
     ("GET", "/connections/youtube/redirect"),
     ("GET", "/connect/youtube/callback"),
     ("GET", "/connections/drive/redirect"),

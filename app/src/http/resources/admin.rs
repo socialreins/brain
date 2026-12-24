@@ -310,8 +310,8 @@ pub struct AppFlag {
 /// The app registered at one network, as an install uses it to connect accounts.
 #[derive(Serialize, ToSchema)]
 pub struct SocialApp {
-    /// `meta`, `threads`, `linkedin`, `x`, `tiktok`, `pinterest` or `google` (which also serves
-    /// YouTube and sign-in with Google).
+    /// `meta`, `threads`, `linkedin`, `linkedin-pages`, `x`, `tiktok`, `pinterest` or `google`
+    /// (which also serves YouTube and sign-in with Google).
     pub provider: String,
     pub name: String,
     /// Accounts of this network can be connected now.

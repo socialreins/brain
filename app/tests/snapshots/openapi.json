@@ -29584,7 +29584,7 @@
           },
           "provider": {
             "type": "string",
-            "description": "`bluesky`, `meta`, `threads`, `linkedin`, `x`, `tiktok`, `youtube`, `pinterest`, `telegram` or `mastodon`."
+            "description": "`bluesky`, `meta`, `threads`, `linkedin` (profiles), `linkedin-pages` (Company Pages), `x`, `tiktok`, `youtube`, `pinterest`, `telegram` or `mastodon`."
           }
         }
       },
@@ -31847,7 +31847,7 @@
           },
           "provider": {
             "type": "string",
-            "description": "`meta`, `threads`, `linkedin`, `x`, `tiktok`, `pinterest` or `google` (which also serves\nYouTube and sign-in with Google)."
+            "description": "`meta`, `threads`, `linkedin`, `linkedin-pages`, `x`, `tiktok`, `pinterest` or `google`\n(which also serves YouTube and sign-in with Google)."
           },
           "redirect_uri": {
             "type": "string",

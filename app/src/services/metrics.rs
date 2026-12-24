@@ -3,7 +3,7 @@
 //! thread only), one latest row per target in `post_metrics`, no history. Threads needs
 //! `threads_manage_insights`, which Meta has not approved on Cloud yet. LinkedIn, TikTok and X
 //! are read only once the admin ticked that the network approved the app for it, or (X) that its
-//! price is fine. X bills each post it returns and LinkedIn counts four calls a post against a
+//! price is fine; of LinkedIn's accounts only Pages have the permission. X bills each post it returns and LinkedIn counts four calls a post against a
 //! small daily limit, so both are read once a UTC day for a week (`SPARSE`), and X stops at a
 //! month's limit for the whole install (`x_left`, `x_spend`).
 //!
@@ -28,7 +28,9 @@ use uuid::Uuid;
 
 use crate::{models::SocialAccount, state::AppState};
 
-use crate::services::connectors::{bluesky::PostError, meta::Uncounted};
+use crate::services::connectors::{
+    bluesky::PostError, linkedin::MEMBER_STATS_SCOPE, meta::Uncounted,
+};
 
 use crate::services::publish;
 
@@ -167,7 +169,8 @@ async fn x_spend(db: &impl ConnectionTrait, n: i64, limit: i64) -> Result<bool, 
 /// The published targets of supported platforms that match `cond`, the longest unread first, at
 /// most `PER_TICK`. An account that needs a reconnect is left out, as is a disconnected one, and
 /// X once its month is spent. TikTok's id of a video is in its link (`remote_id` is the publish
-/// id), which only a public video has.
+/// id), which only a public video has. LinkedIn gives a Page's numbers, and a profile's only with
+/// `MEMBER_STATS_SCOPE`.
 async fn due(
     app: &AppState,
     db: &impl ConnectionTrait,
@@ -193,6 +196,8 @@ async fn due(
          WHERE t.status = 'published' AND t.remote_id IS NOT NULL AND t.published_at IS NOT NULL \
            AND p.platform IN ({platforms}) \
            AND (p.platform <> 'tiktok' OR {video} IS NOT NULL) \
+           AND (p.platform <> 'linkedin' OR a.meta->>'organization' IS NOT NULL \
+             OR a.meta->'scopes' @> '[\"{MEMBER_STATS_SCOPE}\"]') \
            AND COALESCE(a.meta->>'reconnect', 'false') <> 'true' AND {cond} \
          ORDER BY m.fetched_at ASC NULLS FIRST, t.id LIMIT {PER_TICK}"
     );

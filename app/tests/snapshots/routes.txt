@@ -49,6 +49,7 @@ GET /auth/me
 GET /auth/passkeys
 GET /auth/providers
 GET /connect/drive/callback
+GET /connect/linkedin-pages/callback
 GET /connect/linkedin/callback
 GET /connect/mastodon/callback/{host}
 GET /connect/meta/callback
@@ -58,6 +59,7 @@ GET /connect/tiktok/callback
 GET /connect/x/callback
 GET /connect/youtube/callback
 GET /connections/drive/redirect
+GET /connections/linkedin-pages/redirect
 GET /connections/linkedin/redirect
 GET /connections/mastodon/redirect
 GET /connections/meta/redirect
