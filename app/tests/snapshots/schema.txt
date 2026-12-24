@@ -1515,6 +1515,7 @@ index inbox_items CREATE INDEX inbox_items_author_name_trgm_idx ON public.inbox_
 index inbox_items CREATE INDEX inbox_items_contact_idx ON public.inbox_items USING btree (contact_id)
 index inbox_items CREATE INDEX inbox_items_conversation_idx ON public.inbox_items USING btree (team_id, social_account_id, contact_id, received_at DESC, id DESC) WHERE (kind = 'dm'::text)
 index inbox_items CREATE INDEX inbox_items_created_idx ON public.inbox_items USING btree (created_at)
+index inbox_items CREATE INDEX inbox_items_dm_author_idx ON public.inbox_items USING btree (social_account_id, author_id, received_at DESC) WHERE (kind = 'dm'::text)
 index inbox_items CREATE INDEX inbox_items_older_idx ON public.inbox_items USING btree (social_account_id, root_remote_id) WHERE ((kind = 'comment'::text) AND (replied_at IS NULL))
 index inbox_items CREATE INDEX inbox_items_open_idx ON public.inbox_items USING btree (team_id) WHERE (state = 'open'::text)
 index inbox_items CREATE INDEX inbox_items_open_recent_idx ON public.inbox_items USING btree (team_id, received_at DESC, id DESC) WHERE (state = 'open'::text)
