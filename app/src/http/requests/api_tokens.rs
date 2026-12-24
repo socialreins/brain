@@ -14,6 +14,10 @@ pub struct NewToken {
     /// `true`: the token can only read (see `ApiToken.read_only`). Default `false`.
     #[serde(default)]
     pub read_only: bool,
+    /// `true`: the token may read the inbox, and answer it unless `read_only`. Whole-team tokens
+    /// only. Default `false`.
+    #[serde(default)]
+    pub inbox: bool,
 }
 
 /// `?validate_only=true` on `POST /posts` and `POST /post-groups`.

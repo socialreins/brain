@@ -20,6 +20,8 @@ pub struct ApiToken {
     /// Reads only: any `POST`, `PUT`, `PATCH` or `DELETE` (and any `/mcp` write tool) is
     /// `403 read_only_token`.
     pub read_only: bool,
+    /// May read the inbox, and answer it unless `read_only`.
+    pub inbox: bool,
 }
 
 #[derive(Serialize, ToSchema)]

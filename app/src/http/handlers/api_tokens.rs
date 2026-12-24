@@ -76,6 +76,7 @@ fn token_json(t: ApiTokenRow) -> ApiToken {
         expires_at: t.expires_at.map(chrono_of),
         created_at: chrono_of(t.created_at),
         read_only: t.read_only,
+        inbox: t.inbox,
     }
 }
 
@@ -333,6 +334,7 @@ pub(crate) async fn mint(
     set: Option<Uuid>,
     read_only: bool,
     ends: Ends,
+    inbox: bool,
 ) -> Result<Result<(ApiTokenRow, String), Response>, crate::database::DbErr> {
     let kind = if set.is_some() { "set" } else { "team" };
     let prefix = format!("sr_{kind}_live_");
@@ -396,6 +398,7 @@ pub(crate) async fn mint(
             expires_at,
             read_only,
             idle_days,
+            inbox,
         })
         .await?;
         let row = ApiTokenRow::find(id)
@@ -433,6 +436,10 @@ pub async fn create(_: FromWeb, t: InTeam, Body(body): Body<NewToken>) -> Respon
         }
         Some(_) => return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_expiry"),
     };
+    // The inbox is the team's, not a set's.
+    if body.inbox && body.social_set_id.is_some() {
+        return reply(StatusCode::UNPROCESSABLE_ENTITY, "inbox_needs_team_token");
+    }
     let made = mint(
         t.team.id,
         t.current.0.id,
@@ -440,6 +447,7 @@ pub async fn create(_: FromWeb, t: InTeam, Body(body): Body<NewToken>) -> Respon
         body.social_set_id,
         body.read_only,
         Ends::At(expires_at),
+        body.inbox,
     );
     match made.await {
         Ok(Ok((row, secret))) => {

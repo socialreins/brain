@@ -5600,6 +5600,18 @@
             }
           },
           {
+            "name": "tag",
+            "in": "path",
+            "description": "Only comments and mentions whose author's contact has this tag.",
+            "required": true,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
             "name": "account_ids",
             "in": "path",
             "description": "Only comments and mentions of any of these accounts: up to 100 account ids, comma separated.",
@@ -8249,7 +8261,7 @@
         "tags": [
           "inbox"
         ],
-        "summary": "One item with the replies sent from SocialReins.",
+        "summary": "One item with the replies sent from SocialReins. A token needs `inbox`.",
         "operationId": "show_item",
         "parameters": [
           {
@@ -8281,6 +8293,15 @@
               }
             }
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "404": {
             "content": {
               "application/json": {
@@ -8290,13 +8311,21 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "api_token": []
+          }
+        ]
       },
       "patch": {
         "tags": [
           "inbox"
         ],
-        "summary": "Marks an item `done` or `open` again (`state`), assigns it to a member of the team or to\nnobody (`assigned_to`), drops a held AI reply (`discard_draft`), or any of them; with `conversation: true` on a DM, every DM item of its\nconversation in one statement. Every member. `422 invalid_state`, `invalid_assignee` (not\na member of the team), and `invalid_body` when neither field is sent.",
+        "summary": "Marks an item `done` or `open` again (`state`), assigns it to a member of the team or to\nnobody (`assigned_to`), drops a held AI reply (`discard_draft`), or any of them; with `conversation: true` on a DM, every DM item of its\nconversation in one statement. Every member. `422 invalid_state`, `invalid_assignee` (not\na member of the team), and `invalid_body` when neither field is sent. A token needs `inbox`.",
         "operationId": "change_item",
         "parameters": [
           {
@@ -8365,7 +8394,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "api_token": []
+          }
+        ]
       }
     },
     "/inbox-items/{id}/actions": {
@@ -8613,7 +8650,7 @@
         "tags": [
           "inbox"
         ],
-        "summary": "A DM item's conversation: every DM item of the same account and contact, each with its\n`replies`. The newest page first, oldest first within it; `before` (the first item's id)\npages back. `422 not_a_conversation` for an item that is no DM.",
+        "summary": "A DM item's conversation: every DM item of the same account and contact, each with its\n`replies`. The newest page first, oldest first within it; `before` (the first item's id)\npages back. `422 not_a_conversation` for an item that is no DM. A token needs\n`inbox`.",
         "operationId": "conversation",
         "parameters": [
           {
@@ -8672,6 +8709,15 @@
               }
             }
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "404": {
             "content": {
               "application/json": {
@@ -8690,7 +8736,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "api_token": []
+          }
+        ]
       }
     },
     "/inbox-items/{id}/gone": {
@@ -8977,7 +9031,7 @@
         "tags": [
           "inbox"
         ],
-        "summary": "Replies to an item from its account, once (never retried): a public reply in the thread for\na comment or mention, a DM in the conversation for a DM. `201` with the item and its\nreplies. A comment or mention is `done` once the reply went out (answered is not open work);\na DM's state is left alone, unless `conversation: true`: then every open item of its\nconversation is `done` once the reply went out. Every member; at most 10 a minute per user, shared with publishing; `409\nreply_in_progress` while another reply to the item is going out. Failures:\n`422` with `error` (`reconnect_required`, `no_dm_access`, `dm_not_allowed`, `too_long`,\n`not_repliable`, `bluesky_refused`, `bluesky_unreachable`; on Facebook and Instagram\n`meta_reconnect_required`, `meta_failed`, `outside_window`, `dm_unavailable`; `threads_unsure`,\n`mastodon_unsure` or, on any other network, `send_unsure` when the reply may have been sent) and a `message`, or `429`.",
+        "summary": "Replies to an item from its account, once (never retried): a public reply in the thread for\na comment or mention, a DM in the conversation for a DM. `201` with the item and its\nreplies. A comment or mention is `done` once the reply went out (answered is not open work);\na DM's state is left alone, unless `conversation: true`: then every open item of its\nconversation is `done` once the reply went out. Every member; at most 10 a minute per user, shared with publishing; `409\nreply_in_progress` while another reply to the item is going out. Failures:\n`422` with `error` (`reconnect_required`, `no_dm_access`, `dm_not_allowed`, `too_long`,\n`not_repliable`, `bluesky_refused`, `bluesky_unreachable`; on Facebook and Instagram\n`meta_reconnect_required`, `meta_failed`, `outside_window`, `dm_unavailable`; `threads_unsure`,\n`mastodon_unsure` or, on any other network, `send_unsure` when the reply may have been sent) and a `message`, or `429`. A token needs `inbox`, and never\nanswers after Meta's 24 hours: only a person may.",
         "operationId": "send_reply",
         "parameters": [
           {
@@ -9064,7 +9118,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "api_token": []
+          }
+        ]
       }
     },
     "/inbox-items/{id}/reply-jobs": {
@@ -9923,7 +9985,7 @@
         "tags": [
           "inbox"
         ],
-        "summary": "An inbox's items, newest first, a page at a time.",
+        "summary": "An inbox's items, newest first, a page at a time. A token needs `inbox` (`403\ninbox_not_allowed`) and gets nothing of LinkedIn.",
         "operationId": "items",
         "parameters": [
           {
@@ -10166,6 +10228,15 @@
               }
             }
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "404": {
             "content": {
               "application/json": {
@@ -10184,7 +10255,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "api_token": []
+          }
+        ]
       }
     },
     "/invitations/{token}": {
@@ -22157,7 +22236,8 @@
           "name",
           "prefix_hint",
           "created_at",
-          "read_only"
+          "read_only",
+          "inbox"
         ],
         "properties": {
           "created_at": {
@@ -22181,6 +22261,10 @@
           "id": {
             "type": "string",
             "format": "uuid"
+          },
+          "inbox": {
+            "type": "boolean",
+            "description": "May read the inbox, and answer it unless `read_only`."
           },
           "last_used_at": {
             "type": [
@@ -27425,6 +27509,10 @@
             ],
             "format": "int64",
             "description": "1 to 3650; absent or `null`: never expires."
+          },
+          "inbox": {
+            "type": "boolean",
+            "description": "`true`: the token may read the inbox, and answer it unless `read_only`. Whole-team tokens\nonly. Default `false`."
           },
           "name": {
             "type": "string",

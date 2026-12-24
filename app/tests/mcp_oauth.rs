@@ -216,6 +216,7 @@ async fn a_client_signs_in_once_and_gets_an_api_token_named_after_it() {
         .expect("the token is listed")
         .clone();
     assert_eq!(t["read_only"], false);
+    assert_eq!(t["inbox"], false);
     let (status, _) = trade(&s, &client, &code, &verifier).await;
     assert_eq!(status, 400, "the code is spent");
     let id = t["id"].as_str().unwrap();
@@ -237,7 +238,7 @@ async fn read_only_consent_makes_a_read_only_token() {
         &s,
         &cookie,
         json!({"client_id": client, "redirect_uri": REDIRECT, "allow": true, "read_only": true,
-               "code_challenge": challenge, "code_challenge_method": "S256"}),
+               "inbox": true, "code_challenge": challenge, "code_challenge_method": "S256"}),
     )
     .await;
     let code = param(body["redirect_to"].as_str().unwrap(), "code").unwrap();
@@ -256,6 +257,7 @@ async fn read_only_consent_makes_a_read_only_token() {
         .unwrap()
         .clone();
     assert_eq!(t["read_only"], true);
+    assert_eq!(t["inbox"], true);
 }
 
 #[tokio::test]

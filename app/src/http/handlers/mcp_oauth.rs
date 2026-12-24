@@ -3,7 +3,7 @@
 //! metadata, registers itself (RFC 7591), sends the person to the web app's consent page and trades
 //! the code it gets back for a token. That token is an ordinary API token named after the client,
 //! so it has the same bearer path, limits and revocation (Settings, API tokens) as a pasted one;
-//! the consent page picks the team and whether it can only read. It ends after `IDLE_DAYS` without
+//! the consent page picks the team, whether it can only read and whether it may use the inbox. It ends after `IDLE_DAYS` without
 //! use, so an app nobody opens any more loses its access. Codes live 10 minutes, are stored
 //! as a hash and used once, and only `S256` challenges are taken. An API token sent as a Bearer
 //! header works as before, and no token is ever put in the address.
@@ -343,8 +343,8 @@ pub async fn authorize(
             DbBackend::Postgres,
             "INSERT INTO oauth_codes \
                (code_hash, client_id, team_id, user_id, redirect_uri, code_challenge, read_only, \
-                expires_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, now() + make_interval(mins => $8))",
+                expires_at, inbox) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, now() + make_interval(mins => $8), $9)",
             [
                 token::hash(&code).into(),
                 d.client_id.into(),
@@ -354,6 +354,7 @@ pub async fn authorize(
                 d.code_challenge.clone().into(),
                 d.read_only.into(),
                 (CODE_MINUTES as i32).into(),
+                d.inbox.into(),
             ],
         ))
         .await;
@@ -414,7 +415,7 @@ pub async fn exchange(
         .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "DELETE FROM oauth_codes WHERE code_hash = $1 \
-             RETURNING client_id, team_id, user_id, redirect_uri, code_challenge, read_only, \
+             RETURNING client_id, team_id, user_id, redirect_uri, code_challenge, read_only, inbox, \
                expires_at > now() AS live",
             [token::hash(&code).into()],
         ))
@@ -432,10 +433,11 @@ pub async fn exchange(
             row.try_get::<String>("", "redirect_uri").ok()?,
             row.try_get::<String>("", "code_challenge").ok()?,
             row.try_get::<bool>("", "read_only").ok()?,
+            row.try_get::<bool>("", "inbox").ok()?,
             row.try_get::<bool>("", "live").ok()?,
         ))
     })();
-    let Some((client, team_id, user_id, sent_to, challenge, read_only, live)) = got else {
+    let Some((client, team_id, user_id, sent_to, challenge, read_only, inbox, live)) = got else {
         return bad();
     };
     let proof = URL_SAFE_NO_PAD.encode(token::sha256(verifier.as_bytes()));
@@ -462,7 +464,7 @@ pub async fn exchange(
     };
     let name = format!("{name}{TOKEN_SUFFIX}");
     let ends = api_tokens::Ends::Unused(IDLE_DAYS);
-    match api_tokens::mint(team_id, user_id, name, None, read_only, ends).await {
+    match api_tokens::mint(team_id, user_id, name, None, read_only, ends, inbox).await {
         Ok(Ok((_, secret))) => (
             [
                 (header::CACHE_CONTROL, "no-store"),

@@ -27,6 +27,9 @@ pub struct Decision {
     /// The token can only read.
     #[serde(default)]
     pub read_only: bool,
+    /// The token may also read the inbox, and answer it unless `read_only`.
+    #[serde(default)]
+    pub inbox: bool,
     pub state: Option<String>,
     pub resource: Option<String>,
 }

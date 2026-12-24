@@ -1699,7 +1699,8 @@ pub const META_IMAGE_TYPES: [&str; 3] = ["image/jpeg", "image/png", "image/gif"]
 /// A reply a person typed in the inbox: the only send that may use Meta's Human Agent tag, after
 /// the 24 hours (`META_HUMAN_AGENT`), and the only one that carries `images` (a public reply on
 /// Bluesky, a Facebook or Instagram DM, a Facebook comment reply; `reply_attachments` checked).
-/// Automations and broadcasts never do. `origin` is where the
+/// Automations and broadcasts never do. `human` is false when an API token sent it: then the tag
+/// stays off, because an app wrote the text. `origin` is where the
 /// text came from (`ai_settings::origin_of`), kept on the reply's row.
 pub async fn send_as_person(
     app: &AppState,
@@ -1707,7 +1708,7 @@ pub async fn send_as_person(
     item: &InboxItem,
     via: Via,
     text: &str,
-    (user, images): (Uuid, &Attached),
+    (user, human, images): (Uuid, bool, &Attached),
     origin: Origin,
 ) -> Result<Result<InboxReply, InboxError>, DbErr> {
     let from = (Some(user), None);
@@ -1719,7 +1720,7 @@ pub async fn send_as_person(
         text,
         &[],
         from,
-        (&[], true, images, origin),
+        (&[], human, images, origin),
     )
     .await
 }

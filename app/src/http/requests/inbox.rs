@@ -18,7 +18,7 @@ pub struct InboxInput {
     pub filters: Filters,
 }
 
-#[derive(Deserialize, IntoParams)]
+#[derive(Default, Deserialize, IntoParams)]
 pub struct ItemQuery {
     /// `open` or `done`; both when absent.
     pub state: Option<String>,
@@ -108,6 +108,8 @@ pub struct CommentCountsQuery {
     /// Case-insensitive search in the text and the author's name and handle, 1 to 100
     /// characters after trimming.
     pub q: Option<String>,
+    /// Only comments and mentions whose author's contact has this tag.
+    pub tag: Option<String>,
     /// Only comments and mentions of any of these accounts: up to 100 account ids, comma separated.
     pub account_ids: Option<String>,
     /// Only comments and mentions on this post of ours (`post_id` of an item).

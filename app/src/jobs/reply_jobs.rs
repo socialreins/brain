@@ -104,7 +104,9 @@ async fn run(app: &AppState, id: Uuid) -> Result<(), DbErr> {
     let user: Option<Uuid> = row.try_get("", "user_id")?;
     let input: String = row.try_get("", "input")?;
     let outcome = match (user, serde_json::from_str::<ReplyInput>(&input)) {
-        (Some(user), Ok(input)) => answer(reply_now(app, team, user, item, input).await).await,
+        (Some(user), Ok(input)) => {
+            answer(reply_now(app, team, (user, true), item, input).await).await
+        }
         _ => Outcome {
             state: "failed",
             status: Some(422),

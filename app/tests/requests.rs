@@ -34715,6 +34715,18 @@ mod teams {
                     }
                 };
 
+                // A contact tag narrows the counts as it does the list.
+                let res = call(
+                    &s,
+                    Method::GET,
+                    "/v1/comments/counts?tag=vip",
+                    &cookie,
+                    &tcode,
+                )
+                .await;
+                res.assert_status_ok();
+                assert_eq!(res.json::<Value>()["all"], 0);
+
                 // Every number is the length of the list its chip opens, under every filter.
                 for (name, counts, list) in [
                     ("all", "state=open", "kind=comments&state=open"),
@@ -35892,6 +35904,149 @@ mod teams {
                     .add_header("cookie", &cookie)
                     .await;
                 assert_eq!(res.status_code(), 404);
+            }
+
+            /// A token reads and answers the inbox only when it was made to, over REST and MCP.
+            #[tokio::test]
+            #[serial]
+            async fn a_token_uses_the_inbox_only_when_it_may() {
+                let (s, db, state) = on_mock().await;
+                let (cookie, _, account, me) = owner(&s, &db).await;
+                set_inbox(
+                    &me,
+                    json!({
+                        "notifications": [note("reply", "did:plc:fan1", "c1", "hi", &at(10), &me),
+                            note("reply", "did:plc:fan2", "c2", "hey", &at(20), &me)],
+                        "convos": [{"id": "cv9", "members": [], "lastMessage": {"sentAt": at(5)}}],
+                        "messages": {"cv9": [{"$type": "chat.bsky.convo.defs#messageView",
+                            "id": "msg9", "text": "yo", "sender": {"did": "did:plc:dmer"},
+                            "sentAt": at(5)}]},
+                    }),
+                );
+                ingest(&db, &state, &account).await;
+                let all = all_inbox(&s, &cookie).await["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                let page = items(&s, &cookie, &all, "").await;
+                let id = |n: usize| page["items"][n]["id"].as_str().unwrap().to_owned();
+                let (dm, comment, linkedin) = (id(0), id(1), id(2));
+                app::database::ConnectionTrait::execute_unprepared(
+                    &db,
+                    &format!(
+                        "UPDATE inbox_items SET platform = 'linkedin' WHERE id = '{linkedin}'"
+                    ),
+                )
+                .await
+                .unwrap();
+                let set = uuid::Uuid::now_v7();
+                let made = async |body: Value| {
+                    req(&s, Method::POST, "/v1/api-tokens", &cookie)
+                        .json(&body)
+                        .await
+                };
+                let res = made(json!({"name": "s", "social_set_id": set, "inbox": true})).await;
+                assert_eq!(res.status_code(), 422);
+                res.assert_json(&json!({"error": "inbox_needs_team_token"}));
+                let mut secrets = Vec::new();
+                for body in [
+                    json!({"name": "posts"}),
+                    json!({"name": "inbox", "inbox": true}),
+                    json!({"name": "look", "inbox": true, "read_only": true}),
+                ] {
+                    let res = made(body.clone()).await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let res = res.json::<Value>();
+                    assert_eq!(res["token"]["inbox"], body["inbox"] == true);
+                    secrets.push(res["secret"].as_str().unwrap().to_owned());
+                }
+                let with = |method: Method, path: String, secret: &str| {
+                    s.method(method, &path)
+                        .add_header("authorization", format!("Bearer {secret}"))
+                };
+                let list = format!("/v1/inboxes/{all}/items");
+                let one = format!("/v1/inbox-items/{comment}");
+
+                // One made for posts sees nothing of it.
+                for path in [&list, &one] {
+                    let res = with(Method::GET, path.clone(), &secrets[0]).await;
+                    assert_eq!(res.status_code(), 403, "{path}");
+                    res.assert_json(&json!({"error": "inbox_not_allowed"}));
+                }
+                // The others read it, without LinkedIn.
+                for secret in &secrets[1..] {
+                    let res = with(Method::GET, list.clone(), secret).await;
+                    res.assert_status_ok();
+                    let got = res.json::<Value>();
+                    let got: Vec<&str> = got["items"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|i| i["id"].as_str().unwrap())
+                        .collect();
+                    assert_eq!(got, [dm.as_str(), comment.as_str()]);
+                    let hidden = format!("/v1/inbox-items/{linkedin}");
+                    let res = with(Method::GET, hidden, secret).await;
+                    assert_eq!(res.status_code(), 404);
+                }
+                let reply = format!("{one}/reply");
+                let res = with(Method::POST, reply.clone(), &secrets[2])
+                    .json(&json!({"text": "no"}))
+                    .await;
+                assert_eq!(res.status_code(), 403);
+                res.assert_json(&json!({"error": "read_only_token"}));
+                let res = with(Method::POST, reply, &secrets[1])
+                    .json(&json!({"text": "Thanks!"}))
+                    .await;
+                assert_eq!(res.status_code(), 201, "{}", res.text());
+                assert_eq!(res.json::<Value>()["replies"][0]["text"], "Thanks!");
+
+                // MCP: the tools show only to a token that may, and do the same.
+                let rpc = async |secret: &str, method: &str, params: Value| {
+                    s.post("/mcp")
+                        .add_header("accept", "application/json, text/event-stream")
+                        .add_header("mcp-protocol-version", "2025-11-25")
+                        .add_header("authorization", format!("Bearer {secret}"))
+                        .json(
+                            &json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}),
+                        )
+                        .await
+                        .json::<Value>()["result"]
+                        .clone()
+                };
+                for (secret, shown) in [(&secrets[0], false), (&secrets[1], true)] {
+                    let tools = rpc(secret, "tools/list", json!({})).await;
+                    let found = tools["tools"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|t| t["name"] == "reply-to-inbox-item");
+                    assert_eq!(found, shown);
+                }
+                let tool = async |secret: &str, name: &str, args: Value| {
+                    let r = rpc(
+                        secret,
+                        "tools/call",
+                        json!({"name": name, "arguments": args}),
+                    )
+                    .await;
+                    let text = r["content"][0]["text"].as_str().unwrap().to_owned();
+                    serde_json::from_str::<Value>(&text).unwrap()
+                };
+                let no = tool(&secrets[0], "list-inbox-items", json!({})).await;
+                assert_eq!(no, json!({"error": "inbox_not_allowed"}));
+                let got = tool(&secrets[1], "list-inbox-items", json!({"kind": "dm"})).await;
+                assert_eq!(got["items"][0]["id"], dm.as_str(), "{got}");
+                let talk = tool(&secrets[2], "get-inbox-conversation", json!({"id": dm})).await;
+                assert_eq!(talk["items"][0]["text"], "yo", "{talk}");
+                let sent = json!({"id": dm, "text": "Hello back"});
+                let no = tool(&secrets[2], "reply-to-inbox-item", sent.clone()).await;
+                assert_eq!(no, json!({"error": "read_only_token"}));
+                let got = tool(&secrets[1], "reply-to-inbox-item", sent).await;
+                assert_eq!(got["replies"][0]["kind"], "dm", "{got}");
+                let done = json!({"id": dm, "state": "done"});
+                let got = tool(&secrets[1], "set-inbox-item-state", done).await;
+                assert_eq!(got["state"], "done", "{got}");
             }
 
             #[tokio::test]

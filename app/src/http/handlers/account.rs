@@ -182,7 +182,7 @@ pub const TEAM_PARTS: &[Part] = &[
     part("credit_ledger", "credit_ledger", "id, kind, amount, reason, created_at",
         "team_id, ref", TEAM),
     part("api_tokens", "api_tokens",
-        "id, name, social_set_id, read_only, created_by, last_used_at, expires_at, idle_days, revoked_at, \
+        "id, name, social_set_id, read_only, inbox, created_by, last_used_at, expires_at, idle_days, revoked_at, \
          created_at", "team_id, token_hash, prefix_hint", TEAM),
     keyed(one(part("webhook", "team_webhooks", "url, created_at, updated_at", "team_id, secret",
         TEAM)), "team_id::text"),

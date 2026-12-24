@@ -10,8 +10,8 @@ use crate::database::{
     ConnectionTrait, DatabaseTransaction, DbBackend, DbErr, Statement, TransactionTrait, Value,
 };
 use axum::{
-    extract::{rejection::QueryRejection, Query},
-    http::StatusCode,
+    extract::{rejection::QueryRejection, FromRequestParts, Query},
+    http::{request::Parts, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -22,6 +22,7 @@ use laravel::model::{create, update};
 use socialreins_core::team;
 use uuid::Uuid;
 
+use crate::http::handlers::api_tokens::Actor;
 use crate::http::handlers::auth::{internal, Body, FromWeb};
 use crate::http::handlers::billing::plan_limit;
 use crate::http::handlers::teams::InTeam;
@@ -48,7 +49,10 @@ use crate::services::meta_inbox;
 use crate::services::numbered::{self, InboxId, ItemId, ID_PARAM};
 use crate::services::youtube_inbox;
 use crate::{
-    models::{chrono_of, db_err, Inbox as InboxRow, InboxItem, InboxReply, SocialAccount, User},
+    models::{
+        chrono_of, db_err, Inbox as InboxRow, InboxItem, InboxReply, SocialAccount,
+        Team as TeamRow, User,
+    },
     state::AppState,
 };
 
@@ -685,6 +689,59 @@ async fn find_item(
         ))
         .await?;
     row.map(|r| InboxItem::from_result(&r)).transpose()
+}
+
+/// Who reads and answers the inbox: a signed-in member, or a token that may (`ApiToken.inbox`),
+/// which acts for the member who made it. A token sees nothing of LinkedIn: LinkedIn's terms keep
+/// its members' data out of other apps.
+pub struct InboxCaller {
+    pub team: TeamRow,
+    pub user: Uuid,
+    pub token: bool,
+}
+
+impl InboxCaller {
+    /// `403 inbox_not_allowed` for a token without the permission.
+    #[allow(clippy::result_large_err)]
+    pub fn of(a: &Actor) -> Result<Self, Response> {
+        let user = match &a.token {
+            None => a.user_id,
+            Some(t) => t.created_by.filter(|_| t.inbox),
+        };
+        let user = user.ok_or_else(|| reply(StatusCode::FORBIDDEN, "inbox_not_allowed"))?;
+        Ok(Self {
+            team: a.team.clone(),
+            user,
+            token: a.token.is_some(),
+        })
+    }
+
+    async fn find_item(
+        &self,
+        db: &impl ConnectionTrait,
+        id: Uuid,
+    ) -> Result<Option<InboxItem>, DbErr> {
+        let item = find_item(db, self.team.id, id).await?;
+        Ok(item.filter(|i| !self.token || i.platform != "linkedin"))
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for InboxCaller {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, s: &S) -> Result<Self, Response> {
+        Self::of(&Actor::from_request_parts(parts, s).await?)
+    }
+}
+
+/// The team's "All" inbox, which every team has.
+pub(crate) async fn all_inbox(team_id: Uuid) -> Result<Option<Uuid>, DbErr> {
+    let found = InboxRow::query()
+        .filter(InboxRow::team_id.eq(team_id) & InboxRow::is_all.eq(true))
+        .first()
+        .await
+        .map_err(db_err)?;
+    Ok(found.map(|i| i.id))
 }
 
 /// A `WHERE` built at run time: conditions joined by `AND`, each with its own values, numbered
@@ -1477,14 +1534,16 @@ fn checked_narrow<'a>(
     })
 }
 
-/// An inbox's items, newest first, a page at a time.
+/// An inbox's items, newest first, a page at a time. A token needs `inbox` (`403
+/// inbox_not_allowed`) and gets nothing of LinkedIn.
 #[utoipa::path(get, path = "/inboxes/{id}/items", tag = "inbox",
+    security(("session" = []), ("api_token" = [])),
     params(("id" = String, Path, description = ID_PARAM), ItemQuery),
-    responses((status = 200, body = ItemPage), (status = 401, body = Error),
+    responses((status = 200, body = ItemPage), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error), (status = 422, body = Error)))]
 pub async fn items(
     State(app): State<AppState>,
-    t: InTeam,
+    t: InboxCaller,
     InboxId(id): InboxId,
     q: Result<Query<ItemQuery>, QueryRejection>,
 ) -> Response {
@@ -1497,7 +1556,7 @@ pub async fn items(
         tag,
         assigned,
     }) = checked_narrow(
-        t.current.0.id,
+        t.user,
         q.state.as_deref(),
         q.kind.as_deref(),
         q.q.as_deref(),
@@ -1511,9 +1570,18 @@ pub async fn items(
     if !(1..=MAX_PAGE).contains(&limit) {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
     }
-    let Some(wide) = lists(q.account_ids.as_deref(), q.platforms.as_deref()) else {
+    let Some(mut wide) = lists(q.account_ids.as_deref(), q.platforms.as_deref()) else {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
     };
+    if t.token {
+        if wide.platforms.is_empty() {
+            wide.platforms = inbox::PLATFORMS.map(str::to_owned).to_vec();
+        }
+        wide.platforms.retain(|p| p != "linkedin");
+        if wide.platforms.is_empty() {
+            return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
+        }
+    }
     let grouped = match q.group.as_deref() {
         None => false,
         Some("conversations") => true,
@@ -1747,7 +1815,10 @@ pub async fn comment_counts(
     let Some(wide) = lists(q.account_ids.as_deref(), None) else {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
     };
-    if !(state_ok && search_ok) {
+    let tag = q.tag.as_deref().map(inbox::tag);
+    let tag_ok = tag.as_ref().is_none_or(Option::is_some);
+    let tag = tag.flatten();
+    if !(state_ok && search_ok && tag_ok) {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
     }
     let tz = match q.tz.as_deref() {
@@ -1764,7 +1835,7 @@ pub async fn comment_counts(
         state,
         kind: Some("comments"),
         q: search,
-        tag: None,
+        tag: tag.as_deref(),
         assigned: None,
         account: None,
         platform: None,
@@ -1810,20 +1881,28 @@ pub async fn comment_counts(
     }
 }
 
-/// One item with the replies sent from SocialReins.
+/// One item with the replies sent from SocialReins. A token needs `inbox`.
 #[utoipa::path(get, path = "/inbox-items/{id}", tag = "inbox", params(("id" = String, Path, description = ID_PARAM)),
-    responses((status = 200, body = Item), (status = 401, body = Error),
+    security(("session" = []), ("api_token" = [])),
+    responses((status = 200, body = Item), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-pub async fn show_item(State(app): State<AppState>, t: InTeam, ItemId(id): ItemId) -> Response {
+pub async fn show_item(
+    State(app): State<AppState>,
+    t: InboxCaller,
+    ItemId(id): ItemId,
+) -> Response {
     let found = async {
-        match find_item(&app.db, t.team.id, id).await? {
+        match t.find_item(&app.db, id).await? {
             Some(i) => {
                 // Opening a Meta DM marks its conversation seen on the person's phone. The read
                 // never waits for it, and a refusal there never reaches this answer.
-                let seen = (app.clone(), i.clone());
-                crate::http::task::spawn(
-                    async move { meta_inbox::mark_seen(&seen.0, &seen.1).await },
-                );
+                // An app that reads it is nobody who saw it.
+                if !t.token {
+                    let seen = (app.clone(), i.clone());
+                    crate::http::task::spawn(async move {
+                        meta_inbox::mark_seen(&seen.0, &seen.1).await
+                    });
+                }
                 item_json(&app.db, i, app.connectors.meta.human_agent())
                     .await
                     .map(Some)
@@ -1840,14 +1919,16 @@ pub async fn show_item(State(app): State<AppState>, t: InTeam, ItemId(id): ItemI
 
 /// A DM item's conversation: every DM item of the same account and contact, each with its
 /// `replies`. The newest page first, oldest first within it; `before` (the first item's id)
-/// pages back. `422 not_a_conversation` for an item that is no DM.
+/// pages back. `422 not_a_conversation` for an item that is no DM. A token needs
+/// `inbox`.
 #[utoipa::path(get, path = "/inbox-items/{id}/conversation", tag = "inbox",
     params(("id" = String, Path, description = ID_PARAM), ConversationQuery),
-    responses((status = 200, body = ConversationPage), (status = 401, body = Error),
+    security(("session" = []), ("api_token" = [])),
+    responses((status = 200, body = ConversationPage), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error), (status = 422, body = Error)))]
 pub async fn conversation(
     State(app): State<AppState>,
-    t: InTeam,
+    t: InboxCaller,
     ItemId(id): ItemId,
     q: Result<Query<ConversationQuery>, QueryRejection>,
 ) -> Response {
@@ -1859,7 +1940,7 @@ pub async fn conversation(
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
     }
     let found = async {
-        let Some(item) = find_item(&app.db, t.team.id, id).await? else {
+        let Some(item) = t.find_item(&app.db, id).await? else {
             return Ok(Err(not_found()));
         };
         if item.kind != "dm" {
@@ -2070,15 +2151,15 @@ async fn posts_above(app: &AppState, t: &InTeam, item: &InboxItem) -> Response {
 /// Marks an item `done` or `open` again (`state`), assigns it to a member of the team or to
 /// nobody (`assigned_to`), drops a held AI reply (`discard_draft`), or any of them; with `conversation: true` on a DM, every DM item of its
 /// conversation in one statement. Every member. `422 invalid_state`, `invalid_assignee` (not
-/// a member of the team), and `invalid_body` when neither field is sent.
+/// a member of the team), and `invalid_body` when neither field is sent. A token needs `inbox`.
 #[utoipa::path(patch, path = "/inbox-items/{id}", tag = "inbox", request_body = ItemChange,
     params(("id" = String, Path, description = ID_PARAM)),
+    security(("session" = []), ("api_token" = [])),
     responses((status = 200, body = Item), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 422, body = Error)))]
 pub async fn change_item(
-    _: FromWeb,
     State(app): State<AppState>,
-    t: InTeam,
+    t: InboxCaller,
     ItemId(id): ItemId,
     Body(input): Body<ItemChange>,
 ) -> Response {
@@ -2108,8 +2189,11 @@ pub async fn change_item(
                 return Ok(Err(unprocessable("invalid_assignee")));
             }
         }
+        if t.find_item(&txn, id).await?.is_none() {
+            return Ok(Ok(None));
+        }
         let mut told = HashSet::new();
-        let changed = change_one(&txn, t.team.id, t.current.0.id, id, &input, &mut told).await?;
+        let changed = change_one(&txn, t.team.id, t.user, id, &input, &mut told).await?;
         if changed.is_none() {
             return Ok(Ok(None));
         }
@@ -2342,28 +2426,35 @@ fn send_error(e: &InboxError) -> Response {
 /// `422` with `error` (`reconnect_required`, `no_dm_access`, `dm_not_allowed`, `too_long`,
 /// `not_repliable`, `bluesky_refused`, `bluesky_unreachable`; on Facebook and Instagram
 /// `meta_reconnect_required`, `meta_failed`, `outside_window`, `dm_unavailable`; `threads_unsure`,
-/// `mastodon_unsure` or, on any other network, `send_unsure` when the reply may have been sent) and a `message`, or `429`.
+/// `mastodon_unsure` or, on any other network, `send_unsure` when the reply may have been sent) and a `message`, or `429`. A token needs `inbox`, and never
+/// answers after Meta's 24 hours: only a person may.
 #[utoipa::path(post, path = "/inbox-items/{id}/reply", tag = "inbox", request_body = ReplyInput,
     params(("id" = String, Path, description = ID_PARAM)),
+    security(("session" = []), ("api_token" = [])),
     responses((status = 201, body = Item), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error), (status = 429, body = Error)))]
 pub async fn send_reply(
-    _: FromWeb,
     State(app): State<AppState>,
-    t: InTeam,
+    t: InboxCaller,
     ItemId(id): ItemId,
     Body(input): Body<ReplyInput>,
 ) -> Response {
-    reply_now(&app, t.team.id, t.current.0.id, id, input).await
+    match t.find_item(&app.db, id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return not_found(),
+        Err(e) => return internal(e, "inbox item read"),
+    }
+    reply_now(&app, t.team.id, (t.user, !t.token), id, input).await
 }
 
 /// The whole reply, from checks to the item answered: what `POST /inbox-items/{id}/reply` does
-/// at once and what a queued reply does in the background (`reply_jobs`).
+/// at once and what a queued reply does in the background (`reply_jobs`). `person` is false for a
+/// token's reply: an app wrote it, so nothing is learned from it.
 pub(crate) async fn reply_now(
     app: &AppState,
     team_id: Uuid,
-    user_id: Uuid,
+    (user_id, person): (Uuid, bool),
     id: Uuid,
     input: ReplyInput,
 ) -> Response {
@@ -2432,19 +2523,24 @@ pub(crate) async fn reply_now(
     // Where the text came from, decided now from what was kept for the item: the client's hint
     // only says where to look.
     let claim = input.suggestion.as_ref().map(|s| (s.set_id, s.index));
-    let origin = crate::http::handlers::ai_settings::origin_of(&app.db, &item, text, claim).await;
+    let origin = if person {
+        crate::http::handlers::ai_settings::origin_of(&app.db, &item, text, claim).await
+    } else {
+        inbox::Origin::default()
+    };
     let sent = inbox::send_as_person(
         app,
         &account,
         &item,
         via,
         text,
-        (user_id, &pictures),
+        (user_id, person, &pictures),
         origin,
     )
     .await;
     let _ = guard.commit().await;
     match sent {
+        Ok(Ok(_)) if !person => {}
         Ok(Ok(_)) => crate::http::handlers::ai_settings::learn_sent(&app.db, &item, text).await,
         Ok(Err(e)) => return send_error(&e),
         Err(e) => return internal(e, "inbox reply"),

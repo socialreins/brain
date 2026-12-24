@@ -25,4 +25,7 @@ pub struct ApiToken {
     pub read_only: bool,
     /// Set on a token an AI app got by signing in: it ends after this many days without use.
     pub idle_days: Option<i32>,
+    /// May read and answer the inbox. Never on a set's token.
+    #[default]
+    pub inbox: bool,
 }
