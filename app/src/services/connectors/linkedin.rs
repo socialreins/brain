@@ -1119,13 +1119,11 @@ mod tests {
         let whole = "urn:li:comment:(urn:li:activity:6666,2)";
         let none = serde_json::Value::Null;
         let body = serde_json::json!({"id": "2", "commentUrn": whole});
+        let bare = serde_json::json!({"id": "2"});
         let urn = |h, b| super::new_comment_urn(parent, h, b);
         assert_eq!(urn(Some("2"), &body).as_deref(), Some(whole));
         assert_eq!(urn(Some("2"), &none).as_deref(), Some(whole));
-        assert_eq!(
-            urn(None, &serde_json::json!({"id": "2"})).as_deref(),
-            Some(whole)
-        );
+        assert_eq!(urn(None, &bare).as_deref(), Some(whole));
         assert_eq!(urn(Some(whole), &none).as_deref(), Some(whole));
         assert_eq!(urn(Some(""), &none), None);
         assert_eq!(urn(None, &none), None);
