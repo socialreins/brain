@@ -459,15 +459,19 @@ cargo run -p socialreins-brain
   inbox does not hold makes no item. Meta only sends reads to a Page subscribed to
   `message_reads`, so an account connected before that field was added shows nothing until it is
   connected again, and one without it works exactly as before.
-- `app/src/services/linkedin_inbox.rs`: LinkedIn comments for automations, all behind `capability` (off until
+- `app/src/services/linkedin_inbox.rs`: LinkedIn comments for a person to answer, all behind `capability` (off until
   `LINKEDIN_COMMUNITY_API=true`, the account is a Page with `meta.organization` and its token holds
   `r_organization_social_feed` and `w_organization_social_feed` in `meta.scopes`, which connect records from
   LinkedIn's token answer). No Page can be connected yet, so no account is ready today; a personal profile can
   never be (apps cannot read a member's comments). A ready Page's newest 5 posts are polled every 3 hours
   (1 call each, `meta.linkedin_inbox` counts the day: reads stop at 80, reads and writes at 100, LinkedIn's
-  Development tier per member), the first read is stored automated, and `send` (a reply as the Page) and `like`
+  Development tier per member), and `send` (a reply as the Page) and `like`
   are one call each, never retried. Comment limit 1250 (`inbox::fits_on`); no DM, no hide. Nothing was run
-  against real LinkedIn.
+  against real LinkedIn. LinkedIn's terms bind every `linkedin` inbox item, whatever reads it: no automation
+  (`automations_of` gives `linkedin_no_automations`, `automations::run` skips it), its text is blanked after
+  `KEEP_HOURS` (`purge_due`, hourly; the row stays so a re-read does not store it again), and its text is copied
+  nowhere: no contact, AI call or learning, testimonial, export, archive, mail or chat (`inbox_mail::QUOTED`).
+  New code that copies an item's text elsewhere has to leave LinkedIn out (`tests/linkedin_inbox.rs`).
 - `app/src/services/youtube_inbox.rs`: YouTube comments into `inbox_items` (`services/connectors/youtube/comments.rs`:
   `commentThreads.list` with `allThreadsRelatedToChannelId`, newest first). Opt-in per channel
   (`youtube_inbox`), because the Google project's 10,000 units a day are shared: a channel's

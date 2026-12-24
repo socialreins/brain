@@ -4109,7 +4109,7 @@
         "tags": [
           "automations"
         ],
-        "summary": "Whether automations can run on each of the team's LinkedIn accounts. Automations on LinkedIn\nanswer and like comments on a Page's posts and send no messages; nothing is read or sent for\nan account that is not `ready`.",
+        "summary": "Why automations do not run on each of the team's LinkedIn accounts: LinkedIn's terms forbid\nautomated posting, so a person answers the comments on a Page's posts.",
         "operationId": "linkedin",
         "responses": {
           "200": {
@@ -9150,7 +9150,7 @@
           "inbox"
         ],
         "summary": "3 to 5 reply suggestions for a comment, mention or DM, written by AI from the comment (its\npost's caption and media, the earlier messages of its thread) or the DM (its conversation)\nand the team's tone, a member's `feedback` and, when the team learns, its voice and up to 8\nof its own sent replies as examples. The prompt also gets the account's name, handle and\nkind (`ai::account_kind`), so the replies are written as that account: a person talking\nabout someone else's product is not answered for like a brand's support desk. Nothing is\nsent: a person picks one, edits it and sends\nit; the reply that goes out is kept to learn from (`learn_sent`). Every member, when the\nteam's Comment replies are on. Paid as one AI call (`automations::ai_pay`); when fewer than 3\nsuggestions are usable (a finished sentence, no hashtag, no emoji the person did not use, no\naddress nobody gave, within the network's limit) the model is asked once more, and a request\nthat gave nothing usable is given back.",
-        "description": "The team's own instructions and rules (`/team/ai/reply-setup`, and the set's the comment\nbelongs to) are part of the prompt. A suggestion that breaks a checked rule is not used:\nthe model is asked once more, told which rules were broken, and what still breaks one is\ndropped. That second ask is the same one as above: a request makes at most two model calls\nand is paid once, and one where every suggestion was dropped is given back like any other\nwith nothing usable (`502 ai_failed`).\n\nSetup comes first: `409 setup_needed` (with `level` and `set_id`) until the level in effect,\nthe team or a set that switched replies on for itself, has saved its setup. `422`\n`invalid_feedback`,\n`not_a_comment` (a like, a follow or anything else that is not a reply), a DM's refusal as\nits reply gives it (`threads_no_dm`, `no_dm_access`, `outside_window`, ...), `ai_off`,\n`feature_off`, `no_ai_key`; `402 no_ai_credits`; `429` `ai_daily_cap` or `rate_limited`;\n`502 ai_failed`.",
+        "description": "The team's own instructions and rules (`/team/ai/reply-setup`, and the set's the comment\nbelongs to) are part of the prompt. A suggestion that breaks a checked rule is not used:\nthe model is asked once more, told which rules were broken, and what still breaks one is\ndropped. That second ask is the same one as above: a request makes at most two model calls\nand is paid once, and one where every suggestion was dropped is given back like any other\nwith nothing usable (`502 ai_failed`).\n\nSetup comes first: `409 setup_needed` (with `level` and `set_id`) until the level in effect,\nthe team or a set that switched replies on for itself, has saved its setup. `422`\n`invalid_feedback`,\n`not_a_comment` (a like, a follow or anything else that is not a reply), a DM's refusal as\nits reply gives it (`threads_no_dm`, `no_dm_access`, `outside_window`, ...), `ai_off`,\n`feature_off`, `no_ai_key`, `linkedin_no_ai` (a LinkedIn comment); `402 no_ai_credits`; `429` `ai_daily_cap` or `rate_limited`;\n`502 ai_failed`.",
         "operationId": "suggest",
         "parameters": [
           {
@@ -20365,7 +20365,7 @@
         "tags": [
           "testimonials"
         ],
-        "summary": "Keeps a comment or mention as a testimonial, copying its text and author.",
+        "summary": "Keeps a comment or mention as a testimonial, copying its text and author. A LinkedIn comment\nanswers `422 linkedin_no_testimonial`: LinkedIn lets nobody keep one.",
         "operationId": "create",
         "parameters": [
           {
@@ -26458,7 +26458,7 @@
       },
       "LinkedInAccount": {
         "type": "object",
-        "description": "One LinkedIn account and whether automations can run on it.",
+        "description": "One LinkedIn account and why automations do not run on it.",
         "required": [
           "id",
           "status",
@@ -26471,11 +26471,11 @@
           },
           "message": {
             "type": "string",
-            "description": "What it means and what to do; empty when ready."
+            "description": "What it means and what to do."
           },
           "status": {
             "type": "string",
-            "description": "`ready`, `linkedin_needs_approval` (LinkedIn has not approved the Community Management API\nfor this app), `linkedin_personal_profile` (apps cannot read comments on a member's\nposts) or `linkedin_needs_scope` (a Page connected without the comment permissions)."
+            "description": "`linkedin_no_automations` (its comments can be read, and LinkedIn forbids answering them\nautomatically), `linkedin_needs_approval` (LinkedIn has not approved the Community Management API\nfor this app), `linkedin_personal_profile` (apps cannot read comments on a member's\nposts) or `linkedin_needs_scope` (a Page connected without the comment permissions)."
           }
         }
       },
@@ -27639,7 +27639,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Rules that would stop it: `no_public_page` (a text holds `{page}` and the post has no\nlive page: the automation does not run, so there are no steps), and the rules of\n`network_limits` for the account's network (`meta_one_private_reply`,\n`meta_reply_window`, `x_unsupported_trigger`, `bluesky_unsupported_trigger`,\n`youtube_unsupported_trigger`, `youtube_no_dm`, `linkedin_unsupported_trigger`,\n`linkedin_no_dm`, `linkedin_no_hide`, and for a LinkedIn account that cannot read comments\nyet `linkedin_needs_approval`, `linkedin_personal_profile` or `linkedin_needs_scope`; the steps are\nstill listed, as a run would go as far as it can), and `paused` (the team paused its\nautomations: no steps), and `no_ai_key`, `no_ai_credits` or `ai_failed` when a `question`\ncondition could not be judged (no steps)."
+            "description": "Rules that would stop it: `no_public_page` (a text holds `{page}` and the post has no\nlive page: the automation does not run, so there are no steps), and the rules of\n`network_limits` for the account's network (`meta_one_private_reply`,\n`meta_reply_window`, `x_unsupported_trigger`, `bluesky_unsupported_trigger`,\n`youtube_unsupported_trigger`, `youtube_no_dm`, `linkedin_unsupported_trigger`,\n`linkedin_no_dm`, `linkedin_no_hide`, and for a LinkedIn account that cannot read comments\nyet `linkedin_needs_approval`, `linkedin_personal_profile` or `linkedin_needs_scope`, else\n`linkedin_no_automations` (LinkedIn's terms forbid automated replies); the steps are\nstill listed, as a run would go as far as it can), and `paused` (the team paused its\nautomations: no steps), and `no_ai_key`, `no_ai_credits` or `ai_failed` when a `question`\ncondition could not be judged (no steps)."
           },
           "cost": {
             "oneOf": [
