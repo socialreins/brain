@@ -855,7 +855,7 @@ mod tests {
         let PostError::Failed(msg) = r(500, Value::Null) else {
             panic!("a failure");
         };
-        assert_eq!(msg, "Post: HTTP 500");
+        assert_eq!(msg, super::super::in_doubt("Post: HTTP 500"));
         let PostError::Failed(msg) = r(403, json!({"error": "See https://x.example now"})) else {
             panic!("a failure");
         };
