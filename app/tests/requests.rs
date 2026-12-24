@@ -48181,6 +48181,19 @@ mod teams {
                         assert_eq!(res.status_code(), 422, "{q}");
                         res.assert_json(&json!({"error": "invalid_query"}));
                     }
+
+                    // The last item of a page is removed before the next page is read.
+                    let next = first["next_cursor"].as_str().unwrap();
+                    let gone = first["items"][1]["id"].as_str().unwrap();
+                    let path = format!("/v1/media-library/{gone}");
+                    let res = req(&s, Method::DELETE, &path, &owner).await;
+                    assert_eq!(res.status_code(), 204);
+                    let second = page(&s, &owner, &format!("?limit=2&cursor={next}")).await;
+                    assert_eq!(names(&second), ["a_b", "500 off"]);
+                    // A cursor from before, an item's id, still works.
+                    let old = first["items"][0]["id"].as_str().unwrap();
+                    let second = page(&s, &owner, &format!("?limit=2&cursor={old}")).await;
+                    assert_eq!(names(&second), ["a_b", "500 off"]);
                 }
 
                 #[tokio::test]

@@ -2886,12 +2886,13 @@ const MAX_EVENTS: u64 = 200;
 /// Events a page holds when `limit` is not given.
 const EVENT_PAGE: u64 = 50;
 
-fn event_cursor(at: DateTime<FixedOffset>, id: Uuid) -> String {
+/// The cursor of a page that ended at this time and id (the media library pages by it too).
+pub(crate) fn event_cursor(at: DateTime<FixedOffset>, id: Uuid) -> String {
     let at = at.to_rfc3339_opts(SecondsFormat::Micros, true);
     URL_SAFE_NO_PAD.encode(format!("{at}|{id}"))
 }
 
-fn event_after(cursor: &str) -> Option<(DateTime<FixedOffset>, Uuid)> {
+pub(crate) fn event_after(cursor: &str) -> Option<(DateTime<FixedOffset>, Uuid)> {
     let raw = String::from_utf8(URL_SAFE_NO_PAD.decode(cursor).ok()?).ok()?;
     let (at, id) = raw.split_once('|')?;
     Some((DateTime::parse_from_rfc3339(at).ok()?, id.parse().ok()?))

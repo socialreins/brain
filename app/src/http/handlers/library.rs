@@ -21,6 +21,7 @@ use uuid::Uuid;
 use crate::http::handlers::api_tokens::{refuses_set_token, Actor};
 use crate::http::handlers::auth::{internal, Body};
 use crate::http::handlers::idempotency::IDEMPOTENCY;
+use crate::http::handlers::posts::{event_after, event_cursor};
 use crate::http::handlers::waitlist::{error, like};
 use crate::http::requests::library::{
     kind_ok, MediaInput, MediaName, MediaQuery, SnippetInput, SnippetQuery,
@@ -167,11 +168,22 @@ pub async fn list_media(a: &Actor, q: MediaQuery) -> Response {
         let pattern = like(s);
         list = list.filter(db::raw!("(name ILIKE {pattern} OR url ILIKE {pattern})"));
     }
-    if let Some(c) = q.cursor {
-        list = list.filter(db::raw!(
-            "(created_at, id) < (SELECT c.created_at, c.id FROM media_library c \
-             WHERE c.id = {c} AND c.team_id = {team})"
-        ));
+    if let Some(cursor) = q.cursor.as_deref() {
+        if let Some((at, id)) = event_after(cursor) {
+            // Time and id, so the page goes on when its last item was removed meanwhile.
+            let at = at.to_rfc3339();
+            list = list.filter(db::raw!(
+                "(created_at, id) < ({at}::text::timestamptz, {id}::uuid)"
+            ));
+        } else if let Ok(c) = cursor.parse::<Uuid>() {
+            // A cursor from before it held the time: the last item's id alone.
+            list = list.filter(db::raw!(
+                "(created_at, id) < (SELECT c.created_at, c.id FROM media_library c \
+                 WHERE c.id = {c} AND c.team_id = {team})"
+            ));
+        } else {
+            return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
+        }
     }
     match list
         .order_by(MediaLibraryItem::created_at.desc())
@@ -183,7 +195,10 @@ pub async fn list_media(a: &Actor, q: MediaQuery) -> Response {
         Ok(mut rows) => {
             let more = rows.len() as u64 > limit;
             rows.truncate(limit as usize);
-            let next_cursor = more.then(|| rows.last().map(|r| r.id)).flatten();
+            let next_cursor = more
+                .then(|| rows.last())
+                .flatten()
+                .map(|r| event_cursor(chrono_of(r.created_at), r.id));
             let items = rows.into_iter().map(media_json).collect();
             Json(MediaPage { items, next_cursor }).into_response()
         }

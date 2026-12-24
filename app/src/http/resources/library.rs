@@ -19,7 +19,7 @@ pub struct MediaPage {
     /// Newest first.
     pub items: Vec<MediaItem>,
     /// Pass as `cursor` for the next page; `null` on the last.
-    pub next_cursor: Option<Uuid>,
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]

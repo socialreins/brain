@@ -11347,8 +11347,7 @@
             "description": "`next_cursor` of the previous page.",
             "required": false,
             "schema": {
-              "type": "string",
-              "format": "uuid"
+              "type": "string"
             }
           },
           {
@@ -26839,7 +26838,6 @@
               "string",
               "null"
             ],
-            "format": "uuid",
             "description": "Pass as `cursor` for the next page; `null` on the last."
           }
         }

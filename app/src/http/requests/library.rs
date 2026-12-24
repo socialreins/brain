@@ -3,7 +3,6 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use socialreins_core::team::name_up_to;
 use utoipa::{IntoParams, ToSchema};
-use uuid::Uuid;
 
 use super::Invalid;
 
@@ -17,7 +16,7 @@ pub struct MediaQuery {
     /// characters.
     pub q: Option<String>,
     /// `next_cursor` of the previous page.
-    pub cursor: Option<Uuid>,
+    pub cursor: Option<String>,
     /// 1 to 100, default 50.
     pub limit: Option<u64>,
 }
