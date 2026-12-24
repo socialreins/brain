@@ -46626,6 +46626,7 @@ mod teams {
                             "delete-post",
                             "delete-snippet",
                             "get-analytics",
+                            "get-best-times",
                             "get-list",
                             "get-post",
                             "get-post-group",
@@ -51570,6 +51571,14 @@ mod teams {
                     let ro = secret(make_token(&s, &cookie, ro).await);
                     let res = bearer(&s, Method::GET, path, &ro).await;
                     assert_eq!(res.json::<Value>()["posts"], 20);
+                    let ask = json!({"platform": "bluesky", "tz": "UTC", "account_id": theirs});
+                    let (err, v) = call(&s, &ro, "get-best-times", ask).await;
+                    assert!(!err, "{v}");
+                    assert_eq!(v["posts"], 0, "{v}");
+                    let (err, v) =
+                        call(&s, &ro, "get-best-times", json!({"platform": "bluesky"})).await;
+                    assert!(err);
+                    assert_eq!(v, json!({"error": "invalid_query"}));
                     let cm = json!({"name": "cm", "social_set_id": clients});
                     let cm = secret(make_token(&s, &cookie, cm).await);
                     let res = bearer(&s, Method::GET, path, &cm).await;

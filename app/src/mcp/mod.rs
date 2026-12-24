@@ -321,6 +321,7 @@ fn specs() -> Vec<(&'static str, &'static str, Value, bool)> {
         ("reject-post", "Rejects a scheduled post with an optional note: it is held back until approved. Same as POST /v1/posts/{id}/reject.", schema::<Decide>(), false),
         ("set-post-repeat", "Makes a scheduled post (and the other scheduled posts of its group) repeat every interval (1 to 12) day, week or month, until an optional YYYY-MM-DD date or for remaining (1 to 100) more copies in all: each time it publishes, the next copy is scheduled. Not for TikTok. Same as PUT /v1/posts/{id}/repeat.", schema::<SetRepeat>(), false),
         ("clear-post-repeat", "Stops a scheduled post (and the other scheduled posts of its group) repeating; the post itself stays scheduled. Same as DELETE /v1/posts/{id}/repeat.", schema::<PostId>(), false),
+        ("get-best-times", "The weekdays (1 Monday to 7 Sunday) and hours at which the team's own posts on one platform did better than its typical post, read in the time zone tz; social_set_id or account_id narrows whose posts. With too few posts, or no hour that stands out, suggestions is empty and reason says why: do not make up a time. Same as GET /v1/analytics/best-times.", schema::<crate::http::requests::analytics::BestTimesQuery>(), true),
         ("get-analytics", "The metrics (likes, comments, shares, views) of the posts published in a range of UTC days, from and to as YYYY-MM-DD (default the last 30 days, at most 366): totals, per platform, per day and the 10 top posts. `supported` lists the networks whose numbers are read; a post elsewhere counts, without numbers. Same as GET /v1/analytics.", schema::<crate::http::requests::analytics::AnalyticsQuery>(), true),
         ("delete-post", "Deletes a draft, scheduled or failed post, or takes a published one down. Same as DELETE /v1/posts/{id}.", schema::<PostId>(), false),
         ("retry-post", "Retries a published or failed post's failed targets, at most 10 publish, retry or take-down calls a minute per user. Answers 202 with the queued post; poll it for the result. A target that may already have posted is skipped and listed in skipped_targets; 409 nothing_to_retry when no target failed. Same as POST /v1/posts/{id}/retry.", schema::<PostId>(), false),
@@ -451,6 +452,10 @@ async fn run(app: &AppState, a: &Actor, name: &str, v: Value) -> Option<Response
         },
         "get-analytics" => match args(v) {
             Some(q) => analytics::get_analytics(app, a, q).await,
+            None => invalid("invalid_query"),
+        },
+        "get-best-times" => match args(v) {
+            Some(q) => analytics::best_times(State(app.clone()), a.clone(), Ok(Query(q))).await,
             None => invalid("invalid_query"),
         },
         "get-post" => match args::<PostId>(v) {

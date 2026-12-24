@@ -7,10 +7,12 @@
 //! - a fast pass every 5 minutes reads the account's mentions, the last 2 days of its posts and the
 //!   replies under those that have any;
 //! - an hourly pass reads the whole 7 days again (the gap recovery), and probes that
-//!   `threads_read_replies` was granted (a reply to a post older than 7 days is not read);
+//!   `threads_read_replies` was granted;
 //! - a slow pass every 6 hours reads up to 5 conversations of posts that still hold an unanswered
 //!   reply from the last 30 days (`inbox::older_roots`, resumed after `older_cursor`, leaving out
-//!   the posts the pass above just read), right after it, for the replies the account wrote there;
+//!   the posts the pass above just read), right after it, for the replies the account wrote there,
+//!   and up to 10 of the posts published from here 7 to 90 days ago, in turns, for a first reply
+//!   to an older post;
 //! - a new connection (`threads_synced_at` null) reads the 7 days once and stores everything as
 //!   already automated, and so does any item older than a day when it is first read, so no
 //!   automation answers old ones.
@@ -69,8 +71,12 @@ const FAST_DAYS: i64 = 2;
 /// pass and its own budget, so a book of old posts never holds up a new reply.
 const OLDER_EVERY_MINUTES: i32 = 360;
 const OLDER_POSTS: i64 = 5;
+/// Posts published from here that a round reads as well, in turns, however old their last reply:
+/// Threads tells nothing of a new reply under an old post.
+const OLDER_OWN: i64 = 10;
+const OLDER_OWN_DAYS: i32 = 90;
 const OLDER_PAGES: usize = 2;
-const OLDER_BUDGET: Wait = Wait::from_secs(15);
+const OLDER_BUDGET: Wait = Wait::from_secs(20);
 /// Longest one account's read takes; what it did not reach waits for the next pass.
 const READ_BUDGET: Wait = Wait::from_secs(25);
 /// Pages one list is followed for, and the most posts whose replies one pass reads.
@@ -430,9 +436,38 @@ fn in_turn(mut posts: Vec<String>, turn: usize) -> Vec<String> {
     posts
 }
 
+/// This round's `OLDER_OWN` of the posts published from here to `account` between the days the
+/// full pass reads and `OLDER_OWN_DAYS` ago. The turn comes from the clock, one part a round, so
+/// nothing is stored. Newest first: a post that joins moves the others to a later part, so none
+/// is passed over.
+async fn own_older(db: &impl ConnectionTrait, account: Uuid) -> Result<Vec<String>, DbErr> {
+    let rows = db
+        .query_all_raw(sql(
+            "WITH own AS (SELECT remote_id, \
+               (row_number() OVER (ORDER BY published_at DESC, id) - 1) / $2 AS part, \
+               (count(*) OVER () + $2 - 1) / $2 AS parts \
+             FROM post_targets WHERE social_account_id = $1 AND status = 'published' \
+             AND remote_id IS NOT NULL \
+             AND published_at < now() - make_interval(days => $3) \
+             AND published_at > now() - make_interval(days => $4)) \
+             SELECT remote_id AS id FROM own \
+             WHERE part = floor(extract(epoch FROM now()) / ($5::int * 60))::bigint % parts",
+            vec![
+                account.into(),
+                OLDER_OWN.into(),
+                (inbox::FIRST_DAYS as i32).into(),
+                OLDER_OWN_DAYS.into(),
+                OLDER_EVERY_MINUTES.into(),
+            ],
+        ))
+        .await?;
+    rows.iter().map(|r| r.try_get("", "id")).collect()
+}
+
 /// The slow pass: every `OLDER_EVERY_MINUTES`, the conversations of a few posts that still hold
 /// an unanswered reply from the last `inbox::ANSWERED_DAYS` days, for the replies the account
-/// wrote on Threads there and any reply the fast pass never reached. `skip` are the posts the
+/// wrote on Threads there and any reply the fast pass never reached, then some of the account's
+/// own older posts (`own_older`). `skip` are the posts the
 /// fast pass read this round, never read twice. A saved cursor (`older_cursor`) resumes the next
 /// round, `OLDER_POSTS` bounds one round and `OLDER_BUDGET` its time. It runs after the fast pass
 /// has stored and handed its items on, so it never delays it. The new items an automation may
@@ -452,9 +487,14 @@ pub async fn older(
         return Ok(Vec::new());
     };
     let cursor = inbox::older_cursor(&app.db, account.id).await?;
-    let (posts, next) =
+    let (mut posts, next) =
         inbox::older_roots(&app.db, account.id, (OLDER_POSTS, skip), cursor.as_deref()).await?;
     inbox::keep_older(&app.db, account.id, next.as_deref()).await?;
+    for post in own_older(&app.db, account.id).await? {
+        if !posts.contains(&post) && !skip.contains(&post) {
+            posts.push(post);
+        }
+    }
     let deadline = Instant::now() + OLDER_BUDGET;
     let mut found = Found::default();
     for post in posts {
