@@ -47134,6 +47134,40 @@ mod teams {
                     res.json::<Value>()["lists"].clone()
                 }
 
+                /// A PATCH that waits for another one keeps what that one wrote.
+                #[tokio::test]
+                #[serial]
+                async fn two_edits_of_a_list_at_once_both_stay() {
+                    use app::database::TransactionTrait;
+                    let (s, db) = on_mock(120).await;
+                    let (_, _, _, team, _) = setup(&s, &db).await;
+                    let list = new_list(&s, &team, json!({"name": "Launch"})).await;
+                    let other = db.begin().await.unwrap();
+                    other
+                        .execute_unprepared(&format!(
+                            "UPDATE post_lists SET privacy = 'private' WHERE id = '{list}'"
+                        ))
+                        .await
+                        .unwrap();
+                    let path = format!("/v1/lists/{list}");
+                    let (res, ()) = tokio::join!(
+                        async {
+                            bearer(&s, Method::PATCH, &path, &team)
+                                .json(&json!({"name": "Spring"}))
+                                .await
+                        },
+                        async {
+                            // Time enough for the PATCH to read the list and wait on its row.
+                            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                            other.commit().await.unwrap();
+                        }
+                    );
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    let l = res.json::<Value>();
+                    assert_eq!(l["name"], "Spring", "{l}");
+                    assert_eq!(l["privacy"], "private", "{l}");
+                }
+
                 #[tokio::test]
                 #[serial]
                 async fn a_list_is_addressed_by_its_number_or_its_uuid() {

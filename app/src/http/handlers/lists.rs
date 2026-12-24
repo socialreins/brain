@@ -448,22 +448,22 @@ pub async fn rename(
             Ok(edited) => edited,
             Err(invalid) => return Ok(Err(invalid.into_response())),
         };
-        let name = edited.name.unwrap_or(l.name);
-        let about = edited.description.unwrap_or(l.description);
-        let privacy = edited.privacy.unwrap_or(l.privacy);
+        // What the edit leaves out stays as it is in the row now, not as it was read above.
         app.db
             .execute_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 format!(
-                    "UPDATE post_lists l SET name = $3, description = $4, privacy = $5, \
-                     updated_at = $6 WHERE l.id = $7 AND {VISIBLE}"
+                    "UPDATE post_lists l SET name = COALESCE($3::text, l.name), \
+                     description = COALESCE($4::text, l.description), \
+                     privacy = COALESCE($5::text, l.privacy), updated_at = $6 \
+                     WHERE l.id = $7 AND {VISIBLE}"
                 ),
                 visible(
                     &a,
                     vec![
-                        name.into(),
-                        about.into(),
-                        privacy.into(),
+                        edited.name.into(),
+                        edited.description.into(),
+                        edited.privacy.into(),
                         Utc::now().fixed_offset().into(),
                         id.into(),
                     ],
