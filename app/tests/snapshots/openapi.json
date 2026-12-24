@@ -14916,7 +14916,7 @@
         "tags": [
           "posts"
         ],
-        "summary": "Confirms an email with the token from its confirmation link, which opens\n`{WEB_URL}/newsletter/verify?token=...`; the web page posts it here, so a mail scanner that\nopens the link changes nothing. The first call sets the confirmation time, later ones keep it.\nA link mailed after the person unsubscribed also subscribes them again.\n`422 invalid_link` for a missing, malformed or unknown token. Shares the waitlist IP limit.",
+        "summary": "Confirms an email with the token from its confirmation link, which opens\n`{WEB_URL}/newsletter/verify?token=...`; the web page posts it here, so a mail scanner that\nopens the link changes nothing. The first call sets the confirmation time, later ones keep it.\nA link mailed after the person unsubscribed also subscribes them again.\n`422 invalid_link` for a missing, malformed or unknown token, and for a link mailed before the\nperson unsubscribed: they stay unsubscribed until they sign up again. Shares the waitlist IP limit.",
         "operationId": "verify",
         "requestBody": {
           "content": {

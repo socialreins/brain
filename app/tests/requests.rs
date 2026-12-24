@@ -45949,9 +45949,9 @@ mod teams {
                         let next = tested(s, &owner, "Next").await;
                         failed(start(s, &owner, &next, 2).await, 422, "no_recipients");
 
-                        // The old confirmation link does not bring Ann back; signing up again
-                        // (the hourly resend limit aside) and confirming the new link does.
-                        verify(first.clone()).await.assert_status_ok();
+                        // The old confirmation link does not bring Ann back, and says so; signing up
+                        // again (the hourly resend limit aside) and confirming the new link does.
+                        failed(verify(first.clone()).await, 422, "invalid_link");
                         assert!(state(&ann).await.is_string());
                         let earlier = format!(
                             "UPDATE subscribers SET verify_sent_at = now() - interval '2 hours' \
