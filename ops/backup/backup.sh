@@ -16,8 +16,10 @@ started=$(date +%s)
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 key="$PREFIX/db/socialreins-$stamp.dump.age"
 
+# `inbox_texts` holds the words of LinkedIn members' comments, which may be kept for 48 hours, and a
+# dump lives for up to 30 days: the table is dumped empty.
 # The plaintext lives only in this container's temp dir; --list proves the archive is complete.
-timeout "${DUMP_TIMEOUT:-1800}" pg_dump --format=custom --no-owner --no-acl --dbname "$DATABASE_URL" --file "$work/db.dump"
+timeout "${DUMP_TIMEOUT:-1800}" pg_dump --format=custom --no-owner --no-acl --exclude-table-data=public.inbox_texts --dbname "$DATABASE_URL" --file "$work/db.dump"
 pg_restore --list "$work/db.dump" >/dev/null
 age -r "$AGE_RECIPIENT" -o "$work/db.dump.age" "$work/db.dump"
 rm -f "$work/db.dump"

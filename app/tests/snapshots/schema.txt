@@ -365,6 +365,9 @@ column inbox_replies.sent_by uuid null=YES default=
 column inbox_replies.suggestion_index int2 null=YES default=
 column inbox_replies.suggestion_set_id uuid null=YES default=
 column inbox_replies.text text null=NO default=
+column inbox_texts.created_at timestamptz null=NO default=
+column inbox_texts.item_id uuid null=NO default=
+column inbox_texts.text text null=NO default=
 column inboxes.created_at timestamptz null=NO default=now()
 column inboxes.filters jsonb null=NO default='{}'::jsonb
 column inboxes.filters_before_accounts jsonb null=YES default=
@@ -1150,6 +1153,8 @@ constraint inbox_replies inbox_replies_kind_check CHECK ((kind = ANY (ARRAY['pub
 constraint inbox_replies inbox_replies_origin_check CHECK ((origin = ANY (ARRAY['manual'::text, 'ai'::text, 'ai_edited'::text, 'automation'::text])))
 constraint inbox_replies inbox_replies_pkey PRIMARY KEY (id)
 constraint inbox_replies inbox_replies_sent_by_fkey FOREIGN KEY (sent_by) REFERENCES users(id) ON DELETE SET NULL
+constraint inbox_texts inbox_texts_item_id_fkey FOREIGN KEY (item_id) REFERENCES inbox_items(id) ON DELETE CASCADE
+constraint inbox_texts inbox_texts_pkey PRIMARY KEY (item_id)
 constraint inboxes inboxes_filters_check CHECK ((jsonb_typeof(filters) = 'object'::text))
 constraint inboxes inboxes_pkey PRIMARY KEY (id)
 constraint inboxes inboxes_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
@@ -1537,6 +1542,7 @@ index inbox_reactions CREATE UNIQUE INDEX inbox_reactions_pkey ON public.inbox_r
 index inbox_replies CREATE INDEX inbox_replies_item_idx ON public.inbox_replies USING btree (inbox_item_id)
 index inbox_replies CREATE INDEX inbox_replies_remote_idx ON public.inbox_replies USING btree (remote_id)
 index inbox_replies CREATE UNIQUE INDEX inbox_replies_pkey ON public.inbox_replies USING btree (id)
+index inbox_texts CREATE UNIQUE INDEX inbox_texts_pkey ON public.inbox_texts USING btree (item_id)
 index inboxes CREATE INDEX inboxes_team_idx ON public.inboxes USING btree (team_id)
 index inboxes CREATE UNIQUE INDEX inboxes_number_key ON public.inboxes USING btree (number)
 index inboxes CREATE UNIQUE INDEX inboxes_one_all_idx ON public.inboxes USING btree (team_id) WHERE is_all

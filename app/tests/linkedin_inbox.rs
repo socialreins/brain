@@ -436,53 +436,64 @@ async fn a_members_comment_loses_its_text_within_two_days_and_a_read_does_not_br
         comment(2, "urn:li:person:bob", "new words", 5),
     ];
     e.tick().await;
-    let age = |text: &str, hours: i64| {
-        format!(
-            "UPDATE inbox_items SET created_at = now() - interval '{hours} hours', ai_draft = 'about it' \
-             WHERE social_account_id = '{}' AND text = '{text}'",
-            e.account
-        )
-    };
-    e.sql(&age("old words", 47)).await;
-    e.sql(&age("new words", 40)).await;
-    linkedin_inbox::purge(&e.db).await.unwrap();
-    let texts = || async {
-        let mut t: Vec<_> = e
-            .items()
-            .await
-            .into_iter()
-            .map(|i| (i.author_id, i.text, i.ai_draft.is_some()))
+    // The words are shown to a person, and are not on the item itself: the database backup, which
+    // is kept for weeks, leaves `inbox_texts` out.
+    let shown = || async {
+        let inboxes = e.get("/v1/inboxes").await;
+        let all = inboxes[0]["id"].as_str().expect("the team's first inbox");
+        let list = e.get(&format!("/v1/inboxes/{all}/items")).await;
+        let mut t: Vec<_> = list["items"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{list}"))
+            .iter()
+            .map(|i| {
+                let s = |v: &Value| v.as_str().unwrap().to_owned();
+                (s(&i["author"]["id"]), s(&i["text"]))
+            })
             .collect();
         t.sort();
         t
     };
-    let want = vec![
-        ("ann".to_owned(), String::new(), false),
-        ("bob".to_owned(), "new words".to_owned(), true),
-    ];
-    assert_eq!(texts().await, want);
+    let two = |ann: &str, bob: &str| {
+        vec![
+            ("ann".to_owned(), ann.to_owned()),
+            ("bob".to_owned(), bob.to_owned()),
+        ]
+    };
+    assert_eq!(shown().await, two("old words", "new words"));
+    assert!(e.items().await.iter().all(|i| i.text.is_empty()));
+    // A round that stopped between the two writes is made good by the next read.
+    let kept = "DELETE FROM inbox_texts t USING inbox_items i WHERE i.id = t.item_id";
+    e.sql(&format!("{kept} AND i.social_account_id = '{}'", e.account))
+        .await;
+    e.tick().await;
+    assert_eq!(shown().await, two("old words", "new words"));
+
+    for (who, hours) in [("ann", 47), ("bob", 40)] {
+        e.sql(&format!(
+            "WITH i AS (UPDATE inbox_items SET created_at = now() - interval '{hours} hours' \
+             WHERE social_account_id = '{}' AND author_id = '{who}' RETURNING id, created_at) \
+             UPDATE inbox_texts t SET created_at = i.created_at FROM i WHERE t.item_id = i.id",
+            e.account
+        ))
+        .await;
+    }
+    linkedin_inbox::purge(&e.db).await.unwrap();
+    assert_eq!(shown().await, two("", "new words"));
     // The comment is still on the post, so the next read meets it again.
     e.tick().await;
-    assert_eq!(texts().await, want);
+    assert_eq!(shown().await, two("", "new words"));
     // Its place on LinkedIn stays, so a person can open it there.
     assert!(e.items().await.iter().all(|i| i.permalink.is_some()));
 }
 
-#[tokio::test]
-#[serial]
-async fn the_purge_leaves_other_networks_alone() {
-    let e = env(true, page()).await;
-    e.published().await;
-    *e.mock.comments.lock().unwrap() = vec![comment(1, "urn:li:person:ann", "words", 5)];
-    e.tick().await;
-    e.sql(&format!(
-        "UPDATE inbox_items SET platform = 'bluesky', created_at = now() - interval '90 hours' \
-         WHERE social_account_id = '{}'",
-        e.account
-    ))
-    .await;
-    linkedin_inbox::purge(&e.db).await.unwrap();
-    assert_eq!(e.items().await[0].text, "words");
+#[test]
+fn the_database_backup_leaves_the_words_out() {
+    let job = include_str!("../../ops/backup/backup.sh");
+    let dump = job.lines().find(|l| l.contains("pg_dump --format"));
+    assert!(dump
+        .unwrap()
+        .contains("--exclude-table-data=public.inbox_texts"));
 }
 
 #[tokio::test]

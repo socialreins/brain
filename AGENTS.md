@@ -468,8 +468,10 @@ cargo run -p socialreins-brain
   Development tier per member), and `send` (a reply as the Page) and `like`
   are one call each, never retried. Comment limit 1250 (`inbox::fits_on`); no DM, no hide. Nothing was run
   against real LinkedIn. LinkedIn's terms bind every `linkedin` inbox item, whatever reads it: no automation
-  (`automations_of` gives `linkedin_no_automations`, `automations::run` skips it), its text is blanked after
-  `KEEP_HOURS` (`purge_due`, hourly; the row stays so a re-read does not store it again), and its text is copied
+  (`automations_of` gives `linkedin_no_automations`, `automations::run` skips it), its text is
+  only in `inbox_texts` (never `inbox_items.text`; the backup job leaves that table out, `fill` puts it on what
+  `items_json` shows, search does not find it), deleted after `KEEP_HOURS` (`purge_due`, hourly; the item stays so a
+  re-read does not store it again), and copied
   nowhere: no contact, AI call or learning, testimonial, export, archive, mail or chat (`inbox_mail::QUOTED`).
   New code that copies an item's text elsewhere has to leave LinkedIn out (`tests/linkedin_inbox.rs`).
 - `app/src/services/youtube_inbox.rs`: YouTube comments into `inbox_items` (`services/connectors/youtube/comments.rs`:

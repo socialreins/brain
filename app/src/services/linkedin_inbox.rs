@@ -15,8 +15,10 @@
 //! keeps to them for every `linkedin` item:
 //! - no automation runs on it (`automations_of`, `automations::run`): the API terms forbid
 //!   automated posting, so a person writes and sends each reply;
-//! - its text is kept `KEEP_HOURS` and then blanked (`purge`). The row stays, with the member's
-//!   id and the link, which may be kept: deleting it would let the next read store it again;
+//! - its text is kept `KEEP_HOURS` and then deleted (`purge`). It is never in `inbox_items.text`,
+//!   only in `inbox_texts` (`keep_text`), which the database backup leaves out, and `fill` puts it
+//!   on the items a person is shown. The item stays, with the member's id and the link, which may
+//!   be kept: deleting it would let the next read store it again;
 //! - it is copied nowhere: no contact, AI call or example, testimonial, account export, mail or
 //!   chat message, or archive of a disconnected account.
 //!
@@ -29,6 +31,7 @@
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
 use chrono::DateTime;
 use std::{
+    collections::HashMap,
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -321,9 +324,13 @@ async fn poll(app: &AppState, id: Uuid) -> Result<(), DbErr> {
             }
         }
         for c in comments.iter().filter(|c| c.actor != own) {
-            let Some(f) = fresh_of(post, c) else { continue };
+            let Some(mut f) = fresh_of(post, c) else {
+                continue;
+            };
+            let (words, remote) = (std::mem::take(&mut f.text), f.remote_id.clone());
             // Stored as already automated, so the sweep never takes it.
             inbox::store_with(&app.db, &account, f, (false, true), app.billing.on()).await?;
+            keep_text(&app.db, account.id, &remote, &words).await?;
         }
     }
     // The text of the posts these comments sit under, once each. A failure costs the caption, not
@@ -375,13 +382,70 @@ pub async fn captions(app: &AppState, account: &SocialAccount) -> Result<usize, 
     Ok(read)
 }
 
-/// Blanks the text of members' comments stored more than `KEEP_HOURS` ago, and an AI draft made
-/// from it. How many it blanked.
+/// Keeps a comment's words for the hours they may be kept, counted from when its item was stored.
+/// Run at every read of the comment: it adds what a failed round left out, and nothing once the
+/// hours are over.
+async fn keep_text(
+    db: &impl ConnectionTrait,
+    account: Uuid,
+    remote: &str,
+    words: &str,
+) -> Result<(), DbErr> {
+    if words.is_empty() {
+        return Ok(());
+    }
+    db.execute_raw(sql(
+        "INSERT INTO inbox_texts (item_id, text, created_at) SELECT id, $3, created_at \
+         FROM inbox_items WHERE social_account_id = $1 AND remote_id = $2 \
+         AND created_at > now() - make_interval(hours => $4) ON CONFLICT (item_id) DO NOTHING",
+        vec![
+            account.into(),
+            remote.into(),
+            inbox::clip(words).into(),
+            (KEEP_HOURS as i32).into(),
+        ],
+    ))
+    .await?;
+    Ok(())
+}
+
+/// Puts the words still kept on the LinkedIn items of `items`, to show them to a person. Not for
+/// anything that stores or sends an item's text.
+pub async fn fill(db: &impl ConnectionTrait, items: &mut [InboxItem]) -> Result<(), DbErr> {
+    let ids: Vec<Uuid> = items
+        .iter()
+        .filter(|i| i.platform == "linkedin")
+        .map(|i| i.id)
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let rows = db
+        .query_all_raw(sql(
+            "SELECT item_id, text FROM inbox_texts WHERE item_id = ANY($1)",
+            vec![ids.into()],
+        ))
+        .await?;
+    let mut words = HashMap::new();
+    for r in &rows {
+        words.insert(
+            r.try_get::<Uuid>("", "item_id")?,
+            r.try_get::<String>("", "text")?,
+        );
+    }
+    for item in items {
+        if let Some(text) = words.remove(&item.id) {
+            item.text = text;
+        }
+    }
+    Ok(())
+}
+
+/// Deletes the words of members' comments stored more than `KEEP_HOURS` ago. How many.
 pub async fn purge(db: &impl ConnectionTrait) -> Result<u64, DbErr> {
     let done = db
         .execute_raw(sql(
-            "UPDATE inbox_items SET text = '', ai_draft = NULL WHERE platform = 'linkedin' \
-             AND text <> '' AND created_at < now() - make_interval(hours => $1)",
+            "DELETE FROM inbox_texts WHERE created_at < now() - make_interval(hours => $1)",
             vec![(KEEP_HOURS as i32).into()],
         ))
         .await?;
@@ -398,7 +462,7 @@ pub async fn purge_due(app: &AppState) -> Result<(), DbErr> {
     let gone = purge(&app.db).await?;
     *PURGED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
     if gone > 0 {
-        tracing::info!(gone, "linkedin comment texts past their hours blanked");
+        tracing::info!(gone, "linkedin comment texts past their hours deleted");
     }
     Ok(())
 }

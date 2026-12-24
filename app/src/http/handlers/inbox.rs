@@ -295,14 +295,15 @@ async fn thread_context(
             .iter()
             .filter_map(|i| i.parent_remote_id.clone())
             .collect();
-        InboxItem::query()
+        let mut held = InboxItem::query()
             .filter(InboxItem::social_account_id.is_in(accounts))
             .filter(InboxItem::remote_id.is_in(remotes))
             .filter(InboxItem::kind.is_in(vec!["comment".to_owned(), "mention".to_owned()]))
             .get()
             .await
-            .map_err(db_err)?
-            .into_iter()
+            .map_err(db_err)?;
+        crate::services::linkedin_inbox::fill(db, &mut held).await?;
+        held.into_iter()
             .map(|p| {
                 let to = ReplyTo {
                     id: p.id,
@@ -435,9 +436,10 @@ async fn post_context(
 
 pub(crate) async fn items_json(
     db: &impl ConnectionTrait,
-    rows: Vec<InboxItem>,
+    mut rows: Vec<InboxItem>,
     human_agent: bool,
 ) -> Result<Vec<Item>, DbErr> {
+    crate::services::linkedin_inbox::fill(db, &mut rows).await?;
     let mut held = held_by(db, &rows).await?;
     let last = last_messages(&rows).await?;
     let comment_chats = meta_inbox::comment_chat(db, &rows).await?;

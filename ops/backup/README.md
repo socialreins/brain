@@ -4,7 +4,7 @@ A small job that copies the brain Postgres database off the platform: `pg_dump` 
 
 Run it as a cron job every 6 hours (`0 */6 * * *`). Each run:
 
-1. dumps the database (`pg_dump --format=custom`) and checks the archive reads back (`pg_restore --list`),
+1. dumps the database (`pg_dump --format=custom`) and checks the archive reads back (`pg_restore --list`). The rows of `inbox_texts` are left out: they are the words of LinkedIn members' comments, which LinkedIn allows to be kept for 48 hours, and a dump lives for weeks. After a restore those comments show without their text,
 2. encrypts it, deletes the plaintext, uploads `backups/db/socialreins-<UTC time>.dump.age` with its sha256 stored as object metadata, and checks the stored size,
 3. writes `backups/latest.json` (`time`, `key`, `size`, `sha256`, `seconds`),
 4. prunes: every dump for 2 days, then the first of each UTC day until 14 days, then the first of each ISO week until 30 days, then nothing (`prune.sh`, tested by `prune_test.sh`). Only keys named `socialreins-<UTC time>.dump.age` under `backups/db/` are ever deleted.
