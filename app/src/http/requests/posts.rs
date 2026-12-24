@@ -180,6 +180,12 @@ pub struct PostInput {
     /// off. Not a rule of any network: a label never changes how the post publishes. Another
     /// team's label, or one that does not exist, is `422 invalid_labels`.
     pub label_ids: Option<Vec<Uuid>>,
+    /// Creates only: a `draft` or `scheduled` post of the same set this one joins, so both are
+    /// one post on several platforms (one `group_id`). When the new post is scheduled it takes
+    /// that post's repeat rule too. Any other post is `422 invalid_with_post`, and a platform
+    /// the group already has `422 platform_in_group`.
+    #[serde(default)]
+    pub with_post: Option<Uuid>,
 }
 
 #[derive(Deserialize, IntoParams, JsonSchema)]

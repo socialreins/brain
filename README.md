@@ -494,6 +494,11 @@ body that cannot be read is still `422 invalid_body`, and a flag other than `tru
 and creates nothing. A read-only token may send it (and is still refused the create), a set
 token stays in its set, and an `Idempotency-Key` is ignored.
 
+**One more platform for a saved post.** `POST /v1/posts` with `with_post` (the id of a `draft` or
+`scheduled` post of the same set) makes the new post another version of that one: both get one
+`group_id`, and a scheduled one takes its repeat rule. `422 invalid_with_post` for any other post,
+`422 platform_in_group` for a platform the group has. To take a platform off, delete its post.
+
 **Skip instead of refuse.** `POST /v1/post-groups` takes `"on_invalid": "refuse"` (the default:
 one invalid post creates nothing) or `"skip"`: invalid platforms are left out, the rest are
 created, and the `201` lists them in `skipped`, each `{"platform","account_ids","ok":false,
