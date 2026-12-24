@@ -6608,6 +6608,66 @@ mod teams {
                     .to_owned()
             }
 
+            /// `with_post`: one more platform for a post that is saved already.
+            #[tokio::test]
+            #[serial]
+            async fn a_new_post_joins_a_saved_one_as_another_version() {
+                let (s, db, _) = on_mock().await;
+                let (owner, team_id, _) = owner_with_account(&s, &db).await;
+                let set = default_set(&db, &team_id).await.to_string();
+                let create = |body: Value| {
+                    let (s, owner) = (&s, owner.clone());
+                    async move { req(s, Method::POST, "/v1/posts", &owner).json(&body).await }
+                };
+                let first = create(json!({"social_set_id": set, "platform": "bluesky",
+                    "body": "one", "scheduled_at": "2999-01-01T09:00:00Z"}))
+                .await;
+                assert_eq!(first.status_code(), 201, "{}", first.text());
+                let id = id_of(&first);
+                assert_eq!(first.json::<Value>()["group_id"], Value::Null);
+                let rule = req(&s, Method::PUT, &format!("/v1/posts/{id}/repeat"), &owner)
+                    .json(&json!({"every": "day", "interval": 1}))
+                    .await;
+                rule.assert_status_ok();
+
+                let beside = |platform: &str, with: &str| {
+                    json!({"social_set_id": set, "platform": platform, "body": "two",
+                        "scheduled_at": "2999-01-01T09:00:00Z", "with_post": with})
+                };
+                let second = create(beside("threads", &id)).await;
+                assert_eq!(second.status_code(), 201, "{}", second.text());
+                let second = second.json::<Value>();
+                let group = second["group_id"].as_str().unwrap().to_owned();
+                assert_eq!(second["repeat"], rule.json::<Value>()["repeat"], "{second}");
+                let path = format!("/v1/post-groups/{group}");
+                let g = req(&s, Method::GET, &path, &owner).await.json::<Value>();
+                assert_eq!(g["posts"].as_array().unwrap().len(), 2, "{g}");
+
+                // Each platform once, and only beside a post of this set that can still change.
+                for (body, code) in [
+                    (beside("threads", &id), "platform_in_group"),
+                    (beside("bluesky", &id), "platform_in_group"),
+                    (
+                        beside("mastodon", &uuid::Uuid::now_v7().to_string()),
+                        "invalid_with_post",
+                    ),
+                ] {
+                    let res = create(body).await;
+                    assert_eq!(res.status_code(), 422, "{}", res.text());
+                    assert_eq!(res.json::<Value>()["error"], code);
+                }
+                // A refusal keeps nothing, so a post that stood alone still does.
+                let alone = id_of(
+                    &create(json!({"social_set_id": set, "platform": "bluesky", "body": "x"}))
+                        .await,
+                );
+                let res = create(beside("bluesky", &alone)).await;
+                assert_eq!(res.status_code(), 422, "{}", res.text());
+                let path = format!("/v1/posts/{alone}");
+                let p = req(&s, Method::GET, &path, &owner).await.json::<Value>();
+                assert_eq!(p["group_id"], Value::Null, "{p}");
+            }
+
             #[tokio::test]
             #[serial]
             async fn post_groups_make_one_post_per_platform_or_nothing() {
@@ -32748,6 +32808,50 @@ mod teams {
             "pending": pending})
                     }
 
+                    /// Someone nothing was sent to is not `recently_messaged`: the next broadcast
+                    /// may still reach them, and an earlier time stays as it was.
+                    #[tokio::test]
+                    #[serial]
+                    async fn a_skipped_send_does_not_count_as_a_broadcast_to_them() {
+                        let (s, db, state) = on_both().await;
+                        let t = team(&s, &db).await;
+                        wrote(&db, &t.bsky, DM, (&t.did("ann"), "Ann"), 1).await;
+                        // The mock's chat service takes no DMs for a `closed` DID.
+                        let shy = wrote(&db, &t.bsky, COMMENT, (&t.did("closed"), "Shy"), 2).await;
+                        let earlier = format!(
+                            "UPDATE contacts SET last_broadcast_at = '2026-01-02T03:04:05Z' \
+                             WHERE id = '{shy}'"
+                        );
+                        exec(&db, &earlier).await;
+                        let id = draft(&s, &t.cookie, vip("Launch", "Hi")).await;
+                        assert_eq!(start(&s, &t.cookie, &id, 2).await.status_code(), 200);
+                        assert_eq!(round(&state).await, 2);
+                        let b = shown(&s, &t.cookie, &id).await;
+                        assert_eq!(b["counts"], counts(2, 1, 1, 0, 0));
+
+                        let next = draft(&s, &t.cookie, vip("Next", "Hi")).await;
+                        let p = act(&s, &t.cookie, &next, "preview", json!({}))
+                            .await
+                            .json::<Value>();
+                        assert_eq!(p["reachable"], 1, "{p}");
+                        assert_eq!(p["sample"][0]["contact_id"], shy.to_string());
+                        assert_eq!(p["by_reason"]["recently_messaged"], 1, "{p}");
+                        let kept = app::database::ConnectionTrait::query_one_raw(
+                            &db,
+                            app::database::Statement::from_string(
+                                app::database::DbBackend::Postgres,
+                                format!(
+                                    "SELECT last_broadcast_at = '2026-01-02T03:04:05Z' AS kept \
+                                     FROM contacts WHERE id = '{shy}'"
+                                ),
+                            ),
+                        )
+                        .await
+                        .unwrap()
+                        .unwrap();
+                        assert!(kept.try_get::<bool>("", "kept").unwrap());
+                    }
+
                     #[tokio::test]
                     #[serial]
                     async fn drafts_are_validated_edited_and_deleted() {
@@ -32760,6 +32864,17 @@ mod teams {
                             (vip("Launch", &"a".repeat(1001)), "text"),
                             (
                                 vip("Launch", &format!("{}{{name}}", "a".repeat(937))),
+                                "text",
+                            ),
+                            // Instagram takes 1000 bytes, and no platform is Instagram too.
+                            (vip("Launch", &"\u{0995}".repeat(334)), "text"),
+                            (
+                                json!({"name": "Launch", "text": "\u{0995}".repeat(334), "tag": "vip",
+                                    "platform": "instagram"}),
+                                "text",
+                            ),
+                            (
+                                vip("Launch", &format!("{}{{name}}", "a".repeat(745))),
                                 "text",
                             ),
                             (json!({"name": "Launch", "text": "hi", "tag": "a,b"}), "tag"),
@@ -32796,14 +32911,14 @@ mod teams {
                             &s,
                             &cookie,
                             json!({"name": " Launch ", "text": long, "tag": " VIP ",
-            "platform": null}),
+            "platform": "bluesky"}),
                         )
                         .await;
                         let b = shown(&s, &cookie, &first).await;
                         assert_eq!(b["name"], "Launch");
                         assert_eq!(b["tag"], "vip");
                         assert_eq!(b["text"], long);
-                        assert!(b["platform"].is_null());
+                        assert_eq!(b["platform"], "bluesky");
                         assert_eq!(b["counts"], counts(0, 0, 0, 0, 0));
                         assert_eq!(b["created_by"], me.to_string());
                         assert!(b["created_at"].is_string());
@@ -32812,7 +32927,10 @@ mod teams {
                         assert_eq!(keys.len(), 13, "{keys:?}");
                         assert!(b["pause_reason"].is_null());
 
-                        let second = draft(&s, &cookie, vip("Second", "Hi {name}")).await;
+                        // What just fits Instagram: 744 bytes and a name of up to 256.
+                        let fits = format!("{}{{name}}", "a".repeat(744));
+                        let second = draft(&s, &cookie, vip("Second", &fits)).await;
+                        assert!(shown(&s, &cookie, &second).await["platform"].is_null());
                         let list = read(&s, &cookie, "/v1/broadcasts").await;
                         let ids: Vec<&str> = list
                             .as_array()
@@ -43295,6 +43413,71 @@ mod teams {
                 assert!(mails[0].1.contains("\"Anyone there?\""), "{}", mails[0].1);
             }
 
+            /// A deploy during the round: the mail going out is finished, the claimed rest goes back
+            /// for the next instance, and no team is missed or mailed twice.
+            #[tokio::test]
+            #[serial]
+            async fn a_digest_round_cut_by_a_shutdown_hands_the_rest_back() {
+                use app::services::in_flight;
+                let (s, db, state) = on_mock().await;
+                let (_, team_a, _, account_a) = owner(&s, &db).await;
+                let (_, team_b, _, account_b) = owner(&s, &db).await;
+                fresh_digests(&db).await;
+                let mut emails = Vec::new();
+                for (team, account) in [(&team_a, &account_a), (&team_b, &account_b)] {
+                    daily(&db, team).await;
+                    item(&db, team, account, "comment", "Is this in stock?", 3).await;
+                    emails.push(email_of(&db, &user_of(&db, team, "owner").await).await);
+                }
+                app::mail::inbox_mail::queue_digests(&state, digest_hour())
+                    .await
+                    .unwrap();
+                let others = format!(
+                    "DELETE FROM inbox_digests WHERE team_id NOT IN ('{team_a}', '{team_b}')"
+                );
+                exec(&db, others).await;
+
+                let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+                let log = seen.clone();
+                let fake = axum::Router::new().route(
+                    "/emails",
+                    axum::routing::post(move |Json(body): Json<Value>| async move {
+                        log.lock().unwrap().push(body);
+                        // The deploy comes while the first mail goes out.
+                        in_flight::stop();
+                        Json(json!({"id": "x"}))
+                    }),
+                );
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let url = format!("http://{}/emails", listener.local_addr().unwrap());
+                tokio::spawn(async move { axum::serve(listener, fake).await });
+                state
+                    .mailer
+                    .swap(app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap());
+
+                app::mail::inbox_mail::send_digests(&state).await;
+                let stopped = in_flight::stopping();
+                // Nothing is claimed once shutdown started.
+                app::mail::inbox_mail::send_digests(&state).await;
+                in_flight::reopen();
+                assert!(stopped);
+                assert_eq!(seen.lock().unwrap().len(), 1, "the second was not started");
+                let left = value_of(
+                    &db,
+                    "SELECT count(*)::text AS v FROM inbox_digests WHERE sent_at IS NULL AND tries = 0".to_owned(),
+                )
+                .await;
+                assert_eq!(left, "1");
+
+                app::mail::inbox_mail::send_digests(&state).await;
+                in_flight::reopen();
+                let seen = seen.lock().unwrap();
+                assert_eq!(seen.len(), 2);
+                for email in emails {
+                    assert_eq!(mail_for(&seen, &email).len(), 1, "{email}");
+                }
+            }
+
             /// A team with waiting comments mails its owners and admins, once a day, with the
             /// count, the oldest few, the unassigned count, the link and the zone.
             #[tokio::test]
@@ -46387,9 +46570,9 @@ mod teams {
                         let next = tested(s, &owner, "Next").await;
                         failed(start(s, &owner, &next, 2).await, 422, "no_recipients");
 
-                        // The old confirmation link does not bring Ann back; signing up again
-                        // (the hourly resend limit aside) and confirming the new link does.
-                        verify(first.clone()).await.assert_status_ok();
+                        // The old confirmation link does not bring Ann back, and says so; signing up
+                        // again (the hourly resend limit aside) and confirming the new link does.
+                        failed(verify(first.clone()).await, 422, "invalid_link");
                         assert!(state(&ann).await.is_string());
                         let earlier = format!(
                             "UPDATE subscribers SET verify_sent_at = now() - interval '2 hours' \
@@ -46967,6 +47150,7 @@ mod teams {
                             "delete-post",
                             "delete-snippet",
                             "get-analytics",
+                            "get-best-times",
                             "get-list",
                             "get-post",
                             "get-post-group",
@@ -52018,6 +52202,14 @@ mod teams {
                     let ro = secret(make_token(&s, &cookie, ro).await);
                     let res = bearer(&s, Method::GET, path, &ro).await;
                     assert_eq!(res.json::<Value>()["posts"], 20);
+                    let ask = json!({"platform": "bluesky", "tz": "UTC", "account_id": theirs});
+                    let (err, v) = call(&s, &ro, "get-best-times", ask).await;
+                    assert!(!err, "{v}");
+                    assert_eq!(v["posts"], 0, "{v}");
+                    let (err, v) =
+                        call(&s, &ro, "get-best-times", json!({"platform": "bluesky"})).await;
+                    assert!(err);
+                    assert_eq!(v, json!({"error": "invalid_query"}));
                     let cm = json!({"name": "cm", "social_set_id": clients});
                     let cm = secret(make_token(&s, &cookie, cm).await);
                     let res = bearer(&s, Method::GET, path, &cm).await;
@@ -53042,6 +53234,67 @@ mod teams {
                     assert_eq!(res.json::<Value>()["assignee_id"], Value::Null);
                 }
 
+                /// `null` clears a field; a field left out keeps what it has.
+                #[tokio::test]
+                #[serial]
+                async fn null_clears_the_assignee_the_due_date_and_the_notes() {
+                    let (s, db) = on_mock(600).await;
+                    let (cookie, team, code) = owner(&s, &db).await;
+                    let (_, member_id) = joined(&s, &db, &team, "member").await;
+                    let res = make(
+                        &s,
+                        &cookie,
+                        &code,
+                        json!({"title": "Call back", "notes": "Ask Sam",
+                            "assignee_id": member_id, "due_at": "2026-12-12T22:59:59Z"}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let made = res.json::<Value>();
+                    let id = made["id"].as_str().unwrap().to_owned();
+                    let mut cleared: Vec<&str> = Vec::new();
+                    for field in ["assignee_id", "due_at", "notes"] {
+                        let mut change = json!({});
+                        change[field] = Value::Null;
+                        let res = patched(&s, &cookie, &code, &id, change).await;
+                        assert_eq!(res.status_code(), 200, "{}", res.text());
+                        cleared.push(field);
+                        let t = res.json::<Value>();
+                        for f in ["assignee_id", "due_at", "notes"] {
+                            if cleared.contains(&f) {
+                                assert_eq!(t[f], Value::Null, "{f} in {t}");
+                            } else {
+                                assert_eq!(t[f], made[f], "{f} in {t}");
+                            }
+                        }
+                    }
+                }
+
+                /// A member who is removed is taken off the team's tasks; the others keep theirs.
+                #[tokio::test]
+                #[serial]
+                async fn a_removed_member_is_taken_off_the_teams_tasks() {
+                    let (s, db) = on_mock(600).await;
+                    let (cookie, team, code) = owner(&s, &db).await;
+                    let (_, member_id) = joined(&s, &db, &team, "member").await;
+                    let (_, stays) = joined(&s, &db, &team, "member").await;
+                    for (title, who) in [("Theirs", member_id), ("Another's", stays)] {
+                        let body = json!({"title": title, "assignee_id": who});
+                        let res = make(&s, &cookie, &code, body).await;
+                        assert_eq!(res.status_code(), 201, "{}", res.text());
+                    }
+                    let path = format!("/v1/team/members/{member_id}");
+                    let res = call(&s, Method::DELETE, &path, &cookie, &code).await;
+                    assert_eq!(res.status_code(), 204, "{}", res.text());
+                    let tasks = listed(&s, &cookie, &code, "").await;
+                    let of = |title: &str| {
+                        let t = tasks.iter().find(|t| t["title"] == title).unwrap();
+                        t["assignee_id"].clone()
+                    };
+                    assert_eq!(of("Theirs"), Value::Null);
+                    assert_eq!(of("Another's"), stays.to_string());
+                }
+
                 #[tokio::test]
                 #[serial]
                 async fn completing_stamps_a_time_and_reopening_takes_it_away() {
@@ -53631,6 +53884,83 @@ mod teams {
                         .unwrap();
                     app::mail::task_mail::send_digests(&state).await;
                     assert_eq!(mail_for(&seen.lock().unwrap(), &email).len(), 1);
+                }
+
+                /// A deploy during the round: the mail going out is finished, the claimed rest goes back
+                /// for the next instance, and nobody is missed or mailed twice.
+                #[tokio::test]
+                #[serial]
+                async fn a_reminder_round_cut_by_a_shutdown_hands_the_rest_back() {
+                    use app::services::in_flight;
+                    let (s, db, state) = on_mock_state(600).await;
+                    let (cookie, team, code) = owner(&s, &db).await;
+                    let (_, member_id) = joined(&s, &db, &team, "member").await;
+                    fresh_digests(&db).await;
+                    let owner_id = value_of(
+                        &db,
+                        format!(
+                            "SELECT user_id::text AS v FROM team_user WHERE team_id = '{team}' \
+                             AND role = 'owner'"
+                        ),
+                    )
+                    .await;
+                    let emails = [
+                        email_of(&db, &team, "owner").await,
+                        email_of(&db, &team, "member").await,
+                    ];
+                    for who in [owner_id.clone(), member_id.to_string()] {
+                        let body =
+                            json!({"title": "Due", "assignee_id": who, "due_at": today_at(12)});
+                        let res = make(&s, &cookie, &code, body).await;
+                        assert_eq!(res.status_code(), 201, "{}", res.text());
+                    }
+                    app::mail::task_mail::queue_digests(&state, digest_hour())
+                        .await
+                        .unwrap();
+                    let others = format!(
+                        "DELETE FROM task_digests WHERE user_id NOT IN ('{owner_id}', '{member_id}')"
+                    );
+                    exec(&db, &others).await;
+
+                    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+                    let log = seen.clone();
+                    let fake = axum::Router::new().route(
+                        "/emails",
+                        axum::routing::post(move |Json(body): Json<Value>| async move {
+                            log.lock().unwrap().push(body);
+                            // The deploy comes while the first mail goes out.
+                            in_flight::stop();
+                            Json(json!({"id": "x"}))
+                        }),
+                    );
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let url = format!("http://{}/emails", listener.local_addr().unwrap());
+                    tokio::spawn(async move { axum::serve(listener, fake).await });
+                    state.mailer.swap(
+                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap(),
+                    );
+
+                    app::mail::task_mail::send_digests(&state).await;
+                    let stopped = in_flight::stopping();
+                    // Nothing is claimed once shutdown started.
+                    app::mail::task_mail::send_digests(&state).await;
+                    in_flight::reopen();
+                    assert!(stopped);
+                    assert_eq!(seen.lock().unwrap().len(), 1, "the second was not started");
+                    let left = value_of(
+                        &db,
+                        "SELECT count(*)::text AS v FROM task_digests WHERE sent_at IS NULL AND tries = 0".to_owned(),
+                    )
+                    .await;
+                    assert_eq!(left, "1");
+
+                    app::mail::task_mail::send_digests(&state).await;
+                    in_flight::reopen();
+                    let seen = seen.lock().unwrap();
+                    assert_eq!(seen.len(), 2);
+                    for email in emails {
+                        assert_eq!(mail_for(&seen, &email).len(), 1, "{email}");
+                    }
                 }
 
                 /// A task whose day has passed is overdue, and the mail says so.
@@ -58005,6 +58335,64 @@ mod teams {
                 row.try_get::<Option<String>>("", "card_hash").unwrap(),
                 None
             );
+        }
+
+        /// A price brain does not know, on the subscription the team already holds, keeps the
+        /// plan and still takes the rest: a renewal, and above all the end.
+        #[tokio::test]
+        #[serial]
+        async fn an_unknown_price_on_the_held_subscription_keeps_its_plan() {
+            let (s, db) = on(true).await;
+            let (_, owner, _) = user(&s, &db).await;
+            let team = current(&s, &owner).await["id"].as_str().unwrap().to_owned();
+            let now = Utc::now().timestamp();
+            let events = [
+                ("evt_u1", now - 30, "sub_u", "active", "price_a", "active"),
+                (
+                    "evt_u2",
+                    now - 20,
+                    "sub_u",
+                    "past_due",
+                    "price_new",
+                    "past_due",
+                ),
+                // Another subscription with that price is not this team's plan, nor cancelled.
+                (
+                    "evt_u3",
+                    now - 15,
+                    "sub_v",
+                    "active",
+                    "price_new",
+                    "past_due",
+                ),
+                (
+                    "evt_u4",
+                    now - 10,
+                    "sub_u",
+                    "canceled",
+                    "price_new",
+                    "canceled",
+                ),
+            ];
+            for (evt, at, sub, status, price, then) in events {
+                let body = sub_event(evt, at, sub, &team, status, price);
+                assert_eq!(deliver(&s, &body, WHSEC, now).await.status_code(), 200);
+                let row = db
+                    .query_one_raw(Statement::from_sql_and_values(
+                        DbBackend::Postgres,
+                        "SELECT plan_id, status FROM subscriptions WHERE team_id = $1",
+                        [team.parse::<uuid::Uuid>().unwrap().into()],
+                    ))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let got: (String, String) = (
+                    row.try_get("", "plan_id").unwrap(),
+                    row.try_get("", "status").unwrap(),
+                );
+                assert_eq!(got, ("automation".to_owned(), then.to_owned()), "{evt}");
+            }
+            assert_eq!(count(&format!("/cancel/sub_v_{}", *RUN)), 0);
         }
 
         #[tokio::test]

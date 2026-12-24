@@ -5,6 +5,7 @@ use serde::Deserialize;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
+use super::teams::present;
 use super::Invalid;
 
 const MAX_TITLE: usize = 200;
@@ -62,10 +63,19 @@ pub struct TaskChange {
     /// Trimmed, 1 to 200 characters.
     pub title: Option<String>,
     /// Trimmed, at most 5000 characters; blank or `null` clears it.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<String>)]
+    #[schemars(with = "Option<String>")]
     pub notes: Option<Option<String>>,
     /// A member of the team, else `422 invalid_assignee`; `null` unassigns it.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<Uuid>)]
+    #[schemars(with = "Option<Uuid>")]
     pub assignee_id: Option<Option<Uuid>>,
     /// An RFC 3339 time, or `null` to take the due date away.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<DateTime<FixedOffset>>)]
+    #[schemars(with = "Option<DateTime<FixedOffset>>")]
     pub due_at: Option<Option<DateTime<FixedOffset>>>,
     /// `open` or `done`. `done` sets `completed_at`; `open` clears it.
     pub status: Option<String>,
@@ -187,6 +197,18 @@ mod tests {
             due_at: None,
             status: status.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn a_field_sent_as_null_is_told_apart_from_one_left_out() {
+        let c: TaskChange =
+            serde_json::from_str(r#"{"notes": null, "assignee_id": null, "due_at": null}"#)
+                .unwrap();
+        assert_eq!(c.notes, Some(None));
+        assert_eq!(c.assignee_id, Some(None));
+        assert_eq!(c.due_at, Some(None));
+        let c: TaskChange = serde_json::from_str("{}").unwrap();
+        assert!(c.notes.is_none() && c.assignee_id.is_none() && c.due_at.is_none());
     }
 
     #[test]

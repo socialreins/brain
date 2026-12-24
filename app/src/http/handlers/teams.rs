@@ -846,6 +846,13 @@ async fn change_member(
                 )
                 .update()
                 .await?;
+                // So are the tasks they were given.
+                db::query!(
+                    "UPDATE tasks SET assignee_id = NULL \
+                     WHERE team_id = {team_id} AND assignee_id = {target}"
+                )
+                .update()
+                .await?;
                 // Review links they made end with their place in the team; the links of
                 // everyone else in it stay open.
                 db::query!(

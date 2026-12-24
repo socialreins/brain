@@ -1527,3 +1527,47 @@ async fn the_slow_pass_reads_the_older_posts_where_the_account_replied() {
     assert_eq!(asked("610"), 0);
     assert_eq!(env.older_cursor().await, None);
 }
+
+/// Threads says nothing of a new reply under an old post, so the slow pass looks there too.
+#[tokio::test]
+#[serial]
+async fn the_slow_pass_reads_the_teams_own_older_posts_in_turns() {
+    let env = env().await;
+    let set = Uuid::now_v7();
+    env.sql(&format!(
+        "INSERT INTO social_sets (id, team_id, name) VALUES ('{set}', '{}', 'u-{set}')",
+        env.team
+    ))
+    .await;
+    // Ten fit one round, so every turn is the same one; one is too old and one the full pass's.
+    for (root, days) in (700..710).map(|n| (n, 30)).chain([(710, 100), (711, 3)]) {
+        let post = Uuid::now_v7();
+        env.sql(&format!(
+            "INSERT INTO posts (id, team_id, social_set_id, platform, status, body, scheduled_at) \
+             VALUES ('{post}', '{}', '{set}', 'threads', 'published', 'x', now()); \
+             INSERT INTO post_targets (id, post_id, social_account_id, status, remote_id, \
+             published_at) VALUES ('{}', '{post}', '{}', 'published', '{root}', \
+             now() - interval '{days} days')",
+            env.team,
+            Uuid::now_v7(),
+            env.account
+        ))
+        .await;
+        let root = root.to_string();
+        env.mock.conversations.lock().unwrap().insert(
+            root.clone(),
+            json!({"data": [reply(&format!("late-{root}"), "ann", &root, 60)]}),
+        );
+    }
+    env.tick(false).await;
+    let kept: Vec<String> = env.items().await.into_iter().map(|i| i.1).collect();
+    for root in 700..710 {
+        assert!(kept.contains(&format!("late-{root}")), "{root}: {kept:?}");
+    }
+    assert!(!kept.contains(&"late-710".to_owned()), "{kept:?}");
+    assert!(!kept.contains(&"late-711".to_owned()), "{kept:?}");
+    // Not due again for 6 hours.
+    env.tick(false).await;
+    let asked = env.mock.seen("GET", "/v1.0/700/conversation");
+    assert_eq!(asked.len(), 1);
+}

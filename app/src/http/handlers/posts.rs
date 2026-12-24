@@ -1385,15 +1385,85 @@ pub async fn create_post(
             checks[0].input.scheduled_at = Some(at.fixed_offset());
         }
         let inputs: Vec<&PostInput> = checks.iter().map(|c| &c.input).collect();
-        let rows = match insert_all(app, &txn, a, &inputs, None).await? {
+        let group = match inputs[0].with_post {
+            Some(beside) => match join(&txn, a, set, beside, &inputs[0].platform).await? {
+                Ok(group) => Some(group),
+                Err(res) => return Ok(res),
+            },
+            None => None,
+        };
+        let mut rows = match insert_all(app, &txn, a, &inputs, group).await? {
             Ok(rows) => rows,
             Err(res) => return Ok(res),
         };
+        if let Some(beside) = inputs[0].with_post {
+            if rows[0].status == "scheduled" && rows[0].platform != "tiktok" {
+                let rule = Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "UPDATE posts p SET repeat = b.repeat FROM posts b \
+                     WHERE p.id = $1 AND b.id = $2 AND b.repeat IS NOT NULL RETURNING p.repeat",
+                    [rows[0].id.into(), beside.into()],
+                );
+                if let Some(r) = txn.query_one_raw(rule).await? {
+                    rows[0].repeat = r.try_get("", "repeat")?;
+                }
+            }
+        }
         txn.commit().await?;
         let mut one = posts_json(&app.db, a, rows).await?;
         Ok::<_, DbErr>((StatusCode::CREATED, Json(one.remove(0))).into_response())
     };
     made.await.unwrap_or_else(|e| internal(e, "post insert"))
+}
+
+/// The group a new `platform` post joins beside `post` (`with_post`), held until `txn` ends. A
+/// post that stood alone gets a group of its own here.
+async fn join(
+    txn: &DatabaseTransaction,
+    a: &Actor,
+    set: Uuid,
+    post: Uuid,
+    platform: &str,
+) -> Result<Result<Uuid, Response>, DbErr> {
+    let sql = |text: &str, values: Vec<crate::database::Value>| {
+        Statement::from_sql_and_values(DbBackend::Postgres, text, values)
+    };
+    let refuse = |code: &str| Ok(Err(reply(StatusCode::UNPROCESSABLE_ENTITY, code)));
+    let found = txn
+        .query_one_raw(sql(
+            "SELECT group_id FROM posts WHERE id = $1 AND team_id = $2 AND social_set_id = $3 \
+             AND status IN ('draft', 'scheduled') FOR UPDATE",
+            vec![post.into(), a.team.id.into(), set.into()],
+        ))
+        .await?;
+    let Some(found) = found else {
+        return refuse("invalid_with_post");
+    };
+    let group = found
+        .try_get::<Option<Uuid>>("", "group_id")?
+        .unwrap_or_else(Uuid::now_v7);
+    txn.execute_raw(sql(
+        "UPDATE posts SET group_id = $2 WHERE id = $1 AND group_id IS NULL",
+        vec![post.into(), group.into()],
+    ))
+    .await?;
+    // Two at once for one group wait here, so the second sees the first's platform.
+    txn.query_all_raw(sql(
+        "SELECT id FROM posts WHERE group_id = $1 ORDER BY id FOR UPDATE",
+        vec![group.into()],
+    ))
+    .await?;
+    let taken = txn
+        .query_one_raw(sql(
+            "SELECT 1 AS one FROM posts WHERE group_id = $1 AND platform = $2 \
+             AND status <> 'deleted' LIMIT 1",
+            vec![group.into(), platform.into()],
+        ))
+        .await?;
+    if taken.is_some() {
+        return refuse("platform_in_group");
+    }
+    Ok(Ok(group))
 }
 
 /// Checks and inserts one new post in `txn`, then puts it in its list. Every create runs this:
@@ -1448,6 +1518,7 @@ fn stand_in(input: &PostInput) -> PostInput {
         list_id: input.list_id,
         position: input.position,
         label_ids: input.label_ids.clone(),
+        with_post: None,
     }
 }
 
@@ -1688,6 +1759,7 @@ pub(crate) async fn create_group_guarded(
                     list_id: input.list_id,
                     position: input.position,
                     label_ids: input.label_ids.clone(),
+                    with_post: None,
                 }
             })
             .collect();

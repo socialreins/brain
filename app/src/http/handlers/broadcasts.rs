@@ -20,7 +20,7 @@ use crate::http::resources::broadcasts::{Broadcast, Counts, Recipient, Recipient
 use crate::http::resources::waitlist::Error;
 use crate::services::automations::MAX_NAME_CHARS;
 use crate::services::broadcasts::{self, Preview, Resume, Start};
-use crate::services::inbox;
+use crate::services::inbox::{self, Via};
 use crate::services::numbered::{BroadcastId, ID_PARAM};
 use crate::state::AppState;
 
@@ -67,6 +67,13 @@ fn checked(
     // A long name must not push a text past what a platform takes.
     let longest = text.replace("{name}", &"n".repeat(MAX_NAME_CHARS));
     if text.is_empty() || longest.chars().count() > MAX_TEXT {
+        return Err("text");
+    }
+    // Instagram counts bytes, and each letter of a name may take 4. No platform is all of them.
+    let widest = text.replace("{name}", &"\u{10348}".repeat(MAX_NAME_CHARS));
+    if input.platform.as_deref().is_none_or(|p| p == "instagram")
+        && !inbox::fits_on("instagram", Via::Dm, &widest)
+    {
         return Err("text");
     }
     let tag = inbox::tag(&input.tag).ok_or("tag")?;

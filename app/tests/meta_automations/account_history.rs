@@ -2,7 +2,7 @@
 //! days, put back when the same account (provider and the network's own id) is connected to the
 //! same team again, and deleted for good after that.
 use app::database::TransactionTrait;
-use app::services::account_archive;
+use app::services::{account_archive, automations};
 use serde_json::json;
 
 use serial_test::serial;
@@ -151,4 +151,163 @@ async fn an_account_with_no_history_keeps_nothing() {
         .await,
         0
     );
+}
+
+/// A flow that was waiting when the account went comes back ended, with the reason the web app
+/// already words: its next message is never sent, days late.
+#[tokio::test]
+#[serial]
+async fn a_flow_that_was_waiting_comes_back_ended() {
+    let e = env().await;
+    let a = e
+        .automation(json!({"name": "Guide", "trigger": "comment_received",
+            "steps": [{"type": "reply_publicly", "text": "One moment"},
+                {"type": "wait", "minutes": 60},
+                {"type": "reply_publicly", "text": "Here it is"}]}))
+        .await;
+    let waiting = e.item("comment", &digits(), "the guide?", 0).await;
+    let taken_up = e.item("comment", &digits(), "me too", 0).await;
+    for item in [waiting.id, taken_up.id] {
+        assert_eq!(e.run(&a, item).await.unwrap().0, "waiting");
+    }
+    // One a round had taken up and not started when the account went.
+    e.sql(&format!(
+        "UPDATE automation_runs SET status = 'running' WHERE inbox_item_id = '{}'",
+        taken_up.id
+    ))
+    .await;
+    assert_eq!(e.mock.to("/comments").len(), 2);
+    disconnect(&e).await;
+    reconnect(&e, &e.account.external_id).await;
+
+    for item in [waiting.id, taken_up.id] {
+        assert_eq!(
+            e.run(&a, item).await.unwrap(),
+            ("skipped".to_owned(), Some("automation_changed".to_owned()))
+        );
+        let parked = e
+            .count(&format!(
+                "SELECT count(*) AS n FROM automation_runs WHERE inbox_item_id = '{item}' \
+                 AND resume_at IS NOT NULL"
+            ))
+            .await;
+        assert_eq!(parked, 0);
+    }
+    automations::resume_due(&e.state, std::time::Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(e.mock.to("/comments").len(), 2, "nothing more went out");
+}
+
+/// Whether the automation is limited to exactly `account`.
+async fn limited_to(e: &Env, automation: &str, account: uuid::Uuid) -> bool {
+    e.count(&format!(
+        "SELECT count(*) AS n FROM automations WHERE id = '{automation}' \
+         AND conditions->'account_ids' = '[\"{account}\"]'::jsonb"
+    ))
+    .await
+        == 1
+}
+
+fn thanks() -> serde_json::Value {
+    json!({"name": "Thanks", "trigger": "comment_received",
+        "actions": [{"type": "reply_publicly", "text": "Thank you!"}]})
+}
+
+/// What named the account by its id names it again under its new one, even when the account had
+/// no history: automations, saved filters and posts still to go out. Only in this team.
+#[tokio::test]
+#[serial]
+async fn what_named_the_account_names_it_again() {
+    let e = env().await;
+    let old = e.account.id;
+    let a = e.automation(thanks()).await;
+    let kept = uuid::Uuid::now_v7();
+    let res = e
+        .post(
+            "/v1/views",
+            json!({"scope": "comments", "name": "Mine",
+                "filters": {"account": format!("{old},{kept}"), "q": "hi"}}),
+        )
+        .await;
+    assert_eq!(res.status_code(), 201, "{}", res.text());
+    for status in ["draft", "scheduled", "published"] {
+        e.sql(&format!(
+            "INSERT INTO posts (id, team_id, social_set_id, platform, body, status, account_ids, \
+             fanned_out, scheduled_at) SELECT gen_random_uuid(), '{team}', \
+             (SELECT id FROM social_sets WHERE team_id = '{team}' LIMIT 1), 'facebook', 'Hi', \
+             '{status}', '[\"{old}\"]'::jsonb, '{status}' = 'published', \
+             now() + interval '1 day'",
+            team = e.team
+        ))
+        .await;
+    }
+    // Another team's automation that holds the same id stays as it is.
+    let other = env().await;
+    let theirs = other.automation(thanks()).await;
+    other
+        .sql(&format!(
+            "UPDATE automations SET conditions = jsonb_set(conditions, '{{account_ids}}', \
+             '[\"{old}\"]'::jsonb) WHERE id = '{theirs}'"
+        ))
+        .await;
+
+    disconnect(&e).await;
+    // Another account of the team takes nothing over.
+    reconnect(&e, &digits()).await;
+    assert!(limited_to(&e, &a, old).await);
+
+    let again = reconnect(&e, &e.account.external_id).await;
+    assert!(limited_to(&e, &a, again.id).await);
+    assert!(limited_to(&other, &theirs, old).await);
+    let views = e
+        .count(&format!(
+            "SELECT count(*) AS n FROM saved_views WHERE team_id = '{}' \
+             AND filters = '{{\"account\": \"{},{kept}\", \"q\": \"hi\"}}'::jsonb",
+            e.team, again.id
+        ))
+        .await;
+    assert_eq!(views, 1);
+    for (status, id) in [
+        ("draft", again.id),
+        ("scheduled", again.id),
+        ("published", old),
+    ] {
+        let n = e
+            .count(&format!(
+                "SELECT count(*) AS n FROM posts WHERE team_id = '{}' AND status = '{status}' \
+                 AND account_ids = '[\"{id}\"]'::jsonb",
+                e.team
+            ))
+            .await;
+        assert_eq!(n, 1, "{status}");
+    }
+    // It runs for the account again.
+    let item = e.item_on(&again, &digits(), "Love it", "101_post").await;
+    assert_eq!(e.run(&a, item.id).await.unwrap().0, "sent");
+}
+
+/// An archive from before its id was the account's own: its items say which id the account had.
+#[tokio::test]
+#[serial]
+async fn an_older_archive_still_says_which_id_the_account_had() {
+    let e = env().await;
+    let a = e.automation(thanks()).await;
+    e.store_item(&digits(), "hello").await;
+    disconnect(&e).await;
+    let made = uuid::Uuid::now_v7();
+    e.sql(&format!(
+        "UPDATE account_archives SET external_id = 'moved' WHERE id = '{old}'; \
+         INSERT INTO account_archives (id, team_id, provider, external_id, expires_at) \
+         SELECT '{made}', team_id, provider, '{ext}', expires_at FROM account_archives \
+         WHERE id = '{old}'; \
+         UPDATE account_archive_rows SET archive_id = '{made}' WHERE archive_id = '{old}'; \
+         DELETE FROM account_archives WHERE id = '{old}'",
+        old = e.account.id,
+        ext = e.account.external_id
+    ))
+    .await;
+    let again = reconnect(&e, &e.account.external_id).await;
+    assert_eq!(items(&e, again.id).await, 1);
+    assert!(limited_to(&e, &a, again.id).await);
 }

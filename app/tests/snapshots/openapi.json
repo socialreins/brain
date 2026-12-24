@@ -14994,7 +14994,7 @@
         "tags": [
           "posts"
         ],
-        "summary": "Confirms an email with the token from its confirmation link, which opens\n`{WEB_URL}/newsletter/verify?token=...`; the web page posts it here, so a mail scanner that\nopens the link changes nothing. The first call sets the confirmation time, later ones keep it.\nA link mailed after the person unsubscribed also subscribes them again.\n`422 invalid_link` for a missing, malformed or unknown token. Shares the waitlist IP limit.",
+        "summary": "Confirms an email with the token from its confirmation link, which opens\n`{WEB_URL}/newsletter/verify?token=...`; the web page posts it here, so a mail scanner that\nopens the link changes nothing. The first call sets the confirmation time, later ones keep it.\nA link mailed after the person unsubscribed also subscribes them again.\n`422 invalid_link` for a missing, malformed or unknown token, and for a link mailed before the\nperson unsubscribed: they stay unsubscribed until they sign up again. Shares the waitlist IP limit.",
         "operationId": "verify",
         "requestBody": {
           "content": {
@@ -23152,7 +23152,7 @@
           },
           "text": {
             "type": "string",
-            "description": "1 to 1000 characters after trimming, counting each `{name}` as 64."
+            "description": "1 to 1000 characters after trimming, counting each `{name}` as 64. To Instagram (or every platform)\nat most 1000 bytes too, counting each `{name}` as 256."
           }
         },
         "additionalProperties": false
@@ -29309,6 +29309,14 @@
                 "type": "null"
               }
             ]
+          },
+          "with_post": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Creates only: a `draft` or `scheduled` post of the same set this one joins, so both are\none post on several platforms (one `group_id`). When the new post is scheduled it takes\nthat post's repeat rule too. Any other post is `422 invalid_with_post`, and a platform\nthe group already has `422 platform_in_group`."
           },
           "youtube": {
             "oneOf": [

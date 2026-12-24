@@ -209,7 +209,8 @@ async fn unclaim(app: &AppState, secret: &str) {
 /// `{WEB_URL}/newsletter/verify?token=...`; the web page posts it here, so a mail scanner that
 /// opens the link changes nothing. The first call sets the confirmation time, later ones keep it.
 /// A link mailed after the person unsubscribed also subscribes them again.
-/// `422 invalid_link` for a missing, malformed or unknown token. Shares the waitlist IP limit.
+/// `422 invalid_link` for a missing, malformed or unknown token, and for a link mailed before the
+/// person unsubscribed: they stay unsubscribed until they sign up again. Shares the waitlist IP limit.
 #[utoipa::path(post, path = "/public/newsletter/verify", tag = "posts", request_body = VerifyBody,
     responses((status = 200, body = Confirmed), (status = 400, body = Error),
         (status = 413, body = Error), (status = 415, body = Error), (status = 422, body = Error),
@@ -230,11 +231,12 @@ pub async fn verify(
     if secret.len() != 64 || !secret.bytes().all(|b| b.is_ascii_hexdigit()) {
         return invalid();
     }
-    // Only a link from after the unsubscribe clears it: an older mail's link does not.
+    // Only a link from after the unsubscribe brings them back: an older mail's link does nothing.
     let sql = "UPDATE subscribers s SET verified_at = COALESCE(s.verified_at, now()), \
-               unsubscribed_at = CASE WHEN s.verify_sent_at > s.unsubscribed_at THEN NULL \
-               ELSE s.unsubscribed_at END \
-               FROM teams t WHERE s.verify_token_hash = $1 AND t.id = s.team_id RETURNING t.name";
+               unsubscribed_at = NULL \
+               FROM teams t WHERE s.verify_token_hash = $1 AND t.id = s.team_id \
+               AND (s.unsubscribed_at IS NULL OR s.verify_sent_at > s.unsubscribed_at) \
+               RETURNING t.name";
     let stmt =
         Statement::from_sql_and_values(DbBackend::Postgres, sql, [token::hash(&secret).into()]);
     match app.db.query_one_raw(stmt).await {
