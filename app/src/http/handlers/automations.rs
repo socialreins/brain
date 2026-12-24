@@ -249,15 +249,14 @@ async fn scope_limits(
     if let Some(why) = rules::network_limits(trigger, &providers, actions, steps).err() {
         return Ok(Some(why));
     }
-    // A LinkedIn account that cannot read comments yet (no approval, a personal profile, a Page
-    // without the scopes) could never fire it: said plainly, before it is switched on.
+    // Nothing may run on a LinkedIn account (its terms), whether or not its comments can be read:
+    // said plainly, before it is switched on.
     let blocked = named
         .iter()
         .filter(|(p, _)| p == "linkedin")
-        .filter_map(|(_, meta)| {
-            linkedin_on.map(|on| crate::services::linkedin_inbox::capability_of(on, meta))
-        })
-        .find(|c| *c != crate::services::linkedin_inbox::Capability::Ready);
+        .find_map(|(_, meta)| {
+            linkedin_on.map(|on| crate::services::linkedin_inbox::automations_of(on, meta))
+        });
     Ok(blocked.map(crate::services::linkedin_inbox::Capability::code))
 }
 
@@ -961,9 +960,8 @@ pub async fn estimate(
     }
 }
 
-/// Whether automations can run on each of the team's LinkedIn accounts. Automations on LinkedIn
-/// answer and like comments on a Page's posts and send no messages; nothing is read or sent for
-/// an account that is not `ready`.
+/// Why automations do not run on each of the team's LinkedIn accounts: LinkedIn's terms forbid
+/// automated posting, so a person answers the comments on a Page's posts.
 #[utoipa::path(get, path = "/automations/linkedin", tag = "automations",
     responses((status = 200, body = LinkedInStatus), (status = 401, body = Error)))]
 pub async fn linkedin(State(app): State<AppState>, t: InTeam) -> Response {
@@ -980,7 +978,8 @@ pub async fn linkedin(State(app): State<AppState>, t: InTeam) -> Response {
             accounts: rows
                 .iter()
                 .map(|a| {
-                    let c = crate::services::linkedin_inbox::capability(&app, a);
+                    let on = app.connectors.linkedin.community_api();
+                    let c = crate::services::linkedin_inbox::automations_of(on, &a.meta);
                     LinkedInAccount {
                         id: a.id,
                         status: c.code().into(),

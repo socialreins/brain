@@ -36,6 +36,11 @@ pub const DIGEST_HOUR: u32 = 8;
 /// How many of the oldest waiting items a digest lists; the rest are only counted.
 pub const OLDEST: usize = 3;
 
+/// The text of `i` (an `inbox_items` row) as a mail or a chat message may quote it. A LinkedIn
+/// member's comment is not copied out of the inbox (`linkedin_inbox`).
+pub const QUOTED: &str = "CASE WHEN i.platform = 'linkedin' \
+     THEN 'Open it in SocialReins to read this LinkedIn comment.' ELSE i.text END";
+
 fn sql(sql: &str, values: Vec<Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
@@ -134,13 +139,15 @@ async fn send_one(app: &AppState, team: Uuid, queued: Queued) -> Result<(), DbEr
     let found = app
         .db
         .query_one_raw(sql(
-            "SELECT i.kind, i.platform, i.text, i.number, t.name AS team_name, \
+            &format!(
+                "SELECT i.kind, i.platform, {QUOTED} AS text, i.number, t.name AS team_name, \
              COALESCE(t.slug, t.code) AS code, COALESCE(b.name, '') AS assigner_name, \
              (SELECT u.email FROM team_user m JOIN users u ON u.id = m.user_id \
                WHERE m.team_id = i.team_id AND m.user_id = i.assigned_to) AS email \
              FROM inbox_items i JOIN teams t ON t.id = i.team_id \
              LEFT JOIN users b ON b.id = $4 \
-             WHERE i.id = $1 AND i.team_id = $2 AND i.assigned_to = $3",
+             WHERE i.id = $1 AND i.team_id = $2 AND i.assigned_to = $3"
+            ),
             vec![
                 item.into(),
                 team.into(),
@@ -382,10 +389,12 @@ async fn send_digest(app: &AppState, queued: Digest) -> Result<(), DbErr> {
     let rows = app
         .db
         .query_all_raw(sql(
-            "SELECT platform, text, received_at FROM inbox_items \
+            &format!(
+                "SELECT i.platform, {QUOTED} AS text, i.received_at FROM inbox_items i \
              WHERE team_id = $1 AND kind IN ('comment', 'mention') AND state = 'open' \
              AND replied_at IS NULL AND received_at >= $2 AND received_at <= $3 \
-             ORDER BY received_at, id LIMIT $4",
+             ORDER BY received_at, id LIMIT $4"
+            ),
             vec![
                 team.into(),
                 since.into(),

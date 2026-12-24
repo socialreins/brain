@@ -192,8 +192,9 @@ async fn rejected_of(db: &impl ConnectionTrait, layer: Uuid) -> Result<Vec<Strin
 
 /// Which items a level learns from, on `i` (an `inbox_items` row) with the set as `$2`: every
 /// item of the team for the team's level (`$2` NULL) and for the default set, else the items
-/// of the set's accounts and the ones under posts published from the set.
-const SCOPE: &str = "AND ($2::uuid IS NULL \
+/// of the set's accounts and the ones under posts published from the set. Never a LinkedIn one: a
+/// member's comment goes to no AI provider (`linkedin_inbox`).
+const SCOPE: &str = "AND i.platform <> 'linkedin' AND ($2::uuid IS NULL \
      OR EXISTS (SELECT 1 FROM social_sets d WHERE d.id = $2 AND d.is_default) \
      OR EXISTS (SELECT 1 FROM social_account_social_set m WHERE m.social_set_id = $2 \
                 AND m.social_account_id = i.social_account_id) \

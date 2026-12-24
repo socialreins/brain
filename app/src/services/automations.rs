@@ -1383,6 +1383,10 @@ async fn run_in_scope(
     account: &SocialAccount,
     item: &InboxItem,
 ) -> Result<(), DbErr> {
+    // LinkedIn's terms forbid automated posting: a person answers its comments.
+    if item.platform == "linkedin" {
+        return Ok(());
+    }
     let Some(_held) = in_flight::begin() else {
         return Ok(());
     };

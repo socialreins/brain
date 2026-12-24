@@ -125,15 +125,16 @@ pub struct Estimate {
     pub cost: Option<x_automation::Cost>,
 }
 
-/// One LinkedIn account and whether automations can run on it.
+/// One LinkedIn account and why automations do not run on it.
 #[derive(Serialize, ToSchema)]
 pub struct LinkedInAccount {
     pub id: Uuid,
-    /// `ready`, `linkedin_needs_approval` (LinkedIn has not approved the Community Management API
+    /// `linkedin_no_automations` (its comments can be read, and LinkedIn forbids answering them
+    /// automatically), `linkedin_needs_approval` (LinkedIn has not approved the Community Management API
     /// for this app), `linkedin_personal_profile` (apps cannot read comments on a member's
     /// posts) or `linkedin_needs_scope` (a Page connected without the comment permissions).
     pub status: String,
-    /// What it means and what to do; empty when ready.
+    /// What it means and what to do.
     pub message: String,
 }
 

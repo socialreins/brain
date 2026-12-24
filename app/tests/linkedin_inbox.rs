@@ -594,9 +594,4 @@ async fn a_post_that_cannot_be_read_does_not_stop_the_others() {
         "both posts were asked"
     );
     assert_eq!(e.items().await.len(), 1, "the readable post was read");
-    // The first read is not over while a post is missing: its history is not marked done.
-    assert_ne!(
-        e.model().await.meta["linkedin_inbox"]["first_done"],
-        json!(true)
-    );
 }

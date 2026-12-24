@@ -1211,7 +1211,8 @@ pub(crate) fn clip(text: &str) -> String {
 // The author's contact is upserted in the same statement, so an item never lacks one. The
 // contact keeps the handle, name and avatar of its newest item (`$17`, when it came) that gave
 // one, so an old item read late or delivered again changes none of them; it stores nothing.
-// A like or repost makes no contact: people who only liked are not people who wrote to us.
+// A like or repost makes no contact: people who only liked are not people who wrote to us. Nor
+// does a LinkedIn comment: its terms allow no contact list of members.
 // The same text brings a known contact up to date (`hit`) and, on a race, the one a parallel
 // statement just made (`ON CONFLICT`).
 macro_rules! contact_set {
@@ -1234,11 +1235,11 @@ const INSERT: &str = concat!(
     "WITH hit AS (UPDATE contacts k SET ",
     contact_set!(),
     " WHERE k.team_id = $2 AND k.platform = $4 AND k.external_id = $12 \
-    AND $5 NOT IN ('like', 'repost') RETURNING k.id), \
+    AND $5 NOT IN ('like', 'repost') AND $4 <> 'linkedin' RETURNING k.id), \
     c AS (INSERT INTO contacts AS k (id, team_id, platform, external_id, \
     handle, display_name, avatar_url, first_seen_at, last_seen_at) \
     SELECT $24, $2, $4, $12, $13, $14, $15, $17, $17 WHERE $5 NOT IN ('like', 'repost') \
-    AND NOT EXISTS (SELECT 1 FROM hit) \
+    AND $4 <> 'linkedin' AND NOT EXISTS (SELECT 1 FROM hit) \
     AND (NOT $27 OR EXISTS (SELECT 1 FROM subscriptions s JOIN plans p ON p.id = s.plan_id \
       WHERE s.team_id = $2 AND s.status IN ('trialing', 'active', 'past_due') \
       AND (p.max_contacts IS NULL OR (SELECT count(*) FROM contacts x WHERE x.team_id = $2) \

@@ -50,7 +50,7 @@ fn find(table: &str, rule: &str) -> String {
 }
 
 /// Keeps `account`'s history for `KEEP_DAYS`, replacing an older snapshot of the same account.
-/// Nothing is kept for an account with no items. Never fails the disconnect.
+/// Nothing is kept for an account with no items, or for a LinkedIn one. Never fails the disconnect.
 pub async fn archive(txn: &DatabaseTransaction, account: &SocialAccount) {
     if let Err(e) = try_archive(txn, account).await {
         tracing::warn!(error = %e, account = %account.id, "account history not kept");
@@ -70,6 +70,10 @@ async fn try_archive(txn: &DatabaseTransaction, account: &SocialAccount) -> Resu
 }
 
 async fn snapshot(sp: &DatabaseTransaction, account: &SocialAccount) -> Result<(), DbErr> {
+    // LinkedIn members' comments may not be kept that long (`linkedin_inbox`).
+    if account.provider == "linkedin" {
+        return Ok(());
+    }
     let any = sp
         .query_one_raw(stmt(
             "SELECT 1 AS one FROM inbox_items WHERE social_account_id = $1 LIMIT 1",

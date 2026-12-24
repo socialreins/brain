@@ -542,7 +542,7 @@ async fn dm_refusal(
 /// `invalid_feedback`,
 /// `not_a_comment` (a like, a follow or anything else that is not a reply), a DM's refusal as
 /// its reply gives it (`threads_no_dm`, `no_dm_access`, `outside_window`, ...), `ai_off`,
-/// `feature_off`, `no_ai_key`; `402 no_ai_credits`; `429` `ai_daily_cap` or `rate_limited`;
+/// `feature_off`, `no_ai_key`, `linkedin_no_ai` (a LinkedIn comment); `402 no_ai_credits`; `429` `ai_daily_cap` or `rate_limited`;
 /// `502 ai_failed`.
 #[utoipa::path(post, path = "/inbox-items/{id}/suggestions", tag = "inbox",
     request_body = SuggestInput, params(("id" = String, Path, description = ID_PARAM)),
@@ -583,6 +583,10 @@ pub async fn suggest(
         "dm" => Via::Dm,
         _ => return unprocessable("not_a_comment"),
     };
+    // LinkedIn lets no member's comment go to a third party, an AI provider included.
+    if item.platform == "linkedin" {
+        return unprocessable("linkedin_no_ai");
+    }
     let settings = match row_of(&app.db, t.team.id).await {
         Ok(r) => r,
         Err(e) => return internal(e, "ai settings read"),

@@ -128,7 +128,8 @@ pub async fn index(a: Actor, q: Result<Query<TestimonialQuery>, QueryRejection>)
     }
 }
 
-/// Keeps a comment or mention as a testimonial, copying its text and author.
+/// Keeps a comment or mention as a testimonial, copying its text and author. A LinkedIn comment
+/// answers `422 linkedin_no_testimonial`: LinkedIn lets nobody keep one.
 #[utoipa::path(post, path = "/testimonials", tag = "testimonials",
     security(("session" = []), ("api_token" = [])), request_body = TestimonialInput,
     params(("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
@@ -152,6 +153,10 @@ pub async fn create(a: Actor, Body(input): Body<TestimonialInput>) -> Response {
     };
     if !KINDS.contains(&item.kind.as_str()) {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "not_a_comment");
+    }
+    // LinkedIn lets nobody keep or publish a member's comment (`linkedin_inbox`).
+    if item.platform == "linkedin" {
+        return reply(StatusCode::UNPROCESSABLE_ENTITY, "linkedin_no_testimonial");
     }
     let text = match input.text.as_deref() {
         Some(raw) => quote(raw),

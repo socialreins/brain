@@ -287,7 +287,9 @@ pub const TEAM_PARTS: &[Part] = &[
          received_at, state, replied_at, created_at, permalink, contact_id, assigned_to, ai_draft",
         "team_id, remote_id, remote_cid, parent_remote_id, root_remote_id, root_remote_cid, \
          convo_id, post_id, author_id, author_avatar, story_reply, story_id, story_url, \
-         button_payload, automated_at, attachments, moderation, read_by_them_at", TEAM),
+         button_payload, automated_at, attachments, moderation, read_by_them_at",
+        // LinkedIn forbids exporting its members' comments (`linkedin_inbox`).
+        "team_id = $1 AND platform <> 'linkedin'"),
     part("inbox_replies", "inbox_replies",
         "id, inbox_item_id, kind, text, sent_by, automation_id, created_at, elsewhere, origin, \
          suggestion_set_id, suggestion_index, edit_ratio", "remote_id",
@@ -382,7 +384,7 @@ inbox text are the team's data, not only yours: they are in the export of an own
 nobody else. For a team where you are a plain member you get the team's name and the posts you \
 wrote.\n\
 \n\
-Not included: tokens, passwords, passkey secrets, encryption keys and anything from Stripe; \
+Not included: comments from LinkedIn members (LinkedIn does not allow it); tokens, passwords, passkey secrets, encryption keys and anything from Stripe; \
 other members' details; newsletter subscribers and recipients; automation run logs; inbox \
 actions; delivery logs; usage counters. Ask info@socialreins.com if you need one of those.\n\
 \n\

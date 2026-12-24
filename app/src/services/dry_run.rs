@@ -129,7 +129,8 @@ pub struct Outcome {
     /// `meta_reply_window`, `x_unsupported_trigger`, `bluesky_unsupported_trigger`,
     /// `youtube_unsupported_trigger`, `youtube_no_dm`, `linkedin_unsupported_trigger`,
     /// `linkedin_no_dm`, `linkedin_no_hide`, and for a LinkedIn account that cannot read comments
-    /// yet `linkedin_needs_approval`, `linkedin_personal_profile` or `linkedin_needs_scope`; the steps are
+    /// yet `linkedin_needs_approval`, `linkedin_personal_profile` or `linkedin_needs_scope`, else
+    /// `linkedin_no_automations` (LinkedIn's terms forbid automated replies); the steps are
     /// still listed, as a run would go as far as it can), and `paused` (the team paused its
     /// automations: no steps), and `no_ai_key`, `no_ai_credits` or `ai_failed` when a `question`
     /// condition could not be judged (no steps).
@@ -403,13 +404,12 @@ pub async fn test(
         Err(code) if code != "invalid_text" => out.blocks.push(code.into()),
         _ => {}
     }
-    // A LinkedIn account that cannot read comments yet (see `linkedin_inbox::capability`) would
-    // never see this one: the test still shows what a run would do, and says so.
+    // Nothing runs on a LinkedIn account (see `linkedin_inbox::automations_of`): the test still
+    // shows what a run would do, and says so.
     if account.provider == "linkedin" {
-        let c = crate::services::linkedin_inbox::capability(app, account);
-        if c != crate::services::linkedin_inbox::Capability::Ready {
-            out.blocks.push(c.code().into());
-        }
+        let on = app.connectors.linkedin.community_api();
+        let c = crate::services::linkedin_inbox::automations_of(on, &account.meta);
+        out.blocks.push(c.code().into());
     }
     let parts = parts(actions, steps);
     let holds = |t: &str| t.contains("{page}");
