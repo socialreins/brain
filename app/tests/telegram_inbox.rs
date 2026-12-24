@@ -68,6 +68,8 @@ async fn handler(State(m): State<Arc<Mock>>, _: Method, uri: Uri, body: Bytes) -
 
 struct Env {
     s: TestServer,
+    db: app::database::DatabaseConnection,
+    team: Uuid,
     cookie: String,
     mock: Arc<Mock>,
     /// A private chat's owner, a channel and a group of the same bot.
@@ -88,6 +90,7 @@ async fn env(brain_url: &str) -> Env {
     let db = connect(&config).await.expect("database reachable");
     let state = AppState::new(db.clone(), &config);
     let s = TestServer::new(app::bootstrap::front_blocking(state.clone(), &config));
+    let kept = db.clone();
     let email = format!("{}@example.com", Uuid::now_v7());
     let secret = token::new();
     let b = token::new().into_bytes();
@@ -134,7 +137,8 @@ async fn env(brain_url: &str) -> Env {
     }
     Env {
         s,
-
+        db: kept,
+        team,
         cookie,
         mock,
         owner,
@@ -372,4 +376,48 @@ async fn a_dm_is_answered_in_the_private_chat_and_a_refusal_says_why() {
         sent[0].get("reply_parameters").is_none(),
         "a DM is not quoted"
     );
+}
+
+/// A post keeps every message it made (an album is one per photo), and one in a group is answered
+/// by the chat's own message id: the comment belongs to the post either way.
+#[tokio::test]
+#[serial]
+async fn a_comment_finds_its_post_in_an_album_and_in_a_group() {
+    let e = env("https://brain.example.com").await;
+    assert_eq!(e.switch(e.owner, true).await.status_code(), 200);
+    assert_eq!(e.switch(e.channel, true).await.status_code(), 200);
+    let secret = e.secret();
+    let post = |remote: &'static str, account: Uuid| {
+        let (db, team, id) = (e.db.clone(), e.team, Uuid::now_v7());
+        async move {
+            db.execute_unprepared(&format!(
+                "INSERT INTO social_sets (id, team_id, name) VALUES ('{id}', '{team}', 'set {remote}'); \
+                 INSERT INTO posts (id, team_id, social_set_id, platform, status) \
+                 VALUES ('{id}', '{team}', '{id}', 'telegram', 'published'); \
+                 INSERT INTO post_targets (id, post_id, social_account_id, status, remote_id) \
+                 VALUES ('{}', '{id}', '{account}', 'published', '{remote}')",
+                Uuid::now_v7()
+            ))
+            .await
+            .unwrap();
+            id
+        }
+    };
+    let album = post("30,31,32", e.channel).await;
+    let said = post("7", e.owner).await;
+    // Under the channel's album: its second message is what the group's copy was made from.
+    e.hook(e.channel, &secret, &comment(9, "great post")).await;
+    assert_eq!(e.items(e.channel).await[0].post_id, Some(album));
+    // In the group the bot posts to: an answer to its message 7, and one to a message no post made.
+    let answer = |n: i64, to: i64| {
+        json!({"update_id": n, "message": {"message_id": n, "date": 1_765_000_000,
+            "chat": {"id": -1003, "type": "group"}, "from": person(), "text": "nice",
+            "reply_to_message": {"message_id": to, "from": {"id": BOT, "is_bot": true}}}})
+    };
+    e.hook(e.owner, &secret, &answer(20, 7)).await;
+    e.hook(e.owner, &secret, &answer(21, 8)).await;
+    let mut items = e.items(e.owner).await;
+    items.sort_by(|a, b| a.remote_id.cmp(&b.remote_id));
+    let posts: Vec<_> = items.iter().map(|i| i.post_id).collect();
+    assert_eq!(posts, [Some(said), None]);
 }

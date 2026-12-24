@@ -353,6 +353,9 @@ fn fresh_of(c: &Comment) -> Fresh {
     }
 }
 
+/// A comment older than this when it is first read is history: no automation answers it.
+const AUTOMATE_WITHIN_HOURS: i64 = 24;
+
 /// Reply counts last seen for these threads.
 async fn seen(
     db: &impl ConnectionTrait,
@@ -394,11 +397,13 @@ impl Sweep<'_> {
         if c.at < self.floor {
             return Ok(());
         }
+        // Also when a gap is read in more than one go: `first` only knows of the round it began.
+        let old = self.first || c.at < Utc::now() - Duration::hours(AUTOMATE_WITHIN_HOURS);
         let stored = inbox::store_with(
             &self.app.db,
             self.account,
             fresh_of(c),
-            (true, self.first),
+            (true, old),
             self.app.billing.on(),
         )
         .await?;
@@ -408,7 +413,7 @@ impl Sweep<'_> {
                     round.videos.push(v.clone());
                 }
             }
-            if !self.first {
+            if !old {
                 round.fresh.push(item);
             }
         }

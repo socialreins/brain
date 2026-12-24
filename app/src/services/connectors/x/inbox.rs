@@ -184,6 +184,9 @@ pub struct DmEvent {
 pub struct DmEvents {
     /// Newest first.
     pub items: Vec<DmEvent>,
+    /// The first and last event X returned, a group's included, which `items` leaves out.
+    pub newest_id: Option<String>,
+    pub oldest_id: Option<String>,
     pub next_token: Option<String>,
     pub events: usize,
     pub users: usize,
@@ -254,6 +257,19 @@ fn id(v: &Value) -> Option<String> {
     plain_id(v.as_str()?).map(str::to_owned)
 }
 
+/// A post's words: `note_tweet` holds the whole of a long one, `text` its first 280 characters.
+/// X sends `&`, `<` and `>` escaped as in HTML, whatever shows them.
+fn words(t: &Value) -> Option<String> {
+    let text = t["note_tweet"]["text"]
+        .as_str()
+        .or_else(|| t["text"].as_str())?;
+    Some(
+        text.replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&"),
+    )
+}
+
 /// Parses `GET /2/users/:id/mentions`. A post without a known author is dropped.
 fn parse_mentions(body: &Value) -> Mentions {
     let users = people(body);
@@ -273,7 +289,7 @@ fn parse_mentions(body: &Value) -> Mentions {
                 .and_then(|r| id(&r["id"]));
             Some(Mention {
                 id: id(&t["id"])?,
-                text: t["text"].as_str()?.to_owned(),
+                text: words(t)?,
                 at: time(&t["created_at"])?,
                 author: author.clone(),
                 conversation_id: id(&t["conversation_id"]),
@@ -321,7 +337,10 @@ fn parse_dms(body: &Value) -> DmEvents {
             })
         })
         .collect::<Vec<_>>();
+    let all = body["data"].as_array();
     DmEvents {
+        newest_id: all.and_then(|d| id(&d.first()?["id"])),
+        oldest_id: all.and_then(|d| id(&d.last()?["id"])),
         next_token: body["meta"]["next_token"].as_str().map(str::to_owned),
         events: body["data"].as_array().map_or(0, Vec::len),
         users: users.len(),
@@ -366,7 +385,7 @@ impl X {
             ("max_results", max.clamp(5, 100).to_string()),
             (
                 "tweet.fields",
-                "created_at,author_id,conversation_id,in_reply_to_user_id,referenced_tweets,attachments".into(),
+                "created_at,author_id,conversation_id,in_reply_to_user_id,referenced_tweets,attachments,note_tweet".into(),
             ),
             ("expansions", "author_id,attachments.media_keys".into()),
             ("user.fields", "username,name,profile_image_url".into()),
@@ -546,6 +565,17 @@ mod tests {
     }
 
     #[test]
+    fn a_long_post_is_kept_whole_and_its_text_is_not_html() {
+        let post = |t: Value| words(&t);
+        let long =
+            json!({"text": "@us the start\u{2026}", "note_tweet": {"text": "@us all of it"}});
+        assert_eq!(post(long).as_deref(), Some("@us all of it"));
+        let marks = json!({"text": "@us Q&amp;A &lt;3 a &gt; b &amp;lt;"});
+        assert_eq!(post(marks).as_deref(), Some("@us Q&A <3 a > b &lt;"));
+        assert_eq!(post(json!({})), None);
+    }
+
+    #[test]
     fn dm_events_keep_messages_with_a_sender() {
         let body = json!({
             "data": [
@@ -578,6 +608,9 @@ mod tests {
         }));
         let kept: Vec<_> = got.items.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(kept, ["6"]);
+        // The group's is still the newest event read.
+        assert_eq!(got.newest_id.as_deref(), Some("5"));
+        assert_eq!(got.oldest_id.as_deref(), Some("6"));
         assert_eq!(got.events, 2);
     }
 

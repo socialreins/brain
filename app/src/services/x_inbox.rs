@@ -68,6 +68,8 @@ pub const READS_PER_CREDIT: i32 = 3;
 const FIRST_DAYS: i64 = 7;
 const FIRST_ITEMS: u32 = 20;
 const DM_PAGE: i64 = 10;
+/// An item older than this when it is first read is history: no automation answers it.
+const AUTOMATE_WITHIN_HOURS: i64 = 24;
 /// Pages one read of one kind may take.
 const MAX_PAGES: usize = 6;
 /// Failed rounds in a row that pause the account.
@@ -355,7 +357,7 @@ impl From<DbErr> for Stop {
 struct Round {
     cost: i64,
     reads: i32,
-    /// Where the next round starts, set only once a kind was read to its end.
+    /// Where the next round starts, set once a kind was read to its end or its budget was.
     mentions_cursor: Option<String>,
     dm_cursor: Option<String>,
     /// More arrived than one round reads: the oldest of it is skipped (the cursor moves on).
@@ -363,6 +365,9 @@ struct Round {
     /// Today's DM probe, once paid for (`x_inbox.dm_probe`).
     probe: Option<String>,
     fresh: Vec<InboxItem>,
+    /// DMs the account wrote on X itself, kept as replies once the whole read is stored: a page
+    /// holds newer messages than the next, so the one it answers may still be to come.
+    sent: Vec<Fresh>,
 }
 
 impl Round {
@@ -385,23 +390,31 @@ impl Round {
 }
 
 /// Stores `found` (newest first, as X sends them) oldest first, leaving out the account's own.
+/// What a `first` read finds, and what is older than `AUTOMATE_WITHIN_HOURS`, is stored as
+/// already automated.
 async fn keep<T>(
     app: &AppState,
     account: &SocialAccount,
     round: &mut Round,
-    found: &[T],
+    (found, first): (&[T], bool),
     of: impl Fn(&T) -> (&str, Fresh),
 ) -> Result<(), DbErr> {
+    let old = Utc::now() - Duration::hours(AUTOMATE_WITHIN_HOURS);
     for t in found.iter().rev() {
         let (author, fresh) = of(t);
         if author == account.external_id {
+            if fresh.kind == "dm" {
+                round.sent.push(fresh);
+                continue;
+            }
             // The account's own reply, written on X: it answers the post it is under.
             inbox::answered_elsewhere(&app.db, account.id, &fresh).await?;
             continue;
         }
-        round
-            .fresh
-            .extend(inbox::store(&app.db, account, fresh, app.billing.on()).await?);
+        let stale = first || fresh.at < old;
+        let item =
+            inbox::store_with(&app.db, account, fresh, (true, stale), app.billing.on()).await?;
+        round.fresh.extend(item.filter(|_| !stale));
     }
     Ok(())
 }
@@ -426,7 +439,16 @@ async fn read_mentions(
         (None, 0, None);
     loop {
         // X takes pages of 5 at least: that is the least the call can cost.
-        let left = round.room(s, 5 * per)?;
+        let left = match round.room(s, 5 * per) {
+            // The budget ran out part way: the pages read are paid for, so the next round starts
+            // after them instead of paying for them again.
+            Err(e) if pages > 0 => {
+                round.skipped = true;
+                round.mentions_cursor = newest;
+                return Err(e);
+            }
+            r => r?,
+        };
         let most = if since.is_none() {
             FIRST_ITEMS.into()
         } else {
@@ -450,7 +472,7 @@ async fn read_mentions(
         }
         pages += 1;
         // Stored before the next call, so a failure later keeps what was already paid for.
-        keep(app, account, round, &r.items, |m| {
+        keep(app, account, round, (&r.items[..], since.is_none()), |m| {
             (&m.author.id, mention_fresh(account, m))
         })
         .await?;
@@ -466,7 +488,7 @@ async fn read_mentions(
     }
     // shortcut: a backlog of more than MAX_PAGES pages of 50 loses its oldest posts (said in
     // `last_error`), since going back for them could mean paying for the same pages again every
-    // round. A failure above leaves the cursor, so the next round reads the same range again,
+    // round. A failure of X above leaves the cursor, so the next round reads the same range again,
     // and storing a post twice adds nothing.
     round.mentions_cursor = newest;
     Ok(())
@@ -484,7 +506,8 @@ async fn read_dms(
     round.room(s, per)?;
     // X has no `since_id` for DMs: ask for the newest event, and for more only if it is new.
     let probe = app.connectors.x.dm_events(token, 1, None).await?;
-    let Some(top) = probe.items.first().map(|e| e.id.clone()) else {
+    // A group's event counts, though it is not kept: it says something came since the last read.
+    let Some(top) = probe.newest_id.clone() else {
         round.pay(probe.cost_micros(), probe.events);
         return Ok(());
     };
@@ -501,7 +524,14 @@ async fn read_dms(
     let floor = (Utc::now() - Duration::days(FIRST_DAYS)).fixed_offset();
     let (mut page, mut pages): (Option<String>, usize) = (None, 0);
     loop {
-        let left = round.room(s, per)?;
+        let left = match round.room(s, per) {
+            Err(e) if pages > 0 => {
+                round.skipped = true;
+                round.dm_cursor = Some(top);
+                return Err(e);
+            }
+            r => r?,
+        };
         // The first page is small, so one new DM does not pay for fifty old ones; a page that
         // was all new is followed by bigger ones.
         let most = match (seen.is_none(), pages) {
@@ -516,10 +546,14 @@ async fn read_dms(
             .dm_events(token, max, page.as_deref())
             .await?;
         round.pay(r.cost_micros(), r.events);
-        let old = |e: &DmEvent| seen.is_some_and(|s| !newer(&e.id, s)) || e.at < floor;
-        let ends = r.items.iter().any(old);
+        let held = |id: &str| seen.is_some_and(|s| !newer(id, s));
+        let old = |e: &DmEvent| held(&e.id) || e.at < floor;
+        let ends = r.oldest_id.as_deref().is_some_and(held) || r.items.iter().any(old);
         let fresh: Vec<DmEvent> = r.items.iter().take_while(|e| !old(e)).cloned().collect();
-        keep(app, account, round, &fresh, |e| (&e.sender.id, dm_fresh(e))).await?;
+        keep(app, account, round, (&fresh[..], seen.is_none()), |e| {
+            (&e.sender.id, dm_fresh(e))
+        })
+        .await?;
         pages += 1;
         match r.next_token {
             Some(t) if !ends && seen.is_some() && pages < MAX_PAGES => page = Some(t),
@@ -603,6 +637,14 @@ async fn poll(app: &AppState, id: Uuid) -> Result<(), DbErr> {
     if stop.is_none() && s.read_dms && granted.dms {
         stop = read_dms(app, &account, &token, &s, &mut round).await.err();
     }
+    round.sent.sort_by_key(|f| f.at);
+    for f in &round.sent {
+        if let Err(e) = inbox::sent_elsewhere(db, id, f).await {
+            // What was read is still paid for below.
+            stop.get_or_insert(Stop::Db(e));
+            break;
+        }
+    }
     // Credits for what was read: whole credits for each `READS_PER_CREDIT` items, the rest
     // carried. A team that cannot pay is noted and not read again until it can (the check above).
     let mut owed = s.units_owed + round.reads;
@@ -650,8 +692,10 @@ async fn poll(app: &AppState, id: Uuid) -> Result<(), DbErr> {
         ],
     ))
     .await?;
-    if ok && round.skipped {
-        let said = "More came in than one read takes, so the oldest were skipped. Read more often.";
+    let skipped = round.skipped.then_some(
+        "More came in than one read takes, so the oldest were skipped. Read more often.",
+    );
+    if let Some(said) = skipped.filter(|_| ok) {
         note(db, id, said).await?;
     }
     if ok && s.read_dms && !granted.dms {
@@ -660,7 +704,7 @@ async fn poll(app: &AppState, id: Uuid) -> Result<(), DbErr> {
     match stop {
         None => {}
         Some(Stop::Db(e)) => return Err(e),
-        Some(Stop::Budget) => pause(db, id, "budget", None).await?,
+        Some(Stop::Budget) => pause(db, id, "budget", skipped).await?,
         Some(Stop::Api(e)) => on_error(app, &account, e).await?,
     }
     // Oldest first. The sweep of `automations` picks these up again if this is cut short.

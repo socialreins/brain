@@ -1154,3 +1154,35 @@ async fn the_slow_pass_reads_older_videos_where_the_channel_replied() {
     assert_eq!(asked("old_9"), 0);
     assert_eq!(e.older_cursor().await, None);
 }
+
+/// A comment over a day old when it is first read (a gap read in more than one go) is history: no
+/// automation answers it, while one written just now is left to them.
+#[tokio::test]
+#[serial]
+async fn a_comment_over_a_day_old_is_history_on_any_read() {
+    let e = env(false).await;
+    e.read_in().await;
+    {
+        let mut pages = e.mock.pages.lock().unwrap();
+        let items = pages[0].1["items"].as_array_mut().unwrap();
+        items.insert(0, thread("UgxNEW", "dan", "brand new", 0, vec![], 0));
+        items.push(thread("UgxOLD", "eve", "a while ago", 30, vec![], 0));
+    }
+    e.tick().await;
+    // Stored as automated in the same statement, or marked by the run that came after.
+    for (id, history) in [("UgxNEW", false), ("UgxOLD", true)] {
+        let row =
+            e.db.query_one_raw(Statement::from_string(
+                DbBackend::Postgres,
+                format!(
+                    "SELECT automated_at = created_at AS history FROM inbox_items \
+                     WHERE social_account_id = '{}' AND remote_id = '{id}'",
+                    e.account
+                ),
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.try_get::<bool>("", "history").unwrap(), history, "{id}");
+    }
+}

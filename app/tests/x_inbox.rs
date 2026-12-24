@@ -1737,3 +1737,110 @@ async fn a_used_up_budget_stops_reactions_and_ai_before_they_cost_but_never_a_pe
         422
     );
 }
+
+/// Each of the account's items: its id, whether it is answered, and whether it counts as
+/// automated though no automation ran.
+async fn marks(e: &Env) -> Vec<(String, bool, bool)> {
+    let rows =
+        e.db.query_all_raw(Statement::from_string(
+            DbBackend::Postgres,
+            format!(
+                "SELECT remote_id, replied_at IS NOT NULL AS replied, \
+                 automated_at = created_at AS old FROM inbox_items \
+                 WHERE social_account_id = '{}' ORDER BY remote_id",
+                e.account
+            ),
+        ))
+        .await
+        .unwrap();
+    rows.iter()
+        .map(|r| {
+            (
+                r.try_get("", "remote_id").unwrap(),
+                r.try_get("", "replied").unwrap(),
+                r.try_get::<Option<bool>>("", "old")
+                    .unwrap()
+                    .unwrap_or(false),
+            )
+        })
+        .collect()
+}
+
+fn dm_event(id: &str, from: &str, convo: &str, minutes: i64) -> Value {
+    json!({"id": id, "event_type": "MessageCreate", "text": "hi", "sender_id": from,
+        "dm_conversation_id": convo, "created_at": recent(minutes)})
+}
+
+#[tokio::test]
+#[serial]
+async fn a_group_message_on_top_hides_no_private_one_and_a_reply_written_on_x_answers() {
+    let e = env(ALL, false).await;
+    *e.mock.mentions.lock().unwrap() = json!({"data": [], "meta": {"result_count": 0}});
+    *e.mock.dms.lock().unwrap() = json!({
+        "data": [
+            dm_event("505", "8", "1846987139428634624", 1),
+            dm_event("504", "8", "8-1", 2),
+            dm_event("503", "1", "7-1", 3),
+            dm_event("502", "7", "7-1", 4)],
+        "includes": {"users": users()}, "meta": {"result_count": 4}});
+    e.put(json!({"enabled": true, "read_dms": true}))
+        .await
+        .assert_status_ok();
+    e.tick().await;
+    let got = marks(&e).await;
+    // What the account wrote on X (503) answers Ann's message; Bob's still waits.
+    let seen: Vec<_> = got.iter().map(|m| (m.0.as_str(), m.1)).collect();
+    assert_eq!(seen, [("502", true), ("504", false)]);
+    // The group's message was the newest event: nothing new is read, and nothing paid, until
+    // another comes.
+    let spent = e.get().await["spent_usd"].clone();
+    let calls = e.mock.seen("GET", "/2/dm_events").len();
+    e.tick().await;
+    assert_eq!(e.mock.seen("GET", "/2/dm_events").len(), calls + 1);
+    assert_eq!(e.get().await["spent_usd"], spent);
+}
+
+#[tokio::test]
+#[serial]
+async fn a_budget_that_ends_part_way_does_not_pay_for_the_same_pages_again() {
+    let e = env(ALL, false).await;
+    // Room for the first page (3 posts and 3 users: $0.045), not for another of five.
+    e.put(json!({"enabled": true, "budget_usd": 0.1}))
+        .await
+        .assert_status_ok();
+    e.sql(&format!(
+        "UPDATE x_inbox SET mentions_since_id = '10' WHERE social_account_id = '{}'",
+        e.account
+    ))
+    .await;
+    e.mock.paged.store(true, Ordering::SeqCst);
+    e.tick().await;
+    assert_eq!(e.mock.seen("GET", "/2/users/1/mentions").len(), 1);
+    assert_eq!(e.items().await.len(), 2);
+    let got = e.get().await;
+    assert_eq!(got["paused"], "budget");
+    assert!(got["last_error"].as_str().unwrap().contains("skipped"));
+    assert_eq!(e.row().await.0, "30", "the next round starts after them");
+}
+
+#[tokio::test]
+#[serial]
+async fn history_is_never_answered_by_an_automation() {
+    let e = env(ALL, false).await;
+    e.put(json!({"enabled": true})).await.assert_status_ok();
+    // A first read: all of it is history.
+    e.tick().await;
+    assert!(marks(&e).await.iter().all(|m| m.2));
+    // After a gap: what is over a day old is history too, what is new is not.
+    let mut old = tweet("40", "7", "@us two days ago", None);
+    old["created_at"] = json!(recent(2 * 24 * 60));
+    *e.mock.mentions.lock().unwrap() = json!({
+        "data": [tweet("41", "7", "@us now", None), old],
+        "includes": {"users": users()},
+        "meta": {"newest_id": "41", "oldest_id": "40", "result_count": 2}});
+    e.mock.paged.store(true, Ordering::SeqCst);
+    e.tick().await;
+    let got: Vec<_> = marks(&e).await.split_off(2);
+    let seen: Vec<_> = got.iter().map(|m| (m.0.as_str(), m.2)).collect();
+    assert_eq!(seen, [("40", true), ("41", false)]);
+}
