@@ -368,7 +368,7 @@ holds when you accepted the Terms of Service and Privacy Policy, and which versi
 \n\
 `teams` has one entry for each team you belong to. For a team where you are an owner or admin it \
 holds the team's data: settings, billing summary (plan and status, no card or Stripe data), \
-credit ledger, API tokens (names only), webhook address, Slack and Discord channels (host and last 4 characters only), sets, connected accounts (no tokens or \
+credit ledger, API tokens (names only), webhook address, Slack, Discord and Telegram channels (host and last 4 characters only), sets, connected accounts (no tokens or \
 passwords), posts with their targets, status and timeline, their short links with the clicks \
 counted per day, lists, public pages, automations, \
 contacts and \

@@ -19039,7 +19039,7 @@
         "tags": [
           "chat-channels"
         ],
-        "summary": "Connects a Slack or Discord channel. The URL must be the platform's own incoming webhook\n(`hooks.slack.com` or `discord.com`), `https`, at a public address; a \"SocialReins connected\"\nmessage is sent first and the channel is saved only when the platform takes it (else `422\nchannel_unreachable`). At most 5 a team (`409 limit`). Owners and admins, with a sign-in from\nthe last 10 minutes (else `403 reauth_required`).",
+        "summary": "Connects a Slack, Discord or Telegram channel. The URL must be the platform's own incoming\nwebhook (`hooks.slack.com` or `discord.com`; on Telegram the `sendMessage` address of a bot of\nyours with its `chat_id`), `https`, at a public address; a \"SocialReins connected\"\nmessage is sent first and the channel is saved only when the platform takes it (else `422\nchannel_unreachable`). At most 5 a team (`409 limit`). Owners and admins, with a sign-in from\nthe last 10 minutes (else `403 reauth_required`).",
         "description": "Events a channel can post, each queued once per channel and sent in the background with the\nsame retries as webhooks (1 and 5 minutes, 30 minutes, 2, 6, 12 and 24 hours):\n\n- `post_failed`, `post_published`: one message per target.\n- `account_reconnect`: a connection that ended or is refused, or ends within 7 days.\n- `approval_requested`, `approval_decided`.\n- `review_answered`: a client approved a review link's post or asked for changes.\n- `inbox_digest`: one message a day with the count of unanswered comments and mentions.\n\nA message is a short title, a line or two and a link to the page in SocialReins. It never\nholds a token, and carries a snippet of a message or a decision note only when `snippets`\nis on.",
         "operationId": "create",
         "requestBody": {
@@ -19231,7 +19231,7 @@
         "tags": [
           "chat-channels"
         ],
-        "summary": "Sends the \"SocialReins connected\" message again and answers what the platform said. A `404` or `410` marks the channel `needs_reconnect`; a `2xx` clears it. Owners\nand admins; 10 a minute per user, shared with publish now.",
+        "summary": "Sends the \"SocialReins connected\" message again and answers what the platform said. An answer\nthat says the webhook is gone (`404` or `410`; on Telegram also `401` and `403`) marks the\nchannel `needs_reconnect`; a `2xx` clears it. Owners and admins; 10 a minute per user, shared\nwith publish now.",
         "operationId": "test",
         "parameters": [
           {
@@ -23469,18 +23469,18 @@
           },
           "kind": {
             "type": "string",
-            "description": "`slack` or `discord`."
+            "description": "`slack`, `discord` or `telegram`."
           },
           "last4": {
             "type": "string",
-            "description": "The last 4 characters of the URL."
+            "description": "The last 4 characters of the URL (of the bot's token, on Telegram)."
           },
           "name": {
             "type": "string"
           },
           "needs_reconnect": {
             "type": "boolean",
-            "description": "The platform said the webhook no longer exists (`404` or `410`): nothing is sent until a\ntest message works again, or the channel is removed and added anew."
+            "description": "The platform said the webhook no longer exists (`404` or `410`; on Telegram also `401` and\n`403`, a token taken back or a bot that was removed): nothing is sent until a\ntest message works again, or the channel is removed and added anew."
           },
           "snippets": {
             "type": "boolean",
@@ -27185,7 +27185,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "`slack` (a `https://hooks.slack.com/services/...` URL) or `discord` (a\n`https://discord.com/api/webhooks/...` URL)."
+            "description": "`slack` (a `https://hooks.slack.com/services/...` URL), `discord` (a\n`https://discord.com/api/webhooks/...` URL) or `telegram` (your own bot's\n`https://api.telegram.org/bot<token>/sendMessage?chat_id=<chat>`)."
           },
           "name": {
             "type": "string",

@@ -436,7 +436,7 @@ async fn send_digest(app: &AppState, queued: Digest) -> Result<(), DbErr> {
         .iter()
         .map(|r| r.try_get("", "email"))
         .collect::<Result<Vec<String>, DbErr>>()?;
-    // Slack and Discord channels: the count always, the first lines only where asked for. The
+    // Slack, Discord and Telegram channels: the count always, the first lines only where asked for. The
     // key makes a retry of the mail post nothing new.
     let lean = serde_json::json!({"count": total, "unassigned": unassigned});
     let mut full = lean.clone();

@@ -7,8 +7,9 @@ use crate::services::chat::{self, EVENTS};
 
 #[derive(Deserialize, ToSchema)]
 pub struct NewChannel {
-    /// `slack` (a `https://hooks.slack.com/services/...` URL) or `discord` (a
-    /// `https://discord.com/api/webhooks/...` URL).
+    /// `slack` (a `https://hooks.slack.com/services/...` URL), `discord` (a
+    /// `https://discord.com/api/webhooks/...` URL) or `telegram` (your own bot's
+    /// `https://api.telegram.org/bot<token>/sendMessage?chat_id=<chat>`).
     pub kind: String,
     /// A label for the list, 1 to 60 characters.
     pub name: String,

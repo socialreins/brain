@@ -173,7 +173,7 @@ async fn notify_in_scope(app: &AppState) -> Result<u64, DbErr> {
         if app.db.execute_raw(claim).await?.rows_affected() != 1 {
             continue;
         }
-        // Slack and Discord channels hear of it once a day at most, whatever the mail did.
+        // Slack, Discord and Telegram channels hear of it once a day at most, whatever the mail did.
         let ends = (level == "expiring")
             .then(|| {
                 a.token_expires_at

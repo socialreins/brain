@@ -98,8 +98,8 @@ impl Webhooks {
 }
 
 impl Webhooks {
-    /// POSTs `body` to a Slack or Discord channel's URL (`kind`), unsigned: only that platform's
-    /// own hosts and the public-address rule of `send`. The receiver's status code, or an error
+    /// POSTs `body` to a Slack, Discord or Telegram channel's URL (`kind`), unsigned: only that
+    /// platform's own hosts and the public-address rule of `send`. The receiver's status code, or an error
     /// code.
     pub async fn post_chat(
         &self,
@@ -111,6 +111,11 @@ impl Webhooks {
         if !self.allow_private && !crate::services::chat::host_ok(kind, &url) {
             return Err("blocked_address");
         }
+        let (url, body) = if kind == "telegram" {
+            crate::services::chat::telegram_request(url, body)
+        } else {
+            (url, body)
+        };
         let sent = self
             .client
             .post(url)
@@ -320,7 +325,7 @@ async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
     for run in runs {
         let _ = run.await;
     }
-    // Slack and Discord alerts go out in the same round, under the same lock.
+    // Slack, Discord and Telegram alerts go out in the same round, under the same lock.
     crate::services::chat::tick(app).await?;
     lock.commit().await
 }

@@ -54139,6 +54139,7 @@ mod teams {
                     ("slack", "https://discord.com/api/webhooks/1/x"),
                     ("discord", "https://hooks.slack.com/services/T/B/x"),
                     ("discord", "https://discord.com/other"),
+                    ("telegram", "https://api.telegram.org/bot1:x/getMe"),
                     ("slack", "not a url"),
                 ] {
                     let res = post(&strict, &owner, new_channel(kind, "c", bad, json!([]))).await;
@@ -54298,8 +54299,32 @@ mod teams {
                     json!([])
                 );
 
+                // Telegram: the chat goes in the message, not in the address.
+                HITS.lock().unwrap().clear();
+                let res = post(
+                    &s,
+                    &owner,
+                    new_channel(
+                        "telegram",
+                        "tg",
+                        &format!("{hook}/tg?chat_id=-1001"),
+                        json!([]),
+                    ),
+                )
+                .await;
+                assert_eq!(res.status_code(), 201, "{}", res.text());
+                {
+                    let hits = HITS.lock().unwrap();
+                    let sent: Value = serde_json::from_str(&hits[0].1).unwrap();
+                    assert_eq!(sent["chat_id"], "-1001");
+                    assert!(sent["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("SocialReins connected"));
+                }
+
                 // Five a team, then no more.
-                for n in 1..5 {
+                for n in 2..5 {
                     let res = post(
                         &s,
                         &owner,

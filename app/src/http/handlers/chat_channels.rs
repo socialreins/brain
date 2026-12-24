@@ -1,4 +1,4 @@
-//! The current team's Slack and Discord alert channels (see `crate::services::chat`): owners and admins
+//! The current team's Slack, Discord and Telegram alert channels (see `crate::services::chat`): owners and admins
 //! list, connect, change, test and remove them with a session. The channel's incoming webhook
 //! URL is sealed and never answered: the API shows its host and last 4 characters.
 use crate::database::{ConnectionTrait, DbBackend, QueryResult, Statement};
@@ -69,8 +69,9 @@ pub async fn list(State(app): State<AppState>, t: InTeam) -> Response {
     }
 }
 
-/// Connects a Slack or Discord channel. The URL must be the platform's own incoming webhook
-/// (`hooks.slack.com` or `discord.com`), `https`, at a public address; a "SocialReins connected"
+/// Connects a Slack, Discord or Telegram channel. The URL must be the platform's own incoming
+/// webhook (`hooks.slack.com` or `discord.com`; on Telegram the `sendMessage` address of a bot of
+/// yours with its `chat_id`), `https`, at a public address; a "SocialReins connected"
 /// message is sent first and the channel is saved only when the platform takes it (else `422
 /// channel_unreachable`). At most 5 a team (`409 limit`). Owners and admins, with a sign-in from
 /// the last 10 minutes (else `403 reauth_required`).
@@ -242,8 +243,10 @@ pub async fn destroy(
     }
 }
 
-/// Sends the "SocialReins connected" message again and answers what the platform said. A `404` or `410` marks the channel `needs_reconnect`; a `2xx` clears it. Owners
-/// and admins; 10 a minute per user, shared with publish now.
+/// Sends the "SocialReins connected" message again and answers what the platform said. An answer
+/// that says the webhook is gone (`404` or `410`; on Telegram also `401` and `403`) marks the
+/// channel `needs_reconnect`; a `2xx` clears it. Owners and admins; 10 a minute per user, shared
+/// with publish now.
 #[utoipa::path(post, path = "/team/chat-channels/{id}/test", tag = "chat-channels",
     params(("id" = Uuid, Path)),
     responses((status = 200, body = ChannelTest), (status = 401, body = Error),
@@ -295,7 +298,7 @@ pub async fn test(
     // What the platform says about the webhook decides whether the channel is alive.
     let dead = match status {
         Some(200..=299) => Some("NULL"),
-        Some(404 | 410) => Some("now()"),
+        Some(s) if chat::is_gone(&kind, s) => Some("now()"),
         _ => None,
     };
     if let Some(dead) = dead {

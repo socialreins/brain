@@ -1083,7 +1083,7 @@ constraint broadcasts broadcasts_status_check CHECK ((status = ANY (ARRAY['draft
 constraint broadcasts broadcasts_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
 constraint chat_approval_rounds chat_approval_rounds_pkey PRIMARY KEY (post_id)
 constraint chat_approval_rounds chat_approval_rounds_post_id_fkey FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE
-constraint chat_channels chat_channels_kind_check CHECK ((kind = ANY (ARRAY['slack'::text, 'discord'::text])))
+constraint chat_channels chat_channels_kind_check CHECK ((kind = ANY (ARRAY['slack'::text, 'discord'::text, 'telegram'::text])))
 constraint chat_channels chat_channels_name_check CHECK (((char_length(name) >= 1) AND (char_length(name) <= 60)))
 constraint chat_channels chat_channels_pkey PRIMARY KEY (id)
 constraint chat_channels chat_channels_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE

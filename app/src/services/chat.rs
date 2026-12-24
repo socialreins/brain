@@ -1,4 +1,5 @@
-//! Team alerts to Slack and Discord. A team connects a channel with an incoming webhook URL
+//! Team alerts to Slack, Discord and Telegram. A team connects a channel with an incoming webhook
+//! URL (on Telegram the `sendMessage` address of a bot of its own, with the chat in it)
 //! (`http::handlers::chat_channels`) and picks the events it posts. Each source (a target's status
 //! change in `webhooks::with_event`, an approval in `post_mail`, a token in `expiry`, the daily
 //! digest in `inbox_mail`) queues a neutral row in `chat_deliveries` with `queue`; the webhook
@@ -39,7 +40,7 @@ const SNIPPET: usize = 80;
 const REASON: usize = 200;
 
 pub fn valid_kind(kind: &str) -> bool {
-    matches!(kind, "slack" | "discord")
+    matches!(kind, "slack" | "discord" | "telegram")
 }
 
 /// Only the platform's own hosts take a channel's URL: a team cannot point an alert at another
@@ -58,13 +59,68 @@ pub fn host_ok(kind: &str, url: &Url) -> bool {
             .contains(&host.as_str())
                 && url.path().starts_with("/api/webhooks/")
         }
+        "telegram" => {
+            host == "api.telegram.org" && bot_token(url).is_some() && chat_of(url).is_some()
+        }
         _ => false,
     }
 }
 
-/// The last 4 characters of the URL's path: all the API shows of the secret part.
+/// The bot token in `/bot<token>/sendMessage`, the one Telegram method an alert may call.
+fn bot_token(url: &Url) -> Option<&str> {
+    let token = url
+        .path()
+        .strip_prefix("/bot")?
+        .strip_suffix("/sendMessage")?;
+    let (id, secret) = token.split_once(':')?;
+    let ok = (1..=20).contains(&id.len())
+        && id.bytes().all(|b| b.is_ascii_digit())
+        && secret.len() >= 30
+        && secret
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
+    ok.then_some(token)
+}
+
+/// The chat in the URL's query, which holds nothing else: an id (`-100...` for a group) or a
+/// public `@name`.
+fn chat_of(url: &Url) -> Option<String> {
+    let mut query = url.query_pairs();
+    let (key, chat) = query.next()?;
+    if key != "chat_id" || query.next().is_some() {
+        return None;
+    }
+    let digits = chat.strip_prefix('-').unwrap_or(&chat);
+    let id = (1..=20).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit());
+    let name = chat.strip_prefix('@').is_some_and(|n| {
+        (4..=32).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    });
+    (id || name).then(|| chat.into_owned())
+}
+
+/// A Telegram message as it is sent: the chat moves from the URL's query into the body.
+pub fn telegram_request(mut url: Url, body: String) -> (Url, String) {
+    let Some(chat) = chat_of(&url) else {
+        return (url, body);
+    };
+    let Ok(mut json) = serde_json::from_str::<Json>(&body) else {
+        return (url, body);
+    };
+    json["chat_id"] = chat.into();
+    url.set_query(None);
+    (url, json.to_string())
+}
+
+/// Whether the platform's answer says the channel is gone for good. Telegram also answers `401`
+/// for a token that was taken back and `403` for a bot that was blocked or removed from the chat.
+pub fn is_gone(kind: &str, status: u16) -> bool {
+    matches!(status, 404 | 410) || (kind == "telegram" && matches!(status, 401 | 403))
+}
+
+/// The last 4 characters of the URL's path (of the token, on Telegram): all the API shows of the
+/// secret part.
 pub fn last4(url: &Url) -> String {
-    let path = url.path().trim_end_matches('/');
+    let path = bot_token(url).unwrap_or_else(|| url.path().trim_end_matches('/'));
     let n = path.chars().count();
     path.chars().skip(n.saturating_sub(4)).collect()
 }
@@ -444,6 +500,11 @@ pub fn test_payload() -> Json {
     json!({"event": "test"})
 }
 
+/// Telegram's HTML: the same three, and the quote for a link's address.
+fn html_escape(s: &str) -> String {
+    slack_escape(s).replace('"', "&quot;")
+}
+
 /// Slack escapes `&`, `<` and `>` (so no `<!channel>` or link can be smuggled in).
 fn slack_escape(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -459,7 +520,22 @@ pub fn body(kind: &str, payload: &Json, web: &str) -> Json {
     } else {
         format!("SocialReins · {}", m.team)
     };
-    if kind == "slack" {
+    if kind == "telegram" {
+        let mut main = format!(
+            "<b><a href=\"{}\">{}</a></b>",
+            html_escape(&m.link),
+            html_escape(&m.title)
+        );
+        for l in m.lines.iter().chain([&footer]) {
+            main.push('\n');
+            main.push_str(&html_escape(l));
+        }
+        json!({
+            "text": main,
+            "parse_mode": "HTML",
+            "link_preview_options": {"is_disabled": true},
+        })
+    } else if kind == "slack" {
         let mut main = format!("*<{}|{}>*", m.link, slack_escape(&m.title));
         for l in &m.lines {
             main.push('\n');
@@ -489,7 +565,7 @@ pub fn body(kind: &str, payload: &Json, web: &str) -> Json {
 
 /// Sends the due deliveries: the oldest due one of each channel (a chat service rate limits a
 /// webhook, and a broken channel must not fill the batch and starve the others), channels at
-/// once. A `404` or `410` means the webhook is gone: the channel is marked dead and what waited
+/// once. An `is_gone` answer means the webhook is gone: the channel is marked dead and what waited
 /// for it dropped. A `429` waits for `Retry-After` without spending an attempt (for a day, then
 /// it counts). Run by `webhooks::tick`, under its lock.
 pub async fn tick(app: &AppState) -> Result<(), DbErr> {
@@ -535,7 +611,7 @@ async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
                 None => Err("secret_unreadable"),
             };
             let done = match sent {
-                Ok(r) if matches!(r.status, 404 | 410) => gone(&app, channel).await,
+                Ok(r) if is_gone(&kind, r.status) => gone(&app, channel).await,
                 Ok(r) if r.status == 429 && fresh => wait(&app, id, r.retry_after).await,
                 other => {
                     let code = other.map(|r| r.status);
@@ -617,6 +693,63 @@ mod tests {
     }
 
     #[test]
+    fn telegram_takes_a_bot_s_send_message_address_with_one_chat() {
+        let token = format!("123456:{}WXYZ", "a".repeat(31));
+        let at = |rest: &str| url(&format!("https://api.telegram.org/bot{token}/{rest}"));
+        for chat in ["-1001234567890", "42", "@acme_alerts"] {
+            assert!(
+                host_ok("telegram", &at(&format!("sendMessage?chat_id={chat}"))),
+                "{chat}"
+            );
+        }
+        for bad in [
+            "sendMessage",
+            "sendMessage?chat_id=",
+            "sendMessage?chat_id=a%20b",
+            "sendMessage?chat_id=1&text=hi",
+            "deleteWebhook?chat_id=1",
+            "x/../getMe?chat_id=1",
+        ] {
+            assert!(!host_ok("telegram", &at(bad)), "{bad}");
+        }
+        assert!(!host_ok(
+            "telegram",
+            &url("https://api.telegram.org/bot1:short/sendMessage?chat_id=1")
+        ));
+        assert!(!host_ok(
+            "telegram",
+            &url(&format!(
+                "https://evil.test/bot{token}/sendMessage?chat_id=1"
+            ))
+        ));
+        assert_eq!(last4(&at("sendMessage?chat_id=1")), "WXYZ");
+
+        let (to, sent) = telegram_request(at("sendMessage?chat_id=-100"), r#"{"text":"a"}"#.into());
+        assert_eq!(to.query(), None);
+        assert_eq!(
+            serde_json::from_str::<Json>(&sent).unwrap(),
+            json!({"text": "a", "chat_id": "-100"})
+        );
+    }
+
+    #[test]
+    fn telegram_message_is_escaped_html_and_a_blocked_bot_is_gone() {
+        let p = json!({"event": "post_failed", "team": "A<b>", "code": "acme",
+            "post_number": 12, "platform": "x", "error": "X: rate <limit> & more"});
+        let b = body("telegram", &p, WEB);
+        let text = b["text"].as_str().unwrap();
+        assert!(
+            text.starts_with("<b><a href=\"https://app.example.com/t/acme/posts/12\">Post #12 failed on X</a></b>\n"),
+            "{text}"
+        );
+        assert!(text.contains("rate &lt;limit&gt; &amp; more"), "{text}");
+        assert!(text.ends_with("SocialReins · A&lt;b&gt;"), "{text}");
+        assert_eq!(b["parse_mode"], "HTML");
+        assert!(is_gone("telegram", 401) && is_gone("telegram", 403) && is_gone("slack", 404));
+        assert!(!is_gone("slack", 403) && !is_gone("telegram", 400));
+    }
+
+    #[test]
     fn slack_message_is_escaped_and_linked() {
         let p = json!({"event": "post_failed", "team": "Acme <!channel>", "code": "acme",
             "post_number": 12, "platform": "x", "error": "X: <!everyone> rate & limit"});
@@ -688,7 +821,7 @@ mod tests {
 
     #[test]
     fn the_test_message_says_connected() {
-        for kind in ["slack", "discord"] {
+        for kind in ["slack", "discord", "telegram"] {
             assert!(body(kind, &test_payload(), WEB)
                 .to_string()
                 .contains("SocialReins connected"));
