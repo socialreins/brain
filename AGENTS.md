@@ -298,7 +298,7 @@ cargo run -p socialreins-brain
   `retried`), only after an error a connector marked `connectors::UNSENT` (a rate limit, a
   connection that never opened, a dropped call before the one that posts) and never once its remote id is saved.
 - `app/src/services/publish.rs`: on start, `release_unstarted` hands posts claimed and never started back to
-  `scheduled`. A team publishes at most `TEAM_AT_ONCE` (3) posts and 3 targets at once in a
+  `scheduled`; every round, `release_abandoned` does it for those whose lease ran out (their process died). A team publishes at most `TEAM_AT_ONCE` (3) posts and 3 targets at once in a
   process, taken before the shared slots, and a round claims a team no more posts than it has
   places left (counted from `IN_FLIGHT`, whole groups at a time), so a team's backlog stays
   `scheduled` and never fills the batch or sits `queued` long enough to look stuck (so another

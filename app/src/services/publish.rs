@@ -1523,6 +1523,10 @@ pub async fn begin(app: &AppState) -> Result<Vec<tokio::task::JoinHandle<()>>, D
     if let Err(e) = recover_stuck(app).await {
         tracing::warn!(error = %e, "stuck target recovery failed");
     }
+    // Before `draft_late`, so a post that waited past its hour is a draft in this same round.
+    if let Err(e) = release_abandoned(&app.db).await {
+        tracing::warn!(error = %e, "a dead process's claims not released");
+    }
     let running: Vec<Uuid> = in_flight(|flying| flying.iter().copied().collect());
     if let Err(e) = draft_late(&app.db, &running).await {
         tracing::warn!(error = %e, "late posts not put back to draft");
@@ -2023,7 +2027,7 @@ async fn unclaim(db: &DatabaseConnection, id: Uuid, error: Option<&str>) -> Resu
 /// claimed and nothing touched: one with its quota reserved (publish now, or underway) or any
 /// target (a retry, or underway) stays `queued`.
 async fn release(db: &DatabaseConnection, id: Uuid) -> Result<(), DbErr> {
-    release_where(db, Some(id)).await.map(|_| ())
+    release_where(db, Some(id), false).await.map(|_| ())
 }
 
 /// A post that waited for a slot as the process stopped and holds a hit of the daily cap
@@ -2052,16 +2056,29 @@ pub async fn hand_back_reserved(db: &DatabaseConnection, id: Uuid) -> Result<(),
 /// fails to reserve it (`Quota::Lost`, the post is no longer `queued`) and leaves it to the
 /// round that claims it again; one it already started is never touched. Returns how many.
 pub async fn release_unstarted(db: &DatabaseConnection) -> Result<u64, DbErr> {
-    release_where(db, None).await
+    release_where(db, None, false).await
 }
 
-async fn release_where(db: &DatabaseConnection, id: Option<Uuid>) -> Result<u64, DbErr> {
+/// Every round: `release` for the posts whose lease ran out. The process that claimed them died
+/// (a live one renews every `LEASE_RENEW_SECONDS`) and may never start again, so another instance
+/// takes them now and not `STUCK_MINUTES` later. Safe for a claimer that only missed its
+/// renewals, as in `release_unstarted`. Returns how many.
+pub async fn release_abandoned(db: &DatabaseConnection) -> Result<u64, DbErr> {
+    release_where(db, None, true).await
+}
+
+async fn release_where(
+    db: &DatabaseConnection,
+    id: Option<Uuid>,
+    expired_only: bool,
+) -> Result<u64, DbErr> {
     let stmt = sql(
         "UPDATE posts SET status = 'scheduled', lease_until = NULL, updated_at = now() \
-         WHERE ($1::uuid IS NULL OR id = $1) AND status = 'queued' AND NOT quota_reserved \
+         WHERE ($1::uuid IS NULL OR id = $1) AND (NOT $2 OR lease_until <= now()) \
+         AND status = 'queued' AND NOT quota_reserved \
          AND NOT fanned_out \
          AND NOT EXISTS (SELECT 1 FROM post_targets t WHERE t.post_id = posts.id)",
-        vec![id.into()],
+        vec![id.into(), expired_only.into()],
     );
     Ok(db.execute_raw(stmt).await?.rows_affected())
 }

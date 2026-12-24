@@ -13585,6 +13585,44 @@ mod teams {
                     .await;
                 }
 
+                /// A server that died for good: what it had claimed and not started goes out at
+                /// another server's next round, once its lease has run out and not before.
+                #[tokio::test]
+                #[serial]
+                async fn a_dead_servers_unstarted_posts_go_out_at_the_next_round() {
+                    let (s, db, state) = on_mock().await;
+                    let (cookie, team_id, _) = owner_with_account(&s, &db).await;
+                    let set = default_set(&db, &team_id).await.to_string();
+                    let soon = (Utc::now() + Duration::hours(1)).to_rfc3339();
+                    let dead = id_of(&create(&s, &cookie, input(&set, "dead", Some(&soon))).await);
+                    let live = id_of(&create(&s, &cookie, input(&set, "live", Some(&soon))).await);
+                    exec(
+                        &db,
+                        format!(
+                            "UPDATE posts SET status = 'queued', scheduled_at = now(), \
+                             updated_at = now(), lease_until = now() + CASE WHEN id = '{dead}' \
+                             THEN interval '-1 second' ELSE interval '2 minutes' END \
+                             WHERE id IN ('{dead}', '{live}')"
+                        ),
+                    )
+                    .await;
+                    // Other tests' due posts may fill a round first.
+                    for _ in 0..10 {
+                        publish::tick(&state).await.unwrap();
+                        if status_of(&db, &dead).await == "published" {
+                            break;
+                        }
+                    }
+                    assert_eq!(status_of(&db, &dead).await, "published");
+                    // Its server still renews it, so nobody else touches it.
+                    assert_eq!(status_of(&db, &live).await, "queued");
+                    exec(
+                        &db,
+                        format!("DELETE FROM posts WHERE id IN ('{dead}', '{live}')"),
+                    )
+                    .await;
+                }
+
                 #[tokio::test]
                 #[serial]
                 async fn a_daily_post_keeps_its_time_in_the_queue_zone_across_dst() {
