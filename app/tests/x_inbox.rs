@@ -1028,6 +1028,27 @@ fn run(status: &str, reason: Option<&str>) -> (String, Option<String>) {
     (status.to_owned(), reason.map(str::to_owned))
 }
 
+/// A deploy starts no automation it could cut off: the item waits for the next instance's sweep.
+#[tokio::test]
+#[serial]
+async fn an_item_that_comes_during_shutdown_is_left_for_the_next_instance() {
+    use app::services::{automations, in_flight};
+    let e = env(ALL, false).await;
+    let id = e.automation(json!({})).await;
+    in_flight::stop();
+    let item = e.arrive_as("mention", &who(), "hello").await;
+    in_flight::reopen();
+    assert!(e.runs(&id).await.is_empty());
+    assert_eq!(e.mock.seen("POST", "/2/tweets").len(), 0);
+    e.sql(&format!(
+        "UPDATE inbox_items SET created_at = now() - interval '20 hours' WHERE id = '{item}'"
+    ))
+    .await;
+    automations::sweep(&e.state).await.unwrap();
+    assert_eq!(e.runs(&id).await, [run("sent", None)]);
+    assert_eq!(e.mock.seen("POST", "/2/tweets").len(), 1);
+}
+
 /// A new automation answers one person once in 10 minutes unless it says otherwise; 0 is "no
 /// cool-down"; a save that names none keeps what the automation has.
 #[tokio::test]

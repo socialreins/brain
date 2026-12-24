@@ -16,6 +16,7 @@ pub mod diagnostics;
 pub mod dry_run;
 pub mod error_tracking;
 pub mod feeds;
+pub mod in_flight;
 pub mod inbox;
 pub mod key_check;
 pub mod limiters;

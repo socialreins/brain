@@ -75,6 +75,7 @@ use crate::services::bluesky_actions;
 
 use crate::services::connectors::{bluesky::InboxError, meta::Moderate};
 
+use crate::services::in_flight;
 use crate::services::inbox::{self, Button, Via};
 
 use crate::services::rate_limit::reserve_in;
@@ -1365,7 +1366,8 @@ pub async fn recover_stuck(db: &DatabaseConnection) -> Result<(), DbErr> {
 }
 
 /// Runs every active automation of the item's team for the item's trigger (`trigger_of`) that
-/// was on when the item came.
+/// was on when the item came. Once shutdown has started it runs none: the item stays unfinished,
+/// so the next instance's `sweep` takes it.
 pub async fn run(app: &AppState, account: &SocialAccount, item: &InboxItem) -> Result<(), DbErr> {
     app.within(run_in_scope(app, account, item)).await
 }
@@ -1375,6 +1377,9 @@ async fn run_in_scope(
     account: &SocialAccount,
     item: &InboxItem,
 ) -> Result<(), DbErr> {
+    let Some(_held) = in_flight::begin() else {
+        return Ok(());
+    };
     // A DM a waiting flow was waiting for belongs to that flow: nothing else answers it. A comment
     // someone already answered on the network itself is answered: no automation replies to it.
     if !answers_waiting(&app.db, item).await? && !inbox::answered_by_hand(&app.db, item.id).await? {
@@ -2648,6 +2653,9 @@ async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
 }
 
 async fn round(app: &AppState) -> Result<(), DbErr> {
+    let Some(_held) = in_flight::begin() else {
+        return Ok(());
+    };
     let lock = app.db.begin().await?;
     let row = lock
         .query_one_raw(sql(
@@ -2702,7 +2710,7 @@ async fn claim_due() -> Result<Vec<AutomationRun>, DbErr> {
 async fn work(app: &AppState, due: &[AutomationRun], budget: Duration) {
     let started = Instant::now();
     for run in due {
-        let done = if started.elapsed() < budget {
+        let done = if started.elapsed() < budget && !in_flight::stopping() {
             resume(app, run).await
         } else {
             let stmt = sql(

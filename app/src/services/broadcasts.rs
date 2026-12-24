@@ -32,6 +32,7 @@ use crate::services::connectors::bluesky::InboxError;
 
 use crate::services::inbox::{self, Via};
 
+use crate::services::in_flight;
 use crate::services::rate_limit::{daily_refund, reserve_in};
 
 use crate::jobs::expiry;
@@ -621,7 +622,7 @@ async fn release(db: &DatabaseConnection, c: &Claimed) -> Result<(), DbErr> {
 }
 
 /// Sends to the claimed recipients: broadcasts side by side, one's recipients one after
-/// another, until one of them pauses it; the rest are then handed back.
+/// another, until one of them pauses it or shutdown starts; the rest are then handed back.
 async fn work(app: &AppState, claimed: Vec<Claimed>, budget: Duration) {
     let started = Instant::now();
     let mut by_broadcast: HashMap<Uuid, Vec<Claimed>> = HashMap::new();
@@ -635,7 +636,7 @@ async fn work(app: &AppState, claimed: Vec<Claimed>, budget: Duration) {
             crate::http::task::spawn(async move {
                 let mut paused = false;
                 for c in &list {
-                    let done = if paused || started.elapsed() >= budget {
+                    let done = if paused || in_flight::stopping() || started.elapsed() >= budget {
                         release(&app.db, c).await
                     } else {
                         deliver(&app, c).await.map(|p| paused = p)
@@ -684,6 +685,9 @@ pub async fn tick(app: &AppState) -> Result<(), DbErr> {
 }
 
 async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
+    let Some(_held) = in_flight::begin() else {
+        return Ok(());
+    };
     let lock = app.db.begin().await?;
     let row = lock
         .query_one_raw(sql(

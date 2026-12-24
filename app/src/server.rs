@@ -4,7 +4,7 @@ use axum::Router;
 
 use crate::{config::Config, connect_when_ready, mail, state::AppState};
 
-use crate::services::{error_tracking, key_check};
+use crate::services::{error_tracking, in_flight, key_check};
 
 use crate::services::publish;
 
@@ -135,7 +135,8 @@ where
     )
     .with_graceful_shutdown(shutdown())
     .await?;
-    publish::drain().await;
+    // The rest of the sends next to the posts: they need seconds, a video may need minutes.
+    tokio::join!(publish::drain(), in_flight::drain(Duration::from_secs(60)));
     // Sign-in links are sent after their 202, and replies from the queue after theirs.
     tokio::join!(
         mail::drain(Duration::from_secs(20)),
@@ -162,6 +163,7 @@ async fn shutdown() {
     tokio::select! { () = ctrl_c => {}, () = term => {} }
     publish::stop();
     reply_jobs::stop();
+    in_flight::stop();
 }
 
 /// What `brain-laravel --health` asks: this server's own `/health`, on the `PORT` it listens on

@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use crate::state::AppState;
 
-use crate::services::rate_limit;
+use crate::services::{in_flight, rate_limit};
 
 /// Notices a team is mailed a day.
 pub const PER_DAY: i64 = 10;
@@ -139,6 +139,9 @@ pub async fn queue_decision(
 /// at a time. A notice is not mailed twice to anyone who got it; one that reached nobody because
 /// the mail provider failed is put back (`send_one`). Other errors are logged and the notice is lost.
 pub async fn send_due(app: &AppState) {
+    let Some(_held) = in_flight::begin() else {
+        return;
+    };
     let claim = sql(
         "UPDATE post_notices SET sent_at = now() WHERE (post_id, kind) IN ( \
            SELECT post_id, kind FROM post_notices WHERE sent_at IS NULL \
@@ -165,6 +168,18 @@ pub async fn send_due(app: &AppState) {
         let Ok((post, team, kind, (tries, claimed), note, decided_by)) = got else {
             continue;
         };
+        // Shutdown started: the next instance mails the rest. Only this round's claim is undone.
+        if in_flight::stopping() {
+            let back = sql(
+                "UPDATE post_notices SET sent_at = NULL \
+                 WHERE post_id = $1 AND kind = $2 AND sent_at = $3",
+                vec![post.into(), kind.into(), claimed.into()],
+            );
+            if let Err(e) = app.db.execute_raw(back).await {
+                tracing::warn!(error = %e, %post, "post notice not handed back");
+            }
+            continue;
+        }
         let Some(kind) = Kind::parse(&kind) else {
             continue;
         };
