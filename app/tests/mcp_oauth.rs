@@ -380,3 +380,48 @@ async fn the_openai_plugin_domain_challenge_is_plain_text() {
         app::http::handlers::mcp_oauth::OPENAI_APPS_CHALLENGE
     );
 }
+
+#[tokio::test]
+#[serial]
+async fn a_signed_in_app_loses_access_after_90_days_without_use() {
+    let (s, db) = server().await;
+    let cookie = signed_in(&s, &db).await;
+    let client = register(&s, "Quiet app").await;
+    let (verifier, challenge) = pkce();
+    let (_, body) = decide(
+        &s,
+        &cookie,
+        json!({"client_id": client, "redirect_uri": REDIRECT, "allow": true,
+               "code_challenge": challenge, "code_challenge_method": "S256"}),
+    )
+    .await;
+    let code = param(body["redirect_to"].as_str().unwrap(), "code").unwrap();
+    let (_, body) = trade(&s, &client, &code, &verifier).await;
+    let secret = body["access_token"].as_str().unwrap().to_owned();
+    let hash = token::hash(&secret);
+    let set = |ends: &str| {
+        format!("UPDATE api_tokens SET last_used_at = now() - interval '1 day', expires_at = now() + interval '{ends}' WHERE token_hash = '{hash}'")
+    };
+    let days = async || {
+        let tokens = s
+            .get("/v1/api-tokens")
+            .add_header("cookie", cookie.clone())
+            .await
+            .json::<Value>();
+        let ends = tokens[0]["expires_at"]
+            .as_str()
+            .expect("it ends")
+            .to_owned();
+        let ends = chrono::DateTime::parse_from_rfc3339(&ends).unwrap();
+        (ends.to_utc() - chrono::Utc::now()).num_hours()
+    };
+    assert!((89 * 24..=90 * 24).contains(&days().await));
+    // A use on its last day gives it 90 more.
+    db.execute_unprepared(&set("1 hour")).await.unwrap();
+    assert_eq!(tools_list(&s, Some(&secret)).await.status_code(), 200);
+    assert!((89 * 24..=90 * 24).contains(&days().await));
+    // Past its end it is refused, and the refusal does not bring it back.
+    db.execute_unprepared(&set("-1 hour")).await.unwrap();
+    assert_eq!(tools_list(&s, Some(&secret)).await.status_code(), 401);
+    assert_eq!(tools_list(&s, Some(&secret)).await.status_code(), 401);
+}

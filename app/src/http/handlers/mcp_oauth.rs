@@ -3,7 +3,8 @@
 //! metadata, registers itself (RFC 7591), sends the person to the web app's consent page and trades
 //! the code it gets back for a token. That token is an ordinary API token named after the client,
 //! so it has the same bearer path, limits and revocation (Settings, API tokens) as a pasted one;
-//! the consent page picks the team and whether it can only read. Codes live 10 minutes, are stored
+//! the consent page picks the team and whether it can only read. It ends after `IDLE_DAYS` without
+//! use, so an app nobody opens any more loses its access. Codes live 10 minutes, are stored
 //! as a hash and used once, and only `S256` challenges are taken. An API token sent as a Bearer
 //! header works as before, and no token is ever put in the address.
 use crate::database::{ConnectionTrait, DbBackend, Statement};
@@ -31,6 +32,8 @@ use crate::{
 
 /// `read` alone makes a read-only token; `write` (or no scope) a full one.
 pub const SCOPES: [&str; 2] = ["read", "write"];
+/// Days without use after which an app has to sign in again.
+const IDLE_DAYS: i32 = 90;
 /// How long a code can be traded.
 const CODE_MINUTES: i64 = 10;
 /// Redirect URIs one client may register.
@@ -458,7 +461,8 @@ pub async fn exchange(
         Err(e) => return internal(e, "mcp oauth client use"),
     };
     let name = format!("{name}{TOKEN_SUFFIX}");
-    match api_tokens::mint(team_id, user_id, name, None, read_only, None).await {
+    let ends = api_tokens::Ends::Unused(IDLE_DAYS);
+    match api_tokens::mint(team_id, user_id, name, None, read_only, ends).await {
         Ok(Ok((_, secret))) => (
             [
                 (header::CACHE_CONTROL, "no-store"),

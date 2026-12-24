@@ -23,4 +23,6 @@ pub struct ApiToken {
     /// Reads only: `403 read_only_token` on any write.
     #[default]
     pub read_only: bool,
+    /// Set on a token an AI app got by signing in: it ends after this many days without use.
+    pub idle_days: Option<i32>,
 }

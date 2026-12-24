@@ -78,6 +78,7 @@ column api_tokens.created_at timestamptz null=NO default=now()
 column api_tokens.created_by uuid null=YES default=
 column api_tokens.expires_at timestamptz null=YES default=
 column api_tokens.id uuid null=NO default=
+column api_tokens.idle_days int4 null=YES default=
 column api_tokens.last_used_at timestamptz null=YES default=
 column api_tokens.name text null=NO default=
 column api_tokens.prefix_hint text null=NO default=

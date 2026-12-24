@@ -234,7 +234,20 @@ impl<S: Send + Sync> FromRequestParts<S> for Actor {
     }
 }
 
-/// Records a token's use, at most once a minute; the filter keeps concurrent requests to one
+/// When a new token ends.
+pub(crate) enum Ends {
+    /// Then, or never.
+    At(Option<chrono::DateTime<chrono::FixedOffset>>),
+    /// After this many days without use.
+    Unused(i32),
+}
+
+/// The end of a token used now that lasts `days` without use.
+fn idle_end(days: i32) -> laravel::time::Timestamp {
+    timestamp_of(Utc::now() + Duration::days(days.into()))
+}
+
+/// Records a token's use, and moves the end of one that ends when unused, at most once a minute; the filter keeps concurrent requests to one
 /// write. A failure is logged, not answered: it only costs a stale `last_used_at`.
 async fn touch(app: &AppState, row: &ApiTokenRow) {
     let now = timestamp_of(Utc::now());
@@ -249,6 +262,7 @@ async fn touch(app: &AppState, row: &ApiTokenRow) {
                     & (ApiTokenRow::last_used_at.is_null() | ApiTokenRow::last_used_at.lt(stale))
             ) {
                 last_used_at: Some(now),
+                expires_at: row.idle_days.map(idle_end).or(row.expires_at),
             })
             .await
         })
@@ -311,13 +325,14 @@ pub async fn list(t: InTeam) -> Response {
 /// lock it checks again that the user still manages the team (else `403 forbidden`), that `set`
 /// is the team's (else `422 invalid_set`) and the cap of live tokens (else `409
 /// too_many_tokens`). `POST /api-tokens` and the MCP OAuth token exchange both make tokens here.
+/// `ends` is a fixed end, or the days without use after which it ends.
 pub(crate) async fn mint(
     team_id: Uuid,
     user_id: Uuid,
     name: String,
     set: Option<Uuid>,
     read_only: bool,
-    expires_at: Option<chrono::DateTime<chrono::FixedOffset>>,
+    ends: Ends,
 ) -> Result<Result<(ApiTokenRow, String), Response>, crate::database::DbErr> {
     let kind = if set.is_some() { "set" } else { "team" };
     let prefix = format!("sr_{kind}_live_");
@@ -326,7 +341,10 @@ pub(crate) async fn mint(
         token::hash(&secret),
         secret[..prefix.len() + HINT_CHARS].to_owned(),
     );
-    let expires_at = expires_at.map(timestamp_of);
+    let (expires_at, idle_days) = match ends {
+        Ends::At(at) => (at.map(timestamp_of), None),
+        Ends::Unused(days) => (Some(idle_end(days)), Some(days)),
+    };
     let id = Uuid::now_v7();
     let made = db::transaction(async |_| {
         // The team row lock keeps concurrent creates under the cap.
@@ -377,6 +395,7 @@ pub(crate) async fn mint(
             created_by: Some(user_id),
             expires_at,
             read_only,
+            idle_days,
         })
         .await?;
         let row = ApiTokenRow::find(id)
@@ -420,7 +439,7 @@ pub async fn create(_: FromWeb, t: InTeam, Body(body): Body<NewToken>) -> Respon
         name,
         body.social_set_id,
         body.read_only,
-        expires_at,
+        Ends::At(expires_at),
     );
     match made.await {
         Ok(Ok((row, secret))) => {
