@@ -873,7 +873,7 @@ mod tests {
             .authorize_url(
                 "mastodon.social",
                 "cid",
-                "https://api.example/connect/mastodon/callback",
+                "https://api.example/connect/mastodon/callback/mastodon.social",
                 "st",
                 "ch",
             )

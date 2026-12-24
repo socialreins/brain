@@ -442,7 +442,7 @@ const TABLE_ROUTES: &[(&str, &str)] = &[
     ("GET", "/connections/pinterest/redirect"),
     ("GET", "/connect/pinterest/callback"),
     ("GET", "/connections/mastodon/redirect"),
-    ("GET", "/connect/mastodon/callback"),
+    ("GET", "/connect/mastodon/callback/{host}"),
     ("GET", "/connections/tiktok/redirect"),
     ("GET", "/connect/tiktok/callback"),
     ("GET", "/connections/x/redirect"),

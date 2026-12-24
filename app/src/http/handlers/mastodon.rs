@@ -6,12 +6,18 @@
 //! `mastodon_apps`, its secret sealed, and reused by every later connect on that server), then
 //! sends the browser to the server's consent page. The server, the app's client id, the server's
 //! limits and the verifier are sealed together with the state, so `GET
-//! /connect/mastodon/callback` knows where to swap the code. The account is saved as
+//! /connect/mastodon/callback/{host}` knows where to swap the code. Each server has a callback of its
+//! own, and one that is not the server the connect started on is refused before any call: else a
+//! made-up server could send the browser on to a real one and be handed that one's code. The account is saved as
 //! `mastodon` with platform id `<account id>@<host>` and handle `@user@host`; `meta.host` is the
 //! server and `meta.limits` its limits, refreshed daily (`refresh_limits`). Mastodon tokens do
 //! not expire: there is no renewal, and a revoked one fails a post with "reconnect".
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
-use axum::{extract::Query, http::HeaderMap, response::Response};
+use axum::{
+    extract::{Path, Query},
+    http::HeaderMap,
+    response::Response,
+};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::Utc;
 use futures_util::StreamExt;
@@ -67,10 +73,15 @@ fn unseal(app: &AppState, sealed: &str) -> Option<Flow> {
     serde_json::from_slice(&app.cipher.decrypt(&bytes)?).ok()
 }
 
+/// The callback registered on `host`, and only there.
+fn callback_uri(app: &AppState, host: &str) -> String {
+    format!("{}/{host}", oauth::redirect_uri(app, PROVIDER))
+}
+
 /// The client id SocialReins has on `host` for this brain's callback and today's scopes,
 /// registering it there the first time. Two connects registering at once both keep the row that won.
 async fn client_id(app: &AppState, host: &str) -> Result<String, &'static str> {
-    let redirect = oauth::redirect_uri(app, PROVIDER);
+    let redirect = callback_uri(app, host);
     let find = || async {
         app.db
             .query_one_raw(stmt(
@@ -189,10 +200,11 @@ pub async fn start(
         l: limits,
     };
     let sealed = seal(&app, &flow);
-    oauth::start_with(&app, Ok(t), (PROVIDER, true), &sealed, |uri, state| {
+    let redirect = callback_uri(&app, &host);
+    oauth::start_with(&app, Ok(t), (PROVIDER, true), &sealed, |_, state| {
         app.connectors
             .mastodon
-            .authorize_url(&host, &client, uri, state, &challenge)
+            .authorize_url(&host, &client, &redirect, state, &challenge)
     })
     .await
 }
@@ -225,10 +237,11 @@ async fn client_secret(app: &AppState, host: &str, client: &str) -> Result<Optio
         .and_then(|b| String::from_utf8(b).ok()))
 }
 
-/// `GET /connect/mastodon/callback`: the server sends the browser here with `code` and
+/// `GET /connect/mastodon/callback/{host}`: the server sends the browser here with `code` and
 /// `state`, or with `error` when the user said no.
 pub async fn callback(
     State(app): State<AppState>,
+    Path(host): Path<String>,
     headers: HeaderMap,
     Query(q): Query<Callback>,
 ) -> Response {
@@ -248,6 +261,11 @@ pub async fn callback(
     let Some(flow) = unseal(&app, &sealed) else {
         return fail("expired");
     };
+    // The code came from `host`; it goes to no other server.
+    if host != flow.h {
+        tracing::warn!("mastodon callback of another server refused");
+        return fail("expired");
+    }
     let secret = match client_secret(&app, &flow.h, &flow.c).await {
         Ok(Some(secret)) => secret,
         Ok(None) => return fail("expired"),
@@ -256,7 +274,7 @@ pub async fn callback(
             return fail("internal");
         }
     };
-    let redirect = oauth::redirect_uri(&app, PROVIDER);
+    let redirect = callback_uri(&app, &flow.h);
     let exchanged = app
         .connectors
         .mastodon

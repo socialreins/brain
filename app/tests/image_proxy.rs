@@ -56,6 +56,15 @@ async fn origin() -> Origin {
             "/liar.png",
             get(|| async { ([("content-type", "image/png")], "<html>hi</html>") }),
         )
+        .route(
+            "/page.gif",
+            get(|| async {
+                (
+                    [("content-type", "image/gif, text/html")],
+                    "GIF89a<script>1</script>",
+                )
+            }),
+        )
         .route("/big.png", get(big))
         .route("/big-stream.png", get(big_stream))
         .route("/to-private.png", get(to_private))
@@ -165,6 +174,23 @@ async fn a_page_or_a_body_that_is_not_an_image_is_refused() {
     let liar = s.get(&ask(&base, "/liar.png")).await;
     liar.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
     liar.assert_json(&serde_json::json!({"error": "not_an_image"}));
+}
+
+/// A browser takes the last type of `image/gif, text/html`, so that header must never come back
+/// from brain's address, where the reader is signed in.
+#[tokio::test]
+#[serial]
+async fn the_type_sent_back_is_the_one_the_bytes_show() {
+    let (s, _) = server(10).await;
+    let o = origin().await;
+    let base = format!("http://127.0.0.1:{}", o.port);
+    let res = s.get(&ask(&base, "/page.gif")).await;
+    res.assert_status_ok();
+    assert_eq!(res.header("content-type"), "image/gif");
+    assert_eq!(
+        res.header("content-security-policy"),
+        "default-src 'none'; sandbox"
+    );
 }
 
 #[tokio::test]

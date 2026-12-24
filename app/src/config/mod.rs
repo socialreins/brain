@@ -186,7 +186,7 @@ pub struct Config {
     pub pinterest: Pinterest,
     /// Mastodon: no app of its own to configure. SocialReins registers itself on each server an
     /// account is connected from (`mastodon_apps`), with the redirect URI
-    /// `{BRAIN_URL}/connect/mastodon/callback`.
+    /// `{BRAIN_URL}/connect/mastodon/callback/{server}`.
     pub mastodon: Mastodon,
     /// `META_APP_ID` and `META_APP_SECRET`: connecting Facebook Pages and Instagram accounts,
     /// with the redirect URI `{BRAIN_URL}/connect/meta/callback`, on Graph API

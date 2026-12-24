@@ -15498,6 +15498,34 @@ mod teams {
                     assert_eq!(mail_for(&seen.lock().unwrap(), &owner).len(), 2);
                 }
 
+                /// Someone who left the team is not told what became of the post they wrote.
+                #[tokio::test]
+                #[serial]
+                async fn a_decision_does_not_mail_an_author_who_left_the_team() {
+                    use super::schedule_rules::{mail_for, mail_to_fake};
+                    let (s, db, state) = on_mock().await;
+                    let (state, seen) = mail_to_fake(&state).await;
+                    let t = team(&s, &db, true).await;
+                    quiet(&db).await;
+                    let member = email_of(&db, &t.team_id, "member").await;
+                    let id = scheduled(&s, &t.member, &t.set, &soon()).await;
+                    app::database::ConnectionTrait::execute_unprepared(
+                        &db,
+                        &format!(
+                            "DELETE FROM team_user WHERE team_id = '{}' AND role = 'member'",
+                            t.team_id
+                        ),
+                    )
+                    .await
+                    .unwrap();
+                    decide(&s, &t.owner, &format!("posts/{id}"), "reject")
+                        .json(&json!({"note": "Internal words"}))
+                        .await
+                        .assert_status_ok();
+                    publish::tick(&state).await.unwrap();
+                    assert!(mail_for(&seen.lock().unwrap(), &member).is_empty());
+                }
+
                 /// A mail provider that is down is logged, and neither a save nor a decision fails.
                 #[tokio::test]
                 #[serial]
@@ -15764,6 +15792,33 @@ mod teams {
                     };
                     assert_eq!(status(&by_member), "revoked");
                     assert_eq!(status(&by_owner), "open");
+                }
+
+                /// A link made with an API token is its maker's: it ends when they are removed.
+                #[tokio::test]
+                #[serial]
+                async fn a_link_made_with_a_token_ends_when_its_maker_is_removed() {
+                    let (s, db, _) = on_mock().await;
+                    let t = team(&s, &db).await;
+                    let a = draft(&s, &t, "one").await;
+                    let (admin, admin_id) = joined(&s, &db, &t.team_id, "admin").await;
+                    let res = req(&s, Method::POST, "/v1/api-tokens", &admin)
+                        .json(&json!({"name": "rw"}))
+                        .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let secret = res.json::<Value>()["secret"].as_str().unwrap().to_owned();
+                    let res = s
+                        .post("/v1/review-links")
+                        .add_header("authorization", format!("Bearer {secret}"))
+                        .json(&json!({"name": "x", "post_ids": [a]}))
+                        .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let token = res.json::<Value>()["token"].as_str().unwrap().to_owned();
+                    open(&s, &token).await.assert_status_ok();
+                    let path = format!("/v1/team/members/{admin_id}");
+                    let res = req(&s, Method::DELETE, &path, &t.owner).await;
+                    assert_eq!(res.status_code(), 204, "{}", res.text());
+                    assert_eq!(open(&s, &token).await.status_code(), 404);
                 }
 
                 #[tokio::test]
@@ -23434,10 +23489,8 @@ mod teams {
                         assert_eq!(f["client_name"], "SocialReins");
                         assert_eq!(f["scopes"], SCOPES);
                         assert_eq!(f["website"], "https://socialreins.com");
-                        assert_eq!(
-                            f["redirect_uris"],
-                            "http://localhost:8080/connect/mastodon/callback"
-                        );
+                        assert!(f["redirect_uris"]
+                            .starts_with("http://localhost:8080/connect/mastodon/callback/"));
                         let n = NEXT.fetch_add(1, Ordering::SeqCst);
                         let pair = (format!("cid{n}"), format!("csecret{n}"));
                         APPS.lock().unwrap().push(pair.clone());
@@ -23670,6 +23723,12 @@ mod teams {
                     (TestServer::new(app), db, state, base)
                 }
 
+                /// The callback of the server typed as `host`: its path on brain.
+                fn callback_of(host: &str) -> String {
+                    let host = app::services::connectors::mastodon::host(host).unwrap();
+                    format!("/connect/mastodon/callback/{host}")
+                }
+
                 /// Starts a connect on `host`: (state, `sr_mastodon=...`, the authorize query).
                 async fn begin(
                     s: &TestServer,
@@ -23687,7 +23746,7 @@ mod teams {
                     assert_eq!(q["response_type"], "code");
                     assert_eq!(
                         q["redirect_uri"],
-                        "http://localhost:8080/connect/mastodon/callback"
+                        format!("http://localhost:8080{}", callback_of(host))
                     );
                     assert_eq!(q["scope"], SCOPES);
                     assert_eq!(q["code_challenge_method"], "S256");
@@ -23720,14 +23779,15 @@ mod teams {
                     q["connect_error"].clone()
                 }
 
-                /// The server's redirect back: where it lands, as `(connected, connect_error)`.
+                /// The redirect back from `host`: where it lands, as `(connected, connect_error)`.
                 async fn finish(
                     s: &TestServer,
+                    host: &str,
                     cookies: &str,
                     query: &str,
                 ) -> (Option<String>, Option<String>) {
                     let res = s
-                        .get(&format!("/connect/mastodon/callback?{query}"))
+                        .get(&format!("{}?{query}", callback_of(host)))
                         .add_header("cookie", cookies)
                         .await;
                     let (to, q) = location(&res);
@@ -23744,7 +23804,7 @@ mod teams {
                 async fn connect_on(s: &TestServer, base: &str, cookie: &str, host: &str) {
                     let (state, flow, _) = begin(s, base, cookie, host).await;
                     let both = format!("{cookie}; {flow}");
-                    let got = finish(s, &both, &format!("code=good&state={state}")).await;
+                    let got = finish(s, host, &both, &format!("code=good&state={state}")).await;
                     assert_eq!(got, (Some("mastodon".into()), None));
                 }
 
@@ -23851,7 +23911,7 @@ mod teams {
                     assert_eq!(q["client_id"], client_id);
                     let both = format!("{cookie}; {flow}");
                     let query = format!("code=good&state={state}");
-                    let got = finish(&s, &both, &query).await;
+                    let got = finish(&s, &host, &both, &query).await;
                     assert_eq!(got, (Some("mastodon".into()), None));
                     // The code was swapped with the app's secret and the PKCE verifier.
                     let form = FORMS.lock().unwrap().last().cloned().unwrap();
@@ -23863,7 +23923,7 @@ mod teams {
                     );
                     assert_eq!(
                         form["redirect_uri"],
-                        "http://localhost:8080/connect/mastodon/callback"
+                        format!("http://localhost:8080{}", callback_of(&host))
                     );
                     let listed = list(&s, &cookie).await;
                     assert_eq!(listed.len(), 1);
@@ -23894,7 +23954,7 @@ mod teams {
                     );
                     // The state works once.
                     assert_eq!(
-                        finish(&s, &both, &query).await,
+                        finish(&s, &host, &both, &query).await,
                         (None, Some("expired".into()))
                     );
 
@@ -23942,14 +24002,19 @@ mod teams {
                     // The user said no.
                     let (state, flow, _) = begin(&s, &base, &cookie, &host).await;
                     let both = format!("{cookie}; {flow}");
-                    let got =
-                        finish(&s, &both, &format!("error=access_denied&state={state}")).await;
+                    let got = finish(
+                        &s,
+                        &host,
+                        &both,
+                        &format!("error=access_denied&state={state}"),
+                    )
+                    .await;
                     assert_eq!(got, (None, Some("cancelled".into())));
                     // A server that forgot the app: the next connect registers it again.
                     MODE.store(5, Ordering::SeqCst);
                     let (state, flow, _) = begin(&s, &base, &cookie, &host).await;
                     let both = format!("{cookie}; {flow}");
-                    let got = finish(&s, &both, &format!("code=good&state={state}")).await;
+                    let got = finish(&s, &host, &both, &format!("code=good&state={state}")).await;
                     assert_eq!(got, (None, Some("mastodon_failed".into())));
                     assert!(apps_on(&db, &host).await.is_empty());
                     MODE.store(0, Ordering::SeqCst);
@@ -23964,6 +24029,28 @@ mod teams {
                         .await;
                     assert_eq!(location(&res).1["connect_error"], "unauthorized");
                     assert_eq!(list(&s, &cookie).await.len(), 1);
+                }
+
+                /// A made-up server can send the browser on to a real one, with the state of the
+                /// connect it was opened for. The real one's code must not go to the made-up one.
+                #[tokio::test]
+                #[serial]
+                async fn a_code_of_another_server_is_refused_and_sent_nowhere() {
+                    let (s, db, _, base) = on_mastodon().await;
+                    let (_, cookie, _) = user(&s, &db).await;
+                    let (made_up, real) = (fresh_host(), fresh_host());
+                    let (state, flow, _) = begin(&s, &base, &cookie, &made_up).await;
+                    let swaps = FORMS.lock().unwrap().len();
+                    let both = format!("{cookie}; {flow}");
+                    let query = format!("code=good&state={state}");
+                    let got = finish(&s, &real, &both, &query).await;
+                    assert_eq!(got, (None, Some("expired".into())));
+                    assert_eq!(FORMS.lock().unwrap().len(), swaps);
+                    // The state is used up, so its own callback cannot take the code either.
+                    let got = finish(&s, &made_up, &both, &query).await;
+                    assert_eq!(got, (None, Some("expired".into())));
+                    assert_eq!(FORMS.lock().unwrap().len(), swaps);
+                    assert!(list(&s, &cookie).await.is_empty());
                 }
 
                 #[tokio::test]

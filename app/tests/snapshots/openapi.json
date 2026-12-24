@@ -14725,7 +14725,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The image's bytes, with the origin's Content-Type",
+            "description": "The image's bytes, with the Content-Type its first bytes show",
             "headers": {
               "Cache-Control": {
                 "schema": {

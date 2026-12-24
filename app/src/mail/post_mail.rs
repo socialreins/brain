@@ -304,10 +304,11 @@ async fn recipients(
             vec![team.into(), post.into()],
         ),
         Kind::Approved | Kind::Rejected => sql(
-            "SELECT u.email FROM users u \
-             WHERE u.id = (SELECT created_by FROM posts WHERE id = $1) \
-             AND u.id IS DISTINCT FROM $2 ORDER BY u.email",
-            vec![post.into(), decided_by.into()],
+            "SELECT u.email FROM team_user m JOIN users u ON u.id = m.user_id \
+             WHERE m.team_id = $1 \
+             AND m.user_id = (SELECT created_by FROM posts WHERE id = $2) \
+             AND m.user_id IS DISTINCT FROM $3 ORDER BY u.email",
+            vec![team.into(), post.into(), decided_by.into()],
         ),
         _ => sql(
             "SELECT DISTINCT u.email FROM team_user m JOIN users u ON u.id = m.user_id \

@@ -211,7 +211,8 @@ cargo run -p socialreins-brain
   (`media::Media::public_image`, the download client's public https, `PublicOnly` and 3 redirects),
   so the author's host sees brain, never the reader. A `image/*` by header and magic bytes else
   `422`, 5 MB streamed (`413` past it), 8 seconds in all, no stored copy, no cookie or auth header
-  on the way out; `image_limiter` 120 a minute per IP, and the bytes served go to one info line,
+  on the way out, and the type sent back is the one the bytes show, never the other server's
+  header; `image_limiter` 120 a minute per IP, and the bytes served go to one info line,
   never one a request. `POST /v1/public/pages/{code}/report` ("Report this page") stores a `page_reports` row and mails `CONTACT_TO`: 5 an hour for an address (`429`); the daily caps (10 for an address, 20 for a page, 200 in all) only stop the mail, the report is always stored; Turnstile when on. An admin sets `post_pages.taken_down_at` (`PUT /v1/admin/pages/{code}/takedown`, `GET /v1/admin/page-reports`): the page answers `404` whatever the team's `enabled` says. A wall is reported and taken down the same way (`POST /v1/public/testimonials/{team}/report`, `PUT /v1/admin/walls/{team}/takedown` sets `teams.wall_hidden` and `wall_hidden_at`): one reporter (their email) reports one wall once, and `GET /v1/admin/page-reports` lists every kind. A link in bio page is too (`POST /v1/public/bio/{handle}/report`, `PUT /v1/admin/bio/{handle}/takedown` sets `bio_pages.taken_down_at`): while it is down the page, its buttons and its rename redirects answer `404`, the team reads `taken_down: true`, and a delete answers `409 taken_down`. `pages::mail_report` mails all three kinds. Turnstile (when set) is also checked on invitations (`POST /v1/team/invitations`) and the newsletter subscribe form; invitations also have a daily cap per IP (60, counted only when the client address is known) and overall (2,000).
 - `app/src/http/handlers/subscribers.rs`: newsletter sign-ups from public pages. `teams.newsletter`
   (`PATCH /v1/team`, owner or admin) puts an email box on live pages; `POST /v1/public/pages/{code}/subscribe`
@@ -400,7 +401,7 @@ cargo run -p socialreins-brain
   the `/api/v2/instance` check, app registration, OAuth with PKCE, uploads, statuses, delete; every
   call through `PublicOnly`, redirects off, answers read up to 1 MB; `test_origin` points every
   server at a mock in tests) and `http/handlers/mastodon.rs` (`GET /connections/mastodon/redirect?host=`
-  and `/connect/mastodon/callback`; the app per server in `mastodon_apps`, its secret sealed; the
+  and `/connect/mastodon/callback/{server}`, one callback a server so a code is never sent to another one; the app per server in `mastodon_apps`, its secret sealed; the
   server, client id, limits and verifier sealed with the OAuth state; daily caps per user and per
   team and server; `refresh_limits` in the daily `tokens` job). An account's `meta.host` is its
   server and `meta.limits` the server's limits, which `publish::Mastodon::status` holds a status

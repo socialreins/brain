@@ -1195,14 +1195,14 @@ impl Media {
             if !res.status().is_success() {
                 return Err(ImageFail::Http(res.status().as_u16()));
             }
-            let content_type = res
+            let claimed = res
                 .headers()
                 .get(CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or_default()
                 .trim()
                 .to_ascii_lowercase();
-            if !content_type.starts_with("image/") {
+            if !claimed.starts_with("image/") {
                 return Err(ImageFail::NotImage);
             }
             if res.content_length().is_some_and(|n| n > PROXY_BYTES as u64) {
@@ -1215,12 +1215,13 @@ impl Media {
                 }
                 body.extend_from_slice(&chunk);
             }
-            // The header said image; the bytes have to agree before they go back out.
-            if !sniff(&body).is_some_and(|t| t.starts_with("image/")) {
+            // The type that goes back out is the one the bytes show, never the header: the header
+            // is the other server's text, and `image/gif, text/html` is a page to a browser.
+            let Some(content_type) = sniff(&body).filter(|t| t.starts_with("image/")) else {
                 return Err(ImageFail::NotImage);
-            }
+            };
             Ok(Image {
-                content_type,
+                content_type: content_type.to_owned(),
                 bytes: body.into(),
             })
         };

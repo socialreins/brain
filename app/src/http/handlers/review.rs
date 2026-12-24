@@ -214,6 +214,10 @@ pub async fn create(
     let team = a.team.id;
     let secret = token::new();
     let id = Uuid::now_v7();
+    // A link made with an API token is its maker's too, so it ends when they leave the team.
+    let maker = a
+        .user_id
+        .or_else(|| a.token.as_ref().and_then(|t| t.created_by));
     let made = async {
         let txn = app.db.begin().await?;
         lock(&txn, "review_links", team).await?;
@@ -259,7 +263,7 @@ pub async fn create(
                 team.into(),
                 token::hash(&secret).into(),
                 name.into(),
-                a.user_id.into(),
+                maker.into(),
                 expires.fixed_offset().into(),
                 password_hash.into(),
             ],

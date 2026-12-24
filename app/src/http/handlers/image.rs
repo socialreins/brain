@@ -3,7 +3,8 @@
 //! reader's browser, so the author's host saw every visitor. Now the browser asks brain and brain
 //! fetches the image through the same guarded client as a download (`Media::public_image`): a
 //! public https URL only, at most 8 seconds, 5 MB, an image by header and by its first bytes, and
-//! no cookie or auth header of anyone's on the way out. It is a proxy, not a store: nothing is
+//! no cookie or auth header of anyone's on the way out. The type sent back is the one the bytes
+//! show, never the other server's header. It is a proxy, not a store: nothing is
 //! saved, the bytes go straight back. Limited per IP (`image_limiter`).
 use axum::{
     extract::Query,
@@ -43,7 +44,7 @@ fn refuse(fail: ImageFail) -> Response {
 /// `429 rate_limited`, `502` or `504` when the origin could not be read.
 #[utoipa::path(get, path = "/public/image", tag = "posts",
     params(("url" = String, Query, description = "The image's public https URL, percent-encoded")),
-    responses((status = 200, description = "The image's bytes, with the origin's Content-Type",
+    responses((status = 200, description = "The image's bytes, with the Content-Type its first bytes show",
             body = Vec<u8>, content_type = "image/png",
             headers(("Cache-Control" = String, description = "`public, max-age=3600, immutable`"),
                 ("X-Content-Type-Options" = String, description = "`nosniff`"))),
@@ -73,6 +74,11 @@ pub async fn image(
                     "public, max-age=3600, immutable".to_owned(),
                 ),
                 (header::X_CONTENT_TYPE_OPTIONS, "nosniff".into()),
+                // Opened as a page of its own, it may load and run nothing.
+                (
+                    header::CONTENT_SECURITY_POLICY,
+                    "default-src 'none'; sandbox".into(),
+                ),
             ],
             image.bytes,
         )
