@@ -31851,10 +31851,17 @@ mod teams {
                     let (cookie, team_id) = owner_connected(&s, &db).await;
                     let auto = guide_automation(&s, &cookie).await;
                     let when = now() + 5;
-                    // Postgres refuses a NUL in text: the second entry fails once the first
-                    // is stored.
+                    // The database refuses the second entry once the first is stored.
+                    let allow = "ALTER TABLE inbox_items DROP CONSTRAINT IF EXISTS test_refused";
+                    db.execute_unprepared(allow).await.unwrap();
+                    db.execute_unprepared(
+                        "ALTER TABLE inbox_items ADD CONSTRAINT test_refused \
+                         CHECK (remote_id <> '101_9_802') NOT VALID",
+                    )
+                    .await
+                    .unwrap();
                     let good = page_comment("101_9_801", "guide please", "777", when);
-                    let bad = page_comment("101_9_802", "guide\u{0}", "888", when);
+                    let bad = page_comment("101_9_802", "guide", "888", when);
                     let both = json!({"object": "page",
                         "entry": [good["entry"][0].clone(), bad["entry"][0].clone()]});
                     assert_eq!(deliver(&s, &both).await.status_code(), 500);
@@ -31869,7 +31876,9 @@ mod teams {
                     .await;
                     assert_eq!(runs[0]["status"], "sent", "{}", runs[0]);
                     // ...and Meta's redelivery, which finds it stored, does not run it again.
-                    assert_eq!(deliver(&s, &both).await.status_code(), 500);
+                    let again = deliver(&s, &both).await.status_code();
+                    db.execute_unprepared(allow).await.unwrap();
+                    assert_eq!(again, 500);
                     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
                     assert_eq!(runs_of(&s, &cookie, &auto).await.len(), 1);
                     let sent = calls_since(0)
