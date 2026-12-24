@@ -52,6 +52,25 @@ pub fn supported(app: &AppState) -> Vec<&'static str> {
     .filter_map(|(platform, on)| on.then_some(platform))
     .collect()
 }
+/// `supported`, for a caller: a token's is for somebody else's product (the API and MCP), and
+/// LinkedIn's Marketing API terms keep its numbers inside the app that was approved for them.
+pub fn supported_for(app: &AppState, token: bool) -> Vec<&'static str> {
+    let mut read = supported(app);
+    read.retain(|p| !(token && *p == "linkedin"));
+    read
+}
+
+/// Deletes the LinkedIn numbers of an account about to be disconnected: LinkedIn wants what was
+/// read for a customer gone soon after they leave. The other networks' stay with the posts.
+pub async fn forget_linkedin(db: &impl ConnectionTrait, account: Uuid) -> Result<(), DbErr> {
+    let stmt = sql(
+        "DELETE FROM post_metrics WHERE platform = 'linkedin' \
+         AND target_id IN (SELECT id FROM post_targets WHERE social_account_id = $1)",
+        vec![account.into()],
+    );
+    db.execute_raw(stmt).await.map(|_| ())
+}
+
 /// Read once a UTC day, from an hour after publishing to a week: a read costs money (X) or a
 /// share of a small daily limit (LinkedIn).
 const SPARSE: &str = "p.platform IN ('x', 'linkedin')";

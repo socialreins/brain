@@ -617,6 +617,8 @@ cargo run -p socialreins-brain
   (`metrics::reset`). Graph v26 refuses `/?ids=`, so `meta_counts` asks one id a call (and a Reel
   once more with a video node's fields); one post's error is its own.
   `GET /v1/analytics` sums in Postgres (`analytics::SCOPED`) and loads only the top posts.
+  LinkedIn's numbers are never given to a token (`metrics::supported_for`, `posts::posts_json`; its terms allow no
+  outside product) and go when the account is disconnected (`metrics::forget_linkedin`).
   `GET /v1/analytics/best-times?platform=&tz=[&social_set_id=][&account_id=]` is read
   only: it ranks day and hour slots (in `tz`) by the team's own published posts' likes, comments and shares together
   (no reach or followers exist), from `post_metrics` rows read without error on posts 3 to 180 days old, at most the

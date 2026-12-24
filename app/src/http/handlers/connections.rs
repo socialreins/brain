@@ -663,6 +663,7 @@ pub async fn disconnect(
         // Its history is kept for 30 days, for the same account connected again.
         if let Some(account) = &gone {
             crate::services::account_archive::archive(&txn, account).await;
+            crate::services::metrics::forget_linkedin(&txn, account.id).await?;
         }
         let done = txn
             .execute_raw(Statement::from_sql_and_values(

@@ -23,7 +23,7 @@ use crate::http::resources::analytics::{
     Analytics, BestTimes, DayTotals, PlatformTotals, Slot, Totals,
 };
 use crate::http::resources::waitlist::Error;
-use crate::services::metrics::supported;
+use crate::services::metrics::supported_for;
 use crate::{models::Post as PostRow, state::AppState};
 
 /// Most days one call covers.
@@ -84,6 +84,7 @@ pub async fn show(
 /// The caller's published posts of the range, each with the numbers of its targets together
 /// and the clicks on its short links (null for a post with none).
 /// `$4` is a set token's set, `$5` the set asked for and `$6` a label; each may be null.
+/// `$7` is false for a token, which gets no LinkedIn numbers (`metrics::supported_for`).
 const SCOPED: &str = "WITH scoped AS (SELECT p.id, p.platform, p.published_at, \
     COALESCE(sum(m.likes), 0)::bigint AS likes, COALESCE(sum(m.comments), 0)::bigint AS comments, \
     COALESCE(sum(m.shares), 0)::bigint AS shares, COALESCE(sum(m.views), 0)::bigint AS views, \
@@ -91,6 +92,7 @@ const SCOPED: &str = "WITH scoped AS (SELECT p.id, p.platform, p.published_at, \
        FROM short_links l LEFT JOIN short_link_clicks c ON c.link_id = l.id \
        WHERE l.post_id = p.id) AS clicks \
     FROM posts p LEFT JOIN post_metrics m ON m.post_id = p.id \
+      AND ($7 OR p.platform <> 'linkedin') \
     WHERE p.team_id = $1 AND p.status = 'published' AND p.published_at >= $2 \
       AND p.published_at < $3 \
       AND p.social_set_id IN (SELECT id FROM social_sets WHERE deleted_at IS NULL) \
@@ -121,6 +123,7 @@ pub async fn get_analytics(app: &AppState, a: &Actor, q: AnalyticsQuery) -> Resp
                     a.set_id().into(),
                     set.into(),
                     q.label_id.into(),
+                    a.token.is_none().into(),
                 ],
             )
         };
@@ -170,7 +173,7 @@ pub async fn get_analytics(app: &AppState, a: &Actor, q: AnalyticsQuery) -> Resp
         )
         .await?;
         top.sort_by_key(|p| ids.iter().position(|id| *id == p.id));
-        let read = supported(app);
+        let read = supported_for(app, a.token.is_some());
         Ok::<_, DbErr>(Analytics {
             supported: read.iter().map(|p| (*p).to_owned()).collect(),
             totals,
@@ -277,7 +280,7 @@ pub async fn best_times(
     let Ok(Query(q)) = q else {
         return error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query").into_response();
     };
-    if !supported(&app).contains(&q.platform.as_str()) {
+    if !supported_for(&app, a.token.is_some()).contains(&q.platform.as_str()) {
         return error(StatusCode::UNPROCESSABLE_ENTITY, "unsupported_platform").into_response();
     }
     let Ok(zone) = q.tz.parse::<Tz>() else {

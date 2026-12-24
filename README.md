@@ -1252,6 +1252,10 @@ One latest set of numbers is kept per target
   and zeros; `by_day` lists every day of the range, oldest first; `top_posts` holds up to 10
   posts, as `/v1/posts` gives them, by likes, comments and shares together, the most first,
   without those that have none.
+- A token (the API and MCP) gets no LinkedIn numbers, as LinkedIn's terms keep them out of other
+  products: `metrics` of a LinkedIn target is `null`, `linkedin` is not in `supported` and adds
+  only its posts and clicks to the sums, and `best-times` answers `422 unsupported_platform`. They
+  are deleted when the LinkedIn account is disconnected.
 - `clicks` (in `totals`, each `by_platform` and each `by_day` entry, and on every post) is the
   sum of the clicks counted on the posts' short links, all days together, under the day the post
   was published like the other numbers. It is `null`, not 0, where no post has a short link, so

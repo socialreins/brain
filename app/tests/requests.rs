@@ -51365,6 +51365,61 @@ mod teams {
 
                 #[tokio::test]
                 #[serial]
+                async fn linkedin_numbers_stay_in_the_app_and_go_with_the_account() {
+                    let (s, db, _, base) =
+                        on_networks_with(|c| c.linkedin.community_api = true).await;
+                    let (cookie, team, set) = owner(&s, &db).await;
+                    let at = (team.as_str(), set.as_str());
+                    let li = account(&db, &team, "linkedin", &base).await;
+                    let bs = account(&db, &team, "bluesky", &base).await;
+                    let mine = published(&db, at, &li, "linkedin", &ago(90)).await;
+                    let other = published(&db, at, &bs, "bluesky", &ago(90)).await;
+                    read_before(&db, &mine.target, 5, ["7", "2", "1", "90"]).await;
+                    read_before(&db, &other.target, 5, ["3", "0", "0", "NULL"]).await;
+                    let token = make_token(&s, &cookie, json!({"name": "tool"})).await;
+                    let token = token["secret"].as_str().unwrap().to_owned();
+                    let one = format!("/v1/posts/{}", mine.post);
+                    let best = "/v1/analytics/best-times?platform=linkedin&tz=UTC";
+
+                    // A person in the app sees them.
+                    let post = read_post(&s, &cookie, &mine.post).await;
+                    assert_eq!(counts(&post), json!([7, 2, 1, 90]));
+                    let res = s.get("/v1/analytics").add_header("cookie", &cookie).await;
+                    assert_eq!(res.json::<Value>()["totals"]["likes"], 10);
+                    let res = s.get(best).add_header("cookie", &cookie).await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+
+                    // A token gets the post without its numbers, and the other networks' as before.
+                    let post: Value = bearer(&s, Method::GET, &one, &token).await.json();
+                    assert_eq!(post["targets"][0]["id"], mine.target.as_str());
+                    assert_eq!(post["targets"][0]["metrics"], Value::Null);
+                    let res = bearer(&s, Method::GET, "/v1/analytics", &token).await;
+                    let body: Value = res.json();
+                    assert_eq!(body["totals"]["likes"], 3);
+                    assert_eq!(body["totals"]["posts"], 2);
+                    let named = body["supported"].as_array().unwrap();
+                    assert!(
+                        !named.contains(&json!("linkedin")) && named.contains(&json!("bluesky"))
+                    );
+                    let top = body["top_posts"].as_array().unwrap();
+                    assert_eq!(top.len(), 1);
+                    assert_eq!(top[0]["id"], other.post.as_str());
+                    let res = bearer(&s, Method::GET, best, &token).await;
+                    assert_eq!(res.status_code(), 422);
+                    res.assert_json(&json!({"error": "unsupported_platform"}));
+
+                    // Disconnected: LinkedIn's numbers go, the other network's stay with the post.
+                    for id in [&li, &bs] {
+                        let path = format!("/v1/connections/{id}");
+                        let res = req(&s, Method::DELETE, &path, &cookie).await;
+                        assert_eq!(res.status_code(), 204, "{}", res.text());
+                    }
+                    assert_eq!(row(&db, &mine.target).await, Value::Null);
+                    assert_eq!(row(&db, &other.target).await["likes"], 3);
+                }
+
+                #[tokio::test]
+                #[serial]
                 async fn best_times_read_only_the_newest_5000_posts() {
                     let (s, db, _, base) = on_networks().await;
                     let (cookie, team, set) = owner(&s, &db).await;

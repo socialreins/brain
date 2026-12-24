@@ -395,7 +395,11 @@ pub(crate) async fn posts_json(
     let mut posts: Vec<Post> = rows
         .into_iter()
         .map(|p| {
-            let t = targets.remove(&p.id).unwrap_or_default();
+            let mut t = targets.remove(&p.id).unwrap_or_default();
+            // `metrics::supported_for`: LinkedIn's numbers are not for a token.
+            if a.token.is_some() && p.platform == "linkedin" {
+                t.iter_mut().for_each(|t| t.metrics = None);
+            }
             let c = accounts.remove(&p.id).unwrap_or_default();
             let l = in_lists.remove(&p.id).unwrap_or_default();
             let b = labelled.remove(&p.id).unwrap_or_default();
