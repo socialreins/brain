@@ -102,10 +102,13 @@ struct Valid {
     mode: String,
 }
 
+/// `old` is the feed an update replaces: switching it off, or keeping it off, on the same set and
+/// platforms does not ask for their accounts, so a feed whose account is gone can be paused.
 async fn checked(
     app: &AppState,
     a: &Actor,
     input: &FeedInput,
+    old: Option<&FeedRow>,
 ) -> Result<Result<Valid, Response>, DbErr> {
     if input.url.len() > MAX_URL || !app.feeds.allows(&input.url) {
         return Ok(Err(invalid("url")));
@@ -135,7 +138,12 @@ async fn checked(
     let connected = |p: &String| {
         publish::publisher(app, p).is_some() && accounts.iter().any(|(provider, _)| provider == p)
     };
-    if platforms.is_empty() || !platforms.iter().all(connected) {
+    let paused = old.is_some_and(|o| {
+        !input.active.unwrap_or(o.active)
+            && o.social_set_id == set
+            && o.platforms == json!(platforms)
+    });
+    if platforms.is_empty() || !(paused || platforms.iter().all(connected)) {
         return Ok(Err(invalid("platforms")));
     }
     let template = input
@@ -214,7 +222,7 @@ pub async fn add_feed(app: &AppState, a: &Actor, input: FeedInput) -> Response {
     }
     let team = a.team.id;
     let done = async {
-        let v = match checked(app, a, &input).await? {
+        let v = match checked(app, a, &input, None).await? {
             Ok(v) => v,
             Err(res) => return Ok(res),
         };
@@ -274,7 +282,8 @@ pub async fn show(a: Actor, Path(id): Path<Uuid>) -> Response {
 
 /// Replaces a feed (owner, admin or a full token): the fields of `POST /feeds`, checked the same
 /// way, and `active`. A new `url` is read once like a new feed's, and what it holds now is
-/// never posted. Switching `active` back on starts the count of failed checks again.
+/// never posted. Switching `active` back on starts the count of failed checks again; a feed can be
+/// switched off while an account of its platforms is gone.
 #[utoipa::path(put, path = "/feeds/{id}", tag = "feeds", params(("id" = Uuid, Path)),
     security(("session" = []), ("api_token" = [])), request_body = FeedInput,
     responses((status = 200, body = Feed), (status = 401, body = Error),
@@ -292,7 +301,7 @@ pub async fn update(
         let Some(old) = find(&a, id).await? else {
             return Ok(not_found());
         };
-        let v = match checked(&app, &a, &input).await? {
+        let v = match checked(&app, &a, &input, Some(&old)).await? {
             Ok(v) => v,
             Err(res) => return Ok(res),
         };

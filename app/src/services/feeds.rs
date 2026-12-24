@@ -553,7 +553,9 @@ pub async fn check(app: &AppState, feed: Feed) -> Result<(), DbErr> {
     let (bytes, etag, last_modified) = match fetched {
         Err(reason) => return failed(db, feed.id, &reason).await,
         Ok(Fetched::NotModified) => {
-            let text = "UPDATE feeds SET failures = 0 WHERE id = $1";
+            // A failed read's reason goes; the last read's own note (no queue slot) stays.
+            let text = "UPDATE feeds SET failures = 0, \
+                last_error = CASE WHEN failures > 0 THEN NULL ELSE last_error END WHERE id = $1";
             return db
                 .execute_raw(sql(text, vec![feed.id.into()]))
                 .await

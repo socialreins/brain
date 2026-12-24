@@ -1212,7 +1212,8 @@ feed posts without anyone looking. A set token sees and writes the feeds of its 
   twice. An item whose posts are all refused sets `last_error` and is tried again by the next
   check, 3 times in all, then given up.
 - A check that cannot read or parse the feed sets `last_error`; 10 such checks in a row set
-  `active` to `false`. `PUT` with `"active": true` switches it back on.
+  `active` to `false`. `PUT` with `"active": true` switches it back on. `PUT` with
+  `"active": false` on the same set and platforms works while an account of them is gone.
 
 ## Analytics
 

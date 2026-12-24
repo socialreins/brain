@@ -49881,6 +49881,66 @@ mod teams {
 
                 #[tokio::test]
                 #[serial]
+                async fn an_unchanged_feed_clears_the_reason_of_a_failed_check() {
+                    let (s, db, _, blog) = on_blog().await;
+                    let (owner, team_id, _) = owner_with_account(&s, &db).await;
+                    let set = default_set(&db, &team_id).await.to_string();
+                    blog.put("a", rss(&[("1", "One", "")]));
+                    let id = added(&s, &owner, input(&blog.url("a"), &set, "draft")).await;
+                    // Read once, so the feed's `ETag` is kept and the next checks answer `304`.
+                    check(&s, &db, &owner, &id).await;
+                    for (failures, kept) in [(1, Value::Null), (0, json!("a note"))] {
+                        sql(
+                            &db,
+                            format!(
+                                "UPDATE feeds SET failures = {failures}, last_error = 'a note' \
+                                 WHERE id = '{id}' AND etag IS NOT NULL"
+                            ),
+                        )
+                        .await;
+                        let f = check(&s, &db, &owner, &id).await;
+                        assert_eq!(f["last_error"], kept, "{failures} failures");
+                    }
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_feed_whose_account_is_gone_can_be_switched_off() {
+                    let (s, db, _, blog) = on_blog().await;
+                    let (owner, team_id, _) = owner_with_account(&s, &db).await;
+                    let set = default_set(&db, &team_id).await.to_string();
+                    blog.put("a", rss(&[]));
+                    let mut body = input(&blog.url("a"), &set, "draft");
+                    let id = added(&s, &owner, body.clone()).await;
+                    sql(
+                        &db,
+                        format!(
+                            "DELETE FROM social_account_social_set WHERE social_set_id = '{set}'"
+                        ),
+                    )
+                    .await;
+                    let path = format!("/v1/feeds/{id}");
+                    let refused = json!({"error": "invalid_feed", "field": "platforms"});
+                    body["active"] = json!(false);
+                    // Other platforms are checked, and so is a feed that stays on.
+                    let mut moved = body.clone();
+                    moved["platforms"] = json!(["x"]);
+                    let mut on = body.clone();
+                    on["active"] = json!(true);
+                    for bad in [&moved, &on] {
+                        let res = req(&s, Method::PUT, &path, &owner).json(bad).await;
+                        assert_eq!(res.status_code(), 422, "{bad}: {}", res.text());
+                        res.assert_json(&refused);
+                    }
+                    let res = req(&s, Method::PUT, &path, &owner).json(&body).await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    assert_eq!(res.json::<Value>()["active"], false);
+                    let res = req(&s, Method::PUT, &path, &owner).json(&on).await;
+                    assert_eq!(res.status_code(), 422, "{}", res.text());
+                }
+
+                #[tokio::test]
+                #[serial]
                 async fn ten_failed_checks_in_a_row_switch_a_feed_off() {
                     let (s, db, state, blog) = on_blog().await;
                     let (owner, team_id, _) = owner_with_account(&s, &db).await;

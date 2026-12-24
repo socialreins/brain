@@ -7845,7 +7845,7 @@
         "tags": [
           "feeds"
         ],
-        "summary": "Replaces a feed (owner, admin or a full token): the fields of `POST /feeds`, checked the same\nway, and `active`. A new `url` is read once like a new feed's, and what it holds now is\nnever posted. Switching `active` back on starts the count of failed checks again.",
+        "summary": "Replaces a feed (owner, admin or a full token): the fields of `POST /feeds`, checked the same\nway, and `active`. A new `url` is read once like a new feed's, and what it holds now is\nnever posted. Switching `active` back on starts the count of failed checks again; a feed can be\nswitched off while an account of its platforms is gone.",
         "operationId": "update",
         "parameters": [
           {
