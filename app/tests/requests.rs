@@ -42857,6 +42857,71 @@ mod teams {
                 assert!(mails[0].1.contains("\"Anyone there?\""), "{}", mails[0].1);
             }
 
+            /// A deploy during the round: the mail going out is finished, the claimed rest goes back
+            /// for the next instance, and no team is missed or mailed twice.
+            #[tokio::test]
+            #[serial]
+            async fn a_digest_round_cut_by_a_shutdown_hands_the_rest_back() {
+                use app::services::in_flight;
+                let (s, db, state) = on_mock().await;
+                let (_, team_a, _, account_a) = owner(&s, &db).await;
+                let (_, team_b, _, account_b) = owner(&s, &db).await;
+                fresh_digests(&db).await;
+                let mut emails = Vec::new();
+                for (team, account) in [(&team_a, &account_a), (&team_b, &account_b)] {
+                    daily(&db, team).await;
+                    item(&db, team, account, "comment", "Is this in stock?", 3).await;
+                    emails.push(email_of(&db, &user_of(&db, team, "owner").await).await);
+                }
+                app::mail::inbox_mail::queue_digests(&state, digest_hour())
+                    .await
+                    .unwrap();
+                let others = format!(
+                    "DELETE FROM inbox_digests WHERE team_id NOT IN ('{team_a}', '{team_b}')"
+                );
+                exec(&db, others).await;
+
+                let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+                let log = seen.clone();
+                let fake = axum::Router::new().route(
+                    "/emails",
+                    axum::routing::post(move |Json(body): Json<Value>| async move {
+                        log.lock().unwrap().push(body);
+                        // The deploy comes while the first mail goes out.
+                        in_flight::stop();
+                        Json(json!({"id": "x"}))
+                    }),
+                );
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let url = format!("http://{}/emails", listener.local_addr().unwrap());
+                tokio::spawn(async move { axum::serve(listener, fake).await });
+                state
+                    .mailer
+                    .swap(app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap());
+
+                app::mail::inbox_mail::send_digests(&state).await;
+                let stopped = in_flight::stopping();
+                // Nothing is claimed once shutdown started.
+                app::mail::inbox_mail::send_digests(&state).await;
+                in_flight::reopen();
+                assert!(stopped);
+                assert_eq!(seen.lock().unwrap().len(), 1, "the second was not started");
+                let left = value_of(
+                    &db,
+                    "SELECT count(*)::text AS v FROM inbox_digests WHERE sent_at IS NULL AND tries = 0".to_owned(),
+                )
+                .await;
+                assert_eq!(left, "1");
+
+                app::mail::inbox_mail::send_digests(&state).await;
+                in_flight::reopen();
+                let seen = seen.lock().unwrap();
+                assert_eq!(seen.len(), 2);
+                for email in emails {
+                    assert_eq!(mail_for(&seen, &email).len(), 1, "{email}");
+                }
+            }
+
             /// A team with waiting comments mails its owners and admins, once a day, with the
             /// count, the oldest few, the unassigned count, the link and the zone.
             #[tokio::test]
@@ -53149,6 +53214,83 @@ mod teams {
                     assert_eq!(mail_for(&seen.lock().unwrap(), &email).len(), 1);
                 }
 
+                /// A deploy during the round: the mail going out is finished, the claimed rest goes back
+                /// for the next instance, and nobody is missed or mailed twice.
+                #[tokio::test]
+                #[serial]
+                async fn a_reminder_round_cut_by_a_shutdown_hands_the_rest_back() {
+                    use app::services::in_flight;
+                    let (s, db, state) = on_mock_state(600).await;
+                    let (cookie, team, code) = owner(&s, &db).await;
+                    let (_, member_id) = joined(&s, &db, &team, "member").await;
+                    fresh_digests(&db).await;
+                    let owner_id = value_of(
+                        &db,
+                        format!(
+                            "SELECT user_id::text AS v FROM team_user WHERE team_id = '{team}' \
+                             AND role = 'owner'"
+                        ),
+                    )
+                    .await;
+                    let emails = [
+                        email_of(&db, &team, "owner").await,
+                        email_of(&db, &team, "member").await,
+                    ];
+                    for who in [owner_id.clone(), member_id.to_string()] {
+                        let body =
+                            json!({"title": "Due", "assignee_id": who, "due_at": today_at(12)});
+                        let res = make(&s, &cookie, &code, body).await;
+                        assert_eq!(res.status_code(), 201, "{}", res.text());
+                    }
+                    app::mail::task_mail::queue_digests(&state, digest_hour())
+                        .await
+                        .unwrap();
+                    let others = format!(
+                        "DELETE FROM task_digests WHERE user_id NOT IN ('{owner_id}', '{member_id}')"
+                    );
+                    exec(&db, &others).await;
+
+                    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+                    let log = seen.clone();
+                    let fake = axum::Router::new().route(
+                        "/emails",
+                        axum::routing::post(move |Json(body): Json<Value>| async move {
+                            log.lock().unwrap().push(body);
+                            // The deploy comes while the first mail goes out.
+                            in_flight::stop();
+                            Json(json!({"id": "x"}))
+                        }),
+                    );
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let url = format!("http://{}/emails", listener.local_addr().unwrap());
+                    tokio::spawn(async move { axum::serve(listener, fake).await });
+                    state.mailer.swap(
+                        app::mail::Mailer::resend_at(&url, "re_test", "b@example.com").unwrap(),
+                    );
+
+                    app::mail::task_mail::send_digests(&state).await;
+                    let stopped = in_flight::stopping();
+                    // Nothing is claimed once shutdown started.
+                    app::mail::task_mail::send_digests(&state).await;
+                    in_flight::reopen();
+                    assert!(stopped);
+                    assert_eq!(seen.lock().unwrap().len(), 1, "the second was not started");
+                    let left = value_of(
+                        &db,
+                        "SELECT count(*)::text AS v FROM task_digests WHERE sent_at IS NULL AND tries = 0".to_owned(),
+                    )
+                    .await;
+                    assert_eq!(left, "1");
+
+                    app::mail::task_mail::send_digests(&state).await;
+                    in_flight::reopen();
+                    let seen = seen.lock().unwrap();
+                    assert_eq!(seen.len(), 2);
+                    for email in emails {
+                        assert_eq!(mail_for(&seen, &email).len(), 1, "{email}");
+                    }
+                }
+
                 /// A task whose day has passed is overdue, and the mail says so.
                 #[tokio::test]
                 #[serial]
@@ -57534,10 +57676,31 @@ mod teams {
             let now = Utc::now().timestamp();
             let events = [
                 ("evt_u1", now - 30, "sub_u", "active", "price_a", "active"),
-                ("evt_u2", now - 20, "sub_u", "past_due", "price_new", "past_due"),
+                (
+                    "evt_u2",
+                    now - 20,
+                    "sub_u",
+                    "past_due",
+                    "price_new",
+                    "past_due",
+                ),
                 // Another subscription with that price is not this team's plan, nor cancelled.
-                ("evt_u3", now - 15, "sub_v", "active", "price_new", "past_due"),
-                ("evt_u4", now - 10, "sub_u", "canceled", "price_new", "canceled"),
+                (
+                    "evt_u3",
+                    now - 15,
+                    "sub_v",
+                    "active",
+                    "price_new",
+                    "past_due",
+                ),
+                (
+                    "evt_u4",
+                    now - 10,
+                    "sub_u",
+                    "canceled",
+                    "price_new",
+                    "canceled",
+                ),
             ];
             for (evt, at, sub, status, price, then) in events {
                 let body = sub_event(evt, at, sub, &team, status, price);

@@ -409,7 +409,10 @@ async fn apply_subscription(
         Some(plan) => plan.to_owned(),
         None => {
             // A price changed in Stripe but not here: a renewal or an end still counts.
-            tracing::warn!(subscription = id, "stripe subscription with an unknown price");
+            tracing::warn!(
+                subscription = id,
+                "stripe subscription with an unknown price"
+            );
             let held = match &current {
                 Some(row) => row.try_get::<Option<String>>("", "held_plan")?,
                 None => None,

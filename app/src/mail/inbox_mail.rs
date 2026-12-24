@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 use crate::state::AppState;
 
-use crate::services::rate_limit;
+use crate::services::{in_flight, rate_limit};
 
 /// How many more times a notice is tried after a round where no recipient got it.
 pub const RETRIES: i32 = 5;
@@ -71,7 +71,7 @@ pub async fn queue_assigned(
 /// failed is put back (`send_one`). Other errors are logged and the notice is lost.
 pub async fn send_due(app: &AppState) {
     // Shutdown waits for a round in progress, and none starts after it.
-    let Some(_held) = crate::services::in_flight::begin() else {
+    let Some(_held) = in_flight::begin() else {
         return;
     };
     let claim = sql(
@@ -272,6 +272,10 @@ pub async fn queue_digests(app: &AppState, now: DateTime<Utc>) -> Result<(), DbE
 /// time. A row is not mailed twice; one that reached nobody because the mail provider failed is
 /// put back (`send_digest`). Other errors are logged and the row is left sent.
 pub async fn send_digests(app: &AppState) {
+    // Shutdown waits for a round in progress, and none starts after it.
+    let Some(_held) = in_flight::begin() else {
+        return;
+    };
     let claim = sql(
         "UPDATE inbox_digests SET sent_at = now() WHERE id IN ( \
            SELECT id FROM inbox_digests WHERE sent_at IS NULL \
@@ -297,6 +301,17 @@ pub async fn send_digests(app: &AppState) {
         let Ok((id, team, (day, days), (tries, claimed))) = got else {
             continue;
         };
+        // Shutdown started: the next instance mails the rest. Only this round's claim is undone.
+        if in_flight::stopping() {
+            let back = sql(
+                "UPDATE inbox_digests SET sent_at = NULL WHERE id = $1 AND sent_at = $2",
+                vec![id.into(), claimed.into()],
+            );
+            if let Err(e) = app.db.execute_raw(back).await {
+                tracing::warn!(error = %e, digest = %id, "inbox digest not handed back");
+            }
+            continue;
+        }
         let queued = Digest {
             id,
             team,
