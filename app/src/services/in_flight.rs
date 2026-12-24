@@ -94,10 +94,11 @@ mod tests {
         GATE.stopped.store(true, Ordering::SeqCst);
         assert!(GATE.begin().is_none());
         assert!(!GATE.drain(limit).await, "one still runs");
-        tokio::spawn(async move {
+        let ends = async move {
             tokio::time::sleep(Duration::from_secs(2)).await;
             drop(held);
-        });
-        assert!(GATE.drain(limit).await, "waited for it, and only that long");
+        };
+        let (drained, ()) = tokio::join!(GATE.drain(limit), ends);
+        assert!(drained, "waited for it, and only that long");
     }
 }
