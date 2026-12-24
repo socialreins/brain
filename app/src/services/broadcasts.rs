@@ -478,6 +478,9 @@ enum Tried {
     Trip(&'static str, String),
 }
 
+/// `contacts.last_broadcast_at`.
+type Stamp = Option<chrono::DateTime<chrono::Utc>>;
+
 fn skipped(reason: &str) -> Tried {
     Tried::End("skipped", Some(reason.to_owned()))
 }
@@ -549,10 +552,15 @@ async fn attempt(app: &AppState, c: &Claimed) -> Result<Tried, DbErr> {
     }
     // Before the send, so whatever becomes of it, no other broadcast reaches them today.
     let mark = sql(
-        "UPDATE contacts SET last_broadcast_at = now() WHERE id = $1",
+        "WITH was AS (SELECT id, last_broadcast_at FROM contacts WHERE id = $1 FOR UPDATE) \
+         UPDATE contacts c SET last_broadcast_at = now() FROM was WHERE c.id = was.id \
+         RETURNING was.last_broadcast_at AS before, c.last_broadcast_at AS marked",
         vec![c.contact.into()],
     );
-    db.execute_raw(mark).await?;
+    let mark: Option<(Stamp, Stamp)> = match db.query_one_raw(mark).await? {
+        Some(r) => Some((r.try_get("", "before")?, r.try_get("", "marked")?)),
+        None => None,
+    };
     let from = c.created_by;
     let sent = inbox::send(app, &account, &item, Via::Dm, &text, &filled, from, None).await;
     Ok(match sent {
@@ -561,7 +569,20 @@ async fn attempt(app: &AppState, c: &Claimed) -> Result<Tried, DbErr> {
         // nothing about the next person.
         Ok(Err(
             e @ (InboxError::Invalid(_) | InboxError::DmNotAllowed | InboxError::NoDmAccess),
-        )) => skipped(e.code()),
+        )) => {
+            // So another broadcast may still reach them today, unless one just did.
+            if let Some((before, marked)) = mark {
+                let undo = sql(
+                    "UPDATE contacts SET last_broadcast_at = $2 \
+                     WHERE id = $1 AND last_broadcast_at = $3",
+                    vec![c.contact.into(), before.into(), marked.into()],
+                );
+                if let Err(e) = db.execute_raw(undo).await {
+                    tracing::warn!(error = %e, recipient = %c.id, "broadcast mark not undone");
+                }
+            }
+            skipped(e.code())
+        }
         // Anything else the platform says (a rate limit, a block, a policy or permission
         // error, an outage, a dead token) would meet the next recipient too: stop here.
         Ok(Err(e)) => {

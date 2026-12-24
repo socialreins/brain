@@ -23071,7 +23071,7 @@
           },
           "text": {
             "type": "string",
-            "description": "1 to 1000 characters after trimming, counting each `{name}` as 64."
+            "description": "1 to 1000 characters after trimming, counting each `{name}` as 64. To Instagram (or every platform)\nat most 1000 bytes too, counting each `{name}` as 256."
           }
         },
         "additionalProperties": false

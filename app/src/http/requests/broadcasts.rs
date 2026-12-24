@@ -8,7 +8,8 @@ use uuid::Uuid;
 pub struct BroadcastInput {
     /// 1 to 80 characters after trimming.
     pub name: String,
-    /// 1 to 1000 characters after trimming, counting each `{name}` as 64.
+    /// 1 to 1000 characters after trimming, counting each `{name}` as 64. To Instagram (or every platform)
+    /// at most 1000 bytes too, counting each `{name}` as 256.
     pub text: String,
     /// A contact tag, trimmed and lowercased.
     pub tag: String,

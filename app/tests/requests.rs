@@ -32407,6 +32407,50 @@ mod teams {
             "pending": pending})
                     }
 
+                    /// Someone nothing was sent to is not `recently_messaged`: the next broadcast
+                    /// may still reach them, and an earlier time stays as it was.
+                    #[tokio::test]
+                    #[serial]
+                    async fn a_skipped_send_does_not_count_as_a_broadcast_to_them() {
+                        let (s, db, state) = on_both().await;
+                        let t = team(&s, &db).await;
+                        wrote(&db, &t.bsky, DM, (&t.did("ann"), "Ann"), 1).await;
+                        // The mock's chat service takes no DMs for a `closed` DID.
+                        let shy = wrote(&db, &t.bsky, COMMENT, (&t.did("closed"), "Shy"), 2).await;
+                        let earlier = format!(
+                            "UPDATE contacts SET last_broadcast_at = '2026-01-02T03:04:05Z' \
+                             WHERE id = '{shy}'"
+                        );
+                        exec(&db, &earlier).await;
+                        let id = draft(&s, &t.cookie, vip("Launch", "Hi")).await;
+                        assert_eq!(start(&s, &t.cookie, &id, 2).await.status_code(), 200);
+                        assert_eq!(round(&state).await, 2);
+                        let b = shown(&s, &t.cookie, &id).await;
+                        assert_eq!(b["counts"], counts(2, 1, 1, 0, 0));
+
+                        let next = draft(&s, &t.cookie, vip("Next", "Hi")).await;
+                        let p = act(&s, &t.cookie, &next, "preview", json!({}))
+                            .await
+                            .json::<Value>();
+                        assert_eq!(p["reachable"], 1, "{p}");
+                        assert_eq!(p["sample"][0]["contact_id"], shy.to_string());
+                        assert_eq!(p["by_reason"]["recently_messaged"], 1, "{p}");
+                        let kept = app::database::ConnectionTrait::query_one_raw(
+                            &db,
+                            app::database::Statement::from_string(
+                                app::database::DbBackend::Postgres,
+                                format!(
+                                    "SELECT last_broadcast_at = '2026-01-02T03:04:05Z' AS kept \
+                                     FROM contacts WHERE id = '{shy}'"
+                                ),
+                            ),
+                        )
+                        .await
+                        .unwrap()
+                        .unwrap();
+                        assert!(kept.try_get::<bool>("", "kept").unwrap());
+                    }
+
                     #[tokio::test]
                     #[serial]
                     async fn drafts_are_validated_edited_and_deleted() {
@@ -32419,6 +32463,17 @@ mod teams {
                             (vip("Launch", &"a".repeat(1001)), "text"),
                             (
                                 vip("Launch", &format!("{}{{name}}", "a".repeat(937))),
+                                "text",
+                            ),
+                            // Instagram takes 1000 bytes, and no platform is Instagram too.
+                            (vip("Launch", &"\u{0995}".repeat(334)), "text"),
+                            (
+                                json!({"name": "Launch", "text": "\u{0995}".repeat(334), "tag": "vip",
+                                    "platform": "instagram"}),
+                                "text",
+                            ),
+                            (
+                                vip("Launch", &format!("{}{{name}}", "a".repeat(745))),
                                 "text",
                             ),
                             (json!({"name": "Launch", "text": "hi", "tag": "a,b"}), "tag"),
@@ -32455,14 +32510,14 @@ mod teams {
                             &s,
                             &cookie,
                             json!({"name": " Launch ", "text": long, "tag": " VIP ",
-            "platform": null}),
+            "platform": "bluesky"}),
                         )
                         .await;
                         let b = shown(&s, &cookie, &first).await;
                         assert_eq!(b["name"], "Launch");
                         assert_eq!(b["tag"], "vip");
                         assert_eq!(b["text"], long);
-                        assert!(b["platform"].is_null());
+                        assert_eq!(b["platform"], "bluesky");
                         assert_eq!(b["counts"], counts(0, 0, 0, 0, 0));
                         assert_eq!(b["created_by"], me.to_string());
                         assert!(b["created_at"].is_string());
@@ -32471,7 +32526,10 @@ mod teams {
                         assert_eq!(keys.len(), 13, "{keys:?}");
                         assert!(b["pause_reason"].is_null());
 
-                        let second = draft(&s, &cookie, vip("Second", "Hi {name}")).await;
+                        // What just fits Instagram: 744 bytes and a name of up to 256.
+                        let fits = format!("{}{{name}}", "a".repeat(744));
+                        let second = draft(&s, &cookie, vip("Second", &fits)).await;
+                        assert!(shown(&s, &cookie, &second).await["platform"].is_null());
                         let list = read(&s, &cookie, "/v1/broadcasts").await;
                         let ids: Vec<&str> = list
                             .as_array()
