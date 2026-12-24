@@ -150,6 +150,7 @@ column bio_pages.created_at timestamptz null=NO default=now()
 column bio_pages.enabled bool null=NO default=false
 column bio_pages.handle text null=NO default=
 column bio_pages.id uuid null=NO default=
+column bio_pages.latest_posts bool null=NO default=false
 column bio_pages.social_set_id uuid null=NO default=
 column bio_pages.taken_down_at timestamptz null=YES default=
 column bio_pages.team_id uuid null=NO default=

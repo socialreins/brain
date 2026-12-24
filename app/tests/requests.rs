@@ -14558,6 +14558,151 @@ mod teams {
 
                 #[tokio::test]
                 #[serial]
+                async fn a_bio_page_lists_its_set_s_latest_public_posts_when_asked_to() {
+                    let (s, db, _) = on_mock().await;
+                    let (cookie, team_id, _) = owner_with_account(&s, &db).await;
+                    let set = default_set(&db, &team_id).await;
+                    let handle = handle_of("latest");
+                    let save = |latest: Option<bool>| {
+                        let mut body = bio_body(&handle, true, json!([]));
+                        if let Some(on) = latest {
+                            body["latest_posts"] = json!(on);
+                        }
+                        req(&s, Method::PUT, "/v1/bio", &cookie).json(&body)
+                    };
+                    let public = || async {
+                        s.get(&format!("/v1/public/bio/{handle}"))
+                            .await
+                            .json::<Value>()["posts"]
+                            .clone()
+                    };
+                    let group = uuid::Uuid::now_v7();
+                    // Each post: network, text, group, its settings, its target's status, link,
+                    // note and age in minutes.
+                    let mut minutes = 0;
+                    for (platform, body, extra, status, url, note) in [
+                        (
+                            "bluesky",
+                            "\n First line \nsecond",
+                            "group",
+                            "published",
+                            "'https://bsky.example/1'",
+                            "NULL",
+                        ),
+                        (
+                            "mastodon",
+                            "First line",
+                            "group",
+                            "published",
+                            "'https://masto.example/1'",
+                            "NULL",
+                        ),
+                        (
+                            "youtube",
+                            "Private video",
+                            "{}",
+                            "published",
+                            "'https://yt.example/1'",
+                            "NULL",
+                        ),
+                        (
+                            "youtube",
+                            "Public video",
+                            r#"{"privacy":"public"}"#,
+                            "published",
+                            "'https://yt.example/2'",
+                            "NULL",
+                        ),
+                        (
+                            "tiktok",
+                            "For friends",
+                            r#"{"privacy_level":"SELF_ONLY"}"#,
+                            "published",
+                            "'https://tt.example/1'",
+                            "NULL",
+                        ),
+                        (
+                            "telegram",
+                            "Private channel",
+                            "",
+                            "published",
+                            "'https://t.example/1'",
+                            "NULL",
+                        ),
+                        (
+                            "bluesky",
+                            "Held back",
+                            "",
+                            "published",
+                            "'https://bsky.example/2'",
+                            "'private'",
+                        ),
+                        (
+                            "bluesky",
+                            "Gone",
+                            "",
+                            "deleted",
+                            "'https://bsky.example/3'",
+                            "NULL",
+                        ),
+                        ("bluesky", "No link", "", "published", "NULL", "NULL"),
+                    ] {
+                        minutes += 1;
+                        let id = uuid::Uuid::now_v7();
+                        let in_group = if extra == "group" {
+                            format!("'{group}'")
+                        } else {
+                            "NULL".into()
+                        };
+                        let settings = |of: &str| {
+                            if platform == of {
+                                format!("'{extra}'")
+                            } else {
+                                "NULL".into()
+                            }
+                        };
+                        db.execute_unprepared(&format!(
+                            "INSERT INTO posts (id, team_id, social_set_id, platform, body, media, \
+                             status, published_at, group_id, youtube, tiktok) VALUES ('{id}', \
+                             '{team_id}', '{set}', '{platform}', '{body}', \
+                             '[\"https://img.example.com/{minutes}.png\"]', 'published', now(), \
+                             {in_group}, {}, {}); \
+                             INSERT INTO post_targets (id, post_id, status, remote_url, \
+                             visibility_note, published_at) VALUES (gen_random_uuid(), '{id}', \
+                             '{status}', {url}, {note}, now() - interval '{minutes} minutes')",
+                            settings("youtube"),
+                            settings("tiktok"),
+                        ))
+                        .await
+                        .unwrap();
+                    }
+
+                    // Off on a new page.
+                    let page = save(None).await.json::<Value>();
+                    assert_eq!(page["latest_posts"], false);
+                    assert_eq!(public().await, json!([]));
+
+                    // On: a group once, and only what its network shows to everybody.
+                    assert_eq!(save(Some(true)).await.json::<Value>()["latest_posts"], true);
+                    let posts = public().await;
+                    assert_eq!(posts.as_array().unwrap().len(), 2, "{posts}");
+                    assert_eq!(posts[0]["platform"], "bluesky");
+                    assert_eq!(posts[0]["text"], "First line");
+                    assert_eq!(posts[0]["url"], "https://bsky.example/1");
+                    assert_eq!(posts[0]["image_url"], "https://img.example.com/1.png");
+                    assert_eq!(posts[1]["text"], "Public video");
+
+                    // A save that says nothing about it keeps it on; saying no turns it off.
+                    assert_eq!(save(None).await.json::<Value>()["latest_posts"], true);
+                    assert_eq!(
+                        save(Some(false)).await.json::<Value>()["latest_posts"],
+                        false
+                    );
+                    assert_eq!(public().await, json!([]));
+                }
+
+                #[tokio::test]
+                #[serial]
                 async fn a_bio_page_refuses_reserved_handles_unsafe_links_and_too_much() {
                     let (s, db, _) = on_mock().await;
                     let t = team(&s, &db, false).await;

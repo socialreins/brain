@@ -22,7 +22,7 @@ use crate::http::handlers::waitlist::error;
 use crate::http::requests::bio::{BioInput, SetQuery};
 use crate::http::requests::pages::NewReport;
 use crate::http::requests::Invalid;
-use crate::http::resources::bio::{BioLink, BioPage, PublicBio, PublicLink};
+use crate::http::resources::bio::{BioLink, BioPage, PublicBio, PublicLink, PublicPost};
 use crate::http::resources::waitlist::Error;
 use crate::services::rate_limit::ClientIp;
 use crate::state::AppState;
@@ -44,13 +44,14 @@ struct PageRow {
     avatar_url: Option<String>,
     enabled: bool,
     taken_down: bool,
+    latest_posts: bool,
     updated_at: DateTime<FixedOffset>,
 }
 
-crate::database::from_query_result!(PageRow: id, social_set_id, handle, title, bio, avatar_url, enabled, taken_down, updated_at);
+crate::database::from_query_result!(PageRow: id, social_set_id, handle, title, bio, avatar_url, enabled, taken_down, latest_posts, updated_at);
 
 const PAGE_COLS: &str = "id, social_set_id, handle, title, bio, avatar_url, enabled, \
-    taken_down_at IS NOT NULL AS taken_down, updated_at";
+    taken_down_at IS NOT NULL AS taken_down, latest_posts, updated_at";
 
 fn sql(text: &str, values: Vec<crate::database::Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, text, values)
@@ -97,6 +98,7 @@ async fn load(db: &impl ConnectionTrait, team: Uuid, set: Uuid) -> Result<Option
         avatar_url: p.avatar_url,
         enabled: p.enabled,
         taken_down: p.taken_down,
+        latest_posts: p.latest_posts,
         links,
         updated_at: p.updated_at,
     }))
@@ -196,10 +198,11 @@ pub async fn save(
             None => Uuid::now_v7(),
         };
         let upsert = sql(
-            "INSERT INTO bio_pages (id, team_id, social_set_id, handle, title, bio, avatar_url, enabled) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+            "INSERT INTO bio_pages (id, team_id, social_set_id, handle, title, bio, avatar_url, enabled, \
+             latest_posts) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9::bool, false)) \
              ON CONFLICT (social_set_id) DO UPDATE SET handle = $4, title = $5, bio = $6, \
-             avatar_url = $7, enabled = $8, updated_at = now()",
+             avatar_url = $7, enabled = $8, \
+             latest_posts = COALESCE($9::bool, bio_pages.latest_posts), updated_at = now()",
             vec![
                 page.into(),
                 t.team.id.into(),
@@ -209,6 +212,7 @@ pub async fn save(
                 clean.bio.clone().into(),
                 clean.avatar.clone().into(),
                 input.enabled.into(),
+                input.latest_posts.into(),
             ],
         );
         if let Err(e) = txn.execute_raw(upsert).await {
@@ -339,6 +343,55 @@ async fn moved(db: &impl ConnectionTrait, handle: &str) -> Result<Option<String>
     Ok(None)
 }
 
+/// How many posts a page lists, and how much of each one's text.
+const LATEST: i32 = 6;
+const LATEST_CHARS: usize = 140;
+
+/// The first line of a post with text in it, cut to `LATEST_CHARS`.
+fn first_line(body: &str) -> String {
+    let line = body
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or_default();
+    if line.chars().count() <= LATEST_CHARS {
+        return line.to_owned();
+    }
+    let cut: String = line.chars().take(LATEST_CHARS - 1).collect();
+    format!("{}…", cut.trim_end())
+}
+
+/// A set's latest published posts. One for the posts of a group, whichever network took it last.
+/// Left out: a TikTok or YouTube post its author did not make public, one the network keeps more
+/// private than asked, and Telegram, whose channel may be private.
+async fn latest(db: &impl ConnectionTrait, set: Uuid) -> Result<Vec<PublicPost>, DbErr> {
+    let q = "SELECT * FROM (SELECT DISTINCT ON (COALESCE(p.group_id, p.id)) p.platform, p.body, \
+             CASE WHEN p.media->>0 ~* '^https://[^?#]+[.](jpe?g|png|webp|gif)$' \
+             THEN p.media->>0 END AS image_url, t.remote_url, t.published_at \
+             FROM posts p JOIN post_targets t ON t.post_id = p.id \
+             WHERE p.social_set_id = $1 AND p.status <> 'deleted' AND t.status = 'published' \
+             AND t.remote_url LIKE 'https://%' AND t.published_at IS NOT NULL \
+             AND t.visibility_note IS NULL AND p.platform <> 'telegram' \
+             AND (p.platform <> 'tiktok' OR p.tiktok->>'privacy_level' = 'PUBLIC_TO_EVERYONE') \
+             AND (p.platform <> 'youtube' OR p.youtube->>'privacy' = 'public') \
+             ORDER BY COALESCE(p.group_id, p.id), t.published_at DESC) latest \
+             ORDER BY published_at DESC LIMIT $2";
+    let rows = db
+        .query_all_raw(sql(q, vec![set.into(), LATEST.into()]))
+        .await?;
+    rows.iter()
+        .map(|r| {
+            Ok(PublicPost {
+                platform: r.try_get("", "platform")?,
+                url: r.try_get("", "remote_url")?,
+                text: first_line(&r.try_get::<String>("", "body")?),
+                image_url: r.try_get("", "image_url")?,
+                published_at: r.try_get("", "published_at")?,
+            })
+        })
+        .collect()
+}
+
 /// The public page: `404` while it is off, taken down by an admin, unknown, or its set is
 /// deleted. No sign-in; limited per IP.
 #[utoipa::path(get, path = "/public/bio/{handle}", tag = "bio",
@@ -360,7 +413,8 @@ pub async fn public(
         return reply(StatusCode::NOT_FOUND, "not_found");
     };
     let found = async {
-        let q = "SELECT p.id, p.handle, p.title, p.bio, p.avatar_url FROM bio_pages p \
+        let q = "SELECT p.id, p.handle, p.title, p.bio, p.avatar_url, p.social_set_id, \
+                 p.latest_posts FROM bio_pages p \
                  JOIN social_sets s ON s.id = p.social_set_id \
                  WHERE p.handle = $1 AND p.enabled AND p.taken_down_at IS NULL \
                  AND s.deleted_at IS NULL";
@@ -377,12 +431,18 @@ pub async fn public(
         let links = PublicLink::find_by_statement(sql(q, vec![id.into()]))
             .all(&app.db)
             .await?;
+        let posts = if row.try_get("", "latest_posts")? {
+            latest(&app.db, row.try_get("", "social_set_id")?).await?
+        } else {
+            Vec::new()
+        };
         Ok::<_, DbErr>(Some(PublicBio {
             handle: row.try_get("", "handle")?,
             title: row.try_get("", "title")?,
             bio: row.try_get("", "bio")?,
             avatar_url: row.try_get("", "avatar_url")?,
             links,
+            posts,
         }))
     };
     match found.await {

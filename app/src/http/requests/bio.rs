@@ -45,6 +45,9 @@ pub struct BioInput {
     /// `true` puts the page on the web.
     #[serde(default)]
     pub enabled: bool,
+    /// `true` lists the set's latest published posts under the buttons. Absent: as it was (off
+    /// on a new page).
+    pub latest_posts: Option<bool>,
     /// At most 30, in the order they show. The whole list is replaced: a button left out is
     /// deleted with its count.
     #[serde(default)]
@@ -138,6 +141,7 @@ mod tests {
             bio: "About us".into(),
             avatar_url: None,
             enabled: true,
+            latest_posts: None,
             links,
         }
     }

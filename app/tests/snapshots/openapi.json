@@ -22824,6 +22824,13 @@
             "type": "string",
             "description": "The address, 3 to 32 of `a-z`, `0-9` and `-`, saved in lower case. A reserved or blocked\nword is `422 invalid_handle` (`reason`: `reserved`, `length`, `characters`, `blocked`);\none another page has is `409 handle_taken`."
           },
+          "latest_posts": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`true` lists the set's latest published posts under the buttons. Absent: as it was (off\non a new page)."
+          },
           "links": {
             "type": "array",
             "items": {
@@ -22927,6 +22934,7 @@
           "bio",
           "enabled",
           "taken_down",
+          "latest_posts",
           "links",
           "updated_at"
         ],
@@ -22947,6 +22955,10 @@
           "handle": {
             "type": "string",
             "description": "The page's address, `/l/<handle>`."
+          },
+          "latest_posts": {
+            "type": "boolean",
+            "description": "Whether the public page lists the set's latest published posts under the buttons."
           },
           "links": {
             "type": "array",
@@ -29666,7 +29678,8 @@
           "handle",
           "title",
           "bio",
-          "links"
+          "links",
+          "posts"
         ],
         "properties": {
           "avatar_url": {
@@ -29687,6 +29700,13 @@
               "$ref": "#/components/schemas/PublicLink"
             },
             "description": "The buttons that are on, in order."
+          },
+          "posts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicPost"
+            },
+            "description": "The set's latest published posts, newest first, at most 6: empty unless the page's\n`latest_posts` is on. A post sent to several networks is listed once, and one its network\ndoes not show to everybody is left out."
           },
           "title": {
             "type": "string"
@@ -29777,6 +29797,41 @@
             "items": {
               "$ref": "#/components/schemas/ThreadPart"
             }
+          }
+        }
+      },
+      "PublicPost": {
+        "type": "object",
+        "description": "A published post on the public page.",
+        "required": [
+          "platform",
+          "url",
+          "text",
+          "published_at"
+        ],
+        "properties": {
+          "image_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its first picture, or `null` (show it through `/v1/public/image`)."
+          },
+          "platform": {
+            "type": "string",
+            "description": "The network it is on, such as `bluesky`."
+          },
+          "published_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "text": {
+            "type": "string",
+            "description": "The first line of its text, cut to 140 characters; empty for a post without text."
+          },
+          "url": {
+            "type": "string",
+            "description": "The post on its network."
           }
         }
       },

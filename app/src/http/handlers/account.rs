@@ -216,8 +216,8 @@ pub const TEAM_PARTS: &[Part] = &[
     part("social_sets", "social_sets",
         "id, name, is_default, created_at, updated_at, deleted_at", "team_id", TEAM),
     part("bio_pages", "bio_pages",
-        "id, social_set_id, handle, title, bio, avatar_url, enabled, created_at, updated_at, \
-         taken_down_at",
+        "id, social_set_id, handle, title, bio, avatar_url, enabled, latest_posts, created_at, \
+         updated_at, taken_down_at",
         "team_id", TEAM),
     part("bio_links", "bio_links",
         "id, page_id, position, label, url, image_url, enabled, clicks, created_at, updated_at", "",
