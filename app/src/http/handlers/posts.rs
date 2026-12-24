@@ -2025,10 +2025,13 @@ pub async fn publish_now(State(app): State<AppState>, a: Actor, PostId(id): Post
         // A manager publishing a `pending` post approves it.
         let manages = a.role.manages();
         // The claim and its hit of the daily cap (shared with scheduled publishes) commit
-        // together. `quota_reserved = $2` keeps a stale read from skipping the reserve.
+        // together. `quota_reserved = $2` keeps a stale read from skipping the reserve. A client's
+        // answer to the post as it is stays its answer, though its time changes.
         let claim = Statement::from_sql_and_values(
             DbBackend::Postgres,
-            "UPDATE posts p SET status = 'queued', quota_reserved = true, \
+            format!(
+                "WITH answers AS ({}) \
+             UPDATE posts p SET status = 'queued', quota_reserved = true, \
              scheduled_at = now(), updated_at = now(), \
              approval = CASE WHEN $5 AND p.approval = 'pending' THEN 'approved' \
                         ELSE p.approval END, \
@@ -2042,6 +2045,8 @@ pub async fn publish_now(State(app): State<AppState>, a: Actor, PostId(id): Post
              AND (NOT $4 OR p.approval = 'approved') \
              AND EXISTS (SELECT 1 FROM social_sets s \
                          WHERE s.id = p.social_set_id AND s.deleted_at IS NULL)",
+                crate::http::handlers::review::keep_answers()
+            ),
             [
                 id.into(),
                 post.quota_reserved.into(),

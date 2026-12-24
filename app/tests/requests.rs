@@ -16530,6 +16530,35 @@ mod teams {
                     assert_eq!(after["client_review"]["decision"], "approved");
                 }
 
+                /// Publish now changes the time and nothing the client judged.
+                #[tokio::test]
+                #[serial]
+                async fn publish_now_keeps_the_clients_answer() {
+                    let (s, db, _) = on_mock().await;
+                    let t = team(&s, &db).await;
+                    let a = draft(&s, &t, "one").await;
+                    let (id, token) = link(&s, &t.member, &[&a]).await;
+                    let (item, version) = first(&s, &token).await;
+                    answer(
+                        &s,
+                        &token,
+                        &item,
+                        json!({"decision": "approved", "version": version}),
+                    )
+                    .await
+                    .assert_status_ok();
+                    let path = format!("/v1/posts/{a}/publish");
+                    let res = req(&s, Method::POST, &path, &t.member).await;
+                    assert_eq!(res.status_code(), 202, "{}", res.text());
+                    let p = settled(&s, &t.owner, &a).await;
+                    assert_eq!(p["status"], "published", "{p}");
+                    assert_eq!(p["client_review"]["decision"], "approved", "{p}");
+                    let path = format!("/v1/review-links/{id}");
+                    let detail = req(&s, Method::GET, &path, &t.member).await.json::<Value>();
+                    assert_eq!(detail["approved"], 1, "{detail}");
+                    assert_eq!(detail["items"][0]["stale"], false, "{detail}");
+                }
+
                 #[tokio::test]
                 #[serial]
                 async fn a_post_that_left_review_is_closed_and_answers_are_capped() {

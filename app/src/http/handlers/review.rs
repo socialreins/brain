@@ -71,6 +71,16 @@ const FINGERPRINT: &str = "md5((jsonb_build_array(p.platform, p.body, p.media, p
     ELSE jsonb_build_array(p.instagram) END || CASE WHEN p.short_links IS TRUE \
     THEN '[\"short_links\"]'::jsonb ELSE '[]'::jsonb END)::text)";
 
+/// The statement publish now runs with its claim of post `$1`: the time becomes now without the
+/// post being edited, so the answers that matched it go on matching.
+pub(crate) fn keep_answers() -> String {
+    let after = FINGERPRINT.replace("p.scheduled_at", "now()");
+    format!(
+        "UPDATE review_decisions d SET seen = {after} FROM posts p \
+         WHERE p.id = $1 AND d.post_id = p.id AND d.seen = {FINGERPRINT}"
+    )
+}
+
 /// The post is still up for review: not published, failed, queued or deleted, and its set is live.
 const OPEN: &str = "(p.status IN ('draft', 'scheduled') AND p.social_set_id IN \
     (SELECT id FROM social_sets WHERE deleted_at IS NULL))";
