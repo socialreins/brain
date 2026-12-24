@@ -57523,6 +57523,43 @@ mod teams {
             );
         }
 
+        /// A price brain does not know, on the subscription the team already holds, keeps the
+        /// plan and still takes the rest: a renewal, and above all the end.
+        #[tokio::test]
+        #[serial]
+        async fn an_unknown_price_on_the_held_subscription_keeps_its_plan() {
+            let (s, db) = on(true).await;
+            let (_, owner, _) = user(&s, &db).await;
+            let team = current(&s, &owner).await["id"].as_str().unwrap().to_owned();
+            let now = Utc::now().timestamp();
+            let events = [
+                ("evt_u1", now - 30, "sub_u", "active", "price_a", "active"),
+                ("evt_u2", now - 20, "sub_u", "past_due", "price_new", "past_due"),
+                // Another subscription with that price is not this team's plan, nor cancelled.
+                ("evt_u3", now - 15, "sub_v", "active", "price_new", "past_due"),
+                ("evt_u4", now - 10, "sub_u", "canceled", "price_new", "canceled"),
+            ];
+            for (evt, at, sub, status, price, then) in events {
+                let body = sub_event(evt, at, sub, &team, status, price);
+                assert_eq!(deliver(&s, &body, WHSEC, now).await.status_code(), 200);
+                let row = db
+                    .query_one_raw(Statement::from_sql_and_values(
+                        DbBackend::Postgres,
+                        "SELECT plan_id, status FROM subscriptions WHERE team_id = $1",
+                        [team.parse::<uuid::Uuid>().unwrap().into()],
+                    ))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let got: (String, String) = (
+                    row.try_get("", "plan_id").unwrap(),
+                    row.try_get("", "status").unwrap(),
+                );
+                assert_eq!(got, ("automation".to_owned(), then.to_owned()), "{evt}");
+            }
+            assert_eq!(count(&format!("/cancel/sub_v_{}", *RUN)), 0);
+        }
+
         #[tokio::test]
         #[serial]
         async fn events_for_nobody_unknown_prices_unstarted_or_other_kinds_change_nothing() {

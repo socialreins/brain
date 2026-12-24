@@ -349,8 +349,8 @@ enum Outcome {
 }
 
 /// Writes one subscription event. Which team: the id in the subscription's metadata, else the
-/// team already holding that subscription. An event for no team, for a price that is no plan,
-/// or older than the last one applied changes nothing. `card` is the trial's card fingerprint
+/// team already holding that subscription. A price that is no plan keeps the plan the team holds
+/// that subscription for. An event for no team, for such a price on another subscription, or older than the last one applied changes nothing. `card` is the trial's card fingerprint
 /// (read from Stripe by the caller), when checkout collected a card.
 async fn apply_subscription(
     app: &AppState,
@@ -379,7 +379,7 @@ async fn apply_subscription(
     let stripe = app.billing.stripe();
     let plan = item["price"]["id"].as_str().and_then(|p| stripe.plan_of(p));
     let status = sub["status"].as_str().and_then(status_of);
-    let (Some(team), Some(plan), Some(status)) = (team, plan, status) else {
+    let (Some(team), Some(status)) = (team, status) else {
         tracing::warn!(subscription = id, "stripe subscription event ignored");
         return Ok(Outcome::Ignored);
     };
@@ -399,10 +399,27 @@ async fn apply_subscription(
     .await?;
     let current = db
         .query_one_raw(stmt(
-            "SELECT status, provider_subscription_id FROM subscriptions WHERE team_id = $1",
-            vec![team.into()],
+            "SELECT status, provider_subscription_id, CASE WHEN provider = 'stripe' \
+               AND provider_subscription_id = $2 THEN plan_id END AS held_plan \
+             FROM subscriptions WHERE team_id = $1",
+            vec![team.into(), id.into()],
         ))
         .await?;
+    let plan = match plan {
+        Some(plan) => plan.to_owned(),
+        None => {
+            // A price changed in Stripe but not here: a renewal or an end still counts.
+            tracing::warn!(subscription = id, "stripe subscription with an unknown price");
+            let held = match &current {
+                Some(row) => row.try_get::<Option<String>>("", "held_plan")?,
+                None => None,
+            };
+            let Some(held) = held else {
+                return Ok(Outcome::Ignored);
+            };
+            held
+        }
+    };
     let mut was_live = false;
     if let Some(row) = current {
         let status_now: String = row.try_get("", "status")?;
