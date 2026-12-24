@@ -279,10 +279,15 @@ async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
     let due = app
         .db
         .query_all_raw(sql(
+            // The teams take turns, so one with many events, or a receiver that never answers,
+            // does not hold up the others.
             "SELECT d.id, d.event, d.payload, d.attempts, w.url, w.secret \
-             FROM webhook_deliveries d JOIN team_webhooks w ON w.team_id = d.team_id \
-             WHERE d.delivered_at IS NULL AND d.attempts < $1 AND d.next_attempt_at <= now() \
-             ORDER BY d.next_attempt_at, d.created_at, d.id LIMIT $2",
+             FROM (SELECT *, row_number() OVER (PARTITION BY team_id \
+                 ORDER BY next_attempt_at, created_at, id) AS turn \
+               FROM webhook_deliveries \
+               WHERE delivered_at IS NULL AND attempts < $1 AND next_attempt_at <= now()) d \
+             JOIN team_webhooks w ON w.team_id = d.team_id \
+             ORDER BY d.turn, d.next_attempt_at, d.created_at, d.id LIMIT $2",
             vec![MAX_ATTEMPTS.into(), BATCH.into()],
         ))
         .await?;

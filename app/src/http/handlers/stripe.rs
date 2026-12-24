@@ -912,7 +912,22 @@ pub async fn receive(State(app): State<AppState>, headers: HeaderMap, body: Byte
                 }
                 // Dropping the transaction takes the event id back with it.
                 Outcome::Ignored => return Ok::<_, DbErr>((None, None, alerts)),
-                Outcome::Extra(sub) => extra = Some(sub),
+                Outcome::Extra(sub) => {
+                    // A trial charged nothing. A plan paid twice has to be refunded by hand.
+                    if object["status"] != "trialing" {
+                        alerts.push((
+                            "SocialReins: a second Stripe subscription was paid",
+                            format!(
+                                "Team {} already has a live plan and paid for a second one: Stripe \
+                                 subscription {sub}, customer {}. brain cancels the second one but \
+                                 does not refund it. Refund it in Stripe.",
+                                object["metadata"]["team_id"].as_str().unwrap_or("unknown"),
+                                object["customer"].as_str().unwrap_or("unknown"),
+                            ),
+                        ));
+                    }
+                    extra = Some(sub);
+                }
             }
         }
         // A trial already cancelled is not charged: the plan-ended mail follows instead.

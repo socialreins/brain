@@ -53878,6 +53878,37 @@ mod teams {
 
             #[tokio::test]
             #[serial]
+            async fn a_team_with_many_events_does_not_hold_up_the_others() {
+                let (s, db, state) = on_mock().await;
+                let hook = receiver().await;
+                let mut teams = Vec::new();
+                for (path, events, age) in [("/fail", 60, 60), ("/hook", 1, 0)] {
+                    let (_, cookie, _) = user(&s, &db).await;
+                    let team = current(&s, &cookie).await["id"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                    let res = put(&s, &cookie, &format!("{hook}{path}")).await;
+                    assert_eq!(res.status_code(), 201);
+                    let queue = format!(
+                        "INSERT INTO webhook_deliveries \
+                           (id, team_id, target_id, event, payload, next_attempt_at) \
+                         SELECT gen_random_uuid(), $1, gen_random_uuid(), \
+                           'post.target.published', '{{}}', now() - interval '{age} minutes' \
+                         FROM generate_series(1, {events})"
+                    );
+                    exec(&db, &queue, &team).await;
+                    teams.push(team);
+                }
+                webhooks::tick(&state).await.unwrap();
+                let quiet = deliveries(&db, &teams[1]).await;
+                assert!(quiet[0].3, "sent in the first round, although newest");
+                let busy = deliveries(&db, &teams[0]).await;
+                assert!(busy.iter().any(|d| d.2 == 0), "more than one round holds");
+            }
+
+            #[tokio::test]
+            #[serial]
             async fn managers_set_the_webhook_and_see_the_secret_once() {
                 let (s, db, _) = on_mock().await;
                 let mut strict = Config::from_env().expect("test config");
@@ -56204,6 +56235,31 @@ mod teams {
                 mails[1].1.contains("ch_1") && mails[2].1.contains("dp_1"),
                 "{mails:?}"
             );
+            // A second live plan is cancelled, and a person must refund it if it was paid. One
+            // on trial charged nothing.
+            let sub = |id: &str, name: &str, status: &str| {
+                sub_event(id, now, name, &team, status, "price_s")
+            };
+            for body in [
+                sub("evt_a5", "sub_first", "active"),
+                sub("evt_a6", "sub_trial", "trialing"),
+            ] {
+                assert_eq!(deliver(&s, &body, WHSEC, now).await.status_code(), 200);
+            }
+            settle().await;
+            assert_eq!(to_admin().len(), 3);
+            let paid = sub("evt_a7", "sub_twice", "active");
+            for _ in 0..2 {
+                assert_eq!(deliver(&s, &paid, WHSEC, now).await.status_code(), 200);
+            }
+            settle().await;
+            let mails = to_admin();
+            assert_eq!(mails.len(), 4, "{mails:?}");
+            assert_eq!(
+                mails[3].0,
+                "SocialReins: a second Stripe subscription was paid"
+            );
+            assert!(mails[3].1.contains("sub_twice"), "{}", mails[3].1);
         }
 
         /// The owners hear when a trial is about to end, on the first failed renewal (not each
