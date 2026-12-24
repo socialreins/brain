@@ -1,4 +1,4 @@
-//! Sends that a shutdown lets finish: automations, broadcasts, newsletters and post notices.
+//! Sends that a shutdown lets finish: automations, broadcasts, newsletters and notice mails.
 //! Once it starts (`stop`) no new round or run begins here, what was claimed and not started is
 //! handed back for the next instance, and `drain` waits for the send in progress, so a deploy
 //! does not cut one off into `interrupted`. Posts have their own (`publish::drain`), and so do

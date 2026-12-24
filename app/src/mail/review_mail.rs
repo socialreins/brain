@@ -24,6 +24,10 @@ fn sql(sql: &str, values: Vec<Value>) -> Statement {
 /// them, one at a time. A notice is not mailed twice; one that reached nobody because the mail
 /// provider failed is put back (`send_one`). Other errors are logged and the notice is lost.
 pub async fn send_due(app: &AppState) {
+    // Shutdown waits for a round in progress, and none starts after it.
+    let Some(_held) = crate::services::in_flight::begin() else {
+        return;
+    };
     let claim = sql(
         "UPDATE review_notices SET sent_at = now() WHERE decision_id IN ( \
            SELECT decision_id FROM review_notices WHERE sent_at IS NULL \

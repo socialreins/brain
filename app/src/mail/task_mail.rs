@@ -60,6 +60,10 @@ pub async fn queue_assigned(
 /// a time. A notice is not mailed twice; one that reached nobody because the mail provider failed
 /// is put back (`send_one`). Other errors are logged and the notice is lost.
 pub async fn send_due(app: &AppState) {
+    // Shutdown waits for a round in progress, and none starts after it.
+    let Some(_held) = crate::services::in_flight::begin() else {
+        return;
+    };
     let claim = sql(
         "UPDATE task_notices SET sent_at = now() WHERE id IN ( \
            SELECT id FROM task_notices WHERE sent_at IS NULL \
