@@ -347,7 +347,8 @@ column inbox_reactions.author_id text null=NO default=
 column inbox_reactions.author_name text null=YES default=
 column inbox_reactions.emoji text null=NO default=''::text
 column inbox_reactions.id uuid null=NO default=
-column inbox_reactions.inbox_item_id uuid null=NO default=
+column inbox_reactions.inbox_item_id uuid null=YES default=
+column inbox_reactions.inbox_reply_id uuid null=YES default=
 column inbox_reactions.platform text null=NO default=
 column inbox_reactions.reacted_at timestamptz null=NO default=
 column inbox_reactions.reaction text null=NO default=''::text
@@ -1145,7 +1146,10 @@ constraint inbox_posts inbox_posts_pkey PRIMARY KEY (social_account_id, remote_i
 constraint inbox_posts inbox_posts_social_account_id_fkey FOREIGN KEY (social_account_id) REFERENCES social_accounts(id) ON DELETE CASCADE
 constraint inbox_reactions inbox_reactions_inbox_item_id_author_id_key UNIQUE (inbox_item_id, author_id)
 constraint inbox_reactions inbox_reactions_inbox_item_id_fkey FOREIGN KEY (inbox_item_id) REFERENCES inbox_items(id) ON DELETE CASCADE
+constraint inbox_reactions inbox_reactions_inbox_reply_id_author_id_key UNIQUE (inbox_reply_id, author_id)
+constraint inbox_reactions inbox_reactions_inbox_reply_id_fkey FOREIGN KEY (inbox_reply_id) REFERENCES inbox_replies(id) ON DELETE CASCADE
 constraint inbox_reactions inbox_reactions_pkey PRIMARY KEY (id)
+constraint inbox_reactions inbox_reactions_target_check CHECK ((num_nonnulls(inbox_item_id, inbox_reply_id) = 1))
 constraint inbox_reactions inbox_reactions_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
 constraint inbox_replies inbox_replies_automation_fkey FOREIGN KEY (automation_id) REFERENCES automations(id) ON DELETE SET NULL
 constraint inbox_replies inbox_replies_inbox_item_id_fkey FOREIGN KEY (inbox_item_id) REFERENCES inbox_items(id) ON DELETE CASCADE
@@ -1538,6 +1542,7 @@ index inbox_posts CREATE INDEX inbox_posts_due_idx ON public.inbox_posts USING b
 index inbox_posts CREATE UNIQUE INDEX inbox_posts_pkey ON public.inbox_posts USING btree (social_account_id, remote_id)
 index inbox_reactions CREATE INDEX inbox_reactions_team_idx ON public.inbox_reactions USING btree (team_id)
 index inbox_reactions CREATE UNIQUE INDEX inbox_reactions_inbox_item_id_author_id_key ON public.inbox_reactions USING btree (inbox_item_id, author_id)
+index inbox_reactions CREATE UNIQUE INDEX inbox_reactions_inbox_reply_id_author_id_key ON public.inbox_reactions USING btree (inbox_reply_id, author_id)
 index inbox_reactions CREATE UNIQUE INDEX inbox_reactions_pkey ON public.inbox_reactions USING btree (id)
 index inbox_replies CREATE INDEX inbox_replies_item_idx ON public.inbox_replies USING btree (inbox_item_id)
 index inbox_replies CREATE INDEX inbox_replies_remote_idx ON public.inbox_replies USING btree (remote_id)

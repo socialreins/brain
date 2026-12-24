@@ -31,7 +31,11 @@ const TABLES: [(&str, &str); 9] = [
     ("inbox_items", "social_account_id = $1"),
     ("inbox_replies", "inbox_item_id IN ITEMS"),
     ("inbox_notices", "item_id IN ITEMS"),
-    ("inbox_reactions", "inbox_item_id IN ITEMS"),
+    (
+        "inbox_reactions",
+        "inbox_item_id IN ITEMS OR inbox_reply_id IN \
+         (SELECT id FROM inbox_replies WHERE inbox_item_id IN ITEMS)",
+    ),
     ("ai_reply_examples", "inbox_item_id IN ITEMS"),
     ("ai_reply_suggestion_sets", "inbox_item_id IN ITEMS"),
     ("automation_runs", "inbox_item_id IN ITEMS"),

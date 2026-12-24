@@ -97,6 +97,75 @@ async fn a_reaction_is_kept_on_its_message_one_per_person_and_the_latest_wins() 
     assert_eq!(items, 1, "a reaction never makes an item");
 }
 
+/// A reply of ours on `item`, as a send stores it.
+async fn replied(e: &Env, item: uuid::Uuid, mid: &str) {
+    e.sql(&format!(
+        "INSERT INTO inbox_replies (id, inbox_item_id, kind, text, remote_id) \
+         VALUES ('{}', '{item}', 'dm', 'Here it is', '{mid}')",
+        uuid::Uuid::now_v7()
+    ))
+    .await;
+}
+
+#[tokio::test]
+#[serial]
+async fn a_reaction_to_our_reply_is_kept_on_the_reply() {
+    let mut e = env().await;
+    e.instagram().await;
+    let entry = e.account.external_id.clone();
+    let who = digits();
+    let item = e.item("dm", &who, "the guide?", 0).await;
+    let mid = format!("ours_{}", digits());
+    replied(&e, item.id, &mid).await;
+    let on_reply = || async {
+        let res = e.get(&format!("/v1/inbox-items/{}", item.id)).await;
+        assert_eq!(res.status_code(), 200, "{}", res.text());
+        let read = res.json::<Value>();
+        (
+            read["replies"][0]["reactions"].clone(),
+            read["reactions"].clone(),
+        )
+    };
+    assert_eq!(on_reply().await, (json!([]), json!([])));
+
+    let at = Utc::now().timestamp_millis();
+    for payload in [
+        reacted(&entry, &mid, &who, "love", "❤️", at),
+        reacted(&entry, &mid, &who, "laugh", "😂", at + 1_000),
+        // Late, and older than the one stored.
+        reacted(&entry, &mid, &who, "sad", "😢", at - 1_000),
+    ] {
+        assert_eq!(e.deliver(&payload).await.status_code(), 200);
+    }
+    let (reply, theirs) = on_reply().await;
+    assert_eq!(reply.as_array().unwrap().len(), 1, "{reply}");
+    assert_eq!(reply[0]["emoji"], "😂");
+    assert_eq!(reply[0]["name"], "Ada");
+    assert_eq!(theirs, json!([]), "it is not on the message they sent");
+
+    // The same person on both: each keeps its own.
+    let both = reacted(&entry, &item.remote_id, &who, "like", "👍", at + 2_000);
+    assert_eq!(e.deliver(&both).await.status_code(), 200);
+    let (reply, theirs) = on_reply().await;
+    assert_eq!(
+        (&reply[0]["emoji"], &theirs[0]["emoji"]),
+        (&json!("😂"), &json!("👍"))
+    );
+
+    // Another account's delivery that names the same message changes nothing.
+    let other = new_account(&e.state, &e.db, e.team, "instagram", &digits()).await;
+    let theft = unreacted(&other.external_id, &mid, &who, at + 3_000);
+    assert_eq!(e.deliver(&theft).await.status_code(), 200);
+    assert_eq!(on_reply().await.0.as_array().unwrap().len(), 1);
+
+    // A removal clears the reply's and leaves the message's.
+    let gone = unreacted(&entry, &mid, &who, at + 3_000);
+    assert_eq!(e.deliver(&gone).await.status_code(), 200);
+    let (reply, theirs) = on_reply().await;
+    assert_eq!(reply, json!([]));
+    assert_eq!(theirs.as_array().unwrap().len(), 1);
+}
+
 #[tokio::test]
 #[serial]
 async fn a_reaction_to_a_message_we_do_not_hold_is_ignored() {

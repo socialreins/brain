@@ -43,6 +43,14 @@ async fn the_same_account_connected_again_gets_its_history_back() {
     .await
     .assert_status(axum::http::StatusCode::CREATED);
     let contact = item.contact_id;
+    // Someone reacted to that reply.
+    e.sql(&format!(
+        "INSERT INTO inbox_reactions (id, team_id, inbox_reply_id, platform, author_id, emoji, \
+         reacted_at) SELECT gen_random_uuid(), '{}', id, 'facebook', 'fan', '\u{1f44d}', now() \
+         FROM inbox_replies WHERE inbox_item_id = '{}'",
+        e.team, item.id
+    ))
+    .await;
     disconnect(&e).await;
     assert_eq!(items(&e, e.account.id).await, 0);
     assert_eq!(
@@ -73,6 +81,14 @@ async fn the_same_account_connected_again_gets_its_history_back() {
         ))
         .await;
     assert_eq!(replies, 1);
+    let reactions = e
+        .count(&format!(
+            "SELECT count(*) AS n FROM inbox_reactions x JOIN inbox_replies r \
+             ON r.id = x.inbox_reply_id WHERE r.inbox_item_id = '{}'",
+            item.id
+        ))
+        .await;
+    assert_eq!(reactions, 1);
     if let Some(contact) = contact {
         let n = e
             .count(&format!(

@@ -470,27 +470,32 @@ pub(crate) async fn items_json(
         .await
         .map_err(db_err)?;
     let reactions = InboxReaction::query()
-        .filter(InboxReaction::inbox_item_id.is_in(rows.iter().map(|i| i.id).collect::<Vec<_>>()))
+        .filter(
+            InboxReaction::inbox_item_id.is_in(rows.iter().map(|i| i.id).collect::<Vec<_>>())
+                | InboxReaction::inbox_reply_id
+                    .is_in(replies.iter().map(|r| r.id).collect::<Vec<_>>()),
+        )
         .order_by(InboxReaction::reacted_at.asc())
         .order_by(InboxReaction::id.asc())
         .get()
         .await
         .map_err(|e| DbErr::Custom(e.to_string()))?;
+    // By the message or the reply they are on.
     let mut by_reaction: HashMap<Uuid, Vec<Reaction>> = HashMap::new();
     for r in reactions {
-        by_reaction
-            .entry(r.inbox_item_id)
-            .or_default()
-            .push(Reaction {
-                name: r.author_name,
-                handle: r.author_handle,
-                emoji: if r.emoji.is_empty() {
-                    r.reaction
-                } else {
-                    r.emoji
-                },
-                reacted_at: crate::models::chrono_of(r.reacted_at),
-            });
+        let Some(on) = r.inbox_item_id.or(r.inbox_reply_id) else {
+            continue;
+        };
+        by_reaction.entry(on).or_default().push(Reaction {
+            name: r.author_name,
+            handle: r.author_handle,
+            emoji: if r.emoji.is_empty() {
+                r.reaction
+            } else {
+                r.emoji
+            },
+            reacted_at: crate::models::chrono_of(r.reacted_at),
+        });
     }
     let mut by_item: HashMap<Uuid, Vec<Reply>> = HashMap::new();
     for r in replies {
@@ -506,6 +511,7 @@ pub(crate) async fn items_json(
             elsewhere: r.elsewhere,
             origin: r.origin,
             edit_ratio: r.edit_ratio,
+            reactions: by_reaction.remove(&r.id).unwrap_or_default(),
         });
     }
     // The reply queued or sending for each item, so a reloaded page keeps showing it.

@@ -448,9 +448,11 @@ cargo run -p socialreins-brain
   (`meta_inbox::moderate`; what was done is kept in `inbox_items.moderation`); a person's DM
   reply after 24 hours goes out with the HUMAN_AGENT tag only with `META_HUMAN_AGENT`.
   A reaction on a message (`message_reactions`, in `messaging` for Instagram and in `changes` for
-  a Page) is kept on the DM it names (`inbox_reactions`: one row per person and message, the
+  a Page) is kept on the DM or on our reply it names (`inbox_reactions`, `inbox_item_id` or
+  `inbox_reply_id`: one row per person and message, the
   latest wins, `author_name` from their contact or their newest item, a removal deletes it), and
-  the item read answers them as `reactions` (name, handle, emoji); a reaction to a message the
+  the item read answers them as `reactions` (name, handle, emoji), on the item and on each of its
+  `replies`; a reaction to a message the
   inbox does not hold makes no item, and Meta sends none on a comment.
   A read receipt (`message_reads`, in `messaging` for both objects and in `changes` for a Page)
   is when the person read the conversation: its `watermark` (or, on Instagram, the last message

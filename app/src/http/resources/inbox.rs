@@ -66,6 +66,8 @@ pub struct Reply {
     pub origin: Option<String>,
     /// For `ai` (0) and `ai_edited`: how much of the suggestion changed, 0 to 1.
     pub edit_ratio: Option<f32>,
+    /// Messenger, Instagram and Telegram: the reactions people put on it, one each, oldest first.
+    pub reactions: Vec<Reaction>,
 }
 
 /// The member an item is assigned to.

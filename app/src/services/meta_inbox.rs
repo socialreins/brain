@@ -538,8 +538,8 @@ fn reaction(container: &Value, entry_time: Option<i64>) -> Option<Reacted> {
 
 /// The reactions one delivery holds: `message_reactions` changes (the Page field) and `messaging`
 /// events that carry a `reaction` object instead of a message (Instagram, and Messenger's live
-/// shape). A reaction never makes an item of its own; it is recorded on the message already
-/// stored. The account's own reactions are left out, as Meta sends none of them.
+/// shape). A reaction never makes an item of its own; it is recorded on the message or reply
+/// already stored. The account's own reactions are left out, as Meta sends none of them.
 pub fn reactions(entry: &Value) -> Vec<Reacted> {
     let time = entry["time"].as_i64();
     let mut out = Vec::new();
@@ -687,59 +687,74 @@ pub async fn ingest(app: &AppState, payload: &Value, fresh: &mut Stored) -> Resu
     Ok(())
 }
 
-/// Records `r` on the message it names for `account`, one row per person and message: a new
-/// emoji replaces that person's last one, and a removal deletes it. A message the inbox does not
-/// hold is left alone (no item is made for a reaction), and an event older than what is stored
-/// changes nothing. The person's name and handle come from their contact, else from the newest
-/// item they sent this account, so a reader can say who reacted.
+/// Records `r` on what it names for `account`, a message of theirs or a reply of ours, one row per
+/// person and message: a new emoji replaces that person's last one, and a removal deletes it. A
+/// message the inbox does not hold is left alone (no item is made for a reaction), and an event
+/// older than what is stored changes nothing. The person's name and handle come from their contact,
+/// else from the newest item they sent this account, so a reader can say who reacted.
 pub(crate) async fn record_reaction(
     app: &AppState,
     account: &SocialAccount,
     r: &Reacted,
 ) -> Result<(), DbErr> {
-    if r.removed() {
+    // The network's id names either: a message holds it, or a reply, never both.
+    for (column, target, held) in [
+        ("inbox_item_id", "i", "inbox_items i"),
+        (
+            "inbox_reply_id",
+            "y",
+            "inbox_replies y JOIN inbox_items i ON i.id = y.inbox_item_id",
+        ),
+    ] {
+        if r.removed() {
+            let stmt = sql(
+                &format!(
+                    "DELETE FROM inbox_reactions got WHERE got.{column} IN \
+                     (SELECT {target}.id FROM {held} \
+                      WHERE i.social_account_id = $1 AND {target}.remote_id = $3) \
+                     AND got.author_id = $2 AND got.reacted_at <= $4"
+                ),
+                vec![
+                    account.id.into(),
+                    r.author_id.clone().into(),
+                    r.mid.clone().into(),
+                    r.at.into(),
+                ],
+            );
+            app.db.execute_raw(stmt).await?;
+            continue;
+        }
         let stmt = sql(
-            "DELETE FROM inbox_reactions got USING inbox_items i \
-             WHERE got.inbox_item_id = i.id AND got.author_id = $2 \
-             AND i.social_account_id = $1 AND i.remote_id = $3 AND got.reacted_at <= $4",
+            &format!(
+                "INSERT INTO inbox_reactions AS got (id, team_id, {column}, platform, author_id, \
+                 author_name, author_handle, reaction, emoji, reacted_at) \
+                 SELECT $1, i.team_id, {target}.id, i.platform, $2, \
+                 COALESCE(c.display_name, p.author_name), COALESCE(c.handle, p.author_handle), \
+                 $3, $4, $5 FROM {held} \
+                 LEFT JOIN contacts c ON c.team_id = i.team_id AND c.platform = i.platform \
+                   AND c.external_id = $2 \
+                 LEFT JOIN LATERAL (SELECT a.author_name, a.author_handle FROM inbox_items a \
+                   WHERE a.social_account_id = i.social_account_id AND a.author_id = $2 \
+                   ORDER BY a.received_at DESC LIMIT 1) p ON true \
+                 WHERE i.social_account_id = $6 AND {target}.remote_id = $7 LIMIT 1 \
+                 ON CONFLICT ({column}, author_id) DO UPDATE SET reaction = EXCLUDED.reaction, \
+                 emoji = EXCLUDED.emoji, reacted_at = EXCLUDED.reacted_at, \
+                 author_name = COALESCE(EXCLUDED.author_name, got.author_name), \
+                 author_handle = COALESCE(EXCLUDED.author_handle, got.author_handle) \
+                 WHERE got.reacted_at <= EXCLUDED.reacted_at"
+            ),
             vec![
-                account.id.into(),
+                Uuid::now_v7().into(),
                 r.author_id.clone().into(),
-                r.mid.clone().into(),
+                r.reaction.clone().unwrap_or_default().into(),
+                r.emoji.clone().unwrap_or_default().into(),
                 r.at.into(),
+                account.id.into(),
+                r.mid.clone().into(),
             ],
         );
         app.db.execute_raw(stmt).await?;
-        return Ok(());
     }
-    let stmt = sql(
-        "INSERT INTO inbox_reactions AS got (id, team_id, inbox_item_id, platform, author_id, \
-         author_name, author_handle, reaction, emoji, reacted_at) \
-         SELECT $1, i.team_id, i.id, i.platform, $2, COALESCE(c.display_name, p.author_name), \
-         COALESCE(c.handle, p.author_handle), $3, $4, $5 \
-         FROM inbox_items i \
-         LEFT JOIN contacts c ON c.team_id = i.team_id AND c.platform = i.platform \
-           AND c.external_id = $2 \
-         LEFT JOIN LATERAL (SELECT a.author_name, a.author_handle FROM inbox_items a \
-           WHERE a.social_account_id = i.social_account_id AND a.author_id = $2 \
-           ORDER BY a.received_at DESC LIMIT 1) p ON true \
-         WHERE i.social_account_id = $6 AND i.remote_id = $7 \
-         ON CONFLICT (inbox_item_id, author_id) DO UPDATE SET reaction = EXCLUDED.reaction, \
-         emoji = EXCLUDED.emoji, reacted_at = EXCLUDED.reacted_at, \
-         author_name = COALESCE(EXCLUDED.author_name, got.author_name), \
-         author_handle = COALESCE(EXCLUDED.author_handle, got.author_handle) \
-         WHERE got.reacted_at <= EXCLUDED.reacted_at",
-        vec![
-            Uuid::now_v7().into(),
-            r.author_id.clone().into(),
-            r.reaction.clone().unwrap_or_default().into(),
-            r.emoji.clone().unwrap_or_default().into(),
-            r.at.into(),
-            account.id.into(),
-            r.mid.clone().into(),
-        ],
-    );
-    app.db.execute_raw(stmt).await?;
     Ok(())
 }
 

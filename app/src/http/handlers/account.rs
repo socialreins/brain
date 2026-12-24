@@ -295,9 +295,9 @@ pub const TEAM_PARTS: &[Part] = &[
          suggestion_set_id, suggestion_index, edit_ratio", "remote_id",
         "inbox_item_id IN (SELECT id FROM inbox_items WHERE team_id = $1)"),
     part("inbox_reactions", "inbox_reactions",
-        "id, inbox_item_id, platform, author_name, author_handle, reaction, emoji, reacted_at",
-        "team_id, author_id",
-        "inbox_item_id IN (SELECT id FROM inbox_items WHERE team_id = $1)"),
+        "id, inbox_item_id, inbox_reply_id, platform, author_name, author_handle, reaction, \
+         emoji, reacted_at",
+        "team_id, author_id", TEAM),
     part("broadcasts", "broadcasts",
         "id, number, name, text, tag, platform, status, pause_reason, created_by, created_at, \
          started_at, resumed_at, finished_at", "team_id", TEAM),
@@ -377,7 +377,7 @@ reply where its text came from: typed by a person, an AI suggestion, an edited o
 automation), the AI reply suggestions shown for an item with the note given on Regenerate, \
 the team's and each set's own instructions and rules for AI replies, the lines learned from \
 the team's sent replies with the runs that wrote them, \
-reactions on their messages, \
+reactions on their messages and on our replies, \
 broadcasts, newsletters, media library, saved replies, testimonials, tasks, feeds and \
 posting queues. Contacts and \
 inbox text are the team's data, not only yours: they are in the export of an owner or admin and \

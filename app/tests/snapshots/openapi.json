@@ -30166,7 +30166,8 @@
           "kind",
           "text",
           "created_at",
-          "elsewhere"
+          "elsewhere",
+          "reactions"
         ],
         "properties": {
           "automation_id": {
@@ -30206,6 +30207,13 @@
               "null"
             ],
             "description": "Where the text came from, decided when it was sent: `manual` (a person's own words),\n`ai` (an AI suggestion sent unchanged), `ai_edited` (a suggestion changed before\nsending) or `automation`. `null` when it was not recorded: a reply sent before this was\nkept, one written on the network, a broadcast, or a person's reply while the team's AI\nlearning is off."
+          },
+          "reactions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Reaction"
+            },
+            "description": "Messenger, Instagram and Telegram: the reactions people put on it, one each, oldest first."
           },
           "remote_id": {
             "type": [
