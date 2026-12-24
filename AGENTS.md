@@ -532,6 +532,7 @@ cargo run -p socialreins-brain
 - `app/src/http/handlers/tasks.rs`: a team's to-do list (`tasks`): a title (trimmed, 1 to 200), optional
   notes, `open` or `done`, an assignee from the team (`422 invalid_assignee` for anyone else), an
   optional `due_at`, and the `inbox_item_id` and `post_id` it came from (both go null with their row).
+  A member who leaves the team or is removed is taken off its tasks, open and done.
   Any member reads, creates, edits and completes one; only its maker, an owner or an admin deletes it.
   `GET /v1/tasks` filters `status` (`open` by default, `done`, `all`), `assignee` (an id or `me`) and
   `due` (`overdue`, `today`, `week`, `none`, counted in the `tz` IANA zone, UTC without it), with

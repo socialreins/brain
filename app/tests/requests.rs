@@ -52439,6 +52439,67 @@ mod teams {
                     assert_eq!(res.json::<Value>()["assignee_id"], Value::Null);
                 }
 
+                /// `null` clears a field; a field left out keeps what it has.
+                #[tokio::test]
+                #[serial]
+                async fn null_clears_the_assignee_the_due_date_and_the_notes() {
+                    let (s, db) = on_mock(600).await;
+                    let (cookie, team, code) = owner(&s, &db).await;
+                    let (_, member_id) = joined(&s, &db, &team, "member").await;
+                    let res = make(
+                        &s,
+                        &cookie,
+                        &code,
+                        json!({"title": "Call back", "notes": "Ask Sam",
+                            "assignee_id": member_id, "due_at": "2026-12-12T22:59:59Z"}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let made = res.json::<Value>();
+                    let id = made["id"].as_str().unwrap().to_owned();
+                    let mut cleared: Vec<&str> = Vec::new();
+                    for field in ["assignee_id", "due_at", "notes"] {
+                        let mut change = json!({});
+                        change[field] = Value::Null;
+                        let res = patched(&s, &cookie, &code, &id, change).await;
+                        assert_eq!(res.status_code(), 200, "{}", res.text());
+                        cleared.push(field);
+                        let t = res.json::<Value>();
+                        for f in ["assignee_id", "due_at", "notes"] {
+                            if cleared.contains(&f) {
+                                assert_eq!(t[f], Value::Null, "{f} in {t}");
+                            } else {
+                                assert_eq!(t[f], made[f], "{f} in {t}");
+                            }
+                        }
+                    }
+                }
+
+                /// A member who is removed is taken off the team's tasks; the others keep theirs.
+                #[tokio::test]
+                #[serial]
+                async fn a_removed_member_is_taken_off_the_teams_tasks() {
+                    let (s, db) = on_mock(600).await;
+                    let (cookie, team, code) = owner(&s, &db).await;
+                    let (_, member_id) = joined(&s, &db, &team, "member").await;
+                    let (_, stays) = joined(&s, &db, &team, "member").await;
+                    for (title, who) in [("Theirs", member_id), ("Another's", stays)] {
+                        let body = json!({"title": title, "assignee_id": who});
+                        let res = make(&s, &cookie, &code, body).await;
+                        assert_eq!(res.status_code(), 201, "{}", res.text());
+                    }
+                    let path = format!("/v1/team/members/{member_id}");
+                    let res = call(&s, Method::DELETE, &path, &cookie, &code).await;
+                    assert_eq!(res.status_code(), 204, "{}", res.text());
+                    let tasks = listed(&s, &cookie, &code, "").await;
+                    let of = |title: &str| {
+                        let t = tasks.iter().find(|t| t["title"] == title).unwrap();
+                        t["assignee_id"].clone()
+                    };
+                    assert_eq!(of("Theirs"), Value::Null);
+                    assert_eq!(of("Another's"), stays.to_string());
+                }
+
                 #[tokio::test]
                 #[serial]
                 async fn completing_stamps_a_time_and_reopening_takes_it_away() {
