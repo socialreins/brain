@@ -1057,8 +1057,9 @@ profile is read once, an Instagram comment's link is the media permalink, and ne
 the team's automations. An Instagram message with `reply_to.story` is stored as a DM with
 `story_reply` set (and the story's `id` and `url`); it runs `story_reply` automations, not
 `dm_received` ones. Connecting (and reconnecting) a Page calls `POST {page}/subscribed_apps`
-with `subscribed_fields=feed,messages` (`pages_manage_metadata`); a refusal never fails the
-connect, it is logged and kept as `webhook_error` on the connection. Disconnecting the last
+with the fields of `WEBHOOK_FIELDS` (`pages_manage_metadata`); a refusal never fails the
+connect, it is logged and kept as `webhook_error` on the connection. When that list grows, the
+hourly read subscribes the Pages connected before again. Disconnecting the last
 account of a Page (in any team) unsubscribes it, best effort. Replies: a comment gets a public
 reply (`{comment}/comments` on Facebook, `{comment}/replies` on Instagram), a DM item a message
 from the Page (`{page}/messages`, `recipient.id`, `messaging_type=RESPONSE`, within 24 hours of

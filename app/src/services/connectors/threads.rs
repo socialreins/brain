@@ -276,7 +276,7 @@ impl Threads {
             return Err((refusal, false));
         }
         // A rate limit refused the call, so nothing was posted.
-        if rate_limited(status, &body) {
+        if super::graph_rate_limited(status, &body) {
             let msg = format!("{step}: {RATE_LIMITED}");
             return Err((failed(super::unsent(msg, true)), false));
         }
@@ -551,14 +551,6 @@ impl Threads {
 /// What a refused publish says of a rate limit; `threads_inbox::send` turns it into `RateLimited`.
 pub const RATE_LIMITED: &str = "Threads is rate limiting this account.";
 
-/// A refusal of a rate limit: HTTP 429, or the Graph codes for an app, a user or a call rate.
-fn rate_limited(status: reqwest::StatusCode, body: &Value) -> bool {
-    status.as_u16() == 429
-        || body["error"]["code"]
-            .as_i64()
-            .is_some_and(|c| matches!(c, 4 | 17 | 32 | 613) || (80000..80015).contains(&c))
-}
-
 impl Threads {
     /// One call for the inbox: the JSON answer, or what the refusal means to a person
     /// (`ThreadsReconnect` for a dead token, `ThreadsDenied` for a missing permission,
@@ -588,7 +580,7 @@ impl Threads {
         if status.is_success() {
             return Ok(body);
         }
-        if rate_limited(status, &body) {
+        if super::graph_rate_limited(status, &body) {
             return Err(InboxError::RateLimited);
         }
         if not_eligible(&body) {
@@ -850,16 +842,17 @@ mod tests {
     #[test]
     fn rate_limits_are_told_from_other_refusals() {
         let err = |c: i64| json!({"error": {"code": c}});
+        use crate::services::connectors::graph_rate_limited;
         let bad = reqwest::StatusCode::BAD_REQUEST;
-        for c in [4, 17, 32, 613, 80001] {
-            assert!(rate_limited(bad, &err(c)), "{c}");
+        for c in [4, 17, 32, 613, 80_000, 80_001, 80_014] {
+            assert!(graph_rate_limited(bad, &err(c)), "{c}");
         }
-        assert!(rate_limited(
+        assert!(graph_rate_limited(
             reqwest::StatusCode::TOO_MANY_REQUESTS,
             &Value::Null
         ));
-        for c in [10, 100, 190, 200] {
-            assert!(!rate_limited(bad, &err(c)), "{c}");
+        for c in [10, 100, 190, 200, 80_015] {
+            assert!(!graph_rate_limited(bad, &err(c)), "{c}");
         }
     }
 

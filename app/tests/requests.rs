@@ -28300,6 +28300,9 @@ mod teams {
                                     {"updated_time": ago(10), "messages": {"data": [
                                         {"id": "m_new", "message": "hello", "created_time": ago(10),
                                          "from": {"id": "777", "name": "Ada"}},
+                                        // The same word a minute before: a message of its own.
+                                        {"id": "m_new0", "message": "hello", "created_time": ago(11),
+                                         "from": {"id": "777", "name": "Ada"}},
                                         {"id": "m_ours", "message": "hi", "created_time": ago(9),
                                          "from": {"id": "101", "name": "Cafe"}},
                                         {"id": "m_stop", "message": "STOP", "created_time": ago(300),
@@ -30877,7 +30880,7 @@ mod teams {
                     let fb = account(&db, &team_id, "facebook", "101").await;
                     let ig = account(&db, &team_id, "instagram", "1784").await;
 
-                    assert_eq!(meta_inbox::backfill(&state, &fb, false).await.unwrap(), 7);
+                    assert_eq!(meta_inbox::backfill(&state, &fb, false).await.unwrap(), 8);
                     assert_eq!(meta_inbox::backfill(&state, &fb, false).await.unwrap(), 0);
                     assert_eq!(meta_inbox::backfill(&state, &ig, false).await.unwrap(), 5);
                     let items = stored(&db, &team_id).await;
@@ -30900,6 +30903,7 @@ mod teams {
                             "ig9",
                             "ig_m1",
                             "m_new",
+                            "m_new0",
                             "m_start",
                             "m_stop",
                             "m_stop2",
@@ -31242,6 +31246,37 @@ mod teams {
                     app::jobs::expiry::flag_reconnect(&db, fb.id).await;
                     meta_inbox::tick(&state).await.unwrap();
                     assert_eq!(reads().await, 1, "only the account that needs no reconnect");
+
+                    // The connect subscribed the Page to every field, so no read did it again.
+                    let subscribed = || {
+                        let calls = calls_since(0).into_iter();
+                        calls
+                            .filter(|(path, _)| path == "101/subscribed_apps")
+                            .count()
+                    };
+                    let before = subscribed();
+                    age(61).await;
+                    meta_inbox::tick(&state).await.unwrap();
+                    assert_eq!(subscribed(), before);
+                    // Connected with an older list: the next read subscribes the Page again, once,
+                    // and every account of that Page knows.
+                    db.execute_unprepared(
+                        "UPDATE social_accounts SET meta = meta \
+                         || '{\"webhook_fields\": \"feed,messages\", \"webhook_error\": \"no\"}'",
+                    )
+                    .await
+                    .unwrap();
+                    for _ in 0..2 {
+                        age(61).await;
+                        meta_inbox::tick(&state).await.unwrap();
+                        assert_eq!(subscribed(), before + 1);
+                    }
+                    for (provider, id) in [("facebook", "101"), ("instagram", "1784")] {
+                        let meta = account(&db, &team_id, provider, id).await.meta;
+                        let fields = meta["webhook_fields"].as_str().unwrap();
+                        assert!(fields.ends_with(",messaging_postbacks"), "{meta}");
+                        assert!(meta.get("webhook_error").is_none(), "{meta}");
+                    }
                 }
 
                 #[tokio::test]
@@ -31408,7 +31443,8 @@ mod teams {
                     assert_eq!(subscribed.len(), 1);
                     assert_eq!(
                         subscribed[0].1["subscribed_fields"],
-                        "feed,messages,message_echoes,message_reactions,message_reads"
+                        "feed,messages,message_echoes,message_reactions,message_reads,\
+                         messaging_postbacks"
                     );
                     let accounts = list(&s, &cookie).await;
                     assert!(accounts.iter().all(|a| a.get("webhook_error").is_none()));
@@ -31861,13 +31897,32 @@ mod teams {
                     let shown = listed.iter().find(|i| i["remote_id"] == "m_click").unwrap();
                     assert_eq!(shown["button_payload"], "pricing");
 
+                    // The same button under a message that also holds a link: Meta sends its click
+                    // as a postback, which runs the same automation.
+                    let before = calls_since(0).len();
+                    let mut postback = ahead(page_message("101", "unused", "777", ""));
+                    let event = &mut postback["entry"][0]["messaging"][0];
+                    event["message"] = Value::Null;
+                    event["postback"] =
+                        json!({"mid": "m_post", "title": "Pricing", "payload": "pricing"});
+                    assert_eq!(deliver(&s, &postback).await.status_code(), 200);
+                    // A repeated delivery is the same click.
+                    assert_eq!(deliver(&s, &postback).await.status_code(), 200);
+                    let got = until(|| async {
+                        Some(runs_of(&s, &cookie, &pricing).await).filter(|r| settled(r, 2))
+                    })
+                    .await;
+                    assert!(got.iter().all(|r| r["status"] == "sent"), "{got:?}");
+                    assert_eq!(messages(before).len(), 1);
+                    assert_eq!(runs_of(&s, &cookie, &any_dm).await.len(), 1);
+
                     // A click on a button no automation names runs nothing.
                     let mut other = ahead(page_message("101", "m_click2", "777", "Talk to us"));
                     other["entry"][0]["messaging"][0]["message"]["quick_reply"] =
                         json!({"payload": "human"});
                     assert_eq!(deliver(&s, &other).await.status_code(), 200);
                     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                    assert_eq!(runs_of(&s, &cookie, &pricing).await.len(), 1);
+                    assert_eq!(runs_of(&s, &cookie, &pricing).await.len(), 2);
                     assert_eq!(runs_of(&s, &cookie, &any_dm).await.len(), 1);
 
                     // Instagram: the same quick replies, through the linked Page.

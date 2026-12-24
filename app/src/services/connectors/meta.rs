@@ -28,11 +28,12 @@ business_management,instagram_basic,instagram_content_publish,instagram_manage_c
 pages_manage_metadata,pages_messaging,pages_manage_engagement,pages_read_user_content,\
 instagram_manage_comments,instagram_manage_messages,instagram_manage_engagement";
 /// What a Page subscribes to. Instagram messages and comments, a reaction on a message
-/// (`message_reactions`) and a read receipt (`message_reads`) come through the same Page
-/// subscription (the app's Instagram webhooks need no field of their own here). A Page
-/// subscribed before `message_reads` was added keeps working without it: it simply never sends
-/// a read event until the account is connected again.
-const WEBHOOK_FIELDS: &str = "feed,messages,message_echoes,message_reactions,message_reads";
+/// (`message_reactions`), a read receipt (`message_reads`) and a click on a button under a message
+/// (`messaging_postbacks`) come through the same Page subscription; the app's own webhooks (Page
+/// and Instagram, in Meta's dashboard) must have the fields on too. A Page subscribed with an
+/// older list is subscribed again by the hourly read (`meta_inbox::resubscribe`).
+pub const WEBHOOK_FIELDS: &str =
+    "feed,messages,message_echoes,message_reactions,message_reads,messaging_postbacks";
 const PAGE_FIELDS: &str =
     "id,name,access_token,picture,instagram_business_account{id,username,profile_picture_url}";
 /// Pages read per call, and calls at most: 1000 Pages.
@@ -154,9 +155,8 @@ fn post_error(refused: Refused, step: &str) -> PostError {
             dead_or_denied(&body).unwrap_or(PostError::Reconnect)
         }
         Refused::Graph(status, body) => {
-            // A throttle (codes 4, 17, 32 and 613, or a `429`) refused the call outright.
-            let code = body["error"]["code"].as_i64();
-            let throttled = status.as_u16() == 429 || matches!(code, Some(4 | 17 | 32 | 613));
+            // A throttle refused the call outright.
+            let throttled = super::graph_rate_limited(status, &body);
             failed(super::answered(
                 format!("{step}: {}", reason(&body, status)),
                 step,
@@ -188,13 +188,10 @@ pub enum Uncounted {
     Failed(PostError),
 }
 
-/// A `4xx` that is about what was asked, not about the token, a permission or a rate limit
-/// (codes 4, 17, 32 and 613, or a `429`).
+/// A `4xx` that is about what was asked, not about the token, a permission or a rate limit.
 pub(super) fn about_the_request(status: reqwest::StatusCode, body: &Value) -> bool {
-    let limited = matches!(body["error"]["code"].as_i64(), Some(4 | 17 | 32 | 613));
     status.is_client_error()
-        && status != reqwest::StatusCode::TOO_MANY_REQUESTS
-        && !limited
+        && !super::graph_rate_limited(status, body)
         && dead_or_denied(body).is_none()
 }
 
@@ -236,7 +233,7 @@ fn inbox_error(refused: Refused) -> InboxError {
         _ if missing(status, &body) => InboxError::Invalid("not_found"),
         // Outside the 24 hour messaging window.
         (_, Some(2_018_278 | 2_534_022)) => InboxError::Invalid("outside_window"),
-        (Some(4 | 17 | 32 | 613), _) => InboxError::RateLimited,
+        _ if super::graph_rate_limited(status, &body) => InboxError::RateLimited,
         // "No matching user", "This person isn't available right now".
         (Some(551), _) | (_, Some(2_018_001)) => InboxError::Invalid("dm_unavailable"),
         // Only a bad token asks for a reconnect here: codes 10 and 200 to 299 are also how Meta
@@ -989,7 +986,7 @@ impl Meta {
         ))
     }
 
-    /// Subscribes Page `page` to the app's webhooks (`feed` and `messages`), so its comments and
+    /// Subscribes Page `page` to the app's webhooks (`WEBHOOK_FIELDS`), so its comments and
     /// messages, and its linked Instagram account's, reach `POST /webhooks/meta`. Needs
     /// `pages_manage_metadata`.
     pub async fn subscribe_page(&self, page: &str, token: &str) -> Result<(), PostError> {

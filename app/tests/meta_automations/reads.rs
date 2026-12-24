@@ -130,3 +130,35 @@ async fn an_instagram_read_names_the_message_it_read() {
     let got = read_at(&e, item.id).await.expect("the person read it");
     assert_eq!(got.timestamp_millis(), item.received_at.as_millisecond());
 }
+
+#[tokio::test]
+#[serial]
+async fn an_instagram_read_of_our_reply_or_of_a_message_not_held_counts_too() {
+    let mut e = env().await;
+    e.instagram().await;
+    let entry = e.account.external_id.clone();
+    let who = digits();
+    let item = e.item("dm", &who, "is this fresh?", 0).await;
+    let replied = item.received_at.as_millisecond() + 60_000;
+    e.sql(&format!(
+        "INSERT INTO inbox_replies (id, inbox_item_id, kind, text, remote_id, created_at) VALUES \
+         ('{}', '{}', 'dm', 'yes', 'mid.ours{who}', to_timestamp({replied} / 1000.0))",
+        uuid::Uuid::now_v7(),
+        item.id
+    ))
+    .await;
+
+    // The reply they opened is ours: they read up to it.
+    let later = replied + 60_000;
+    let ours = format!("mid.ours{who}");
+    let res = e.deliver(&read_to(&entry, &who, &ours, later)).await;
+    assert_eq!(res.status_code(), 200, "{}", res.text());
+    let got = read_at(&e, item.id).await.expect("the person read it");
+    assert_eq!(got.timestamp_millis(), replied);
+
+    // A message the inbox does not hold: they read the conversation when the event was made.
+    let res = e.deliver(&read_to(&entry, &who, "mid.none", later)).await;
+    assert_eq!(res.status_code(), 200);
+    let got = read_at(&e, item.id).await.unwrap();
+    assert_eq!(got.timestamp_millis(), later);
+}

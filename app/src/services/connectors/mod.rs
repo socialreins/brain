@@ -297,6 +297,16 @@ pub fn before_post(e: bluesky::PostError) -> bluesky::PostError {
     }
 }
 
+/// Whether a Graph answer (Facebook, Instagram, Threads) is a rate limit: a `429`, the codes of an
+/// app, a user or a call rate (4, 17, 32, 613), or those of a product's own limit (80000 to 80014).
+pub fn graph_rate_limited(status: reqwest::StatusCode, body: &serde_json::Value) -> bool {
+    status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || matches!(
+            body["error"]["code"].as_i64(),
+            Some(4 | 17 | 32 | 613 | 80_000..=80_014)
+        )
+}
+
 /// Steps that only prepare a post: the platform holds no post while one runs. A connector never
 /// names the call that creates the post, or one after it, by any of these unless it takes the
 /// mark off again (`maybe_sent`).

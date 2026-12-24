@@ -6,7 +6,8 @@
 //! and runs automations on new items. An Instagram reply to a story (`message.reply_to.story`)
 //! is a `dm` with `story_reply` set: it runs `story_reply` automations, not `dm_received` ones.
 //! A click on a quick reply button (`message.quick_reply.payload`) is a `dm` with
-//! `button_payload` set: it runs `button_clicked` automations, not `dm_received` ones either.
+//! `button_payload` set: it runs `button_clicked` automations, not `dm_received` ones either. So
+//! is a click on a button of a message that also holds a link (`postback`).
 //! Replies and DMs go out through `send`, once, never retried.
 //!
 //! The webhook is the only live source, so a delivery Meta never made (an outage of ours, or an
@@ -39,7 +40,7 @@ use crate::services::automations;
 
 use crate::services::connectors::{
     bluesky::{Author, InboxError},
-    meta::{Moderate, To},
+    meta::{Moderate, To, WEBHOOK_FIELDS},
 };
 
 use crate::services::inbox::{self, Attachment, Button, Fresh, Via};
@@ -337,6 +338,45 @@ fn instagram_comment(v: &Value, entry_time: Option<i64>) -> Option<Fresh> {
     })
 }
 
+/// The payload a clicked button was sent with, cut to what we store; `None` when it had none.
+fn payload(click: &Value) -> Option<String> {
+    let p = click["payload"].as_str().filter(|p| !p.is_empty())?;
+    Some(p.chars().take(MAX_PAYLOAD_CHARS).collect())
+}
+
+/// A click on a button under a message (`postback`: how Meta sends buttons that come with a link,
+/// and a Page's own menu), as a DM that says the button's title. The button stays, so one person
+/// may click it again: the time is part of the id, and a repeated delivery carries the same one.
+fn postback(m: &Value, entry_time: Option<i64>) -> Option<Fresh> {
+    let click = &m["postback"];
+    if !click.is_object() {
+        return None;
+    }
+    let sender = sid(&m["sender"]["id"])?;
+    let button_payload = payload(click);
+    let text = sid(&click["title"]).or_else(|| button_payload.clone())?;
+    let at = at(entry_time, m["timestamp"].as_i64());
+    let of = sid(&click["mid"]).unwrap_or_else(|| format!("postback:{sender}"));
+    Some(Fresh {
+        story: None,
+        button_payload,
+        kind: "dm",
+        remote_id: format!("{of}:{}", at.timestamp_millis()),
+        remote_cid: None,
+        parent: None,
+        root: (None, None),
+        convo_id: Some(sender.clone()),
+        author: Author {
+            did: sender,
+            ..Author::default()
+        },
+        text,
+        at,
+        permalink: None,
+        attachments: Vec::new(),
+    })
+}
+
 /// A message someone sent the Page or the Instagram account. Echoes (what the account itself
 /// sent), deletions, and events that are not messages (reads, deliveries, reactions) give `None`.
 fn message(m: &Value, entry_time: Option<i64>) -> Option<Fresh> {
@@ -346,17 +386,16 @@ fn message(m: &Value, entry_time: Option<i64>) -> Option<Fresh> {
     }
     let (mid, sender) = (sid(&msg["mid"])?, sid(&m["sender"]["id"])?);
     let attachments = message_attachments(msg);
-    // A file we cannot show (no https link, an unknown type) still says something came.
-    let text = message_body(msg, msg["text"].as_str())?;
+    // A file we cannot show (no https link, an unknown type) still says something came, and so
+    // does a message of a kind Meta does not pass on (`is_unsupported`, with nothing else in it).
+    let text = message_body(msg, msg["text"].as_str())
+        .or_else(|| (msg["is_unsupported"] == true).then(|| inbox::ATTACHMENT_ONLY.to_owned()))?;
     let story = &msg["reply_to"]["story"];
     let story = story
         .is_object()
         .then(|| (sid(&story["id"]), sid(&story["url"])));
     // A click on a quick reply: the payload the button was sent with, cut to what we store.
-    let button_payload = msg["quick_reply"]["payload"]
-        .as_str()
-        .filter(|p| !p.is_empty())
-        .map(|p| p.chars().take(MAX_PAYLOAD_CHARS).collect());
+    let button_payload = payload(&msg["quick_reply"]);
     Some(Fresh {
         story,
         button_payload,
@@ -389,11 +428,13 @@ pub fn events(object: &str, entry: &Value) -> Vec<Fresh> {
             ("instagram", Some("comments")) => instagram_comment(v, time),
             // The dashboard's test event comes this way; live ones come as `messaging`.
             ("instagram", Some("messages")) => message(v, time),
+            (_, Some("messaging_postbacks")) => postback(v, time),
             _ => None,
         });
     }
     for m in entry["messaging"].as_array().into_iter().flatten() {
         out.extend(message(m, time));
+        out.extend(postback(m, time));
     }
     let me = sid(&entry["id"]).unwrap_or_default();
     out.retain(|f| f.author.did != me);
@@ -525,6 +566,8 @@ pub struct Read {
     pub at: Option<DateTime<FixedOffset>>,
     /// The last message read, when Meta named it instead.
     pub mid: Option<String>,
+    /// When the event itself was made.
+    pub sent: Option<DateTime<FixedOffset>>,
 }
 
 /// One read event, from a `messaging` entry (both objects) or a `message_reads` change of a Page.
@@ -547,6 +590,10 @@ fn read(container: &Value) -> Option<Read> {
         author_id: sid(&container["sender"]["id"])?,
         at: watermark,
         mid,
+        sent: container["timestamp"]
+            .as_i64()
+            .and_then(DateTime::from_timestamp_millis)
+            .map(|t| t.fixed_offset()),
     })
 }
 
@@ -704,17 +751,23 @@ async fn record_read(app: &AppState, account: &SocialAccount, r: &Read) -> Resul
     let at = match (r.at, r.mid.as_deref()) {
         (Some(at), _) => at,
         (None, Some(mid)) => {
-            // Instagram names the last message read instead of a time.
-            let named = InboxItem::query()
-                .filter(InboxItem::social_account_id.eq(account.id))
-                .filter(InboxItem::kind.eq("dm"))
-                .filter(InboxItem::author_id.eq(r.author_id.clone()))
-                .filter(InboxItem::remote_id.eq(mid))
-                .first()
-                .await
-                .map_err(crate::models::db_err)?;
+            // Instagram names the last message read instead of a time: one of theirs, or (most
+            // often) the reply of ours they just opened. One the inbox does not hold still says
+            // they read the conversation, when the event was made.
+            let stmt = sql(
+                "SELECT received_at AS at FROM inbox_items WHERE social_account_id = $1 \
+                 AND kind = 'dm' AND author_id = $2 AND remote_id = $3 \
+                 UNION ALL SELECT r.created_at FROM inbox_replies r \
+                 JOIN inbox_items i ON i.id = r.inbox_item_id WHERE i.social_account_id = $1 \
+                 AND i.kind = 'dm' AND i.author_id = $2 AND r.remote_id = $3 LIMIT 1",
+                vec![account.id.into(), r.author_id.clone().into(), mid.into()],
+            );
+            let named = match app.db.query_one_raw(stmt).await? {
+                Some(row) => Some(row.try_get::<DateTime<FixedOffset>>("", "at")?),
+                None => r.sent,
+            };
             match named {
-                Some(item) => crate::models::chrono_of(item.received_at),
+                Some(at) => at,
                 None => return Ok(()),
             }
         }
@@ -1727,8 +1780,15 @@ pub async fn backfill(
     items.sort_by_key(|f| f.at);
     let mut added = 0;
     let old = Utc::now() - Duration::hours(AUTOMATE_WITHIN_HOURS);
+    let listed: Vec<String> = items
+        .iter()
+        .filter(|f| f.kind == "dm")
+        .map(|f| f.remote_id.clone())
+        .collect();
     for event in items {
-        if is_ours(app, account, &event).await? || near_duplicate(app, account, &event).await? {
+        if is_ours(app, account, &event).await?
+            || near_duplicate(app, account, &event, &listed).await?
+        {
             continue;
         }
         // Older than the connection (nothing could have reached it), or answered by a person.
@@ -1974,11 +2034,13 @@ fn addressed<'a>(text: &str, names: impl Iterator<Item = &'a str>, at: bool) -> 
 
 /// Whether a DM with this text from this author is already stored within two minutes of it,
 /// under another id (a message's id in a conversation listing is not guaranteed to be its
-/// webhook `mid`).
+/// webhook `mid`). One stored under an id that is in `listed`, the DMs this read found, is another
+/// message of that person who wrote the same twice.
 async fn near_duplicate(
     app: &AppState,
     account: &SocialAccount,
     event: &Fresh,
+    listed: &[String],
 ) -> Result<bool, DbErr> {
     if event.kind != "dm" {
         return Ok(false);
@@ -1986,12 +2048,13 @@ async fn near_duplicate(
     let stmt = sql(
         "SELECT EXISTS (SELECT 1 FROM inbox_items WHERE social_account_id = $1 AND kind = 'dm' \
          AND author_id = $2 AND text = $3 AND received_at BETWEEN $4 - interval '2 minutes' \
-         AND $4 + interval '2 minutes') AS ok",
+         AND $4 + interval '2 minutes' AND remote_id <> ALL($5)) AS ok",
         vec![
             account.id.into(),
             event.author.did.clone().into(),
             inbox::clip(&event.text).into(),
             event.at.into(),
+            listed.to_vec().into(),
         ],
     );
     match app.db.query_one_raw(stmt).await? {
@@ -2140,6 +2203,9 @@ async fn round(app: &AppState) -> Result<usize, DbErr> {
                 Ok(None) => return,
                 Err(e) => return tracing::error!(error = %e, account = %id, "meta backfill failed"),
             };
+            if let Err(e) = resubscribe(&app, &account).await {
+                tracing::error!(error = %e, account = %id, "meta resubscribe failed");
+            }
             match backfill(&app, &account, first).await {
                 Ok(0) => {}
                 Ok(n) => tracing::info!(account = %id, items = n, "meta backfill stored items"),
@@ -2151,6 +2217,43 @@ async fn round(app: &AppState) -> Result<usize, DbErr> {
         let _ = r.await;
     }
     Ok(claimed)
+}
+
+/// How long the hourly read waits for a Page to be subscribed again.
+const RESUBSCRIBE_WAIT: Wait = Wait::from_secs(10);
+
+/// Subscribes the account's Page to the app's webhooks again when it was last subscribed to
+/// another list of fields (`WEBHOOK_FIELDS` grew since it was connected) or never was, so nobody
+/// has to connect again. What it is subscribed to is kept on every account of that Page
+/// (`meta.webhook_fields`), and a `webhook_error` of the connect goes. A refusal changes nothing
+/// and is tried again at the next read.
+async fn resubscribe(app: &AppState, account: &SocialAccount) -> Result<(), DbErr> {
+    if account.meta["webhook_fields"].as_str() == Some(WEBHOOK_FIELDS) {
+        return Ok(());
+    }
+    let page = match account.provider.as_str() {
+        "facebook" => account.external_id.as_str(),
+        _ => account.meta["page_id"].as_str().unwrap_or_default(),
+    };
+    let Some(token) = inbox::secret(app, account).filter(|_| !page.is_empty()) else {
+        return Ok(());
+    };
+    let call = app.connectors.meta.subscribe_page(page, &token);
+    if !matches!(
+        tokio::time::timeout(RESUBSCRIBE_WAIT, call).await,
+        Ok(Ok(()))
+    ) {
+        tracing::info!(account = %account.id, "meta page not subscribed again");
+        return Ok(());
+    }
+    let stmt = sql(
+        "UPDATE social_accounts SET meta = (meta - 'webhook_error') \
+         || jsonb_build_object('webhook_fields', $2::text) \
+         WHERE (provider = 'facebook' AND external_id = $1) \
+         OR (provider = 'instagram' AND meta->>'page_id' = $1)",
+        vec![page.into(), WEBHOOK_FIELDS.into()],
+    );
+    app.db.execute_raw(stmt).await.map(|_| ())
 }
 
 /// Whether `mark_seen` was refused for this account today for a permission it does not hold, so
@@ -2550,6 +2653,60 @@ mod tests {
         assert_eq!(got[1].at.timestamp(), 1_700_000_200);
         assert_eq!(got[2].text, "[attachment]");
         assert!(got.iter().all(|f| f.story.is_none()));
+    }
+
+    #[test]
+    fn a_click_on_a_template_button_is_a_dm_with_its_payload() {
+        let click = |at: i64, postback: Value| {
+            json!({"sender": {"id": "777"}, "recipient": {"id": "101"}, "timestamp": at,
+                "postback": postback})
+        };
+        let chat = json!({"mid": "m9", "title": "Chat", "payload": "chat"});
+        let entry = json!({"id": "101", "time": 1_700_000_000, "messaging": [
+            click(1_700_000_200_000, chat.clone()),
+            // The button stays under the message: a second click is another one.
+            click(1_700_000_300_000, chat.clone()),
+            click(1_700_000_400_000, json!({"title": "Talk to us"})),
+            click(1_700_000_500_000, json!({})),
+            {"sender": {"id": "101"}, "recipient": {"id": "777"}, "postback": chat}]});
+        for object in ["page", "instagram"] {
+            let got = events(object, &entry);
+            let ids: Vec<_> = got.iter().map(|f| f.remote_id.as_str()).collect();
+            assert_eq!(
+                ids,
+                [
+                    "m9:1700000200000",
+                    "m9:1700000300000",
+                    "postback:777:1700000400000"
+                ]
+            );
+            assert_eq!(got[0].kind, "dm");
+            assert_eq!(got[0].text, "Chat");
+            assert_eq!(got[0].button_payload.as_deref(), Some("chat"));
+            assert_eq!(got[0].convo_id.as_deref(), Some("777"));
+            assert_eq!(got[0].at.timestamp(), 1_700_000_200);
+            assert_eq!(got[2].button_payload, None);
+        }
+        let change = json!({"id": "1784", "time": 1_700_000_000, "changes": [
+            {"field": "messaging_postbacks", "value": click(1_700_000_200_000,
+                json!({"mid": "m9", "title": "Chat", "payload": "chat"}))}]});
+        assert_eq!(events("instagram", &change).len(), 1);
+    }
+
+    #[test]
+    fn a_message_meta_does_not_pass_on_still_says_something_came() {
+        let entry = json!({"id": "1784", "time": 1_700_000_000, "messaging": [
+            {"sender": {"id": "555"}, "recipient": {"id": "1784"},
+             "message": {"mid": "u1", "is_unsupported": true}},
+            {"sender": {"id": "555"}, "recipient": {"id": "1784"},
+             "message": {"mid": "u2", "is_unsupported": true, "text": "hi"}},
+            {"sender": {"id": "555"}, "recipient": {"id": "1784"}, "message": {"mid": "u3"}}]});
+        let got = events("instagram", &entry);
+        let said: Vec<_> = got
+            .iter()
+            .map(|f| (f.remote_id.as_str(), f.text.as_str()))
+            .collect();
+        assert_eq!(said, [("u1", inbox::ATTACHMENT_ONLY), ("u2", "hi")]);
     }
 
     #[test]

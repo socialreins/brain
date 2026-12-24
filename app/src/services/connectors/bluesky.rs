@@ -1516,9 +1516,14 @@ impl Bluesky {
                 InboxError::Unreachable
             })?;
             let status = res.status();
-            let answer: Value = json_capped(res, MAX_LIST_BODY, method)
-                .await
-                .unwrap_or_default();
+            let read = json_capped::<Value>(res, MAX_LIST_BODY, method).await;
+            // A read whose answer broke off (or was no JSON) is no answer: taken for an empty list
+            // it would move the caller's mark past what was never seen. A write went through, and
+            // some answer with no body at all.
+            if read.is_err() && status == StatusCode::OK && body.is_none() {
+                return Err(InboxError::Unreachable);
+            }
+            let answer = read.unwrap_or_default();
             let code = xrpc_code(&answer, status);
             let expired = status == StatusCode::UNAUTHORIZED
                 || (status == StatusCode::BAD_REQUEST
@@ -2356,6 +2361,49 @@ mod tests {
         while_down(in_trouble().await).await;
     }
 
+    /// Puts an open session of `c` in `b`.
+    fn sign_in(b: &Bluesky, c: &Creds<'_>) {
+        let live = Live {
+            pds: c.pds.to_owned(),
+            jwt: "j".into(),
+            exp: now_secs() + 3600,
+            privileged: true,
+        };
+        let key = format!("{}:{}", c.did, socialreins_core::token::hash(c.password));
+        b.sessions.lock().unwrap().insert(key, live);
+    }
+
+    #[tokio::test]
+    async fn a_read_that_breaks_off_is_no_answer_and_a_write_with_no_body_went_through() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let router = axum::Router::new().fallback(|method: axum::http::Method| async move {
+            if method == axum::http::Method::GET {
+                "{\"notifications\": [{"
+            } else {
+                ""
+            }
+        });
+        crate::http::task::spawn(async move { axum::serve(listener, router).await });
+        let mut b = Bluesky::new(&base, &base).unwrap();
+        b.allow_insecure_pds = true;
+        let c = Creds {
+            pds: &base,
+            did: "did:plc:a",
+            password: "p",
+        };
+        sign_in(&b, &c);
+        let read = b
+            .xrpc(&c, "app.bsky.notification.listNotifications", &[], None)
+            .await;
+        assert!(matches!(read, Err(InboxError::Unreachable)));
+        let body = serde_json::json!({});
+        let wrote = b
+            .xrpc(&c, "app.bsky.graph.muteActor", &[], Some(&body))
+            .await;
+        assert!(wrote.is_ok());
+    }
+
     async fn while_down(down: String) {
         use crate::services::connectors::tests::again;
         let mut b = Bluesky::new(&down, &down).unwrap();
@@ -2369,14 +2417,7 @@ mod tests {
         let e = b.publish_post(&c, "hi", &[], None).await;
         assert!(again(e.unwrap_err()), "login");
         // Signed in: the upload is the first call, and with no media the post is.
-        let live = Live {
-            pds: down.clone(),
-            jwt: "j".into(),
-            exp: now_secs() + 3600,
-            privileged: false,
-        };
-        let key = format!("{}:{}", c.did, socialreins_core::token::hash(c.password));
-        b.sessions.lock().unwrap().insert(key, live);
+        sign_in(&b, &c);
         let file = Blob::Held(vec![1u8; 16].into());
         for kind in ["image/png", "video/mp4"] {
             let e = b.publish_post(&c, "hi", &[(&file, kind, "")], None).await;

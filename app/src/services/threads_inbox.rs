@@ -714,7 +714,10 @@ pub fn users_in(body: &Value) -> Vec<String> {
     let mut take = |v: &Value| out.extend(id(v));
     let mut walk = |notice: &Value| {
         take(&notice["target_id"]);
-        for v in notice["values"].as_array().into_iter().flatten() {
+        // Meta's docs show `values` both as a list and as one object.
+        let values = &notice["values"];
+        let one = values.is_object().then_some(values);
+        for v in values.as_array().into_iter().flatten().chain(one) {
             take(&v["value"]["root_post"]["owner_id"]);
         }
     };
@@ -979,6 +982,9 @@ mod tests {
         let reply = json!({"target_id": "555", "values": [{"field": "replies",
             "value": {"id": "9", "root_post": {"id": "1", "owner_id": "42"}}}]});
         assert_eq!(users_in(&reply), ["42", "555"]);
+        let single = json!({"target_id": "555", "values": {"field": "replies",
+            "value": {"id": "9", "root_post": {"id": "1", "owner_id": "42"}}}});
+        assert_eq!(users_in(&single), ["42", "555"]);
         let mention =
             json!({"target_id": "42", "values": [{"field": "mentions", "value": {"id": "3"}}]});
         assert_eq!(users_in(&mention), ["42"]);

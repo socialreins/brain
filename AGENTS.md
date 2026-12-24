@@ -456,9 +456,11 @@ cargo run -p socialreins-brain
   is when the person read the conversation: its `watermark` (or, on Instagram, the last message
   it names) is kept on the conversation's DM items as `inbox_items.read_by_them_at`, moving
   forward only, and the item read answers it as `read_by_them_at`. A read for a conversation the
-  inbox does not hold makes no item. Meta only sends reads to a Page subscribed to
-  `message_reads`, so an account connected before that field was added shows nothing until it is
-  connected again, and one without it works exactly as before.
+  inbox does not hold makes no item. Meta only sends an event to a Page
+  subscribed to its field (`WEBHOOK_FIELDS`); an account connected before a field was added is
+  subscribed again by its next hourly read (`meta_inbox::resubscribe`).
+  A click on a button of a message that also holds a link comes as `messaging_postbacks`, not as a
+  quick reply, and is kept the same way: a `dm` with `button_payload`.
 - `app/src/services/linkedin_inbox.rs`: LinkedIn comments for a person to answer, all behind `capability` (off until
   `LINKEDIN_COMMUNITY_API=true`, the account is a Page with `meta.organization` and its token holds
   `r_organization_social_feed` and `w_organization_social_feed` in `meta.scopes`, which connect records from

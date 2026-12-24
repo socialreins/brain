@@ -32,7 +32,7 @@ use crate::http::resources::meta::{Choice, Choices};
 use crate::http::resources::waitlist::Error;
 use crate::services::connectors::{
     bluesky::PostError,
-    meta::{IgAccount, Meta, Page},
+    meta::{IgAccount, Meta, Page, WEBHOOK_FIELDS},
 };
 use crate::services::oauth::{self, Callback};
 use crate::{models::SocialAccount, state::AppState};
@@ -184,8 +184,10 @@ async fn save(
             serde_json::json!({ "page_id": page.id }),
         ),
     };
-    if let Some(why) = webhook_error {
-        meta["webhook_error"] = why.as_str().into();
+    match webhook_error {
+        Some(why) => meta["webhook_error"] = why.as_str().into(),
+        // What the Page is subscribed to, so a longer list later subscribes it again.
+        None => meta["webhook_fields"] = WEBHOOK_FIELDS.into(),
     }
     let row = NewAccount {
         id: new_id,
