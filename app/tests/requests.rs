@@ -36778,6 +36778,39 @@ mod teams {
                     assert_eq!(shown["ai_draft"], Value::Null, "{shown}");
                 }
 
+                /// Drafts send nothing, so the cap on runs does not hold them: they have their own,
+                /// or a crowd of comments would spend the team's AI key without end.
+                #[tokio::test]
+                #[serial]
+                async fn ai_drafts_stop_at_the_teams_daily_cap() {
+                    use app::services::automations::{draft_bucket, RUNS_PER_DAY};
+                    let (s, db, state) = on_ai(false, Some(OUR_KEY)).await;
+                    let (cookie, team, account, me) = owner(&s, &db).await;
+                    let id = automation(
+                        &s,
+                        &cookie,
+                        json!({"name": "Draft", "trigger": "comment_received",
+                            "actions": [{"type": "ai_draft_reply", "prompt": "Say hi"}]}),
+                    )
+                    .await;
+                    let t = (&s, &db, &state);
+                    let at = (account.as_str(), me.as_str(), id.as_str());
+                    let bucket = draft_bucket(team.parse().unwrap());
+                    db.execute_unprepared(&format!(
+                        "INSERT INTO rate_limit_hits (bucket) \
+                         SELECT '{bucket}' FROM generate_series(1, {})",
+                        RUNS_PER_DAY - 1
+                    ))
+                    .await
+                    .unwrap();
+                    reply("Thanks, glad you liked it!");
+                    let run = comment(t, &cookie, at, "cap1", 1).await;
+                    assert_eq!(run["status"], "sent", "the last one of the day: {run}");
+                    let run = comment(t, &cookie, at, "cap2", 2).await;
+                    assert_eq!(run["results"][0]["status"], "skipped", "{run}");
+                    assert_eq!(run["results"][0]["reason"], "daily_cap", "{run}");
+                }
+
                 /// A rule with a DM step, a public fallback and a draft: the fallback answers the
                 /// comment, so the draft is skipped without paying for a text nobody would see.
                 #[tokio::test]

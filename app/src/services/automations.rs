@@ -133,6 +133,12 @@ pub(crate) const MAX_NAME_CHARS: usize = 64;
 // long to send, which fails that action; derive this from `WEB_URL` if one ever is.
 const MAX_PAGE_CHARS: usize = 100;
 
+/// Drafts AI writes for a team count here, `RUNS_PER_DAY` a day: a draft sends nothing, so
+/// `quota_bucket` does not see it, but each one may cost the team's AI key a call.
+pub fn draft_bucket(team_id: Uuid) -> String {
+    format!("automation:drafts:{team_id}")
+}
+
 pub fn quota_bucket(team_id: Uuid) -> String {
     format!("automation:team:{team_id}")
 }
@@ -3590,10 +3596,26 @@ async fn ai_draft(
             return ended("failed", "internal");
         }
     };
+    let cap = [(draft_bucket(team), RUNS_PER_DAY)];
+    let hit = match crate::services::rate_limit::daily_reserve(&app.db, &cap).await {
+        Ok(Some(hit)) => hit,
+        Ok(None) => return ended("skipped", "daily_cap"),
+        Err(e) => {
+            tracing::error!(error = %e, %team, "ai draft cap not read");
+            return ended("failed", "internal");
+        }
+    };
     let written = match ai_write(app, account, item, (kind, Via::Public, prompt), &reference).await
     {
         Ok(w) => w,
-        Err(e) => return e,
+        Err(e) => {
+            // No call was made, or the provider did not answer it. A text that was refused cost
+            // one, and a commenter could cause those all day.
+            if e.status == "skipped" || e.unavailable {
+                crate::services::rate_limit::daily_refund(&app.db, &hit).await;
+            }
+            return e;
+        }
     };
     let Written {
         text,

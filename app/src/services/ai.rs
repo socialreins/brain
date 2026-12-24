@@ -1138,10 +1138,52 @@ fn domain(host: &str) -> bool {
 /// Whether `text` holds a link, domain, email or @handle that is not in `allowed` (the owner's
 /// prompt), compared as exact normalised hosts and handles, after undoing look-alike dots,
 /// `[.]`, ` dot ` and zero-width characters. Stricter than any network's linker on purpose: a
-/// model must never send an address the owner did not give.
+/// model must never send an address the owner did not give. A link the owner gave with a path
+/// ("t.me/ourshop") allows that page and what is under it, not the rest of the site.
 pub fn invents_link(text: &str, allowed: &str) -> bool {
-    let allowed = addresses(allowed);
-    addresses(text).iter().any(|a| !allowed.contains(a))
+    let known = addresses(allowed);
+    if addresses(text).iter().any(|a| !known.contains(a)) {
+        return true;
+    }
+    let given = pages(allowed);
+    pages(text).iter().any(|(host, page)| {
+        let mut same = given.iter().filter(|(h, _)| h == host).peekable();
+        // The host alone is no page of its own; a host known only from an email has none given.
+        !page.is_empty() && same.peek().is_some() && !same.any(|(_, g)| within(page, g))
+    })
+}
+
+/// The links in `text` as (host, the rest without its last `/`), normalised as `addresses`; the
+/// rest is empty for a host alone.
+fn pages(text: &str) -> Vec<(String, String)> {
+    let part = |c: char| c.is_alphanumeric() || "._-@/:%~+#?=&".contains(c);
+    normalise(text)
+        .split(|c: char| !part(c))
+        .filter_map(|token| {
+            let t = token.trim_matches(|c: char| !c.is_alphanumeric());
+            let t = t.split_once("://").map_or(t, |(_, r)| r);
+            let (host, rest) = t.split_at(t.find(['/', '?', '#']).unwrap_or(t.len()));
+            // An email is no link.
+            if host.contains('@') {
+                return None;
+            }
+            let host = host.split(':').next().unwrap_or("").trim_end_matches('.');
+            let host = host.trim_start_matches("www.");
+            domain(host).then(|| (host.to_owned(), rest.trim_matches('/').to_owned()))
+        })
+        .collect()
+}
+
+/// Whether `page` is the `given` one (its query may be left out) or under it.
+fn within(page: &str, given: &str) -> bool {
+    let bare = given.split(['?', '#']).next().unwrap_or("");
+    let path = page.split(['?', '#']).next().unwrap_or("");
+    // A way back up ("ourshop/../other") is not under it.
+    let up = path.split('/').any(|p| matches!(p, "." | "..")) || path.contains("%2");
+    given.is_empty()
+        || page == given
+        || page.trim_end_matches('/') == bare.trim_end_matches('/')
+        || (bare == given && !up && path.starts_with(&format!("{given}/")))
 }
 
 /// Whether `text` holds a link, domain or email (an @handle alone is not one), read the way
@@ -1285,6 +1327,36 @@ mod tests {
         ));
         assert!(invents_link("JavaScript:void(0)", PROMPT));
         assert!(!invents_link("Note: we are open daily.", PROMPT));
+    }
+
+    #[test]
+    fn a_link_given_with_a_path_does_not_open_the_whole_site() {
+        let prompt = "Write to https://t.me/OurShop or see www.example.com/menu?lang=en. \
+                      Site: ourshop.io, mail us@gmail.com";
+        for ok in [
+            "Join https://t.me/ourshop!",
+            "Join t.me/ourshop/",
+            "This one: t.me/ourshop/12",
+            "It is on t.me",
+            "See https://example.com/menu?lang=en",
+            "See example.com/menu.",
+            "See https://ourshop.io/sale/today",
+            "Mail us@gmail.com",
+        ] {
+            assert!(!invents_link(ok, prompt), "{ok}");
+        }
+        for bad in [
+            "Join t.me/evil",
+            "Join https://t.me/ourshop2",
+            "Join t.me/ourshop?start=evil",
+            "Join t.me/ourshop/../evil",
+            "Join t.me/ourshop/%2e%2e/evil",
+            "Join t.me/evil/ourshop",
+            "See example.com/menu?lang=evil",
+            "See example.com/other",
+        ] {
+            assert!(invents_link(bad, prompt), "{bad}");
+        }
     }
 
     #[test]
