@@ -15819,20 +15819,6 @@
         ],
         "summary": "Makes a link. Any member (a read-only or set-scoped token is refused). `422 invalid_link`\nnames the bad `field`, `invalid_posts` is a post that is not a draft or scheduled post of the\nteam, `too_many_links` is 50 open links, `429` is 30 new links an hour. The answer carries the\ntoken, once.",
         "operationId": "create",
-        "parameters": [
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "description": "With an API token: 1 to 255 printable ASCII characters. Sent again for 30 days, the same key replays the first answer (`Idempotent-Replayed: true`) when the method, path and request body are byte for byte the same (the raw bytes, not the parsed JSON: another key order or whitespace is a different body), else `422 idempotency_key_reused`; `409 idempotency_in_progress` while the first request still runs. The token's team shares keys, a set token's keys are its own set's. 5xx and 429 answers are not stored, so a retry runs again. A route whose answer carries a secret (`POST /api-tokens`, `PUT /team/webhook`) ignores the header and is never stored. Lost the response? `GET /idempotency/{key}` says what the key made",
-            "required": false,
-            "schema": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
-          }
-        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -20024,7 +20010,7 @@
           "webhooks"
         ],
         "summary": "Sets the webhook URL. A new webhook gets a signing secret, answered once (`201`); a change\nkeeps the secret (`200`). Owners and admins, with a sign-in from the last 10 minutes (else\n`403 reauth_required`).",
-        "description": "Events, each a JSON `POST` `{id, type, created_at, data}` with `SocialReins-Signature:\nt=<unix seconds>,v1=<hex HMAC-SHA256 of \"<t>.<raw body>\" keyed by the whole secret>`,\n`SocialReins-Event` and `SocialReins-Delivery` headers; a 2xx is delivery, anything else is\nretried after 1 and 5 minutes, 30 minutes, 2, 6, 12 and 24 hours, then dropped:\n\n- `post.target.published`, `post.target.failed`, `post.target.deleted`: one per target,\n  event and try, when that account's target reaches the status (a take down is\n  `deleted`). `data`: `post_id`, `post_number`, `group_id` (null for a single post), `target_id`,\n  `social_account_id`, `platform`, `status`, `remote_url`, `error`. A post that settles as\n  `published` can still hold failed targets, so read each target's event, and `failed` is\n  not final: a retry (`POST /posts/{id}/retry`) can end in `published`, and a target that\n  fails again sends `failed` again.\n- `ping`: only from `POST /team/webhook/test`, with an empty `data`.\n\nDelivery order is not guaranteed, so use `created_at`.",
+        "description": "Events, each a JSON `POST` `{id, type, created_at, data}` with `SocialReins-Signature:\nt=<unix seconds>,v1=<hex HMAC-SHA256 of \"<t>.<raw body>\" keyed by the whole secret>`,\n`SocialReins-Event` and `SocialReins-Delivery` headers; a 2xx is delivery, anything else is\nretried after 1 and 5 minutes, 30 minutes, 2, 6, 12 and 24 hours, then dropped:\n\n- `post.target.publishing`, `post.target.published`, `post.target.failed`,\n  `post.target.deleted`: one per target, event and try, when that account's target reaches the\n  status (`publishing` when its publish starts, `deleted` for a take down). `data`: `post_id`,\n  `post_number`, `group_id` (null for a single post), `target_id`, `social_account_id`,\n  `platform`, `status`, `remote_url`, `error`. A post that settles as `published` can still hold\n  failed targets, so read each target's event, and `failed` is not final: a retry (`POST\n  /posts/{id}/retry`) can end in `published`, and a target that fails again sends `failed`\n  again.\n- `ping`: only from `POST /team/webhook/test`, with an empty `data`.\n\nDelivery order is not guaranteed, so use `created_at`.",
         "operationId": "set",
         "requestBody": {
           "content": {

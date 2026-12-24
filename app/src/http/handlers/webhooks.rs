@@ -63,13 +63,14 @@ pub async fn show(State(app): State<AppState>, t: InTeam) -> Response {
 /// `SocialReins-Event` and `SocialReins-Delivery` headers; a 2xx is delivery, anything else is
 /// retried after 1 and 5 minutes, 30 minutes, 2, 6, 12 and 24 hours, then dropped:
 ///
-/// - `post.target.published`, `post.target.failed`, `post.target.deleted`: one per target,
-///   event and try, when that account's target reaches the status (a take down is
-///   `deleted`). `data`: `post_id`, `post_number`, `group_id` (null for a single post), `target_id`,
-///   `social_account_id`, `platform`, `status`, `remote_url`, `error`. A post that settles as
-///   `published` can still hold failed targets, so read each target's event, and `failed` is
-///   not final: a retry (`POST /posts/{id}/retry`) can end in `published`, and a target that
-///   fails again sends `failed` again.
+/// - `post.target.publishing`, `post.target.published`, `post.target.failed`,
+///   `post.target.deleted`: one per target, event and try, when that account's target reaches the
+///   status (`publishing` when its publish starts, `deleted` for a take down). `data`: `post_id`,
+///   `post_number`, `group_id` (null for a single post), `target_id`, `social_account_id`,
+///   `platform`, `status`, `remote_url`, `error`. A post that settles as `published` can still hold
+///   failed targets, so read each target's event, and `failed` is not final: a retry (`POST
+///   /posts/{id}/retry`) can end in `published`, and a target that fails again sends `failed`
+///   again.
 /// - `ping`: only from `POST /team/webhook/test`, with an empty `data`.
 ///
 /// Delivery order is not guaranteed, so use `created_at`.

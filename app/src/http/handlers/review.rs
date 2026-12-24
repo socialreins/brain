@@ -195,7 +195,6 @@ pub(crate) async fn reviews_of(
 /// token, once.
 #[utoipa::path(post, path = "/review-links", tag = "review",
     security(("session" = []), ("api_token" = [])), request_body = NewLinkInput,
-    params(("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 201, body = NewReviewLink), (status = 401, body = Error),
         (status = 403, body = Error), (status = 422, body = Error), (status = 429, body = Error)))]
 pub async fn create(

@@ -1309,8 +1309,8 @@ and `approval_at`.
 ## Repeating posts
 
 A `scheduled` post may carry a rule in `repeat` (`PUT /v1/posts/{id}/repeat`, cleared with
-`DELETE`): `every` (`day`, `week` or `month`), `interval` (1 to 12), `until` (a UTC date, or
-`null`) and `remaining` (how many more copies will be made after this post, 1 to 100, or `null`).
+`DELETE`): `every` (`day`, `week` or `month`), `interval` (1 to 12), `until` (a date in the
+set's queue time zone, UTC without one, or `null`) and `remaining` (how many more copies will be made after this post, 1 to 100, or `null`).
 With both `null` it repeats until the rule is removed.
 
 - When the post is taken to publish, by the scheduler or by publish now, brain schedules the
@@ -1320,10 +1320,11 @@ With both `null` it repeats until the rule is removed.
 - The copy is a new post with the same set, platform, body, media, thread, first comment, cover,
   YouTube settings, author and `approval`. It is in no list and has no public page. Copies of
   the posts of one group share one new `group_id`.
-- Its time is the post's `scheduled_at` plus the interval: exact multiples of 24 hours or 7 days,
-  or the same day of the month and time in UTC, on the month's last day when the month is
-  shorter (January 31, February 28, March 31). A time already past is skipped, so a post held
-  back for a week yields one copy, not seven. Publish now counts from the time the post was
+- Its time is the post's `scheduled_at` plus the interval: that many days, weeks or months
+  on, at the same time of day in the set's queue time zone (UTC without one), so a daily
+  9:00 post stays at 9:00 when the clocks change. A month keeps the day of the month, or uses the
+  month's last day when it is shorter (January 31, February 28, March 31). A time already
+  past is skipped, so a post held back for a week yields one copy, not seven. Publish now counts from the time the post was
   scheduled at, not from now.
 - The copy carries the rule with `remaining` one lower, and the copy of a post with
   `remaining: 1` carries no rule: `remaining: N` makes N copies in all. No copy is made when the
