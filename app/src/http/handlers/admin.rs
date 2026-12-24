@@ -1714,6 +1714,7 @@ fn server_settings(app: &AppState) -> ServerSettings {
                         source: s.source.map_or("none", settings::Source::as_str).to_owned(),
                         has_value: s.has_value,
                         default: s.default,
+                        fallback: s.fallback,
                         value: s.value,
                         masked: s.masked,
                     })

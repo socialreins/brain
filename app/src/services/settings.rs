@@ -516,6 +516,18 @@ pub fn def(key: &str) -> Option<&'static Def> {
     DEFS.iter().find(|d| d.key == key)
 }
 
+/// The other half of a pair of keys that only work together: taking one away takes both, or
+/// neither could ever be taken away (a server with half a pair is refused).
+fn partner(key: &str) -> Option<&'static str> {
+    match key {
+        "site.turnstile_site_key" => Some("site.turnstile_secret_key"),
+        "site.turnstile_secret_key" => Some("site.turnstile_site_key"),
+        "google_drive.picker_api_key" => Some("google_drive.app_id"),
+        "google_drive.app_id" => Some("google_drive.picker_api_key"),
+        _ => None,
+    }
+}
+
 /// Where a setting's value comes from.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Source {
@@ -544,6 +556,9 @@ pub struct Status {
     pub has_value: bool,
     /// What applies while nothing is saved and the environment names nothing (`default_of`).
     pub default: Option<String>,
+    /// What applies once no value is saved here: the environment's, else `default`. `None` for a
+    /// secret.
+    pub fallback: Option<String>,
 }
 
 /// What the console shows of a secret `def` whose value is `value`: the address of a mail server
@@ -1002,6 +1017,10 @@ impl AppSettings {
                     source: found.as_ref().map(|(_, s)| *s),
                     has_value: found.is_some(),
                     default: default_of(def.key),
+                    fallback: (!def.secret)
+                        .then(|| self.0.env.get(def.key).cloned())
+                        .flatten()
+                        .or_else(|| default_of(def.key)),
                     masked: found
                         .as_ref()
                         .filter(|_| def.secret)
@@ -1014,7 +1033,8 @@ impl AppSettings {
 
     /// Saves `values` together: all or none. A blank value clears a setting that is not a
     /// secret and leaves a secret as it is (the console never shows one, so a blank box means
-    /// "keep it").
+    /// "keep it"). Clearing one of two keys that only work together (`partner`) clears the other,
+    /// unless a new one came with it.
     pub async fn save(
         &self,
         db: &DatabaseConnection,
@@ -1037,6 +1057,14 @@ impl AppSettings {
             set.push((def, value));
         }
         let mut next = self.0.saved.get();
+        let halves: Vec<String> = clear
+            .iter()
+            .filter(|k| next.contains_key(*k))
+            .filter_map(|k| partner(k))
+            .filter(|p| !set.iter().any(|(d, _)| d.key == *p))
+            .map(str::to_owned)
+            .collect();
+        clear.extend(halves);
         for key in &clear {
             next.remove(key);
         }
@@ -1075,17 +1103,25 @@ impl AppSettings {
         Ok(())
     }
 
-    /// Takes a saved setting away: the environment's value applies again.
+    /// Takes a saved setting away, with the other half of its pair: the environment's value
+    /// applies again.
     pub async fn remove(&self, db: &DatabaseConnection, key: &str) -> Result<(), SaveError> {
         let _held = self.0.lock.lock().await;
         def(key).ok_or(SaveError::Unknown)?;
         let mut next = self.0.saved.get();
-        next.remove(key);
+        let gone: Vec<&str> = std::iter::once(key).chain(partner(key)).collect();
+        for key in &gone {
+            next.remove(*key);
+        }
         self.validate(&next)?;
         if key.starts_with("billing.") {
             self.validate_billing(&next)?;
         }
-        delete(db, key).await?;
+        let txn = db.begin().await?;
+        for key in &gone {
+            delete(&txn, key).await?;
+        }
+        txn.commit().await?;
         self.0.saved.set(next);
         self.apply();
         Ok(())

@@ -31217,6 +31217,13 @@
             "type": "string",
             "description": "The environment variable this replaces."
           },
+          "fallback": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What applies once no value is saved here: the environment's, else `default`; `null` for a\nsecret, or when neither names one."
+          },
           "has_value": {
             "type": "boolean"
           },

@@ -63440,14 +63440,28 @@ mod admin_console {
             setting_of(&drive, "google_drive.app_id")["value"],
             "123456789012"
         );
-        // Taking one away would leave Drive half set up.
-        let res = c
-            .req(
-                Method::DELETE,
-                &format!("{SETTINGS}/google_drive.app_id"),
-                &admin,
-            )
-            .await;
+        // One key is no use without the other: taking one away takes both, from either side, and
+        // so does emptying the box of the one the page shows.
+        let none_left = |res: axum_test::TestResponse| {
+            res.assert_status_ok();
+            let drive = group_of(&res.json::<Value>(), "google_drive");
+            for key in ["google_drive.picker_api_key", "google_drive.app_id"] {
+                assert_eq!(setting_of(&drive, key)["has_value"], false, "{key}");
+            }
+        };
+        let both =
+            || json!({"google_drive.picker_api_key": key, "google_drive.app_id": "123456789012"});
+        for gone in ["google_drive.app_id", "google_drive.picker_api_key"] {
+            save_settings(&c, &admin, both()).await.assert_status_ok();
+            let path = format!("{SETTINGS}/{gone}");
+            none_left(c.req(Method::DELETE, &path, &admin).await);
+        }
+        save_settings(&c, &admin, both()).await.assert_status_ok();
+        none_left(save_settings(&c, &admin, json!({"google_drive.app_id": ""})).await);
+        // Emptied while a new half is typed: a mistake, and nothing changes.
+        save_settings(&c, &admin, both()).await.assert_status_ok();
+        let half = json!({"google_drive.app_id": "", "google_drive.picker_api_key": key});
+        let res = save_settings(&c, &admin, half).await;
         assert_eq!(error_of(&res), (422, "google_drive_incomplete".into()));
         c.done().await;
     }
@@ -64251,11 +64265,16 @@ mod admin_console {
 
         let saved = save_settings(&c, &admin, json!({"server.terms_required": "true"})).await;
         saved.assert_status_ok();
-        let row = setting_of(
-            &group_of(&saved.json::<Value>(), "server"),
-            "server.terms_required",
-        );
+        let server = group_of(&saved.json::<Value>(), "server");
+        let row = setting_of(&server, "server.terms_required");
         assert_eq!(row["source"], "saved");
+        // What comes back once it is removed: the environment's, else the default.
+        assert_eq!(
+            (row["fallback"].clone(), row["default"].clone()),
+            (json!("false"), json!("true"))
+        );
+        let kept = setting_of(&server, "server.inbox_retention_days");
+        assert_eq!(kept["fallback"], kept["default"]);
         assert_eq!(
             me_of(&c, &admin).await["terms"]["accepted"],
             false,
@@ -64995,6 +65014,16 @@ mod admin_console {
         assert_eq!(state.site.turnstile.as_ref().unwrap().site_key, "0x4AAA");
         assert_eq!(state.site.contact_to.as_deref(), Some("help@example.com"));
         assert!(!state.settings.restart_pending("site"));
+        // Turnstile goes as the pair it is, and the contact address stays.
+        let path = format!("{SETTINGS}/site.turnstile_secret_key");
+        let res = c.req(Method::DELETE, &path, &admin).await;
+        res.assert_status_ok();
+        let site = group_of(&res.json::<Value>(), "site");
+        assert_eq!(
+            setting_of(&site, "site.turnstile_site_key")["has_value"],
+            false
+        );
+        assert_eq!(setting_of(&site, "site.contact_to")["has_value"], true);
         c.done().await;
     }
 
