@@ -9,7 +9,8 @@
 //!   automatic copy of a channel post, and, in a connected group, a message that answers one of
 //!   the bot's messages or mentions the bot.
 //!
-//! Everything else is skipped: other bots, the channel's own posts, edits, service messages,
+//! Everything else is skipped: other bots, the channel's own posts and comments, anonymous
+//! administrators (they write as the group), edits, service messages,
 //! plain group chatter. An item's `remote_id` is `<chat id>:<message id>`, which is all a reply
 //! needs. No file is ever read from Telegram (its links carry the bot token), so a picture,
 //! sticker or voice message shows as the attachment placeholder.
@@ -134,9 +135,14 @@ pub fn parse(update: &Value, bot: &Bot) -> Option<Event> {
     let kind = m["chat"]["type"].as_str()?;
     let from = &m["from"];
     let user = from["id"].as_i64()?;
-    // Bots (the "Channel" and "Group" stand-ins included), the bot itself, and the automatic
-    // copy of a channel post in its discussion group.
-    if from["is_bot"].as_bool() == Some(true)
+    // A person may write in a group as their own channel: `from` is then a stand-in bot and
+    // `sender_chat` the channel. As the group itself, it is an anonymous administrator.
+    let channel = Some(&m["sender_chat"])
+        .filter(|c| c["type"].as_str() == Some("channel"))
+        .and_then(|c| Some((c, c["id"].as_i64()?)));
+    // Bots (the group's stand-in included), the bot itself, and the automatic copy of a channel
+    // post in its discussion group.
+    if (from["is_bot"].as_bool() == Some(true) && channel.is_none())
         || user == bot.id
         || m["is_automatic_forward"].as_bool() == Some(true)
     {
@@ -171,12 +177,15 @@ pub fn parse(update: &Value, bot: &Bot) -> Option<Event> {
     } else {
         return None;
     };
-    let name = [from["first_name"].as_str(), from["last_name"].as_str()]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let username = text_of(&from["username"]);
+    let (author, names) = match channel {
+        Some((c, id)) => ((id, c), [c["title"].as_str(), None]),
+        None => (
+            (user, from),
+            [from["first_name"].as_str(), from["last_name"].as_str()],
+        ),
+    };
+    let name = names.into_iter().flatten().collect::<Vec<_>>().join(" ");
+    let username = text_of(&author.1["username"]);
     let permalink = text_of(&m["chat"]["username"]).map(|u| format!("https://t.me/{u}/{message}"));
     Some(Event::Message {
         chat,
@@ -189,7 +198,7 @@ pub fn parse(update: &Value, bot: &Bot) -> Option<Event> {
             root: (root, None),
             convo_id: convo,
             author: Author {
-                did: user.to_string(),
+                did: author.0.to_string(),
                 handle: username,
                 display_name: Some(name).filter(|n| !n.is_empty()),
                 avatar: None,
@@ -327,6 +336,10 @@ pub async fn ingest(
             let Some(account) = route(app, owner, chat, private).await? else {
                 return Ok(());
             };
+            // The connected channel writing in its own group is the team, not a visitor.
+            if item.author.did == account.external_id {
+                return Ok(());
+            }
             if let Some(item) = inbox::store(&app.db, &account, *item, app.billing.on()).await? {
                 fresh.push((account, item));
             }
@@ -664,6 +677,27 @@ mod tests {
         ] {
             assert!(parse(&message(group(), extra), &bot()).is_none());
         }
+    }
+
+    #[test]
+    fn a_comment_written_as_a_channel_is_by_that_channel_and_one_as_the_group_is_skipped() {
+        let group = || json!({"id": -1001, "type": "supergroup"});
+        let copy = || {
+            json!({"message_id": 5, "is_automatic_forward": true, "forward_origin":
+            {"type": "channel", "message_id": 31, "chat": {"id": -1002, "type": "channel"}}})
+        };
+        let stand_in = |name: &str| json!({"id": 136_817_688, "is_bot": true, "first_name": name});
+        let as_channel = json!({"from": stand_in("Channel"), "reply_to_message": copy(),
+            "sender_chat": {"id": -1009, "type": "channel", "title": "Ada Writes",
+                "username": "ada_writes"}});
+        let (_, _, f) = fresh(parse(&message(group(), as_channel), &bot()));
+        assert_eq!(f.kind, "comment");
+        assert_eq!(f.author.did, "-1009");
+        assert_eq!(f.author.handle.as_deref(), Some("ada_writes"));
+        assert_eq!(f.author.display_name.as_deref(), Some("Ada Writes"));
+        let as_group = json!({"from": stand_in("Group"), "reply_to_message": copy(),
+            "sender_chat": {"id": -1001, "type": "supergroup", "title": "Acme talk"}});
+        assert!(parse(&message(group(), as_group), &bot()).is_none());
     }
 
     #[test]

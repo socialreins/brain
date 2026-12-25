@@ -352,6 +352,30 @@ async fn a_comment_in_the_discussion_group_belongs_to_the_channel_and_is_answere
     assert_eq!(e.mock.seen("deleteWebhook").len(), 1);
 }
 
+/// A visitor may comment as their own channel; the connected channel doing so is the team.
+#[tokio::test]
+#[serial]
+async fn a_comment_as_a_channel_is_kept_unless_it_is_the_connected_one() {
+    let e = env("https://brain.example.com").await;
+    assert_eq!(e.switch(e.channel, true).await.status_code(), 200);
+    let secret = e.secret();
+    let from = |n: i64, channel: i64| {
+        let mut u = comment(n, "as a channel");
+        u["message"]["from"] = json!({"id": 136_817_688, "is_bot": true, "first_name": "Channel"});
+        u["message"]["sender_chat"] =
+            json!({"id": channel, "type": "channel", "title": "Ada Writes"});
+        u
+    };
+    for update in [from(20, CHANNEL), from(21, -1009)] {
+        let res = e.hook(e.channel, &secret, &update).await;
+        assert_eq!(res.status_code(), 200, "{}", res.text());
+    }
+    let items = e.items(e.channel).await;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].author_id, "-1009");
+    assert_eq!(items[0].author_name.as_deref(), Some("Ada Writes"));
+}
+
 /// The channel's group was made after its inbox was switched on, so switching on found none.
 #[tokio::test]
 #[serial]
