@@ -1,8 +1,10 @@
 //! The layers every answer passes through: panics become a 500, CORS, the request span, HSTS,
 //! noindex and JSON compression.
 use axum::{
-    http::{header, HeaderValue, Method},
-    response::IntoResponse,
+    extract::Request,
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
+    middleware::{from_fn, Next},
+    response::{IntoResponse, Response},
     Json, Router,
 };
 use tower_http::{
@@ -46,6 +48,75 @@ fn logged_path(path: &str) -> &str {
     } else {
         path
     }
+}
+
+/// Whether scripts of any site may call `path`: the MCP server and what an MCP client reads and calls
+/// to sign in, so a client that runs in a browser works like one on a desktop. None of these looks at
+/// a cookie: `/mcp` takes only a Bearer token, which another site's page does not have. The consent
+/// page's own calls (`/oauth/clients/{id}`, `/oauth/authorize`) use the session and stay with the site.
+fn open_to_browsers(path: &str) -> bool {
+    matches!(
+        path,
+        "/mcp"
+            | "/.well-known/oauth-protected-resource"
+            | "/.well-known/oauth-protected-resource/mcp"
+            | "/.well-known/oauth-authorization-server"
+            | "/oauth/register"
+            | "/oauth/token"
+    )
+}
+
+/// CORS for `open_to_browsers`, over what the site's own layer says: any origin, never with cookies.
+/// A preflight is answered here, before the token is asked for, since a browser sends none with it.
+async fn mcp_cors(req: Request, next: Next) -> Response {
+    if !open_to_browsers(req.uri().path()) {
+        return next.run(req).await;
+    }
+    let preflight = req.method() == Method::OPTIONS
+        && req
+            .headers()
+            .contains_key(header::ACCESS_CONTROL_REQUEST_METHOD);
+    let asked = req
+        .headers()
+        .get(header::ACCESS_CONTROL_REQUEST_HEADERS)
+        .cloned();
+    let mut res = if preflight {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        next.run(req).await
+    };
+    let h: &mut HeaderMap = res.headers_mut();
+    h.remove(header::ACCESS_CONTROL_ALLOW_CREDENTIALS);
+    h.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    if preflight {
+        h.insert(
+            header::ACCESS_CONTROL_ALLOW_METHODS,
+            HeaderValue::from_static("GET, POST, DELETE"),
+        );
+        // What was asked for: each MCP revision adds headers of its own (`Mcp-Method`, `Mcp-Name`),
+        // and `*` would leave `Authorization` out.
+        if let Some(asked) = asked {
+            h.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, asked);
+        }
+        h.insert(
+            header::VARY,
+            HeaderValue::from_static("access-control-request-headers"),
+        );
+        h.insert(
+            header::ACCESS_CONTROL_MAX_AGE,
+            HeaderValue::from_static("3600"),
+        );
+    } else {
+        // The 401 says in `WWW-Authenticate` where to sign in; a script cannot read it unless named.
+        h.insert(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            HeaderValue::from_static("www-authenticate, retry-after"),
+        );
+    }
+    res
 }
 
 /// A handler that panicked: logged as an error and answered with a 500 (without this the
@@ -98,6 +169,8 @@ pub fn wrap<S: Clone + Send + Sync + 'static>(router: Router<S>, config: &Config
         // Innermost, so the 500 still gets the CORS headers and the request span.
         .layer(CatchPanicLayer::custom(panic_response))
         .layer(cors)
+        // Outside the site's own rules, which it replaces on the paths any site may call.
+        .layer(from_fn(mcp_cors))
         .layer(TraceLayer::new_for_http().make_span_with(span))
         // Browsers ignore this over plain http, so local dev is unaffected; it matches the web app's.
         .layer(SetResponseHeaderLayer::overriding(
@@ -133,7 +206,7 @@ impl tower_http::compression::predicate::Predicate for JsonOnly {
 
 #[cfg(test)]
 mod tests {
-    use super::{logged_path, panic_response};
+    use super::{logged_path, open_to_browsers, panic_response};
     use axum::{routing::get, Router};
     use tower_http::catch_panic::CatchPanicLayer;
 
@@ -152,6 +225,23 @@ mod tests {
         res.assert_status(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
         res.assert_json(&serde_json::json!({"error": "internal_error"}));
         s.get("/ok").await.assert_text("fine");
+    }
+
+    #[test]
+    fn only_the_mcp_server_and_its_sign_in_are_open_to_any_site() {
+        for path in ["/mcp", "/oauth/register", "/oauth/token"] {
+            assert!(open_to_browsers(path), "{path}");
+        }
+        for path in [
+            "/oauth/authorize",
+            "/oauth/clients/1",
+            "/auth/me",
+            "/v1/posts",
+            "/mcp/x",
+            "/",
+        ] {
+            assert!(!open_to_browsers(path), "{path}");
+        }
     }
 
     #[test]

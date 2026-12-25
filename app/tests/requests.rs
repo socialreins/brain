@@ -313,6 +313,69 @@ async fn cors_allows_the_site_only() {
         .contains("x-review-unlock"));
 }
 
+/// An MCP client in a browser runs on its own site: it may reach `/mcp` and the sign-in, without
+/// cookies, and read where a 401 sends it. The consent page's calls stay with our own site.
+#[tokio::test]
+#[serial]
+async fn cors_lets_any_site_reach_mcp_and_its_sign_in() {
+    let (s, _) = server().await;
+    let site = "https://ai.example";
+    let preflight = |path: &'static str| {
+        s.method(axum::http::Method::OPTIONS, path)
+            .add_header("origin", site)
+            .add_header("access-control-request-method", "POST")
+            .add_header(
+                "access-control-request-headers",
+                "authorization,content-type,mcp-method,mcp-protocol-version",
+            )
+    };
+    for path in ["/mcp", "/oauth/register", "/oauth/token"] {
+        let res = preflight(path).await;
+        assert_eq!(res.status_code(), 204, "{path}");
+        assert_eq!(res.header("access-control-allow-origin"), "*", "{path}");
+        assert_eq!(
+            res.header("access-control-allow-headers"),
+            "authorization,content-type,mcp-method,mcp-protocol-version"
+        );
+        assert!(res
+            .maybe_header("access-control-allow-credentials")
+            .is_none());
+    }
+    for path in ["/oauth/authorize", "/v1/posts", "/auth/me"] {
+        let res = preflight(path).await;
+        assert!(
+            res.maybe_header("access-control-allow-origin").is_none(),
+            "{path}"
+        );
+    }
+    for path in [
+        "/.well-known/oauth-protected-resource",
+        "/.well-known/oauth-protected-resource/mcp",
+        "/.well-known/oauth-authorization-server",
+    ] {
+        let res = s.get(path).add_header("origin", site).await;
+        res.assert_status_ok();
+        assert_eq!(res.header("access-control-allow-origin"), "*", "{path}");
+        assert!(res
+            .maybe_header("access-control-allow-credentials")
+            .is_none());
+    }
+    let res = s
+        .post("/mcp")
+        .add_header("origin", site)
+        .add_header("accept", "application/json, text/event-stream")
+        .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))
+        .await;
+    assert_eq!(res.status_code(), 401);
+    assert_eq!(res.header("access-control-allow-origin"), "*");
+    assert!(res
+        .header("access-control-expose-headers")
+        .to_str()
+        .unwrap()
+        .contains("www-authenticate"));
+    assert!(res.maybe_header("www-authenticate").is_some());
+}
+
 #[tokio::test]
 #[serial]
 async fn openapi_documents_the_waitlist() {
