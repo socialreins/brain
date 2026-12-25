@@ -77,4 +77,8 @@ pub struct BestTimes {
     /// `too_few_posts`: under `min_posts`. `no_clear_time`: enough posts but no day and hour
     /// has 3 or more posts with a median above the median post's.
     pub reason: Option<&'static str>,
+    /// With `grid=true`: every day and hour with a post, Monday first. One with under 3 posts is
+    /// too thin to compare.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grid: Option<Vec<Slot>>,
 }

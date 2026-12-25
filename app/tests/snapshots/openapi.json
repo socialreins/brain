@@ -3632,6 +3632,18 @@
               ],
               "format": "uuid"
             }
+          },
+          {
+            "name": "grid",
+            "in": "path",
+            "description": "`true` adds `grid`: every day and hour with a post, not only the best.",
+            "required": true,
+            "schema": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
           }
         ],
         "responses": {
@@ -22845,6 +22857,16 @@
               "null"
             ],
             "description": "The first and last day of those posts, in `tz` (`YYYY-MM-DD`); null with none."
+          },
+          "grid": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/Slot"
+            },
+            "description": "With `grid=true`: every day and hour with a post, Monday first. One with under 3 posts is\ntoo thin to compare."
           },
           "min_posts": {
             "type": "integer",

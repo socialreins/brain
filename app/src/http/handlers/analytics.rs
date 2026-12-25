@@ -225,10 +225,9 @@ fn median(v: &mut [f64]) -> f64 {
     }
 }
 
-/// The days and hours (in `zone`) whose posts' median beat the median of all posts, from each
-/// post's time and its likes, comments and shares together. A median, so one viral post cannot
-/// lift a slot (or hide the others); only a slot with `MIN_SLOT` posts counts.
-fn best_slots(rows: &[(DateTime<Utc>, f64)], zone: Tz) -> Vec<Slot> {
+/// Every day and hour (in `zone`) with a post, Monday 00:00 first, with its exact median, from
+/// each post's time and its likes, comments and shares together.
+fn slots(rows: &[(DateTime<Utc>, f64)], zone: Tz) -> Vec<(f64, Slot)> {
     let mut by: HashMap<(u32, u32), Vec<f64>> = HashMap::new();
     for (at, n) in rows {
         let t = at.with_timezone(&zone);
@@ -236,10 +235,8 @@ fn best_slots(rows: &[(DateTime<Utc>, f64)], zone: Tz) -> Vec<Slot> {
             .or_default()
             .push(*n);
     }
-    let overall = median(&mut rows.iter().map(|r| r.1).collect::<Vec<_>>());
     let mut slots: Vec<(f64, Slot)> = by
         .into_iter()
-        .filter(|(_, v)| v.len() >= MIN_SLOT)
         .map(|((weekday, hour), mut v)| {
             let m = median(&mut v);
             let slot = Slot {
@@ -250,8 +247,17 @@ fn best_slots(rows: &[(DateTime<Utc>, f64)], zone: Tz) -> Vec<Slot> {
             };
             (m, slot)
         })
-        .filter(|(m, _)| *m > overall)
         .collect();
+    slots.sort_unstable_by_key(|(_, s)| (s.weekday, s.hour));
+    slots
+}
+
+/// The slots whose posts' median beat the median of all posts, best first. A median, so one viral
+/// post cannot lift a slot (or hide the others); only a slot with `MIN_SLOT` posts counts.
+fn best_slots(rows: &[(DateTime<Utc>, f64)], zone: Tz) -> Vec<Slot> {
+    let overall = median(&mut rows.iter().map(|r| r.1).collect::<Vec<_>>());
+    let mut slots = slots(rows, zone);
+    slots.retain(|(m, s)| s.posts >= MIN_SLOT && *m > overall);
     slots.sort_by(|(a, x), (b, y)| {
         (b, y.posts, x.weekday, x.hour)
             .partial_cmp(&(a, x.posts, y.weekday, y.hour))
@@ -352,6 +358,8 @@ pub async fn best_times(
         min_posts: MIN_POSTS,
         suggestions,
         reason,
+        grid: (q.grid == Some(true))
+            .then(|| slots(&rows, zone).into_iter().map(|(_, s)| s).collect()),
     })
     .into_response()
 }
@@ -449,6 +457,22 @@ mod tests {
         let got = best_slots(&rows, chrono_tz::UTC);
         let order: Vec<_> = got.iter().map(|s| (s.weekday, s.hour, s.posts)).collect();
         assert_eq!(order, [(1, 9, 4), (1, 11, 3), (2, 10, 3)]);
+    }
+
+    #[test]
+    fn the_grid_holds_every_slot_with_a_post_in_week_order() {
+        // Sunday 08:00 once, Monday 09:00 twice, Monday 07:00 once.
+        let rows = [
+            (at(8, 8), 3.0),
+            (at(2, 9), 1.0),
+            (at(9, 9), 4.0),
+            (at(2, 7), 0.0),
+        ];
+        let got: Vec<_> = slots(&rows, chrono_tz::UTC)
+            .into_iter()
+            .map(|(_, s)| (s.weekday, s.hour, s.posts, s.median))
+            .collect();
+        assert_eq!(got, [(1, 7, 1, 0.0), (1, 9, 2, 2.5), (7, 8, 1, 3.0)]);
     }
 
     #[test]

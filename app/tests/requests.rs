@@ -52397,6 +52397,13 @@ mod teams {
                         body["suggestions"],
                         json!([{"weekday": weekday, "hour": 9, "posts": 3, "median": 10.0}])
                     );
+                    // The whole week comes only when asked for, and counts every post once.
+                    assert!(body.get("grid").is_none(), "{body}");
+                    let body = read(&cookie, "&tz=UTC&grid=true").await.json::<Value>();
+                    let grid = body["grid"].as_array().unwrap();
+                    let posts: u64 = grid.iter().map(|g| g["posts"].as_u64().unwrap()).sum();
+                    assert_eq!(posts, 20, "{body}");
+                    assert!(grid.contains(&body["suggestions"][0]), "{body}");
                     // 09:00 UTC is 15:00 in Dhaka (UTC+6, no clock change).
                     let body = read(&cookie, "&tz=Asia/Dhaka").await.json::<Value>();
                     assert_eq!(body["suggestions"][0]["hour"], 15);

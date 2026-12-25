@@ -28,4 +28,6 @@ pub struct BestTimesQuery {
     pub social_set_id: Option<Uuid>,
     /// Only the posts of this connected account.
     pub account_id: Option<Uuid>,
+    /// `true` adds `grid`: every day and hour with a post, not only the best.
+    pub grid: Option<bool>,
 }

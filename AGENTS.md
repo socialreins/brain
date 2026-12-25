@@ -631,13 +631,14 @@ cargo run -p socialreins-brain
   `GET /v1/analytics` sums in Postgres (`analytics::SCOPED`) and loads only the top posts.
   LinkedIn's numbers are never given to a token (`metrics::supported_for`, `posts::posts_json`; its terms allow no
   outside product) and go when the account is disconnected (`metrics::forget_linkedin`).
-  `GET /v1/analytics/best-times?platform=&tz=[&social_set_id=][&account_id=]` is read
+  `GET /v1/analytics/best-times?platform=&tz=[&social_set_id=][&account_id=][&grid=true]` is read
   only: it ranks day and hour slots (in `tz`) by the team's own published posts' likes, comments and shares together
   (no reach or followers exist), from `post_metrics` rows read without error on posts 3 to 180 days old, at most the
   newest 5000. One post is one row however many accounts it went to (the average of its targets' numbers, its earliest time).
   Under 20 such posts nothing is suggested (`reason: too_few_posts`); a slot needs 3 posts and a median above the
   median post's (so one viral post moves nothing; `no_clear_time` otherwise); `posts`, `from` and `to` say what it
   rests on. The numbers are each target's last reading, and metrics stop refreshing 30 days after publishing.
+  `grid=true` adds every day and hour with a post, thin ones too (the heatmap on Analytics).
   Nothing is stored, no table or loop; the team, set token and set narrowing are the same as `GET /analytics`.
 - `app/src/services/feeds.rs` and `http/handlers/feeds.rs`: RSS and Atom feeds that post on their own
   (`feeds`, `feed_items`, at most 20 per team; owners, admins and full tokens write). `Fetcher`
