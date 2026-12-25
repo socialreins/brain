@@ -16578,6 +16578,242 @@ mod teams {
 
                 #[tokio::test]
                 #[serial]
+                async fn the_client_and_the_team_talk_under_a_post() {
+                    use super::schedule_rules::{mail_for, mail_to_fake};
+                    let (s, db, state) = on_mock().await;
+                    let (state, seen) = mail_to_fake(&state).await;
+                    let t = team(&s, &db).await;
+                    let other = team(&s, &db).await;
+                    let a = draft(&s, &t, "Spring launch").await;
+                    let b = draft(&s, &t, "not on the link").await;
+                    let (id, token) = link(&s, &t.member, &[&a]).await;
+                    let (item, version) = first(&s, &token).await;
+                    let one = |sql: String| {
+                        let db = &db;
+                        async move {
+                            db.query_one_raw(app::database::Statement::from_string(
+                                app::database::DbBackend::Postgres,
+                                sql,
+                            ))
+                            .await
+                            .unwrap()
+                            .unwrap()
+                            .try_get::<String>("", "v")
+                            .unwrap()
+                        }
+                    };
+                    let owner_email = one(format!(
+                        "SELECT u.email AS v FROM team_user m JOIN users u ON u.id = m.user_id \
+                         WHERE m.team_id = '{}' AND m.role = 'owner'",
+                        t.team_id
+                    ))
+                    .await;
+                    let member_name = one(format!(
+                        "SELECT u.name AS v FROM review_links l JOIN users u \
+                         ON u.id = l.created_by WHERE l.id = '{id}'"
+                    ))
+                    .await;
+                    db.execute_unprepared(&format!(
+                        "UPDATE review_notices SET sent_at = now() WHERE sent_at IS NULL; \
+                         UPDATE review_message_notices SET sent_at = now() WHERE sent_at IS NULL; \
+                         INSERT INTO chat_channels (id, team_id, kind, name, url, host, last4, \
+                         events, snippets) VALUES (gen_random_uuid(), '{}', 'slack', 'plain', \
+                         '\\x00'::bytea, 'hooks.slack.com', 'AAAA', ARRAY['review_answered'], false)",
+                        t.team_id
+                    ))
+                    .await
+                    .unwrap();
+                    let say = |item: &str, text: &str| {
+                        s.post(&format!("/v1/public/review/{token}/posts/{item}/messages"))
+                            .json(&json!({"text": text}))
+                    };
+                    let path = |id: &str, post: &str| {
+                        format!("/v1/review-links/{id}/posts/{post}/messages")
+                    };
+                    for bad in ["", "  ", "a\u{0}b", &"x".repeat(1001)] {
+                        assert_eq!(say(&item, bad).await.status_code(), 422);
+                        let res = req(&s, Method::POST, &path(&id, &a), &t.member)
+                            .json(&json!({"text": bad}))
+                            .await;
+                        assert_eq!(res.status_code(), 422);
+                    }
+                    // The post's own id is not the link's item: a visitor cannot use it.
+                    assert_eq!(say(&a, "hi").await.status_code(), 404);
+                    let res = say(&item, " Why Friday? ").await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    assert_eq!(res.header("cache-control"), "no-store");
+                    assert_eq!(res.json::<Value>()["text"], "Why Friday?");
+                    let res = req(&s, Method::POST, &path(&id, &a), &t.member)
+                        .json(&json!({"text": "The shop opens then"}))
+                        .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    assert_eq!(res.json::<Value>()["name"], json!(member_name));
+                    answer(
+                        &s,
+                        &token,
+                        &item,
+                        json!({"decision": "changes", "version": version, "comment": "Say so"}),
+                    )
+                    .await
+                    .assert_status_ok();
+                    // Only on this team's link, and only for a post that is on it.
+                    for (cookie, post) in [(&other.owner, &a), (&t.owner, &b)] {
+                        let res = req(&s, Method::POST, &path(&id, post), cookie)
+                            .json(&json!({"text": "x"}))
+                            .await;
+                        assert_eq!(res.status_code(), 404, "{}", res.text());
+                    }
+
+                    let lines = |v: &Value| {
+                        v.as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|m| json!([m["from"], m["decision"], m["text"]]))
+                            .collect::<Vec<_>>()
+                    };
+                    let want = vec![
+                        json!(["client", null, "Why Friday?"]),
+                        json!(["team", null, "The shop opens then"]),
+                        json!(["client", "changes", "Say so"]),
+                    ];
+                    let page = open(&s, &token).await.json::<Value>();
+                    assert_eq!(lines(&page["posts"][0]["messages"]), want);
+                    // The client never learns who in the team wrote.
+                    for m in page["posts"][0]["messages"].as_array().unwrap() {
+                        assert!(m.get("name").is_none(), "{m}");
+                    }
+                    let shown = format!("/v1/review-links/{id}");
+                    let detail = req(&s, Method::GET, &shown, &t.owner).await.json::<Value>();
+                    assert_eq!(lines(&detail["items"][0]["messages"]), want);
+                    assert_eq!(
+                        detail["items"][0]["messages"][1]["name"],
+                        json!(member_name)
+                    );
+
+                    // The client's comment is mailed and posted to chat; the team's reply is not.
+                    let code = one(format!(
+                        "SELECT COALESCE(slug, code) AS v FROM teams WHERE id = '{}'",
+                        t.team_id
+                    ))
+                    .await;
+                    app::mail::review_mail::send_due(&state).await;
+                    app::mail::review_mail::send_due(&state).await;
+                    let got = seen.lock().unwrap().clone();
+                    let mails = mail_for(&got, &owner_email);
+                    assert_eq!(mails.len(), 2, "one for the answer, one comment: {mails:?}");
+                    let (_, text) = mails
+                        .iter()
+                        .find(|(subject, _)| subject.starts_with("Client commented on post #"))
+                        .unwrap();
+                    assert!(text.contains("Why Friday?"), "{text}");
+                    assert!(
+                        text.ends_with(&format!("/t/{code}/review?link={id}\n")),
+                        "{text}"
+                    );
+                    let chat = one(format!(
+                        "SELECT string_agg(d.payload->>'decision', ',' ORDER BY \
+                         d.payload->>'decision') AS v FROM chat_deliveries d \
+                         JOIN chat_channels c ON c.id = d.channel_id WHERE c.team_id = '{}'",
+                        t.team_id
+                    ))
+                    .await;
+                    assert_eq!(chat, "changes,comment");
+
+                    // An edit keeps the conversation, though the answer no longer counts.
+                    let res = req(&s, Method::PUT, &format!("/v1/posts/{a}"), &t.member)
+                        .json(&input(&t.set, "Spring launch, Friday", None))
+                        .await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    let page = open(&s, &token).await.json::<Value>();
+                    assert_eq!(page["posts"][0]["decision"], Value::Null);
+                    assert_eq!(lines(&page["posts"][0]["messages"]), want);
+
+                    // Each side stops at 100 comments a post; the other can still write.
+                    db.execute_unprepared(&format!(
+                        "INSERT INTO review_messages (id, link_id, item_id, from_team, body) \
+                         SELECT gen_random_uuid(), '{id}', '{item}', false, 'x' \
+                         FROM generate_series(1, 99)"
+                    ))
+                    .await
+                    .unwrap();
+                    let res = say(&item, "more").await;
+                    assert_eq!(res.status_code(), 429);
+                    assert_eq!(res.json::<Value>()["error"], "too_many_messages");
+                    let res = req(&s, Method::POST, &path(&id, &a), &t.owner)
+                        .json(&json!({"text": "Done"}))
+                        .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+
+                    // A post that left review shows nothing and takes no comment from either side.
+                    db.execute_unprepared(&format!(
+                        "UPDATE posts SET status = 'published', published_at = now() \
+                         WHERE id = '{a}'"
+                    ))
+                    .await
+                    .unwrap();
+                    let page = open(&s, &token).await.json::<Value>();
+                    assert_eq!(page["posts"][0]["messages"], json!([]));
+                    assert_eq!(say(&item, "hi").await.status_code(), 404);
+                    let res = req(&s, Method::POST, &path(&id, &a), &t.owner)
+                        .json(&json!({"text": "x"}))
+                        .await;
+                    assert_eq!(res.status_code(), 409);
+                    assert_eq!(res.json::<Value>()["error"], "closed");
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_locked_or_revoked_link_takes_no_comment() {
+                    let (s, db, _) = on_mock().await;
+                    let t = team(&s, &db).await;
+                    let a = draft(&s, &t, "one").await;
+                    let res = req(&s, Method::POST, "/v1/review-links", &t.member)
+                        .json(&json!({"name": "June", "post_ids": [a], "password": "secret-pass"}))
+                        .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let made = res.json::<Value>();
+                    let id = made["link"]["id"].as_str().unwrap();
+                    let token = made["token"].as_str().unwrap();
+                    let unlock = s
+                        .post(&format!("/v1/public/review/{token}/unlock"))
+                        .json(&json!({"password": "secret-pass"}))
+                        .await
+                        .json::<Value>()["unlock"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                    let page = open(&s, token)
+                        .add_header("x-review-unlock", &unlock)
+                        .await
+                        .json::<Value>();
+                    let item = page["posts"][0]["id"].as_str().unwrap();
+                    let say = || {
+                        s.post(&format!("/v1/public/review/{token}/posts/{item}/messages"))
+                            .json(&json!({"text": "hi"}))
+                    };
+                    let res = say().await;
+                    assert_eq!(res.status_code(), 401);
+                    res.assert_json(&json!({"error": "password_required"}));
+                    let res = say().add_header("x-review-unlock", &unlock).await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let path = format!("/v1/review-links/{id}");
+                    let res = req(&s, Method::DELETE, &path, &t.member).await;
+                    assert_eq!(res.status_code(), 204);
+                    let res = say().add_header("x-review-unlock", &unlock).await;
+                    assert_eq!(res.status_code(), 404);
+                    let res = req(
+                        &s,
+                        Method::POST,
+                        &format!("{path}/posts/{a}/messages"),
+                        &t.member,
+                    )
+                    .json(&json!({"text": "x"}))
+                    .await;
+                    assert_eq!(res.status_code(), 409);
+                }
+
+                #[tokio::test]
+                #[serial]
                 async fn a_password_protects_the_posts_until_the_client_unlocks() {
                     let (s, db, _) = on_mock().await;
                     let t = team(&s, &db).await;

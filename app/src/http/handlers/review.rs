@@ -4,7 +4,8 @@
 //!
 //! The link is a 256 bit random token kept only as its SHA-256 (`review_links.token_hash`). Its
 //! posts are named when it is made (`review_items`) and never change. Everything a visitor can do
-//! is one `INSERT` of an answer into `review_decisions`: nothing here writes to `posts`, so a link
+//! is one `INSERT` of an answer into `review_decisions` or of a comment into `review_messages`:
+//! nothing here writes to `posts`, so a link
 //! cannot publish, edit, approve for the team or move a post. An answer carries a fingerprint of
 //! the post as the client saw it (`FINGERPRINT`); once the post is edited the fingerprint no longer
 //! matches and the answer stops counting (the page asks again, the team's `client_review` is gone).
@@ -37,11 +38,11 @@ use crate::http::handlers::auth::{internal, Body};
 use crate::http::handlers::idempotency::IDEMPOTENCY;
 use crate::http::handlers::library::lock;
 use crate::http::handlers::waitlist::error;
-use crate::http::requests::review::{DecisionInput, NewLinkInput, UnlockInput};
+use crate::http::requests::review::{DecisionInput, MessageInput, NewLinkInput, UnlockInput};
 use crate::http::requests::Invalid;
 use crate::http::resources::review::{
     ClientReview, Decided, NewReviewLink, PublicReview, PublicReviewPost, ReviewLink,
-    ReviewLinkDetail, ReviewPost, Unlocked,
+    ReviewLinkDetail, ReviewMessage, ReviewPost, Unlocked,
 };
 use crate::http::resources::waitlist::Error;
 use crate::services::rate_limit::ClientIp;
@@ -52,6 +53,8 @@ use crate::state::AppState;
 const MAX_OPEN_LINKS: i64 = 50;
 /// Answers one post keeps from one link; a client who keeps changing their mind stops here.
 const MAX_ANSWERS_PER_POST: i64 = 20;
+/// Comments each side, the client and the team, writes on one post of one link.
+const MAX_MESSAGES_PER_SIDE: i64 = 100;
 /// The answers of `POST /public/review/{token}/posts/{item}/decision` are small; this covers 1000
 /// characters of any script in a JSON body.
 pub(crate) const MAX_BODY_BYTES: usize = 8 * 1024;
@@ -318,8 +321,8 @@ pub async fn index(State(app): State<AppState>, a: Actor) -> Response {
     }
 }
 
-/// One link and, for each of its posts, the client's answer as the post stands now. `404` for
-/// another team's link.
+/// One link and, for each of its posts, the client's answer as the post stands now and the
+/// conversation with the client. `404` for another team's link.
 #[utoipa::path(get, path = "/review-links/{id}", tag = "review",
     security(("session" = []), ("api_token" = [])), params(("id" = Uuid, Path)),
     responses((status = 200, body = ReviewLinkDetail), (status = 401, body = Error),
@@ -333,12 +336,13 @@ pub async fn show(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>) -
             return Ok(None);
         };
         let sql = format!(
-            "SELECT p.id, p.number, p.platform, left(p.body, 200) AS body, p.status, \
+            "SELECT i.id AS item_id, p.id, p.number, p.platform, left(p.body, 200) AS body, p.status, \
              p.scheduled_at, d.decision, d.comment, d.created_at AS decided_at, \
              (d.seen IS NOT NULL AND d.seen = {FINGERPRINT}) AS current \
              FROM review_items i JOIN posts p ON p.id = i.post_id {LATEST} \
              WHERE i.link_id = $1 ORDER BY p.scheduled_at NULLS LAST, p.created_at, p.id"
         );
+        let mut said = conversations(&app.db, id, true).await?;
         let mut items = Vec::new();
         for r in app.db.query_all_raw(stmt(&sql, vec![id.into()])).await? {
             let current: bool = r.try_get("", "current")?;
@@ -359,6 +363,9 @@ pub async fn show(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>) -
                     .try_get::<Option<DateTime<FixedOffset>>>("", "decided_at")?
                     .filter(|_| current),
                 stale: answered && !current,
+                messages: said
+                    .remove(&r.try_get::<Uuid>("", "item_id")?)
+                    .unwrap_or_default(),
             });
         }
         Ok::<_, DbErr>(Some(ReviewLinkDetail { link, items }))
@@ -580,6 +587,7 @@ pub async fn public(
              FROM review_items i JOIN posts p ON p.id = i.post_id {LATEST} \
              WHERE i.link_id = $1 ORDER BY p.scheduled_at NULLS LAST, p.created_at, p.id"
         );
+        let mut said = conversations(&app.db, link.id, false).await?;
         let mut posts = Vec::new();
         for r in app
             .db
@@ -607,6 +615,7 @@ pub async fn public(
                     comment: None,
                     decided_at: None,
                     changed: false,
+                    messages: vec![],
                 });
                 continue;
             }
@@ -635,6 +644,7 @@ pub async fn public(
                     .try_get::<Option<DateTime<FixedOffset>>>("", "decided_at")?
                     .filter(|_| current),
                 changed: seen.is_some() && !current,
+                messages: said.remove(&id).unwrap_or_default(),
             });
         }
         Ok::<_, DbErr>(Ok(PublicReview {
@@ -681,6 +691,30 @@ pub async fn decide(
     private(decide_in(&app, ip, &secret, item, input, unlock.as_deref()).await)
 }
 
+/// The open link a visitor writes to, once the limits and its password let them; else the refusal.
+async fn visitor_link(
+    app: &AppState,
+    ip: Option<std::net::IpAddr>,
+    secret: &str,
+    unlock: Option<&str>,
+) -> Result<OpenLink, Response> {
+    if !app.limiters.review_decide.allow(&app.db, ip).await {
+        return Err(reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited"));
+    }
+    let link = match open_link(&app.db, secret).await {
+        Ok(Some(link)) => link,
+        Ok(None) => return Err(reply(StatusCode::NOT_FOUND, "not_found")),
+        Err(e) => return Err(internal(e, "review visitor")),
+    };
+    if link.password_hash.is_some() && !unlock_ok(app, &link, unlock) {
+        return Err(reply(StatusCode::UNAUTHORIZED, "password_required"));
+    }
+    if !app.limiters.review_link_decide.hit(&app.db, link.id).await {
+        return Err(reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited"));
+    }
+    Ok(link)
+}
+
 async fn decide_in(
     app: &AppState,
     ip: Option<std::net::IpAddr>,
@@ -689,21 +723,10 @@ async fn decide_in(
     input: DecisionInput,
     unlock: Option<&str>,
 ) -> Response {
-    if !app.limiters.review_decide.allow(&app.db, ip).await {
-        return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
-    }
-    let link = match open_link(&app.db, secret).await {
-        Ok(Some(link)) => link,
-        Ok(None) => return reply(StatusCode::NOT_FOUND, "not_found"),
-        Err(e) => return internal(e, "review decide"),
+    let link_id = match visitor_link(app, ip, secret, unlock).await {
+        Ok(link) => link.id,
+        Err(res) => return res,
     };
-    if link.password_hash.is_some() && !unlock_ok(app, &link, unlock) {
-        return reply(StatusCode::UNAUTHORIZED, "password_required");
-    }
-    let link_id = link.id;
-    if !app.limiters.review_link_decide.hit(&app.db, link_id).await {
-        return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
-    }
     let comment = match input.validated() {
         Ok(comment) => comment,
         Err(invalid) => return invalid.into_response(),
@@ -777,6 +800,186 @@ async fn decide_in(
         reply(StatusCode::TOO_MANY_REQUESTS, "too_many_answers")
     } else {
         reply(StatusCode::CONFLICT, "changed")
+    }
+}
+
+/// What was said on each item of a link, oldest first: the client's answers (every one, also on a
+/// version edited since) and the comments of both sides. `names` adds who wrote for the team.
+async fn conversations(
+    db: &impl ConnectionTrait,
+    link: Uuid,
+    names: bool,
+) -> Result<HashMap<Uuid, Vec<ReviewMessage>>, DbErr> {
+    let rows = db
+        .query_all_raw(stmt(
+            "SELECT d.item_id, false AS from_team, NULL::text AS name, d.decision, \
+               d.comment AS text, d.created_at, d.id FROM review_decisions d \
+             WHERE d.item_id IN (SELECT id FROM review_items WHERE link_id = $1) \
+             UNION ALL \
+             SELECT m.item_id, m.from_team, u.name, NULL, m.body, m.created_at, m.id \
+             FROM review_messages m LEFT JOIN users u ON u.id = m.user_id \
+             WHERE m.item_id IN (SELECT id FROM review_items WHERE link_id = $1) \
+             ORDER BY created_at, id",
+            vec![link.into()],
+        ))
+        .await?;
+    let mut map: HashMap<Uuid, Vec<ReviewMessage>> = HashMap::new();
+    for r in rows {
+        let from_team: bool = r.try_get("", "from_team")?;
+        map.entry(r.try_get("", "item_id")?)
+            .or_default()
+            .push(ReviewMessage {
+                from: side(from_team),
+                name: r.try_get::<Option<String>>("", "name")?.filter(|_| names),
+                decision: r.try_get("", "decision")?,
+                text: r.try_get("", "text")?,
+                at: r.try_get("", "created_at")?,
+            });
+    }
+    Ok(map)
+}
+
+fn side(from_team: bool) -> String {
+    if from_team { "team" } else { "client" }.to_owned()
+}
+
+/// Who writes a comment, and how they name the post: a visitor by the link's own item id, a
+/// member by the post's id and only on a link of their team.
+enum Writer {
+    Client {
+        item: Uuid,
+    },
+    Member {
+        post: Uuid,
+        team: Uuid,
+        user: Option<Uuid>,
+    },
+}
+
+/// Public: a comment of the client on one post of a link, without an answer. `404` for anything
+/// that is not an open link's own post still up for review. At most 1000 characters (`422
+/// comment_required`, `invalid_comment`) and 100 comments a post (`429 too_many_messages`); it
+/// counts toward the same 20 a minute for an address and 60 an hour for the link as answers. The
+/// link's maker and the team's owners and admins are mailed.
+#[utoipa::path(post, path = "/public/review/{token}/posts/{item}/messages", tag = "review",
+    params(("token" = String, Path), ("item" = Uuid, Path)), request_body = MessageInput,
+    responses((status = 201, body = ReviewMessage), (status = 401, body = Error),
+        (status = 404, body = Error), (status = 422, body = Error), (status = 429, body = Error)))]
+pub async fn comment(
+    State(app): State<AppState>,
+    ClientIp(ip): ClientIp,
+    headers: HeaderMap,
+    Path((secret, item)): Path<(String, Uuid)>,
+    Body(input): Body<MessageInput>,
+) -> Response {
+    let unlock = headers.get(UNLOCK_HEADER).and_then(|v| v.to_str().ok());
+    private(match visitor_link(&app, ip, &secret, unlock).await {
+        Ok(link) => say(&app, link.id, Writer::Client { item }, input).await,
+        Err(res) => res,
+    })
+}
+
+/// The team's reply to the client on one post of a link, read by the client on the link's page
+/// (they are not mailed: no address is known). Any member; a read-only or set-scoped token is
+/// refused. `404` for another team's link or a post that is not on it, `409 closed` once the link
+/// ended or the post left review. At most 1000 characters and 100 replies a post (`429
+/// too_many_messages`).
+#[utoipa::path(post, path = "/review-links/{id}/posts/{post}/messages", tag = "review",
+    security(("session" = []), ("api_token" = [])), params(("id" = Uuid, Path),
+        ("post" = Uuid, Path), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
+    request_body = MessageInput,
+    responses((status = 201, body = ReviewMessage), (status = 401, body = Error),
+        (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
+        (status = 422, body = Error), (status = 429, body = Error)))]
+pub async fn reply_to_client(
+    State(app): State<AppState>,
+    a: Actor,
+    Path((id, post)): Path<(Uuid, Uuid)>,
+    Body(input): Body<MessageInput>,
+) -> Response {
+    if let Some(res) = refuses_set_token(&a) {
+        return res;
+    }
+    let writer = Writer::Member {
+        post,
+        team: a.team.id,
+        user: a
+            .user_id
+            .or_else(|| a.token.as_ref().and_then(|t| t.created_by)),
+    };
+    say(&app, id, writer, input).await
+}
+
+/// Writes one comment on a post of `link`, only while the link and the post are open and the side
+/// is under its cap, all in one statement. A client's comment queues its mail in the same one.
+async fn say(app: &AppState, link: Uuid, writer: Writer, input: MessageInput) -> Response {
+    let text = match input.validated() {
+        Ok(text) => text,
+        Err(invalid) => return invalid.into_response(),
+    };
+    let (key, target, team, user) = match writer {
+        Writer::Client { item } => ("i.id", item, None, None),
+        Writer::Member { post, team, user } => ("i.post_id", post, Some(team), user),
+    };
+    let from_team = team.is_some();
+    let sql = format!(
+        "WITH target AS (SELECT i.id AS item_id, l.team_id, \
+           ({OPEN} AND l.revoked_at IS NULL AND l.expires_at > now()) AS open, \
+           (SELECT count(*) FROM review_messages m WHERE m.item_id = i.id \
+             AND m.from_team = $4::boolean) AS sent \
+         FROM review_items i JOIN posts p ON p.id = i.post_id \
+         JOIN review_links l ON l.id = i.link_id \
+         WHERE {key} = $1 AND i.link_id = $2 \
+           AND ($5::uuid IS NULL OR l.team_id = $5::uuid)), \
+         made AS (INSERT INTO review_messages (id, link_id, item_id, from_team, user_id, body) \
+           SELECT $3::uuid, $2, item_id, $4::boolean, $6::uuid, $7::text FROM target \
+           WHERE open AND sent < $8 RETURNING id, created_at), \
+         notified AS (INSERT INTO review_message_notices (message_id, team_id) \
+           SELECT m.id, t.team_id FROM made m, target t WHERE NOT $4::boolean) \
+         SELECT (SELECT created_at FROM made) AS created_at, t.open, \
+           (SELECT name FROM users WHERE id = $6::uuid) AS name FROM target t"
+    );
+    let id = Uuid::now_v7();
+    let values = vec![
+        target.into(),
+        link.into(),
+        id.into(),
+        from_team.into(),
+        team.into(),
+        user.into(),
+        text.clone().into(),
+        MAX_MESSAGES_PER_SIDE.into(),
+    ];
+    let row = match app.db.query_one_raw(stmt(&sql, values)).await {
+        Ok(Some(row)) => row,
+        Ok(None) => return reply(StatusCode::NOT_FOUND, "not_found"),
+        Err(e) => return internal(e, "review comment"),
+    };
+    let read = || -> Result<_, DbErr> {
+        Ok((
+            row.try_get::<Option<DateTime<FixedOffset>>>("", "created_at")?,
+            row.try_get::<bool>("", "open")?,
+            row.try_get::<Option<String>>("", "name")?,
+        ))
+    };
+    match read() {
+        Ok((Some(at), _, name)) => {
+            if !from_team {
+                crate::services::chat::queue_review_comment(&app.db, id).await;
+            }
+            let body = ReviewMessage {
+                from: side(from_team),
+                name,
+                decision: None,
+                text: Some(text),
+                at,
+            };
+            (StatusCode::CREATED, Json(body)).into_response()
+        }
+        Ok((None, true, _)) => reply(StatusCode::TOO_MANY_REQUESTS, "too_many_messages"),
+        Ok((None, false, _)) if from_team => reply(StatusCode::CONFLICT, "closed"),
+        Ok((None, false, _)) => reply(StatusCode::NOT_FOUND, "not_found"),
+        Err(e) => internal(e, "review comment"),
     }
 }
 

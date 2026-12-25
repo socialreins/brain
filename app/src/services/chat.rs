@@ -259,15 +259,32 @@ async fn try_queue_approval(
     queue(db, team, event, &key, lean, full).await
 }
 
-/// Queues a `review_answered` event for a client's answer on a review link. The link's token
-/// never enters the payload, and the client's comment goes only to channels with snippets on.
+/// What the client did on a review link.
+#[derive(Clone, Copy, Debug)]
+enum Said {
+    Answer(Uuid),
+    Comment(Uuid),
+}
+
+/// Queues a `review_answered` event for a client's answer on a review link.
+pub async fn queue_review_answer(db: &impl ConnectionTrait, decision: Uuid) {
+    queue_review(db, Said::Answer(decision)).await;
+}
+
+/// Queues a `review_answered` event for a client's comment, whose `decision` is `comment`.
+pub async fn queue_review_comment(db: &impl ConnectionTrait, message: Uuid) {
+    queue_review(db, Said::Comment(message)).await;
+}
+
+/// The link's token never enters the payload, and the client's comment goes only to channels
+/// with snippets on.
 ///
 /// A chat failure must never break an answer: it runs in a savepoint (when the caller is in a
 /// transaction), and an error is logged and dropped.
-pub async fn queue_review_answer(db: &impl ConnectionTrait, decision: Uuid) {
+async fn queue_review(db: &impl ConnectionTrait, said: Said) {
     let done = match db.savepoint().await {
         Some(sp) => {
-            let done = try_queue_review_answer(&sp, decision).await;
+            let done = try_queue_review(&sp, said).await;
             let ended = if done.is_ok() {
                 sp.commit().await
             } else {
@@ -275,24 +292,33 @@ pub async fn queue_review_answer(db: &impl ConnectionTrait, decision: Uuid) {
             };
             done.and(ended)
         }
-        None => try_queue_review_answer(db, decision).await,
+        None => try_queue_review(db, said).await,
     };
     if let Err(e) = &done {
-        tracing::warn!(error = %e, %decision, "review chat alert not queued");
+        tracing::warn!(error = %e, ?said, "review chat alert not queued");
     }
 }
 
-async fn try_queue_review_answer(db: &impl ConnectionTrait, decision: Uuid) -> Result<(), DbErr> {
-    let found = db
-        .query_one_raw(sql(
-            "SELECT l.team_id, l.name AS link, d.decision, d.comment, p.number, p.platform \
-             FROM review_decisions d JOIN review_links l ON l.id = d.link_id \
+async fn try_queue_review(db: &impl ConnectionTrait, said: Said) -> Result<(), DbErr> {
+    let (query, id) = match said {
+        Said::Answer(id) => (
+            "SELECT l.team_id, l.id AS link_id, l.name AS link, d.decision, d.comment, \
+             p.number, p.platform FROM review_decisions d JOIN review_links l ON l.id = d.link_id \
              JOIN posts p ON p.id = d.post_id WHERE d.id = $1",
-            vec![decision.into()],
-        ))
-        .await?;
+            id,
+        ),
+        Said::Comment(id) => (
+            "SELECT l.team_id, l.id AS link_id, l.name AS link, 'comment' AS decision, \
+             m.body AS comment, p.number, p.platform FROM review_messages m \
+             JOIN review_links l ON l.id = m.link_id JOIN review_items i ON i.id = m.item_id \
+             JOIN posts p ON p.id = i.post_id WHERE m.id = $1",
+            id,
+        ),
+    };
+    let found = db.query_one_raw(sql(query, vec![id.into()])).await?;
     let Some(r) = found else { return Ok(()) };
     let team: Uuid = r.try_get("", "team_id")?;
+    let link_id: Uuid = r.try_get("", "link_id")?;
     let link: String = r.try_get("", "link")?;
     let kind: String = r.try_get("", "decision")?;
     let comment: Option<String> = r.try_get("", "comment")?;
@@ -302,6 +328,7 @@ async fn try_queue_review_answer(db: &impl ConnectionTrait, decision: Uuid) -> R
         "post_number": number,
         "platform": platform,
         "link": link,
+        "link_id": link_id,
         "decision": kind,
     });
     let full = comment.filter(|c| !c.is_empty()).map(|c| {
@@ -309,6 +336,7 @@ async fn try_queue_review_answer(db: &impl ConnectionTrait, decision: Uuid) -> R
             "post_number": number,
             "platform": platform,
             "link": link,
+            "link_id": link_id,
             "decision": kind,
             "comment": c,
         })
@@ -317,7 +345,7 @@ async fn try_queue_review_answer(db: &impl ConnectionTrait, decision: Uuid) -> R
         db,
         team,
         "review_answered",
-        &format!("review:{decision}"),
+        &format!("review:{id}"),
         lean,
         full,
     )
@@ -437,7 +465,7 @@ fn message(p: &Json, web: &str) -> Message {
             )
         }
         "review_answered" => {
-            let approved = text(p, "decision") == "approved";
+            let decision = text(p, "decision");
             let link = short(text(p, "link"), SNIPPET);
             let mut lines = Vec::new();
             if !link.is_empty() {
@@ -447,14 +475,23 @@ fn message(p: &Json, web: &str) -> Message {
                 lines.push(short(comment, REASON));
             }
             (
-                if approved {
-                    format!("Client approved post #{number} on {platform}")
-                } else {
-                    format!("Client requested changes to post #{number} on {platform}")
+                match decision {
+                    "approved" => format!("Client approved post #{number} on {platform}"),
+                    "comment" => format!("Client commented on post #{number} on {platform}"),
+                    _ => format!("Client requested changes to post #{number} on {platform}"),
                 },
                 lines,
-                post_link,
-                if approved { GREEN } else { AMBER },
+                // A comment is answered where the conversation is, on the Client review page.
+                if decision == "comment" {
+                    format!("{web}/t/{code}/review?link={}", text(p, "link_id"))
+                } else {
+                    post_link
+                },
+                match decision {
+                    "approved" => GREEN,
+                    "comment" => BLUE,
+                    _ => AMBER,
+                },
             )
         }
         "inbox_digest" => {
@@ -848,6 +885,12 @@ mod tests {
         assert!(body("discord", &approved, WEB)
             .to_string()
             .contains("Client approved post #4 on X"));
+        let comment = json!({"event": "review_answered", "team": "Acme", "code": "acme",
+            "post_number": 4, "platform": "x", "link": "Launch", "link_id": "l1",
+            "decision": "comment"});
+        let said = body("slack", &comment, WEB).to_string();
+        assert!(said.contains("Client commented on post #4 on X"), "{said}");
+        assert!(said.contains("/t/acme/review?link=l1"), "{said}");
     }
 
     #[test]

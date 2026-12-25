@@ -34,6 +34,20 @@ pub struct NewReviewLink {
     pub token: String,
 }
 
+/// One line of the conversation on a post of a link: an answer of the client, or a comment.
+#[derive(Serialize, ToSchema)]
+pub struct ReviewMessage {
+    /// `client` or `team`.
+    pub from: String,
+    /// Who wrote for the team. Only the team sees it; the client's page never gets it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// `approved` or `changes` when this line is an answer, also one to an earlier version.
+    pub decision: Option<String>,
+    pub text: Option<String>,
+    pub at: DateTime<FixedOffset>,
+}
+
 /// One post of a link, with the client's answer as the post stands now.
 #[derive(Serialize, ToSchema)]
 pub struct ReviewPost {
@@ -51,6 +65,8 @@ pub struct ReviewPost {
     pub decided_at: Option<DateTime<FixedOffset>>,
     /// The client answered, but the post was edited since.
     pub stale: bool,
+    /// What the client and the team said about it, oldest first.
+    pub messages: Vec<ReviewMessage>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -91,6 +107,8 @@ pub struct PublicReviewPost {
     pub decided_at: Option<DateTime<FixedOffset>>,
     /// The client answered an earlier version, which was edited since.
     pub changed: bool,
+    /// What the client and the team said about it, oldest first.
+    pub messages: Vec<ReviewMessage>,
 }
 
 #[derive(Serialize, ToSchema)]

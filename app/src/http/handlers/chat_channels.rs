@@ -82,7 +82,7 @@ pub async fn list(State(app): State<AppState>, t: InTeam) -> Response {
 /// - `post_failed`, `post_published`: one message per target.
 /// - `account_reconnect`: a connection that ended or is refused, or ends within 7 days.
 /// - `approval_requested`, `approval_decided`.
-/// - `review_answered`: a client approved a review link's post or asked for changes.
+/// - `review_answered`: a client approved a review link's post, asked for changes or commented.
 /// - `inbox_digest`: one message a day with the count of unanswered comments and mentions.
 ///
 /// A message is a short title, a line or two and a link to the page in SocialReins. It never

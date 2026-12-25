@@ -692,6 +692,19 @@ column review_links.password_hash text null=YES default=
 column review_links.revoked_at timestamptz null=YES default=
 column review_links.team_id uuid null=NO default=
 column review_links.token_hash text null=NO default=
+column review_message_notices.created_at timestamptz null=NO default=now()
+column review_message_notices.message_id uuid null=NO default=
+column review_message_notices.retry_at timestamptz null=YES default=
+column review_message_notices.sent_at timestamptz null=YES default=
+column review_message_notices.team_id uuid null=NO default=
+column review_message_notices.tries int4 null=NO default=0
+column review_messages.body text null=NO default=
+column review_messages.created_at timestamptz null=NO default=now()
+column review_messages.from_team bool null=NO default=
+column review_messages.id uuid null=NO default=
+column review_messages.item_id uuid null=NO default=
+column review_messages.link_id uuid null=NO default=
+column review_messages.user_id uuid null=YES default=
 column review_notices.created_at timestamptz null=NO default=now()
 column review_notices.decision_id uuid null=NO default=
 column review_notices.retry_at timestamptz null=YES default=
@@ -1307,6 +1320,14 @@ constraint review_links review_links_created_by_fkey FOREIGN KEY (created_by) RE
 constraint review_links review_links_pkey PRIMARY KEY (id)
 constraint review_links review_links_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
 constraint review_links review_links_token_hash_key UNIQUE (token_hash)
+constraint review_message_notices review_message_notices_message_id_fkey FOREIGN KEY (message_id) REFERENCES review_messages(id) ON DELETE CASCADE
+constraint review_message_notices review_message_notices_pkey PRIMARY KEY (message_id)
+constraint review_message_notices review_message_notices_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+constraint review_messages review_messages_body_check CHECK (((char_length(body) >= 1) AND (char_length(body) <= 1000)))
+constraint review_messages review_messages_item_id_fkey FOREIGN KEY (item_id) REFERENCES review_items(id) ON DELETE CASCADE
+constraint review_messages review_messages_link_id_fkey FOREIGN KEY (link_id) REFERENCES review_links(id) ON DELETE CASCADE
+constraint review_messages review_messages_pkey PRIMARY KEY (id)
+constraint review_messages review_messages_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
 constraint review_notices review_notices_decision_id_fkey FOREIGN KEY (decision_id) REFERENCES review_decisions(id) ON DELETE CASCADE
 constraint review_notices review_notices_pkey PRIMARY KEY (decision_id)
 constraint review_notices review_notices_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
@@ -1661,6 +1682,10 @@ index review_items CREATE UNIQUE INDEX review_items_pkey ON public.review_items 
 index review_links CREATE INDEX review_links_team_idx ON public.review_links USING btree (team_id, created_at DESC)
 index review_links CREATE UNIQUE INDEX review_links_pkey ON public.review_links USING btree (id)
 index review_links CREATE UNIQUE INDEX review_links_token_hash_key ON public.review_links USING btree (token_hash)
+index review_message_notices CREATE INDEX review_message_notices_unsent ON public.review_message_notices USING btree (created_at) WHERE (sent_at IS NULL)
+index review_message_notices CREATE UNIQUE INDEX review_message_notices_pkey ON public.review_message_notices USING btree (message_id)
+index review_messages CREATE INDEX review_messages_item ON public.review_messages USING btree (item_id, created_at)
+index review_messages CREATE UNIQUE INDEX review_messages_pkey ON public.review_messages USING btree (id)
 index review_notices CREATE INDEX review_notices_unsent ON public.review_notices USING btree (created_at) WHERE (sent_at IS NULL)
 index review_notices CREATE UNIQUE INDEX review_notices_pkey ON public.review_notices USING btree (decision_id)
 index saved_views CREATE INDEX saved_views_user ON public.saved_views USING btree (user_id)

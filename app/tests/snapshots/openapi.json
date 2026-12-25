@@ -15501,6 +15501,91 @@
         }
       }
     },
+    "/public/review/{token}/posts/{item}/messages": {
+      "post": {
+        "tags": [
+          "review"
+        ],
+        "summary": "Public: a comment of the client on one post of a link, without an answer. `404` for anything\nthat is not an open link's own post still up for review. At most 1000 characters (`422\ncomment_required`, `invalid_comment`) and 100 comments a post (`429 too_many_messages`); it\ncounts toward the same 20 a minute for an address and 60 an hour for the link as answers. The\nlink's maker and the team's owners and admins are mailed.",
+        "operationId": "comment",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "item",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MessageInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/public/short-links/{code}": {
       "get": {
         "tags": [
@@ -15970,7 +16055,7 @@
         "tags": [
           "review"
         ],
-        "summary": "One link and, for each of its posts, the client's answer as the post stands now. `404` for\nanother team's link.",
+        "summary": "One link and, for each of its posts, the client's answer as the post stands now and the\nconversation with the client. `404` for another team's link.",
         "operationId": "show",
         "parameters": [
           {
@@ -16080,6 +16165,130 @@
             }
           },
           "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "api_token": []
+          }
+        ]
+      }
+    },
+    "/review-links/{id}/posts/{post}/messages": {
+      "post": {
+        "tags": [
+          "review"
+        ],
+        "summary": "The team's reply to the client on one post of a link, read by the client on the link's page\n(they are not mailed: no address is known). Any member; a read-only or set-scoped token is\nrefused. `404` for another team's link or a post that is not on it, `409 closed` once the link\nended or the post left review. At most 1000 characters and 100 replies a post (`429\ntoo_many_messages`).",
+        "operationId": "reply_to_client",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "post",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "With an API token: 1 to 255 printable ASCII characters. Sent again for 30 days, the same key replays the first answer (`Idempotent-Replayed: true`) when the method, path and request body are byte for byte the same (the raw bytes, not the parsed JSON: another key order or whitespace is a different body), else `422 idempotency_key_reused`; `409 idempotency_in_progress` while the first request still runs. The token's team shares keys, a set token's keys are its own set's. 5xx and 429 answers are not stored, so a retry runs again. A route whose answer carries a secret (`POST /api-tokens`, `PUT /team/webhook`) ignores the header and is never stored. Lost the response? `GET /idempotency/{key}` says what the key made",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MessageInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
             "content": {
               "application/json": {
                 "schema": {
@@ -19040,7 +19249,7 @@
           "chat-channels"
         ],
         "summary": "Connects a Slack, Discord or Telegram channel. The URL must be the platform's own incoming\nwebhook (`hooks.slack.com` or `discord.com`; on Telegram the `sendMessage` address of a bot of\nyours with its `chat_id`), `https`, at a public address; a \"SocialReins connected\"\nmessage is sent first and the channel is saved only when the platform takes it (else `422\nchannel_unreachable`). At most 5 a team (`409 limit`). Owners and admins, with a sign-in from\nthe last 10 minutes (else `403 reauth_required`).",
-        "description": "Events a channel can post, each queued once per channel and sent in the background with the\nsame retries as webhooks (1 and 5 minutes, 30 minutes, 2, 6, 12 and 24 hours):\n\n- `post_failed`, `post_published`: one message per target.\n- `account_reconnect`: a connection that ended or is refused, or ends within 7 days.\n- `approval_requested`, `approval_decided`.\n- `review_answered`: a client approved a review link's post or asked for changes.\n- `inbox_digest`: one message a day with the count of unanswered comments and mentions.\n\nA message is a short title, a line or two and a link to the page in SocialReins. It never\nholds a token, and carries a snippet of a message or a decision note only when `snippets`\nis on.",
+        "description": "Events a channel can post, each queued once per channel and sent in the background with the\nsame retries as webhooks (1 and 5 minutes, 30 minutes, 2, 6, 12 and 24 hours):\n\n- `post_failed`, `post_published`: one message per target.\n- `account_reconnect`: a connection that ended or is refused, or ends within 7 days.\n- `approval_requested`, `approval_decided`.\n- `review_answered`: a client approved a review link's post, asked for changes or commented.\n- `inbox_digest`: one message a day with the count of unanswered comments and mentions.\n\nA message is a short title, a line or two and a link to the page in SocialReins. It never\nholds a token, and carries a snippet of a message or a decision note only when `snippets`\nis on.",
         "operationId": "create",
         "requestBody": {
           "content": {
@@ -26977,6 +27186,15 @@
           }
         }
       },
+      "MessageInput": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "1 to 1000 characters."
+          }
+        }
+      },
       "Metrics": {
         "type": "object",
         "description": "What the platform counts on a published post (the root post of a thread). A number the\nplatform does not give, or hides, is `null`.",
@@ -29875,7 +30093,8 @@
           "media",
           "media_alt",
           "thread",
-          "changed"
+          "changed",
+          "messages"
         ],
         "properties": {
           "body": {
@@ -29930,6 +30149,13 @@
             "items": {
               "type": "string"
             }
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewMessage"
+            },
+            "description": "What the client and the team said about it, oldest first."
           },
           "open": {
             "type": "boolean",
@@ -30830,6 +31056,44 @@
           }
         ]
       },
+      "ReviewMessage": {
+        "type": "object",
+        "description": "One line of the conversation on a post of a link: an answer of the client, or a comment.",
+        "required": [
+          "from",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "decision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`approved` or `changes` when this line is an answer, also one to an earlier version."
+          },
+          "from": {
+            "type": "string",
+            "description": "`client` or `team`."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who wrote for the team. Only the team sees it; the client's page never gets it."
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "ReviewPost": {
         "type": "object",
         "description": "One post of a link, with the client's answer as the post stands now.",
@@ -30839,7 +31103,8 @@
           "platform",
           "body",
           "status",
-          "stale"
+          "stale",
+          "messages"
         ],
         "properties": {
           "body": {
@@ -30865,6 +31130,13 @@
               "null"
             ],
             "description": "`approved` or `changes`; `null` while the client has not answered, or answered an earlier\nversion of the post."
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewMessage"
+            },
+            "description": "What the client and the team said about it, oldest first."
           },
           "number": {
             "type": "integer",

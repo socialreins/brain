@@ -268,6 +268,9 @@ pub const TEAM_PARTS: &[Part] = &[
     part("review_decisions", "review_decisions",
         "id, link_id, item_id, post_id, decision, comment, created_at", "seen",
         "link_id IN (SELECT id FROM review_links WHERE team_id = $1)"),
+    part("review_messages", "review_messages",
+        "id, link_id, item_id, from_team, user_id, body, created_at", "",
+        "link_id IN (SELECT id FROM review_links WHERE team_id = $1)"),
     part("public_pages", "post_pages",
         "id, subject, code, details, enabled, created_at, updated_at, taken_down_at", "team_id",
         TEAM),
@@ -347,6 +350,7 @@ pub const NOT_EXPORTED: &[&str] = &[
     "post_notices",
     // Review answer alerts are mail queue state; answers are exported with review_decisions.
     "review_notices",
+    "review_message_notices",
     // The reply queue: jobs live 7 days, and the reply itself is exported with its item.
     "reply_jobs",
     "saved_views",

@@ -97,6 +97,8 @@ pub mod youtube_inbox;
     review::show,
     review::create,
     review::revoke,
-    review::decide
+    review::decide,
+    review::comment,
+    review::reply_to_client
 ))]
 pub struct Documented;

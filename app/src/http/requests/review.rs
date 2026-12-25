@@ -39,6 +39,22 @@ pub struct DecisionInput {
     pub comment: Option<String>,
 }
 
+#[derive(Deserialize, ToSchema)]
+pub struct MessageInput {
+    /// 1 to 1000 characters.
+    #[serde(default)]
+    pub text: String,
+}
+
+impl MessageInput {
+    /// The comment as saved, or the rule broken.
+    pub fn validated(self) -> Result<String, Invalid> {
+        comment_of(Some(self.text))
+            .map_err(Invalid::code)?
+            .ok_or(Invalid::code("comment_required"))
+    }
+}
+
 /// What a new link holds, cleaned.
 pub struct NewLink {
     pub name: String,
@@ -157,6 +173,17 @@ mod tests {
         assert!(comment_of(Some("a\u{0}b".into())).is_err());
         assert!(comment_of(Some("x".repeat(1001))).is_err());
         assert!(comment_of(Some("x".repeat(1000))).is_ok());
+    }
+
+    #[test]
+    fn a_message_needs_words() {
+        let of = |text: &str| MessageInput { text: text.into() }.validated();
+        assert_eq!(of(" Why Friday? ").ok().as_deref(), Some("Why Friday?"));
+        assert_eq!(of(" \n").err().map(|i| i.code), Some("comment_required"));
+        assert_eq!(
+            of(&"x".repeat(1001)).err().map(|i| i.code),
+            Some("invalid_comment")
+        );
     }
 
     fn link(name: &str, days: Option<i64>, ids: Vec<Uuid>) -> NewLinkInput {
