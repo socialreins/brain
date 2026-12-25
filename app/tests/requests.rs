@@ -47670,6 +47670,12 @@ mod teams {
                     let (err, e) = call(&s, secret, "retry-post", json!({"id": id})).await;
                     assert!(err);
                     assert_eq!(e, json!({"error": "nothing_to_retry"}));
+                    let (err, e) = call(&s, secret, "retry-post-cover", json!({"id": id})).await;
+                    assert!(err);
+                    assert_eq!(e, json!({"error": "nothing_to_retry"}));
+                    let (err, e) = call(&s, secret, "retry-post-cover", json!({})).await;
+                    assert!(err);
+                    assert_eq!(e, json!({"error": "invalid_body"}));
                     // The post's number names it as well.
                     let (_, got) = call(&s, secret, "get-post", json!({"id": p["number"]})).await;
                     assert_eq!(got, p);
