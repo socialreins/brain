@@ -3734,10 +3734,15 @@ async fn first_comment(
 /// An account in messages: `@handle`, else its name (a Facebook Page has no handle).
 fn named(a: &SocialAccount) -> String {
     match (&a.handle, &a.display_name) {
-        (Some(h), _) => format!("@{h}"),
+        (Some(h), _) => at_handle(h),
         (None, Some(n)) => n.clone(),
         (None, None) => "@account".into(),
     }
+}
+
+/// `@handle`: Telegram's and Mastodon's are stored with their `@`, the others without.
+fn at_handle(handle: &str) -> String {
+    format!("@{}", handle.strip_prefix('@').unwrap_or(handle))
 }
 
 /// Settles a `queued` post once no target is `pending` or `publishing`: `failed` when every
@@ -3985,6 +3990,13 @@ async fn delete_one(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_handle_in_a_message_has_one_at_sign() {
+        assert_eq!(at_handle("acme"), "@acme");
+        assert_eq!(at_handle("@acme_channel"), "@acme_channel");
+        assert_eq!(at_handle("@me@mastodon.social"), "@me@mastodon.social");
+    }
 
     #[test]
     fn only_a_post_that_ran_frees_its_place_for_the_next() {
