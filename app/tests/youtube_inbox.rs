@@ -201,6 +201,8 @@ async fn env(billing: bool) -> Env {
     // Rows other runs left on would be read by this test's ticks, through this test's mock.
     db.execute_unprepared(
         "UPDATE youtube_inbox SET enabled = false, units_today = 0, write_units_today = 0; \
+         UPDATE social_accounts SET meta = meta || jsonb_build_object('profile_at', now()) \
+         WHERE provider = 'youtube'; \
          DELETE FROM youtube_videos; \
          DELETE FROM rate_limit_hits WHERE bucket = 'youtube:inbox:writes'",
     )
