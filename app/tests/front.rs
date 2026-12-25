@@ -370,6 +370,7 @@ const TABLE_ROUTES: &[(&str, &str)] = &[
     ("DELETE", "/v1/posts/x"),
     ("POST", "/v1/post-groups/x/takedown"),
     ("POST", "/v1/posts/x/retry"),
+    ("POST", "/v1/posts/x/cover/retry"),
     ("POST", "/v1/post-groups/x/retry"),
     ("POST", "/v1/posts/x/approve"),
     ("POST", "/v1/posts/x/reject"),
