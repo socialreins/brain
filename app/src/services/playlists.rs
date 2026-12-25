@@ -36,7 +36,7 @@ const WRITE_UNITS: i32 = 50;
 /// Units a team's playlists may write in a day: 10 calls.
 pub const TEAM_UNITS: i64 = 500;
 /// Units every team's playlists together may write in a day, of the project's 10,000: the rest
-/// stays with uploads (1,600 each) and the inbox, whatever lists are renamed or filled. A
+/// stays with the inbox, comments and numbers, whatever lists are renamed or filled. A
 /// playlist with no budget left waits for the reset, which is no failure.
 pub const PROJECT_UNITS: i64 = 1500;
 /// A playlist's title, description and privacy are sent at most this often, so a run of renames

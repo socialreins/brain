@@ -6114,7 +6114,7 @@
         "tags": [
           "connections"
         ],
-        "summary": "Disconnects an account and deletes its stored token, its inbox items and the contacts left\nwith no inbox items. Owners and admins, with a sign-in from\nthe last 10 minutes (else `403 reauth_required`).",
+        "summary": "Disconnects an account and deletes its stored token, its inbox items and the contacts left\nwith no inbox items. A YouTube channel's access is also revoked at Google. Owners and admins, with a sign-in from\nthe last 10 minutes (else `403 reauth_required`).",
         "operationId": "disconnect",
         "parameters": [
           {
@@ -29569,7 +29569,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/Options",
-                "description": "YouTube's per-post settings: `privacy` is the video's visibility, `private` (the\ndefault, also without `youtube`), `unlisted` or `public`. Other platforms answer\n`youtube_not_supported`, another value `invalid_youtube_privacy`. Until Google audits the\nAPI project, YouTube keeps every upload private whatever is chosen."
+                "description": "YouTube's per-post settings: `privacy` is the video's visibility, `private` (the\ndefault, also without `youtube`), `unlisted` or `public`. Other platforms answer\n`youtube_not_supported`, another value `invalid_youtube_privacy`."
               },
               {
                 "type": "null"

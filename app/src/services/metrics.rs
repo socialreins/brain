@@ -62,15 +62,28 @@ pub fn supported_for(app: &AppState, token: bool) -> Vec<&'static str> {
     read
 }
 
-/// Deletes the LinkedIn numbers of an account about to be disconnected: LinkedIn wants what was
-/// read for a customer gone soon after they leave. The other networks' stay with the posts.
-pub async fn forget_linkedin(db: &impl ConnectionTrait, account: Uuid) -> Result<(), DbErr> {
+/// Deletes the numbers of a LinkedIn or YouTube account about to be disconnected: both want what
+/// was read for a customer gone soon after they leave. The other networks' stay with the posts.
+pub async fn forget(db: &impl ConnectionTrait, account: Uuid) -> Result<(), DbErr> {
     let stmt = sql(
-        "DELETE FROM post_metrics WHERE platform = 'linkedin' \
+        "DELETE FROM post_metrics WHERE platform IN ('linkedin', 'youtube') \
          AND target_id IN (SELECT id FROM post_targets WHERE social_account_id = $1)",
         vec![account.into()],
     );
     db.execute_raw(stmt).await.map(|_| ())
+}
+
+/// Empties the YouTube numbers that could not be confirmed for 30 days, as YouTube asks: the
+/// channel's token is dead, the video is gone, or every read failed. The rows stay, so a channel
+/// connected again is read again.
+pub async fn forget_unconfirmed(db: &impl ConnectionTrait) -> Result<(), DbErr> {
+    let text = format!(
+        "UPDATE post_metrics SET likes = NULL, comments = NULL, shares = NULL, views = NULL \
+         WHERE platform = 'youtube' AND COALESCE(likes, comments, shares, views) IS NOT NULL \
+         AND (fetched_at < now() - interval '30 days' OR attempts >= 30 \
+           OR (error = 'gone' AND attempts >= {GONE_TRIES}))"
+    );
+    db.execute_raw(sql(&text, vec![])).await.map(|_| ())
 }
 
 /// Read once a UTC day, from an hour after publishing to a week: a read costs money (X) or a
@@ -99,13 +112,19 @@ const GONE_TRIES: i32 = 4;
 
 /// When the tick reads a target again: never read, or last tried over an hour ago (12 hours once
 /// the post is two days old), doubled per failed try up to a day; a `gone` one a week after its
-/// last try, `GONE_TRIES` times. Not after 30 days. A `SPARSE` platform has its own rule.
+/// last try, `GONE_TRIES` times. Not after 30 days, but YouTube's numbers are confirmed every 25
+/// days for as long as they are kept (`forget_unconfirmed`). A `SPARSE` platform has its own rule.
 fn due_now() -> String {
     format!(
         "CASE WHEN {SPARSE} THEN t.published_at > now() - interval '7 days' \
            AND t.published_at <= now() - interval '1 hour' \
            AND (m.target_id IS NULL OR m.fetched_at < \
              date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') \
+         WHEN p.platform = 'youtube' AND t.published_at <= now() - interval '30 days' \
+           THEN (m.error = 'gone' AND m.attempts <= {GONE_TRIES} \
+             AND m.fetched_at <= now() - interval '7 days') \
+           OR (m.error IS DISTINCT FROM 'gone' AND m.fetched_at <= now() - \
+             CASE WHEN m.attempts > 0 THEN interval '1 day' ELSE interval '25 days' END) \
          ELSE t.published_at > now() - interval '30 days' AND (m.target_id IS NULL \
          OR (m.error = 'gone' AND m.attempts <= {GONE_TRIES} \
            AND m.fetched_at <= now() - interval '7 days') \

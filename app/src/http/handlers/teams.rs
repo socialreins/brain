@@ -662,6 +662,10 @@ pub async fn destroy(
     }
     let user_id = t.current.0.id;
     let team_id = t.team.id;
+    let channels = match crate::http::handlers::youtube::of_team(&app.db, team_id).await {
+        Ok(found) => found,
+        Err(e) => return internal(e, "team channels"),
+    };
     let deleted = app.within(db::transaction(async |_| {
         // The team row lock orders this against role changes (see `change_member`), so the
         // owner check below cannot be stale.
@@ -721,7 +725,12 @@ pub async fn destroy(
         Ok(None)
     }));
     match deleted.await {
-        Ok(None) => StatusCode::NO_CONTENT.into_response(),
+        Ok(None) => {
+            for channel in &channels {
+                crate::http::handlers::youtube::revoke(&app, channel).await;
+            }
+            StatusCode::NO_CONTENT.into_response()
+        }
         Ok(Some((status, code))) => reply(status, code),
         Err(e) if e.to_string() == STRIPE_FAILED => reply(StatusCode::BAD_GATEWAY, "stripe_failed"),
         Err(e) => internal(db_err(e), "team delete"),

@@ -5,13 +5,13 @@
 //! own comments are not stored.
 //!
 //! YouTube charges quota units, not money, and the Google project's 10,000 units a day (reset at
-//! midnight Pacific time) are shared by every team and by uploads (1,600 each), so reading is
+//! midnight Pacific time) are shared by every team, so reading is
 //! opt-in per channel (`youtube_inbox.enabled`) and held to what it was given:
 //! - a read is 1 unit: one list call a poll (100 threads), plus one for a thread whose reply count
 //!   changed and one for 50 video titles; the channel's `daily_units` (300 by default) bounds them,
 //!   and reading stops, `paused_reason = budget`, until the Pacific day turns;
 //! - all channels together stop at `YOUTUBE_INBOX_UNITS` a day (4,000 by default), so inbox reads
-//!   never starve uploads; YouTube's own `quotaExceeded` pauses a channel the same way (`quota`);
+//!   never starve the other calls; YouTube's own `quotaExceeded` pauses a channel the same way (`quota`);
 //! - each channel's read is bounded in time (`READ_LIMIT`) and in pages: a sweep that runs out
 //!   keeps its place (`page_token`, `pending_at`) and goes on at the next tick, and the cursor
 //!   (`newest_at`) moves only when a sweep ends, so nothing is skipped. A failed round waits for
@@ -25,7 +25,10 @@
 //! channel's own replies there.
 //! YouTube's developer policy allows stored API data 30 days
 //! before it must be refreshed or deleted: `purge` deletes comments, thread counts, video titles
-//! and contact names older than that.
+//! and contact names older than that, and empties the numbers of videos that could not be
+//! confirmed (`metrics::forget_unconfirmed`); `profiles` reads a channel's own name and picture
+//! again before they are that old, which also finds the channels whose access was taken away at
+//! Google.
 use std::{
     collections::HashMap,
     sync::{LazyLock, Mutex},
@@ -921,6 +924,79 @@ pub async fn purge(db: &impl ConnectionTrait) -> Result<(), DbErr> {
     ] {
         db.execute_unprepared(&stmt).await?;
     }
+    crate::services::metrics::forget_unconfirmed(db).await?;
+    // A channel whose access ended at Google: its name and picture go too. Its id stays, so
+    // connecting it again finds the same account.
+    db.execute_raw(sql(
+        &format!(
+            "UPDATE social_accounts SET handle = NULL, display_name = 'YouTube channel', \
+             avatar_url = NULL WHERE provider = 'youtube' AND meta->>'reconnect' = 'true' \
+             AND {PROFILE_AT} < {old} AND (handle IS NOT NULL OR avatar_url IS NOT NULL \
+             OR display_name IS DISTINCT FROM 'YouTube channel')"
+        ),
+        vec![],
+    ))
+    .await
+    .map(|_| ())
+}
+
+/// When a channel's name and picture were last read: at the connect, then by `profiles`.
+const PROFILE_AT: &str = "COALESCE((meta->>'profile_at')::timestamptz, created_at)";
+/// A channel's name and picture are read again after this many days, inside `KEEP_DAYS`.
+const PROFILE_DAYS: i64 = 25;
+/// Channels one round reads again.
+const PROFILES: i64 = 50;
+
+/// Reads the name and picture of the channels not read for `PROFILE_DAYS` again (1 unit each). A
+/// channel whose token Google refuses is marked for a reconnect; another failure waits for the
+/// next round.
+pub async fn profiles(app: &AppState) -> Result<(), DbErr> {
+    let due = app
+        .db
+        .query_all_raw(sql(
+            &format!(
+                "SELECT * FROM social_accounts WHERE provider = 'youtube' \
+                 AND COALESCE(meta->>'reconnect', 'false') <> 'true' \
+                 AND {PROFILE_AT} < now() - interval '{PROFILE_DAYS} days' \
+                 ORDER BY {PROFILE_AT} LIMIT {PROFILES}"
+            ),
+            vec![],
+        ))
+        .await?;
+    for row in &due {
+        let account = SocialAccount::from_result(row)?;
+        let read = async {
+            let token = crate::http::handlers::youtube::fresh_token(app, &account).await?;
+            app.connectors.youtube.channel(&token).await
+        };
+        let channel = match read.await {
+            Ok(Some(c)) if c.id == account.external_id => c,
+            Ok(_) | Err(PostError::Reconnect | PostError::Denied) => {
+                crate::jobs::expiry::flag_reconnect(&app.db, account.id).await;
+                continue;
+            }
+            Err(PostError::Failed(why)) => {
+                tracing::warn!(account = %account.id, why, "youtube channel not read again");
+                // The quota is every channel's: the rest would be refused too.
+                if is_quota(&why) {
+                    break;
+                }
+                continue;
+            }
+        };
+        app.db
+            .execute_raw(sql(
+                "UPDATE social_accounts SET handle = $2, display_name = $3, avatar_url = $4, \
+                 meta = meta || jsonb_build_object('profile_at', now()) WHERE id = $1",
+                vec![
+                    account.id.into(),
+                    channel.handle.into(),
+                    channel.title.into(),
+                    channel.thumbnail.into(),
+                ],
+            ))
+            .await?;
+    }
     Ok(())
 }
 
@@ -966,6 +1042,9 @@ async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
     if purge_due {
         if let Err(e) = purge(&app.db).await {
             tracing::warn!(error = %e, "youtube data purge failed");
+        }
+        if let Err(e) = profiles(app).await {
+            tracing::warn!(error = %e, "youtube channels not read again");
         }
     }
     if shared_used(&app.db).await? >= app.connectors.youtube.inbox_units {

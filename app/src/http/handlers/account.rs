@@ -674,8 +674,9 @@ async fn erase(app: &AppState, user: &User) -> Result<Erased, DbErr> {
     if !stuck.is_empty() {
         return Ok(Erased::Shared(stuck));
     }
-    let mut subs = Vec::new();
+    let (mut subs, mut channels) = (Vec::new(), Vec::new());
     for (team, _) in &solo {
+        channels.extend(crate::http::handlers::youtube::of_team(&txn, *team).await?);
         let sql = "SELECT provider_subscription_id AS sub FROM subscriptions WHERE team_id = $1 \
                    AND provider = 'stripe' AND provider_subscription_id IS NOT NULL \
                    AND status <> 'canceled'";
@@ -745,6 +746,9 @@ async fn erase(app: &AppState, user: &User) -> Result<Erased, DbErr> {
     let counts = vec![(solo.len() as i32).into(), left.into(), cancelled.into()];
     txn.execute_raw(stmt(audit, counts)).await?;
     txn.commit().await?;
+    for channel in &channels {
+        crate::http::handlers::youtube::revoke(app, channel).await;
+    }
     Ok(Erased::Done)
 }
 

@@ -119,8 +119,7 @@ pub struct PostInput {
     pub tiktok: Option<tiktok::Options>,
     /// YouTube's per-post settings: `privacy` is the video's visibility, `private` (the
     /// default, also without `youtube`), `unlisted` or `public`. Other platforms answer
-    /// `youtube_not_supported`, another value `invalid_youtube_privacy`. Until Google audits the
-    /// API project, YouTube keeps every upload private whatever is chosen.
+    /// `youtube_not_supported`, another value `invalid_youtube_privacy`.
     pub youtube: Option<youtube::Options>,
     /// Pinterest's per-post settings: `board_id` (one of the account's boards, else its default
     /// board), `title` (at most 100 characters) and `link` (an http or https address of at most

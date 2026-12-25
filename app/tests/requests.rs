@@ -20685,7 +20685,7 @@ mod teams {
                         let n = NEXT.fetch_add(1, Ordering::SeqCst);
                         (
                             StatusCode::OK,
-                            // As YouTube does until the API project is audited.
+                            // As YouTube does for a channel or project it holds back.
                             Json(json!({"kind": "youtube#video", "id": format!("vid{n}"),
                                 "status": {"privacyStatus": "private"}})),
                         )
@@ -21727,7 +21727,6 @@ mod teams {
                     assert_eq!(p["status"], "failed", "{p}");
                     let error = p["targets"][0]["error"].as_str().unwrap();
                     assert!(error.contains("daily quota"), "{error}");
-                    assert!(error.contains("1,600"), "{error}");
                 }
 
                 #[tokio::test]
@@ -51942,6 +51941,9 @@ mod teams {
                         (29 * day, None, true),
                         (31 * day, None, false),
                         (31 * day, Some(13 * hour), false),
+                        // YouTube wants a number confirmed within 30 days, however old the video.
+                        (90 * day, Some(24 * day), false),
+                        (90 * day, Some(26 * day), true),
                     ];
                     let mut want = Vec::new();
                     let mut all = Vec::new();

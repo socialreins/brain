@@ -623,7 +623,7 @@ pub async fn update_plan(
 }
 
 /// Disconnects an account and deletes its stored token, its inbox items and the contacts left
-/// with no inbox items. Owners and admins, with a sign-in from
+/// with no inbox items. A YouTube channel's access is also revoked at Google. Owners and admins, with a sign-in from
 /// the last 10 minutes (else `403 reauth_required`).
 #[utoipa::path(delete, path = "/connections/{id}", tag = "connections",
     params(("id" = Uuid, Path)),
@@ -660,10 +660,11 @@ pub async fn disconnect(
     // Its inbox items go with it, and so do the contacts that then have none left.
     let deleted = async {
         let txn = app.db.begin().await?;
-        // Its history is kept for 30 days, for the same account connected again.
+        // Its history is kept for 30 days, for the same account connected again (not LinkedIn's
+        // or YouTube's, whose terms do not allow it).
         if let Some(account) = &gone {
             crate::services::account_archive::archive(&txn, account).await;
-            crate::services::metrics::forget_linkedin(&txn, account.id).await?;
+            crate::services::metrics::forget(&txn, account.id).await?;
         }
         let done = txn
             .execute_raw(Statement::from_sql_and_values(
@@ -691,6 +692,7 @@ pub async fn disconnect(
         Ok(r) if r.rows_affected() == 1 => {
             if let Some(gone) = gone {
                 crate::http::handlers::meta::unsubscribe(&app, &gone).await;
+                crate::http::handlers::youtube::revoke(&app, &gone).await;
             }
             StatusCode::NO_CONTENT.into_response()
         }

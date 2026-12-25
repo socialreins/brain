@@ -43,15 +43,14 @@ const RESUME_WAIT: Duration = Duration::from_secs(2);
 /// Wait before a first comment on a video just uploaded.
 const COMMENT_WAIT: Duration = Duration::from_secs(10);
 pub const VIDEO_TYPES: [&str; 2] = ["video/mp4", "video/quicktime"];
-/// The visibility of an upload without a choice. Until Google audits the API project, YouTube
-/// locks what it uploads to private whatever the post chose (see README).
+/// The visibility of an upload without a choice.
 pub const DEFAULT_PRIVACY: &str = "private";
 
 /// Of the 10,000 units a day, what the inbox may use unless `YOUTUBE_INBOX_UNITS` says otherwise.
 pub const DEFAULT_INBOX_UNITS: i64 = 4000;
 
-const QUOTA: &str = "YouTube's daily quota for this app is used up (an upload costs 1,600 of the \
-                     10,000 units a day). Try again after midnight Pacific time.";
+const QUOTA: &str =
+    "YouTube's daily quota for this app is used up. Try again after midnight Pacific time.";
 
 /// The quota message as a person reads it; `is_quota` tells a refusal for it.
 pub const QUOTA_MESSAGE: &str = QUOTA;
@@ -146,9 +145,8 @@ pub struct File<'a> {
 }
 
 /// The note on a video YouTube kept private though the post asked for more (`upload`).
-pub const KEPT_PRIVATE: &str = "YouTube kept the video private: until Google has audited the \
-                                API project behind SocialReins, YouTube makes its uploads private. \
-                                Change it in YouTube Studio.";
+pub const KEPT_PRIVATE: &str =
+    "YouTube kept the video private. Change its visibility in YouTube Studio.";
 
 /// An upload YouTube answered without a video id: it may have posted, so a retry leaves it alone
 /// (`publish::outcome_unknown`).
@@ -375,6 +373,23 @@ impl YouTube {
             ("refresh_token", refresh_token),
         ];
         self.token(&form, "Refresh").await
+    }
+
+    /// Gives back what the user granted: Google ends `token` (the refresh token, or an access
+    /// token) and every token of the same grant. One that is already dead counts as given back.
+    /// The endpoint sits beside the token endpoint.
+    pub async fn revoke(&self, token: &str) -> Result<(), PostError> {
+        let url = self.token_url.trim_end_matches("/token");
+        let req = self
+            .client
+            .post(format!("{url}/revoke"))
+            .form(&[("token", token)]);
+        let (status, _, body) = self.raw(req, "Revoke").await?;
+        if status.is_success() || body["error"] == "invalid_token" {
+            Ok(())
+        } else {
+            Err(refusal(status, &body, "Revoke"))
+        }
     }
 
     /// The channel the consent picked, or `None` when the Google account has none.

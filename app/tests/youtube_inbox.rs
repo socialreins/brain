@@ -23,6 +23,7 @@ use axum::{
     Json, Router,
 };
 use axum_test::TestServer;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{Duration, Utc};
 use serde_json::{json, Value};
 use serial_test::serial;
@@ -45,6 +46,8 @@ struct Mock {
     /// Thread pages of one video, by video id, for the slow pass over older videos.
     videos: Mutex<std::collections::HashMap<String, Value>>,
     replies: Mutex<Value>,
+    /// The channel `channels.list` answers with.
+    channel: Mutex<String>,
 }
 
 impl Mock {
@@ -63,7 +66,11 @@ async fn handler(State(m): State<Arc<Mock>>, method: Method, uri: Uri, body: Byt
         uri.path().to_owned(),
         uri.query().unwrap_or_default().to_owned(),
     );
-    let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let form = || match path.as_str() {
+        "/revoke" => String::from_utf8_lossy(&body).into(),
+        _ => Value::Null,
+    };
+    let parsed: Value = serde_json::from_slice(&body).unwrap_or_else(|_| form());
     m.calls
         .lock()
         .unwrap()
@@ -113,6 +120,18 @@ async fn handler(State(m): State<Arc<Mock>>, method: Method, uri: Uri, body: Byt
             StatusCode::NO_CONTENT.into_response()
         }
         ("DELETE", "/youtube/v3/comments") => StatusCode::NO_CONTENT.into_response(),
+        ("GET", "/youtube/v3/channels") => {
+            let channel = m.channel.lock().unwrap().clone();
+            Json(json!({"items": [{"id": channel, "snippet": {"title": "New name",
+                "customUrl": "@newname",
+                "thumbnails": {"medium": {"url": "https://yt3.ggpht.com/new"}}}}]}))
+            .into_response()
+        }
+        // Google says 400 for a token that is already dead.
+        ("POST", "/revoke") if String::from_utf8_lossy(&body).contains("dead") => {
+            (StatusCode::BAD_REQUEST, Json(json!({"error": "invalid_token"}))).into_response()
+        }
+        ("POST", "/revoke") => Json(json!({})).into_response(),
         ("POST", "/token") => {
             Json(json!({"access_token": "renewed", "expires_in": 3600})).into_response()
         }
@@ -242,6 +261,64 @@ async fn env(billing: bool) -> Env {
 }
 
 impl Env {
+    /// Gives the account a channel no other test has, since a grant is kept while another team
+    /// has the same channel.
+    async fn own_channel(&self) -> String {
+        let id = format!("UC{}", Uuid::now_v7().simple());
+        *self.mock.channel.lock().unwrap() = id.clone();
+        self.sql(&format!(
+            "UPDATE social_accounts SET external_id = '{id}' WHERE id = '{}'",
+            self.account
+        ))
+        .await;
+        id
+    }
+    async fn delete(&self, path: &str, body: Value) -> axum_test::TestResponse {
+        self.s
+            .delete(path)
+            .add_header("origin", WEB)
+            .add_header("cookie", self.cookie.clone())
+            .json(&body)
+            .await
+    }
+    async fn team(&self) -> String {
+        let res = self
+            .s
+            .get("/v1/team")
+            .add_header("cookie", self.cookie.clone())
+            .await;
+        res.json::<Value>()["id"].as_str().unwrap().to_owned()
+    }
+    async fn count(&self, sql: &str) -> i64 {
+        let stmt = Statement::from_string(DbBackend::Postgres, sql.to_owned());
+        let row = self.db.query_one_raw(stmt).await.unwrap().unwrap();
+        row.try_get("", "n").unwrap()
+    }
+    /// The tokens Google was told to end.
+    fn revoked(&self) -> Vec<Value> {
+        let calls = self.mock.seen("POST", "/revoke");
+        calls.into_iter().map(|(_, body)| body).collect()
+    }
+    /// A video published on the channel with 7 views, last read `read_days` ago: its target.
+    async fn counted(&self, read_days: i64, more: &str) -> Uuid {
+        let (post, target) = (Uuid::now_v7(), Uuid::now_v7());
+        self.sql(&format!(
+            "INSERT INTO posts (id, team_id, social_set_id, platform, body, status, published_at, \
+             fanned_out) SELECT '{post}', a.team_id, s.id, 'youtube', 'clip', 'published', \
+             now() - interval '90 days', true FROM social_accounts a JOIN social_sets s \
+             ON s.team_id = a.team_id AND s.is_default WHERE a.id = '{0}'; \
+             INSERT INTO post_targets (id, post_id, social_account_id, status, remote_id, \
+             published_at) VALUES ('{target}', '{post}', '{0}', 'published', 'v{target}', \
+             now() - interval '90 days'); \
+             INSERT INTO post_metrics (target_id, post_id, team_id, platform, views, fetched_at) \
+             SELECT '{target}', id, team_id, platform, 7, now() - interval '{read_days} days' \
+             FROM posts WHERE id = '{post}'; \
+             UPDATE post_metrics SET views = 7{more} WHERE target_id = '{target}'",
+            self.account
+        ))
+        .await;
+        target
+    }
     async fn put(&self, body: Value) -> axum_test::TestResponse {
         let path = format!("/v1/connections/{}/youtube-inbox", self.account);
         self.s
@@ -1185,4 +1262,182 @@ async fn a_comment_over_a_day_old_is_history_on_any_read() {
             .unwrap();
         assert_eq!(row.try_get::<bool>("", "history").unwrap(), history, "{id}");
     }
+}
+
+#[tokio::test]
+#[serial]
+async fn a_disconnect_ends_the_grant_and_deletes_what_was_read() {
+    let e = env(false).await;
+    let channel = e.own_channel().await;
+    e.put(json!({"enabled": true})).await.assert_status_ok();
+    e.tick().await;
+    assert!(!e.items().await.is_empty());
+    let target = e.counted(1, "").await;
+    // The refresh token is the grant; the access token alone would only end with the hour.
+    let sealed = URL_SAFE_NO_PAD.encode(e.state.cipher.encrypt(b"yrefresh"));
+    e.sql(&format!(
+        "UPDATE social_accounts SET meta = meta || '{{\"refresh_token\": \"{sealed}\"}}' \
+         WHERE id = '{}'",
+        e.account
+    ))
+    .await;
+    let team = e.team().await;
+    let path = format!("/v1/connections/{}", e.account);
+    assert_eq!(e.delete(&path, json!({})).await.status_code(), 204);
+
+    assert_eq!(e.revoked(), [json!("token=yrefresh")]);
+    assert!(e.items().await.is_empty());
+    let numbers = format!("SELECT count(*) AS n FROM post_metrics WHERE target_id = '{target}'");
+    assert_eq!(e.count(&numbers).await, 0);
+    let kept = format!(
+        "SELECT count(*) AS n FROM account_archives WHERE team_id = '{team}' \
+         AND external_id = '{channel}'"
+    );
+    assert_eq!(e.count(&kept).await, 0, "no history is kept");
+}
+
+#[tokio::test]
+#[serial]
+async fn a_channel_another_team_still_has_keeps_its_grant() {
+    let e = env(false).await;
+    let channel = e.own_channel().await;
+    let other = env(false).await;
+    other
+        .sql(&format!(
+            "UPDATE social_accounts SET external_id = '{channel}' WHERE id = '{}'",
+            other.account
+        ))
+        .await;
+    let path = format!("/v1/connections/{}", e.account);
+    assert_eq!(e.delete(&path, json!({})).await.status_code(), 204);
+    assert!(e.revoked().is_empty());
+    // The last one ends it.
+    let path = format!("/v1/connections/{}", other.account);
+    assert_eq!(other.delete(&path, json!({})).await.status_code(), 204);
+    assert_eq!(other.revoked(), [json!("token=ytok")]);
+}
+
+#[tokio::test]
+#[serial]
+async fn a_grant_google_does_not_end_never_stops_the_disconnect() {
+    for (token, mode) in [("dead", 0), ("ytok", 3)] {
+        let e = env(false).await;
+        e.own_channel().await;
+        let sealed = URL_SAFE_NO_PAD.encode(e.state.cipher.encrypt(token.as_bytes()));
+        e.sql(&format!(
+            "UPDATE social_accounts SET meta = meta || '{{\"refresh_token\": \"{sealed}\"}}' \
+             WHERE id = '{}'",
+            e.account
+        ))
+        .await;
+        e.mock.mode.store(mode, Ordering::SeqCst);
+        let path = format!("/v1/connections/{}", e.account);
+        assert_eq!(e.delete(&path, json!({})).await.status_code(), 204);
+        assert_eq!(e.revoked().len(), 1);
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn deleting_the_team_or_the_account_ends_its_grants() {
+    // The whole account, with the one team only its owner is in.
+    let e = env(false).await;
+    e.own_channel().await;
+    let me =
+        e.s.get("/auth/me")
+            .add_header("cookie", e.cookie.clone())
+            .await
+            .json::<Value>();
+    let res = e.delete("/v1/account", json!({"email": me["email"]})).await;
+    assert_eq!(res.status_code(), 204, "{}", res.text());
+    assert_eq!(e.revoked(), [json!("token=ytok")]);
+
+    // One team of two.
+    let e = env(false).await;
+    e.own_channel().await;
+    let res =
+        e.s.post("/v1/teams")
+            .add_header("origin", WEB)
+            .add_header("cookie", e.cookie.clone())
+            .json(&json!({"name": "Second"}))
+            .await;
+    assert_eq!(res.status_code(), 201, "{}", res.text());
+    let team = e.team().await;
+    e.sql(&format!(
+        "UPDATE social_accounts SET team_id = '{team}' WHERE id = '{}'",
+        e.account
+    ))
+    .await;
+    let res = e.delete("/v1/team", json!({"team": team})).await;
+    assert_eq!(res.status_code(), 204, "{}", res.text());
+    assert_eq!(e.revoked(), [json!("token=ytok")]);
+}
+
+#[tokio::test]
+#[serial]
+async fn numbers_not_confirmed_for_30_days_are_emptied() {
+    let e = env(false).await;
+    let fresh = e.counted(29, "").await;
+    let old = e.counted(31, "").await;
+    let gone = e.counted(1, ", error = 'gone', attempts = 4").await;
+    let looking = e.counted(1, ", error = 'gone', attempts = 1").await;
+    let failing = e.counted(1, ", error = 'denied', attempts = 30").await;
+    youtube_inbox::purge(&e.db).await.unwrap();
+    for (target, left) in [(fresh, 1), (old, 0), (gone, 0), (looking, 1), (failing, 0)] {
+        let sql =
+            format!("SELECT count(views) AS n FROM post_metrics WHERE target_id = '{target}'");
+        assert_eq!(e.count(&sql).await, left);
+        // The row stays, so a channel connected again is read again.
+        let sql = format!("SELECT count(*) AS n FROM post_metrics WHERE target_id = '{target}'");
+        assert_eq!(e.count(&sql).await, 1);
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn a_channels_name_is_read_again_and_goes_when_its_access_ended() {
+    let e = env(false).await;
+    e.own_channel().await;
+    let named = |name: &str| {
+        format!(
+            "SELECT count(*) AS n FROM social_accounts WHERE id = '{}' AND display_name = '{name}'",
+            e.account
+        )
+    };
+    let read = || e.mock.seen("GET", "/youtube/v3/channels").len();
+    let age = |days: i64| {
+        format!(
+            "UPDATE social_accounts SET meta = meta || jsonb_build_object('profile_at', \
+             now() - interval '{days} days') WHERE id = '{}'",
+            e.account
+        )
+    };
+    youtube_inbox::profiles(&e.state).await.unwrap();
+    assert_eq!(read(), 0, "just connected");
+    e.sql(&age(26)).await;
+    youtube_inbox::profiles(&e.state).await.unwrap();
+    youtube_inbox::profiles(&e.state).await.unwrap();
+    assert_eq!(read(), 1);
+    assert_eq!(e.count(&named("New name")).await, 1);
+
+    // The access was taken away at Google: found by the next read, and the name goes at 30 days.
+    e.mock.mode.store(3, Ordering::SeqCst);
+    e.sql(&age(26)).await;
+    youtube_inbox::profiles(&e.state).await.unwrap();
+    let flagged = format!(
+        "SELECT count(*) AS n FROM social_accounts WHERE id = '{}' AND meta->>'reconnect' = 'true'",
+        e.account
+    );
+    assert_eq!(e.count(&flagged).await, 1);
+    youtube_inbox::purge(&e.db).await.unwrap();
+    assert_eq!(e.count(&named("New name")).await, 1);
+    e.sql(&age(31)).await;
+    youtube_inbox::purge(&e.db).await.unwrap();
+    assert_eq!(e.count(&named("YouTube channel")).await, 1);
+    let bare = format!(
+        "SELECT count(*) AS n FROM social_accounts WHERE id = '{}' AND handle IS NULL \
+         AND avatar_url IS NULL",
+        e.account
+    );
+    assert_eq!(e.count(&bare).await, 1);
 }

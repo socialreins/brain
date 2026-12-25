@@ -219,7 +219,7 @@ Numbers: next to their `id`, posts, lists, automations, broadcasts, newsletters,
 | GET, PUT | `/v1/connections/{id}/x-inbox` | An X account's inbox settings (read: any member; set: owners and admins). Off until `{"enabled":true}`; `poll_minutes` 15 to 1440 (60), `budget_usd` $0.10 to $100 a month for this account ($2), `read_dms` (needs the DM permission, else `422 reconnect_for_dms`). Answers the state (`spent_usd` this month, `paused`, `message`, `last_error`, `can_read_dms`, `can_like`, `can_hide`, `reconnect`) and an `estimate` of what reads cost. X bills each post, user and DM event returned, so the poll asks only for what is new and stops at the budget |
 | POST | `/v1/connections/{id}/x-inbox/resume` | Owners and admins: poll again after a pause (`credits`, `usage_capped`, `errors`); add credits or raise the cap with X first. A pause for `budget` ends on the 1st (UTC) or when the budget is raised |
 | GET | `/v1/automations/linkedin` | Why automations do not run on each of the team's LinkedIn accounts (LinkedIn's terms forbid automated posting): `approved` (the server flag) and per account `status` (`linkedin_no_automations`, `linkedin_needs_approval`, `linkedin_personal_profile`, `linkedin_needs_scope`) with `message`. Saving or enabling an automation that names a LinkedIn account answers `422` with that code; `POST /v1/automations/test` still works and lists it under `blocks`. One for every account of the team skips LinkedIn. `linkedin_unsupported_trigger`, `linkedin_no_dm` and `linkedin_no_hide` come first where they apply |
-| GET, PUT | `/v1/connections/{id}/youtube-inbox` | A YouTube channel's inbox settings (read: any member; set: owners and admins). Off until `{"enabled":true}` (the Google project's 10,000 quota units a day are shared by every team and by uploads); `poll_minutes` (10 to 1440, default 30), `daily_units` (20 to 2000, default 300: what reading may cost the channel a Pacific day, a read is 1 unit). The answer shows `units_today`, `write_units_today`, `paused` (`budget`, `quota`, `errors`) with `message`, `reconnect`, `reconnect_for_comments` and `shared_exhausted` (all channels together reached `YOUTUBE_INBOX_UNITS`). `422 invalid_poll`, `invalid_budget`, `reconnect_for_comments`; `409 reconnect_required` |
+| GET, PUT | `/v1/connections/{id}/youtube-inbox` | A YouTube channel's inbox settings (read: any member; set: owners and admins). Off until `{"enabled":true}` (the Google project's 10,000 quota units a day are shared by every team); `poll_minutes` (10 to 1440, default 30), `daily_units` (20 to 2000, default 300: what reading may cost the channel a Pacific day, a read is 1 unit). The answer shows `units_today`, `write_units_today`, `paused` (`budget`, `quota`, `errors`) with `message`, `reconnect`, `reconnect_for_comments` and `shared_exhausted` (all channels together reached `YOUTUBE_INBOX_UNITS`). `422 invalid_poll`, `invalid_budget`, `reconnect_for_comments`; `409 reconnect_required` |
 | POST | `/v1/connections/{id}/youtube-inbox/resume` | Owners and admins: read again after a pause |
 | POST | `/v1/inbox-items/{id}/x-action` | `{"action":"like"\|"repost"\|"hide"\|"unhide"}` on an X comment or mention (hide: a reply to our post); `204`, or `422 {"error","message"}` (`x_reconnect_required` for an account connected before the inbox permissions) |
 | GET | `/v1/contacts` | The people who wrote to the team's accounts, one per platform and author id, kept up by every stored inbox item: `?q=&tag=&platform=&account_ids=&cursor=&limit=` (1 to 100, default 50), newest `last_seen_at` first: `{"items":[{"id","platform","external_id","handle","display_name","avatar_url","tags","notes","opted_out","first_seen_at","last_seen_at","items_count"}],"next_cursor"}`. `q` searches the handle and display name, any case, `%` and `_` literal; `tag` is exact; `account_ids` (up to 100, comma separated) keeps the people who wrote to any of those accounts, how the web narrows contacts to a picked set; `next_cursor` is opaque (it holds where the page ended, so a contact seen again between two pages repeats no row). Session only, like the inbox: no API tokens |
@@ -724,13 +724,22 @@ post may carry `youtube`: `{"privacy"}` (saved as `posts.youtube`, returned on t
 video's visibility: `private`, `unlisted` or `public`. Without `youtube`, or without `privacy`,
 the video is `private`. Another value is `422 invalid_youtube_privacy`, and other platforms answer
 `youtube_not_supported`. A group takes `youtube` for its YouTube post only, with an override
-(`overrides.youtube.youtube`). Until Google audits the API project, YouTube locks every upload
-from it to private whatever the post chose, so the video shows up private in YouTube Studio;
-apply for the audit before relying on `unlisted` or `public`. A video upload costs
-1,600 of the project's 10,000 daily quota units, shared by every team on the install, so about six
-a day (a first comment costs 50 more, `commentThreads.insert`); when Google answers `quotaExceeded` the target fails with a message saying so. A takedown
+(`overrides.youtube.youtube`). Since 2 November 2026 a project Google has not audited may upload
+`unlisted` and `public` videos too; when YouTube still answers `private`, the post says so. Google
+counts uploads apart from the rest: 100 a day for the project, shared by every team on the install,
+beside 10,000 units a day for the other calls (a first comment costs 50, `commentThreads.insert`);
+the audit is only for more than that. When Google answers `quotaExceeded` the target fails with a message saying so. A takedown
 is `DELETE /youtube/v3/videos?id={id}` (a video already gone counts as down; a channel connected
 before `youtube.force-ssl` was requested must reconnect).
+
+What YouTube's developer policies ask of stored data: a disconnect (also by deleting the team or
+the account) ends the grant at Google (`POST https://oauth2.googleapis.com/revoke`), unless another
+team has the same channel, and deletes the channel's comments and numbers at once; nothing is kept
+for a later connect. Google ends everything that person granted this Google client, so a Drive for
+media on the same Google account asks for a reconnect. Comments and video titles are deleted after
+30 days, numbers are confirmed every 25 days and emptied when they could not be for 30, and a
+channel's name and picture are read again every 25 days, which also finds a channel whose access
+was taken away at Google.
 
 TikTok (when `TIKTOK_CLIENT_KEY` and `TIKTOK_CLIENT_SECRET` are set) connects an account through
 the same OAuth checks as Threads, with its own redirect URI `{BRAIN_URL}/connect/tiktok/callback`,
@@ -1278,7 +1287,7 @@ One latest set of numbers is kept per target
 - A token (the API and MCP) gets no LinkedIn numbers, as LinkedIn's terms keep them out of other
   products: `metrics` of a LinkedIn target is `null`, `linkedin` is not in `supported` and adds
   only its posts and clicks to the sums, and `best-times` answers `422 unsupported_platform`. They
-  are deleted when the LinkedIn account is disconnected.
+  are deleted when the LinkedIn account is disconnected, as YouTube's are with its channel.
 - `clicks` (in `totals`, each `by_platform` and each `by_day` entry, and on every post) is the
   sum of the clicks counted on the posts' short links, all days together, under the day the post
   was published like the other numbers. It is `null`, not 0, where no post has a short link, so
@@ -1439,7 +1448,7 @@ Port 5432 taken? Run `PG_PORT=55433 docker compose up -d postgres` and use that 
 | `X_POST_STATS` | no | `true` reads the likes, replies, reposts and views of X posts published here (default false). X bills about $0.005 for each post read. Or tick it on the X card (Admin, Social apps): a saved tick replaces this. See "Analytics" |
 | `X_STATS_MONTHLY_READS` | no | X posts read for their stats in a UTC month, all accounts together (0 to 1000000, default 1000, about $5) |
 | `TIKTOK_VIDEO_LIST` | no | `true` only after TikTok approved the Display API (`video.list`) for the app (default false): connecting asks for it, and post stats of public videos are read. Set too early, TikTok refuses every connect. Or tick it on the TikTok card (Admin, Social apps): a saved tick replaces this |
-| `YOUTUBE_INBOX_UNITS` | no | YouTube quota units a day (0 to 10000, default 4000) that every channel together may spend reading comments in the inbox, out of Google's 10,000 a day for the whole project, so reading never uses up what uploads need. Resets at midnight Pacific time. Replies and moderation (50 units each) of all channels together have a second share of the same size in any 24 hours, never less than one channel's 2000 |
+| `YOUTUBE_INBOX_UNITS` | no | YouTube quota units a day (0 to 10000, default 4000) that every channel together may spend reading comments in the inbox, out of Google's 10,000 a day for the whole project, so reading never uses up what the other calls need. Resets at midnight Pacific time. Replies and moderation (50 units each) of all channels together have a second share of the same size in any 24 hours, never less than one channel's 2000 |
 | `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET` | no | Connect TikTok accounts (redirect URI `{BRAIN_URL}/connect/tiktok/callback`). Or set the app in the admin panel (Social apps) |
 | `PINTEREST_APP_ID`, `PINTEREST_APP_SECRET` | no | Both to connect Pinterest accounts (redirect URI `{BRAIN_URL}/connect/pinterest/callback`). Publishing with a live token needs neither, renewing one does. Or set the app in the admin panel (Social apps) |
 | `TELEGRAM_API_URL` | no | The Bot API brain calls for Telegram, default `https://api.telegram.org`. Set it for a local Bot API server; tests point it at a mock. No app id or secret: each team brings its own bot token |
