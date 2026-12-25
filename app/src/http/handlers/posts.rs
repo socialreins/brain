@@ -2664,6 +2664,48 @@ pub async fn retry_post(State(app): State<AppState>, a: Actor, PostId(id): PostI
     done.await.unwrap_or_else(|e| internal(e, "post retry"))
 }
 
+/// How long a cover retry waits for the image and the platform before it answers with the post as
+/// it is.
+const COVER_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Sets the cover again on a live video that went up without it (a target's `cover_error`), on
+/// YouTube and Facebook, and returns the post: `cover_error` is `null` where it worked, else the
+/// new reason. The video itself is never sent again. `409 nothing_to_retry` when no cover is
+/// missing, `409 publish_in_progress` while the post is `queued`. One of the 10 publish, retry or
+/// take-down calls a minute per user.
+#[utoipa::path(post, path = "/posts/{id}/cover/retry", tag = "posts",
+    security(("session" = []), ("api_token" = [])),
+    params(("id" = String, Path, description = ID_PARAM), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
+    responses((status = 200, body = Post), (status = 401, body = Error),
+        (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
+        (status = 429, body = Error)))]
+pub async fn retry_cover(State(app): State<AppState>, a: Actor, PostId(id): PostId) -> Response {
+    if !app.limiters.post.hit(&app.db, a.key()).await {
+        return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+    }
+    if let Some(res) = crate::http::handlers::billing::needs_plan(&app, a.team.id).await {
+        return res;
+    }
+    let done = async {
+        let Some(found) = find(&app.db, &a, id).await? else {
+            return Ok(not_found());
+        };
+        if found.status == "queued" {
+            return Ok(reply(StatusCode::CONFLICT, "publish_in_progress"));
+        }
+        let tried = publish::retry_cover(&app, &found);
+        // Cut off at the wait: the old reason stays, and trying again is harmless.
+        if let Ok(tried) = tokio::time::timeout(COVER_WAIT, tried).await {
+            if !tried? {
+                return Ok(reply(StatusCode::CONFLICT, "nothing_to_retry"));
+            }
+        }
+        let p = one_json(&app.db, &a, found).await?;
+        Ok::<_, DbErr>(Json(p).into_response())
+    };
+    done.await.unwrap_or_else(|e| internal(e, "cover retry"))
+}
+
 /// `POST /posts/{id}/retry` for every post of a group at once: all or nothing, so `409
 /// publish_in_progress` when any post of the group is still going out. Posts with nothing to
 /// retry stay as they are; `409 nothing_to_retry` when none has a failed target, `409
@@ -3063,6 +3105,7 @@ pub async fn events(
     destroy,
     publish_now,
     retry_post,
+    retry_cover,
     approve,
     reject,
     put_repeat,

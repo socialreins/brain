@@ -15,6 +15,7 @@ super::endpoints! {
     delete "/v1/posts/{id}", Flow::V1, crate::http::limits::MAX_GROUP_BODY_BYTES => posts::destroy;
     post "/v1/post-groups/{group_id}/takedown", Flow::V1, crate::http::limits::MAX_GROUP_BODY_BYTES => posts::takedown_group;
     post "/v1/posts/{id}/retry", Flow::V1, crate::http::limits::MAX_GROUP_BODY_BYTES => posts::retry_post;
+    post "/v1/posts/{id}/cover/retry", Flow::V1, crate::http::limits::MAX_GROUP_BODY_BYTES => posts::retry_cover;
     post "/v1/post-groups/{group_id}/retry", Flow::V1, crate::http::limits::MAX_GROUP_BODY_BYTES => posts::retry_group;
     post "/v1/posts/{id}/approve", Flow::V1, crate::http::limits::MAX_GROUP_BODY_BYTES => posts::approve;
     post "/v1/posts/{id}/reject", Flow::V1, crate::http::limits::MAX_GROUP_BODY_BYTES => posts::reject;

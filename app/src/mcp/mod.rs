@@ -325,6 +325,7 @@ fn specs() -> Vec<(&'static str, &'static str, Value, bool)> {
         ("get-analytics", "The metrics (likes, comments, shares, views) of the posts published in a range of UTC days, from and to as YYYY-MM-DD (default the last 30 days, at most 366): totals, per platform, per day and the 10 top posts. `supported` lists the networks whose numbers are read; a post elsewhere counts, without numbers. Same as GET /v1/analytics.", schema::<crate::http::requests::analytics::AnalyticsQuery>(), true),
         ("delete-post", "Deletes a draft, scheduled or failed post, or takes a published one down. Same as DELETE /v1/posts/{id}.", schema::<PostId>(), false),
         ("retry-post", "Retries a published or failed post's failed targets, at most 10 publish, retry or take-down calls a minute per user. Answers 202 with the queued post; poll it for the result. A target that may already have posted is skipped and listed in skipped_targets; 409 nothing_to_retry when no target failed. Same as POST /v1/posts/{id}/retry.", schema::<PostId>(), false),
+        ("retry-post-cover", "Sets the cover image again on a published YouTube or Facebook video that went up without it (a target's cover_error). The video is never sent again. Answers with the post: cover_error is null where it worked, else the new reason; 409 nothing_to_retry when no cover is missing. Same as POST /v1/posts/{id}/cover/retry.", schema::<PostId>(), false),
         ("retry-post-group", "Retries every failed target of a post group at once, all or nothing: 409 publish_in_progress while any post is still going out, 409 nothing_to_retry when none has a failed target. Answers 202 with the group and skipped_targets. Same as POST /v1/post-groups/{group_id}/retry.", schema::<GroupId>(), false),
         ("takedown-post-group", "Takes every published post of a post group down, one after another, and lists what happened to each in results (taken_down, already_gone, failed with a message, or not_published, which is left alone: a scheduled or queued post still goes out). A failure, such as TikTok having no delete call, does not stop the others, and calling it again only tries what is still up. Whole-team or set token, not read-only. Same as POST /v1/post-groups/{group_id}/takedown.", schema::<GroupId>(), false),
         ("list-lists", "The team's post lists (ordered groups of posts, such as a series), without their posts. Same as GET /v1/lists.", schema::<NoArgs>(), true),
@@ -500,6 +501,17 @@ async fn run(app: &AppState, a: &Actor, name: &str, v: Value) -> Option<Response
         "retry-post" => match args::<PostId>(v) {
             Some(p) => {
                 posts::retry_post(
+                    State(app.clone()),
+                    a.clone(),
+                    posts::PostId(resolve(app, p.id).await),
+                )
+                .await
+            }
+            None => invalid("invalid_body"),
+        },
+        "retry-post-cover" => match args::<PostId>(v) {
+            Some(p) => {
+                posts::retry_cover(
                     State(app.clone()),
                     a.clone(),
                     posts::PostId(resolve(app, p.id).await),

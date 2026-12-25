@@ -1376,9 +1376,7 @@ pub const X_RECONNECT: &str = "X refused the account's token, or access was remo
                                Reconnect the account under Connections.";
 pub const META_RECONNECT: &str = "Meta refused the Page's token or a permission is missing. \
                                   Reconnect Facebook and Instagram under Connections.";
-const COVER_CUT_OFF: &str =
-    "Not set: publishing stopped before the cover image was set, and it is not \
-     retried. Set the cover on the platform yourself.";
+const COVER_CUT_OFF: &str = "Not set: publishing stopped before the cover image was set.";
 const COMMENT_CUT_OFF: &str =
     "Not posted: publishing stopped before the first comment went out, and it is not retried.";
 const STUCK: &str = "Unknown, check the account: publishing stopped midway and it may have posted.";
@@ -2584,7 +2582,17 @@ async fn load_cover(
     if !video {
         return Err("A cover needs a post with exactly one video.".into());
     }
-    let (platform, name) = (post.platform.as_str(), publisher.name());
+    cover_file(app, publisher, &post.platform, (stored, url)).await
+}
+
+/// The stored cover `url`, checked against the types the platform takes and read.
+async fn cover_file(
+    app: &AppState,
+    publisher: &dyn Publisher,
+    platform: &str,
+    (stored, url): (&Media, &str),
+) -> Result<Option<Attachment>, String> {
+    let name = publisher.name();
     let file = match stored.get(url) {
         Some(Ok(file)) => file,
         Some(Err(fail)) => return Err(cover_error(*fail, platform, name)),
@@ -3552,6 +3560,7 @@ async fn publish_claimed(
     }
     crate::services::post_events::note_code(db, post.id, Some(id), "published", &root.id).await;
     if let Some(cover) = cover.filter(|_| !publisher.cover_in_publish()) {
+        tokio::time::sleep(publisher.comment_wait()).await;
         set_cover(app, publisher, &account, (id, &root.id), &cover).await;
     }
     match planned_comment {
@@ -3618,9 +3627,9 @@ async fn utm_tags(
     ))
 }
 
-/// Sets the cover of a live video, once. Whatever happens only sets the target's `cover_error`
-/// (a warning): the target stays `published`, and nothing is retried, so no step can post a
-/// second copy.
+/// Sets the cover of a live video, once. Whatever happens only sets or clears the target's
+/// `cover_error` (a warning): the target stays `published`, and nothing is retried by itself, so
+/// no step can post a second copy. A person tries again with `retry_cover`.
 async fn set_cover(
     app: &AppState,
     publisher: &dyn Publisher,
@@ -3628,7 +3637,6 @@ async fn set_cover(
     (target, remote_id): (Uuid, &str),
     cover: &Attachment,
 ) {
-    tokio::time::sleep(publisher.comment_wait()).await;
     let sent = async {
         // The token may have aged during the upload: fetch it again (renewed when near its end).
         let secret = credential(app, account).await?;
@@ -3638,6 +3646,14 @@ async fn set_cover(
     };
     let why = match tokio::time::timeout(TARGET_TIMEOUT, sent).await {
         Ok(Ok(())) => {
+            let stmt = sql(
+                "UPDATE post_targets SET cover_error = NULL, updated_at = now() \
+                 WHERE id = $1 AND cover_error IS NOT NULL",
+                vec![target.into()],
+            );
+            if let Err(e) = app.db.execute_raw(stmt).await {
+                tracing::warn!(error = %e, target = %target, "cover warning not cleared");
+            }
             crate::services::post_events::note_target(&app.db, target, "cover_set", None).await;
             return;
         }
@@ -3646,6 +3662,11 @@ async fn set_cover(
         Ok(Err(PublishError::Failed(msg))) => msg,
         Err(_) => "Timed out; the cover may have been set, check the account.".to_owned(),
     };
+    cover_not_set(app, target, &why).await;
+}
+
+/// Saves why the cover of a live video was not set, on its target and its timeline.
+async fn cover_not_set(app: &AppState, target: Uuid, why: &str) {
     tracing::info!(target = %target, "cover not set");
     let msg = format!("The video is up, but its cover image was not set. {why}");
     let stmt = sql(
@@ -3655,9 +3676,57 @@ async fn set_cover(
     if let Err(e) = app.db.execute_raw(stmt).await {
         tracing::warn!(error = %e, target = %target, "cover warning not saved");
     } else {
-        crate::services::post_events::note_target(&app.db, target, "cover_failed", Some(&why))
-            .await;
+        crate::services::post_events::note_target(&app.db, target, "cover_failed", Some(why)).await;
     }
+}
+
+/// Sets the cover again on every live video of `post` whose cover was not set; `false` when there
+/// is none. Only the cover is downloaded and sent, never the video, and setting the same cover
+/// twice leaves the same cover, so two calls at once are harmless.
+pub async fn retry_cover(app: &AppState, post: &Post) -> Result<bool, DbErr> {
+    let Some(publisher) = publisher(app, &post.platform).filter(|p| !p.cover_in_publish()) else {
+        return Ok(false);
+    };
+    let Some(url) = post.cover.clone() else {
+        return Ok(false);
+    };
+    let targets = PostTarget::query()
+        .filter(PostTarget::post_id.eq(post.id))
+        .filter(PostTarget::remote_id.is_not_null())
+        .get()
+        .await
+        .map_err(db_err)?;
+    let missing: Vec<PostTarget> = targets
+        .into_iter()
+        .filter(|t| t.status == "published" && t.cover_error.is_some())
+        .collect();
+    if missing.is_empty() {
+        return Ok(false);
+    }
+    let cap = cover_bytes(&post.platform);
+    let stored = (app.media)
+        .ingest_all(&app.db, (post.id, None), std::slice::from_ref(&url), cap)
+        .await;
+    let cover = cover_file(app, publisher, &post.platform, (&stored, &url)).await;
+    for t in &missing {
+        let account = match t.social_account_id {
+            Some(a) => SocialAccount::find(a).await.map_err(db_err)?,
+            None => None,
+        };
+        match (&cover, account, t.remote_id.as_deref()) {
+            // The video is up, so "Nothing was posted." would be wrong here.
+            (Err(msg), _, _) => {
+                let why = msg.replace(crate::services::connectors::UNSENT, "");
+                cover_not_set(app, t.id, why.trim_end()).await;
+            }
+            (Ok(Some(cover)), Some(account), Some(remote_id)) => {
+                set_cover(app, publisher, &account, (t.id, remote_id), cover).await;
+            }
+            _ => cover_not_set(app, t.id, "The account was disconnected.").await,
+        }
+    }
+    app.media.release_post(&app.db, post.id).await;
+    Ok(true)
 }
 
 /// Posts the first comment on a published target, at most once: the claim (`comment_status`

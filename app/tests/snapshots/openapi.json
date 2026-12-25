@@ -13620,6 +13620,102 @@
         ]
       }
     },
+    "/posts/{id}/cover/retry": {
+      "post": {
+        "tags": [
+          "posts"
+        ],
+        "summary": "Sets the cover again on a live video that went up without it (a target's `cover_error`), on\nYouTube and Facebook, and returns the post: `cover_error` is `null` where it worked, else the\nnew reason. The video itself is never sent again. `409 nothing_to_retry` when no cover is\nmissing, `409 publish_in_progress` while the post is `queued`. One of the 10 publish, retry or\ntake-down calls a minute per user.",
+        "operationId": "retry_cover",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The post's `id` (UUID) or its `number`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "With an API token: 1 to 255 printable ASCII characters. Sent again for 30 days, the same key replays the first answer (`Idempotent-Replayed: true`) when the method, path and request body are byte for byte the same (the raw bytes, not the parsed JSON: another key order or whitespace is a different body), else `422 idempotency_key_reused`; `409 idempotency_in_progress` while the first request still runs. The token's team shares keys, a set token's keys are its own set's. 5xx and 429 answers are not stored, so a retry runs again. A route whose answer carries a secret (`POST /api-tokens`, `PUT /team/webhook`) ignores the header and is never stored. Lost the response? `GET /idempotency/{key}` says what the key made",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Post"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "api_token": []
+          }
+        ]
+      }
+    },
     "/posts/{id}/events": {
       "get": {
         "tags": [

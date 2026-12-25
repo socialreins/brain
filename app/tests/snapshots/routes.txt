@@ -272,6 +272,7 @@ POST /v1/post-groups/{group_id}/retry
 POST /v1/post-groups/{group_id}/takedown
 POST /v1/posts
 POST /v1/posts/{id}/approve
+POST /v1/posts/{id}/cover/retry
 POST /v1/posts/{id}/metrics/refresh
 POST /v1/posts/{id}/publish
 POST /v1/posts/{id}/reject

@@ -21450,6 +21450,57 @@ mod teams {
 
                 #[tokio::test]
                 #[serial]
+                async fn a_missing_cover_is_tried_again_without_the_video() {
+                    let (s, db, state, base, cookie, _, set) = team().await;
+                    THUMB_MODE.store(1, Ordering::SeqCst);
+                    let ctx = (&s, &db, &state, base.as_str());
+                    let p = publish_covered(ctx, (&cookie, &set), "/cover.jpg").await;
+                    let first = p["targets"][0]["cover_error"].clone();
+                    assert!(first.is_string(), "{p}");
+                    let id = p["id"].as_str().unwrap().to_owned();
+                    let path = format!("/v1/posts/{id}/cover/retry");
+                    let (starts, thumbs) =
+                        (STARTS.lock().unwrap().len(), THUMBS.lock().unwrap().len());
+
+                    // Still refused: the reason stays and the post is still published.
+                    let res = req(&s, Method::POST, &path, &cookie).await;
+                    assert_eq!(res.status_code(), 200, "{}", res.text());
+                    let p = res.json::<Value>();
+                    assert_eq!(p["status"], "published");
+                    assert_eq!(p["targets"][0]["cover_error"], first);
+
+                    // An image that is gone says so, and not that nothing was posted.
+                    set_cover_url(&db, &base, &id, "/gone-cover.jpg").await;
+                    let p = req(&s, Method::POST, &path, &cookie).await.json::<Value>();
+                    let why = p["targets"][0]["cover_error"].as_str().unwrap();
+                    assert!(why.contains("The cover image could not be"), "{why}");
+                    assert!(!why.contains("Nothing was posted"), "{why}");
+                    assert_eq!(THUMBS.lock().unwrap().len(), thumbs);
+
+                    // The channel is verified now: the cover goes on the same video.
+                    set_cover_url(&db, &base, &id, "/cover.jpg").await;
+                    THUMB_MODE.store(0, Ordering::SeqCst);
+                    let p = req(&s, Method::POST, &path, &cookie).await.json::<Value>();
+                    let t = &p["targets"][0];
+                    assert_eq!(t["cover_error"], Value::Null, "{p}");
+                    assert_eq!(t["status"], "published");
+                    let sent = THUMBS.lock().unwrap()[thumbs..].to_vec();
+                    let video = t["remote_id"].as_str().unwrap().to_owned();
+                    assert_eq!(sent, [("Bearer yt".into(), video, "image/jpeg".into(), 64)]);
+                    assert_eq!(STARTS.lock().unwrap().len(), starts, "no second upload");
+
+                    // Nothing is missing any more, and an unknown post is not found.
+                    let res = req(&s, Method::POST, &path, &cookie).await;
+                    assert_eq!(res.status_code(), 409);
+                    assert_eq!(res.json::<Value>()["error"], "nothing_to_retry");
+                    assert_eq!(THUMBS.lock().unwrap().len(), thumbs + 1);
+                    let path = format!("/v1/posts/{}/cover/retry", uuid::Uuid::now_v7());
+                    let res = req(&s, Method::POST, &path, &cookie).await;
+                    assert_eq!(res.status_code(), 404);
+                }
+
+                #[tokio::test]
+                #[serial]
                 async fn recovery_marks_a_cut_off_cover_as_not_set_and_never_sets_it() {
                     use crate::entities::post_targets;
                     let (s, db, state, base, cookie, _, set) = team().await;
@@ -21482,8 +21533,7 @@ mod teams {
                     assert_eq!(t["status"], "published");
                     assert_eq!(
                         t["cover_error"],
-                        "Not set: publishing stopped before the cover image was set, and it is \
-                         not retried. Set the cover on the platform yourself."
+                        "Not set: publishing stopped before the cover image was set."
                     );
                     assert_eq!(THUMBS.lock().unwrap().len(), thumbs, "never set afterwards");
                 }
@@ -29963,6 +30013,17 @@ mod teams {
                     assert!(why.starts_with("The video is up, but its cover image was not set."));
                     assert!(why.contains("Cover:"), "{why}");
                     THUMB_MODE.store(0, Ordering::SeqCst);
+
+                    // Tried again: the thumbnail goes on the same Reel, which is not sent again.
+                    let (calls, thumbs) =
+                        (CALLS.lock().unwrap().len(), THUMBS.lock().unwrap().len());
+                    let path = format!("/v1/posts/{}/cover/retry", p["id"].as_str().unwrap());
+                    let again = req(&s, Method::POST, &path, &cookie).await.json::<Value>();
+                    assert_eq!(again["targets"][0]["cover_error"], Value::Null, "{again}");
+                    assert_eq!(CALLS.lock().unwrap().len(), calls);
+                    let sent = THUMBS.lock().unwrap()[thumbs..].to_vec();
+                    assert_eq!(sent.len(), 1);
+                    assert_eq!(sent[0].0, t["remote_id"].as_str().unwrap());
 
                     // A cover on a photo post fails the target before anything goes out.
                     let post = meta_post(&set, "facebook", "pic");
@@ -47337,6 +47398,7 @@ mod teams {
                         ("delete-post", json!({"id": id})),
                         ("create-post", body.clone()),
                         ("retry-post", json!({"id": id})),
+                        ("retry-post-cover", json!({"id": id})),
                         (
                             "retry-post-group",
                             json!({"group_id": uuid::Uuid::now_v7()}),
@@ -47574,6 +47636,7 @@ mod teams {
                             "remove-post-from-list",
                             "reorder-list",
                             "retry-post",
+                            "retry-post-cover",
                             "retry-post-group",
                             "save-snippet",
                             "set-post-repeat",
