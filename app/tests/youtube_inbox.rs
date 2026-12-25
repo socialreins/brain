@@ -18,7 +18,7 @@ use app::services::youtube_inbox;
 use axum::{
     body::Bytes,
     extract::State,
-    http::{Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
     Json, Router,
 };
@@ -61,7 +61,17 @@ impl Mock {
     }
 }
 
-async fn handler(State(m): State<Arc<Mock>>, method: Method, uri: Uri, body: Bytes) -> Response {
+async fn handler(
+    State(m): State<Arc<Mock>>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    // Google's front end refuses a POST without a length, even an empty one.
+    if method == Method::POST && !headers.contains_key("content-length") {
+        return StatusCode::LENGTH_REQUIRED.into_response();
+    }
     let (path, query) = (
         uri.path().to_owned(),
         uri.query().unwrap_or_default().to_owned(),

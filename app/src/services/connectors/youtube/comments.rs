@@ -4,7 +4,7 @@
 //! channel holds already. Each call costs quota units (a read 1, a write 50); the caller keeps the
 //! count (`youtube_inbox`). No call is retried.
 use chrono::{DateTime, FixedOffset};
-use reqwest::Url;
+use reqwest::{header::CONTENT_LENGTH, Url};
 use serde_json::{json, Value};
 
 use super::{code, failed, refusal, video_id, watch_url, YouTube};
@@ -297,9 +297,10 @@ impl YouTube {
             params,
         )
         .map_err(|_| failed("Moderate: not a valid request."))?;
-        let (status, _, body) = self
-            .raw(self.client.post(url).bearer_auth(token), "Moderate")
-            .await?;
+        // Everything is in the query, but Google answers 411 to a POST that does not say how long
+        // its body is, and reqwest leaves the header out when there is none.
+        let req = self.client.post(url).header(CONTENT_LENGTH, 0);
+        let (status, _, body) = self.raw(req.bearer_auth(token), "Moderate").await?;
         if status.is_success() {
             Ok(())
         } else {
