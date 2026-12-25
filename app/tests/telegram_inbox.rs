@@ -352,6 +352,53 @@ async fn a_comment_in_the_discussion_group_belongs_to_the_channel_and_is_answere
     assert_eq!(e.mock.seen("deleteWebhook").len(), 1);
 }
 
+/// The channel's group was made after its inbox was switched on, so switching on found none.
+#[tokio::test]
+#[serial]
+async fn a_discussion_group_added_later_is_found_by_its_first_message() {
+    let e = env("https://brain.example.com").await;
+    assert_eq!(e.switch(e.owner, true).await.status_code(), 200);
+    assert_eq!(e.switch(e.channel, true).await.status_code(), 200);
+    let secret = e.secret();
+    let forget = || async {
+        e.db.execute_unprepared(&format!(
+            "UPDATE social_accounts SET meta = jsonb_set(meta, '{{inbox,linked_chat}}', 'null') \
+             WHERE id = '{}'",
+            e.channel
+        ))
+        .await
+        .unwrap();
+    };
+    // A comment says whose post it answers.
+    forget().await;
+    let res = e.hook(e.channel, &secret, &comment(9, "first")).await;
+    assert_eq!(res.status_code(), 200, "{}", res.text());
+    assert_eq!(e.items(e.channel).await.len(), 1);
+    // So does the copy of a post: it is no item itself, and a mention after it is found.
+    forget().await;
+    let copy = json!({"update_id": 10, "message": {"message_id": 10, "date": 1_765_000_000,
+        "chat": {"id": TALK, "type": "supergroup"}, "text": "news", "is_automatic_forward": true,
+        "from": {"id": 777_000, "is_bot": false, "first_name": "Telegram"},
+        "forward_origin": {"type": "channel", "message_id": 32,
+            "chat": {"id": CHANNEL, "type": "channel"}}}});
+    assert_eq!(e.hook(e.channel, &secret, &copy).await.status_code(), 200);
+    assert_eq!(e.items(e.channel).await.len(), 1);
+    let mention = json!({"update_id": 11, "message": {"message_id": 11, "date": 1_765_000_000,
+        "chat": {"id": TALK, "type": "supergroup"}, "from": person(), "text": "@acme_bot hi"}});
+    assert_eq!(
+        e.hook(e.channel, &secret, &mention).await.status_code(),
+        200
+    );
+    assert_eq!(e.items(e.channel).await.len(), 2);
+    // A channel whose inbox is off learns nothing and takes nothing.
+    assert_eq!(e.switch(e.channel, false).await.status_code(), 200);
+    let secret = e.secret();
+    let res = e.hook(e.owner, &secret, &comment(12, "late")).await;
+    assert_eq!(res.status_code(), 200);
+    assert_eq!(e.items(e.channel).await.len(), 2);
+    assert!(e.items(e.owner).await.is_empty());
+}
+
 #[tokio::test]
 #[serial]
 async fn a_dm_is_answered_in_the_private_chat_and_a_refusal_says_why() {

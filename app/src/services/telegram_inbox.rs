@@ -270,6 +270,41 @@ async fn route(
         .transpose()
 }
 
+/// The discussion group and the channel it belongs to, when `update` shows them: Telegram copies
+/// each channel post into the group, and a comment answers that copy.
+fn discussion(update: &Value) -> Option<(i64, i64)> {
+    let m = update.get("message")?;
+    let copy = [m, &m["reply_to_message"]]
+        .into_iter()
+        .find(|c| c["is_automatic_forward"].as_bool() == Some(true))?;
+    Some((
+        m["chat"]["id"].as_i64()?,
+        copy["forward_origin"]["chat"]["id"].as_i64()?,
+    ))
+}
+
+/// Remembers a discussion group given to its channel, or changed, after the inbox was switched
+/// on: `switch_on` reads it once, and Telegram does not say when it changes.
+async fn learn_group(app: &AppState, owner: &SocialAccount, update: &Value) -> Result<(), DbErr> {
+    let (Some(bot), Some((group, channel))) = (Bot::of(owner), discussion(update)) else {
+        return Ok(());
+    };
+    let stmt = sql(
+        "UPDATE social_accounts SET meta = jsonb_set(meta, '{inbox,linked_chat}', to_jsonb($4::bigint)) \
+         WHERE team_id = $1 AND provider = 'telegram' AND meta->>'bot_id' = $2 \
+         AND external_id = $3 AND meta->'inbox'->>'enabled' = 'true' \
+         AND meta->'inbox'->>'linked_chat' IS DISTINCT FROM ($4::bigint)::text",
+        vec![
+            owner.team_id.into(),
+            bot.id.to_string().into(),
+            channel.to_string().into(),
+            group.into(),
+        ],
+    );
+    app.db.execute_raw(stmt).await?;
+    Ok(())
+}
+
 /// Stores what `update` holds, for `owner`'s bot, adding each new item (with its account) to
 /// `fresh` for the automations. Idempotent: a repeated delivery adds nothing.
 pub async fn ingest(
@@ -281,6 +316,7 @@ pub async fn ingest(
     let Some(bot) = Bot::of(owner) else {
         return Ok(());
     };
+    learn_group(app, owner, update).await?;
     match parse(update, &bot) {
         None => {}
         Some(Event::Message {
