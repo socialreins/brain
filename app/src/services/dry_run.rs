@@ -102,6 +102,9 @@ pub struct PlannedStep {
     /// A flow's buttons under a DM.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub buttons: Vec<Button>,
+    /// The picture that would go just before the text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
     /// A `wait`: how long the run would stop.
     pub wait_minutes: Option<u32>,
     /// A `tag_contact`: the tag.
@@ -140,7 +143,8 @@ pub struct Outcome {
     pub sentiment: Option<String>,
     /// What a person testing may want to know: `human_agent_by_hand` (Meta's 24 hour window is
     /// closed, but a person could still answer by hand until 7 days with the HUMAN_AGENT tag,
-    /// which an automation never uses) or `human_agent_off` (the app does not hold that feature).
+    /// which an automation never uses), `human_agent_off` (the app does not hold that feature) or
+    /// `image_left_out` (this message takes no picture, so the text would go without it).
     pub notes: Vec<String>,
     pub steps: Vec<PlannedStep>,
     /// On X: what this run would cost, counting the writes that would go out (the read of the
@@ -156,6 +160,7 @@ enum Part<'a> {
         template: &'a str,
         ai: bool,
         buttons: &'a [Button],
+        image: Option<&'a str>,
     },
     Tag(&'a str),
     /// Any other action that takes no time: its kind.
@@ -176,6 +181,7 @@ fn parts<'a>(actions: &'a [Action], steps: Option<&'a [Step]>) -> Vec<Part<'a>> 
                     template,
                     ai: s.ai(),
                     buttons,
+                    image: s.image(),
                 },
                 (None, Step::Wait { minutes }) => Part::Wait(*minutes, false),
                 (None, Step::WaitForReply { minutes }) => Part::Wait(*minutes, true),
@@ -192,6 +198,7 @@ fn parts<'a>(actions: &'a [Action], steps: Option<&'a [Step]>) -> Vec<Part<'a>> 
                     template,
                     ai: a.ai(),
                     buttons: &[],
+                    image: None,
                 },
                 (None, Action::TagContact { tag }) => Part::Tag(tag),
                 (None, other) => Part::Effect(other.kind()),
@@ -401,6 +408,8 @@ pub async fn test(
     let provider = [account.provider.as_str()];
     // `invalid_text` here is an estimate for the longest possible name; the real text is checked below.
     match rules::network_limits(trigger, &provider, actions, steps) {
+        // A picture this message cannot take stops nothing: the text goes, and a note says so.
+        Err("images_not_supported" | "meta_image_needs_reply") => {}
         Err(code) if code != "invalid_text" => out.blocks.push(code.into()),
         _ => {}
     }
@@ -544,6 +553,7 @@ async fn walk(
                 template,
                 ai,
                 buttons,
+                image,
             } => {
                 sends += 1;
                 let planned = if sends > room {
@@ -553,6 +563,7 @@ async fn walk(
                     }
                 } else {
                     let send = (*kind, *via, *template, *ai, *buttons);
+                    let shown = meta.as_ref().is_some_and(Clock::takes_picture);
                     let planned =
                         plan_send(app, account, item, send, (page.as_deref(), dm_open)).await;
                     // As `send` does: the text is checked first, then Meta's windows, and a private
@@ -567,6 +578,16 @@ async fn walk(
                             PlannedStep {
                                 reason: Some(no.reason.into()),
                                 ..step(kind, "would_skip")
+                            }
+                        }
+                        None if planned.status == "would_send" && image.is_some() => {
+                            let note = "image_left_out".to_owned();
+                            if !shown && !notes.contains(&note) {
+                                notes.push(note);
+                            }
+                            PlannedStep {
+                                image: image.filter(|_| shown).map(str::to_owned),
+                                ..planned
                             }
                         }
                         None => planned,

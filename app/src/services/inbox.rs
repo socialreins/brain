@@ -1598,12 +1598,14 @@ pub async fn send(
     automation_id: Option<Uuid>,
 ) -> Result<Result<InboxReply, InboxError>, DbErr> {
     let from = (sent_by, automation_id);
-    send_with(app, account, item, via, text, skip, from, &[]).await
+    let with = (&[][..], &Attached::default());
+    send_with(app, account, item, via, text, skip, from, with).await
 }
 
 /// `send` with `buttons` under a DM (`from`: who sent it, a user or an automation): quick
 /// replies on Facebook and Instagram (or a button/generic template when a button opens a link),
-/// numbered lines after the text on Bluesky and other networks without buttons.
+/// numbered lines after the text on Bluesky and other networks without buttons. `images` are an
+/// automation's picture, made ready by `reply_attachments`.
 #[allow(clippy::too_many_arguments)]
 pub async fn send_with(
     app: &AppState,
@@ -1613,7 +1615,7 @@ pub async fn send_with(
     text: &str,
     skip: &[std::ops::Range<usize>],
     from: (Option<Uuid>, Option<Uuid>),
-    buttons: &[Button],
+    (buttons, images): (&[Button], &Attached),
 ) -> Result<Result<InboxReply, InboxError>, DbErr> {
     send_inner(
         app,
@@ -1623,7 +1625,7 @@ pub async fn send_with(
         text,
         skip,
         from,
-        (buttons, false, &Attached::default(), Origin::default()),
+        (buttons, false, images, Origin::default()),
     )
     .await
 }
@@ -1697,9 +1699,9 @@ pub const META_IMAGE_BYTES: usize = 8_000_000;
 pub const META_IMAGE_TYPES: [&str; 3] = ["image/jpeg", "image/png", "image/gif"];
 
 /// A reply a person typed in the inbox: the only send that may use Meta's Human Agent tag, after
-/// the 24 hours (`META_HUMAN_AGENT`), and the only one that carries `images` (a public reply on
-/// Bluesky, a Facebook or Instagram DM, a Facebook comment reply; `reply_attachments` checked).
-/// Automations and broadcasts never do. `human` is false when an API token sent it: then the tag
+/// the 24 hours (`META_HUMAN_AGENT`). It carries `images` (a public reply on
+/// Bluesky, a Facebook or Instagram DM, a Facebook comment reply; `reply_attachments` checked); an
+/// automation's DM step carries one (`send_with`), a broadcast none. Neither ever uses the tag. `human` is false when an API token sent it: then the tag
 /// stays off, because an app wrote the text. `origin` is where the
 /// text came from (`ai_settings::origin_of`), kept on the reply's row.
 pub async fn send_as_person(

@@ -36,7 +36,7 @@ pub struct AutomationInput {
     #[serde(default)]
     pub actions: Option<Vec<Action>>,
     /// A flow instead of `actions`: 1 to 10 steps run in order, each a `send_dm` (with up to 3
-    /// `buttons`), a `reply_publicly` (where the trigger takes one), an `ai_send_dm` or
+    /// `buttons` and one `image`), a `reply_publicly` (where the trigger takes one), an `ai_send_dm` or
     /// `ai_reply_publicly` (text written by AI from a `prompt`), a `wait` or a
     /// `tag_contact`, `notify_team`, `assign`, `hide_comment`, `like_comment`, `repost_comment`,
     /// `follow_back` or `stop_automations` as in `actions`. Never a wait first or last, and at least one send,

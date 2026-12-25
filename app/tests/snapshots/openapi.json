@@ -22832,7 +22832,7 @@
             "items": {
               "$ref": "#/components/schemas/Step"
             },
-            "description": "A flow instead of `actions`: 1 to 10 steps run in order, each a `send_dm` (with up to 3\n`buttons`), a `reply_publicly` (where the trigger takes one), an `ai_send_dm` or\n`ai_reply_publicly` (text written by AI from a `prompt`), a `wait` or a\n`tag_contact`, `notify_team`, `assign`, `hide_comment`, `like_comment`, `repost_comment`,\n`follow_back` or `stop_automations` as in `actions`. Never a wait first or last, and at least one send,\nmail or moderation step (`422 invalid_steps`).\nA send that does not go out ends the run."
+            "description": "A flow instead of `actions`: 1 to 10 steps run in order, each a `send_dm` (with up to 3\n`buttons` and one `image`), a `reply_publicly` (where the trigger takes one), an `ai_send_dm` or\n`ai_reply_publicly` (text written by AI from a `prompt`), a `wait` or a\n`tag_contact`, `notify_team`, `assign`, `hide_comment`, `like_comment`, `repost_comment`,\n`follow_back` or `stop_automations` as in `actions`. Never a wait first or last, and at least one send,\nmail or moderation step (`422 invalid_steps`).\nA send that does not go out ends the run."
           },
           "trigger": {
             "type": "string",
@@ -27992,7 +27992,7 @@
             "items": {
               "type": "string"
             },
-            "description": "What a person testing may want to know: `human_agent_by_hand` (Meta's 24 hour window is\nclosed, but a person could still answer by hand until 7 days with the HUMAN_AGENT tag,\nwhich an automation never uses) or `human_agent_off` (the app does not hold that feature)."
+            "description": "What a person testing may want to know: `human_agent_by_hand` (Meta's 24 hour window is\nclosed, but a person could still answer by hand until 7 days with the HUMAN_AGENT tag,\nwhich an automation never uses), `human_agent_off` (the app does not hold that feature) or\n`image_left_out` (this message takes no picture, so the text would go without it)."
           },
           "sentiment": {
             "type": [
@@ -28553,6 +28553,13 @@
               "$ref": "#/components/schemas/Button"
             },
             "description": "A flow's buttons under a DM."
+          },
+          "image": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The picture that would go just before the text."
           },
           "model": {
             "type": [
@@ -32408,6 +32415,13 @@
                 "items": {
                   "$ref": "#/components/schemas/Button"
                 }
+              },
+              "image": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "A picture sent as a message of its own just before the text, on Facebook and Instagram:\nthe link `POST /uploads` gave (JPEG, PNG or GIF, at most 8 MB). Everywhere else, and\nin the private reply to a comment (one message only), the text goes without it."
               },
               "text": {
                 "type": "string"

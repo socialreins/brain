@@ -457,6 +457,11 @@ pub enum Step {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         buttons: Vec<Button>,
+        /// A picture sent as a message of its own just before the text, on Facebook and Instagram:
+        /// the link `POST /uploads` gave (JPEG, PNG or GIF, at most 8 MB). Everywhere else, and
+        /// in the private reply to a comment (one message only), the text goes without it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image: Option<String>,
     },
     /// A reply under the comment or mention, at most 300 graphemes.
     ReplyPublicly { text: String },
@@ -523,10 +528,18 @@ impl Step {
     /// wait or a tag.
     pub(crate) fn sends(&self) -> Option<(Via, &str, &[Button])> {
         match self {
-            Self::SendDm { text, buttons } => Some((Via::Dm, text, buttons)),
+            Self::SendDm { text, buttons, .. } => Some((Via::Dm, text, buttons)),
             Self::ReplyPublicly { text } => Some((Via::Public, text, &[])),
             Self::AiSendDm { prompt } => Some((Via::Dm, prompt, &[])),
             Self::AiReplyPublicly { prompt } => Some((Via::Public, prompt, &[])),
+            _ => None,
+        }
+    }
+
+    /// The picture of a DM step, as the link of its upload.
+    pub(crate) fn image(&self) -> Option<&str> {
+        match self {
+            Self::SendDm { image, .. } => image.as_deref(),
             _ => None,
         }
     }
@@ -792,7 +805,14 @@ pub fn validate_steps(
             Step::LikeComment | Step::RepostComment if !public(trigger) => {
                 return Err("invalid_steps");
             }
-            Step::SendDm { buttons, .. } => {
+            Step::SendDm { buttons, image, .. } => {
+                // Whose upload it is needs the database: the handler checks it.
+                if image
+                    .as_ref()
+                    .is_some_and(|i| i.is_empty() || i.len() > 2000)
+                {
+                    return Err("invalid_steps");
+                }
                 for b in buttons.iter_mut() {
                     b.label = b.label.trim().to_owned();
                     if let Some(url) = &mut b.url {
@@ -1025,6 +1045,19 @@ pub fn network_limits(
     {
         return Err("facebook_unsupported_trigger");
     }
+    // Only a Facebook or Instagram DM carries a picture; with others beside them the text goes
+    // there without it.
+    if !providers.is_empty()
+        && !providers
+            .iter()
+            .any(|p| matches!(*p, "facebook" | "instagram"))
+        && steps
+            .unwrap_or_default()
+            .iter()
+            .any(|s| s.image().is_some())
+    {
+        return Err("images_not_supported");
+    }
     if providers.is_empty()
         || !providers
             .iter()
@@ -1045,11 +1078,14 @@ pub fn network_limits(
     let mut answered = false;
     let mut private_replies = dms.len();
     let mut all_dms = dms.clone();
+    // The private reply to a comment is one message, so no picture can go before its text.
+    let mut early_image = false;
     for step in steps.unwrap_or_default() {
         match step {
             Step::Wait { minutes } => waited += minutes,
             Step::WaitForReply { .. } => (waited, answered) = (0, true),
-            Step::SendDm { text, .. } => {
+            Step::SendDm { text, image, .. } => {
+                early_image |= public(trigger) && !answered && image.is_some();
                 let dm_trigger = !public(trigger) && trigger != "new_follower";
                 if (dm_trigger || answered) && waited >= META_WINDOW_MINUTES {
                     return Err("meta_reply_window");
@@ -1068,6 +1104,9 @@ pub fn network_limits(
     }
     if trigger == "comment_received" && private_replies > 1 {
         return Err("meta_one_private_reply");
+    }
+    if early_image {
+        return Err("meta_image_needs_reply");
     }
     let dms = all_dms;
     // A name may be in any script: each of its letters counted at 4 bytes, the most UTF-8 takes.
@@ -1089,7 +1128,7 @@ pub fn network_limits(
         .unwrap_or_default()
         .iter()
         .filter_map(|s| match s {
-            Step::SendDm { text, buttons } if buttons.iter().any(|b| b.url.is_some()) => {
+            Step::SendDm { text, buttons, .. } if buttons.iter().any(|b| b.url.is_some()) => {
                 Some(text.as_str())
             }
             _ => None,
@@ -1951,7 +1990,7 @@ impl Flow<'_> {
                     }
                     continue;
                 }
-                Step::SendDm { text, buttons } => (Via::Dm, text, buttons),
+                Step::SendDm { text, buttons, .. } => (Via::Dm, text, buttons),
                 Step::ReplyPublicly { text } => (Via::Public, text, &[]),
                 Step::AiSendDm { prompt } => (Via::Dm, prompt, &[]),
                 Step::AiReplyPublicly { prompt } => (Via::Public, prompt, &[]),
@@ -1972,6 +2011,7 @@ impl Flow<'_> {
                 (Via::Dm, Some(reply)) => reply,
                 _ => self.item,
             };
+            let mut pictured = false;
             let result = match with_page(template, self.page) {
                 _ if self.steps[i].ai() => {
                     let reference = ai_reference(db, self.a.team_id, run, i).await?;
@@ -1986,10 +2026,18 @@ impl Flow<'_> {
                     let (text, filled) = render(&template, self.item.author_name.as_deref());
                     let from = (None, Some(self.a.id));
                     let (account, item) = (self.account, target);
-                    let sent = inbox::send_with(
-                        self.app, account, item, via, &text, &filled, from, buttons,
-                    );
-                    let sent = sent.await;
+                    let sent = match picture(self.app, account, item, self.steps[i].image()).await {
+                        Ok(images) => {
+                            pictured = !images.links.is_empty();
+                            let with = (buttons, &images);
+                            inbox::send_with(
+                                self.app, account, item, via, &text, &filled, from, with,
+                            )
+                            .await
+                        }
+                        // Nothing went out: a person sees why and picks another picture.
+                        Err(e) => Ok(Err(e)),
+                    };
                     outcome(
                         kind,
                         sent.map(|r| r.map(|m| m.remote_id.unwrap_or_default())),
@@ -2001,7 +2049,8 @@ impl Flow<'_> {
             let again = if self.steps[i].ai() {
                 result.unavailable
             } else {
-                is_rate_limited(&result)
+                // A picture may be out already when its text is refused: it must not go twice.
+                is_rate_limited(&result) && !pictured
             };
             if again && retry_later(db, run, i, &results).await? {
                 // Parked: step `i` is sent again later, and this refusal is not kept.
@@ -3039,6 +3088,26 @@ fn outcome(kind: &str, sent: Result<Result<String, InboxError>, DbErr>) -> Actio
     }
 }
 
+/// The picture of a DM step made ready for `item`: Meta fetches brain's link to the upload. None
+/// where a DM takes no picture (another network, or the private reply to a comment, which is one
+/// message), and the text goes alone.
+async fn picture(
+    app: &AppState,
+    account: &SocialAccount,
+    item: &InboxItem,
+    image: Option<&str>,
+) -> Result<inbox::Attached, InboxError> {
+    let meta = matches!(account.provider.as_str(), "facebook" | "instagram");
+    match image {
+        Some(url) if meta && item.kind == "dm" => {
+            let images = [(url.to_owned(), String::new())];
+            let to = (account.provider.as_str(), Via::Dm);
+            inbox::reply_attachments(app, item.team_id, to, &images).await
+        }
+        _ => Ok(inbox::Attached::default()),
+    }
+}
+
 /// `template` with each `{page}` replaced by the page's address; `None` when it holds one and
 /// there is no page.
 pub(crate) fn with_page(template: &str, page: Option<&str>) -> Option<String> {
@@ -3716,7 +3785,8 @@ async fn ai_send(
         Err(ended) => return ended,
     };
     let from = (None, Some(automation));
-    let sent = inbox::send_with(app, account, item, via, &written.text, &[], from, &[]).await;
+    let with = (&[][..], &inbox::Attached::default());
+    let sent = inbox::send_with(app, account, item, via, &written.text, &[], from, with).await;
     ActionResult {
         provider: Some(written.provider),
         model: written.model,
@@ -4425,6 +4495,7 @@ mod tests {
             Step::SendDm {
                 text: "x".into(),
                 buttons: vec![],
+                image: None,
             },
         ];
         assert_eq!(
@@ -4506,6 +4577,7 @@ mod tests {
         let dm = || Step::SendDm {
             text: "Hi {name}".into(),
             buttons: vec![],
+            image: None,
         };
         let mut c = Conditions::default();
         assert_eq!(
@@ -4584,6 +4656,7 @@ mod tests {
         let flow = [Step::SendDm {
             text: "hi".into(),
             buttons: vec![],
+            image: None,
         }];
         for trigger in ["comment_received", "mention_received"] {
             let limits = |actions: &[Action], steps| network_limits(trigger, only, actions, steps);
@@ -4647,6 +4720,7 @@ mod tests {
             let flow = [Step::SendDm {
                 text: "hi".into(),
                 buttons: vec![],
+                image: None,
             }];
             assert_eq!(
                 network_limits(trigger, &["threads"], &[], Some(&flow)),
@@ -4909,6 +4983,7 @@ mod tests {
         let dm = |t: &str| Step::SendDm {
             text: t.into(),
             buttons: vec![],
+            image: None,
         };
         let wait = |m: u32| Step::Wait { minutes: m };
         let two = [dm("hi"), wait(5), dm("again")];
@@ -5102,6 +5177,28 @@ mod tests {
             network_limits("dm_received", &["facebook"], &none, Some(&[dm(&bengali)])),
             Ok(())
         );
+        // A picture needs a Facebook or Instagram conversation: another network alone has none, and
+        // a comment's private reply takes one only once the person has written back.
+        let shown = Step::SendDm {
+            text: "Look".into(),
+            buttons: vec![],
+            image: Some("https://brain.test/media/a.jpg".into()),
+        };
+        let limits =
+            |trigger, on: &[&str], steps: &[Step]| network_limits(trigger, on, &none, Some(steps));
+        let one = std::slice::from_ref(&shown);
+        assert_eq!(
+            limits("dm_received", &["facebook", "instagram"], one),
+            Ok(())
+        );
+        assert_eq!(limits("dm_received", &["facebook", "bluesky"], one), Ok(()));
+        assert_eq!(limits("comment_received", &[], one), Ok(()));
+        let refused = Err("images_not_supported");
+        assert_eq!(limits("dm_received", &["bluesky", "x"], one), refused);
+        let refused = Err("meta_image_needs_reply");
+        assert_eq!(limits("comment_received", &["instagram"], one), refused);
+        let asked = [dm("Want it?"), Step::WaitForReply { minutes: 60 }, shown];
+        assert_eq!(limits("comment_received", &["instagram"], &asked), Ok(()));
         // A link button makes Meta show a template: 640 characters on Messenger, 80 on Instagram.
         let link = |text: &str| Step::SendDm {
             text: text.into(),
@@ -5110,6 +5207,7 @@ mod tests {
                 payload: None,
                 url: Some("https://example.com".into()),
             }],
+            image: None,
         };
         assert_eq!(
             network_limits(

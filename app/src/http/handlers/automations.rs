@@ -130,7 +130,7 @@ const DEFAULT_COOLDOWN_MINUTES: i32 = 10;
 
 /// The input checked and normalized; `Err` holds the 422 reply.
 async fn checked(
-    db: &DatabaseConnection,
+    app: &AppState,
     (team_id, linkedin_on): (Uuid, Option<bool>),
     input: AutomationInput,
 ) -> Result<Result<(String, AutomationInput), Response>, DbErr> {
@@ -138,6 +138,7 @@ async fn checked(
         Ok(v) => v,
         Err(invalid) => return Ok(Err(invalid.into_response())),
     };
+    let db = &app.db;
     let c = &input.conditions;
     if !inbox::owned(team_id, c.social_set_id, &c.account_ids).await? {
         return Ok(Err(reply(
@@ -175,6 +176,15 @@ async fn checked(
         scope_limits((team_id, linkedin_on), &input.trigger, c, actions, steps).await?
     {
         return Ok(Err(reply(StatusCode::UNPROCESSABLE_ENTITY, code)));
+    }
+    // A picture is an upload of the team that Meta takes (`image_gone`, `image_not_supported`,
+    // `image_too_large`), so a run does not find out first.
+    for url in steps.into_iter().flatten().filter_map(Step::image) {
+        let images = [(url.to_owned(), String::new())];
+        let to = ("facebook", inbox::Via::Dm);
+        if let Err(e) = inbox::reply_attachments(app, team_id, to, &images).await {
+            return Ok(Err(reply(StatusCode::UNPROCESSABLE_ENTITY, e.code())));
+        }
     }
     // Limited to X accounts alone, its replies are held to what X takes (280, or 25,000 on a
     // paid plan).
@@ -404,7 +414,7 @@ pub async fn create(
     }
     let made = async {
         let (name, input) = match checked(
-            &app.db,
+            &app,
             (t.team.id, Some(app.connectors.linkedin.community_api())),
             input,
         )
@@ -508,7 +518,7 @@ pub async fn update(
     }
     let saved = async {
         let (name, input) = match checked(
-            &app.db,
+            &app,
             (t.team.id, Some(app.connectors.linkedin.community_api())),
             input,
         )
@@ -822,7 +832,7 @@ pub async fn test(
         ..sample
     };
     let tried = async {
-        let (_, input) = match checked(&app.db, (t.team.id, None), automation).await? {
+        let (_, input) = match checked(&app, (t.team.id, None), automation).await? {
             Ok(v) => v,
             Err(res) => return Ok(Err(res)),
         };

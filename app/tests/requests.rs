@@ -32703,6 +32703,114 @@ mod teams {
                     );
                 }
 
+                /// A DM step's picture goes just before its text on Facebook and Instagram; the
+                /// private reply to a comment, one message only, goes without it.
+                #[tokio::test]
+                #[serial]
+                async fn a_flow_dm_sends_its_picture_first_and_a_private_reply_leaves_it_out() {
+                    let (s, db, state, _) = on_meta_uploads().await;
+                    clean(&db).await;
+                    let (cookie, team_id) = owner_connected(&s, &db).await;
+                    let (server, session) = (&s, &cookie);
+                    let png = upload_image(&s, &cookie, file_of("png", 64, 9)).await;
+                    let flow = |trigger: &str, image: &str, ids: Value| {
+                        json!({
+                            "name": "Menu", "trigger": trigger,
+                            "conditions": {"account_ids": ids},
+                            "steps": [{"type": "send_dm", "text": "Our menu", "image": image,
+                                "buttons": [{"label": "Book", "payload": "book"}]}],
+                        })
+                    };
+                    let make = |body: Value| async move {
+                        req(server, Method::POST, "/v1/automations", session)
+                            .json(&body)
+                            .await
+                    };
+                    // Only the team's own upload, in a type Meta takes.
+                    let webp = upload_image(&s, &cookie, file_of("webp", 64, 9)).await;
+                    for (image, code) in [
+                        ("https://example.com/a.png", "image_gone"),
+                        (webp.as_str(), "image_not_supported"),
+                        ("", "invalid_steps"),
+                    ] {
+                        let res = make(flow("dm_received", image, json!([]))).await;
+                        assert_eq!(res.status_code(), 422, "{image}");
+                        assert_eq!(res.json::<Value>()["error"], code, "{image}");
+                    }
+                    // Limited to Instagram, a comment's private reply is refused a picture.
+                    let ig = account(&db, &team_id, "instagram", "1784").await;
+                    let res = make(flow("comment_received", &png, json!([ig.id]))).await;
+                    assert_eq!(res.status_code(), 422, "{}", res.text());
+                    assert_eq!(res.json::<Value>()["error"], "meta_image_needs_reply");
+
+                    let id = |res: axum_test::TestResponse| {
+                        assert_eq!(res.status_code(), 201, "{}", res.text());
+                        res.json::<Value>()["id"].as_str().unwrap().to_owned()
+                    };
+                    let on_dm = id(make(flow("dm_received", &png, json!([]))).await);
+                    let on_comment = id(make(flow("comment_received", &png, json!([]))).await);
+                    let settled = |id: String| async move {
+                        until(|| async {
+                            let runs = runs_of(server, session, &id).await;
+                            Some(runs).filter(|r| r.len() == 1 && r[0]["status"] != "running")
+                        })
+                        .await
+                    };
+                    let text = json!({"text": "Our menu", "quick_replies": [
+                        {"content_type": "text", "title": "Book", "payload": "book"}]});
+
+                    let before = calls_since(0).len();
+                    let mut asked = page_message("101", "m_menu", "777", "menu?");
+                    asked["entry"][0]["messaging"][0]["timestamp"] = json!((now() + 5) * 1000);
+                    assert_eq!(deliver(&s, &asked).await.status_code(), 200);
+                    let runs = settled(on_dm).await;
+                    assert_eq!(runs[0]["status"], "sent", "{runs:?}");
+                    let sent: Vec<_> = messages_since(before).into_iter().map(|m| m.1).collect();
+                    assert_eq!(sent, [image_message(&png, true), text.clone()]);
+
+                    let before = calls_since(0).len();
+                    let asked = page_comment("101_9_77", "menu?", "888", now() + 5);
+                    assert_eq!(deliver(&s, &asked).await.status_code(), 200);
+                    let runs = settled(on_comment).await;
+                    assert_eq!(runs[0]["status"], "sent", "{runs:?}");
+                    let sent: Vec<_> = messages_since(before).into_iter().map(|m| m.1).collect();
+                    assert_eq!(sent, [text]);
+
+                    // The test says the same, and sends nothing.
+                    let fb = account(&db, &team_id, "facebook", "101").await;
+                    let before = calls_since(0).len();
+                    for (trigger, image, notes) in [
+                        ("dm_received", json!(png), json!([])),
+                        ("comment_received", Value::Null, json!(["image_left_out"])),
+                    ] {
+                        let res = req(&s, Method::POST, "/v1/automations/test", &cookie)
+                            .json(&json!({"automation": flow(trigger, &png, json!([])),
+                                "sample": {"account_id": fb.id, "text": "menu?"}}))
+                            .await;
+                        assert_eq!(res.status_code(), 200, "{}", res.text());
+                        let out = res.json::<Value>();
+                        assert_eq!(out["steps"][0]["status"], "would_send", "{out}");
+                        assert_eq!(out["steps"][0]["image"], image, "{out}");
+                        assert_eq!(out["notes"], notes, "{out}");
+                        assert_eq!(out["blocks"], json!([]), "{out}");
+                    }
+                    assert!(messages_since(before).is_empty());
+
+                    // The sweep keeps the picture while an automation names it, and no longer.
+                    let kept = || async {
+                        let q = format!("SELECT 1 AS ok FROM media_uploads WHERE url = '{png}'");
+                        db.execute_unprepared(&q).await.unwrap().rows_affected() == 1
+                    };
+                    let old = "UPDATE media_uploads SET created_at = now() - interval '25 hours'";
+                    db.execute_unprepared(old).await.unwrap();
+                    state.media.release_uploads(&db, 24, false).await.unwrap();
+                    assert!(kept().await, "an automation still sends it");
+                    let drop = format!("DELETE FROM automations WHERE team_id = '{team_id}'");
+                    db.execute_unprepared(&drop).await.unwrap();
+                    state.media.release_uploads(&db, 24, false).await.unwrap();
+                    assert!(!kept().await, "nothing needs it");
+                }
+
                 async fn guide_automation(s: &TestServer, cookie: &str) -> String {
                     let res = req(s, Method::POST, "/v1/automations", cookie)
                         .json(&json!({

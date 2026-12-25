@@ -370,7 +370,10 @@ cargo run -p socialreins-brain
   `createRecord` makes the `app.bsky.embed.images` record, so a failed picture sends nothing
   (`422 image_upload_failed`, `image_gone`, `image_too_large`, `too_many_images`,
   `image_alt_invalid`; `images_not_supported` for any other network or a DM). Text is still
-  required and held to 300 graphemes. Automations and AI replies carry no images. Meta takes
+  required and held to 300 graphemes. AI replies carry no images; an automation's `send_dm` flow step may carry one
+  (`Step::image`, an upload link checked at save with the same refusals and kept by `media::RELEASABLE`): it goes
+  before the text in a Facebook or Instagram conversation and is left out elsewhere, the private reply to a comment
+  included (`automations::picture`; `meta_image_needs_reply` at save when limited to Meta accounts). Meta takes
   pictures too (`inbox::reply_attachments`, `Attached`): up to 4 on a Facebook or Instagram DM,
   each sent first as its own Send API message (`Meta::image_message`: an `image` attachment with
   `url`, plus `is_reusable: false` on Facebook), so the text message sent last gives the reply its

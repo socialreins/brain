@@ -50,6 +50,12 @@ impl Clock {
         }
     }
 
+    /// Whether a DM now goes in a conversation, which takes a picture; the private reply to a
+    /// comment is one message and does not.
+    pub fn takes_picture(&self) -> bool {
+        !self.comment || self.answered
+    }
+
     /// A DM now: `Ok`, or what Meta would refuse it for. A private reply uses up the comment's
     /// one.
     pub fn dm(&mut self, human_agent: bool) -> Result<(), Refusal> {
