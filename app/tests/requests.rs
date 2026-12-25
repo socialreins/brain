@@ -52213,6 +52213,13 @@ mod teams {
                         );
                         exec(&db, sql).await;
                     }
+                    // A refusal the user can mend is said with the post; a post that is gone is not one.
+                    for (m, want) in [(&gone, json!(null)), (&failing, json!("denied"))] {
+                        let path = format!("/v1/posts/{}", m.post);
+                        let p: Value = req(&s, Method::GET, &path, &cookie).await.json();
+                        assert_eq!(p["targets"][0]["stats_error"], want);
+                        assert_eq!(p["targets"][0]["metrics"]["likes"], 3, "the numbers stay");
+                    }
                     // Another account's posts keep their state.
                     let other = account_of_other(&db, &team).await;
                     let theirs = published(&db, at, &other, "youtube", &ago(600)).await;
@@ -52235,6 +52242,9 @@ mod teams {
                         assert_eq!((&r["error"], &r["attempts"]), (&json!(null), &json!(0)));
                         assert_eq!(r["likes"], 3, "the numbers stay");
                     }
+                    let path = format!("/v1/posts/{}", failing.post);
+                    let p: Value = req(&s, Method::GET, &path, &cookie).await.json();
+                    assert_eq!(p["targets"][0]["stats_error"], json!(null), "mended");
                     assert_eq!(row(&db, &theirs.target).await["error"], "gone");
                 }
 

@@ -33017,6 +33017,13 @@
             "format": "uuid",
             "description": "`null` once the account was disconnected."
           },
+          "stats_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last read of the counts was refused: `denied` when the account was connected\nwithout the permission for them, `reconnect` when its access ended. `null` when it was not."
+          },
           "status": {
             "type": "string",
             "description": "`pending`, `publishing`, `published`, `failed` or `deleted`."

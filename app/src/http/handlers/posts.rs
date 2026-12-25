@@ -193,7 +193,13 @@ async fn targets_of(
         .collect();
     let mut map: HashMap<Uuid, Vec<Target>> = HashMap::new();
     for t in rows {
-        let read = metrics.remove(&t.id).filter(|m| {
+        let row = metrics.remove(&t.id);
+        // Only what the user can act on: the other errors are tried again by themselves.
+        let stats_error = row
+            .as_ref()
+            .and_then(|m| m.error.clone())
+            .filter(|e| t.status == "published" && matches!(e.as_str(), "denied" | "reconnect"));
+        let read = row.filter(|m| {
             [m.likes, m.comments, m.shares, m.views]
                 .iter()
                 .any(Option::is_some)
@@ -222,6 +228,7 @@ async fn targets_of(
                 views: m.views,
                 fetched_at: crate::models::chrono_of(m.fetched_at),
             }),
+            stats_error,
         });
     }
     Ok(map)
@@ -398,7 +405,10 @@ pub(crate) async fn posts_json(
             let mut t = targets.remove(&p.id).unwrap_or_default();
             // `metrics::supported_for`: LinkedIn's numbers are not for a token.
             if a.token.is_some() && p.platform == "linkedin" {
-                t.iter_mut().for_each(|t| t.metrics = None);
+                t.iter_mut().for_each(|t| {
+                    t.metrics = None;
+                    t.stats_error = None;
+                });
             }
             let c = accounts.remove(&p.id).unwrap_or_default();
             let l = in_lists.remove(&p.id).unwrap_or_default();

@@ -152,6 +152,9 @@ pub struct Target {
     /// The post's counts on the platform, read every hour for two days and twice a day up to
     /// 30 days; `null` before the first read and on platforms that give none (`GET /analytics`).
     pub metrics: Option<Metrics>,
+    /// Why the last read of the counts was refused: `denied` when the account was connected
+    /// without the permission for them, `reconnect` when its access ended. `null` when it was not.
+    pub stats_error: Option<String>,
 }
 
 /// What the platform counts on a published post (the root post of a thread). A number the
