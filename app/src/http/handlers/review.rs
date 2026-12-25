@@ -692,6 +692,7 @@ pub async fn decide(
 }
 
 /// The open link a visitor writes to, once the limits and its password let them; else the refusal.
+#[allow(clippy::result_large_err)]
 async fn visitor_link(
     app: &AppState,
     ip: Option<std::net::IpAddr>,
