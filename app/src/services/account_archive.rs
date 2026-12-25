@@ -1,6 +1,6 @@
-//! What a disconnect keeps for 30 days: a snapshot of the account's inbox
-//! history, put back when the same account (provider and the network's own id) is connected
-//! to the same team again within those days.
+//! What a disconnect keeps for 30 days: a snapshot of the account's inbox history and of its
+//! places in sets and custom inboxes, put back when the same account (provider and the
+//! network's own id) is connected to the same team again within those days.
 //!
 //! `archive` runs inside the disconnect's transaction before the account is deleted: one JSON
 //! snapshot per table in `TABLES` (`to_jsonb` of each row). `restore` runs inside the connect's
@@ -24,7 +24,7 @@ pub const KEEP_DAYS: i32 = 30;
 /// The tables of the history and how their rows are found from `$1`, the account's id. In the
 /// order they go back in: what the others point at first.
 const ITEMS: &str = "(SELECT id FROM inbox_items WHERE social_account_id = $1)";
-const TABLES: [(&str, &str); 9] = [
+const TABLES: [(&str, &str); 11] = [
     (
         "contacts",
         "id IN (SELECT contact_id FROM inbox_items WHERE social_account_id = $1 \
@@ -42,6 +42,8 @@ const TABLES: [(&str, &str); 9] = [
     ("ai_reply_suggestion_sets", "inbox_item_id IN ITEMS"),
     ("automation_runs", "inbox_item_id IN ITEMS"),
     ("automation_misses", "inbox_item_id IN ITEMS"),
+    ("inbox_accounts", "social_account_id = $1"),
+    ("social_account_social_set", "social_account_id = $1"),
 ];
 
 /// What names an account by its id with no foreign key: the table with the rows that do
@@ -77,8 +79,8 @@ fn find(table: &str, rule: &str) -> String {
 }
 
 /// Keeps `account`'s history for `KEEP_DAYS`, replacing an older snapshot of the same account.
-/// Nothing is kept for an account with no items that nothing names, or for a LinkedIn or YouTube
-/// one. Never fails the disconnect.
+/// Nothing is kept for an account with no items that nothing names and that is in no custom inbox
+/// or set, or for a LinkedIn or YouTube one. Never fails the disconnect.
 pub async fn archive(txn: &DatabaseTransaction, account: &SocialAccount) {
     if let Err(e) = try_archive(txn, account).await {
         tracing::warn!(error = %e, account = %account.id, "account history not kept");
@@ -109,7 +111,7 @@ async fn snapshot(sp: &DatabaseTransaction, account: &SocialAccount) -> Result<(
             [account.id.into()],
         ))
         .await?;
-    if any.is_none() && !named(sp, account).await? {
+    if any.is_none() && !named(sp, account).await? && !placed(sp, account).await? {
         return Ok(());
     }
     sp.execute_raw(stmt(
@@ -160,6 +162,22 @@ async fn named(sp: &DatabaseTransaction, account: &SocialAccount) -> Result<bool
         }
     }
     Ok(false)
+}
+
+/// Whether `account` is in a custom inbox, or in a set other than the default one, where every
+/// connect puts it anyway.
+async fn placed(sp: &DatabaseTransaction, account: &SocialAccount) -> Result<bool, DbErr> {
+    let found = sp
+        .query_one_raw(stmt(
+            "SELECT 1 AS one WHERE EXISTS (SELECT 1 FROM inbox_accounts \
+               WHERE social_account_id = $1) \
+             OR EXISTS (SELECT 1 FROM social_account_social_set m \
+               JOIN social_sets s ON s.id = m.social_set_id \
+               WHERE m.social_account_id = $1 AND NOT s.is_default)",
+            [account.id.into()],
+        ))
+        .await?;
+    Ok(found.is_some())
 }
 
 /// Puts back the history kept for `account`, a newly made row, if the team disconnected the same
@@ -302,11 +320,19 @@ async fn put_back_items(
 }
 
 async fn put_back(sp: &DatabaseTransaction, archive: Uuid, table: &str) -> Result<(), DbErr> {
+    // An inbox or a set deleted since must not keep the account out of the others.
+    let there = match table {
+        "inbox_accounts" => "WHERE EXISTS (SELECT 1 FROM inboxes i WHERE i.id = r.inbox_id)",
+        "social_account_social_set" => {
+            "WHERE EXISTS (SELECT 1 FROM social_sets s WHERE s.id = r.social_set_id)"
+        }
+        _ => "",
+    };
     // `table` is one of `TABLES`, never input.
     let sql = format!(
         "INSERT INTO {table} SELECT * FROM jsonb_populate_recordset(NULL::{table}, \
-         (SELECT rows FROM account_archive_rows WHERE archive_id = $1 AND tbl = $2)) \
-         ON CONFLICT DO NOTHING"
+         (SELECT rows FROM account_archive_rows WHERE archive_id = $1 AND tbl = $2)) r \
+         {there} ON CONFLICT DO NOTHING"
     );
     sp.execute_raw(stmt(&sql, [archive.into(), table.to_owned().into()]))
         .await

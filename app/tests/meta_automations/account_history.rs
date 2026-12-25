@@ -153,6 +153,45 @@ async fn an_account_with_no_history_keeps_nothing() {
     );
 }
 
+/// With no history at all, the sets and custom inboxes the account was in are its places again,
+/// except one deleted while it was away.
+#[tokio::test]
+#[serial]
+async fn the_same_account_goes_back_to_its_sets_and_inboxes() {
+    let e = env().await;
+    let ids: Vec<uuid::Uuid> = (0..4).map(|_| uuid::Uuid::now_v7()).collect();
+    let (set, gone_set, inbox, gone_inbox) = (ids[0], ids[1], ids[2], ids[3]);
+    let (team, account) = (e.team, e.account.id);
+    e.sql(&format!(
+        "INSERT INTO social_sets (id, team_id, name) VALUES \
+           ('{set}', '{team}', 'kept'), ('{gone_set}', '{team}', 'gone'); \
+         INSERT INTO inboxes (id, team_id, name) VALUES \
+           ('{inbox}', '{team}', 'kept'), ('{gone_inbox}', '{team}', 'gone'); \
+         INSERT INTO social_account_social_set (social_account_id, social_set_id) VALUES \
+           ('{account}', '{set}'), ('{account}', '{gone_set}'); \
+         INSERT INTO inbox_accounts (inbox_id, social_account_id) VALUES \
+           ('{inbox}', '{account}'), ('{gone_inbox}', '{account}')"
+    ))
+    .await;
+    disconnect(&e).await;
+    e.sql(&format!(
+        "DELETE FROM social_sets WHERE id = '{gone_set}'; \
+         DELETE FROM inboxes WHERE id = '{gone_inbox}'"
+    ))
+    .await;
+
+    let again = reconnect(&e, &e.account.external_id).await.id;
+    for (table, place, id) in [
+        ("social_account_social_set", "social_set_id", set),
+        ("inbox_accounts", "inbox_id", inbox),
+    ] {
+        let sql = format!("SELECT count(*) AS n FROM {table} WHERE social_account_id = '{again}'");
+        assert_eq!(e.count(&sql).await, 1, "{table}");
+        let sql = format!("{sql} AND {place} = '{id}'");
+        assert_eq!(e.count(&sql).await, 1, "{table}");
+    }
+}
+
 /// A flow that was waiting when the account went comes back ended, with the reason the web app
 /// already words: its next message is never sent, days late.
 #[tokio::test]
