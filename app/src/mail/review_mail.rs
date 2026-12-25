@@ -339,6 +339,11 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("\"\""), "{text}");
+        assert!(text.ends_with("https://app.test/t/abc/posts/7\n"), "{text}");
+    }
+
+    #[test]
+    fn a_comment_links_to_the_conversation() {
         let (subject, text) = compose(
             "comment",
             "x",
@@ -358,6 +363,5 @@ mod tests {
             text.ends_with("Read it and reply:\n\nhttps://app.test/t/abc/review?link=l1\n"),
             "{text}"
         );
-        assert!(text.ends_with("https://app.test/t/abc/posts/7\n"), "{text}");
     }
 }
