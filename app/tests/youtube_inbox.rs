@@ -1147,9 +1147,8 @@ async fn automations_on_youtube_are_comment_triggers_with_public_replies_only() 
             .await
             .json::<Value>();
     assert_eq!(shown["ai_draft"], "Thanks dan!", "{shown}");
-    e.act(item, "reply", json!({"text": "Thanks dan!"}))
-        .await
-        .assert_status_ok();
+    let res = e.act(item, "reply", json!({"text": "Thanks dan!"})).await;
+    assert_eq!(res.status_code(), 201, "{}", res.text());
     let sent = e.mock.seen("POST", "/youtube/v3/comments");
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].1["snippet"]["parentId"], "UgxTHREAD9");
