@@ -28841,6 +28841,7 @@
         "required": [
           "id",
           "number",
+          "url",
           "social_set_id",
           "platform",
           "body",
@@ -29101,6 +29102,10 @@
           "updated_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "url": {
+            "type": "string",
+            "description": "The post's page in the web app, with the team's own code: `{WEB_URL}/t/{code}/posts/{number}`."
           },
           "utm": {
             "oneOf": [

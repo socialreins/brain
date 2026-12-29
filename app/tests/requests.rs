@@ -21015,6 +21015,14 @@ mod teams {
                         .await;
                     assert_eq!(res.status_code(), 201, "{}", res.text());
                     assert_eq!(res.json::<Value>()["approval"], "pending");
+                    // Its own page, under the team's code and not whichever team is active.
+                    let code = current(&s, &cookie).await["code"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                    let post = res.json::<Value>();
+                    let page = format!("/t/{code}/posts/{}", post["number"]);
+                    assert!(post["url"].as_str().unwrap().ends_with(&page), "{post}");
                     let id = id_of(&res);
                     set_media(&db, &base, &id, &["/clip.mp4"]).await;
                     // The team does not require approval, and it is still held.

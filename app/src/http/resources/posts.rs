@@ -16,6 +16,8 @@ pub struct Post {
     /// The post's number, unique over every team: the address web pages use. Every `{id}` of a
     /// post route takes it as well as `id`.
     pub number: i64,
+    /// The post's page in the web app, with the team's own code: `{WEB_URL}/t/{code}/posts/{number}`.
+    pub url: String,
     pub social_set_id: Uuid,
     /// `bluesky`.
     pub platform: String,

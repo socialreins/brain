@@ -91,6 +91,8 @@ pub struct Actor {
     /// The signed-in user; `None` for a token.
     pub user_id: Option<Uuid>,
     pub token: Option<ApiTokenRow>,
+    /// The web app's address (`WEB_URL`), for the links in answers.
+    pub web_url: String,
 }
 
 impl Actor {
@@ -197,6 +199,7 @@ impl Actor {
                 role: Role::Admin,
                 user_id: None,
                 token: Some(row),
+                web_url: app.site.web_url.to_string(),
             })
         };
         resolved.await.map_err(Box::new)
@@ -231,6 +234,7 @@ impl<S: Send + Sync> FromRequestParts<S> for Actor {
             role: t.role,
             user_id: Some(t.current.0.id),
             token: None,
+            web_url: app.site.web_url.to_string(),
         })
     }
 }

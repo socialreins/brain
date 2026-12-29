@@ -596,6 +596,7 @@ pub async fn check(app: &AppState, feed: Feed) -> Result<(), DbErr> {
         role: Role::Admin,
         user_id: feed.created_by,
         token: None,
+        web_url: app.site.web_url.to_string(),
     };
     let mut waiting = new.len() > PER_CHECK;
     let mut error = None;
