@@ -235,7 +235,6 @@ async fn targets_of(
 }
 
 fn post_json(
-    url: String,
     p: PostRow,
     targets: Vec<Target>,
     accounts: Vec<PostAccount>,
@@ -247,7 +246,8 @@ fn post_json(
     Post {
         id: p.id,
         number: p.number,
-        url,
+        // `posts_json` fills it: only the caller knows the team's code.
+        url: String::new(),
         social_set_id: p.social_set_id,
         platform: p.platform,
         body: p.body,
@@ -417,8 +417,9 @@ pub(crate) async fn posts_json(
             let b = labelled.remove(&p.id).unwrap_or_default();
             let r = reviewed.remove(&p.id);
             let n = clicked.get(&p.id).copied();
-            let url = format!("{}/t/{}/posts/{}", a.web_url, a.team.code, p.number);
-            post_json(url, p, t, c, l, b, r, n)
+            let mut post = post_json(p, t, c, l, b, r, n);
+            post.url = format!("{}/t/{}/posts/{}", a.web_url, a.team.code, post.number);
+            post
         })
         .collect();
     // One read of the team's connection, and only when a post names a file at a source.
