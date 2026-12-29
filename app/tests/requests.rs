@@ -28789,6 +28789,8 @@ mod teams {
                 static THUMBS: std::sync::Mutex<Vec<(String, String, String)>> =
                     std::sync::Mutex::new(Vec::new());
                 static THUMB_MODE: AtomicU64 = AtomicU64::new(0);
+                /// How many more thumbnail calls answer that the Reel does not exist (yet).
+                static THUMB_EARLY: AtomicU64 = AtomicU64::new(0);
                 /// 1: deleting answers error code 200 (a missing permission, not a dead token).
                 static DELETE_MODE: AtomicU64 = AtomicU64::new(0);
                 /// How many calls the mock turned away with a 429.
@@ -28837,6 +28839,7 @@ mod teams {
                 /// Page 102; code `none` grants no Page.
                 async fn mock_meta() -> String {
                     THUMB_MODE.store(0, Ordering::SeqCst);
+                    THUMB_EARLY.store(0, Ordering::SeqCst);
                     DELETE_MODE.store(0, Ordering::SeqCst);
                     IMAGE_MODE.store(0, Ordering::SeqCst);
                     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -29151,6 +29154,15 @@ mod teams {
                                      body: axum::body::Bytes| async move {
                         if !page_token(&h) || THUMB_MODE.load(Ordering::SeqCst) == 1 {
                             return refused(100, "(#100) Invalid thumbnail");
+                        }
+                        let early = THUMB_EARLY.load(Ordering::SeqCst);
+                        if early > 0 {
+                            THUMB_EARLY.store(early - 1, Ordering::SeqCst);
+                            return refused_sub(
+                                100,
+                                33,
+                                "Unsupported post request. Object with ID does not exist",
+                            );
                         }
                         let kind = h.get("content-type").and_then(|v| v.to_str().ok());
                         THUMBS.lock().unwrap().push((
@@ -30024,6 +30036,22 @@ mod teams {
                     let sent = THUMBS.lock().unwrap()[thumbs..].to_vec();
                     assert_eq!(sent.len(), 1);
                     assert_eq!(sent[0].0, t["remote_id"].as_str().unwrap());
+
+                    // A Reel Facebook does not know yet gets its cover a moment later; one it
+                    // never knows is left with the warning after 4 tries.
+                    for (early, set_after) in [(3, true), (4, false)] {
+                        THUMB_EARLY.store(early, Ordering::SeqCst);
+                        let thumbs = THUMBS.lock().unwrap().len();
+                        let post = meta_post(&set, "facebook", "reel");
+                        let (p, calls) =
+                            publish_covered(ctx, &cookie, post, (&["/clip.mp4"], "/img.jpg")).await;
+                        assert_eq!(p["status"], "published", "{p}");
+                        assert_eq!(calls.len(), 2, "the Reel goes out once");
+                        assert_eq!(THUMB_EARLY.load(Ordering::SeqCst), 0);
+                        assert_eq!(p["targets"][0]["cover_error"].is_null(), set_after, "{p}");
+                        let sent = THUMBS.lock().unwrap().len() - thumbs;
+                        assert_eq!(sent, usize::from(set_after));
+                    }
 
                     // A cover on a photo post fails the target before anything goes out.
                     let post = meta_post(&set, "facebook", "pic");

@@ -51,6 +51,9 @@ const WAIT_STEPS: u32 = 72;
 /// Steps of `poll_every` each extra check for a large video adds (`extra_polls`; the target's
 /// limit grows by 50 seconds each, `publish::patience`).
 const EXTRA_STEPS: u32 = 9;
+/// Times a cover is sent to a Reel that Facebook says does not exist, with 1, 2, ... times
+/// `poll_every` between them (30 seconds in all).
+const COVER_TRIES: u32 = 4;
 /// Longest one post may take: an Instagram video is processed for minutes.
 pub const PUBLISH_TIMEOUT: Duration = Duration::from_secs(420);
 /// Longest the permalink lookup after an Instagram publish may take.
@@ -732,7 +735,9 @@ impl Meta {
     /// Sets the cover of video `video` (a Reel) as its preferred thumbnail:
     /// `POST /{video-id}/thumbnails` with the image as `source` and `is_preferred=true`, the
     /// call Meta's Reels guide points to for "a custom cover photo". The upload is a multipart
-    /// body, written by hand to keep reqwest's multipart feature out. Once, never retried.
+    /// body, written by hand to keep reqwest's multipart feature out. A Reel that was just
+    /// published can answer "does not exist" for some seconds: only that answer is tried again,
+    /// up to `COVER_TRIES` times in all, and setting the same cover twice is harmless.
     pub async fn set_thumbnail(
         &self,
         token: &str,
@@ -765,7 +770,22 @@ impl Meta {
                 format!("multipart/form-data; boundary={edge}"),
             )
             .body(body);
-        let done = self.send(req, Some(token), None, "Cover").await?;
+        let mut tries = 1;
+        let done = loop {
+            let Some(sent) = req.try_clone() else {
+                return Err(failed("Cover: the image could not be sent."));
+            };
+            match self.raw(sent, Some(token), None, "Cover").await {
+                Ok(done) => break done,
+                Err(Refused::Graph(status, body))
+                    if tries < COVER_TRIES && missing(status, &body) =>
+                {
+                    super::idle(self.poll_every * tries).await;
+                    tries += 1;
+                }
+                Err(refused) => return Err(post_error(refused, "Cover")),
+            }
+        };
         if done["success"] == false {
             return Err(failed("Cover: Meta did not accept the image."));
         }

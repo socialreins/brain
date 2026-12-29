@@ -520,7 +520,8 @@ Reels). YouTube: `thumbnails.set` after the upload (JPEG or PNG, 2 MB), which ne
 channel. A cover that cannot be downloaded or is the wrong type, or a media item that is not a
 video, fails the target before anything is posted. On Facebook and YouTube the cover is set once
 after the video is `published`: a refusal leaves the post published and shows as the target's
-`cover_error`. Nothing tries it again by itself; `POST /v1/posts/{id}/cover/retry` does, with the
+`cover_error`. Only Facebook's "does not exist", which a Reel can answer for some seconds after it
+is published, is tried again (3 more times within 30 seconds). Nothing else is tried again by itself; `POST /v1/posts/{id}/cover/retry` does, with the
 cover only, never the video. A post group takes `cover` with a per-platform override
 (`overrides.<platform>.cover`, `""` for none).
 
