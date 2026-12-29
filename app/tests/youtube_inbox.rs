@@ -1181,6 +1181,32 @@ async fn an_api_token_sees_nothing_of_youtube_in_the_inbox() {
             .await;
     assert_eq!(res.status_code(), 404, "{}", res.text());
     assert!(e.mock.seen("POST", "/youtube/v3/comments").is_empty());
+    // A comment a member kept as a testimonial is still YouTube's: the token gets none of it.
+    let res = e
+        .act_on("/v1/testimonials", json!({"inbox_item_id": item}))
+        .await;
+    assert_eq!(res.status_code(), 201, "{}", res.text());
+    let kept = res.json::<Value>()["id"].as_str().unwrap().to_owned();
+    let auth = format!("Bearer {secret}");
+    let list =
+        e.s.get("/v1/testimonials")
+            .add_header("authorization", auth.clone())
+            .await;
+    list.assert_status_ok();
+    assert_eq!(list.json::<Value>()["items"], json!([]));
+    let res =
+        e.s.patch(&format!("/v1/testimonials/{kept}"))
+            .add_header("authorization", auth.clone())
+            .json(&json!({"note": "n"}))
+            .await;
+    assert_eq!(res.status_code(), 404, "{}", res.text());
+    let other = e.item("UgxTHREAD2").await;
+    let res =
+        e.s.post("/v1/testimonials")
+            .add_header("authorization", auth)
+            .json(&json!({"inbox_item_id": other}))
+            .await;
+    assert_eq!(res.status_code(), 404, "{}", res.text());
 }
 
 #[tokio::test]
