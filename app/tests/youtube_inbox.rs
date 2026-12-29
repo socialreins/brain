@@ -1138,14 +1138,50 @@ async fn automations_on_youtube_are_comment_triggers_with_public_replies_only() 
         .unwrap()
         .insert(0, thread("UgxTHREAD9", "dan", "brand new", 0, vec![], 0));
     e.tick().await;
+    // The reply is written and held: nothing reaches YouTube until a person sends it.
+    assert!(e.mock.seen("POST", "/youtube/v3/comments").is_empty());
+    let item = e.item("UgxTHREAD9").await;
+    let shown =
+        e.s.get(&format!("/v1/inbox-items/{item}"))
+            .add_header("cookie", e.cookie.clone())
+            .await
+            .json::<Value>();
+    assert_eq!(shown["ai_draft"], "Thanks dan!", "{shown}");
+    e.act(item, "reply", json!({"text": "Thanks dan!"}))
+        .await
+        .assert_status_ok();
     let sent = e.mock.seen("POST", "/youtube/v3/comments");
-    assert_eq!(
-        sent.len(),
-        1,
-        "one reply, for the comment that arrived after the first read"
-    );
+    assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].1["snippet"]["parentId"], "UgxTHREAD9");
-    assert_eq!(sent[0].1["snippet"]["textOriginal"], "Thanks dan!");
+}
+
+#[tokio::test]
+#[serial]
+async fn an_api_token_sees_nothing_of_youtube_in_the_inbox() {
+    let e = env(false).await;
+    e.read_in().await;
+    let item = e.item("UgxTHREAD1").await;
+    let res = e
+        .act_on(
+            "/v1/api-tokens",
+            json!({"name": "assistant", "inbox": true}),
+        )
+        .await;
+    assert_eq!(res.status_code(), 201, "{}", res.text());
+    let secret = res.json::<Value>()["secret"].as_str().unwrap().to_owned();
+    let auth = format!("Bearer {secret}");
+    let res =
+        e.s.get(&format!("/v1/inbox-items/{item}"))
+            .add_header("authorization", auth.clone())
+            .await;
+    assert_eq!(res.status_code(), 404, "{}", res.text());
+    let res =
+        e.s.post(&format!("/v1/inbox-items/{item}/reply"))
+            .add_header("authorization", auth)
+            .json(&json!({"text": "hi"}))
+            .await;
+    assert_eq!(res.status_code(), 404, "{}", res.text());
+    assert!(e.mock.seen("POST", "/youtube/v3/comments").is_empty());
 }
 
 #[tokio::test]

@@ -1297,6 +1297,10 @@ One latest set of numbers is kept per target
   a reader can tell "none counted" from "nothing to count". Every platform has it, whether or
   not `supported` says the platform gives metrics: the clicks are counted by brain.
 
+## A person behind each YouTube action
+
+YouTube asks that a person approve each action on a channel, so an API token (what an assistant, the MCP server or a script holds) cannot act there by itself. A YouTube post it creates or edits with a time is `pending` and waits for an owner or admin to approve it, whether or not the team requires approval. On a YouTube post a token cannot approve, publish, repeat, retry, retry the cover, refresh the numbers, take down, or put it in a list, nor rename a list that has a playlist or retry one (`403 youtube_needs_person`). It reads no YouTube comments and no YouTube numbers. An automation's reply on YouTube is not sent: it waits as the comment's draft (`held_for_approval`) until a member sends it. What a signed-in member does is unchanged.
+
 ## Approvals
 
 A team with `require_approval` on (`PATCH /v1/team`, owner or admin, off by default) holds its

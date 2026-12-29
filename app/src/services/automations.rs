@@ -2022,6 +2022,10 @@ impl Flow<'_> {
                     .await
                 }
                 None => no_page(kind),
+                Some(template) if via == Via::Public && self.account.provider == "youtube" => {
+                    let (text, _) = render(&template, self.item.author_name.as_deref());
+                    hold(db, target, kind, &text).await
+                }
                 Some(template) => {
                     let (text, filled) = render(&template, self.item.author_name.as_deref());
                     let from = (None, Some(self.a.id));
@@ -2056,7 +2060,9 @@ impl Flow<'_> {
                 // Parked: step `i` is sent again later, and this refusal is not kept.
                 return Ok(());
             }
-            let stopped = (result.status != "sent").then(|| result.clone());
+            // A held reply is as far as a YouTube flow takes it: the steps after it still run.
+            let held = result.reason.as_deref() == Some("held_for_approval");
+            let stopped = (result.status != "sent" && !held).then(|| result.clone());
             results.push(result);
             if let Some(r) = stopped {
                 return settle(db, run, &r.status, r.reason, &results).await;
@@ -3182,6 +3188,10 @@ async fn act(
             continue;
         };
         let (text, filled) = render(&template, name);
+        if via == Via::Public && account.provider == "youtube" {
+            results.push(hold(&app.db, item, action.kind(), &text).await);
+            continue;
+        }
         let sent = inbox::send(app, account, item, via, &text, &filled, None, Some(a.id)).await;
         results.push(outcome(
             action.kind(),
@@ -3213,21 +3223,25 @@ async fn act(
             None => results.push(no_page("fallback_public_reply")),
             Some(f) => {
                 let (text, filled) = render(&f, name);
-                let sent = inbox::send(
-                    app,
-                    account,
-                    item,
-                    Via::Public,
-                    &text,
-                    &filled,
-                    None,
-                    Some(a.id),
-                )
-                .await;
-                results.push(outcome(
-                    "fallback_public_reply",
-                    sent.map(|r| r.map(|m| m.remote_id.unwrap_or_default())),
-                ));
+                if account.provider == "youtube" {
+                    results.push(hold(&app.db, item, "fallback_public_reply", &text).await);
+                } else {
+                    let sent = inbox::send(
+                        app,
+                        account,
+                        item,
+                        Via::Public,
+                        &text,
+                        &filled,
+                        None,
+                        Some(a.id),
+                    )
+                    .await;
+                    results.push(outcome(
+                        "fallback_public_reply",
+                        sent.map(|r| r.map(|m| m.remote_id.unwrap_or_default())),
+                    ));
+                }
             }
         }
     }
@@ -3737,6 +3751,31 @@ async fn ai_draft(
     }
 }
 
+/// YouTube wants a person behind each reply: an automation's words wait as the item's
+/// `ai_draft` until a member sends them. `done` with `held_for_approval`.
+async fn hold(db: &impl ConnectionTrait, item: &InboxItem, kind: &str, text: &str) -> ActionResult {
+    let stmt = Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "UPDATE inbox_items SET ai_draft = $2 WHERE id = $1 AND replied_at IS NULL \
+         AND ai_draft IS NULL",
+        [item.id.into(), text.into()],
+    );
+    let (status, reason) = match db.execute_raw(stmt).await {
+        Ok(r) if r.rows_affected() == 1 => ("done", "held_for_approval"),
+        Ok(_) => ("skipped", "already_drafted"),
+        Err(e) => {
+            tracing::error!(error = %e, item = %item.id, "reply not held");
+            ("failed", "internal")
+        }
+    };
+    ActionResult {
+        kind: kind.into(),
+        status: status.into(),
+        reason: Some(reason.into()),
+        ..Default::default()
+    }
+}
+
 /// Writes a reply with AI (`ai_write`) and sends it as `kind`, once.
 #[allow(clippy::too_many_arguments)]
 async fn ai_send(
@@ -3786,6 +3825,9 @@ async fn ai_send(
     };
     let from = (None, Some(automation));
     let with = (&[][..], &inbox::Attached::default());
+    if account.provider == "youtube" {
+        return hold(&app.db, item, kind, &written.text).await;
+    }
     let sent = inbox::send_with(app, account, item, via, &written.text, &[], from, with).await;
     ActionResult {
         provider: Some(written.provider),

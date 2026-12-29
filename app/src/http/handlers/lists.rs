@@ -251,6 +251,10 @@ pub(crate) async fn place(
     if post.status == "deleted" {
         return Ok(Err(invalid("invalid_post")));
     }
+    // A listed video goes into the list's playlist on YouTube: a person's action.
+    if a.token.is_some() && post.platform == "youtube" {
+        return Ok(Err(posts::person_only()));
+    }
     if list.social_set_id.is_some_and(|s| s != post.social_set_id) {
         return Ok(Err(invalid("invalid_set")));
     }
@@ -444,6 +448,10 @@ pub async fn rename(
         if !may_edit(&a, &l) {
             return Ok(Err(reply(StatusCode::FORBIDDEN, "forbidden")));
         }
+        // A rename is sent on to the list's playlists.
+        if a.token.is_some() && has_playlist(&app.db, id).await? {
+            return Ok(Err(posts::person_only()));
+        }
         let edited = match input.validated() {
             Ok(edited) => edited,
             Err(invalid) => return Ok(Err(invalid.into_response())),
@@ -479,6 +487,15 @@ pub async fn rename(
     }
 }
 
+async fn has_playlist(db: &impl ConnectionTrait, list: Uuid) -> Result<bool, DbErr> {
+    let stmt = Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "SELECT 1 FROM list_playlists WHERE list_id = $1 LIMIT 1",
+        [list.into()],
+    );
+    Ok(db.query_one_raw(stmt).await?.is_some())
+}
+
 /// Tries a failed playlist of the list again now (it is also tried again by itself, with a
 /// growing wait). A playlist deleted on the network is made anew. `404` when the list has no
 /// failed playlist on that account. As with a rename, a set token cannot do it on a team-wide
@@ -497,6 +514,7 @@ pub async fn retry_playlist(
     let done = async {
         match find(&app.db, &a, id, false).await? {
             Some(l) if !may_edit(&a, &l) => Ok(Err(reply(StatusCode::FORBIDDEN, "forbidden"))),
+            Some(_) if a.token.is_some() => Ok(Err(posts::person_only())),
             Some(l) => {
                 let set = l.social_set_id.or(a.set_id());
                 playlists::retry(&app.db, id, account, set).await.map(Ok)

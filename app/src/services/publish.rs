@@ -1669,7 +1669,7 @@ async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
 
 /// Claims up to 50 due `scheduled` posts, oldest first, `scheduled` to `queued`: only posts of
 /// a live set, of a team under its daily publish cap (and with `billing`, on a live plan), and none `rejected`, nor `pending` while its
-/// team requires approval. Returns `(post, team)`.
+/// team requires approval (a `pending` YouTube post waits whatever the team requires). Returns `(post, team)`.
 pub async fn claim_due(db: &DatabaseConnection, billing: bool) -> Result<Vec<(Uuid, Uuid)>, DbErr> {
     claim(db, CLAIM_BATCH, billing, None).await
 }
@@ -1745,8 +1745,8 @@ async fn claim(
            AND ($8::uuid IS NULL OR d.team_id = $8) \
            AND post_lateness(d.scheduled_at) <= make_interval(mins => $4) \
            AND d.approval IS DISTINCT FROM 'rejected' \
-           AND (d.approval IS DISTINCT FROM 'pending' OR NOT EXISTS ( \
-                SELECT 1 FROM teams t WHERE t.id = d.team_id AND t.require_approval)) \
+           AND (d.approval IS DISTINCT FROM 'pending' OR (d.platform <> 'youtube' AND NOT EXISTS ( \
+                SELECT 1 FROM teams t WHERE t.id = d.team_id AND t.require_approval))) \
            AND EXISTS (SELECT 1 FROM social_sets s \
                        WHERE s.id = d.social_set_id AND s.deleted_at IS NULL) \
            AND (NOT $3 OR EXISTS (SELECT 1 FROM subscriptions b WHERE b.team_id = d.team_id \

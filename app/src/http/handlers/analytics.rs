@@ -92,7 +92,7 @@ const SCOPED: &str = "WITH scoped AS (SELECT p.id, p.platform, p.published_at, \
        FROM short_links l LEFT JOIN short_link_clicks c ON c.link_id = l.id \
        WHERE l.post_id = p.id) AS clicks \
     FROM posts p LEFT JOIN post_metrics m ON m.post_id = p.id \
-      AND ($7 OR p.platform <> 'linkedin') \
+      AND ($7 OR p.platform NOT IN ('linkedin', 'youtube')) \
     WHERE p.team_id = $1 AND p.status = 'published' AND p.published_at >= $2 \
       AND p.published_at < $3 \
       AND p.social_set_id IN (SELECT id FROM social_sets WHERE deleted_at IS NULL) \

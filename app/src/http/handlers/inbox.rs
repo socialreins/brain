@@ -692,8 +692,8 @@ async fn find_item(
 }
 
 /// Who reads and answers the inbox: a signed-in member, or a token that may (`ApiToken.inbox`),
-/// which acts for the member who made it. A token sees nothing of LinkedIn: LinkedIn's terms keep
-/// its members' data out of other apps.
+/// which acts for the member who made it. A token sees nothing of LinkedIn (its terms keep its
+/// members' data out of other apps) or of YouTube (which wants a person behind each action).
 pub struct InboxCaller {
     pub team: TeamRow,
     pub user: Uuid,
@@ -722,7 +722,7 @@ impl InboxCaller {
         id: Uuid,
     ) -> Result<Option<InboxItem>, DbErr> {
         let item = find_item(db, self.team.id, id).await?;
-        Ok(item.filter(|i| !self.token || i.platform != "linkedin"))
+        Ok(item.filter(|i| !self.token || !closed_to_tokens(&i.platform)))
     }
 }
 
@@ -732,6 +732,10 @@ impl<S: Send + Sync> FromRequestParts<S> for InboxCaller {
     async fn from_request_parts(parts: &mut Parts, s: &S) -> Result<Self, Response> {
         Self::of(&Actor::from_request_parts(parts, s).await?)
     }
+}
+
+fn closed_to_tokens(platform: &str) -> bool {
+    matches!(platform, "linkedin" | "youtube")
 }
 
 /// The team's "All" inbox, which every team has.
@@ -1577,7 +1581,7 @@ pub async fn items(
         if wide.platforms.is_empty() {
             wide.platforms = inbox::PLATFORMS.map(str::to_owned).to_vec();
         }
-        wide.platforms.retain(|p| p != "linkedin");
+        wide.platforms.retain(|p| !closed_to_tokens(p));
         if wide.platforms.is_empty() {
             return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
         }

@@ -264,7 +264,8 @@ async fn copy(
                 [made.team_id.into()],
             ))
             .await?;
-        if required.is_some() {
+        // A YouTube post waits for a person whatever the team requires.
+        if required.is_some() || made.platform == "youtube" {
             post_mail::queue_awaiting(txn, made.id).await?;
         }
     }

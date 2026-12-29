@@ -58,7 +58,7 @@ pub fn supported(app: &AppState) -> Vec<&'static str> {
 /// LinkedIn's Marketing API terms keep its numbers inside the app that was approved for them.
 pub fn supported_for(app: &AppState, token: bool) -> Vec<&'static str> {
     let mut read = supported(app);
-    read.retain(|p| !(token && *p == "linkedin"));
+    read.retain(|p| !(token && matches!(*p, "linkedin" | "youtube")));
     read
 }
 

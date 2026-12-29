@@ -403,8 +403,8 @@ pub(crate) async fn posts_json(
         .into_iter()
         .map(|p| {
             let mut t = targets.remove(&p.id).unwrap_or_default();
-            // `metrics::supported_for`: LinkedIn's numbers are not for a token.
-            if a.token.is_some() && p.platform == "linkedin" {
+            // `metrics::supported_for`: LinkedIn's and YouTube's numbers are not for a token.
+            if a.token.is_some() && matches!(p.platform.as_str(), "linkedin" | "youtube") {
                 t.iter_mut().for_each(|t| {
                     t.metrics = None;
                     t.stats_error = None;
@@ -937,15 +937,29 @@ async fn upload_problem(
 /// What a save by `a` leaves as the post's approval, with who gave it and when: nothing unless
 /// the team requires approval and the post is `scheduled`; then `approved` for an owner, an admin
 /// or a token (which acts as an admin), `pending` for a member.
+/// YouTube asks that a person approve each action there, so an API token (which is what an
+/// assistant or a script holds) cannot approve, send, repeat, retry or take down a YouTube post,
+/// and what it schedules waits for a member, whatever the team requires.
+fn needs_person(a: &Actor, platform: &str) -> bool {
+    a.token.is_some() && platform == "youtube"
+}
+
+pub(crate) fn person_only() -> Response {
+    reply(StatusCode::FORBIDDEN, "youtube_needs_person")
+}
+
 fn approval_for(
     a: &Actor,
     scheduled: bool,
+    platform: &str,
 ) -> (
     Option<&'static str>,
     Option<Uuid>,
     Option<DateTime<FixedOffset>>,
 ) {
-    if !a.team.require_approval || !scheduled {
+    if scheduled && needs_person(a, platform) {
+        (Some("pending"), None, None)
+    } else if !a.team.require_approval || !scheduled {
         (None, None, None)
     } else if a.role.manages() {
         (Some("approved"), a.user_id, Some(Utc::now().fixed_offset()))
@@ -1543,7 +1557,8 @@ async fn store(
     if live_posts(txn, a.team.id, group_id).await? >= MAX_POSTS {
         return Ok(Err(reply(StatusCode::CONFLICT, "too_many_posts")));
     }
-    let (approval, approval_by, approval_at) = approval_for(a, input.scheduled_at.is_some());
+    let (approval, approval_by, approval_at) =
+        approval_for(a, input.scheduled_at.is_some(), &input.platform);
     let now = timestamp_of(Utc::now());
     let row = PostRow {
         id: Uuid::now_v7(),
@@ -1981,7 +1996,8 @@ pub async fn update_post(app: &AppState, a: &Actor, id: Uuid, mut input: PostInp
             Err(res) => return Ok(Err(res)),
         };
         // An edit is a new version: a member's goes back to `pending`, a manager's is approved.
-        let (approval, approval_by, approval_at) = approval_for(a, input.scheduled_at.is_some());
+        let (approval, approval_by, approval_at) =
+            approval_for(a, input.scheduled_at.is_some(), &input.platform);
         let txn = app.db.begin().await?;
         // Again in the transaction, holding the uploads until it commits.
         if let Some(p) = upload_problem(app, &txn, a, &input).await? {
@@ -2098,6 +2114,9 @@ pub async fn publish_now(State(app): State<AppState>, a: Actor, PostId(id): Post
         let Some(post) = find(&app.db, &a, id).await? else {
             return Ok(Err(not_found()));
         };
+        if needs_person(&a, &post.platform) {
+            return Ok(Err(person_only()));
+        }
         // A rejection outlives the switch and binds managers too: approve or edit it first.
         let held = a.team.require_approval && !a.role.manages();
         let approval = post.approval.as_deref();
@@ -2187,6 +2206,16 @@ pub async fn set_repeat(app: &AppState, a: &Actor, id: Uuid, rule: Option<Repeat
         let Some(found) = find(&app.db, a, id).await? else {
             return Ok(not_found());
         };
+        let youtube = match found.group_id {
+            Some(group) if a.token.is_some() => group_rows(&app.db, a, group)
+                .await?
+                .iter()
+                .any(|p| p.platform == "youtube"),
+            _ => needs_person(a, &found.platform),
+        };
+        if youtube {
+            return Ok(person_only());
+        }
         if found.status != "scheduled" {
             return Ok(reply(StatusCode::CONFLICT, "not_scheduled"));
         }
@@ -2195,7 +2224,7 @@ pub async fn set_repeat(app: &AppState, a: &Actor, id: Uuid, rule: Option<Repeat
         }
         // The post and the other scheduled posts of its group: one edit, by this actor. A
         // rejected post stays rejected, and clearing a rule asks and approves nothing.
-        let (approval, approval_by, approval_at) = approval_for(a, true);
+        let (approval, approval_by, approval_at) = approval_for(a, true, &found.platform);
         let ruled = rule.is_some();
         let mut values: Vec<crate::database::Value> = vec![
             Utc::now().fixed_offset().into(),
@@ -2378,6 +2407,10 @@ pub async fn takedown_post_group(app: &AppState, a: &Actor, group_id: Uuid) -> R
         let mut results = Vec::new();
         for p in &found {
             let (state, message) = match p.status.as_str() {
+                "published" if needs_person(a, &p.platform) => (
+                    "failed",
+                    Some("A person has to take a YouTube video down in SocialReins.".to_owned()),
+                ),
                 "published" => match take_down(app, p).await? {
                     Ok(()) => ("taken_down", None),
                     Err(message) => ("failed", Some(message)),
@@ -2433,6 +2466,9 @@ pub async fn delete_post(app: &AppState, a: &Actor, id: Uuid) -> Response {
         }
         "published" | "deleted" => {
             if found.status == "published" {
+                if needs_person(a, &found.platform) {
+                    return person_only();
+                }
                 if !app.limiters.post.hit(&app.db, a.key()).await {
                     return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
                 }
@@ -2643,6 +2679,9 @@ pub async fn retry_post(State(app): State<AppState>, a: Actor, PostId(id): PostI
         let Some(found) = find(&app.db, &a, id).await? else {
             return Ok(not_found());
         };
+        if needs_person(&a, &found.platform) {
+            return Ok(person_only());
+        }
         if let Some(res) = preflight_saved(&app, &a, &found).await? {
             return Ok(res);
         }
@@ -2690,6 +2729,9 @@ pub async fn retry_cover(State(app): State<AppState>, a: Actor, PostId(id): Post
         let Some(found) = find(&app.db, &a, id).await? else {
             return Ok(not_found());
         };
+        if needs_person(&a, &found.platform) {
+            return Ok(person_only());
+        }
         if found.status == "queued" {
             return Ok(reply(StatusCode::CONFLICT, "publish_in_progress"));
         }
@@ -2732,6 +2774,9 @@ pub async fn retry_group(
         let found = group_rows(&app.db, &a, group_id).await?;
         if found.is_empty() {
             return Ok(not_found());
+        }
+        if found.iter().any(|p| needs_person(&a, &p.platform)) {
+            return Ok(person_only());
         }
         for p in &found {
             if let Some(res) = preflight_saved(&app, &a, p).await? {
@@ -2806,7 +2851,7 @@ async fn decide(
              approval_at = $4, updated_at = $4 WHERE {column} = $5 AND team_id = $6 \
              AND social_set_id IN (SELECT id FROM social_sets WHERE deleted_at IS NULL) \
              AND ($7::uuid IS NULL OR social_set_id = $7) AND status = 'scheduled' \
-             AND approval IS NOT NULL RETURNING *"
+             AND approval IS NOT NULL AND ($8 OR platform <> 'youtube') RETURNING *"
         ),
         vec![
             to.into(),
@@ -2816,6 +2861,8 @@ async fn decide(
             id.into(),
             a.team.id.into(),
             scope_of(a),
+            // A token holds a YouTube post back, but cannot let it out.
+            (!approve || a.token.is_none()).into(),
         ],
     )
     .await?;
@@ -2851,8 +2898,11 @@ pub async fn decide_post(
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
     let done = async {
-        if find(&app.db, a, id).await?.is_none() {
+        let Some(post) = find(&app.db, a, id).await? else {
             return Ok(not_found());
+        };
+        if approve && needs_person(a, &post.platform) {
+            return Ok(person_only());
         }
         let mut rows = decide(&app.db, a, Which::Post(id), approve, note).await?;
         let Some(p) = rows.pop() else {
@@ -2878,11 +2928,15 @@ async fn decide_group(
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
     let done = async {
-        if group_rows(&app.db, a, group_id).await?.is_empty() {
+        let found = group_rows(&app.db, a, group_id).await?;
+        if found.is_empty() {
             return Ok(not_found());
         }
         let rows = decide(&app.db, a, Which::Group(group_id), approve, note).await?;
         if rows.is_empty() {
+            if approve && found.iter().any(|p| needs_person(a, &p.platform)) {
+                return Ok(person_only());
+            }
             return Ok(reply(StatusCode::CONFLICT, "not_awaiting_approval"));
         }
         let posts = posts_json(&app.db, a, rows).await?;
@@ -2988,6 +3042,9 @@ pub async fn refresh_metrics(
         let Some(post) = find(&app.db, &a, id).await? else {
             return Ok(not_found());
         };
+        if needs_person(&a, &post.platform) {
+            return Ok(person_only());
+        }
         let rows = metrics::of_post(&app, id).await?;
         if !rows.is_empty() && rows.iter().all(|d| d.recent) {
             return Ok(reply(StatusCode::TOO_MANY_REQUESTS, "refreshed_recently"));
