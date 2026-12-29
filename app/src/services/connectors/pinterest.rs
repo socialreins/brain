@@ -18,6 +18,9 @@ use crate::services::provider_apps::Creds;
 
 const AUTH_URL: &str = "https://www.pinterest.com/oauth/";
 const API_URL: &str = "https://api.pinterest.com/v5";
+/// The test area: an app with Trial access may make pins only here, seen only by their creator.
+/// Its tokens are its own, so an account connected on one address is connected again on the other.
+const SANDBOX_URL: &str = "https://api-sandbox.pinterest.com/v5";
 /// Asked for at connect, joined with commas. Pinterest lists `boards:write` beside the others for
 /// creating a pin; brain never creates or changes a board.
 pub(crate) const SCOPES: &str = "boards:read,boards:write,pins:read,pins:write,user_accounts:read";
@@ -199,6 +202,14 @@ impl Pinterest {
             poll_for: POLL_FOR,
             client,
         })
+    }
+
+    /// Every call, the token swap included, goes to the sandbox when `on` (`PINTEREST_SANDBOX`).
+    pub fn sandbox(mut self, on: bool) -> Self {
+        if on {
+            self.api_url = SANDBOX_URL.into();
+        }
+        self
     }
 
     /// The credentials' cell, shared with `ProviderApps`, which swaps it when an admin saves them.
@@ -608,6 +619,15 @@ mod tests {
             .unwrap()
             .authorize_url("https://x", "st")
             .is_none());
+    }
+
+    #[test]
+    fn the_sandbox_moves_the_api_and_leaves_the_sign_in() {
+        let p = Pinterest::new(None).unwrap().sandbox(false);
+        assert_eq!(p.url("/pins"), "https://api.pinterest.com/v5/pins");
+        let p = p.sandbox(true);
+        assert_eq!(p.url("/pins"), "https://api-sandbox.pinterest.com/v5/pins");
+        assert_eq!(p.auth_url, "https://www.pinterest.com/oauth/");
     }
 
     #[test]

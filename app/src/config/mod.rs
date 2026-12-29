@@ -183,7 +183,8 @@ pub struct Config {
     pub telegram: crate::services::connectors::telegram::Telegram,
     /// `PINTEREST_APP_ID` and `PINTEREST_APP_SECRET`: connecting Pinterest accounts, with the
     /// redirect URI `{BRAIN_URL}/connect/pinterest/callback`. Renewing a token needs them too;
-    /// posting with a live one does not.
+    /// posting with a live one does not. `PINTEREST_SANDBOX` sends the calls to Pinterest's
+    /// test area, the only place an app with Trial access can make pins.
     pub pinterest: Pinterest,
     /// Mastodon: no app of its own to configure. SocialReins registers itself on each server an
     /// account is connected from (`mastodon_apps`), with the redirect URI
@@ -411,7 +412,8 @@ impl Config {
                 tiktok.video_list = flag("TIKTOK_VIDEO_LIST")?;
                 tiktok
             },
-            pinterest: Pinterest::new(var("PINTEREST_APP_ID").zip(var("PINTEREST_APP_SECRET")))?,
+            pinterest: Pinterest::new(var("PINTEREST_APP_ID").zip(var("PINTEREST_APP_SECRET")))?
+                .sandbox(flag("PINTEREST_SANDBOX")?),
             mastodon: Mastodon::new()?,
             meta: {
                 let mut meta = meta::Meta::new(
