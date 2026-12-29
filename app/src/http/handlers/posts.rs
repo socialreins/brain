@@ -56,7 +56,7 @@ use crate::services::connectors::{pinterest, tiktok};
 use crate::services::media::Probed;
 use crate::services::metrics;
 use crate::services::publish;
-use crate::services::repeat::Repeat;
+use crate::services::repeat::{never_repeats, Repeat};
 use crate::state::AppState;
 
 /// The `{id}` of a post route: the post's `id` (a UUID) or its `number` (plain digits). A
@@ -1421,7 +1421,7 @@ pub async fn create_post(
             Err(res) => return Ok(res),
         };
         if let Some(beside) = inputs[0].with_post {
-            if rows[0].status == "scheduled" && rows[0].platform != "tiktok" {
+            if rows[0].status == "scheduled" && !never_repeats(&rows[0].platform) {
                 let rule = Statement::from_sql_and_values(
                     DbBackend::Postgres,
                     "UPDATE posts p SET repeat = b.repeat FROM posts b \
@@ -2004,8 +2004,8 @@ pub async fn update_post(app: &AppState, a: &Actor, id: Uuid, mut input: PostInp
             return Ok(Err(refusal(&input.platform, &p)));
         }
         // One conditional statement, so a tick claiming the post cannot interleave.
-        // Only a scheduled post that is not TikTok's repeats.
-        let drop_rule = input.scheduled_at.is_none() || input.platform == "tiktok";
+        // Only a scheduled post that is not TikTok's or YouTube's repeats.
+        let drop_rule = input.scheduled_at.is_none() || never_repeats(&input.platform);
         let update = format!(
             "UPDATE posts SET {}social_set_id = $1, platform = $2, body = $3, media = $4, \
              media_alt = $5, thread = $6, first_comment = $7, cover = $8, tiktok = $9, \
@@ -2206,20 +2206,13 @@ pub async fn set_repeat(app: &AppState, a: &Actor, id: Uuid, rule: Option<Repeat
         let Some(found) = find(&app.db, a, id).await? else {
             return Ok(not_found());
         };
-        let youtube = match found.group_id {
-            Some(group) if a.token.is_some() => group_rows(&app.db, a, group)
-                .await?
-                .iter()
-                .any(|p| p.platform == "youtube"),
-            _ => needs_person(a, &found.platform),
-        };
-        if youtube {
+        if needs_person(a, &found.platform) {
             return Ok(person_only());
         }
         if found.status != "scheduled" {
             return Ok(reply(StatusCode::CONFLICT, "not_scheduled"));
         }
-        if rule.is_some() && found.platform == "tiktok" {
+        if rule.is_some() && never_repeats(&found.platform) {
             return Ok(reply(unprocessable, "repeat_not_supported"));
         }
         // The post and the other scheduled posts of its group: one edit, by this actor. A
@@ -2247,7 +2240,7 @@ pub async fn set_repeat(app: &AppState, a: &Actor, id: Uuid, rule: Option<Repeat
                      approval_note = CASE WHEN approval = 'rejected' THEN approval_note END, \
                      approval_by = CASE WHEN approval = 'rejected' THEN approval_by ELSE $8 END, \
                      approval_at = CASE WHEN approval = 'rejected' THEN approval_at ELSE $9 END",
-                    " AND platform <> 'tiktok'",
+                    " AND platform NOT IN ('tiktok', 'youtube')",
                 )
             }
             None => ("repeat = NULL", ""),

@@ -17404,6 +17404,15 @@ mod teams {
                     let res = repeat(&s, &cookie, &tiktok, daily()).await;
                     assert_eq!(res.status_code(), 422);
                     res.assert_json(&json!({"error": "repeat_not_supported"}));
+                    // A repeat would upload to YouTube again with nobody approving that upload.
+                    sql(
+                        &db,
+                        format!("UPDATE posts SET platform = 'youtube' WHERE id = '{tiktok}'"),
+                    )
+                    .await;
+                    let res = repeat(&s, &cookie, &tiktok, daily()).await;
+                    assert_eq!(res.status_code(), 422);
+                    res.assert_json(&json!({"error": "repeat_not_supported"}));
                     let (other, _, _) = team(&s, &db).await;
                     let res = repeat(&s, &other, &id, daily()).await;
                     assert_eq!(res.status_code(), 404);

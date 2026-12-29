@@ -215,6 +215,11 @@ pub async fn spawn(
     Ok(())
 }
 
+/// TikTok and YouTube want a person behind every upload, so their posts never repeat.
+pub fn never_repeats(platform: &str) -> bool {
+    matches!(platform, "tiktok" | "youtube")
+}
+
 /// The next copy of `p` by its rule, if the rule yields one.
 async fn copy(
     txn: &DatabaseTransaction,
@@ -224,10 +229,9 @@ async fn copy(
 ) -> Result<(), DbErr> {
     let rule: Repeat = serde_json::from_value(p.repeat.clone().unwrap_or_default())
         .map_err(|e| DbErr::Custom(format!("stored repeat rule: {e}")))?;
-    // TikTok wants a person to confirm every post.
     let next = from
         .or(p.scheduled_at.map(chrono_of))
-        .filter(|_| p.platform != "tiktok");
+        .filter(|_| !never_repeats(&p.platform));
     let zone = zone(txn, p.social_set_id).await?;
     let Some((at, rule)) = next.and_then(|at| rule.next(at.to_utc(), now, zone)) else {
         return Ok(());
