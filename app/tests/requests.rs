@@ -21044,6 +21044,46 @@ mod teams {
 
                 #[tokio::test]
                 #[serial]
+                async fn a_post_scheduled_before_the_rule_is_let_go() {
+                    let (s, db, state, base, cookie, team_id, set) = team().await;
+                    let secret = api_token(&s, &cookie).await;
+                    let mut ids = Vec::new();
+                    for body in ["Earlier", "Later"] {
+                        let res = by_token(&s, Method::POST, "/v1/posts", &secret)
+                            .json(&youtube_post(&set, body))
+                            .await;
+                        let id = id_of(&res);
+                        set_media(&db, &base, &id, &["/clip.mp4"]).await;
+                        ids.push(id);
+                    }
+                    db.execute_unprepared(&format!(
+                        "UPDATE posts SET created_at = '2026-12-11 00:00:00+00' WHERE id = '{}'",
+                        ids[0]
+                    ))
+                    .await
+                    .unwrap();
+                    let release = app::database::migrations::RELEASE_EARLIER_YOUTUBE;
+                    // A team that requires approval keeps it waiting.
+                    let require = |on: bool| {
+                        format!("UPDATE teams SET require_approval = {on} WHERE id = '{team_id}'")
+                    };
+                    db.execute_unprepared(&require(true)).await.unwrap();
+                    db.execute_unprepared(release).await.unwrap();
+                    assert_eq!(get_post(&s, &cookie, &ids[0]).await["approval"], "pending");
+                    db.execute_unprepared(&require(false)).await.unwrap();
+                    db.execute_unprepared(release).await.unwrap();
+                    assert_eq!(
+                        get_post(&s, &cookie, &ids[0]).await["approval"],
+                        Value::Null
+                    );
+                    assert_eq!(get_post(&s, &cookie, &ids[1]).await["approval"], "pending");
+                    publish::tick(&state).await.unwrap();
+                    assert_eq!(get_post(&s, &cookie, &ids[0]).await["status"], "published");
+                    assert_eq!(get_post(&s, &cookie, &ids[1]).await["status"], "scheduled");
+                }
+
+                #[tokio::test]
+                #[serial]
                 async fn an_assistant_cannot_act_on_youtube_by_itself() {
                     let (s, db, state, base, cookie, _, set) = team().await;
                     let secret = api_token(&s, &cookie).await;

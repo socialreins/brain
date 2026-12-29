@@ -27,6 +27,20 @@ impl Unprepared for Transaction<'_> {
     }
 }
 
+/// Lets YouTube posts go out that were scheduled through an API token before a person had to
+/// approve them (10:00 UTC, 29 December 2026): their author scheduled them under the old rule.
+/// A team that requires approval keeps them waiting. The mail asking for approval is dropped if
+/// it has not gone.
+pub const RELEASE_EARLIER_YOUTUBE: &str = "WITH released AS ( \
+    UPDATE posts p SET approval = NULL, approval_at = NULL FROM teams t \
+    WHERE t.id = p.team_id AND NOT t.require_approval \
+      AND p.platform = 'youtube' AND p.status = 'scheduled' AND p.approval = 'pending' \
+      AND p.created_by IS NULL AND p.approval_by IS NULL \
+      AND p.created_at < '2026-12-29 10:00:00+00' \
+    RETURNING p.id) \
+DELETE FROM post_notices n USING released r \
+WHERE n.post_id = r.id AND n.kind = 'awaiting_approval' AND n.sent_at IS NULL;";
+
 /// A number for what the web app puts in an address (`/t/<team>/lists/12`, `?item=4821`), as
 /// `posts.number` is for posts: one counter per table over every team, the UUID stays the primary
 /// key and every foreign key stays as it is. Existing rows are numbered in the order they were made
