@@ -87,8 +87,8 @@ fn may_change(a: &Actor, t: &TestimonialRow) -> bool {
 }
 
 /// A token reads no YouTube comment, kept or not (as in the inbox).
-fn hidden(a: &Actor, platform: &str) -> bool {
-    a.token.is_some() && platform == "youtube"
+fn hidden(a: &Actor, platform: Option<&str>) -> bool {
+    a.token.is_some() && platform == Some("youtube")
 }
 
 /// The team's testimonials, newest first, a page at a time.
@@ -110,7 +110,7 @@ pub async fn index(a: Actor, q: Result<Query<TestimonialQuery>, QueryRejection>)
     let team = a.team.id;
     let mut list = TestimonialRow::query().filter(TestimonialRow::team_id.eq(team));
     if a.token.is_some() {
-        list = list.filter(db::raw!("platform <> 'youtube'"));
+        list = list.filter(db::raw!("platform IS DISTINCT FROM 'youtube'"));
     }
     if let Some(c) = q.cursor {
         list = list.filter(db::raw!(
@@ -159,7 +159,7 @@ pub async fn create(a: Actor, Body(input): Body<TestimonialInput>) -> Response {
         Ok(None) => return not_found(),
         Err(e) => return internal(e, "testimonial item"),
     };
-    if hidden(&a, &item.platform) {
+    if hidden(&a, Some(&item.platform)) {
         return not_found();
     }
     if !KINDS.contains(&item.kind.as_str()) {
@@ -234,7 +234,7 @@ pub async fn update(
         .first()
         .await
     {
-        Ok(Some(t)) if !hidden(&a, &t.platform) => t,
+        Ok(Some(t)) if !hidden(&a, t.platform.as_deref()) => t,
         Ok(_) => return not_found(),
         Err(e) => return internal(e, "testimonial read"),
     };
@@ -302,7 +302,7 @@ pub async fn destroy(a: Actor, Path(id): Path<Uuid>) -> Response {
         .first()
         .await
     {
-        Ok(Some(t)) if !hidden(&a, &t.platform) => t,
+        Ok(Some(t)) if !hidden(&a, t.platform.as_deref()) => t,
         Ok(_) => return not_found(),
         Err(e) => return internal(e, "testimonial read"),
     };
