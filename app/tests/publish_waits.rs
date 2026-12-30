@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Write};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -105,13 +106,16 @@ async fn brain_process() {
         return;
     };
     let state = brain(&database, &base).await;
-    std::thread::spawn(|| {
+    let stopped = Arc::new(AtomicBool::new(false));
+    let told = stopped.clone();
+    std::thread::spawn(move || {
         let mut line = String::new();
         let _ = std::io::stdin().lock().read_line(&mut line);
         publish::stop();
+        told.store(true, Ordering::SeqCst);
     });
-    // A round starts at least its mail run, and none once stopped.
-    while !publish::begin(&state).await.unwrap().is_empty() {
+    while !stopped.load(Ordering::SeqCst) {
+        publish::begin(&state).await.unwrap();
         publish::renew_leases(&state).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
