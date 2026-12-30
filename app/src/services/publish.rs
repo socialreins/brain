@@ -1615,7 +1615,11 @@ pub async fn begin(app: &AppState) -> Result<Vec<tokio::task::JoinHandle<()>>, D
 async fn claim_flights(app: &AppState) -> Result<Vec<Flight>, DbErr> {
     let _gate = CLAIM_GATE.lock().await;
     let running: Vec<Uuid> = in_flight(|flying| flying.iter().copied().collect());
-    let room = (CLAIM_BATCH - running.len() as i64).max(0);
+    let room = CLAIM_BATCH - running.len() as i64;
+    // Another post that ended took it: a claim of nothing would still read and lock every due team.
+    if room <= 0 {
+        return Ok(Vec::new());
+    }
     let mut flights = Vec::new();
     for (id, _) in claim(&app.db, room, app.billing.on()).await? {
         if in_flight(|flying| flying.insert(id)) {

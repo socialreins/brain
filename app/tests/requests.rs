@@ -12483,6 +12483,24 @@ mod teams {
 
                 #[tokio::test]
                 #[serial]
+                async fn a_process_with_no_room_leaves_a_due_post_scheduled() {
+                    let (s, db, state) = on_mock().await;
+                    let (cookie, team_id, _) = owner_with_account(&s, &db).await;
+                    let set = default_set(&db, &team_id).await.to_string();
+                    let body = input(&set, "full", Some(&past()));
+                    let id = due_ago(&s, &db, &cookie, body, 10).await;
+                    let busy: Vec<_> = (0..50)
+                        .map(|_| publish::hold(uuid::Uuid::now_v7()))
+                        .collect();
+                    publish::tick(&state).await.unwrap();
+                    assert_eq!(get_post(&s, &cookie, &id).await["status"], "scheduled");
+                    drop(busy);
+                    publish::tick(&state).await.unwrap();
+                    assert_eq!(get_post(&s, &cookie, &id).await["status"], "published");
+                }
+
+                #[tokio::test]
+                #[serial]
                 async fn a_network_that_hangs_leaves_places_to_the_others() {
                     let (s, db, state) = on_mock().await;
                     // Nine posts of three teams, each held up 5 seconds: more than the 8 places.
