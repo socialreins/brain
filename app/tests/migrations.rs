@@ -268,3 +268,28 @@ async fn invite_unsure_at_starts_empty_for_existing_signups() {
         .await
         .unwrap();
 }
+
+/// Deleting a row looks for the rows that point at it, which reads the whole table when no index
+/// starts with the pointing column. That is once per deleted row, so every table that points at
+/// what goes by the thousand (a disconnect, the retention purge, a team's delete) needs one. An
+/// index with any other condition than `IS NOT NULL` cannot answer that search.
+#[tokio::test]
+async fn what_points_at_rows_deleted_by_the_thousand_has_an_index() {
+    let config = Config::from_env().expect("test config");
+    let db = connect(&config).await.expect("migrates");
+    let without = strings(
+        &db,
+        "SELECT c.conrelid::regclass::text || '.' || a.attname AS v \
+         FROM pg_constraint c \
+         JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1] \
+         WHERE c.contype = 'f' AND c.confrelid IN \
+           ('inbox_items'::regclass, 'contacts'::regclass, 'post_targets'::regclass) \
+         AND NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.conrelid \
+           AND i.indisvalid AND i.indkey[0] = c.conkey[1] \
+           AND (i.indpred IS NULL OR pg_get_expr(i.indpred, i.indrelid) \
+             = '(' || quote_ident(a.attname) || ' IS NOT NULL)')) \
+         ORDER BY v",
+    )
+    .await;
+    assert_eq!(without, Vec::<String>::new());
+}

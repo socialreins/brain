@@ -46666,7 +46666,7 @@ mod teams {
                         let name = name.trim();
                         let footer = format!(
                             "\n\n-- \nAnn Lee\n{SENDER}\n\nYou get this because you signed up \
-                             on a {name} page.\nUnsubscribe: {page}\n"
+                             on a page of {name}.\nUnsubscribe: {page}\n"
                         );
                         assert_eq!(text, format!("{body}{footer}"));
                         let html = mail["html"].as_str().unwrap();
