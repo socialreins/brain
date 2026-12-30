@@ -2328,12 +2328,8 @@ mod tests {
             let full = photo(from.0, from.1);
             let got = resized(&full, to.0, to.1).unwrap();
             assert_eq!(got.dimensions(), to);
-            let want = image::imageops::resize(
-                &full,
-                to.0,
-                to.1,
-                image::imageops::FilterType::Lanczos3,
-            );
+            let want =
+                image::imageops::resize(&full, to.0, to.1, image::imageops::FilterType::Lanczos3);
             let off = got.as_raw().iter().zip(want.as_raw());
             let off = off.map(|(g, w)| g.abs_diff(*w)).max().unwrap();
             assert!(off <= 3, "{from:?} to {to:?}: off by {off}");
