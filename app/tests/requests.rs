@@ -49146,6 +49146,99 @@ mod teams {
                         );
                     }
                 }
+
+                /// `GET /v1/social-sets` names each queue's zone, so a page needs no queue read per set.
+                #[tokio::test]
+                #[serial]
+                async fn the_set_list_carries_each_queue_zone_to_whoever_may_read_the_queue() {
+                    async fn all(s: &TestServer, cookie: &str, query: &str) -> Vec<Value> {
+                        let res = s
+                            .get(&format!("/v1/social-sets{query}"))
+                            .add_header("cookie", cookie)
+                            .await;
+                        res.assert_status_ok();
+                        res.json()
+                    }
+                    let (s, db) = on_mock(120).await;
+                    let (_, owner, _) = user(&s, &db).await;
+                    let team_id = current(&s, &owner).await["id"].as_str().unwrap().to_owned();
+                    let never = default_set(&db, &team_id).await.to_string();
+                    let mut made = Vec::new();
+                    for name in ["Dhaka", "No slots", "Gone"] {
+                        let res = req(&s, Method::POST, "/v1/social-sets", &owner)
+                            .json(&json!({ "name": name }))
+                            .await;
+                        let set = res.json::<Value>();
+                        assert_eq!(set["time_zone"], "UTC", "{set}");
+                        assert_eq!(set["slot_count"], 0, "{set}");
+                        made.push(set["id"].as_str().unwrap().to_owned());
+                    }
+                    let [dhaka, bare, gone] = &made[..] else {
+                        panic!("three sets")
+                    };
+                    let mut week = daily("09:00");
+                    week["time_zone"] = json!("Asia/Dhaka");
+                    for set in [dhaka, gone] {
+                        put(&s, &owner, set, week.clone()).await.assert_status_ok();
+                    }
+                    put(&s, &owner, bare, json!({"time_zone": "UTC"}))
+                        .await
+                        .assert_status_ok();
+
+                    // The same zone and slots as each set's own queue, for a plain member too.
+                    let (member, _) = joined(&s, &db, &team_id, "member").await;
+                    let listed = all(&s, &member, "").await;
+                    assert_eq!(listed.len(), 4);
+                    for set in &listed {
+                        let q = get(&s, &member, set["id"].as_str().unwrap()).await;
+                        assert_eq!(set["time_zone"], q["time_zone"], "{set}");
+                        assert_eq!(set["slot_count"], q["slots"].as_array().unwrap().len());
+                    }
+                    let of = |id: &str| {
+                        let set = listed.iter().find(|x| x["id"] == id).unwrap();
+                        (set["time_zone"].clone(), set["slot_count"].clone())
+                    };
+                    assert_eq!(of(&never), (json!("UTC"), json!(0)));
+                    assert_eq!(of(dhaka), (json!("Asia/Dhaka"), json!(7)));
+                    assert_eq!(of(bare), (json!("UTC"), json!(0)));
+
+                    // Another team, a set token and its MCP tool learn no zone of a set they cannot read.
+                    let (_, stranger, _) = user(&s, &db).await;
+                    let own = all(&s, &stranger, "").await;
+                    assert_eq!(own.len(), 1);
+                    assert_eq!(own[0]["time_zone"], "UTC");
+                    let one =
+                        make_token(&s, &owner, json!({"name": "one", "social_set_id": bare})).await;
+                    let one = one["secret"].as_str().unwrap().to_owned();
+                    let res = bearer(&s, Method::GET, "/v1/social-sets", &one).await;
+                    let rest = res.json::<Value>();
+                    assert_eq!(rest.as_array().unwrap().len(), 1);
+                    assert_eq!(rest[0]["time_zone"], "UTC");
+                    let (_, tool) = super::mcp::call(&s, &one, "list-social-sets", json!({})).await;
+                    assert_eq!(tool, rest);
+
+                    // A deleted set's queue cannot be read, so its zone is not told; a restore brings it back.
+                    let res = req(
+                        &s,
+                        Method::DELETE,
+                        &format!("/v1/social-sets/{gone}"),
+                        &owner,
+                    )
+                    .json(&json!({}))
+                    .await;
+                    assert_eq!(res.status_code(), 204);
+                    let res = s.get(&path(gone)).add_header("cookie", &member).await;
+                    assert_eq!(res.status_code(), 404);
+                    let trash = all(&s, &member, "?deleted=true").await;
+                    assert_eq!(trash.len(), 1);
+                    let keys = trash[0].as_object().unwrap();
+                    assert_eq!(keys.get("time_zone"), Some(&Value::Null));
+                    assert_eq!(keys.get("slot_count"), Some(&Value::Null));
+                    let back = format!("/v1/social-sets/{gone}/restore");
+                    let set = req(&s, Method::POST, &back, &owner).await.json::<Value>();
+                    assert_eq!(set["time_zone"], "Asia/Dhaka", "{set}");
+                    assert_eq!(set["slot_count"], 7, "{set}");
+                }
             }
 
             /// `Idempotency-Key` on token writes.
