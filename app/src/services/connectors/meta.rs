@@ -41,9 +41,10 @@ const PAGE_LIMIT: &str = "100";
 const PAGE_CALLS: usize = 10;
 /// Status checks of Instagram containers (`ReadyChecks`: 2 to 10 seconds apart), until
 /// `WAIT_STEPS` times `poll_every` (6 minutes) have passed since the first container was made,
-/// and at least `POLLS` checks. A carousel's items and the carousel itself share that one bound, so a 7-image carousel that takes a few minutes
-/// still goes out on its first attempt (it timed out twice under the old 50 second carousel
-/// wait), and `media_publish` always runs inside `PUBLISH_TIMEOUT`.
+/// and at least `POLLS` checks. A carousel's items and the carousel itself share that one bound,
+/// so a 7-image carousel that takes a few minutes still goes out on its first attempt (it timed
+/// out twice under the old 50 second carousel wait), and `media_publish` always runs inside
+/// `PUBLISH_TIMEOUT`.
 const POLLS: u32 = 13;
 const WAIT_STEPS: u32 = 72;
 /// Steps of `poll_every` each extra check for a large video adds (`extra_polls`; the target's

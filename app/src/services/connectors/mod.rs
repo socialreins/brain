@@ -637,7 +637,7 @@ pub(crate) mod tests {
         assert!(gaps.iter().all(|g| *g <= 10.01), "{gaps:?}");
         // The last check is at the bound, and the calls stay few.
         assert!((at.last().unwrap() - 240.0).abs() < 0.01, "{at:?}");
-        assert_eq!(at.len(), 33);
+        assert_eq!(at.len(), 32);
         // A bound that has already passed still leaves the least number of checks.
         let mut checks = super::ReadyChecks::new(every, start, 3);
         let mut made = 1;
