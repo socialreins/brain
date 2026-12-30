@@ -39,18 +39,20 @@ const PAGE_FIELDS: &str =
 /// Pages read per call, and calls at most: 1000 Pages.
 const PAGE_LIMIT: &str = "100";
 const PAGE_CALLS: usize = 10;
-/// Status checks of Instagram containers, now and then after 1, 2, ... `MAX_STEP` times
-/// `poll_every` (5 to 30 seconds), until `WAIT_STEPS` times `poll_every` (6 minutes) have
-/// passed since the first container was made, and at least `POLLS` checks. A carousel's items
-/// and the carousel itself share that one bound, so a 7-image carousel that takes a few minutes
+/// Status checks of Instagram containers (`ReadyChecks`: 2 to 10 seconds apart), until
+/// `WAIT_STEPS` times `poll_every` (6 minutes) have passed since the first container was made,
+/// and at least `POLLS` checks. A carousel's items and the carousel itself share that one bound, so a 7-image carousel that takes a few minutes
 /// still goes out on its first attempt (it timed out twice under the old 50 second carousel
 /// wait), and `media_publish` always runs inside `PUBLISH_TIMEOUT`.
-const POLLS: u32 = 10;
-const MAX_STEP: u32 = 6;
+const POLLS: u32 = 13;
 const WAIT_STEPS: u32 = 72;
 /// Steps of `poll_every` each extra check for a large video adds (`extra_polls`; the target's
 /// limit grows by 50 seconds each, `publish::patience`).
 const EXTRA_STEPS: u32 = 9;
+/// The same for a Facebook Reel, from the end of its upload: 4 minutes, and 50 seconds for each
+/// extra check.
+const REEL_STEPS: u32 = 48;
+const REEL_EXTRA_STEPS: u32 = 10;
 /// Times a cover is sent to a Reel that Facebook says does not exist, with 1, 2, ... times
 /// `poll_every` between them (30 seconds in all).
 const COVER_TRIES: u32 = 4;
@@ -692,9 +694,11 @@ impl Meta {
         self.send(upload, None, None, "Upload")
             .await
             .map_err(super::before_post)?;
-        // A large video gets more checks (`extra_polls`), each after the longest wait.
-        let polls = POLLS + super::extra_polls();
-        for i in 1..=polls {
+        // A large video gets more time (`extra_polls`).
+        let steps = REEL_STEPS + REEL_EXTRA_STEPS * super::extra_polls();
+        let until = tokio::time::Instant::now() + self.poll_every * steps;
+        let mut checks = super::ReadyChecks::new(self.poll_every, until, POLLS);
+        loop {
             let got = self
                 .get(&video, token, &[("fields", "status")], "Status")
                 .await
@@ -723,8 +727,8 @@ impl Meta {
                 self.post(&path, token, &form, "Publish").await?;
                 return Ok(video);
             }
-            if i < polls {
-                super::idle(self.poll_every * i.min(POLLS)).await;
+            if !checks.again().await {
+                break;
             }
         }
         Err(failed(
@@ -962,8 +966,8 @@ impl Meta {
         id_of(&made).ok_or_else(|| failed("Create: Meta sent no id."))
     }
 
-    /// Polls Instagram containers until all are `FINISHED`, waiting longer each time (up to
-    /// `MAX_STEP` times `poll_every`), until `until` has passed and `POLLS` checks were made.
+    /// Polls Instagram containers until all are `FINISHED`, or until `until` has passed and
+    /// `POLLS` checks were made.
     async fn finished(
         &self,
         token: &str,
@@ -971,7 +975,8 @@ impl Meta {
         until: tokio::time::Instant,
     ) -> Result<(), PostError> {
         let mut left: Vec<&String> = containers.iter().collect();
-        for i in 1.. {
+        let mut checks = super::ReadyChecks::new(self.poll_every, until, POLLS);
+        loop {
             let mut still = Vec::new();
             for c in left {
                 let fields = [("fields", "status_code,status")];
@@ -995,11 +1000,9 @@ impl Meta {
             if left.is_empty() {
                 return Ok(());
             }
-            let wait = self.poll_every * i.min(MAX_STEP);
-            if i >= POLLS && tokio::time::Instant::now() + wait > until {
+            if !checks.again().await {
                 break;
             }
-            super::idle(wait).await;
         }
         Err(failed(
             "Instagram did not finish processing the media in time.",
@@ -1583,6 +1586,63 @@ mod tests {
         // Without a trial the same refusal is a missing permission, as before.
         let got = m.publish_instagram("1", "tok", "hi", &items, None).await;
         assert!(matches!(got, Err(PostError::Denied)), "{:?}", got.err());
+    }
+
+    /// A Reel is finished (published) once and only when Meta has the file; one that never gets
+    /// there is given up and never published.
+    #[tokio::test]
+    async fn a_slow_reel_is_published_once_and_a_stuck_one_never() {
+        use axum::{extract::Form, routing::get, routing::post, Json, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        for (slow, published) in [(6, 1), (usize::MAX, 0)] {
+            let checks = std::sync::Arc::new(AtomicUsize::new(0));
+            let finished = std::sync::Arc::new(AtomicUsize::new(0));
+            let (seen, ends) = (checks.clone(), finished.clone());
+            type Fields = std::collections::HashMap<String, String>;
+            let router =
+                Router::new()
+                    .route(
+                        "/v1.0/{page}/video_reels",
+                        post(move |Form(form): Form<Fields>| {
+                            if form["upload_phase"] == "finish" {
+                                ends.fetch_add(1, Ordering::SeqCst);
+                            }
+                            async { Json(json!({"video_id": "55", "success": true})) }
+                        }),
+                    )
+                    .route(
+                        "/video-upload/v1.0/{id}",
+                        post(|| async { Json(json!({"success": true})) }),
+                    )
+                    .route(
+                        "/v1.0/{id}",
+                        get(move || {
+                            let done = seen.fetch_add(1, Ordering::SeqCst) >= slow;
+                            let phase = if done { "complete" } else { "in_progress" };
+                            async move {
+                                Json(json!({"status": {"uploading_phase": {"status": phase}}}))
+                            }
+                        }),
+                    );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            crate::http::task::spawn(async move { axum::serve(listener, router).await });
+            let mut m = Meta::new(None, "v1.0").unwrap();
+            m.graph_url = base.clone();
+            m.rupload_url = base;
+            m.poll_every = Duration::from_millis(5);
+            let items = [Item {
+                url: "https://x.test/v.mp4",
+                video: true,
+                alt: "",
+            }];
+            let got = m.publish_facebook("1", "tok", "hi", &items).await;
+            assert_eq!(got.is_ok(), published == 1, "{:?}", got.err());
+            assert_eq!(finished.load(Ordering::SeqCst), published);
+            if published == 1 {
+                assert_eq!(checks.load(Ordering::SeqCst), slow + 1);
+            }
+        }
     }
 
     #[tokio::test]
