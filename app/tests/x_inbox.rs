@@ -1041,7 +1041,7 @@ async fn default_set(e: &Env) -> String {
     let list = sets.as_array().or(sets["social_sets"].as_array()).unwrap();
     let id = list[0]["id"].as_str().unwrap().to_owned();
     e.sql(&format!(
-        "INSERT INTO social_account_set (social_account_id, social_set_id) VALUES ('{}', '{id}') \
+        "INSERT INTO social_account_social_set (social_account_id, social_set_id) VALUES ('{}', '{id}') \
          ON CONFLICT DO NOTHING",
         e.account
     ))
