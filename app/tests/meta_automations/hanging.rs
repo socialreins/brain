@@ -269,7 +269,7 @@ async fn only_a_run_that_is_answering_now_holds_the_ai_reply_and_not_for_good() 
 #[tokio::test]
 #[serial]
 async fn a_flow_going_on_from_an_answer_holds_the_ai_reply_and_not_for_good() {
-    let (e, _, ai) = answered_by_both(json!([{"type": "tag_contact", "tag": "fan"}])).await;
+    let (e, _, ai) = answered_by_both(json!([{"type": "like_comment"}])).await;
     let flow = e
         .automation(json!({"name": "Guide", "trigger": "comment_received",
             "steps": [{"type": "send_dm", "text": "Want it?"},
