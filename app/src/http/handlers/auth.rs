@@ -776,6 +776,7 @@ pub(crate) async fn signed_in(
     let found = app
         .within(async {
             let session = db::query!(
+                app.db.laravel(),
                 "SELECT u.*, s.token_hash AS s_token_hash, s.created_at AS s_created_at \
                  FROM sessions s JOIN users u ON u.id = s.user_id \
                  WHERE s.token_hash = {hash} AND s.expires_at > now()"

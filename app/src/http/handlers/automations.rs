@@ -27,6 +27,7 @@ use crate::services::automations::{self as rules, Action, Conditions, Step};
 use crate::services::dry_run::{self, Outcome, Sample};
 use crate::services::inbox;
 use crate::services::numbered::{self, AutomationId, ItemId, RunId, ID_PARAM};
+use crate::services::team_turn::team_turn;
 use crate::services::x_automation;
 use crate::{
     models::{
@@ -431,6 +432,7 @@ pub async fn create(
         let (fallback, by) = (input.fallback_public_reply, t.current.0.id);
         let cooldown = cooldown(input.cooldown_minutes, Some(DEFAULT_COOLDOWN_MINUTES));
         let daily_cap = input.daily_cap.map(|v| v as i32);
+        let _turn = team_turn(team).await;
         let made = db::transaction(async |_| {
             db::query!("SELECT 1 FROM teams WHERE id = {team} FOR UPDATE")
                 .select()

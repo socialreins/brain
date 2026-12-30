@@ -29,6 +29,7 @@ use crate::http::requests::social_sets::{ListQuery, SetName};
 use crate::http::resources::social_sets::SocialSet;
 use crate::http::resources::waitlist::Error;
 use crate::jobs::purges::RESTORE_DAYS;
+use crate::services::team_turn::team_turn;
 use crate::{
     models::{chrono_of, db_err, timestamp_of, Membership, SocialSet as SocialSetRow},
     state::AppState,
@@ -174,6 +175,7 @@ pub async fn create(
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_name");
     };
     let team_id = t.team.id;
+    let _turn = team_turn(team_id).await;
     let made = db::transaction(async |_| {
         if live_count_locked(team_id).await? >= MAX_LIVE_SETS {
             return Ok(None);
@@ -310,6 +312,7 @@ pub async fn restore(
         return forbidden();
     }
     let team_id = t.team.id;
+    let _turn = team_turn(team_id).await;
     let restored = db::transaction(async |_| {
         let count = live_count_locked(team_id).await?;
         let since = restorable_since();

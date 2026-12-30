@@ -32,6 +32,7 @@ use crate::http::requests::teams::{
 use crate::http::resources::teams::{Invitation, InvitationPreview, Member, Team, UtmPreview};
 use crate::http::resources::waitlist::Error;
 use crate::services::rate_limit::{daily_refund, daily_reserve, ClientIp};
+use crate::services::team_turn::team_turn;
 use crate::services::turnstile;
 use crate::{
     models::{chrono_of, db_err, timestamp_of, Team as TeamRow, TeamInvitation, TeamUser, User},
@@ -285,6 +286,7 @@ pub(crate) async fn team_by_code(
     let found = app
         .within(async {
             db::query!(
+                app.db.laravel(),
                 "SELECT t.*, m.role AS member_role FROM teams t \
                  JOIN team_user m ON m.team_id = t.id AND m.user_id = {user_id} \
                  WHERE t.code = {named} OR lower(t.slug) = {named} \
@@ -666,6 +668,7 @@ pub async fn destroy(
         Ok(found) => found,
         Err(e) => return internal(e, "team channels"),
     };
+    let _turn = team_turn(team_id).await;
     let deleted = app.within(db::transaction(async |_| {
         // The team row lock orders this against role changes (see `change_member`), so the
         // owner check below cannot be stale.
@@ -781,6 +784,7 @@ async fn change_member(
     target: Uuid,
     to: Option<Role>,
 ) -> laravel::Result<Change> {
+    let _turn = team_turn(team_id).await;
     db::transaction(async |_| {
         db::query!("SELECT 1 FROM teams WHERE id = {team_id} FOR UPDATE")
             .select()
@@ -1048,6 +1052,7 @@ async fn send_invitation(app: &AppState, t: &InTeam, email: String, role: Role) 
         timestamp_of(now + Duration::days(INVITATION_DAYS)),
     );
     // Re-inviting a pending address replaces its invitation, so the old link stops working.
+    let _turn = team_turn(team_id).await;
     let replaced = db::transaction(async |_| {
         if app.billing.on() {
             // One invitation at a time per team, so two cannot both take the last seat.
@@ -1237,6 +1242,7 @@ pub async fn accept(
     if inv.email != user.email.to_lowercase() {
         return reply(StatusCode::FORBIDDEN, "email_mismatch");
     }
+    let _turn = team_turn(inv.team_id).await;
     let joined = db::transaction(async |_| {
         // The same team lock `change_member` takes, before the invitation: a demotion either
         // finishes first and leaves no live invitation, or starts after this member is in.
