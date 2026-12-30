@@ -19,7 +19,9 @@ use serial_test::serial;
 use socialreins_core::token;
 use uuid::Uuid;
 
-const WEB: &str = "http://localhost:8080";
+/// Sign-in answers brain's own origin, the API the web app's.
+const SIGN_IN: &str = "http://localhost:8080";
+const WEB: &str = "http://localhost:3000";
 const BRAIN: &str = "https://brain.test";
 
 struct Env {
@@ -44,7 +46,7 @@ async fn env(store: Arc<dyn ObjectStore>) -> Env {
     sql::magic_link(&db, &secret, &email, None, 15 * 60).await;
     let res = s
         .post("/auth/magic")
-        .add_header("origin", WEB)
+        .add_header("origin", SIGN_IN)
         .add_header("x-forwarded-for", someone())
         .form(&[("token", secret.as_str())])
         .await;
