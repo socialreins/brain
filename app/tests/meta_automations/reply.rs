@@ -27,7 +27,9 @@ async fn due(e: &Env, item: uuid::Uuid) {
 }
 
 /// A round of flows. Other tests share the database, so only this team's runs are looked at.
+/// A flow goes on from an answer by itself, so what one started is waited for first.
 async fn tick(e: &Env) {
+    e.answers_done().await;
     automations::resume_due(&e.state, std::time::Duration::from_secs(5))
         .await
         .unwrap();
@@ -252,17 +254,164 @@ async fn an_answer_that_is_gone_ends_the_run_instead_of_a_second_private_reply()
     let a = e.automation(guide_flow(60)).await;
     let person = digits();
     let comment = e.item("comment", &person, "the guide?", 0).await;
-    let reply = e.item("dm", &person, "yes", 0).await;
+    // Answered by a message that was deleted before the flow went on.
     e.sql(&format!(
-        "DELETE FROM inbox_items WHERE id = '{}'",
-        reply.id
+        "UPDATE automation_runs SET resume_at = now() - interval '1 second', \
+         reply_item_id = gen_random_uuid() WHERE inbox_item_id = '{}'",
+        comment.id
     ))
     .await;
-    tick(&e).await;
+    automations::resume_due(&e.state, std::time::Duration::from_secs(5))
+        .await
+        .unwrap();
     let (status, why) = e.run(&a, comment.id).await.unwrap();
     assert_eq!(
         (status.as_str(), why.as_deref()),
         ("skipped", Some("reply_gone"))
     );
     assert_eq!(e.mock.to("/messages").len(), 1);
+}
+
+/// A flow that asks, waits for the answer, and says `last`.
+fn asks(name: &str, keyword: &str, last: &str) -> Value {
+    json!({"name": name, "trigger": "comment_received", "conditions": {"keywords": [keyword]},
+        "steps": [{"type": "send_dm", "text": format!("{name}?")},
+                  {"type": "wait_for_reply", "minutes": 60},
+                  {"type": "send_dm", "text": last}]})
+}
+
+#[tokio::test]
+#[serial]
+async fn an_answer_is_followed_at_once_and_only_once() {
+    let e = env().await;
+    let a = e.automation(guide_flow(60)).await;
+    let person = digits();
+    let comment = e.item("comment", &person, "the guide?", 0).await;
+    // The answer, with rounds of the scheduler racing the run it starts.
+    let round = || automations::begin(&e.state);
+    let (_, a1, a2, a3) = tokio::join!(
+        e.item("dm", &person, "yes", 0),
+        round(),
+        round(),
+        round()
+    );
+    a1.and(a2).and(a3).unwrap();
+    // No tick is waited for: the run goes on by itself.
+    let sent = e.messages(2).await;
+    assert!(sent[1].contains("Here+it+is"), "{sent:?}");
+    e.answers_done().await;
+    assert_eq!(e.run(&a, comment.id).await.unwrap().0, "sent");
+    tick(&e).await;
+    assert_eq!(e.mock.to("/messages").len(), 2);
+}
+
+#[tokio::test]
+#[serial]
+async fn a_run_is_claimed_by_one_instance_and_its_step_goes_out_once() {
+    let e = env().await;
+    let a = e.automation(guide_flow(60)).await;
+    let person = digits();
+    let comment = e.item("comment", &person, "the guide?", 0).await;
+    let reply = e.store_dm(&e.account, &person, "yes", 0).await;
+    e.sql(&format!(
+        "UPDATE automation_runs SET resume_at = now() - interval '1 second', \
+         reply_item_id = '{}' WHERE inbox_item_id = '{}'",
+        reply.id, comment.id
+    ))
+    .await;
+    let run = e
+        .state
+        .within(async {
+            app::models::AutomationRun::query()
+                .filter(app::models::AutomationRun::inbox_item_id.eq(comment.id))
+                .first()
+                .await
+                .unwrap()
+                .unwrap()
+        })
+        .await;
+    // Several instances take it at once, past what one process keeps to itself.
+    let ids = [run.id];
+    let claim = || automations::claim_due(&e.state, &ids);
+    let (a1, a2, a3, a4) = tokio::join!(claim(), claim(), claim(), claim());
+    let took: Vec<usize> = [a1, a2, a3, a4].map(|c| c.unwrap().len()).into();
+    assert_eq!(took.iter().sum::<usize>(), 1, "{took:?}");
+    // And even two that both think it is theirs send its step once.
+    let (r1, r2) = tokio::join!(
+        automations::resume(&e.state, &run),
+        automations::resume(&e.state, &run)
+    );
+    r1.and(r2).unwrap();
+    assert_eq!(e.run(&a, comment.id).await.unwrap().0, "sent");
+    assert_eq!(e.mock.to("/messages").len(), 2);
+}
+
+#[tokio::test]
+#[serial]
+async fn a_message_from_before_the_next_question_does_not_answer_it() {
+    let e = env().await;
+    let a = e
+        .automation(json!({"name": "Two", "trigger": "comment_received",
+            "steps": [{"type": "send_dm", "text": "Size?"},
+                      {"type": "wait_for_reply", "minutes": 60},
+                      {"type": "send_dm", "text": "Colour?"},
+                      {"type": "wait_for_reply", "minutes": 60},
+                      {"type": "send_dm", "text": "Thanks"}]}))
+        .await;
+    let person = digits();
+    let comment = e.item("comment", &person, "one please", 0).await;
+    // Two messages in a row; the second is looked at once the next question is out.
+    let second = {
+        let first = e.store_dm(&e.account, &person, "medium", 0).await;
+        let second = e.store_dm(&e.account, &person, "please", 0).await;
+        automations::run(&e.state, &e.account, &first).await.unwrap();
+        second
+    };
+    e.messages(2).await;
+    e.answers_done().await;
+    automations::run(&e.state, &e.account, &second).await.unwrap();
+    tick(&e).await;
+    assert_eq!(e.run(&a, comment.id).await.unwrap().0, "waiting");
+    assert_eq!(e.mock.to("/messages").len(), 2, "still asking for the colour");
+    e.item("dm", &person, "blue", 0).await;
+    let sent = e.messages(3).await;
+    assert!(sent[2].contains("Thanks"), "{sent:?}");
+}
+
+#[tokio::test]
+#[serial]
+async fn a_hanging_send_holds_back_its_own_chat_only() {
+    let e = env().await;
+    e.automation(asks("First", "guide", "first last")).await;
+    e.automation(asks("Second", "price", "second last")).await;
+    let (stuck, fine) = (digits(), digits());
+    for person in [&stuck, &fine] {
+        for ask in ["the guide?", "the price?"] {
+            e.item("comment", person, ask, 0).await;
+        }
+    }
+    assert_eq!(e.mock.to("/messages").len(), 4);
+    let to = |person: &str| -> Vec<String> {
+        let sent = e.mock.to("/messages");
+        let mine = |m: &&String| m.contains("last") && m.contains(person);
+        sent.iter().filter(mine).cloned().collect()
+    };
+    // The network hangs on one person, whose two flows are both answered; the other's go on.
+    *e.mock.hang.lock().unwrap() = Some(stuck.clone());
+    e.item("dm", &stuck, "yes", 0).await;
+    e.messages(5).await;
+    e.item("dm", &fine, "yes", 0).await;
+    e.messages(7).await;
+    assert_eq!(to(&fine).len(), 2);
+    // Nor does it hold the scheduler, and its own chat keeps its order.
+    let round = automations::begin(&e.state);
+    tokio::time::timeout(std::time::Duration::from_secs(5), round)
+        .await
+        .expect("a round does not wait for its runs")
+        .unwrap();
+    assert_eq!(to(&stuck).len(), 1, "one message of a chat at a time");
+    *e.mock.hang.lock().unwrap() = None;
+    e.messages(8).await;
+    e.answers_done().await;
+    assert_eq!(to(&stuck).len(), 2);
 }

@@ -43,6 +43,8 @@ pub struct Mock {
     pub ai_hold: AtomicBool,
     pub ai_started: tokio::sync::Notify,
     pub ai_release: tokio::sync::Notify,
+    /// A POST whose path or body holds this text is taken, and answered only once it is cleared.
+    pub hang: Mutex<Option<String>>,
     /// (path, body) of every model call, oldest first.
     pub ai_asked: Mutex<Vec<(String, String)>>,
 }
@@ -86,7 +88,15 @@ async fn handler(State(m): State<Arc<Mock>>, method: Method, uri: Uri, body: Byt
             .into_response();
     }
     let form = String::from_utf8_lossy(&body).into_owned();
+    let said = format!("{} {form}", uri.path());
     m.posts.lock().unwrap().push((uri.path().to_owned(), form));
+    let hangs = || {
+        let hang = m.hang.lock().unwrap();
+        hang.as_ref().is_some_and(|h| said.contains(h))
+    };
+    while hangs() {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
     let refused = |code: i64| {
         let body = json!({"error": {"message": "mock refusal", "code": code}});
         (StatusCode::BAD_REQUEST, Json(body)).into_response()
@@ -465,6 +475,35 @@ impl Env {
             .await
             .unwrap()
             .expect("a new item")
+    }
+
+    /// Waits until no flow of the team has an answer it did not go on from yet.
+    pub async fn answers_done(&self) {
+        let sql = format!(
+            "SELECT count(*) AS n FROM automation_runs WHERE team_id = '{}' AND \
+             reply_item_id IS NOT NULL AND (status = 'running' OR \
+             (status = 'waiting' AND resume_at <= now()))",
+            self.team
+        );
+        for _ in 0..500 {
+            if self.count(&sql).await == 0 {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("a flow did not go on from its answer");
+    }
+
+    /// Waits until the mock took `n` messages, and gives them.
+    pub async fn messages(&self, n: usize) -> Vec<String> {
+        for _ in 0..500 {
+            let sent = self.mock.to("/messages");
+            if sent.len() >= n {
+                return sent;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("not {n} messages: {:?}", self.mock.to("/messages"));
     }
 
     /// Hits in the last day of a rate limit bucket.

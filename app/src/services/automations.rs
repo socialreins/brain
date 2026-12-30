@@ -45,9 +45,13 @@ use crate::database::{
 };
 use laravel::db;
 use std::{
+    collections::{HashMap, HashSet},
     ops::Range,
+    sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak},
     time::{Duration, Instant},
 };
+
+use tokio::{sync::Semaphore, task::JoinHandle};
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -106,11 +110,16 @@ const MAX_TAG_ACTIONS: usize = 3;
 /// How often a run is tried again by itself after a rate limit, and in all with a person's tries.
 const MAX_RETRIES: i32 = 3;
 const MAX_MANUAL_RETRIES: i32 = 10;
-/// Waiting runs one `tick` takes up.
-const RESUME_BATCH: i64 = 100;
-const FLOW_LOCK: i64 = 0x0046_4c4f_5753_5449;
-/// How long one round starts runs it took up; the rest go back to `waiting` for the next
-/// round. Well under `STUCK_MINUTES`, so a run queued behind slow sends is never called stuck.
+/// Due runs one `tick` queues.
+const RESUME_BATCH: i64 = 500;
+/// Runs going on at once in this process, and on one account: a network that hangs on one
+/// account leaves places for the others.
+const RUNS_AT_ONCE: usize = 16;
+const ACCOUNT_AT_ONCE: usize = 4;
+static PLACES: Semaphore = Semaphore::const_new(RUNS_AT_ONCE);
+/// How long a queued run waits for its turn, and a chat's turn starts runs; after that they are
+/// left `waiting` for the next round. Well under `STUCK_MINUTES`, so a run behind slow sends is
+/// never called stuck.
 pub const ROUND: Duration = Duration::from_secs(300);
 /// Whether run `r` may go on: its automation is on and still has the steps the run started on,
 /// which are also the steps in hand (`$4`). The md5 of jsonb text is the same for equal JSON.
@@ -1431,7 +1440,9 @@ async fn run_in_scope(
     };
     // A DM a waiting flow was waiting for belongs to that flow: nothing else answers it. A comment
     // someone already answered on the network itself is answered: no automation replies to it.
-    if !answers_waiting(&app.db, item).await? && !inbox::answered_by_hand(&app.db, item.id).await? {
+    if !answers_waiting(app, account, item).await?
+        && !inbox::answered_by_hand(&app.db, item.id).await?
+    {
         run_matching(app, account, item).await?;
     }
     // Done to the end: the sweep leaves it alone from now on.
@@ -1445,9 +1456,17 @@ async fn run_in_scope(
 }
 
 /// Brings forward the waiting runs of flows at a `wait_for_reply` that `item` answers: a DM
-/// from the person the run was started for, on the same account, that came after the run began.
-/// `tick` then takes them up. Whether it answered any.
-async fn answers_waiting(db: &DatabaseConnection, item: &InboxItem) -> Result<bool, DbErr> {
+/// from the person the run was started for, on the same account, that came after the run began
+/// and was stored after the question went out (`updated_at` is when the run parked): the second
+/// of two quick messages does not answer a question the first one brought on. They go on at once
+/// (`start`); a run that does not (a crash, a shutdown) is due, so a `tick` takes it up. Whether
+/// it answered any.
+async fn answers_waiting(
+    app: &AppState,
+    account: &SocialAccount,
+    item: &InboxItem,
+) -> Result<bool, DbErr> {
+    let db = &app.db;
     if item.kind != "dm" {
         return Ok(false);
     }
@@ -1456,7 +1475,9 @@ async fn answers_waiting(db: &DatabaseConnection, item: &InboxItem) -> Result<bo
          FROM inbox_items i WHERE i.id = r.inbox_item_id AND r.team_id = $2 \
          AND r.awaiting_reply AND r.status = 'waiting' AND r.reply_item_id IS NULL \
          AND i.social_account_id = $3 AND i.author_id = $4 AND i.platform = $5 \
-         AND r.created_at <= $6",
+         AND r.created_at <= $6 \
+         AND r.updated_at <= (SELECT created_at FROM inbox_items WHERE id = $1) \
+         RETURNING r.id",
         vec![
             item.id.into(),
             item.team_id.into(),
@@ -1466,7 +1487,13 @@ async fn answers_waiting(db: &DatabaseConnection, item: &InboxItem) -> Result<bo
             crate::models::chrono_of(item.received_at).into(),
         ],
     );
-    if db.execute_raw(stmt).await?.rows_affected() > 0 {
+    let mut runs = Vec::new();
+    for row in db.query_all_raw(stmt).await? {
+        runs.push(row.try_get::<Uuid>("", "id")?);
+    }
+    if !runs.is_empty() {
+        let chat = (account.id, account.provider.as_str(), &*item.author_id);
+        start(app, chat, runs, ROUND);
         return Ok(true);
     }
     // Taken before (the sweep takes an item again after a crash): still nobody else's.
@@ -2707,67 +2734,197 @@ pub async fn cancel_waiting_now(automation: Uuid) -> laravel::Result<()> {
     .map(|_| ())
 }
 
-/// One round of flows: takes up the waiting runs that are due. Skips while another instance
-/// is taking its own. The lock and its transaction last for the claim only, never for a send.
+/// One round of flows: queues the waiting runs that are due, and does not wait for them, so one
+/// that hangs never delays the next round.
+pub async fn begin(app: &AppState) -> Result<(), DbErr> {
+    app.within(round(app)).await.map(|_| ())
+}
+
+/// `begin`, and waits until the runs it queued are done (tests).
 pub async fn tick(app: &AppState) -> Result<(), DbErr> {
-    app.within(tick_in_scope(app)).await
+    ended(app.within(round(app)).await?).await;
+    Ok(())
 }
 
-async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
-    app.within(round(app)).await
-}
-
-async fn round(app: &AppState) -> Result<(), DbErr> {
-    let Some(_held) = in_flight::begin() else {
-        return Ok(());
-    };
-    let lock = app.db.begin().await?;
-    let row = lock
-        .query_one_raw(sql(
-            "SELECT pg_try_advisory_xact_lock($1) AS ok",
-            vec![FLOW_LOCK.into()],
-        ))
-        .await?;
-    let locked: bool = match row {
-        Some(r) => r.try_get("", "ok")?,
-        None => false,
-    };
-    let due = if locked {
-        claim_due().await?
-    } else {
-        Vec::new()
-    };
-    lock.commit().await?;
+async fn round(app: &AppState) -> Result<Vec<JoinHandle<usize>>, DbErr> {
+    if in_flight::stopping() {
+        return Ok(Vec::new());
+    }
+    let queued = queue_due(app, ROUND).await?;
     // Every tenth minute, so the "why not" log stays small (a failure only delays it).
     if chrono::Timelike::minute(&chrono::Utc::now()).is_multiple_of(10) {
         if let Err(e) = automation_misses::prune(&app.db).await {
             tracing::warn!(error = %e, "automation misses not pruned");
         }
     }
-    work(app, &due, ROUND).await;
-    Ok(())
+    Ok(queued)
 }
 
-/// Moves up to 100 waiting runs whose time has come to `running`, in one statement, so two
-/// callers never take the same run. `resume_at` stays until the run's next step is claimed:
-/// it marks a run taken up and not started.
-async fn claim_due() -> Result<Vec<AutomationRun>, DbErr> {
-    let batch = RESUME_BATCH;
-    let ids = db::query!(
+/// How many runs the queued turns took.
+async fn ended(turns: Vec<JoinHandle<usize>>) -> usize {
+    let mut took = 0;
+    for turn in turns {
+        took += turn.await.unwrap_or(0);
+    }
+    took
+}
+
+/// Queues the due runs that are not queued here yet, the longest due first, those of one chat
+/// together. It only looks: a run is claimed when its turn comes, so other instances queueing it
+/// too, or this one stopping, costs nothing.
+async fn queue_due(app: &AppState, budget: Duration) -> Result<Vec<JoinHandle<usize>>, DbErr> {
+    let here: Vec<Uuid> = queue().runs.iter().copied().collect();
+    let stmt = sql(
+        "SELECT r.id, i.social_account_id AS account, a.provider, i.author_id AS author \
+         FROM automation_runs r JOIN inbox_items i ON i.id = r.inbox_item_id \
+         JOIN social_accounts a ON a.id = i.social_account_id \
+         WHERE r.status = 'waiting' AND r.resume_at <= now() AND r.id <> ALL($1) \
+         ORDER BY r.resume_at, r.id LIMIT $2",
+        vec![here.into(), RESUME_BATCH.into()],
+    );
+    let mut chats: Vec<((Uuid, String, String), Vec<Uuid>)> = Vec::new();
+    let mut at: HashMap<(Uuid, String), usize> = HashMap::new();
+    for row in app.db.query_all_raw(stmt).await? {
+        let account: Uuid = row.try_get("", "account")?;
+        let author: String = row.try_get("", "author")?;
+        let n = *at.entry((account, author.clone())).or_insert(chats.len());
+        if n == chats.len() {
+            let provider = row.try_get("", "provider")?;
+            chats.push(((account, provider, author), Vec::new()));
+        }
+        chats[n].1.push(row.try_get("", "id")?);
+    }
+    Ok(chats
+        .into_iter()
+        .filter_map(|((account, provider, author), runs)| {
+            start(app, (account, &provider, &author), runs, budget)
+        })
+        .collect())
+}
+
+/// The runs that wait here for their turn, so no round queues one twice, and the places of the
+/// accounts (no author) and chats with a turn.
+#[derive(Default)]
+struct Queue {
+    runs: HashSet<Uuid>,
+    places: HashMap<(Uuid, Option<String>), Weak<Semaphore>>,
+}
+
+static QUEUE: LazyLock<Mutex<Queue>> = LazyLock::new(Mutex::default);
+
+fn queue() -> MutexGuard<'static, Queue> {
+    QUEUE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Queue {
+    fn places(&mut self, of: (Uuid, Option<String>), at_once: usize) -> Arc<Semaphore> {
+        let held = self.places.entry(of).or_default();
+        held.upgrade().unwrap_or_else(|| {
+            let new = Arc::new(Semaphore::new(at_once));
+            *held = Arc::downgrade(&new);
+            new
+        })
+    }
+}
+
+/// Runs in the queue until dropped.
+struct Queued(Vec<Uuid>);
+
+impl Drop for Queued {
+    fn drop(&mut self) {
+        let mut queue = queue();
+        for id in &self.0 {
+            queue.runs.remove(id);
+        }
+    }
+}
+
+/// Goes on with due `runs` of one chat (account, its provider, author) in a task of its own, one
+/// after another, once the chat, its account and the process have a place for it. Gives how many
+/// it took; `None` when all of them are queued already.
+fn start(
+    app: &AppState,
+    (account, provider, author): (Uuid, &str, &str),
+    mut runs: Vec<Uuid>,
+    budget: Duration,
+) -> Option<JoinHandle<usize>> {
+    // One at a time on X: a send is checked against the budget the one before it was counted in.
+    let at_once = if provider == "x" { 1 } else { ACCOUNT_AT_ONCE };
+    let (runs, chat, account) = {
+        let mut queue = queue();
+        runs.retain(|id| queue.runs.insert(*id));
+        if runs.is_empty() {
+            return None;
+        }
+        queue.places.retain(|_, held| held.strong_count() > 0);
+        (
+            Queued(runs),
+            queue.places((account, Some(author.to_owned())), 1),
+            queue.places((account, None), at_once),
+        )
+    };
+    let app = app.clone();
+    Some(crate::http::task::spawn(async move {
+        let started = Instant::now();
+        // The shared place last: a run that waits for its own chat or account holds none.
+        let turn = tokio::time::timeout(budget, async {
+            (
+                chat.acquire().await,
+                account.acquire().await,
+                PLACES.acquire().await,
+            )
+        });
+        let Ok(_turn) = turn.await else {
+            return 0;
+        };
+        // Counted before the claim, so a shutdown waits for it; one that has started leaves the
+        // runs `waiting` for the next instance.
+        let Some(_held) = in_flight::begin() else {
+            return 0;
+        };
+        let due = match claim_due(&app, &runs.0).await {
+            Ok(due) => due,
+            Err(e) => {
+                tracing::error!(error = %e, "due automation runs not claimed");
+                return 0;
+            }
+        };
+        // Claimed: one that parks again may be queued again.
+        drop(runs);
+        work(&app, &due, budget.saturating_sub(started.elapsed())).await;
+        due.len()
+    }))
+}
+
+/// Moves those of `runs` that wait and whose time has come to `running`, in one statement, so
+/// two callers never take the same run. `resume_at` stays until the run's next step is claimed:
+/// it marks a run taken up and not started. The rows are locked in one order and not skipped, so
+/// of two instances one takes all of a chat's runs and keeps their order.
+#[doc(hidden)]
+pub async fn claim_due(app: &AppState, runs: &[Uuid]) -> Result<Vec<AutomationRun>, DbErr> {
+    let stmt = sql(
         "UPDATE automation_runs SET status = 'running', updated_at = now() \
-         WHERE id IN (SELECT id FROM automation_runs WHERE status = 'waiting' \
-         AND resume_at <= now() ORDER BY resume_at LIMIT {batch} FOR UPDATE SKIP LOCKED) \
-         RETURNING id"
-    )
-    .update_returning_all_as::<Uuid>()
+         WHERE id IN (SELECT id FROM automation_runs WHERE id = ANY($1) AND status = 'waiting' \
+         AND resume_at <= now() ORDER BY id FOR UPDATE) RETURNING id",
+        vec![runs.to_vec().into()],
+    );
+    let mut ids = Vec::new();
+    for row in app.db.query_all_raw(stmt).await? {
+        ids.push(row.try_get::<Uuid>("", "id")?);
+    }
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    app.within(async {
+        AutomationRun::query()
+            .filter(AutomationRun::id.is_in(ids))
+            .order_by(AutomationRun::resume_at.asc())
+            .order_by(AutomationRun::id.asc())
+            .get()
+            .await
+            .map_err(db_err)
+    })
     .await
-    .map_err(db_err)?;
-    AutomationRun::query()
-        .filter(AutomationRun::id.is_in(ids))
-        .order_by(AutomationRun::resume_at.asc())
-        .get()
-        .await
-        .map_err(db_err)
 }
 
 /// Goes on with each claimed run, one after another, for `budget`; the runs it did not get
@@ -2791,14 +2948,9 @@ async fn work(app: &AppState, due: &[AutomationRun], budget: Duration) {
     }
 }
 
-/// A round without the lock, with `budget` to start the runs it took; how many it took.
+/// A round that waits for its runs, with `budget` to start them; how many it took.
 pub async fn resume_due(app: &AppState, budget: Duration) -> Result<usize, DbErr> {
-    app.within(async {
-        let due = claim_due().await?;
-        work(app, &due, budget).await;
-        Ok(due.len())
-    })
-    .await
+    Ok(ended(app.within(queue_due(app, budget)).await?).await)
 }
 
 /// Goes on with a run a round claimed, from the step after its wait.

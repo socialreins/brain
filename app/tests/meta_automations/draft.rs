@@ -212,7 +212,7 @@ async fn the_queue_takes_a_draft_flow_to_its_end() {
         None,
         "nothing is written before the wait"
     );
-    // The scheduler's own entry point, `automations::tick`, takes the due run on.
+    // The scheduler's round, which `automations::tick` waits for, takes the due run on.
     e.sql(&format!(
         "UPDATE automation_runs SET resume_at = now() - interval '1 second' \
          WHERE inbox_item_id = '{}' AND status = 'waiting'",

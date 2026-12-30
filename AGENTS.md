@@ -497,9 +497,12 @@ cargo run -p socialreins-brain
   titles and contact names. No new OAuth scope: `youtube.force-ssl` was asked for from the start.
 - `app/src/services/automations.rs`: an automation holds `actions` or `steps` (a flow of sends and
   waits). A flow's run claims each step before sending it (`claim_step`, with the send's hit of
-  the daily cap), a `wait` parks it as `waiting`, and `automations::tick` (every minute, own
-  advisory lock) takes due runs up through `resume_due`, whose one statement moves them back to
-  `running`. Never send a step without claiming it, and never retry one. Every claim and park
+  the daily cap), a `wait` parks it as `waiting`. A person's answer goes on with its run at once
+  (`answers_waiting`), and `automations::begin` (every minute) queues the due ones, the answered runs
+  nobody went on with included. Both go through `start`: one task a chat, its runs one after another, with a
+  place for the chat, the account (`ACCOUNT_AT_ONCE`, 1 on X so its budget holds) and the process
+  (`RUNS_AT_ONCE`); only then one statement (`claim_due`) moves them to `running`, so a queued run
+  belongs to no instance. Never send a step without claiming it, and never retry one. Every claim and park
   checks `UNCHANGED` (the flow is on and has the steps the run started on, `steps_hash`). A quick reply click is
   a `dm` item with `button_payload` (`trigger_of`: `button_clicked`, never `dm_received`). A Bluesky like or
   repost of one of our posts is a `like` or `repost` item (stored `done`, no contact), which runs
