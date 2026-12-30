@@ -608,6 +608,54 @@ pub(crate) mod tests {
         assert!(!again(e.err().unwrap()), "mastodon text");
     }
 
+    #[tokio::test]
+    async fn idle_hands_the_slots_back_while_it_waits() {
+        use std::{sync::Arc, time::Duration};
+        use tokio::sync::Semaphore;
+        let gate = Arc::new(Semaphore::new(8));
+        static POSTS: std::sync::LazyLock<Semaphore> =
+            std::sync::LazyLock::new(|| Semaphore::new(8));
+        let post_gate = &*POSTS;
+        // 40 publishes that each wait 100 ms for a platform, 8 slots: holding a slot while
+        // waiting takes 5 rounds, giving it back takes about one.
+        let run = |idle_wait: bool| {
+            let gate = gate.clone();
+            async move {
+                let started = std::time::Instant::now();
+                let mut all = Vec::new();
+                for _ in 0..40 {
+                    let permit = gate.clone().acquire_owned().await.unwrap();
+                    let post =
+                        Arc::new(super::PostHold::new(post_gate.acquire().await.unwrap(), 1));
+                    let slots = Arc::new(super::Slots::new(vec![permit], post));
+                    all.push(tokio::spawn(super::SLOTS.scope(
+                        slots.clone(),
+                        async move {
+                            if idle_wait {
+                                super::idle(Duration::from_millis(100)).await;
+                            } else {
+                                tokio::time::sleep(Duration::from_millis(100)).await;
+                            }
+                            drop(slots);
+                        },
+                    )));
+                }
+                for t in all {
+                    t.await.unwrap();
+                }
+                started.elapsed()
+            }
+        };
+        let held = run(false).await;
+        let given = run(true).await;
+        assert!(held >= Duration::from_millis(450), "{held:?}");
+        assert!(given * 2 < held, "{given:?} against {held:?}");
+        assert_eq!(post_gate.available_permits(), 8);
+        assert_eq!(gate.available_permits(), 8);
+        // Outside a publish it is a plain sleep.
+        super::idle(Duration::from_millis(1)).await;
+    }
+
     #[tokio::test(start_paused = true)]
     async fn an_album_goes_up_three_at_a_time_in_its_own_order() {
         use super::bluesky::PostError;
@@ -655,53 +703,5 @@ pub(crate) mod tests {
         let (done, _) = run(&[2, 3]).await;
         assert!(matches!(done, Err(PostError::Failed(e)) if e == "picture 2"));
         assert!(begun.load(Ordering::SeqCst) <= 4);
-    }
-
-    #[tokio::test]
-    async fn idle_hands_the_slots_back_while_it_waits() {
-        use std::{sync::Arc, time::Duration};
-        use tokio::sync::Semaphore;
-        let gate = Arc::new(Semaphore::new(8));
-        static POSTS: std::sync::LazyLock<Semaphore> =
-            std::sync::LazyLock::new(|| Semaphore::new(8));
-        let post_gate = &*POSTS;
-        // 40 publishes that each wait 100 ms for a platform, 8 slots: holding a slot while
-        // waiting takes 5 rounds, giving it back takes about one.
-        let run = |idle_wait: bool| {
-            let gate = gate.clone();
-            async move {
-                let started = std::time::Instant::now();
-                let mut all = Vec::new();
-                for _ in 0..40 {
-                    let permit = gate.clone().acquire_owned().await.unwrap();
-                    let post =
-                        Arc::new(super::PostHold::new(post_gate.acquire().await.unwrap(), 1));
-                    let slots = Arc::new(super::Slots::new(vec![permit], post));
-                    all.push(tokio::spawn(super::SLOTS.scope(
-                        slots.clone(),
-                        async move {
-                            if idle_wait {
-                                super::idle(Duration::from_millis(100)).await;
-                            } else {
-                                tokio::time::sleep(Duration::from_millis(100)).await;
-                            }
-                            drop(slots);
-                        },
-                    )));
-                }
-                for t in all {
-                    t.await.unwrap();
-                }
-                started.elapsed()
-            }
-        };
-        let held = run(false).await;
-        let given = run(true).await;
-        assert!(held >= Duration::from_millis(450), "{held:?}");
-        assert!(given * 2 < held, "{given:?} against {held:?}");
-        assert_eq!(post_gate.available_permits(), 8);
-        assert_eq!(gate.available_permits(), 8);
-        // Outside a publish it is a plain sleep.
-        super::idle(Duration::from_millis(1)).await;
     }
 }

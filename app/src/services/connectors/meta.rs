@@ -1509,6 +1509,95 @@ mod tests {
         (m, checks)
     }
 
+    /// The pictures go up side by side and the first ones answer last; the album still names
+    /// them in its own order, is published once, and not at all when one is refused.
+    #[tokio::test]
+    async fn an_album_keeps_its_order_and_a_refused_picture_stops_it() {
+        use axum::{
+            extract::{Form, Path},
+            http::StatusCode,
+            routing::post,
+            Json, Router,
+        };
+        type Fields = std::collections::HashMap<String, String>;
+        let posts = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Fields>::new()));
+        let seen = posts.clone();
+        let router = Router::new().route(
+            "/v1.0/{node}/{edge}",
+            post(
+                move |Path((_, edge)): Path<(String, String)>, Form(form): Form<Fields>| {
+                    let seen = seen.clone();
+                    async move {
+                        // Picture `n` of the album has the id `100 + n`; a carousel's own is 200.
+                        let link = form.get("url").or(form.get("image_url")).cloned();
+                        let Some(link) = link else {
+                            if edge != "media_publish" {
+                                seen.lock().unwrap().push(form);
+                            }
+                            return (StatusCode::OK, Json(json!({"id": "200"})));
+                        };
+                        let name = link.rsplit('/').next().unwrap().to_owned();
+                        let n: u64 = name.trim_end_matches(".jpg").parse().unwrap();
+                        tokio::time::sleep(Duration::from_millis(100 - 10 * n)).await;
+                        if link.contains("bad") {
+                            let body =
+                                json!({"error": {"code": 100, "message": format!("no {n}")}});
+                            return (StatusCode::BAD_REQUEST, Json(body));
+                        }
+                        (StatusCode::OK, Json(json!({"id": (100 + n).to_string()})))
+                    }
+                },
+            ),
+        );
+        let router = router.route(
+            "/v1.0/{node}",
+            axum::routing::get(|| async { Json(json!({"status_code": "FINISHED"})) }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        crate::http::task::spawn(async move { axum::serve(listener, router).await });
+        let mut m = Meta::new(None, "v1.0").unwrap();
+        m.graph_url = base;
+        m.poll_every = Duration::from_millis(5);
+        let item = |url| Item {
+            url,
+            video: false,
+            alt: "",
+        };
+        let urls: Vec<String> = (1..=5).map(|i| format!("https://x.test/{i}.jpg")).collect();
+        let good: Vec<Item<'_>> = urls.iter().map(|u| item(u.as_str())).collect();
+        m.publish_facebook("1", "tok", "hi", &good).await.unwrap();
+        m.publish_instagram("1", "tok", "hi", &good, None)
+            .await
+            .unwrap();
+        {
+            let posts = posts.lock().unwrap();
+            assert_eq!(posts.len(), 2);
+            for i in 0..5 {
+                assert_eq!(
+                    posts[0][&format!("attached_media[{i}]")],
+                    format!("{{\"media_fbid\":\"{}\"}}", 101 + i)
+                );
+            }
+            assert_eq!(posts[1]["children"], "101,102,103,104,105");
+        }
+        let mut bad = good;
+        bad[1] = item("https://x.test/bad/2.jpg");
+        bad[2] = item("https://x.test/bad/3.jpg");
+        for err in [
+            m.publish_facebook("1", "tok", "hi", &bad).await.err(),
+            m.publish_instagram("1", "tok", "hi", &bad, None)
+                .await
+                .err(),
+        ] {
+            assert!(
+                matches!(&err, Some(PostError::Failed(e)) if e.contains("no 2")),
+                "{err:?}"
+            );
+        }
+        assert_eq!(posts.lock().unwrap().len(), 2, "nothing more was made");
+    }
+
     #[tokio::test]
     async fn media_id_not_available_at_publish_is_unsent_and_retryable() {
         use axum::{
@@ -1599,95 +1688,6 @@ mod tests {
         // Without a trial the same refusal is a missing permission, as before.
         let got = m.publish_instagram("1", "tok", "hi", &items, None).await;
         assert!(matches!(got, Err(PostError::Denied)), "{:?}", got.err());
-    }
-
-    /// The pictures go up side by side and the first ones answer last; the album still names
-    /// them in its own order, is published once, and not at all when one is refused.
-    #[tokio::test]
-    async fn an_album_keeps_its_order_and_a_refused_picture_stops_it() {
-        use axum::{
-            extract::{Form, Path},
-            http::StatusCode,
-            routing::post,
-            Json, Router,
-        };
-        type Fields = std::collections::HashMap<String, String>;
-        let posts = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Fields>::new()));
-        let seen = posts.clone();
-        let router = Router::new().route(
-            "/v1.0/{node}/{edge}",
-            post(
-                move |Path((_, edge)): Path<(String, String)>, Form(form): Form<Fields>| {
-                    let seen = seen.clone();
-                    async move {
-                        // Picture `n` of the album has the id `100 + n`; a carousel's own is 200.
-                        let link = form.get("url").or(form.get("image_url")).cloned();
-                        let Some(link) = link else {
-                            if edge != "media_publish" {
-                                seen.lock().unwrap().push(form);
-                            }
-                            return (StatusCode::OK, Json(json!({"id": "200"})));
-                        };
-                        let name = link.rsplit('/').next().unwrap().to_owned();
-                        let n: u64 = name.trim_end_matches(".jpg").parse().unwrap();
-                        tokio::time::sleep(Duration::from_millis(100 - 10 * n)).await;
-                        if link.contains("bad") {
-                            let body =
-                                json!({"error": {"code": 100, "message": format!("no {n}")}});
-                            return (StatusCode::BAD_REQUEST, Json(body));
-                        }
-                        (StatusCode::OK, Json(json!({"id": (100 + n).to_string()})))
-                    }
-                },
-            ),
-        );
-        let router = router.route(
-            "/v1.0/{node}",
-            axum::routing::get(|| async { Json(json!({"status_code": "FINISHED"})) }),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        crate::http::task::spawn(async move { axum::serve(listener, router).await });
-        let mut m = Meta::new(None, "v1.0").unwrap();
-        m.graph_url = base;
-        m.poll_every = Duration::from_millis(5);
-        let item = |url| Item {
-            url,
-            video: false,
-            alt: "",
-        };
-        let urls: Vec<String> = (1..=5).map(|i| format!("https://x.test/{i}.jpg")).collect();
-        let good: Vec<Item<'_>> = urls.iter().map(|u| item(u.as_str())).collect();
-        m.publish_facebook("1", "tok", "hi", &good).await.unwrap();
-        m.publish_instagram("1", "tok", "hi", &good, None)
-            .await
-            .unwrap();
-        {
-            let posts = posts.lock().unwrap();
-            assert_eq!(posts.len(), 2);
-            for i in 0..5 {
-                assert_eq!(
-                    posts[0][&format!("attached_media[{i}]")],
-                    format!("{{\"media_fbid\":\"{}\"}}", 101 + i)
-                );
-            }
-            assert_eq!(posts[1]["children"], "101,102,103,104,105");
-        }
-        let mut bad = good;
-        bad[1] = item("https://x.test/bad/2.jpg");
-        bad[2] = item("https://x.test/bad/3.jpg");
-        for err in [
-            m.publish_facebook("1", "tok", "hi", &bad).await.err(),
-            m.publish_instagram("1", "tok", "hi", &bad, None)
-                .await
-                .err(),
-        ] {
-            assert!(
-                matches!(&err, Some(PostError::Failed(e)) if e.contains("no 2")),
-                "{err:?}"
-            );
-        }
-        assert_eq!(posts.lock().unwrap().len(), 2, "nothing more was made");
     }
 
     #[tokio::test]
