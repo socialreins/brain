@@ -2,7 +2,8 @@
 //! that download media themselves (Threads), or an upload (`/v1/uploads`), for the composer's preview. It answers only while the file is stored: once its
 //! post settles the file and its row go, and the link answers `404`. The file is streamed from
 //! storage, never held whole, and a `Range` request (video pullers send them) gets just its
-//! bytes: `206` with `Content-Range`, or `416` for a range past the end.
+//! bytes: `206` with `Content-Range`, or `416` for a range past the end. `?w=` asks for the small
+//! copy of an uploaded picture (`Media::small`); without one the file itself goes, as ever.
 //!
 //! `GET /pictures/{name}` serves a kept picture (`picture` below), which is not temporary.
 use std::ops::Range;
@@ -12,12 +13,13 @@ use object_store::ObjectStoreExt;
 use crate::database::{ConnectionTrait, DbBackend, Statement};
 use axum::{
     body::Body,
-    extract::Path,
+    extract::{rejection::QueryRejection, Path, Query},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 
 use crate::http::extract::State;
+use crate::http::requests::image::SizeQuery;
 use crate::state::AppState;
 
 use crate::services::media;
@@ -57,6 +59,7 @@ fn byte_range(header: Option<&str>, size: u64) -> Option<Result<Range<u64>, ()>>
 pub async fn serve(
     State(app): State<AppState>,
     Path(name): Path<String>,
+    q: Result<Query<SizeQuery>, QueryRejection>,
     headers: HeaderMap,
 ) -> Response {
     let not_found = || StatusCode::NOT_FOUND.into_response();
@@ -81,6 +84,17 @@ pub async fn serve(
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
+    let size = q.ok().and_then(|q| media::small_size(q.w.as_deref()));
+    if let Some(size) = size.filter(|_| key.starts_with("uploads/")) {
+        if let Some(copy) = app.media.small(&key, &content_type, size).await {
+            let headers = [
+                (header::CONTENT_TYPE, "image/jpeg"),
+                (header::CACHE_CONTROL, "no-store"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ];
+            return (headers, copy).into_response();
+        }
+    }
     let (store, key) = (&app.media.store, object_store::path::Path::from(key));
     let failed = |e: object_store::Error| match e {
         object_store::Error::NotFound { .. } => not_found(),
