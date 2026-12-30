@@ -19,7 +19,7 @@ use serial_test::serial;
 use socialreins_core::token;
 use uuid::Uuid;
 
-/// Sign-in answers brain's own origin, the API the web app's.
+/// Where a sign-in is posted from: brain's own page. Everything else comes from the web app.
 const SIGN_IN: &str = "http://localhost:8080";
 const WEB: &str = "http://localhost:3000";
 const BRAIN: &str = "https://brain.test";
@@ -227,7 +227,7 @@ async fn many_viewers_at_once_share_one_conversion() {
         let store = store.clone();
         async move {
             let tag = store.head(&Path::from(at)).await.unwrap().e_tag.unwrap();
-            tag.parse::<usize>().unwrap()
+            tag.trim_matches('"').parse::<usize>().unwrap()
         }
     };
     store.put(&Path::from("probe"), "x".into()).await.unwrap();
