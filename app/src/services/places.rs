@@ -45,7 +45,7 @@ impl Default for Places {
 impl Places {
     /// Runs `work` once `account` and the process have a place for it. `work` answers how many
     /// items it handled; none (someone else did them) says nothing about the account's network.
-    pub async fn run(&self, account: Uuid, work: impl Future<Output = usize>) {
+    pub async fn run<F: Future<Output = usize>>(&self, account: Uuid, work: impl FnOnce() -> F) {
         let mine = {
             let mut accounts = self.accounts.lock().unwrap_or_else(PoisonError::into_inner);
             let new = || {
@@ -61,7 +61,8 @@ impl Places {
         let mut place = mine.free.acquire().await.ok();
         let turn = self.all.acquire().await;
         let started = Instant::now();
-        let items = work.await;
+        // Made only now, and on the heap: thousands may wait, and its state is tens of kilobytes.
+        let items = Box::pin(work()).await;
         drop(turn);
         if items > 0 {
             let quick = started.elapsed() < QUICK * u32::try_from(items).unwrap_or(u32::MAX);
@@ -104,7 +105,7 @@ mod tests {
         for _ in 0..n {
             let (places, started) = (places.clone(), started.clone());
             spawn(async move {
-                let work = async {
+                let work = || async {
                     started.fetch_add(1, SeqCst);
                     tokio::time::sleep(each).await;
                     1
@@ -169,7 +170,7 @@ mod tests {
         for i in 0..12 {
             let (places, order) = (places.clone(), order.clone());
             spawn(async move {
-                let work = async {
+                let work = || async {
                     order.lock().unwrap().push(i);
                     tokio::time::sleep(SECOND).await;
                     1
@@ -187,7 +188,7 @@ mod tests {
         let account = Uuid::now_v7();
         let hung = start(&places, account, 1, 1000 * SECOND);
         for _ in 0..5 {
-            places.run(account, async { 0 }).await;
+            places.run(account, || async { 0 }).await;
         }
         let more = start(&places, account, 8, 1000 * SECOND);
         tokio::time::sleep(SECOND).await;

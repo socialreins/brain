@@ -86,7 +86,7 @@ pub async fn receive(State(app): State<AppState>, headers: HeaderMap, body: Byte
         crate::http::task::spawn(async move {
             // Waits its turn: a burst of deliveries (a viral post) must not run every automation
             // at once. What is still waiting is stored, and the sweep takes it after 2 minutes.
-            FOLLOW_UPS.run(account, follow_up(&later, mine)).await;
+            FOLLOW_UPS.run(account, || follow_up(&later, mine)).await;
         });
     }
     match stored {
