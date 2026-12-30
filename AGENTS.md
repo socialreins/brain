@@ -507,7 +507,8 @@ cargo run -p socialreins-brain
   titles and contact names. No new OAuth scope: `youtube.force-ssl` was asked for from the start.
 - `app/src/services/automations.rs`: an automation holds `actions` or `steps` (a flow of sends and
   waits). A flow's run claims each step before sending it (`claim_step`, with the send's hit of
-  the daily cap), a `wait` parks it as `waiting`. A person's answer goes on with its run at once
+  the daily cap), a `wait` parks it as `waiting`; for a `wait_for_reply` the run's `updated_at` is when the
+  question's send began (`park`), and only a DM stored after that answers it. A person's answer goes on with its run at once
   (`answers_waiting`), and `automations::begin` (every minute) queues the due ones, the answered runs
   nobody went on with included. Both go through `start`: one task a chat, its runs one after another, with a
   place for the chat, the account (`ACCOUNT_AT_ONCE`, 1 on X so its budget holds) and the process
