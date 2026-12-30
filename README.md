@@ -438,7 +438,7 @@ first bad one). A group gives each post the ids of its platform, and without `pl
 to the platforms of the chosen accounts. Edits, repeats (the copy keeps the choice), the queue,
 approvals and the MCP tools take and keep it. A chosen account that leaves the set or is
 disconnected before the post goes out gets a `failed` target saying so, so the post names it.
-A tick every minute claims due posts (one instance at a time, advisory lock), creates one
+A round at each post's time, and on every whole minute, claims due posts (each once, whichever instance takes it), creates one
 target per account and claims each target once, so nothing posts twice; a publish is never
 retried. A target cut off mid-publish for 31 minutes (longer than the slowest healthy post: 12 minutes of downloads, 14 of publishing, and a margin) fails as "unknown, check the account".
 

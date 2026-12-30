@@ -1360,7 +1360,7 @@ impl Media {
         url: &str,
         file: Stored,
     ) -> Stored {
-        self.swap(db, post, url, file, to_jpeg).await
+        self.swap(db, post, url, file, |b| to_jpeg(&b)).await
     }
 
     /// `file`, the stored copy of `url`, swapped for a JPEG of at most `max` bytes (`fit`).
@@ -1389,7 +1389,7 @@ impl Media {
         post: Uuid,
         url: &str,
         file: Stored,
-        convert: impl FnOnce(&[u8]) -> Option<Vec<u8>> + Send + 'static,
+        convert: impl FnOnce(Vec<u8>) -> Option<Vec<u8>> + Send + 'static,
     ) -> Stored {
         // Taken before the bytes are read, so a waiting post holds none.
         let Ok(turn) = CONVERTING.acquire().await else {
@@ -1405,7 +1405,7 @@ impl Media {
         // The turn goes with the work, which runs on even if this future is dropped.
         let work = move || {
             let _turn = turn;
-            convert(&bytes)
+            convert(bytes)
         };
         let Ok(Some(jpeg)) = tokio::task::spawn_blocking(work).await else {
             tracing::warn!(post = %post, "media image did not convert to JPEG");
@@ -1494,7 +1494,7 @@ impl Media {
             .map_err(|_| ReplyImageFail::Unreadable)?;
         let shrunk = tokio::task::spawn_blocking(move || {
             let _turn = turn;
-            fit(&bytes, max, side)
+            fit(bytes, max, side)
         })
         .await;
         match shrunk {
@@ -1558,7 +1558,7 @@ impl Media {
         let turn = CONVERTING.acquire().await.ok()?;
         let work = move || {
             let _turn = turn;
-            fit(&bytes, max, side)
+            fit(bytes, max, side)
         };
         tokio::task::spawn_blocking(work).await.ok().flatten()
     }
@@ -2038,14 +2038,19 @@ fn decode_rgb(bytes: &[u8]) -> Option<(image::RgbImage, Option<Vec<u8>>)> {
     let mut decoded = image::DynamicImage::from_decoder(decoder).ok()?;
     decoded.apply_orientation(orientation);
     let rgb = if decoded.color().has_alpha() {
-        let mut rgba = decoded.into_rgba8();
-        for p in rgba.pixels_mut() {
-            let a = u16::from(p[3]);
-            for c in &mut p.0[..3] {
-                *c = ((u16::from(*c) * a + 255 * (255 - a)) / 255) as u8;
+        // In place, four bytes a pixel to three: a second copy of a large image is 75 MB.
+        let (w, h) = (decoded.width(), decoded.height());
+        let mut raw = decoded.into_rgba8().into_raw();
+        let pixels = raw.len() / 4;
+        for i in 0..pixels {
+            let a = u16::from(raw[i * 4 + 3]);
+            for c in 0..3 {
+                raw[i * 3 + c] = ((u16::from(raw[i * 4 + c]) * a + 255 * (255 - a)) / 255) as u8;
             }
         }
-        image::DynamicImage::ImageRgba8(rgba).into_rgb8()
+        raw.truncate(pixels * 3);
+        raw.shrink_to_fit();
+        image::RgbImage::from_raw(w, h, raw)?
     } else {
         decoded.into_rgb8()
     };
@@ -2061,6 +2066,22 @@ fn encode_jpeg(rgb: &image::RgbImage, quality: u8, icc: Option<&[u8]>) -> Option
     }
     encoder.encode_image(rgb).ok()?;
     Some(out)
+}
+
+/// `full` at `w` by `h`. Not with `image`'s own resize, which holds a half scaled copy at 16 bytes
+/// a pixel, hundreds of MB for a phone's photo: this one holds it at 3, and is faster.
+fn resized(full: &image::RgbImage, w: u32, h: u32) -> Option<image::RgbImage> {
+    use fast_image_resize::{
+        images::{Image, ImageRef},
+        FilterType::Lanczos3,
+        PixelType::U8x3,
+        ResizeAlg, ResizeOptions, Resizer,
+    };
+    let from = ImageRef::new(full.width(), full.height(), full.as_raw(), U8x3).ok()?;
+    let mut to = Image::new(w, h, U8x3);
+    let how = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(Lanczos3));
+    Resizer::new().resize(&from, &mut to, &how).ok()?;
+    image::RgbImage::from_raw(w, h, to.into_vec())
 }
 
 /// An image (PNG or WebP) as a JPEG at quality 90, at its own size, upright, any transparency
@@ -2082,12 +2103,13 @@ const FIT_SCALES: usize = 6;
 /// (`FIT_QUALITIES`), then the image is scaled down, its shape kept, never up, at most
 /// `FIT_SCALES` times. It aims at 90% of `max`. `None` when it does not decode, is animated
 /// (`animated`), is over `MAX_PIXELS` or still does not fit.
-pub fn fit(bytes: &[u8], max: usize, side: u32) -> Option<Vec<u8>> {
-    use image::imageops::{resize, FilterType::Lanczos3};
-    if animated(bytes) {
+pub fn fit(bytes: impl AsRef<[u8]>, max: usize, side: u32) -> Option<Vec<u8>> {
+    if animated(bytes.as_ref()) {
         return None;
     }
-    let (full, icc) = decode_rgb(bytes)?;
+    let (full, icc) = decode_rgb(bytes.as_ref())?;
+    // The file can be tens of MB, and only its pixels are needed from here on.
+    drop(bytes);
     let (w, h) = full.dimensions();
     let target = max / 10 * 9;
     // The colour profile is kept unless it would take much of the room itself.
@@ -2095,7 +2117,7 @@ pub fn fit(bytes: &[u8], max: usize, side: u32) -> Option<Vec<u8>> {
     let encode_jpeg = |rgb: &image::RgbImage, q: u8| encode_jpeg(rgb, q, icc.as_deref());
     let sized = |scale: f64| {
         let to = |v: u32| ((f64::from(v) * scale).round() as u32).max(1);
-        resize(&full, to(w), to(h), Lanczos3)
+        resized(&full, to(w), to(h))
     };
     // The share of its sides the image keeps: all of them unless it is longer than `side`.
     let mut scale = (f64::from(side) / f64::from(w.max(h))).min(1.0);
@@ -2116,7 +2138,7 @@ pub fn fit(bytes: &[u8], max: usize, side: u32) -> Option<Vec<u8>> {
             // A JPEG's size follows its pixel count; a little under, so one step usually does.
             scale *= ((target as f64 / len as f64).sqrt() * 0.95).min(0.9);
         }
-        let out = encode_jpeg(&sized(scale), FIT_SCALED_QUALITY)?;
+        let out = encode_jpeg(&sized(scale)?, FIT_SCALED_QUALITY)?;
         if out.len() <= target {
             return Some(out);
         }
@@ -2211,6 +2233,23 @@ mod tests {
         assert_eq!(to_jpeg(&bytes), None);
     }
 
+    #[test]
+    fn every_pixel_keeps_its_own_colour_when_transparency_goes() {
+        // Each pixel its own colour, clear, half clear or opaque.
+        let of = |x: u32, y: u32| [(x * 30) as u8, (y * 60) as u8, 90, (x % 3 * 127) as u8];
+        let png = image::RgbaImage::from_fn(7, 3, |x, y| image::Rgba(of(x, y)));
+        let mut bytes = Vec::new();
+        let to = &mut std::io::Cursor::new(&mut bytes);
+        png.write_to(to, image::ImageFormat::Png).unwrap();
+        let (rgb, _) = decode_rgb(&bytes).unwrap();
+        assert_eq!(rgb.dimensions(), (7, 3));
+        for (x, y, got) in rgb.enumerate_pixels() {
+            let [r, g, b, a] = of(x, y).map(u16::from);
+            let on_white = |c: u16| ((c * a + 255 * (255 - a)) / 255) as u8;
+            assert_eq!(got.0, [r, g, b].map(on_white), "{x} {y}");
+        }
+    }
+
     /// A PNG of noise, which no codec shrinks to nothing, with see-through pixels if `alpha`.
     fn noise_png(w: u32, h: u32, alpha: bool) -> Vec<u8> {
         let mut seed = 0x9E37_79B9u32;
@@ -2262,7 +2301,7 @@ mod tests {
         // a limit nothing reaches are left alone.
         assert_eq!(fit(b"GIF89a not really", 1_000_000, 2000), None);
         assert_eq!(fit(b"\x89PNG\r\n\x1a\n not really", 1_000_000, 2000), None);
-        assert_eq!(fit(&noise_png(64, 64, false), 100, 2000), None);
+        assert_eq!(fit(noise_png(64, 64, false), 100, 2000), None);
     }
 
     #[test]
@@ -2293,8 +2332,37 @@ mod tests {
     }
 
     #[test]
+    fn a_scaled_image_is_the_one_the_image_crate_makes() {
+        // Waves of every width with sharp edges between them: detail and flat areas.
+        let photo = |w: u32, h: u32| {
+            image::RgbImage::from_fn(w, h, |x, y| {
+                let wave = |v: u32, n: f32| ((v as f32 / n).sin() * 100.0 + 128.0) as u8;
+                let edge = if (x / 40 + y / 40) % 2 == 0 { 0 } else { 60 };
+                image::Rgb([wave(x, 3.0), wave(y, 9.0), wave(x + y, 27.0) / 2 + edge])
+            })
+        };
+        // Down a little and a lot, very wide, very tall, and to a single row.
+        for (from, to) in [
+            ((1200, 900), (1020, 765)),
+            ((1200, 900), (300, 225)),
+            ((3000, 40), (700, 9)),
+            ((7, 2000), (3, 860)),
+            ((500, 3), (150, 1)),
+        ] {
+            let full = photo(from.0, from.1);
+            let got = resized(&full, to.0, to.1).unwrap();
+            assert_eq!(got.dimensions(), to);
+            let want =
+                image::imageops::resize(&full, to.0, to.1, image::imageops::FilterType::Lanczos3);
+            let off = got.as_raw().iter().zip(want.as_raw());
+            let off = off.map(|(g, w)| g.abs_diff(*w)).max().unwrap();
+            assert!(off <= 3, "{from:?} to {to:?}: off by {off}");
+        }
+    }
+
+    #[test]
     fn a_shrunk_image_lays_its_transparency_on_white() {
-        let out = fit(&noise_png(1000, 800, true), 500_000, 2000).unwrap();
+        let out = fit(noise_png(1000, 800, true), 500_000, 2000).unwrap();
         assert!(out.len() <= 450_000, "{}", out.len());
         let back = image::load_from_memory(&out).unwrap().into_rgb8();
         let (w, h) = back.dimensions();

@@ -1,8 +1,9 @@
-//! The publish round: due posts go out, once a minute from the start. A restart first releases
-//! the posts a killed process claimed and never started.
+//! The publish round: due posts go out, at each post's time and on every whole minute
+//! (`publish::next_round`). A restart first releases the posts a killed process claimed and never
+//! started.
 use std::time::Duration;
 
-use crate::console::schedule::{every, in_scope};
+use crate::console::schedule::{every_or_at, in_scope};
 use crate::services::publish;
 use crate::state::AppState;
 
@@ -24,7 +25,7 @@ pub fn start(app: &AppState) {
             Ok(Err(e)) => tracing::warn!(error = %e, "releasing unstarted posts failed"),
             Err(e) => tracing::error!(error = %e, "releasing unstarted posts panicked"),
         }
-        every(
+        every_or_at(
             "publish",
             (Duration::ZERO, MINUTE),
             publish_app,
@@ -33,11 +34,18 @@ pub fn start(app: &AppState) {
                 if let Err(e) = publish::note_tick(&app.db).await {
                     tracing::warn!(error = %e, "publish tick not recorded");
                 }
+                // Read before `begin`, so no post falls between the two. Without it the next
+                // round is a minute away.
+                let next = publish::next_round(&app.db).await;
+                if let Err(e) = &next {
+                    tracing::warn!(error = %e, "the next publish round's time not read");
+                }
                 // `begin` starts the posts as tasks and returns: a post that takes many minutes
                 // does not delay the next round.
                 if let Err(e) = publish::begin(&app).await {
                     tracing::warn!(error = %e, "publish tick failed");
                 }
+                next.ok()
             }),
         )
         .await

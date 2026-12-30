@@ -115,14 +115,15 @@ tokio::task_local! {
 /// is waiting or done: a post that is only waiting for its platform needs no slot, and a post not
 /// yet started still queues for one, so a stopping process hands those back as before.
 pub struct PostHold {
-    permit: std::sync::Mutex<Option<tokio::sync::SemaphorePermit<'static>>>,
+    held: std::sync::Mutex<Option<Box<dyn Send>>>,
     active: std::sync::atomic::AtomicUsize,
 }
 
 impl PostHold {
-    pub fn new(permit: tokio::sync::SemaphorePermit<'static>, targets: usize) -> Self {
+    /// `held` is the post's permits, given back by dropping them.
+    pub fn new(held: impl Send + 'static, targets: usize) -> Self {
         Self {
-            permit: std::sync::Mutex::new(Some(permit)),
+            held: std::sync::Mutex::new(Some(Box::new(held))),
             active: std::sync::atomic::AtomicUsize::new(targets),
         }
     }
@@ -134,7 +135,7 @@ impl PostHold {
             .fetch_sub(1, std::sync::atomic::Ordering::SeqCst)
             == 1
         {
-            self.permit.lock().unwrap_or_else(|e| e.into_inner()).take();
+            self.held.lock().unwrap_or_else(|e| e.into_inner()).take();
         }
     }
 }
