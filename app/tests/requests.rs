@@ -52694,10 +52694,11 @@ mod teams {
                     let small = many(&db, at, "instagram", (30, 2)).await;
                     let other = many(&db, at, "bluesky", (1, 3)).await;
                     metrics::tick(&state).await.unwrap();
-                    let asked: HashSet<String> = ["facebook", "instagram", "bluesky"]
-                        .iter()
-                        .flat_map(|n| calls(n).concat())
-                        .collect();
+                    let asked: std::collections::HashSet<String> =
+                        ["facebook", "instagram", "bluesky"]
+                            .iter()
+                            .flat_map(|n| calls(n).concat())
+                            .collect();
                     let of = |ids: &[String]| ids.iter().filter(|id| asked.contains(*id)).count();
                     assert_eq!(of(&first), 500);
                     assert_eq!(of(&small), 60, "every small account in the same round");
