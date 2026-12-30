@@ -625,6 +625,10 @@ async fn read_account(
     else {
         return Ok(());
     };
+    // Posting off: the account is not read either, as X charges for it.
+    if account.provider == "x" && !crate::http::handlers::x::x_posts(&account.meta) {
+        return claim(&app.db, &rows).await.map(|_| ());
+    }
     let Ok(token) = publish::credential(app, &account).await else {
         return claim(&app.db, &rows).await.map(|_| ());
     };

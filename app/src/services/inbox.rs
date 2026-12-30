@@ -1781,6 +1781,11 @@ async fn send_inner(
     if !images.is_empty() && !fits {
         return Ok(Err(InboxError::Invalid("images_not_supported")));
     }
+    if account.provider == "x" && !crate::http::handlers::x::x_replies(&account.meta) {
+        return Ok(Err(InboxError::Invalid(
+            crate::services::x_automation::REPLY_OFF,
+        )));
+    }
     if !fits_for(account, via, text) {
         return Ok(Err(InboxError::Invalid("too_long")));
     }

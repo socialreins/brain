@@ -922,7 +922,8 @@ async fn a_renewed_token_keeps_the_granted_scopes() {
     );
     e.sql(&format!(
         "UPDATE social_accounts SET token_expires_at = now() - interval '1 minute', \
-         meta = meta || jsonb_build_object('refresh_token', '{sealed}') WHERE id = '{}'",
+         meta = meta || jsonb_build_object('refresh_token', '{sealed}', 'x_post', false) \
+         WHERE id = '{}'",
         e.account
     ))
     .await;
@@ -941,6 +942,111 @@ async fn a_renewed_token_keeps_the_granted_scopes() {
             .unwrap()
             .unwrap();
     assert_eq!(r.try_get::<String>("", "s").unwrap(), ALL);
+    assert_eq!(meta_of(&e).await["x_post"], false);
+}
+
+async fn meta_of(e: &Env) -> Value {
+    let r =
+        e.db.query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            format!(
+                "SELECT meta FROM social_accounts WHERE id = '{}'",
+                e.account
+            ),
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    r.try_get("", "meta").unwrap()
+}
+
+#[tokio::test]
+#[serial]
+async fn posting_and_replying_are_switches_on_the_account() {
+    let e = env(ALL, false).await;
+    // An account connected before the switches does what it did.
+    let got = e.get().await;
+    assert_eq!(
+        (got["post"].clone(), got["reply"].clone()),
+        (json!(true), json!(true))
+    );
+    let res = e.put(json!({"post": false, "reply": false})).await;
+    res.assert_status_ok();
+    let got = e.get().await;
+    assert_eq!(
+        (got["post"].clone(), got["reply"].clone()),
+        (json!(false), json!(false))
+    );
+    assert_eq!(got["enabled"], false);
+    let list: Value = e
+        .req(Method::GET, "/v1/connections", json!(null))
+        .await
+        .json();
+    assert!(list.to_string().contains("\"posting_off\":true"), "{list}");
+
+    // Nothing is posted: scheduling is refused and X is not called.
+    let at = (Utc::now() + Duration::days(1)).to_rfc3339();
+    let res = e
+        .post(
+            "/v1/posts",
+            json!({"platform": "x", "body": "hi", "scheduled_at": at,
+                "social_set_id": default_set(&e).await}),
+        )
+        .await;
+    assert_eq!(res.status_code(), 422, "{}", res.text());
+    assert_eq!(res.json::<Value>()["error"], "x_posting_off");
+
+    // And nothing is answered.
+    e.put(json!({"enabled": true})).await.assert_status_ok();
+    e.tick().await;
+    let comment = e.item("30").await;
+    let res = e
+        .post(
+            &format!("/v1/inbox-items/{comment}/reply"),
+            json!({"text": "thanks!"}),
+        )
+        .await;
+    assert_eq!(res.status_code(), 422, "{}", res.text());
+    assert_eq!(res.json::<Value>()["error"], "x_reply_off");
+    let res = e
+        .post(
+            &format!("/v1/inbox-items/{comment}/x-action"),
+            json!({"action": "like"}),
+        )
+        .await;
+    assert_eq!(
+        res.json::<Value>()["error"],
+        "x_reply_off",
+        "{}",
+        res.text()
+    );
+    assert!(e.mock.seen("POST", "/2/tweets").is_empty());
+    assert!(e.mock.seen("POST", "/2/users/1/likes").is_empty());
+
+    e.put(json!({"reply": true})).await.assert_status_ok();
+    let res = e
+        .post(
+            &format!("/v1/inbox-items/{comment}/reply"),
+            json!({"text": "thanks!"}),
+        )
+        .await;
+    assert_eq!(res.status_code(), 201, "{}", res.text());
+}
+
+async fn default_set(e: &Env) -> String {
+    let sets: Value = e
+        .req(Method::GET, "/v1/social-sets", json!(null))
+        .await
+        .json();
+    let list = sets.as_array().or(sets["social_sets"].as_array()).unwrap();
+    let id = list[0]["id"].as_str().unwrap().to_owned();
+    e.sql(&format!(
+        "INSERT INTO social_account_set (social_account_id, social_set_id) VALUES ('{}', '{id}') \
+         ON CONFLICT DO NOTHING",
+        e.account
+    ))
+    .await;
+    id
 }
 
 // Automations on X: safety (pause switch, cool-down, caps, loop guard) with the mock X.

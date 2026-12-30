@@ -24457,6 +24457,10 @@
             "type": "boolean",
             "description": "The composer ticks the account for a new post. On for a new account; an owner or admin\nturns it off with `PUT /connections/{id}/default`."
           },
+          "posting_off": {
+            "type": "boolean",
+            "description": "X: publishing to the account is switched off (a newly connected one starts so). Absent\notherwise."
+          },
           "provider": {
             "type": "string",
             "description": "`bluesky`, later `facebook`, `instagram`, `threads`, `linkedin`, `x`, ..."
@@ -34612,6 +34616,8 @@
         "type": "object",
         "description": "An X account's inbox settings and state.",
         "required": [
+          "post",
+          "reply",
           "enabled",
           "read_dms",
           "poll_minutes",
@@ -34687,6 +34693,10 @@
             "format": "int32",
             "description": "Minutes between reads."
           },
+          "post": {
+            "type": "boolean",
+            "description": "Publishing to the account is on. Off for a newly connected account."
+          },
           "read_dms": {
             "type": "boolean"
           },
@@ -34697,6 +34707,10 @@
           "reconnect": {
             "type": "boolean",
             "description": "X refused the account's token: connect it again."
+          },
+          "reply": {
+            "type": "boolean",
+            "description": "Replies, likes, reposts and hiding from the account are on. Off for a new one."
           },
           "spent_usd": {
             "type": "number",
@@ -34731,11 +34745,25 @@
             "format": "int32",
             "description": "15 to 1440."
           },
+          "post": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Publish to this account."
+          },
           "read_dms": {
             "type": [
               "boolean",
               "null"
             ]
+          },
+          "reply": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Answer from this account: replies, likes, reposts and hiding."
           }
         },
         "additionalProperties": false

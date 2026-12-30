@@ -26529,8 +26529,21 @@ mod teams {
                         .unwrap()
                         .to_owned();
                     connect_with(&s, &cookie, "good").await;
+                    // A new account does nothing until it is switched on.
+                    switch_on(&db, &team_id).await;
                     let set = default_set(&db, &team_id).await.to_string();
                     (s, db, state, base, mock, cookie, team_id, set)
+                }
+
+                async fn switch_on(db: &DatabaseConnection, team_id: &str) {
+                    use app::database::ConnectionTrait;
+                    db.execute_unprepared(&format!(
+                        "UPDATE social_accounts SET meta = meta || \
+                         '{{\"x_post\": true, \"x_reply\": true}}'::jsonb \
+                         WHERE team_id = '{team_id}' AND provider = 'x'"
+                    ))
+                    .await
+                    .unwrap();
                 }
 
                 #[tokio::test]
@@ -26589,6 +26602,9 @@ mod teams {
                     );
                     let left = row.token_expires_at.unwrap().as_second() - Utc::now().timestamp();
                     assert!((7100..=7200).contains(&left), "{left}");
+                    // X charges, so nothing is switched on by connecting.
+                    assert_eq!(row.meta["x_post"], false);
+                    assert_eq!(row.meta["x_reply"], false);
 
                     // The state works once.
                     assert_eq!(
@@ -26596,7 +26612,7 @@ mod teams {
                         (None, Some("expired".into()))
                     );
                     // A reconnect keeps the one row and clears the reconnect flag.
-                    set_meta(&db, row.id, json!({"reconnect": true})).await;
+                    set_meta(&db, row.id, json!({"reconnect": true, "x_post": true})).await;
                     connect_with(&s, &cookie, "good").await;
                     let again = list(&s, &cookie).await;
                     assert_eq!(again.len(), 1);
@@ -26604,6 +26620,9 @@ mod teams {
                     let row = x_account(&db, &team_id).await;
                     assert!(row.meta.get("reconnect").is_none());
                     assert!(refresh_of(&row).starts_with("xr-"));
+                    // The switch chosen before stays, and one never chosen stays unset (on).
+                    assert_eq!(row.meta["x_post"], true);
+                    assert!(row.meta.get("x_reply").is_none());
                 }
 
                 #[tokio::test]

@@ -647,6 +647,9 @@ async fn preflight(
     if let Some(p) = media_problems(&d, &probed, app.media.max_bytes as u64).first() {
         return Ok(Some(refusal(d.platform, p)));
     }
+    if let Some(p) = x_off(a, set, &d, only).await? {
+        return Ok(Some(refusal("x", &p)));
+    }
     if let Some(p) = x_short(a, set, &d, only).await? {
         return Ok(Some(refusal("x", &p)));
     }
@@ -731,6 +734,32 @@ async fn set_accounts(
         .get()
         .await
         .map_err(db_err)
+}
+
+/// The problem when an X post goes to an account with posting switched off: a named one, or,
+/// with none named, every account of the set.
+async fn x_off(
+    a: &Actor,
+    set: Uuid,
+    d: &Draft<'_>,
+    only: Option<&[Uuid]>,
+) -> Result<Option<Problem>, DbErr> {
+    if d.platform != "x" {
+        return Ok(None);
+    }
+    let accounts = set_accounts(a, set, "x", only).await?;
+    let off = |acc: &&SocialAccount| !crate::http::handlers::x::x_posts(&acc.meta);
+    let named = only.is_some_and(|ids| !ids.is_empty());
+    if !named && !accounts.iter().all(|acc| off(&acc)) {
+        return Ok(None);
+    }
+    Ok(accounts.iter().find(off).map(|acc| Problem {
+        code: "x_posting_off".into(),
+        field: Some("account_ids".into()),
+        social_account_id: Some(acc.id),
+        detail: Some(publish::X_POSTING_OFF.into()),
+        ..Default::default()
+    }))
 }
 
 /// The problem when an X post's text, or a thread part's, is over `X_MAX_WEIGHT` and an X account
@@ -1209,6 +1238,10 @@ async fn examine(
         let only = c.input.chosen().map(<[Uuid]>::to_vec);
         if let Some(level) = level.filter(|_| !has(c, "tiktok")) {
             c.account = tiktok_offered(app, a, set, &level, only.as_deref()).await?;
+        }
+        if c.account.is_none() {
+            let d = Draft::from(&c.input);
+            c.account = x_off(a, set, &d, only.as_deref()).await?;
         }
         if c.account.is_none() && !has(c, "body") && !has(c, "thread") {
             let d = Draft::from(&c.input);

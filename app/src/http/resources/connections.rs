@@ -34,6 +34,10 @@ pub struct Connection {
     /// "reconnect to enable replies"). Absent otherwise.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub replies_denied: bool,
+    /// X: publishing to the account is switched off (a newly connected one starts so). Absent
+    /// otherwise.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub posting_off: bool,
     /// X: the account may post 25,000 weighted characters instead of 280: the user's `plan`
     /// when set, else what X reported (learned at connect, or at the next token renewal for an
     /// older account). Absent otherwise.

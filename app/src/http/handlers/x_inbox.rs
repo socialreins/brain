@@ -16,6 +16,7 @@ use uuid::Uuid;
 use crate::http::handlers::auth::{internal, Body, FromWeb};
 use crate::http::handlers::teams::InTeam;
 use crate::http::handlers::waitlist::error;
+use crate::http::handlers::x::{x_posts, x_replies};
 use crate::http::requests::x_inbox::{ActionInput, XInboxInput};
 use crate::http::resources::waitlist::Error;
 use crate::http::resources::x_inbox::{Estimate, Limits, XInbox};
@@ -39,6 +40,8 @@ fn json(account: &SocialAccount, s: &Settings, billing: bool) -> XInbox {
     let g = Granted::of(account.meta["scope"].as_str());
     let e = x_inbox::estimate(s, Utc::now());
     XInbox {
+        post: x_posts(&account.meta),
+        reply: x_replies(&account.meta),
         enabled: s.enabled,
         read_dms: s.read_dms,
         poll_minutes: s.poll_minutes,
@@ -121,7 +124,7 @@ pub async fn update(
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
     let done = async {
-        let Some(account) = account_of(t.team.id, id).await? else {
+        let Some(mut account) = account_of(t.team.id, id).await? else {
             return Ok(reply(StatusCode::NOT_FOUND, "not_found"));
         };
         let was = x_inbox::load(&app.db, id)
@@ -150,7 +153,30 @@ pub async fn update(
         if choice.enabled && !was.enabled && account.meta["reconnect"].as_bool() == Some(true) {
             return Ok(reply(StatusCode::CONFLICT, "reconnect_required"));
         }
-        x_inbox::save(&app.db, id, &choice).await?;
+        // A change of the switches alone leaves the inbox without a row, so no budget applies.
+        let reads = input.enabled.is_some()
+            || input.read_dms.is_some()
+            || input.poll_minutes.is_some()
+            || input.budget_usd.is_some();
+        if reads {
+            x_inbox::save(&app.db, id, &choice).await?;
+        }
+        let mut switched = serde_json::Map::new();
+        for (key, on) in [("x_post", input.post), ("x_reply", input.reply)] {
+            if let Some(on) = on {
+                switched.insert(key.into(), on.into());
+                account.meta[key] = on.into();
+            }
+        }
+        if !switched.is_empty() {
+            app.db
+                .execute_raw(Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "UPDATE social_accounts SET meta = meta || $2 WHERE id = $1",
+                    [id.into(), serde_json::Value::Object(switched).into()],
+                ))
+                .await?;
+        }
         let s = x_inbox::load(&app.db, id)
             .await?
             .unwrap_or_else(Settings::off);

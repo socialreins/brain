@@ -28,6 +28,10 @@ pub struct Estimate {
 /// An X account's inbox settings and state.
 #[derive(Serialize, ToSchema)]
 pub struct XInbox {
+    /// Publishing to the account is on. Off for a newly connected account.
+    pub post: bool,
+    /// Replies, likes, reposts and hiding from the account are on. Off for a new one.
+    pub reply: bool,
     /// Off until a person turns it on: nothing is read, and nothing spent, before that.
     pub enabled: bool,
     pub read_dms: bool,

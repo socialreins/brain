@@ -1420,6 +1420,9 @@ fn denied(publisher: &dyn Publisher) -> String {
     )
 }
 
+/// Why a target of an X account with posting switched off is not sent.
+pub(crate) const X_POSTING_OFF: &str = "Posting is off for this X account. Turn it on in Accounts.";
+
 /// What a publisher says when the platform refused the account's token on the main call of a
 /// publish, after flagging the account so the connections list asks for a reconnect. Side calls
 /// (cover, first comment, take down) and refused permissions (`Denied`) never flag: they only
@@ -2314,16 +2317,21 @@ async fn publish_post_in_scope(app: &AppState, id: Uuid) -> Result<(), DbErr> {
     // Once only: a retry (or a restart picking the post up) works on the targets it has, and an
     // account added to the set since gets none.
     if !post.fanned_out {
-        let accounts: Vec<Uuid> = SocialAccount::query()
+        let found = SocialAccount::query()
             .filter(SocialAccount::team_id.eq(post.team_id))
             .filter(SocialAccount::provider.eq(post.platform.as_str()))
             .filter(SocialAccount::in_set(post.social_set_id))
             .get()
             .await
-            .map_err(db_err)?
-            .into_iter()
+            .map_err(db_err)?;
+        // A post that names no account leaves out the X accounts with posting off, unless
+        // that leaves none: then each fails saying why.
+        let posting: Vec<Uuid> = found
+            .iter()
+            .filter(|a| a.provider != "x" || crate::http::handlers::x::x_posts(&a.meta))
             .map(|a| a.id)
             .collect();
+        let accounts: Vec<Uuid> = found.iter().map(|a| a.id).collect();
         // Only the accounts the post was given, when it names them. One gone since (left the
         // set, or disconnected) gets a failed target saying so, never a silent skip.
         let chosen: Option<Vec<Uuid>> = post
@@ -2332,7 +2340,8 @@ async fn publish_post_in_scope(app: &AppState, id: Uuid) -> Result<(), DbErr> {
             .and_then(|v| serde_json::from_value(v).ok());
         let mut gone = Vec::new();
         let accounts = match chosen {
-            None => accounts,
+            None if posting.is_empty() => accounts,
+            None => posting,
             Some(chosen) => {
                 for c in chosen.iter().filter(|c| !accounts.contains(c)) {
                     gone.push(
@@ -3240,6 +3249,9 @@ async fn publish_claimed(
     let Some(publisher) = publisher(app, &post.platform) else {
         return fail_target(db, id, "This platform cannot publish yet.").await;
     };
+    if account.provider == "x" && !crate::http::handlers::x::x_posts(&account.meta) {
+        return fail_target(db, id, X_POSTING_OFF).await;
+    }
     // An account already known to need a reconnect fails at once, without a call.
     if expiry::status(&account, chrono::Utc::now()) == expiry::Status::Reconnect {
         return fail_target(db, id, publisher.reconnect()).await;

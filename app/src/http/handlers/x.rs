@@ -141,12 +141,17 @@ pub async fn callback(
     let new_id = Uuid::now_v7();
     let long_posts = me.long_posts();
     let plan = kept_plan(&app, team_id, &me.id).await;
+    let switches = kept_switches(&app, team_id, &me.id).await;
     // `scope` says which inbox actions (DMs, like, hide) the person allowed.
     let mut meta = serde_json::json!({
         "refresh_token": seal(&app, &refresh),
         "long_posts": long_posts,
         "scope": token.scope,
     });
+    // A new account does nothing on X until a person switches it on, since X charges for it.
+    for (key, on) in switches {
+        meta[key] = on.into();
+    }
     // A reconnect keeps what the user chose.
     if let Some(plan) = plan {
         meta["plan"] = plan.into();
@@ -218,6 +223,49 @@ async fn kept_plan(app: &AppState, team_id: Uuid, external_id: &str) -> Option<S
     row.try_get::<Option<String>>("", "plan").ok()?
 }
 
+/// The `meta` keys of the switches a person sets on an X account: publishing to it, and
+/// answering from it (replies, likes, reposts, hiding). An account connected before they
+/// existed has neither key, which is on.
+pub(crate) const SWITCHES: [&str; 2] = ["x_post", "x_reply"];
+
+/// Whether publishing to the X account is switched on.
+pub(crate) fn x_posts(meta: &serde_json::Value) -> bool {
+    meta["x_post"].as_bool() != Some(false)
+}
+
+/// Whether answering from the X account is switched on.
+pub(crate) fn x_replies(meta: &serde_json::Value) -> bool {
+    meta["x_reply"].as_bool() != Some(false)
+}
+
+/// What a connect writes for the switches: a connected account keeps its own, a new one gets
+/// both off. A failed read leaves them off.
+async fn kept_switches(
+    app: &AppState,
+    team_id: Uuid,
+    external_id: &str,
+) -> Vec<(&'static str, bool)> {
+    let found = app
+        .db
+        .query_one_raw(stmt(
+            "SELECT meta FROM social_accounts \
+             WHERE team_id = $1 AND provider = 'x' AND external_id = $2",
+            vec![team_id.into(), external_id.into()],
+        ))
+        .await;
+    let meta: Option<serde_json::Value> = found
+        .ok()
+        .flatten()
+        .and_then(|r| r.try_get("", "meta").ok());
+    match meta {
+        Some(meta) => SWITCHES
+            .into_iter()
+            .filter_map(|k| Some((k, meta[k].as_bool()?)))
+            .collect(),
+        None => SWITCHES.into_iter().map(|k| (k, false)).collect(),
+    }
+}
+
 /// Whether an X account (its `meta`) may post long text: the user's `plan` setting (`"paid"` or
 /// `"free"`) when there is one, else what X reported (`long_posts`), else no.
 pub(crate) fn x_long_posts(meta: &serde_json::Value) -> bool {
@@ -270,6 +318,7 @@ async fn renew(app: &AppState, id: Uuid, within: Duration) -> Result<(String, bo
     };
     let known = meta.get("long_posts").cloned();
     let meta_plan = meta.get("plan").cloned();
+    let switches = SWITCHES.map(|k| (k, meta.get(k).cloned()));
     // A refresh answer may name the scopes again; else the ones saved at connect stay.
     let scope = match &refreshed {
         Ok(t) if t.scope.is_some() => t.scope.clone().map(Into::into),
@@ -287,6 +336,11 @@ async fn renew(app: &AppState, id: Uuid, within: Duration) -> Result<(String, bo
             }
             if let Some(scope) = scope {
                 meta["scope"] = scope;
+            }
+            for (key, value) in switches {
+                if let Some(value) = value {
+                    meta[key] = value;
+                }
             }
             txn.execute_raw(stmt(
                 "UPDATE social_accounts SET access_token = $2, meta = $4, \

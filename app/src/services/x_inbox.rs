@@ -948,6 +948,11 @@ pub async fn act(
     item: &InboxItem,
     action: Action,
 ) -> Result<(), InboxError> {
+    if !crate::http::handlers::x::x_replies(&account.meta) {
+        return Err(InboxError::Invalid(
+            crate::services::x_automation::REPLY_OFF,
+        ));
+    }
     let g = Granted::of(account.meta["scope"].as_str());
     let hiding = matches!(action, Action::Hide | Action::Unhide);
     if !matches!(item.kind.as_str(), "comment" | "mention") || (hiding && item.kind != "comment") {

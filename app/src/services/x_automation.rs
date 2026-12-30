@@ -36,6 +36,8 @@ const DM_MAX: usize = 10_000;
 pub const NO_CREDITS: &str = "x_no_credits";
 pub const USAGE_CAPPED: &str = "x_usage_capped";
 pub const BUDGET: &str = "x_budget";
+/// Answering is switched off on the account.
+pub const REPLY_OFF: &str = "x_reply_off";
 
 /// The longest reply an X account (its `meta`) may post: 25,000 with a paid X plan, else 280, as X
 /// counts.
@@ -167,6 +169,9 @@ pub async fn blocked(
     app: &AppState,
     account: &SocialAccount,
 ) -> Result<Option<&'static str>, DbErr> {
+    if !crate::http::handlers::x::x_replies(&account.meta) {
+        return Ok(Some(REPLY_OFF));
+    }
     if app.billing.on() && billing::balance(&app.db, account.team_id, billing::Kind::X).await? < 1 {
         return Ok(Some(NO_CREDITS));
     }

@@ -7,6 +7,10 @@ use utoipa::ToSchema;
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct XInboxInput {
+    /// Publish to this account.
+    pub post: Option<bool>,
+    /// Answer from this account: replies, likes, reposts and hiding.
+    pub reply: Option<bool>,
     pub enabled: Option<bool>,
     pub read_dms: Option<bool>,
     /// 15 to 1440.
