@@ -1455,8 +1455,9 @@ async fn run_in_scope(
 
 /// Brings forward the waiting runs of flows at a `wait_for_reply` that `item` answers: a DM
 /// from the person the run was started for, on the same account, that came after the run began
-/// and was stored after the question went out (`updated_at` is when the run parked): the second
-/// of two quick messages does not answer a question the first one brought on. They go on at once
+/// and was stored after the question's send began (`park` keeps that moment as `updated_at`): the
+/// second of two quick messages does not answer a question the first one brought on, and an answer
+/// that overtakes a slow send or a step before the wait still counts. They go on at once
 /// (`start`); a run that does not (a crash, a shutdown) is due, so a `tick` takes it up. Whether
 /// it answered any.
 async fn answers_waiting(
@@ -2080,13 +2081,15 @@ impl Flow<'_> {
         mut results: Vec<ActionResult>,
     ) -> Result<(), DbErr> {
         let db = &self.app.db;
+        // When the last question began to go out; with no send before the wait, when this began.
+        let mut asked = Instant::now();
         loop {
             let (via, template, buttons): (Via, &str, &[Button]) = match &self.steps[i] {
                 Step::Wait { minutes } => {
-                    return park(db, run, self.a, (*minutes, false), &results).await;
+                    return park(db, run, self.a, (*minutes, None), &results).await;
                 }
                 Step::WaitForReply { minutes } => {
-                    return park(db, run, self.a, (*minutes, true), &results).await;
+                    return park(db, run, self.a, (*minutes, Some(asked)), &results).await;
                 }
                 // Whatever came of it, the flow goes on.
                 step @ (Step::TagContact { .. }
@@ -2132,10 +2135,12 @@ impl Flow<'_> {
                 _ if self.steps[i].ai() => {
                     let reference = ai_reference(db, self.a.team_id, run, i).await?;
                     let (app, account, item) = (self.app, self.account, target);
-                    ai_send(
+                    let sent = ai_send(
                         app, account, item, self.a.id, kind, via, template, &reference,
                     )
-                    .await
+                    .await;
+                    asked = sent.asked.unwrap_or(asked);
+                    sent
                 }
                 None => no_page(kind),
                 Some(template) if via == Via::Public && self.account.provider == "youtube" => {
@@ -2150,6 +2155,7 @@ impl Flow<'_> {
                         Ok(images) => {
                             pictured = !images.links.is_empty();
                             let with = (buttons, &images);
+                            asked = Instant::now();
                             inbox::send_with(
                                 self.app, account, item, via, &text, &filled, from, with,
                             )
@@ -2753,15 +2759,18 @@ async fn run_list(app: &AppState, a: &Automation, run: &AutomationRun) -> Result
 
 /// Parks a run at its `wait` step: `waiting` until `minutes` from now. A run whose automation
 /// changed since the step was claimed ends instead (`cancel_waiting` came before it parked).
+/// `asked` is for a `wait_for_reply`: when its question began to go out. It is kept as the run's
+/// `updated_at`, by the database's clock, which `answers_waiting` holds an answer against.
 async fn park(
     db: &DatabaseConnection,
     run: Uuid,
     a: &Automation,
-    (minutes, for_reply): (u32, bool),
+    (minutes, asked): (u32, Option<Instant>),
     results: &[ActionResult],
 ) -> Result<(), DbErr> {
     let park = format!(
-        "UPDATE automation_runs r SET status = 'waiting', results = $3, updated_at = now(), \
+        "UPDATE automation_runs r SET status = 'waiting', results = $3, \
+         updated_at = now() - make_interval(secs => $6), \
          resume_at = now() + make_interval(mins => $2), awaiting_reply = $5, \
          reply_item_id = CASE WHEN $5 THEN NULL ELSE r.reply_item_id END WHERE r.id = $1 \
          AND r.status = 'running' AND {UNCHANGED}"
@@ -2771,7 +2780,8 @@ async fn park(
         (minutes as i32).into(),
         serde_json::json!(results).into(),
         a.steps.clone().into(),
-        for_reply.into(),
+        asked.is_some().into(),
+        asked.map_or(0.0, |at| at.elapsed().as_secs_f64()).into(),
     ];
     if db.execute_raw(sql(&park, values)).await?.rows_affected() == 1 {
         return Ok(());
@@ -3292,6 +3302,10 @@ pub struct ActionResult {
     #[serde(skip)]
     #[schema(ignore)]
     pub unavailable: bool,
+    /// An AI send: when the text was written and began to go out. Never stored or shown.
+    #[serde(skip)]
+    #[schema(ignore)]
+    pub asked: Option<Instant>,
 }
 
 fn outcome(kind: &str, sent: Result<Result<String, InboxError>, DbErr>) -> ActionResult {
@@ -4069,8 +4083,10 @@ async fn ai_send(
     if account.provider == "youtube" {
         return hold(&app.db, item, kind, &written.text).await;
     }
+    let asked = Some(Instant::now());
     let sent = inbox::send_with(app, account, item, via, &written.text, &[], from, with).await;
     ActionResult {
+        asked,
         provider: Some(written.provider),
         model: written.model,
         ..outcome(
