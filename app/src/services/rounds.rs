@@ -110,8 +110,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn nothing_is_claimed_past_the_budget_and_what_was_claimed_is_read() {
-        let (started, claims, done, _) = round(vec![3; 100], 5 * SECOND, 0).await;
-        // The second chunk at 3 s, the third at 9 s would be too late.
+        let (started, claims, done, _) = round(vec![3; 100], 7 * SECOND, 0).await;
+        // The second chunk is claimed at 6 s, a third at 12 s would be too late.
         assert_eq!((started.len(), claims), (8, 2));
         done.unwrap();
     }
