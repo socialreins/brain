@@ -400,11 +400,11 @@ async fn a_hanging_send_holds_back_its_own_chat_only() {
         sent.iter().filter(mine).cloned().collect()
     };
     // The network hangs on one person, whose two flows are both answered; the other's go on.
-    *e.mock.hang.lock().unwrap() = Some(stuck.clone());
+    e.mock.hang.lock().unwrap().push(stuck.clone());
     e.item("dm", &stuck, "yes", 0).await;
-    e.messages(5).await;
+    e.hanging(1).await;
     e.item("dm", &fine, "yes", 0).await;
-    e.messages(7).await;
+    e.messages(6).await;
     assert_eq!(to(&fine).len(), 2);
     // Nor does it hold the scheduler, and its own chat keeps its order.
     let round = automations::begin(&e.state);
@@ -412,8 +412,9 @@ async fn a_hanging_send_holds_back_its_own_chat_only() {
         .await
         .expect("a round does not wait for its runs")
         .unwrap();
-    assert_eq!(to(&stuck).len(), 1, "one message of a chat at a time");
-    *e.mock.hang.lock().unwrap() = None;
+    let hung = e.mock.hung.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(hung, 1, "one message of a chat at a time");
+    e.mock.hang.lock().unwrap().clear();
     e.messages(8).await;
     e.answers_done().await;
     assert_eq!(to(&stuck).len(), 2);

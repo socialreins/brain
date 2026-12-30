@@ -28,9 +28,9 @@ async fn a_shutdown_waits_for_the_send_and_leaves_the_queued_answer_to_the_next_
     let second = e.automation(asks("Second", "price", "second last")).await;
     let person = digits();
     let guide = e.item("comment", &person, "the guide?", 0).await;
-    *e.mock.hang.lock().unwrap() = Some("first+last".into());
+    e.mock.hang.lock().unwrap().push("first+last".into());
     e.item("dm", &person, "yes", 0).await;
-    e.messages(2).await;
+    e.hanging(1).await;
     // A second flow of the same person is answered while the first one's send hangs.
     let price = e.item("comment", &person, "the price?", 0).await;
     e.item("dm", &person, "yes", 0).await;
@@ -39,7 +39,7 @@ async fn a_shutdown_waits_for_the_send_and_leaves_the_queued_answer_to_the_next_
     let started = std::time::Instant::now();
     in_flight::drain(limit).await;
     let waited = started.elapsed();
-    *e.mock.hang.lock().unwrap() = None;
+    e.mock.hang.lock().unwrap().clear();
     in_flight::drain(std::time::Duration::from_secs(5)).await;
     let (sending, queued) = (
         e.run(&first, guide.id).await.unwrap().0,

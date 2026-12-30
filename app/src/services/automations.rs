@@ -60,10 +60,7 @@ use uuid::Uuid;
 use crate::{
     http::handlers::ai_key::key_of,
     http::handlers::pages,
-    models::{
-        chrono_of, db_err, timestamp_of, Automation, AutomationRun, InboxItem, Membership,
-        SocialAccount,
-    },
+    models::{chrono_of, db_err, Automation, AutomationRun, InboxItem, Membership, SocialAccount},
     state::AppState,
 };
 
@@ -1442,8 +1439,9 @@ async fn run_in_scope(
     // someone already answered on the network itself is answered: no automation replies to it.
     if !answers_waiting(app, account, item).await?
         && !inbox::answered_by_hand(&app.db, item.id).await?
+        && !run_matching(app, account, item).await?
     {
-        run_matching(app, account, item).await?;
+        return Ok(());
     }
     // Done to the end: the sweep leaves it alone from now on.
     app.db
@@ -1508,43 +1506,106 @@ async fn answers_waiting(
 }
 
 /// Items automations never finished (a crash, a restart, a database error) are older than this
-/// before the sweep takes them, so it never races the round that stored them.
-const SWEEP_AFTER_MINUTES: i64 = 2;
+/// before the sweep takes them. One whose send is slow, or that waits for a place, may still be
+/// worked on then: each automation runs once on it (`claim`), and the AI reply waits for the
+/// others (`answering`).
+const SWEEP_AFTER_MINUTES: i32 = 2;
 /// Older items are left alone: a reply days late does more harm than none.
-const SWEEP_WITHIN_HOURS: i64 = 24;
-const SWEEP_BATCH: u64 = 50;
+const SWEEP_WITHIN_HOURS: i32 = 24;
+const SWEEP_BATCH: i64 = 50;
+/// Accounts a sweep works on at once, each one item after another.
+const SWEEP_ACCOUNTS: usize = 4;
+/// A sweep starts no item after this long; it still waits for those it started.
+const SWEEP_BUDGET: Duration = Duration::from_secs(45);
 
-/// Runs automations again over recent items they never finished, oldest first. A run that did
-/// happen is not repeated (`claim` is unique per automation and item).
+/// Runs automations again over recent items they never finished, each account's oldest first. A
+/// run that did happen is not repeated (`claim` is unique per automation and item).
 pub async fn sweep(app: &AppState) -> Result<(), DbErr> {
     app.within(sweep_in_scope(app)).await
 }
 
 async fn sweep_in_scope(app: &AppState) -> Result<(), DbErr> {
+    let deadline = Instant::now() + SWEEP_BUDGET;
     // Ages count from when brain stored the item (`created_at`), not the platform's time, so a
-    // round still running over late items is never raced.
-    let now = chrono::Utc::now();
-    let items = InboxItem::query()
-        .filter(InboxItem::automated_at.is_null())
-        .filter(InboxItem::created_at.lt(timestamp_of(
-            now - chrono::Duration::minutes(SWEEP_AFTER_MINUTES),
-        )))
-        .filter(InboxItem::created_at.gt(timestamp_of(
-            now - chrono::Duration::hours(SWEEP_WITHIN_HOURS),
-        )))
-        .order_by(InboxItem::created_at.asc())
-        .limit(SWEEP_BATCH)
-        .get()
+    // round still running over late items is never raced. Every account's oldest item comes before
+    // any account's second, so one that left hundreds does not fill the batch.
+    let rows = app
+        .db
+        .query_all_raw(sql(
+            "SELECT id, social_account_id FROM (SELECT id, social_account_id, created_at, \
+             row_number() OVER (PARTITION BY social_account_id ORDER BY created_at, id) AS turn \
+             FROM inbox_items WHERE automated_at IS NULL \
+             AND created_at < now() - make_interval(mins => $1) \
+             AND created_at > now() - make_interval(hours => $2)) waiting \
+             ORDER BY turn, created_at LIMIT $3",
+            vec![
+                SWEEP_AFTER_MINUTES.into(),
+                SWEEP_WITHIN_HOURS.into(),
+                SWEEP_BATCH.into(),
+            ],
+        ))
+        .await?;
+    let mut accounts: Vec<(Uuid, Vec<Uuid>)> = Vec::new();
+    for r in rows {
+        let (item, account) = (r.try_get("", "id")?, r.try_get("", "social_account_id")?);
+        match accounts.iter_mut().find(|a| a.0 == account) {
+            Some(a) => a.1.push(item),
+            None => accounts.push((account, vec![item])),
+        }
+    }
+    // The fewest first: an account whose network hangs piles items up, and goes last.
+    accounts.sort_by_key(|a| a.1.len());
+    let mut running = tokio::task::JoinSet::new();
+    for (account, items) in accounts {
+        if running.len() == SWEEP_ACCOUNTS {
+            swept(running.join_next().await);
+        }
+        let app = app.clone();
+        running.spawn(crate::http::task::keep(async move {
+            sweep_account(&app, account, &items, deadline).await
+        }));
+    }
+    while let Some(done) = running.join_next().await {
+        swept(Some(done));
+    }
+    Ok(())
+}
+
+/// Says why one account's part of a sweep ended early: its items wait for the next one.
+fn swept(done: Option<Result<Result<(), DbErr>, tokio::task::JoinError>>) {
+    match done {
+        Some(Ok(Err(e))) => tracing::warn!(error = %e, "automation sweep of an account ended"),
+        Some(Err(e)) => tracing::error!(error = %e, "automation sweep of an account panicked"),
+        _ => {}
+    }
+}
+
+async fn sweep_account(
+    app: &AppState,
+    account: Uuid,
+    items: &[Uuid],
+    deadline: Instant,
+) -> Result<(), DbErr> {
+    let Some(account) = SocialAccount::find(account)
         .await
-        .map_err(db_err)?;
-    for item in items {
-        let Some(account) = SocialAccount::find(item.social_account_id)
+        .map_err(crate::models::db_err)?
+    else {
+        return Ok(());
+    };
+    for &id in items {
+        if Instant::now() >= deadline || in_flight::stopping() {
+            break;
+        }
+        // Read now: the work it waited behind may have done it since.
+        let item = InboxItem::query()
+            .filter(InboxItem::id.eq(id))
+            .filter(InboxItem::automated_at.is_null())
+            .first()
             .await
-            .map_err(crate::models::db_err)?
-        else {
+            .map_err(db_err)?;
+        let Some(item) = item else {
             continue;
         };
-        let id = item.id;
         // A Meta item is filled in first (the author's name, a Reel's post), as the webhook does.
         let ran = if matches!(account.provider.as_str(), "facebook" | "instagram") {
             crate::services::meta_inbox::enrich_and_run(app, &account, item).await
@@ -1574,19 +1635,21 @@ pub(crate) async fn live_set_ids(
     Membership::live_sets_of(db, account).await
 }
 
+/// False when another runner is still answering the item, so it is not done: that runner goes on
+/// to the AI reply itself, or the sweep does once its run is called interrupted (`recover_stuck`).
 async fn run_matching(
     app: &AppState,
     account: &SocialAccount,
     item: &InboxItem,
-) -> Result<(), DbErr> {
+) -> Result<bool, DbErr> {
     let db = &app.db;
     let Some(trigger) = trigger_of(item) else {
-        return Ok(());
+        return Ok(true);
     };
     // Comments from before the account was connected (a first read goes back 7 days) never
     // run automations.
     if chrono_of(item.received_at) < chrono_of(account.created_at) {
-        return Ok(());
+        return Ok(true);
     }
     // The automations this item is not for, or that were off when it came, say why.
     automation_misses::record_unreached(
@@ -1609,7 +1672,7 @@ async fn run_matching(
         .await
         .map_err(db_err)?;
     if autos.is_empty() {
-        return Ok(());
+        return Ok(true);
     }
     // The AI settings' automatic comment replies run after every automation of the team, so
     // they can leave alone what another one already handled.
@@ -1741,9 +1804,16 @@ async fn run_matching(
             automation_misses::record(db, (a.id, a.team_id, item.id), &["no_public_page"]).await;
             continue;
         }
-        if Some(a.id) == managed && skip_handled && handled(db, a.id, item.id).await? {
-            skip_run(db, &a, item, "handled").await?;
-            continue;
+        if Some(a.id) == managed && skip_handled {
+            // Asked before `handled`, so an answer that ends in between is seen by one of them.
+            // Whoever sends it decides about this one next, knowing how it went.
+            if answering(db, a.id, item.id).await? {
+                return Ok(false);
+            }
+            if handled(db, a.id, item.id).await? {
+                skip_run(db, &a, item, "handled").await?;
+                continue;
+            }
         }
         // Read for each automation, so a pause during the round holds the rest back.
         let held = match guard {
@@ -1755,8 +1825,9 @@ async fn run_matching(
             skip_run(db, &a, item, why).await?;
             continue;
         }
-        // Last of the conditions, as it may cost an AI call: only a message that got this far.
-        if cond.question {
+        // Last of the conditions, as it may cost an AI call: only a message that got this far, and
+        // that this automation has no run for (the sweep took it again).
+        if cond.question && !run_exists(db, &a, item).await? {
             // A cool-down or cap that already holds the run is no reason to pay for a judgment.
             if let Some(why) = limited(db, &a, item, Uuid::nil()).await? {
                 skip_run(db, &a, item, why).await?;
@@ -1844,7 +1915,7 @@ async fn run_matching(
             stopped = true;
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Whether an automation other than `managed` answered `item` (a reply or a DM sent) or held a
@@ -1857,6 +1928,24 @@ async fn handled(db: &impl ConnectionTrait, managed: Uuid, item: Uuid) -> Result
          AND x->>'type' IN ('reply_publicly', 'ai_reply_publicly', 'send_dm', 'ai_send_dm', \
          'fallback_public_reply', 'ai_draft_reply') AND x->>'status' IN ('sent', 'done')) \
          OR EXISTS (SELECT 1 FROM inbox_items WHERE id = $1 AND ai_draft IS NOT NULL) AS yes",
+        vec![item.into(), managed.into()],
+    );
+    match db.query_one_raw(stmt).await? {
+        Some(r) => r.try_get("", "yes"),
+        None => Ok(false),
+    }
+}
+
+/// Whether an automation other than `managed` is at work on `item` right now and may answer it
+/// (what `handled` counts), so nobody knows yet whether it did. A run that waits is not at work.
+async fn answering(db: &impl ConnectionTrait, managed: Uuid, item: Uuid) -> Result<bool, DbErr> {
+    let stmt = sql(
+        "SELECT EXISTS (SELECT 1 FROM automation_runs r \
+         JOIN automations a ON a.id = r.automation_id, \
+         jsonb_array_elements(COALESCE(a.steps, a.actions)) x \
+         WHERE r.inbox_item_id = $1 AND r.automation_id <> $2 AND r.status = 'running' \
+         AND x->>'type' IN ('reply_publicly', 'ai_reply_publicly', 'send_dm', 'ai_send_dm', \
+         'ai_draft_reply')) AS yes",
         vec![item.into(), managed.into()],
     );
     match db.query_one_raw(stmt).await? {

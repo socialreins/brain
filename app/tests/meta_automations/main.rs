@@ -9,6 +9,7 @@ mod dm_reactions;
 mod draft;
 #[path = "../support/entities.rs"]
 mod entities;
+mod hanging;
 mod log;
 mod meta;
 mod reactions;

@@ -27,6 +27,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 chrono-tz = "0.10"
 # PNG and WebP to JPEG for Instagram and TikTok, which take JPEG only.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+# Scales those images down: `image`'s own resize needs several times the memory and time.
+fast_image_resize = "6.2"
 # Pinned exactly: the framework is a beta and its minor versions break.
 laravel-rust = { version = "=0.7.0", default-features = false, features = ["database-postgres"] }
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "pool", "tokio1", "tokio1-rustls", "ring", "webpki-roots"] }
