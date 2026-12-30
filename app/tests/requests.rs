@@ -47090,6 +47090,126 @@ mod teams {
                         assert_eq!(b.count(), before + 1, "the third's test mail only");
                     }
 
+                    /// A started newsletter of a new team to `n` people; the owner's cookie and its id.
+                    async fn sending_to(b: &Brain, n: u64, subject: &str) -> (String, String) {
+                        let (_, owner, _) = user(&b.s, &b.db).await;
+                        let team = current(&b.s, &owner).await["id"]
+                            .as_str()
+                            .unwrap()
+                            .to_owned();
+                        sender_on(&b.s, &owner).await;
+                        for _ in 0..n {
+                            b.subscriber(&team, "confirmed").await;
+                        }
+                        let id = tested(&b.s, &owner, subject).await;
+                        // The second starts with nothing mailed in it.
+                        sql(
+                            &b.db,
+                            "DELETE FROM rate_limit_hits WHERE bucket = 'newsletter:mail'".into(),
+                        )
+                        .await;
+                        assert_eq!(start(&b.s, &owner, &id, n).await.status_code(), 200);
+                        (owner, id)
+                    }
+
+                    /// Waits until `n` mails went out while a round runs.
+                    async fn until_mailed(b: &Brain, n: usize) {
+                        for _ in 0..1000 {
+                            if b.count() >= n {
+                                return;
+                            }
+                            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                        }
+                        panic!("{n} mails never went out");
+                    }
+
+                    /// A round goes on until everybody is mailed, two instances at once included,
+                    /// but never faster than the mail provider's limit allows.
+                    #[tokio::test]
+                    #[serial]
+                    async fn a_round_mails_everybody_once_at_a_safe_pace_and_in_turns() {
+                        let b = brain().await;
+                        let (long_owner, long) = sending_to(&b, 14, "Long").await;
+                        let (short_owner, short) = sending_to(&b, 3, "Short").await;
+                        let tests = b.count();
+                        let (one, two) =
+                            tokio::join!(newsletters::tick(&b.state), newsletters::tick(&b.state));
+                        one.unwrap();
+                        two.unwrap();
+                        let seen = b.seen.lock().unwrap()[tests..].to_vec();
+                        assert_eq!(seen.len(), 17);
+                        let people: std::collections::HashSet<_> =
+                            seen.iter().map(|m| m["to"][0].to_string()).collect();
+                        assert_eq!(people.len(), 17, "nobody twice");
+                        assert!(
+                            seen[..5].iter().any(|m| m["subject"] == "Short"),
+                            "the newer one does not wait for the older"
+                        );
+                        for (owner, id, n) in [(long_owner, long, 14), (short_owner, short, 3)] {
+                            let shown = shown(&b.s, &owner, &id).await;
+                            assert_eq!(shown["status"], "sent");
+                            assert_eq!(shown["counts"], counts(n, n, 0, 0));
+                        }
+                        let busiest = "SELECT max(n) AS n FROM (SELECT (SELECT count(*) \
+                             FROM rate_limit_hits o WHERE o.bucket = h.bucket AND o.created_at \
+                             >= h.created_at AND o.created_at < h.created_at + interval '1 second') \
+                             AS n FROM rate_limit_hits h WHERE h.bucket = 'newsletter:mail') s";
+                        let busiest = Statement::from_string(DbBackend::Postgres, busiest);
+                        let busiest = b.db.query_one_raw(busiest).await.unwrap().unwrap();
+                        let busiest: i64 = busiest.try_get("", "n").unwrap();
+                        assert!(busiest <= 5, "{busiest} mails in one second");
+                    }
+
+                    /// What people do while a round runs holds from the next mail on.
+                    #[tokio::test]
+                    #[serial]
+                    async fn an_unsubscribe_a_rate_limit_and_a_shutdown_stop_a_running_round() {
+                        use app::services::in_flight;
+                        let b = brain().await;
+                        let (owner, id) = sending_to(&b, 14, "Left").await;
+                        let first = b.count() + 5;
+                        tokio::join!(b.tick(), async {
+                            until_mailed(&b, first).await;
+                            let all = "UPDATE subscribers SET unsubscribed_at = now()";
+                            sql(&b.db, all.into()).await;
+                        });
+                        let n = shown(&b.s, &owner, &id).await;
+                        assert_eq!(n["status"], "sent");
+                        assert_eq!(n["counts"]["sent"], 5, "the others were skipped: {n}");
+
+                        let (owner, id) = sending_to(&b, 14, "Limited").await;
+                        let first = b.count() + 5;
+                        tokio::join!(b.tick(), async {
+                            until_mailed(&b, first).await;
+                            b.answer.store(429, Ordering::SeqCst);
+                        });
+                        b.answer.store(200, Ordering::SeqCst);
+                        let n = shown(&b.s, &owner, &id).await;
+                        assert_eq!(n["status"], "paused");
+                        assert_eq!(n["counts"], counts(14, 5, 1, 8), "one try, no more");
+                        assert_eq!(act(&b.s, &owner, &id, "cancel").await.status_code(), 200);
+
+                        let (owner, id) = sending_to(&b, 14, "Deploy").await;
+                        let first = b.count() + 5;
+                        tokio::join!(b.tick(), async {
+                            until_mailed(&b, first).await;
+                            in_flight::stop();
+                        });
+                        b.tick().await;
+                        in_flight::reopen();
+                        assert_eq!(b.count(), first, "nothing starts after the stop");
+                        assert_eq!(
+                            shown(&b.s, &owner, &id).await["counts"],
+                            counts(14, 5, 0, 9)
+                        );
+                        b.tick().await;
+                        assert_eq!(
+                            shown(&b.s, &owner, &id).await["counts"],
+                            counts(14, 14, 0, 0)
+                        );
+                        assert_eq!(b.count(), first + 9, "the next instance mails the rest");
+                    }
+
                     #[tokio::test]
                     #[serial]
                     async fn who_left_after_the_start_gets_no_mail_and_the_cap_holds_the_rest() {
@@ -55854,6 +55974,15 @@ mod teams {
                 db.execute_raw(stmt).await.unwrap();
             }
 
+            async fn exec_all(db: &DatabaseConnection, sql: &str) {
+                db.execute_unprepared(sql).await.unwrap();
+            }
+
+            /// 120 due events of the team `$1`.
+            const QUEUE_120: &str = "INSERT INTO webhook_deliveries \
+                (id, team_id, target_id, event, payload) SELECT gen_random_uuid(), $1, \
+                gen_random_uuid(), 'post.target.published', '{}' FROM generate_series(1, 120)";
+
             #[tokio::test]
             #[serial]
             async fn a_team_with_many_events_does_not_hold_up_the_others() {
@@ -55883,6 +56012,75 @@ mod teams {
                 assert!(quiet[0].3, "sent in the first round, although newest");
                 let busy = deliveries(&db, &teams[0]).await;
                 assert!(busy.iter().any(|d| d.2 == 0), "more than one round holds");
+            }
+
+            /// A round goes on past one batch, but a receiver in trouble gets one batch's share.
+            #[tokio::test]
+            #[serial]
+            async fn a_round_sends_all_that_is_due_and_lets_a_failing_receiver_rest() {
+                let (s, db, state) = on_mock().await;
+                let hook = receiver().await;
+                exec_all(&db, "DELETE FROM webhook_deliveries").await;
+                let mut teams = Vec::new();
+                for path in ["/hook", "/fail"] {
+                    let (_, cookie, _) = user(&s, &db).await;
+                    let team = current(&s, &cookie).await["id"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                    put(&s, &cookie, &format!("{hook}{path}")).await;
+                    exec(&db, QUEUE_120, &team).await;
+                    teams.push(team);
+                }
+                HITS.lock().unwrap().clear();
+                webhooks::tick(&state).await.unwrap();
+                let well = deliveries(&db, &teams[0]).await;
+                assert!(well.iter().all(|d| d.3 && d.2 == 1), "all in one round");
+                let sick = deliveries(&db, &teams[1]).await;
+                assert_eq!(sick.iter().filter(|d| d.2 == 1).count(), 25);
+                assert_eq!(sick.iter().filter(|d| d.2 == 0).count(), 95);
+                let hits = HITS.lock().unwrap().clone();
+                let ids: std::collections::HashSet<_> = hits
+                    .iter()
+                    .map(|h| h.1["socialreins-delivery"].to_str().unwrap().to_owned())
+                    .collect();
+                assert_eq!((hits.len(), ids.len()), (145, 145), "none twice");
+            }
+
+            /// A deploy during a round: the batch on its way is finished and recorded, and the
+            /// next instance sends the rest.
+            #[tokio::test]
+            #[serial]
+            async fn a_round_cut_by_a_shutdown_sends_nothing_twice() {
+                use app::services::in_flight;
+                let (s, db, state) = on_mock().await;
+                let hook = receiver().await;
+                exec_all(&db, "DELETE FROM webhook_deliveries").await;
+                let (_, cookie, _) = user(&s, &db).await;
+                let team = current(&s, &cookie).await["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                put(&s, &cookie, &format!("{hook}/hook")).await;
+                exec(&db, QUEUE_120, &team).await;
+                HITS.lock().unwrap().clear();
+                let (round, ()) = tokio::join!(webhooks::tick(&state), async {
+                    while HITS.lock().unwrap().is_empty() {
+                        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                    }
+                    in_flight::stop();
+                });
+                let cut = HITS.lock().unwrap().len();
+                let again = webhooks::tick(&state).await;
+                in_flight::reopen();
+                round.unwrap();
+                again.unwrap();
+                assert!(cut < 120, "{cut}");
+                assert_eq!(HITS.lock().unwrap().len(), cut, "no round after the stop");
+                let done = deliveries(&db, &team).await;
+                assert_eq!(done.iter().filter(|d| d.3).count(), cut, "all recorded");
+                webhooks::tick(&state).await.unwrap();
+                assert_eq!(HITS.lock().unwrap().len(), 120);
             }
 
             #[tokio::test]
