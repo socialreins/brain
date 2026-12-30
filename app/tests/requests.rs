@@ -46401,11 +46401,12 @@ mod teams {
                             email
                         }
 
-                        /// Lets `team` start another newsletter today.
+                        /// Lets `team` start another newsletter today, in a second with no mail in it yet.
                         async fn another_day(&self, team: &str) {
                             let forget = format!(
                                 "DELETE FROM rate_limit_hits \
-                                 WHERE bucket = 'newsletter:start:team:{team}'"
+                                 WHERE bucket IN ('newsletter:start:team:{team}', \
+                                 'newsletter:mail')"
                             );
                             sql(&self.db, forget).await;
                         }
