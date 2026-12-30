@@ -1228,7 +1228,7 @@ pub fn publisher<'a>(app: &'a AppState, platform: &str) -> Option<&'a dyn Publis
     }
 }
 
-/// Due posts claimed per tick; the rest wait for the next one.
+/// Posts claimed and not ended at once in this process; the rest wait for one to end (`refill`).
 const CLAIM_BATCH: i64 = 50;
 /// Posts publishing at once (a post that only waits for its platform gives its slot back), and
 /// targets sending at once, across the process.
@@ -1238,6 +1238,10 @@ static TARGET_SLOTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaph
 /// Posts, and targets, one team publishes at once in this process, taken before the shared
 /// slots above: a team with many large videos waits for its own, and never holds all of those.
 pub const TEAM_AT_ONCE: usize = 3;
+/// Posts, and targets, of one network (`network`) publishing at once in this process, taken
+/// before the shared slots: a network that hangs keeps its own waiting and leaves two of the
+/// eight places to every other network.
+pub const NETWORK_AT_ONCE: usize = 6;
 /// How long a claimed post's hold on one of its team's places lasts, and how often the process
 /// running it renews the hold: a replica only counts a place while the lease is live, so a
 /// crashed process's places free within `LEASE_MINUTES`, and a live one keeps its places across
@@ -1248,6 +1252,9 @@ pub const LEASE_RENEW_SECONDS: u64 = 30;
 type TeamSlots = std::sync::Mutex<HashMap<Uuid, Arc<Semaphore>>>;
 static TEAM_POSTS: LazyLock<TeamSlots> = LazyLock::new(TeamSlots::default);
 static TEAM_TARGETS: LazyLock<TeamSlots> = LazyLock::new(TeamSlots::default);
+type NetworkSlots = std::sync::Mutex<HashMap<String, Arc<Semaphore>>>;
+static NETWORK_POSTS: LazyLock<NetworkSlots> = LazyLock::new(NetworkSlots::default);
+static NETWORK_TARGETS: LazyLock<NetworkSlots> = LazyLock::new(NetworkSlots::default);
 
 /// The team's semaphore in `slots`. shortcut: one small entry per team ever seen, never removed;
 /// prune idle ones if a process ever serves very many teams.
@@ -1255,6 +1262,22 @@ fn team_slot(slots: &TeamSlots, team: Uuid) -> Arc<Semaphore> {
     let mut map = slots.lock().unwrap_or_else(|e| e.into_inner());
     map.entry(team)
         .or_insert_with(|| Arc::new(Semaphore::new(TEAM_AT_ONCE)))
+        .clone()
+}
+
+/// What hangs together: Facebook and Instagram are both behind Meta's Graph API.
+fn network(platform: &str) -> &str {
+    match platform {
+        "facebook" | "instagram" => "meta",
+        other => other,
+    }
+}
+
+/// The semaphore of `platform`'s network in `slots`.
+fn network_slot(slots: &NetworkSlots, platform: &str) -> Arc<Semaphore> {
+    let mut map = slots.lock().unwrap_or_else(|e| e.into_inner());
+    map.entry(network(platform).to_owned())
+        .or_insert_with(|| Arc::new(Semaphore::new(NETWORK_AT_ONCE)))
         .clone()
 }
 
@@ -1283,6 +1306,9 @@ static STOPPED: std::sync::OnceLock<tokio::time::Instant> = std::sync::OnceLock:
 pub fn stop() {
     let _ = STOPPED.set(tokio::time::Instant::now());
     POST_SLOTS.close();
+    // A post waiting for its network is handed back at once too, not when a hanging one ends.
+    let networks = NETWORK_POSTS.lock().unwrap_or_else(|e| e.into_inner());
+    networks.values().for_each(|slots| slots.close());
 }
 
 /// `publish_post` calls in progress, a publish-now one that only waits for a slot included:
@@ -1489,8 +1515,9 @@ impl Drop for Flight {
 /// One publishing round: fail cut-off targets, claim due posts, pick up posts left `queued`,
 /// and start each as its own task, which are returned and not waited for: the lock is let go
 /// once the posts are claimed, so a slow post (a large video takes up to `STUCK_MINUTES`) never
-/// keeps the next round from claiming the posts that came due after it. Skips while another
-/// instance holds the lock.
+/// keeps the next round from claiming the posts that came due after it. While another instance
+/// holds the lock this one leaves the upkeep to it and only claims, as `refill` does: every
+/// instance wakes when a post falls due, and each takes its share of a burst.
 ///
 /// A post still goes out once. Claiming is one `UPDATE` from `scheduled` to `queued` under the
 /// lock, so one round takes a post; a round claims no more than `CLAIM_BATCH` less what this
@@ -1518,7 +1545,11 @@ pub async fn begin(app: &AppState) -> Result<Vec<tokio::task::JoinHandle<()>>, D
         None => false,
     };
     if !locked {
-        return Ok(Vec::new());
+        lock.commit().await?;
+        let runs = claim_flights(app).await?.into_iter();
+        return Ok(runs
+            .map(|flight| crate::http::task::spawn(run(app.clone(), flight, true)))
+            .collect());
     }
     // One failing step is logged and the tick goes on; per-post work never aborts it.
     if let Err(e) = recover_stuck(app).await {
@@ -1545,10 +1576,10 @@ pub async fn begin(app: &AppState) -> Result<Vec<tokio::task::JoinHandle<()>>, D
     );
     let left = ids(&app.db, stmt, "id").await?;
     // The quota is reserved per post in `publish_post`, together with marking it reserved.
-    let mut flights: Vec<(Flight, Option<Uuid>)> = claim_flights(app, None)
+    let mut flights: Vec<(Flight, bool)> = claim_flights(app)
         .await?
         .into_iter()
-        .map(|(f, team)| (f, Some(team)))
+        .map(|f| (f, true))
         .collect();
     // Never picked up as left behind while this process still runs it. Each takes its team's
     // place for the run, counted across processes like a claim (`lease_left`).
@@ -1560,7 +1591,7 @@ pub async fn begin(app: &AppState) -> Result<Vec<tokio::task::JoinHandle<()>>, D
     let left = left
         .into_iter()
         .filter(|id| in_flight(|flying| flying.insert(*id)));
-    flights.extend(left.map(|id| (Flight(id), None)));
+    flights.extend(left.map(|id| (Flight(id), false)));
     // Mail about posts that did not go out, queued by earlier rounds (`post_mail`).
     let mail = {
         let app = app.clone();
@@ -1570,7 +1601,7 @@ pub async fn begin(app: &AppState) -> Result<Vec<tokio::task::JoinHandle<()>>, D
         .chain(
             flights
                 .into_iter()
-                .map(|(flight, team)| crate::http::task::spawn(run(app.clone(), flight, team))),
+                .map(|(flight, due)| crate::http::task::spawn(run(app.clone(), flight, due))),
         )
         .collect();
     lock.commit().await?;
@@ -1581,14 +1612,14 @@ pub async fn begin(app: &AppState) -> Result<Vec<tokio::task::JoinHandle<()>>, D
 /// not ended yet, claimed again) goes back to `scheduled` for the next round, never left `queued`
 /// with nothing to run it. One claim at a time (`CLAIM_GATE`), with what is in flight read inside
 /// it, so a team's places are counted once however many posts end together.
-async fn claim_flights(app: &AppState, only: Option<Uuid>) -> Result<Vec<(Flight, Uuid)>, DbErr> {
+async fn claim_flights(app: &AppState) -> Result<Vec<Flight>, DbErr> {
     let _gate = CLAIM_GATE.lock().await;
     let running: Vec<Uuid> = in_flight(|flying| flying.iter().copied().collect());
     let room = (CLAIM_BATCH - running.len() as i64).max(0);
     let mut flights = Vec::new();
-    for (id, team) in claim(&app.db, room, app.billing.on(), only).await? {
+    for (id, _) in claim(&app.db, room, app.billing.on()).await? {
         if in_flight(|flying| flying.insert(id)) {
-            flights.push((Flight(id), team));
+            flights.push(Flight(id));
         } else if let Err(e) = unclaim(&app.db, id, None).await {
             tracing::warn!(error = %e, post = %id, "returning a claimed post failed");
         }
@@ -1599,20 +1630,20 @@ async fn claim_flights(app: &AppState, only: Option<Uuid>) -> Result<Vec<(Flight
 /// Serialises `claim_flights` in this process.
 static CLAIM_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Whether a post that `publish_post` returned from freed its team's place for the next one:
+/// Whether a post that `publish_post` returned from freed its place for the next one:
 /// not after an error, and not for a post it put back to `scheduled` (the plan ended, the daily
 /// cap, a quota error), which a refill would only claim again at once.
 fn frees_a_place(published: bool, status: &str) -> bool {
     published && status != "scheduled"
 }
 
-/// Publishes a claimed post, then fills the place it frees for its team (`refill`), so a team's
-/// throughput is its places and how long a post takes, never one claim a tick. Returns when the
-/// posts it started in turn have ended too.
+/// Publishes a claimed post, then, for one a claim took as `due` (not one left behind), fills
+/// the place it frees (`refill`), so throughput is the places and how long a post takes, never
+/// one claim a tick. Returns when the posts it started in turn have ended too.
 fn run(
     app: AppState,
     flight: Flight,
-    team: Option<Uuid>,
+    due: bool,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
     Box::pin(async move {
         let id = flight.0;
@@ -1624,7 +1655,7 @@ fn run(
             }
         };
         drop(flight);
-        if let Some(team) = team {
+        if due {
             let status = app
                 .within(Post::find(id))
                 .await
@@ -1633,25 +1664,26 @@ fn run(
                 .map(|p| p.status)
                 .unwrap_or_default();
             if frees_a_place(published, &status) {
-                refill(&app, team).await;
+                refill(&app).await;
             }
         }
     })
 }
 
-/// Claims `team`'s next due posts, as many as it has places left in this process, and runs them.
-/// A stopping process claims nothing.
-async fn refill(app: &AppState, team: Uuid) {
+/// Claims the next due posts, of any team with places left, as many as this process has room
+/// for (`claim_flights`), and runs them: posts the round had no room for never wait for the next
+/// round while places are free. A stopping process claims nothing.
+async fn refill(app: &AppState) {
     if POST_SLOTS.is_closed() {
         return;
     }
-    let claimed = claim_flights(app, Some(team)).await;
+    let claimed = claim_flights(app).await;
     let runs: Vec<_> = match claimed {
         Ok(flights) => flights
             .into_iter()
-            .map(|(flight, team)| crate::http::task::spawn(run(app.clone(), flight, Some(team))))
+            .map(|flight| crate::http::task::spawn(run(app.clone(), flight, true)))
             .collect(),
-        Err(e) => return tracing::warn!(error = %e, "a team's next posts not claimed"),
+        Err(e) => return tracing::warn!(error = %e, "the next due posts not claimed"),
     };
     for r in runs {
         let _ = r.await;
@@ -1674,7 +1706,7 @@ async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
 /// a live set, of a team under its daily publish cap (and with `billing`, on a live plan), and none `rejected`, nor `pending` while its
 /// team requires approval (a `pending` YouTube post waits whatever the team requires). Returns `(post, team)`.
 pub async fn claim_due(db: &DatabaseConnection, billing: bool) -> Result<Vec<(Uuid, Uuid)>, DbErr> {
-    claim(db, CLAIM_BATCH, billing, None).await
+    claim(db, CLAIM_BATCH, billing).await
 }
 
 /// How many of `teams`' posts a live process is running now: the places a claim must leave.
@@ -1713,27 +1745,31 @@ async fn lock_teams(db: &impl ConnectionTrait, teams: &[Uuid]) -> Result<(), DbE
 /// `claim_due` of at most `limit` posts. A claimed post with a repeat rule yields its next copy
 /// in the same transaction (`repeat::spawn`), so it does once. A team is claimed no more posts
 /// than it has places left (`TEAM_AT_ONCE` less the live leases of its posts, in this process or
-/// another), `only` that team when set: a post that could only wait for its team's places stays
+/// another): a post that could only wait for its team's places stays
 /// `scheduled`, so it counts nowhere against the batch, is not `queued` long enough to be called
 /// stuck, and no other instance mistakes it for left behind. A team's backlog never keeps
-/// another team's post from going out, and each post that ends claims the team's next one at
-/// once (`refill`), so the tick is not the team's throughput. A post still `scheduled` an hour
+/// another team's post from going out, and each post that ends claims the next ones at
+/// once (`refill`), so the tick is not the throughput. A post still `scheduled` an hour
 /// past its time is late (`draft_late`) as any other.
 async fn claim(
     db: &DatabaseConnection,
     limit: i64,
     billing: bool,
-    only: Option<Uuid>,
 ) -> Result<Vec<(Uuid, Uuid)>, DbErr> {
     let txn = db.begin().await?;
     // Every team with a post due now is locked before its live places are counted, so two
-    // processes cannot both count 2 and each claim 1 against a cap of 3.
+    // processes cannot both count 2 and each claim 1 against a cap of 3. The claim takes posts of
+    // these teams only: one whose first due post is saved meanwhile is not locked.
     let stmt = sql(
         "SELECT DISTINCT team_id FROM posts WHERE status = 'scheduled' \
-         AND scheduled_at <= now() AND ($1::uuid IS NULL OR team_id = $1) ORDER BY team_id",
-        vec![only.into()],
+         AND scheduled_at <= now() ORDER BY team_id",
+        vec![],
     );
     let teams: Vec<Uuid> = ids(&txn, stmt, "team_id").await?;
+    if teams.is_empty() {
+        txn.commit().await?;
+        return Ok(Vec::new());
+    }
     lock_teams(&txn, &teams).await?;
     let busy = live_leases(&txn, &teams).await?;
     // A CTE runs once; a LIMIT inside `IN (...)` may be re-run and claim more. The posts of one
@@ -1745,7 +1781,7 @@ async fn claim(
            SELECT d.id, d.team_id, COALESCE(d.group_id, d.id) AS gk, d.scheduled_at \
            FROM posts d \
            WHERE d.status = 'scheduled' AND d.scheduled_at <= now() \
-           AND ($8::uuid IS NULL OR d.team_id = $8) \
+           AND d.team_id = ANY($8::uuid[]) \
            AND post_lateness(d.scheduled_at) <= make_interval(mins => $4) \
            AND d.approval IS DISTINCT FROM 'rejected' \
            AND (d.approval IS DISTINCT FROM 'pending' OR (d.platform <> 'youtube' AND NOT EXISTS ( \
@@ -1782,7 +1818,7 @@ async fn claim(
             busy.keys().copied().collect::<Vec<_>>().into(),
             busy.values().copied().collect::<Vec<_>>().into(),
             (TEAM_AT_ONCE as i32).into(),
-            only.into(),
+            teams.into(),
             LEASE_MINUTES.into(),
         ],
     );
@@ -1894,6 +1930,26 @@ pub async fn note_tick(db: &DatabaseConnection) -> Result<(), DbErr> {
     .await
     .map(|_| ())
 }
+
+/// When the next publish round starts: at the next post's time or the next whole minute (most
+/// posts are due on one), whichever comes first, and never within a second, so posts seconds
+/// apart share a round. The waits are measured on the database's clock, the one `claim` judges
+/// by. Call it before `begin`: a post that falls due while the round runs is then either claimed
+/// by it or is the next round's.
+pub async fn next_round(db: &DatabaseConnection) -> Result<tokio::time::Instant, DbErr> {
+    let stmt = sql(
+        "SELECT EXTRACT(EPOCH FROM LEAST(min(scheduled_at), \
+           date_trunc('minute', now()) + interval '1 minute') - now())::float8 AS wait \
+         FROM posts WHERE status = 'scheduled' AND scheduled_at > now()",
+        vec![],
+    );
+    let wait: f64 = match db.query_one_raw(stmt).await? {
+        Some(row) => row.try_get("", "wait")?,
+        None => 60.0,
+    };
+    Ok(tokio::time::Instant::now() + Duration::from_secs_f64(wait.clamp(1.0, 60.0)))
+}
+
 /// Starts the `error` of a post `draft_late` put back. It names the due time in the set's queue
 /// zone (UTC without one, or with a zone Postgres does not know), the zone the web shows the post in.
 pub const LATE: &str = "Not posted: it was due at";
@@ -2234,11 +2290,11 @@ async fn publish_post_in_scope(app: &AppState, id: Uuid) -> Result<(), DbErr> {
     // is in flight until this returns, for `drain` (a no-op for a post a round already marked).
     let _flight = in_flight(|flying| flying.insert(id)).then(|| Flight(id));
     // The team's own slot first, so posts waiting on it never hold a shared one.
-    let team = Post::find(id)
+    let found = Post::find(id)
         .await
         .map_err(crate::models::db_err)?
-        .map(|p| p.team_id);
-    let Some(team) = team else {
+        .map(|p| (p.team_id, p.platform));
+    let Some((team, platform)) = found else {
         return Ok(());
     };
     // The post takes one of its team's places for as long as this process runs it, whoever
@@ -2251,7 +2307,15 @@ async fn publish_post_in_scope(app: &AppState, id: Uuid) -> Result<(), DbErr> {
     );
     db.execute_raw(stmt).await?;
     let _team_slot = team_slot(&TEAM_POSTS, team).acquire_owned().await;
-    let Ok(slot) = POST_SLOTS.acquire().await else {
+    // Then its network's, so posts waiting on a network that hangs hold no shared one either.
+    let network = network_slot(&NETWORK_POSTS, &platform)
+        .acquire_owned()
+        .await;
+    let slot = match network {
+        Ok(network) => POST_SLOTS.acquire().await.map(|slot| (slot, network)),
+        Err(stopping) => Err(stopping),
+    };
+    let Ok(slot) = slot else {
         release(db, id).await?;
         return hand_back_reserved(db, id).await;
     };
@@ -3187,12 +3251,16 @@ async fn publish_target_held(
     let Ok(team_slot) = team_slot(&TEAM_TARGETS, post.team_id).acquire_owned().await else {
         return Ok(());
     };
+    let network = network_slot(&NETWORK_TARGETS, &post.platform);
+    let Ok(network) = network.acquire_owned().await else {
+        return Ok(());
+    };
     let Ok(slot) = TARGET_SLOTS.clone().acquire_owned().await else {
         return Ok(());
     };
     // Handed back by `connectors::idle` while the target only waits for the platform.
     let slots = Arc::new(crate::services::connectors::Slots::new(
-        vec![team_slot, slot],
+        vec![team_slot, network, slot],
         post_hold,
     ));
     let db = &app.db;

@@ -12448,6 +12448,130 @@ mod teams {
                     assert_eq!(waiting, 60 - publish::TEAM_AT_ONCE);
                 }
 
+                /// Whether the post gets to `status` within 3 seconds.
+                async fn wait_for(s: &TestServer, cookie: &str, id: &str, status: &str) -> bool {
+                    for _ in 0..30 {
+                        if get_post(s, cookie, id).await["status"] == status {
+                            return true;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    }
+                    false
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_post_that_ends_makes_room_for_any_teams_next_post() {
+                    let (s, db, state) = on_mock().await;
+                    let mut due = Vec::new();
+                    for i in 0..3 {
+                        let (cookie, team_id, _) = owner_with_account(&s, &db).await;
+                        let set = default_set(&db, &team_id).await.to_string();
+                        let body = input(&set, &format!("room {i}"), Some(&past()));
+                        due.push((due_ago(&s, &db, &cookie, body, 10).await, cookie));
+                    }
+                    // Room for two more of the 50 a process may have claimed.
+                    let _busy: Vec<_> = (0..48)
+                        .map(|_| publish::hold(uuid::Uuid::now_v7()))
+                        .collect();
+                    // One round, and no team has a second post: each frees the next one's place.
+                    publish::tick(&state).await.unwrap();
+                    for (id, cookie) in &due {
+                        assert_eq!(get_post(&s, cookie, id).await["status"], "published");
+                    }
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_network_that_hangs_leaves_places_to_the_others() {
+                    let (s, db, state) = on_mock().await;
+                    // Nine posts of three teams, each held up 5 seconds: more than the 8 places.
+                    let mut slow = Vec::new();
+                    for _ in 0..3 {
+                        let (cookie, team_id, _) = owner_with_account(&s, &db).await;
+                        let set = default_set(&db, &team_id).await.to_string();
+                        let base = pds_of(&db, &team_id).await;
+                        for i in 0..publish::TEAM_AT_ONCE {
+                            let body = input(&set, &format!("hangs {i}"), Some(&past()));
+                            let id = due_ago(&s, &db, &cookie, body, 10).await;
+                            set_media(&db, &base, &id, &["/slow.png"]).await;
+                            slow.push((id, cookie.clone()));
+                        }
+                    }
+                    let round = publish::begin(&state).await.unwrap();
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    // Another network's post, due now. Its set has no such account, so it fails
+                    // at once, but only when it gets a place.
+                    let (cookie, team_id, _) = owner_with_account(&s, &db).await;
+                    let set = default_set(&db, &team_id).await.to_string();
+                    let other =
+                        due_ago(&s, &db, &cookie, input(&set, "other", Some(&past())), 10).await;
+                    exec(
+                        &db,
+                        format!("UPDATE posts SET platform = 'telegram' WHERE id = '{other}'"),
+                    )
+                    .await;
+                    let next = publish::begin(&state).await.unwrap();
+                    assert!(
+                        wait_for(&s, &cookie, &other, "failed").await,
+                        "the other network's post got no place"
+                    );
+                    for (id, cookie) in &slow {
+                        assert_eq!(get_post(&s, cookie, id).await["status"], "queued");
+                    }
+                    // The held up ones all go out once they can.
+                    for run in round.into_iter().chain(next) {
+                        run.await.unwrap();
+                    }
+                    for (id, cookie) in &slow {
+                        assert_eq!(get_post(&s, cookie, id).await["status"], "published");
+                    }
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn the_next_round_starts_when_the_next_post_falls_due() {
+                    let (s, db, state) = on_mock().await;
+                    let (cookie, team_id, _) = owner_with_account(&s, &db).await;
+                    let set = default_set(&db, &team_id).await.to_string();
+                    let id = id_of(&create(&s, &cookie, input(&set, "soon", Some(&past()))).await);
+                    exec(
+                        &db,
+                        format!(
+                            "UPDATE posts SET scheduled_at = now() + interval '3 seconds' \
+                             WHERE id = '{id}'"
+                        ),
+                    )
+                    .await;
+                    let mut next = publish::next_round(&db).await.unwrap();
+                    let wait = next - tokio::time::Instant::now();
+                    assert!(wait <= std::time::Duration::from_secs(3), "{wait:?}");
+                    // A whole minute may come first; the round after it is then the post's.
+                    if wait < std::time::Duration::from_millis(2900) {
+                        tokio::time::sleep_until(next).await;
+                        next = publish::next_round(&db).await.unwrap();
+                    }
+                    tokio::time::sleep_until(next).await;
+                    publish::tick(&state).await.unwrap();
+                    assert_eq!(get_post(&s, &cookie, &id).await["status"], "published");
+                    // Never in a hot loop, and never more than a minute away.
+                    exec(
+                        &db,
+                        format!(
+                            "UPDATE posts SET status = 'scheduled', \
+                             scheduled_at = now() + interval '20 milliseconds' WHERE id = '{id}'"
+                        ),
+                    )
+                    .await;
+                    let wait =
+                        publish::next_round(&db).await.unwrap() - tokio::time::Instant::now();
+                    assert!(wait > std::time::Duration::from_millis(900), "{wait:?}");
+                    exec(&db, format!("DELETE FROM posts WHERE id = '{id}'")).await;
+                    let wait =
+                        publish::next_round(&db).await.unwrap() - tokio::time::Instant::now();
+                    assert!(wait <= std::time::Duration::from_secs(60), "{wait:?}");
+                }
+
                 #[tokio::test]
                 #[serial]
                 async fn a_group_is_claimed_whole_or_not_at_all() {
