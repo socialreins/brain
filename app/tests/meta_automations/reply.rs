@@ -5,6 +5,7 @@ use app::services::automations;
 use serde_json::{json, Value};
 
 use serial_test::serial;
+use std::sync::atomic::Ordering::SeqCst;
 
 use super::support::*;
 
@@ -412,10 +413,115 @@ async fn a_hanging_send_holds_back_its_own_chat_only() {
         .await
         .expect("a round does not wait for its runs")
         .unwrap();
-    let hung = e.mock.hung.load(std::sync::atomic::Ordering::SeqCst);
+    let hung = e.mock.hung.load(SeqCst);
     assert_eq!(hung, 1, "one message of a chat at a time");
     e.mock.hang.lock().unwrap().clear();
     e.messages(8).await;
     e.answers_done().await;
     assert_eq!(to(&stuck).len(), 2);
+}
+
+/// Runs the automations over a stored answer, as its follow-up does once it gets to it.
+async fn follow_up(e: &Env, answer: &app::models::InboxItem) {
+    automations::run(&e.state, &e.account, answer)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[serial]
+async fn an_answer_that_overtakes_a_slow_question_still_answers_it() {
+    let e = env().await;
+    let a = e.automation(guide_flow(60)).await;
+    let hello = e
+        .automation(json!({"name": "Hello", "trigger": "dm_received",
+            "actions": [{"type": "send_dm", "text": "Hi, I am a bot"}]}))
+        .await;
+    let person = digits();
+    let comment = e.store_item(&person, "the guide?").await;
+    // Meta delivered the question but its answer to us is slow.
+    e.mock.hang.lock().unwrap().push("Want+the+guide".into());
+    let meanwhile = async {
+        e.hanging(1).await;
+        let answer = e.store_dm(&e.account, &person, "yes", 0).await;
+        e.mock.hang.lock().unwrap().clear();
+        answer
+    };
+    let (answer, ()) = tokio::join!(meanwhile, follow_up(&e, &comment));
+    assert_eq!(e.run(&a, comment.id).await.unwrap().0, "waiting");
+    follow_up(&e, &answer).await;
+    let sent = e.messages(2).await;
+    assert!(sent[1].contains("Here+it+is"), "{sent:?}");
+    e.answers_done().await;
+    assert_eq!(e.run(&a, comment.id).await.unwrap().0, "sent");
+    assert!(e.run(&hello, answer.id).await.is_none());
+}
+
+#[tokio::test]
+#[serial]
+async fn an_answer_that_comes_during_a_step_before_the_wait_still_answers() {
+    let e = env_with(Opts {
+        ai_key: true,
+        ..Opts::default()
+    })
+    .await;
+    let a = e
+        .automation(json!({"name": "Steps", "trigger": "comment_received",
+            "steps": [{"type": "send_dm", "text": "Want it?"},
+                      {"type": "tag_contact", "tag": "asked"},
+                      {"type": "ai_draft_reply", "prompt": "Say thanks"},
+                      {"type": "wait_for_reply", "minutes": 60},
+                      {"type": "send_dm", "text": "Here it is"}]}))
+        .await;
+    let person = digits();
+    let comment = e.store_item(&person, "the guide?").await;
+    // The answer comes after the question and its tag, while the model writes the draft.
+    e.mock.ai_hold.store(true, SeqCst);
+    let meanwhile = async {
+        e.mock.ai_started.notified().await;
+        let answer = e.store_dm(&e.account, &person, "yes", 0).await;
+        e.mock.ai_hold.store(false, SeqCst);
+        e.mock.ai_release.notify_one();
+        answer
+    };
+    let (answer, ()) = tokio::join!(meanwhile, follow_up(&e, &comment));
+    assert_eq!(e.run(&a, comment.id).await.unwrap().0, "waiting");
+    follow_up(&e, &answer).await;
+    let sent = e.messages(2).await;
+    assert!(sent[1].contains("Here+it+is"), "{sent:?}");
+}
+
+#[tokio::test]
+#[serial]
+async fn a_message_that_comes_while_the_ai_writes_the_next_question_does_not_answer_it() {
+    let e = env_with(Opts {
+        ai_key: true,
+        ..Opts::default()
+    })
+    .await;
+    *e.mock.ai_reply.lock().unwrap() = "Which colour?".into();
+    let a = e
+        .automation(json!({"name": "Two", "trigger": "comment_received",
+            "steps": [{"type": "send_dm", "text": "Size?"},
+                      {"type": "wait_for_reply", "minutes": 60},
+                      {"type": "ai_send_dm", "prompt": "Ask for the colour"},
+                      {"type": "wait_for_reply", "minutes": 60},
+                      {"type": "send_dm", "text": "Thanks"}]}))
+        .await;
+    let person = digits();
+    let comment = e.item("comment", &person, "one please", 0).await;
+    e.mock.ai_hold.store(true, SeqCst);
+    e.item("dm", &person, "medium", 0).await;
+    e.mock.ai_started.notified().await;
+    let second = e.store_dm(&e.account, &person, "please", 0).await;
+    e.mock.ai_hold.store(false, SeqCst);
+    e.mock.ai_release.notify_one();
+    e.messages(2).await;
+    e.answers_done().await;
+    follow_up(&e, &second).await;
+    tick(&e).await;
+    assert_eq!(e.run(&a, comment.id).await.unwrap().0, "waiting");
+    assert_eq!(e.mock.to("/messages").len(), 2);
+    e.item("dm", &person, "blue", 0).await;
+    assert!(e.messages(3).await[2].contains("Thanks"));
 }
