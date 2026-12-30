@@ -1162,9 +1162,7 @@ id, the same on retries) and `SocialReins-Signature: t=<unix seconds>,v1=<hex>`.
 
 A 2xx answer within 10 seconds counts as delivered; redirects are not followed and the body is
 not read. Otherwise brain tries again after 1 minute, 5 minutes, 30 minutes, 2, 6, 12 and 24
-hours, then gives up. A round every minute sends what is due, 50 deliveries at a time with the teams
-taking turns, for up to 45 seconds; a receiver that fails or takes over 2 seconds gets the rest from the
-next round on. Brain only connects to public addresses, checked when the name resolves.
+hours, then gives up. Brain only connects to public addresses, checked when the name resolves.
 `group_id` ties the posts of one `POST /v1/post-groups` call and is `null` for a single post. To verify a delivery, compute HMAC-SHA256 with
 the whole secret (`whsec_...`) as the key over `<t>.<raw body>` and compare it with `v1`;
 refuse a `t` more than 5 minutes old:

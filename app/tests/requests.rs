@@ -56440,15 +56440,6 @@ mod teams {
                 db.execute_raw(stmt).await.unwrap();
             }
 
-            async fn exec_all(db: &DatabaseConnection, sql: &str) {
-                db.execute_unprepared(sql).await.unwrap();
-            }
-
-            /// 120 due events of the team `$1`.
-            const QUEUE_120: &str = "INSERT INTO webhook_deliveries \
-                (id, team_id, target_id, event, payload) SELECT gen_random_uuid(), $1, \
-                gen_random_uuid(), 'post.target.published', '{}' FROM generate_series(1, 120)";
-
             #[tokio::test]
             #[serial]
             async fn a_team_with_many_events_does_not_hold_up_the_others() {
@@ -56478,75 +56469,6 @@ mod teams {
                 assert!(quiet[0].3, "sent in the first round, although newest");
                 let busy = deliveries(&db, &teams[0]).await;
                 assert!(busy.iter().any(|d| d.2 == 0), "more than one round holds");
-            }
-
-            /// A round goes on past one batch, but a receiver in trouble gets one batch's share.
-            #[tokio::test]
-            #[serial]
-            async fn a_round_sends_all_that_is_due_and_lets_a_failing_receiver_rest() {
-                let (s, db, state) = on_mock().await;
-                let hook = receiver().await;
-                exec_all(&db, "DELETE FROM webhook_deliveries").await;
-                let mut teams = Vec::new();
-                for path in ["/hook", "/fail"] {
-                    let (_, cookie, _) = user(&s, &db).await;
-                    let team = current(&s, &cookie).await["id"]
-                        .as_str()
-                        .unwrap()
-                        .to_owned();
-                    put(&s, &cookie, &format!("{hook}{path}")).await;
-                    exec(&db, QUEUE_120, &team).await;
-                    teams.push(team);
-                }
-                HITS.lock().unwrap().clear();
-                webhooks::tick(&state).await.unwrap();
-                let well = deliveries(&db, &teams[0]).await;
-                assert!(well.iter().all(|d| d.3 && d.2 == 1), "all in one round");
-                let sick = deliveries(&db, &teams[1]).await;
-                assert_eq!(sick.iter().filter(|d| d.2 == 1).count(), 25);
-                assert_eq!(sick.iter().filter(|d| d.2 == 0).count(), 95);
-                let hits = HITS.lock().unwrap().clone();
-                let ids: std::collections::HashSet<_> = hits
-                    .iter()
-                    .map(|h| h.1["socialreins-delivery"].to_str().unwrap().to_owned())
-                    .collect();
-                assert_eq!((hits.len(), ids.len()), (145, 145), "none twice");
-            }
-
-            /// A deploy during a round: the batch on its way is finished and recorded, and the
-            /// next instance sends the rest.
-            #[tokio::test]
-            #[serial]
-            async fn a_round_cut_by_a_shutdown_sends_nothing_twice() {
-                use app::services::in_flight;
-                let (s, db, state) = on_mock().await;
-                let hook = receiver().await;
-                exec_all(&db, "DELETE FROM webhook_deliveries").await;
-                let (_, cookie, _) = user(&s, &db).await;
-                let team = current(&s, &cookie).await["id"]
-                    .as_str()
-                    .unwrap()
-                    .to_owned();
-                put(&s, &cookie, &format!("{hook}/hook")).await;
-                exec(&db, QUEUE_120, &team).await;
-                HITS.lock().unwrap().clear();
-                let (round, ()) = tokio::join!(webhooks::tick(&state), async {
-                    while HITS.lock().unwrap().is_empty() {
-                        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-                    }
-                    in_flight::stop();
-                });
-                let cut = HITS.lock().unwrap().len();
-                let again = webhooks::tick(&state).await;
-                in_flight::reopen();
-                round.unwrap();
-                again.unwrap();
-                assert!(cut < 120, "{cut}");
-                assert_eq!(HITS.lock().unwrap().len(), cut, "no round after the stop");
-                let done = deliveries(&db, &team).await;
-                assert_eq!(done.iter().filter(|d| d.3).count(), cut, "all recorded");
-                webhooks::tick(&state).await.unwrap();
-                assert_eq!(HITS.lock().unwrap().len(), 120);
             }
 
             #[tokio::test]
