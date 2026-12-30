@@ -1360,7 +1360,7 @@ impl Media {
         url: &str,
         file: Stored,
     ) -> Stored {
-        self.swap(db, post, url, file, to_jpeg).await
+        self.swap(db, post, url, file, |b| to_jpeg(&b)).await
     }
 
     /// `file`, the stored copy of `url`, swapped for a JPEG of at most `max` bytes (`fit`).
@@ -1389,7 +1389,7 @@ impl Media {
         post: Uuid,
         url: &str,
         file: Stored,
-        convert: impl FnOnce(&[u8]) -> Option<Vec<u8>> + Send + 'static,
+        convert: impl FnOnce(Vec<u8>) -> Option<Vec<u8>> + Send + 'static,
     ) -> Stored {
         // Taken before the bytes are read, so a waiting post holds none.
         let Ok(turn) = CONVERTING.acquire().await else {
@@ -1405,7 +1405,7 @@ impl Media {
         // The turn goes with the work, which runs on even if this future is dropped.
         let work = move || {
             let _turn = turn;
-            convert(&bytes)
+            convert(bytes)
         };
         let Ok(Some(jpeg)) = tokio::task::spawn_blocking(work).await else {
             tracing::warn!(post = %post, "media image did not convert to JPEG");
@@ -1494,7 +1494,7 @@ impl Media {
             .map_err(|_| ReplyImageFail::Unreadable)?;
         let shrunk = tokio::task::spawn_blocking(move || {
             let _turn = turn;
-            fit(&bytes, max, side)
+            fit(bytes, max, side)
         })
         .await;
         match shrunk {
@@ -1558,7 +1558,7 @@ impl Media {
         let turn = CONVERTING.acquire().await.ok()?;
         let work = move || {
             let _turn = turn;
-            fit(&bytes, max, side)
+            fit(bytes, max, side)
         };
         tokio::task::spawn_blocking(work).await.ok().flatten()
     }
@@ -2038,14 +2038,19 @@ fn decode_rgb(bytes: &[u8]) -> Option<(image::RgbImage, Option<Vec<u8>>)> {
     let mut decoded = image::DynamicImage::from_decoder(decoder).ok()?;
     decoded.apply_orientation(orientation);
     let rgb = if decoded.color().has_alpha() {
-        let mut rgba = decoded.into_rgba8();
-        for p in rgba.pixels_mut() {
-            let a = u16::from(p[3]);
-            for c in &mut p.0[..3] {
-                *c = ((u16::from(*c) * a + 255 * (255 - a)) / 255) as u8;
+        // In place, four bytes a pixel to three: a second copy of a large image is 75 MB.
+        let (w, h) = (decoded.width(), decoded.height());
+        let mut raw = decoded.into_rgba8().into_raw();
+        let pixels = raw.len() / 4;
+        for i in 0..pixels {
+            let a = u16::from(raw[i * 4 + 3]);
+            for c in 0..3 {
+                raw[i * 3 + c] = ((u16::from(raw[i * 4 + c]) * a + 255 * (255 - a)) / 255) as u8;
             }
         }
-        image::DynamicImage::ImageRgba8(rgba).into_rgb8()
+        raw.truncate(pixels * 3);
+        raw.shrink_to_fit();
+        image::RgbImage::from_raw(w, h, raw)?
     } else {
         decoded.into_rgb8()
     };
@@ -2098,11 +2103,13 @@ const FIT_SCALES: usize = 6;
 /// (`FIT_QUALITIES`), then the image is scaled down, its shape kept, never up, at most
 /// `FIT_SCALES` times. It aims at 90% of `max`. `None` when it does not decode, is animated
 /// (`animated`), is over `MAX_PIXELS` or still does not fit.
-pub fn fit(bytes: &[u8], max: usize, side: u32) -> Option<Vec<u8>> {
-    if animated(bytes) {
+pub fn fit(bytes: impl AsRef<[u8]>, max: usize, side: u32) -> Option<Vec<u8>> {
+    if animated(bytes.as_ref()) {
         return None;
     }
-    let (full, icc) = decode_rgb(bytes)?;
+    let (full, icc) = decode_rgb(bytes.as_ref())?;
+    // The file can be tens of MB, and only its pixels are needed from here on.
+    drop(bytes);
     let (w, h) = full.dimensions();
     let target = max / 10 * 9;
     // The colour profile is kept unless it would take much of the room itself.
@@ -2224,6 +2231,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(to_jpeg(&bytes), None);
+    }
+
+    #[test]
+    fn every_pixel_keeps_its_own_colour_when_transparency_goes() {
+        // Each pixel its own colour, clear, half clear or opaque.
+        let of = |x: u32, y: u32| [(x * 30) as u8, (y * 60) as u8, 90, (x % 3 * 127) as u8];
+        let png = image::RgbaImage::from_fn(7, 3, |x, y| image::Rgba(of(x, y)));
+        let mut bytes = Vec::new();
+        let to = &mut std::io::Cursor::new(&mut bytes);
+        png.write_to(to, image::ImageFormat::Png).unwrap();
+        let (rgb, _) = decode_rgb(&bytes).unwrap();
+        assert_eq!(rgb.dimensions(), (7, 3));
+        for (x, y, got) in rgb.enumerate_pixels() {
+            let [r, g, b, a] = of(x, y).map(u16::from);
+            let on_white = |c: u16| ((c * a + 255 * (255 - a)) / 255) as u8;
+            assert_eq!(got.0, [r, g, b].map(on_white), "{x} {y}");
+        }
     }
 
     /// A PNG of noise, which no codec shrinks to nothing, with see-through pixels if `alpha`.
