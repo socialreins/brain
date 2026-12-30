@@ -6,7 +6,7 @@
 //! `opted_out` keeps a contact out of broadcasts (`crate::services::broadcasts`). Like the inbox,
 //! these routes take a session only.
 use crate::http::extract::State;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::database::{
     ConnectionTrait, DbBackend, DbErr, QueryResult, Statement, TransactionTrait, Value,
@@ -391,23 +391,172 @@ pub async fn tags(State(app): State<AppState>, t: InTeam) -> Response {
     }
 }
 
-/// Every contact of `team` with `handle` as a lowercased, `@`-stripped comparison, and the tags
-/// each already has.
-const MATCHES: &str =
-    "SELECT c.id, to_jsonb(COALESCE(array_agg(t.tag) FILTER (WHERE t.tag IS NOT NULL), \
-    '{}')) AS tags FROM contacts c LEFT JOIN contact_tags t ON t.contact_id = c.id \
-    WHERE c.team_id = $1 AND c.handle IS NOT NULL \
-    AND lower(btrim(c.handle, '@')) = $2 GROUP BY c.id ORDER BY c.id";
+/// Locks the contacts of team `$1` that a row of an import may be: the handle, lowercased and
+/// without its outer `@`s, is one of `$2`, or an import made the contact for that very handle.
+/// The lock keeps their tags as read until the import commits (`inbox::add_tag` takes it too).
+const LOCK_KNOWN: &str = "SELECT c.id, CASE WHEN c.platform = 'import' THEN c.external_id END \
+    AS made_for, lower(btrim(c.handle, '@')) AS matched FROM contacts c WHERE c.id IN (\
+    SELECT m.id FROM contacts m JOIN jsonb_array_elements_text($2) k(v) \
+    ON lower(btrim(m.handle, '@')) = k.v WHERE m.team_id = $1 \
+    UNION SELECT m.id FROM contacts m JOIN jsonb_array_elements_text($2) k(v) \
+    ON m.external_id = k.v WHERE m.team_id = $1 AND m.platform = 'import') \
+    ORDER BY c.id FOR NO KEY UPDATE OF c";
 
-async fn add_tags(txn: &impl ConnectionTrait, contact: Uuid, tags: &[String]) -> Result<(), DbErr> {
-    for tag in tags {
-        let sql = "INSERT INTO contact_tags (contact_id, tag) SELECT c.id, $2 FROM contacts c \
-                   WHERE c.id = $1 AND (SELECT count(*) FROM contact_tags \
-                   WHERE contact_id = $1) < $3 ON CONFLICT DO NOTHING";
-        let values = vec![contact.into(), tag.clone().into(), (MAX_TAGS as i64).into()];
-        txn.execute_raw(stmt(sql.into(), values)).await?;
+/// A contact during an import: one the team had, or one an earlier row made.
+struct Imported {
+    id: Uuid,
+    /// The external id and handle it is inserted with; `None` for a contact the team had.
+    new: Option<(String, String)>,
+    /// What the rows set; `None` leaves what is stored.
+    name: Option<String>,
+    email: Option<String>,
+    tags: HashSet<String>,
+    added: Vec<String>,
+}
+
+impl Imported {
+    fn set(&mut self, name: &Option<String>, email: &Option<String>) {
+        self.name = name.clone().or(self.name.take());
+        self.email = email.clone().or(self.email.take());
     }
-    Ok(())
+
+    /// Adds the tags it has not, in order, while there is room.
+    fn tag(&mut self, tags: &[String]) {
+        for tag in tags {
+            if self.tags.len() < MAX_TAGS && self.tags.insert(tag.clone()) {
+                self.added.push(tag.clone());
+            }
+        }
+    }
+}
+
+/// The contacts an import works on, read once and written once: a row costs no query, so the
+/// team's lock is held for a moment however many contacts it has.
+#[derive(Default)]
+struct Book {
+    contacts: Vec<Imported>,
+    /// Places in `contacts` by the handle as rows are matched to it.
+    by_handle: HashMap<String, Vec<usize>>,
+    /// Places in `contacts` of those an import made, by external id.
+    by_external: HashMap<String, usize>,
+    /// Each handle of the file as Postgres lowercases and strips it.
+    matched: HashMap<String, String>,
+}
+
+impl Book {
+    async fn read(
+        txn: &impl ConnectionTrait,
+        team: Uuid,
+        handles: &[String],
+    ) -> Result<Self, DbErr> {
+        let mut book = Self::default();
+        let keys: Vec<String> = handles.iter().map(|h| h.to_lowercase()).collect();
+        let sql =
+            "SELECT v, lower(btrim(v, '@')) AS matched FROM jsonb_array_elements_text($1) h(v)";
+        let values = vec![serde_json::json!(handles).into()];
+        for r in txn.query_all_raw(stmt(sql.into(), values)).await? {
+            let matched = r.try_get("", "matched")?;
+            book.matched.insert(r.try_get("", "v")?, matched);
+        }
+        let values = vec![team.into(), serde_json::json!(keys).into()];
+        let mut places = HashMap::new();
+        for r in txn.query_all_raw(stmt(LOCK_KNOWN.into(), values)).await? {
+            let id: Uuid = r.try_get("", "id")?;
+            let place = book.contacts.len();
+            places.insert(id, place);
+            if let Some(matched) = r.try_get::<Option<String>>("", "matched")? {
+                book.by_handle.entry(matched).or_default().push(place);
+            }
+            if let Some(external) = r.try_get::<Option<String>>("", "made_for")? {
+                book.by_external.insert(external, place);
+            }
+            book.contacts.push(Imported {
+                id,
+                new: None,
+                name: None,
+                email: None,
+                tags: HashSet::new(),
+                added: Vec::new(),
+            });
+        }
+        // Read after the lock, so none is added in between.
+        let sql = "SELECT t.contact_id, t.tag FROM jsonb_array_elements_text($1) k(v) \
+                   JOIN contact_tags t ON t.contact_id = k.v::uuid";
+        let ids: Vec<Uuid> = book.contacts.iter().map(|c| c.id).collect();
+        let values = vec![serde_json::json!(ids).into()];
+        for r in txn.query_all_raw(stmt(sql.into(), values)).await? {
+            let id: Uuid = r.try_get("", "contact_id")?;
+            if let Some(&place) = places.get(&id) {
+                book.contacts[place].tags.insert(r.try_get("", "tag")?);
+            }
+        }
+        Ok(book)
+    }
+
+    /// Adds the contact a row makes.
+    fn make(&mut self, external: String, handle: String) -> &mut Imported {
+        let place = self.contacts.len();
+        if let Some(matched) = self.matched.get(&handle) {
+            self.by_handle
+                .entry(matched.clone())
+                .or_default()
+                .push(place);
+        }
+        self.by_external.insert(external.clone(), place);
+        self.contacts.push(Imported {
+            id: Uuid::now_v7(),
+            new: Some((external, handle)),
+            name: None,
+            email: None,
+            tags: HashSet::new(),
+            added: Vec::new(),
+        });
+        &mut self.contacts[place]
+    }
+
+    async fn write(&self, txn: &impl ConnectionTrait, team: Uuid) -> Result<(), DbErr> {
+        let (mut made, mut changed, mut tags) = (Vec::new(), Vec::new(), Vec::new());
+        for c in &self.contacts {
+            if let Some((external, handle)) = &c.new {
+                made.push(serde_json::json!({"id": c.id, "external_id": external,
+                    "handle": handle, "name": c.name, "email": c.email}));
+            } else if c.name.is_some() || c.email.is_some() {
+                changed.push(serde_json::json!({"id": c.id, "name": c.name, "email": c.email}));
+            }
+            tags.extend(
+                c.added
+                    .iter()
+                    .map(|t| serde_json::json!({"id": c.id, "tag": t})),
+            );
+        }
+        // Inserted in the file's order, which their numbers follow. A row's contact has no
+        // network: `platform` says where it came from.
+        let make = "INSERT INTO contacts (id, team_id, platform, external_id, handle, \
+                    display_name, email, first_seen_at, last_seen_at) \
+                    SELECT (r.v->>'id')::uuid, $2::uuid, 'import', r.v->>'external_id', \
+                    r.v->>'handle', r.v->>'name', r.v->>'email', now(), now() \
+                    FROM jsonb_array_elements($1) WITH ORDINALITY r(v, n) ORDER BY r.n";
+        let change = "UPDATE contacts c SET \
+                      display_name = COALESCE(r.v->>'name', c.display_name), \
+                      email = COALESCE(r.v->>'email', c.email) \
+                      FROM jsonb_array_elements($1) r(v) \
+                      WHERE c.id = (r.v->>'id')::uuid AND c.team_id = $2";
+        let tag = "INSERT INTO contact_tags (contact_id, tag) \
+                   SELECT (r.v->>'id')::uuid, r.v->>'tag' FROM jsonb_array_elements($1) r(v) \
+                   ON CONFLICT DO NOTHING";
+        for (sql, rows, of_team) in [
+            (make, made, true),
+            (change, changed, true),
+            (tag, tags, false),
+        ] {
+            if !rows.is_empty() {
+                let mut values: Vec<Value> = vec![serde_json::Value::Array(rows).into()];
+                values.extend(of_team.then(|| Value::from(team)));
+                txn.execute_raw(stmt(sql.into(), values)).await?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Imports a team's spreadsheet: one contact per row, matched on handle in any case, the
@@ -420,8 +569,9 @@ async fn import_rows(
     let limits = billing::limits_of(app.billing.on(), &app.db, team).await?;
     let txn = app.db.begin().await?;
     // One import at a time per team, so a plan's contact cap cannot be passed by two at once.
+    // `NO KEY`: rows that point at the team (a post, an upload) are written meanwhile.
     let lock = stmt(
-        "SELECT 1 FROM teams WHERE id = $1 FOR UPDATE".into(),
+        "SELECT 1 FROM teams WHERE id = $1 FOR NO KEY UPDATE".into(),
         vec![team.into()],
     );
     txn.query_one_raw(lock).await?;
@@ -443,6 +593,11 @@ async fn import_rows(
         skipped: 0,
         invalid: Vec::new(),
     };
+    let handles: Vec<String> = rows
+        .iter()
+        .filter_map(|r| import_handle(&r.handle))
+        .collect();
+    let mut book = Book::read(&txn, team, &handles).await?;
     let mut seen: HashSet<String> = HashSet::new();
     for (n, row) in rows.into_iter().enumerate() {
         let number = n + 1;
@@ -487,76 +642,44 @@ async fn import_rows(
             .map(str::trim)
             .filter(|e| !e.is_empty())
             .map(str::to_owned);
-        let matches = txn
-            .query_all_raw(stmt(MATCHES.into(), vec![team.into(), key.clone().into()]))
-            .await?;
+        let matches = book.by_handle.get(&key).cloned().unwrap_or_default();
         if matches.is_empty() {
             if limits.contacts.is_some_and(|max| contacts >= max) {
                 return Ok(Err(plan_limit(Limit::Contacts)));
             }
-            // A row's contact has no network: `platform` says where it came from.
-            let sql = "INSERT INTO contacts AS k (id, team_id, platform, external_id, handle, \
-                       display_name, email, first_seen_at, last_seen_at) \
-                       VALUES ($1, $2, 'import', $3, $4, $5, $6, now(), now()) \
-                       ON CONFLICT (team_id, platform, external_id) DO UPDATE SET \
-                       display_name = COALESCE(EXCLUDED.display_name, k.display_name), \
-                       email = COALESCE(EXCLUDED.email, k.email) \
-                       RETURNING k.id, (xmax = 0) AS inserted";
-            let values = vec![
-                Uuid::now_v7().into(),
-                team.into(),
-                key.into(),
-                handle.into(),
-                name.into(),
-                email.into(),
-            ];
-            let made = txn
-                .query_one_raw(stmt(sql.into(), values))
-                .await?
-                .ok_or_else(|| DbErr::RecordNotFound("contact import insert".into()))?;
-            if made.try_get::<bool>("", "inserted")? {
-                summary.created += 1;
-                contacts += 1;
-            } else {
-                summary.updated += 1;
-            }
-            add_tags(&txn, made.try_get("", "id")?, &tags).await?;
-        } else {
-            let mut got: Vec<(Uuid, Vec<String>)> = Vec::new();
-            for found in &matches {
-                let existing: Vec<String> = found.try_get("", "tags")?;
-                let union = existing
-                    .iter()
-                    .chain(tags.iter())
-                    .cloned()
-                    .collect::<HashSet<String>>();
-                if union.len() > MAX_TAGS {
-                    break;
+            let contact = match book.by_external.get(&key) {
+                // An import made it, for a handle that is not matched as it is written (`@@ada`).
+                Some(&place) => {
+                    summary.updated += 1;
+                    &mut book.contacts[place]
                 }
-                got.push((found.try_get("", "id")?, existing));
-            }
-            if got.len() != matches.len() {
+                None => {
+                    summary.created += 1;
+                    contacts += 1;
+                    book.make(key, handle)
+                }
+            };
+            contact.set(&name, &email);
+            contact.tag(&tags);
+        } else {
+            let fits = |c: &Imported| {
+                c.tags.len() + tags.iter().filter(|t| !c.tags.contains(*t)).count() <= MAX_TAGS
+            };
+            if !matches.iter().all(|&place| fits(&book.contacts[place])) {
                 summary.invalid.push(InvalidRow {
                     row: number,
                     reason: "too_many_tags".to_owned(),
                 });
                 continue;
             }
-            for (id, existing) in got {
-                let sql = "UPDATE contacts SET display_name = COALESCE($2, display_name), \
-                           email = COALESCE($3, email) WHERE id = $1";
-                let values = vec![id.into(), name.clone().into(), email.clone().into()];
-                txn.execute_raw(stmt(sql.into(), values)).await?;
-                let missing: Vec<String> = tags
-                    .iter()
-                    .filter(|t| !existing.contains(t))
-                    .cloned()
-                    .collect();
-                add_tags(&txn, id, &missing).await?;
+            for place in matches {
+                book.contacts[place].set(&name, &email);
+                book.contacts[place].tag(&tags);
             }
             summary.updated += 1;
         }
     }
+    book.write(&txn, team).await?;
     txn.commit().await?;
     Ok(Ok(summary))
 }

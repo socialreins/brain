@@ -197,6 +197,12 @@ async fn the_same_account_goes_back_to_its_sets_and_inboxes() {
 #[tokio::test]
 #[serial]
 async fn a_flow_that_was_waiting_comes_back_ended() {
+    a_waiting_flow_ends(false).await;
+    a_waiting_flow_ends(true).await;
+}
+
+/// `before`: from an archive in the form of `as_before`.
+async fn a_waiting_flow_ends(before: bool) {
     let e = env().await;
     let a = e
         .automation(json!({"name": "Guide", "trigger": "comment_received",
@@ -217,6 +223,9 @@ async fn a_flow_that_was_waiting_comes_back_ended() {
     .await;
     assert_eq!(e.mock.to("/comments").len(), 2);
     disconnect(&e).await;
+    if before {
+        as_before(&e).await;
+    }
     reconnect(&e, &e.account.external_id).await;
 
     for item in [waiting.id, taken_up.id] {
@@ -349,4 +358,149 @@ async fn an_older_archive_still_says_which_id_the_account_had() {
     let again = reconnect(&e, &e.account.external_id).await;
     assert_eq!(items(&e, again.id).await, 1);
     assert!(limited_to(&e, &a, again.id).await);
+}
+
+/// Turns the team's archives into the form from before each row was kept on its own: one JSON
+/// of all rows per table, under the table's bare name.
+async fn as_before(e: &Env) {
+    e.sql(&format!(
+        "WITH gone AS (DELETE FROM account_archive_rows r USING account_archives a \
+           WHERE a.id = r.archive_id AND a.team_id = '{}' RETURNING r.*) \
+         INSERT INTO account_archive_rows (archive_id, tbl, rows) \
+         SELECT archive_id, split_part(tbl, '/', 1), jsonb_agg(x) \
+         FROM gone, jsonb_array_elements(rows) x GROUP BY 1, 2",
+        e.team
+    ))
+    .await;
+}
+
+/// The team's history as one hash, without the account it is on.
+async fn history(e: &Env) -> i64 {
+    let team = e.team;
+    let parts: Vec<String> = [
+        "contacts",
+        "inbox_items",
+        "inbox_replies",
+        "inbox_notices",
+        "inbox_reactions",
+        "ai_reply_examples",
+        "ai_reply_suggestion_sets",
+        "automation_runs",
+    ]
+    .iter()
+    .map(|t| {
+        let rule = if *t == "inbox_replies" {
+            format!("inbox_item_id IN (SELECT id FROM inbox_items WHERE team_id = '{team}')")
+        } else {
+            format!("team_id = '{team}'")
+        };
+        format!("SELECT '{t}' || (to_jsonb(x) - 'social_account_id')::text AS r FROM {t} x WHERE {rule}")
+    })
+    .collect();
+    e.count(&format!(
+        "SELECT hashtextextended(string_agg(r, ',' ORDER BY r), 0) AS n FROM ({}) h",
+        parts.join(" UNION ALL ")
+    ))
+    .await
+}
+
+/// 250 items with replies and reactions come back exactly as they were, from an archive in
+/// today's form and from one in the form before it.
+#[tokio::test]
+#[serial]
+async fn every_row_comes_back_as_it_was_from_either_form() {
+    for before in [false, true] {
+        let e = env().await;
+        let a = e.automation(thanks()).await;
+        let one = e.store_item(&digits(), "Love \u{1f44d} \"it\"").await;
+        assert_eq!(e.run(&a, one.id).await, None);
+        e.sql(&format!(
+            "INSERT INTO inbox_items SELECT r.* FROM inbox_items i, generate_series(1, 249) g, \
+               jsonb_populate_record(i, jsonb_build_object('id', gen_random_uuid(), \
+                 'number', (random() * 9e15)::bigint, 'remote_id', i.remote_id || '_' || g, \
+                 'text', repeat('long ', g))) r WHERE i.id = '{id}'; \
+             INSERT INTO inbox_replies (id, inbox_item_id, kind, text) \
+               SELECT gen_random_uuid(), id, 'public', 'Thanks' FROM inbox_items WHERE team_id = '{team}'; \
+             INSERT INTO inbox_reactions (id, team_id, inbox_reply_id, platform, author_id, emoji, \
+               reacted_at) SELECT gen_random_uuid(), '{team}', r.id, 'facebook', 'fan', 'x', now() \
+               FROM inbox_replies r JOIN inbox_items i ON i.id = r.inbox_item_id \
+               WHERE i.team_id = '{team}'; \
+             INSERT INTO automation_runs (id, automation_id, team_id, inbox_item_id, status) \
+               SELECT gen_random_uuid(), '{a}', '{team}', id, 'sent' FROM inbox_items \
+               WHERE team_id = '{team}'",
+            id = one.id,
+            team = e.team
+        ))
+        .await;
+        let was = history(&e).await;
+        disconnect(&e).await;
+        if before {
+            as_before(&e).await;
+        }
+        let again = reconnect(&e, &e.account.external_id).await;
+        assert_eq!(items(&e, again.id).await, 250);
+        assert_eq!(history(&e).await, was, "the form before: {before}");
+        assert!(limited_to(&e, &a, again.id).await);
+    }
+}
+
+/// No JSON value grows with the account: one of a whole table took Postgres's memory with it.
+#[tokio::test]
+#[serial]
+async fn each_kept_row_is_on_its_own() {
+    let e = env().await;
+    for _ in 0..3 {
+        e.store_item(&digits(), "hello").await;
+    }
+    disconnect(&e).await;
+    let rows = "FROM account_archive_rows r JOIN account_archives a ON a.id = r.archive_id";
+    let team = e.team;
+    let most = format!(
+        "SELECT max(jsonb_array_length(rows))::bigint AS n {rows} WHERE a.team_id = '{team}'"
+    );
+    assert_eq!(e.count(&most).await, 1);
+    let kept = format!(
+        "SELECT count(*) AS n {rows} WHERE a.team_id = '{team}' AND r.tbl LIKE 'inbox_items%'"
+    );
+    assert_eq!(e.count(&kept).await, 3);
+}
+
+/// A disconnect that fails after the history was kept leaves the account, its items and no
+/// archive; one that only cannot keep the history goes through, with no half of it kept.
+#[tokio::test]
+#[serial]
+async fn a_failure_half_way_leaves_no_half() {
+    let e = env().await;
+    e.store_item(&digits(), "hello").await;
+    let id = e.account.id;
+    let archives = format!(
+        "SELECT count(*) AS n FROM account_archives WHERE team_id = '{}'",
+        e.team
+    );
+    e.sql(
+        "CREATE FUNCTION test_refuses() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$",
+    )
+    .await;
+    e.sql(&format!(
+        "CREATE TRIGGER test_refuses BEFORE DELETE ON social_accounts FOR EACH ROW \
+         WHEN (OLD.id = '{id}') EXECUTE FUNCTION test_refuses()"
+    ))
+    .await;
+    let res = e.delete(&format!("/v1/connections/{id}")).await;
+    let left = (items(&e, id).await, e.count(&archives).await);
+    e.sql(&format!(
+        "DROP TRIGGER test_refuses ON social_accounts; \
+         CREATE TRIGGER test_refuses BEFORE INSERT ON account_archive_rows FOR EACH ROW \
+         WHEN (NEW.archive_id = '{id}' AND NEW.tbl LIKE 'inbox_items%') \
+         EXECUTE FUNCTION test_refuses()"
+    ))
+    .await;
+    let second = e.delete(&format!("/v1/connections/{id}")).await;
+    e.sql("DROP FUNCTION test_refuses CASCADE").await;
+    assert_eq!(res.status_code(), 500);
+    assert_eq!(left, (1, 0));
+    assert_eq!(second.status_code(), 204);
+    assert_eq!(items(&e, id).await, 0);
+    assert_eq!(e.count(&archives).await, 0);
 }

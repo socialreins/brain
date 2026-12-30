@@ -239,6 +239,71 @@ async fn a_chat_facebook_made_from_a_comment_takes_no_reaction() {
     assert_eq!(shown(other.id).await["can_react"], true);
 }
 
+/// A page of items holds many people and accounts: each is judged by its own chat, and only the
+/// copy of a comment beside a notice is taken for one.
+#[tokio::test]
+#[serial]
+async fn each_person_and_account_of_a_page_is_judged_by_its_own_chat() {
+    let mut e = env().await;
+    let page = e.account.clone();
+    let other = new_account(&e.state, &e.db, e.team, "facebook", &digits()).await;
+    let said = "is this still for sale";
+    let (ada, bob, cyd, dan) = (digits(), digits(), digits(), digits());
+
+    // Ada: a notice, the copy of the comment, and a real message.
+    let comment = e.store_item(&ada, said).await;
+    let notice = e.store_dm(&page, &ada, NOTICE, 3).await;
+    let copy = e.store_dm(&page, &ada, said, 2).await;
+    let wrote = e.store_dm(&page, &ada, "thanks", 1).await;
+    // The same person and words on another Page, where there is no notice.
+    let elsewhere = e.store_dm(&other, &ada, said, 1).await;
+    // Bob: a notice, but no comment with those words.
+    let bobs_notice = e.store_dm(&page, &bob, NOTICE, 2).await;
+    let bobs = e.store_dm(&page, &bob, said, 1).await;
+    // Cyd: a comment with the same words, but no notice.
+    e.store_item(&cyd, said).await;
+    let cyds = e.store_dm(&page, &cyd, said, 1).await;
+    // Dan: a notice, and the words of his comment more than a day away from it.
+    e.store_item(&dan, said).await;
+    let dans_notice = e.store_dm(&page, &dan, NOTICE, 2).await;
+    let dans = e.store_dm(&page, &dan, said, 2 * 24 * 60).await;
+    // Instagram makes no such chat.
+    e.instagram().await;
+    let insta = e.store_dm(&e.account, &ada, NOTICE, 1).await;
+
+    let blocked = app::services::meta_inbox::comment_chat(
+        &e.db,
+        &[
+            comment.clone(),
+            notice.clone(),
+            copy.clone(),
+            wrote,
+            elsewhere,
+            bobs_notice.clone(),
+            bobs,
+            cyds,
+            dans_notice.clone(),
+            dans,
+            insta.clone(),
+        ],
+    )
+    .await
+    .unwrap();
+    let want = [notice.id, copy.id, bobs_notice.id, dans_notice.id];
+    assert_eq!(blocked, want.into_iter().collect());
+
+    // The notice counts when it is not among the items asked about.
+    let alone = app::services::meta_inbox::comment_chat(&e.db, std::slice::from_ref(&copy))
+        .await
+        .unwrap();
+    assert_eq!(alone, [copy.id].into_iter().collect());
+    // Nothing to ask about.
+    let none = app::services::meta_inbox::comment_chat(&e.db, &[comment, insta])
+        .await
+        .unwrap();
+    assert!(none.is_empty());
+}
+
 /// If Meta still says "not available" to a reaction, the person is told what it means for a
 /// reaction, not that a message cannot be delivered.
 #[tokio::test]

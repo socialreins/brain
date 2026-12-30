@@ -34151,6 +34151,236 @@ mod teams {
                         assert_eq!(res.status_code(), 404);
                     }
 
+                    /// The team's contacts in the order they were numbered:
+                    /// `platform|handle|name|email|tags`, `-` for what one has not.
+                    async fn kept(db: &DatabaseConnection, team: &str) -> Vec<String> {
+                        use app::database::{ConnectionTrait, DbBackend, Statement};
+                        let sql = format!(
+                            "SELECT concat_ws('|', c.platform, COALESCE(c.handle, '-'), \
+                             COALESCE(c.display_name, '-'), COALESCE(c.email, '-'), \
+                             COALESCE((SELECT string_agg(t.tag, ',' ORDER BY t.tag) \
+                             FROM contact_tags t WHERE t.contact_id = c.id), '-')) AS v \
+                             FROM contacts c WHERE c.team_id = '{team}' ORDER BY c.number"
+                        );
+                        let rows = db
+                            .query_all_raw(Statement::from_string(DbBackend::Postgres, sql))
+                            .await
+                            .unwrap();
+                        rows.iter().map(|r| r.try_get("", "v").unwrap()).collect()
+                    }
+
+                    /// A contact of `team` with `tags` tags named `old0`, `old1` and so on.
+                    async fn known(
+                        db: &DatabaseConnection,
+                        team: &str,
+                        platform: &str,
+                        handle: &str,
+                        tags: usize,
+                    ) {
+                        let id = uuid::Uuid::now_v7();
+                        exec(
+                            db,
+                            &format!(
+                                "INSERT INTO contacts (id, team_id, platform, external_id, handle, \
+                                 display_name, first_seen_at, last_seen_at) VALUES ('{id}', \
+                                 '{team}', '{platform}', '{id}', {handle}, 'Old', now(), now()); \
+                                 INSERT INTO contact_tags (contact_id, tag) \
+                                 SELECT '{id}', 'old' || n FROM generate_series(1, {tags}) n"
+                            ),
+                        )
+                        .await;
+                    }
+
+                    async fn imported(s: &TestServer, cookie: &str, rows: Value) -> Value {
+                        let res = req(s, Method::POST, "/v1/contacts/import", cookie)
+                            .json(&json!({"rows": rows}))
+                            .await;
+                        assert_eq!(res.status_code(), 200, "{}", res.text());
+                        res.json()
+                    }
+
+                    fn tags(prefix: &str, n: usize) -> Vec<String> {
+                        (1..=n).map(|n| format!("{prefix}{n}")).collect()
+                    }
+
+                    #[tokio::test]
+                    #[serial]
+                    async fn a_csv_import_updates_every_contact_with_the_handle_and_no_other() {
+                        let (s, db) = server().await;
+                        let (_, cookie, _) = user(&s, &db).await;
+                        let team = current(&s, &cookie).await["id"]
+                            .as_str()
+                            .unwrap()
+                            .to_owned();
+                        let (_, stranger, _) = user(&s, &db).await;
+                        let other = current(&s, &stranger).await["id"]
+                            .as_str()
+                            .unwrap()
+                            .to_owned();
+                        known(&db, &team, "bluesky", "'@Ada'", 0).await;
+                        known(&db, &team, "facebook", "'ADA@'", 1).await;
+                        known(&db, &team, "x", "'adam'", 0).await;
+                        known(&db, &team, "x", "NULL", 0).await;
+                        known(&db, &other, "bluesky", "'ada'", 0).await;
+                        let got = imported(
+                            &s,
+                            &cookie,
+                            json!([
+                                {"handle": " @aDa ", "display_name": " Ada L ", "email": " a@x.io ",
+                                 "tags": ["OLD1", "vip", "Vip"]},
+                                {"handle": "zoe", "display_name": " ", "email": ""},
+                                {"handle": "Bob", "email": "bob@x.io", "tags": ["b", "a"]}
+                            ]),
+                        )
+                        .await;
+                        assert_eq!(
+                            got,
+                            json!({"created":2,"updated":1,"skipped":0,"invalid":[]}),
+                            "one row is one update, however many contacts have the handle"
+                        );
+                        assert_eq!(
+                            kept(&db, &team).await,
+                            [
+                                "bluesky|@Ada|Ada L|a@x.io|old1,vip",
+                                "facebook|ADA@|Ada L|a@x.io|old1,vip",
+                                "x|adam|Old|-|-",
+                                "x|-|Old|-|-",
+                                "import|zoe|-|-|-",
+                                "import|Bob|-|bob@x.io|a,b",
+                            ],
+                            "new ones are numbered in the file's order"
+                        );
+                        assert_eq!(kept(&db, &other).await, ["bluesky|ada|Old|-|-"]);
+
+                        // A row that says nothing takes nothing away.
+                        let got = imported(&s, &cookie, json!([{"handle": "ada"}])).await;
+                        assert_eq!(got["updated"], 1);
+                        assert_eq!(
+                            kept(&db, &team).await[0],
+                            "bluesky|@Ada|Ada L|a@x.io|old1,vip"
+                        );
+                    }
+
+                    #[tokio::test]
+                    #[serial]
+                    async fn a_csv_import_refuses_a_row_whose_tags_do_not_fit_a_contact() {
+                        let (s, db) = server().await;
+                        let (_, cookie, _) = user(&s, &db).await;
+                        let team = current(&s, &cookie).await["id"]
+                            .as_str()
+                            .unwrap()
+                            .to_owned();
+                        known(&db, &team, "x", "'full'", 19).await;
+                        known(&db, &team, "x", "'both'", 0).await;
+                        known(&db, &team, "bluesky", "'both'", 20).await;
+                        known(&db, &team, "x", "'fits'", 19).await;
+                        let got = imported(
+                            &s,
+                            &cookie,
+                            json!([
+                                {"handle": "full", "display_name": "New", "tags": ["a", "b"]},
+                                {"handle": "both", "display_name": "New", "tags": ["a"]},
+                                {"handle": "fits", "display_name": "New", "tags": ["old3", "a"]},
+                                {"handle": "own", "tags": tags("t", 21)},
+                                {"handle": "a b"},
+                                {"handle": "FULL", "display_name": "Later"},
+                                {"handle": "twenty", "tags": tags("t", 20)}
+                            ]),
+                        )
+                        .await;
+                        assert_eq!(
+                            got,
+                            json!({"created":1,"updated":1,"skipped":1,"invalid":[
+                                {"row":1,"reason":"too_many_tags"},
+                                {"row":2,"reason":"too_many_tags"},
+                                {"row":4,"reason":"too_many_tags"},
+                                {"row":5,"reason":"invalid_handle"}
+                            ]}),
+                            "a refused row still counts as the handle's first"
+                        );
+                        let all = kept(&db, &team).await;
+                        let start = |n: usize, what: &str| {
+                            assert!(all[n].starts_with(what), "{}", all[n]);
+                        };
+                        start(0, "x|full|Old|-|old1,");
+                        assert!(!all[0].contains("|a,"), "{}", all[0]);
+                        assert_eq!(all[1], "x|both|Old|-|-");
+                        start(2, "bluesky|both|Old|-|old1,");
+                        start(3, "x|fits|New|-|a,old1,");
+                        start(4, "import|twenty|-|-|t1,");
+                        assert_eq!(all.len(), 5);
+                    }
+
+                    /// A handle loses one leading `@` when it is read and every outer one when it is
+                    /// matched, so `@@ada` makes a contact that a later `ada` finds.
+                    #[tokio::test]
+                    #[serial]
+                    async fn a_csv_import_matches_a_contact_an_earlier_row_of_the_file_made() {
+                        let (s, db) = server().await;
+                        let (_, cookie, _) = user(&s, &db).await;
+                        let team = current(&s, &cookie).await["id"]
+                            .as_str()
+                            .unwrap()
+                            .to_owned();
+                        let got = imported(
+                            &s,
+                            &cookie,
+                            json!([
+                                {"handle": "@@Ada", "display_name": "First", "email": "a@x.io",
+                                 "tags": tags("a", 12)},
+                                {"handle": "ada", "display_name": "Second", "tags": ["a1", "b1"]},
+                                {"handle": "@@Bob", "display_name": "First", "tags": tags("a", 12)},
+                                {"handle": "bob", "display_name": "Second", "tags": tags("b", 9)}
+                            ]),
+                        )
+                        .await;
+                        assert_eq!(
+                            got,
+                            json!({"created":2,"updated":1,"skipped":0,"invalid":[
+                                {"row":4,"reason":"too_many_tags"}
+                            ]})
+                        );
+                        let twelve = "a1,a10,a11,a12,a2,a3,a4,a5,a6,a7,a8,a9";
+                        assert_eq!(
+                            kept(&db, &team).await,
+                            [
+                                format!("import|@Ada|Second|a@x.io|{twelve},b1"),
+                                format!("import|@Bob|First|-|{twelve}"),
+                            ]
+                        );
+
+                        // `@@ada` again finds no handle, but the contact it made: that one is
+                        // updated, and takes the tags that still fit, in order. `ada` after it
+                        // meets the contact full.
+                        let got = imported(
+                            &s,
+                            &cookie,
+                            json!([
+                                {"handle": "@@ADA", "display_name": "Third",
+                                 "tags": ["a1", "c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9"]},
+                                {"handle": "ada", "display_name": "Fourth", "tags": ["d"]},
+                                {"handle": "bob", "display_name": "Fifth", "email": "b@x.io"},
+                                {"handle": "@@bob", "display_name": "Sixth", "tags": ["c"]}
+                            ]),
+                        )
+                        .await;
+                        assert_eq!(
+                            got,
+                            json!({"created":0,"updated":3,"skipped":0,"invalid":[
+                                {"row":2,"reason":"too_many_tags"}
+                            ]})
+                        );
+                        assert_eq!(
+                            kept(&db, &team).await,
+                            [
+                                format!(
+                                    "import|@Ada|Third|a@x.io|{twelve},b1,c1,c2,c3,c4,c5,c6,c7"
+                                ),
+                                format!("import|@Bob|Sixth|b@x.io|{twelve},c"),
+                            ]
+                        );
+                    }
+
                     #[tokio::test]
                     #[serial]
                     async fn a_csv_import_takes_2000_rows_at_most() {
@@ -46666,7 +46896,7 @@ mod teams {
                         let name = name.trim();
                         let footer = format!(
                             "\n\n-- \nAnn Lee\n{SENDER}\n\nYou get this because you signed up \
-                             on a {name} page.\nUnsubscribe: {page}\n"
+                             on a page of {name}.\nUnsubscribe: {page}\n"
                         );
                         assert_eq!(text, format!("{body}{footer}"));
                         let html = mail["html"].as_str().unwrap();
@@ -57028,6 +57258,61 @@ mod teams {
             .await
             .unwrap();
             assert!(say("f", true).await.contact_id.is_none());
+        }
+
+        /// An import past the plan's contact limit writes nothing at all; rows of contacts the
+        /// team has are no new ones, so a full team still imports those.
+        #[tokio::test]
+        #[serial]
+        async fn an_import_past_the_plans_contact_limit_writes_nothing() {
+            let (s, db) = server_where(|c| c.billing_enabled = true).await;
+            let (_, owner, _) = user(&s, &db).await;
+            let team = current(&s, &owner).await["id"].as_str().unwrap().to_owned();
+            db.execute_unprepared(
+                "INSERT INTO plans (id, name, automation, max_contacts) \
+                 VALUES ('tiny_contacts', 'Tiny', true, 2) ON CONFLICT DO NOTHING",
+            )
+            .await
+            .unwrap();
+            subscribe(&db, &team, "tiny_contacts").await;
+            let import = |rows: Value| {
+                let (s, owner) = (&s, &owner);
+                async move { post(s, owner, "/v1/contacts/import", json!({"rows": rows})).await }
+            };
+            let names = || async {
+                let res = req(&s, Method::GET, "/v1/contacts", &owner).await;
+                let mut names: Vec<String> = res.json::<Value>()["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|c| format!("{} {}", c["handle"], c["display_name"]))
+                    .collect();
+                names.sort();
+                names
+            };
+            let refused = (402, json!({"error": "plan_limit", "limit": "contacts"}));
+            let (status, body) = import(json!([{"handle": "a", "display_name": "A"}])).await;
+            assert_eq!((status, &body["created"]), (200, &json!(1)));
+            let three = json!([{"handle": "a", "display_name": "New", "tags": ["t"]},
+                {"handle": "b"}, {"handle": "c"}]);
+            assert_eq!(import(three).await, refused);
+            assert_eq!(names().await, ["\"a\" \"A\""], "the update is undone too");
+            let (status, body) = import(json!([{"handle": "a", "display_name": "New"},
+                {"handle": "b"}, {"handle": "B"}, {"handle": ""}]))
+            .await;
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(
+                body,
+                json!({"created":1,"updated":1,"skipped":1,
+                    "invalid":[{"row":4,"reason":"handle_required"}]})
+            );
+            let (status, body) = import(json!([{"handle": "a"}, {"handle": "b"}])).await;
+            assert_eq!((status, &body["updated"]), (200, &json!(2)));
+            assert_eq!(
+                import(json!([{"handle": "a"}, {"handle": "d"}])).await,
+                refused
+            );
+            assert_eq!(names().await, ["\"a\" \"New\"", "\"b\" null"]);
         }
 
         /// A plan without automation refuses to create or send any of its features; one with it,
