@@ -1,9 +1,15 @@
 //! The Laravel connection (`config::database`): the same database as the old
 //! pool with the same session settings, a pool of its own size, and a model reading through it.
 //! Needs `DATABASE_URL` like the request tests.
+#[path = "support/sql.rs"]
+mod sql;
+use app::database::{ConnectionTrait, DatabaseConnection, TransactionTrait};
 use app::{bootstrap, config::Config, connect_when_ready, state::AppState};
+use axum_test::TestServer;
+use futures_util::future::join_all;
 use laravel::db;
 use serial_test::serial;
+use socialreins_core::token;
 use std::time::Duration;
 
 async fn booted(config: &Config) -> laravel::Application {
@@ -127,4 +133,69 @@ async fn a_spawned_task_keeps_the_context_so_the_connection_works_in_it() {
         })
         .await;
     assert_eq!(seen, 1);
+}
+
+/// A new account signed in by link: its session cookie and the code of the team it owns.
+async fn signed_in(s: &TestServer, db: &DatabaseConnection) -> (String, String) {
+    let email = format!("{}@example.com", uuid::Uuid::now_v7().simple());
+    let secret = token::new();
+    sql::magic_link(db, &secret, &email, None, 15 * 60).await;
+    let b = token::new().into_bytes();
+    let res = s
+        .post("/auth/magic")
+        .add_header("origin", "http://localhost:8080")
+        .add_header("x-forwarded-for", format!("10.{}.{}.{}", b[0], b[1], b[2]))
+        .form(&[("token", secret.as_str())])
+        .await;
+    let cookie = res.header("set-cookie").to_str().unwrap().to_owned();
+    let cookie = cookie.split(';').next().unwrap().to_owned();
+    let team = s.get("/v1/team").add_header("cookie", &*cookie).await;
+    let code = team.json::<serde_json::Value>()["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    (cookie, code)
+}
+
+/// One team's writes that wait for its row (a slow delete holds it) used to take every connection
+/// of the small pool, and each request of every other team failed after five seconds.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn writes_stuck_in_one_team_leave_the_other_teams_alone() {
+    let mut config = Config::from_env().expect("DATABASE_URL must point at a test Postgres");
+    config.laravel_max_connections = 2;
+    let pool = connect_when_ready(&config, Duration::from_secs(30), Duration::from_secs(1))
+        .await
+        .expect("database");
+    let app = bootstrap::front(AppState::new(pool.clone(), &config), &config)
+        .await
+        .expect("router");
+    let s = TestServer::new(app);
+    let (stuck, code) = signed_in(&s, &pool).await;
+    let (other, _) = signed_in(&s, &pool).await;
+
+    let held = pool.begin().await.unwrap();
+    let lock = format!("SELECT 1 FROM teams WHERE code = '{code}' FOR UPDATE");
+    held.execute_unprepared(&lock).await.unwrap();
+    let writes = join_all((0..5).map(|n| {
+        let write = s
+            .post("/v1/social-sets")
+            .add_header("origin", "http://localhost:3000")
+            .add_header("cookie", &*stuck)
+            .json(&serde_json::json!({"name": format!("Set {n}")}));
+        async move { write.await.status_code().as_u16() }
+    }));
+    let others = async {
+        // The writes are waiting by now.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        for path in ["/auth/me", "/v1/social-sets", "/v1/team/members"] {
+            let read = async { s.get(path).add_header("cookie", &*other).await };
+            let read = tokio::time::timeout(Duration::from_secs(3), read).await;
+            assert_eq!(read.expect(path).status_code(), 200, "{path}");
+        }
+        held.commit().await.unwrap();
+    };
+    let (writes, ()) = tokio::join!(writes, others);
+    // Nothing the stuck team sent is lost: each write goes through once the row is free.
+    assert_eq!(writes, [201; 5]);
 }
