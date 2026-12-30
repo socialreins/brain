@@ -33,7 +33,9 @@ pub struct Mock {
     pub mode: AtomicU8,
     /// Requests whose path or body holds one of these are not answered until it is taken out.
     pub hang: Mutex<Vec<String>>,
-    /// The POSTs that had to wait for that.
+    /// POSTs whose body holds one of these are refused, as `mode` 2 does for all.
+    pub refuse: Mutex<Vec<String>>,
+    /// The POSTs that had to wait for `hang`.
     pub hung: AtomicUsize,
     /// (path, form body) of every POST taken, oldest first.
     pub posts: Mutex<Vec<(String, String)>>,
@@ -103,6 +105,9 @@ async fn handler(State(m): State<Arc<Mock>>, method: Method, uri: Uri, body: Byt
         let body = json!({"error": {"message": "mock refusal", "code": code}});
         (StatusCode::BAD_REQUEST, Json(body)).into_response()
     };
+    if m.refuse.lock().unwrap().iter().any(|r| asked.contains(r)) {
+        return refused(200);
+    }
     match m.mode.load(Ordering::SeqCst) {
         1 => refused(613),
         2 => refused(200),

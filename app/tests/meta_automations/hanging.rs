@@ -142,3 +142,124 @@ async fn the_sweep_goes_on_past_a_page_that_hangs_and_the_bluesky_round_does_not
         assert_eq!(sent_to(&e, p).len(), 1, "{p}");
     }
 }
+
+/// A team whose AI answers every comment no other automation handled, and an automation of its
+/// own on them with `actions`. Their ids: the automation's, then the AI reply's.
+async fn answered_by_both(actions: Value) -> (Env, String, String) {
+    let e = env_with(Opts {
+        ai_key: true,
+        ..Opts::default()
+    })
+    .await;
+    *e.mock.ai_reply.lock().unwrap() = "Thanks so much!".into();
+    let own = e
+        .automation(json!({"name": "Own", "trigger": "comment_received", "actions": actions}))
+        .await;
+    let auto = json!({"source": "ours", "tone": "Short",
+        "features": {"comment_replies": {"mode": "auto"}}});
+    e.put("/v1/team/ai", auto).await.assert_status_ok();
+    let list = e.get("/v1/automations").await.json::<Vec<Value>>();
+    let ai = list.iter().find(|a| a["managed"] == true).unwrap();
+    let ai = ai["id"].as_str().unwrap().to_owned();
+    (e, own, ai)
+}
+
+fn own_reply() -> Value {
+    json!([{"type": "reply_publicly", "text": "Sent by mail"}])
+}
+
+/// Two runners take one comment (the webhook's work and the sweep): the first hangs in the
+/// automation's own reply when the second comes to the AI reply. The answers that went out, by
+/// the time both are done; `refused`: Meta then refuses the first one.
+async fn two_runners(refused: bool) -> (Env, String, Uuid) {
+    let (e, _, ai) = answered_by_both(own_reply()).await;
+    let item = e.store_item(&digits(), "love this").await;
+    e.sql(&format!(
+        "UPDATE inbox_items SET created_at = now() - interval '5 minutes' WHERE id = '{}'",
+        item.id
+    ))
+    .await;
+    e.mock.hang.lock().unwrap().push("Sent+by+mail".into());
+    let (state, page, first) = (e.state.clone(), e.account.clone(), item.clone());
+    let first = tokio::spawn(async move { automations::run(&state, &page, &first).await });
+    assert!(
+        within(5, || e.mock.hung.load(SeqCst) == 1).await,
+        "it hangs"
+    );
+    automations::sweep(&e.state).await.unwrap();
+    let early = e.mock.to("/comments").len();
+    if refused {
+        e.mock.refuse.lock().unwrap().push("Sent+by+mail".into());
+    }
+    e.mock.hang.lock().unwrap().clear();
+    first.await.unwrap().unwrap();
+    // Whatever is left of it is the next sweep's.
+    automations::sweep(&e.state).await.unwrap();
+    assert_eq!(early, 0, "the second runner answered beside the first");
+    (e, ai, item.id)
+}
+
+#[tokio::test]
+#[serial]
+async fn the_ai_reply_waits_for_a_reply_that_is_still_going_out() {
+    let (e, ai, item) = two_runners(false).await;
+    let sent = e.mock.to("/comments");
+    assert_eq!(sent.len(), 1, "one answer: {sent:?}");
+    assert!(sent[0].contains("Sent+by+mail"));
+    let why = e.run(&ai, item).await.unwrap().1;
+    assert_eq!(why.as_deref(), Some("handled"));
+    let open = format!(
+        "SELECT count(*) AS n FROM inbox_items WHERE id = '{item}' AND automated_at IS NULL"
+    );
+    assert_eq!(e.count(&open).await, 0, "done, so no sweep takes it again");
+}
+
+#[tokio::test]
+#[serial]
+async fn the_ai_answers_when_the_reply_that_was_going_out_failed() {
+    let (e, ai, item) = two_runners(true).await;
+    assert_eq!(e.run(&ai, item).await.unwrap().0, "sent");
+    let sent = e.mock.to("/comments");
+    // The refused one, which the mock lists too, and the AI's.
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(sent[1].contains("Thanks+so+much"), "{sent:?}");
+}
+
+#[tokio::test]
+#[serial]
+async fn only_a_run_that_is_answering_now_holds_the_ai_reply_and_not_for_good() {
+    let tag = json!([{"type": "tag_contact", "tag": "fan"}]);
+    // (the other automation's actions, how its run stands, whether the AI answers at once)
+    for (actions, status, answers) in [
+        (own_reply(), "running", false),
+        (own_reply(), "waiting", true),
+        (tag, "running", true),
+    ] {
+        let case = format!("{actions} {status}");
+        let (e, own, ai) = answered_by_both(actions).await;
+        let item = e.store_item(&digits(), "love this").await;
+        e.sql(&format!(
+            "INSERT INTO automation_runs (id, automation_id, inbox_item_id, team_id, status) \
+             VALUES (gen_random_uuid(), '{own}', '{}', '{}', '{status}')",
+            item.id, e.team
+        ))
+        .await;
+        let run = || automations::run(&e.state, &e.account, &item);
+        run().await.unwrap();
+        assert_eq!(e.run(&ai, item.id).await.is_some(), answers, "{case}");
+        if answers {
+            assert_eq!(e.mock.to("/comments").len(), 1, "{case}");
+            continue;
+        }
+        // Its process died: once the run is called interrupted, the AI answers.
+        e.sql(&format!(
+            "UPDATE automation_runs SET updated_at = now() - interval '20 minutes' \
+             WHERE automation_id = '{own}'"
+        ))
+        .await;
+        automations::recover_stuck(&e.db).await.unwrap();
+        run().await.unwrap();
+        assert_eq!(e.run(&ai, item.id).await.unwrap().0, "sent", "{case}");
+        assert_eq!(e.mock.to("/comments").len(), 1, "{case}");
+    }
+}
