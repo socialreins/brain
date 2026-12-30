@@ -17,7 +17,7 @@ use serde_json::Value;
 use crate::http::extract::State;
 use crate::http::handlers::auth::internal;
 use crate::http::handlers::waitlist::error;
-use crate::services::meta_inbox;
+use crate::services::{meta_inbox, places::Places};
 use crate::state::AppState;
 
 /// Largest delivery taken. Meta batches events; a few hundred fit in this.
@@ -50,9 +50,9 @@ pub async fn verify(
     }
 }
 
-/// Deliveries whose items are followed up (names, links, automations) at once across the process.
-static FOLLOW_UPS: std::sync::LazyLock<tokio::sync::Semaphore> =
-    std::sync::LazyLock::new(|| tokio::sync::Semaphore::new(8));
+/// Where the items of deliveries are followed up (names, links, automations): a few at once across
+/// the process, and never all of them for one account.
+static FOLLOW_UPS: std::sync::LazyLock<Places> = std::sync::LazyLock::new(Places::default);
 
 /// `POST /webhooks/meta`: `403` unless `X-Hub-Signature-256` is the HMAC-SHA256 of the raw body
 /// under `META_APP_SECRET` (`404` while Meta is not set up). A signed delivery is answered
@@ -76,39 +76,50 @@ pub async fn receive(State(app): State<AppState>, headers: HeaderMap, body: Byte
     let mut fresh = Vec::new();
     let stored = meta_inbox::ingest(&app, &payload, &mut fresh).await;
     // Even after an error: a redelivery finds these items stored and would not run them again.
-    if !fresh.is_empty() {
+    // Each account's items on their own, in their order: one account's hanging network must not
+    // hold another's that came in the same delivery.
+    while let Some(account) = fresh.first().map(|i| i.0.id) {
+        let (mine, rest): (meta_inbox::Stored, _) =
+            fresh.into_iter().partition(|i| i.0.id == account);
+        fresh = rest;
         let later = app.clone();
         crate::http::task::spawn(async move {
             // Waits its turn: a burst of deliveries (a viral post) must not run every automation
             // at once. What is still waiting is stored, and the sweep takes it after 2 minutes.
-            let _turn = FOLLOW_UPS.acquire().await;
-            // The sweep may have taken some while this waited: they are not run a second time.
-            let ids: Vec<uuid::Uuid> = fresh.iter().map(|i| i.1.id).collect();
-            let waiting = crate::database::Statement::from_sql_and_values(
-                crate::database::DbBackend::Postgres,
-                "SELECT id FROM inbox_items WHERE id = ANY($1) AND automated_at IS NULL",
-                [ids.into()],
-            );
-            let still: std::collections::HashSet<uuid::Uuid> =
-                match crate::database::ConnectionTrait::query_all_raw(&later.db, waiting).await {
-                    Ok(rows) => rows
-                        .iter()
-                        .filter_map(|r| r.try_get("", "id").ok())
-                        .collect(),
-                    // Cannot tell: run them all, as before (a run is claimed once per item).
-                    Err(_) => fresh.iter().map(|i| i.1.id).collect(),
-                };
-            let fresh: Vec<_> = fresh
-                .into_iter()
-                .filter(|i| still.contains(&i.1.id))
-                .collect();
-            if !fresh.is_empty() {
-                meta_inbox::follow_up(&later, fresh).await
-            }
+            FOLLOW_UPS.run(account, || follow_up(&later, mine)).await;
         });
     }
     match stored {
         Ok(()) => StatusCode::OK.into_response(),
         Err(e) => internal(e, "meta webhook"),
     }
+}
+
+/// Follows up one account's items that nobody took while they waited; how many those were.
+async fn follow_up(app: &AppState, fresh: meta_inbox::Stored) -> usize {
+    // The sweep may have taken some meanwhile: they are not run a second time.
+    let ids: Vec<uuid::Uuid> = fresh.iter().map(|i| i.1.id).collect();
+    let waiting = crate::database::Statement::from_sql_and_values(
+        crate::database::DbBackend::Postgres,
+        "SELECT id FROM inbox_items WHERE id = ANY($1) AND automated_at IS NULL",
+        [ids.into()],
+    );
+    let still: std::collections::HashSet<uuid::Uuid> =
+        match crate::database::ConnectionTrait::query_all_raw(&app.db, waiting).await {
+            Ok(rows) => rows
+                .iter()
+                .filter_map(|r| r.try_get("", "id").ok())
+                .collect(),
+            // Cannot tell: run them all, as before (a run is claimed once per item).
+            Err(_) => fresh.iter().map(|i| i.1.id).collect(),
+        };
+    let fresh: Vec<_> = fresh
+        .into_iter()
+        .filter(|i| still.contains(&i.1.id))
+        .collect();
+    let items = fresh.len();
+    if items > 0 {
+        meta_inbox::follow_up(app, fresh).await;
+    }
+    items
 }

@@ -307,7 +307,7 @@ fn specs() -> Vec<(&'static str, &'static str, Value, bool)> {
         serde_json::to_value(schemars::schema_for!(T)).unwrap_or_default()
     }
     vec![
-        ("list-social-sets", "The team's live social sets with their account ids, the default set first; `deleted: true` lists deleted sets still restorable. A set token sees only its set. Same as GET /v1/social-sets.", schema::<ListQuery>(), true),
+        ("list-social-sets", "The team's live social sets with their account ids and queue time_zone, the default set first; `deleted: true` lists deleted sets still restorable. A set token sees only its set. Same as GET /v1/social-sets.", schema::<ListQuery>(), true),
         ("list-social-accounts", "The team's connected social accounts with their set ids. Same as GET /v1/connections.", schema::<NoArgs>(), true),
         ("get-queue", "A social set's posting queue: its IANA time_zone, weekly slots (weekday 0 is Sunday, time HH:MM) and the next 10 free slot times. Same as GET /v1/social-sets/{id}/queue.", schema::<SetId>(), true),
         ("set-queue", "Replaces a social set's posting queue: time_zone (IANA, default UTC) and up to 50 slots. Same as PUT /v1/social-sets/{id}/queue.", schema::<SetQueue>(), false),

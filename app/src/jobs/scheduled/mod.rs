@@ -8,6 +8,7 @@ pub const MINUTE: Duration = Duration::from_secs(60);
 pub mod account_archives;
 pub mod auth_purge;
 pub mod automation_flows;
+pub mod automation_sweep;
 pub mod broadcasts;
 pub mod feeds;
 pub mod inbox;

@@ -837,6 +837,9 @@ pub async fn follow_up(app: &AppState, fresh: Vec<(SocialAccount, InboxItem)>) {
     }
 }
 
+/// The longest a new DM waits for its sender's name.
+const NAME_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 pub(crate) async fn enrich_and_run(
     app: &AppState,
     account: &SocialAccount,
@@ -846,12 +849,11 @@ pub(crate) async fn enrich_and_run(
     let token = inbox::secret(app, account);
     if let Some(token) = &token {
         if item.kind == "dm" {
-            if let Some(p) = app
-                .connectors
-                .meta
-                .profile(instagram, token, &item.author_id)
-                .await
-            {
+            let meta = &app.connectors.meta;
+            let asked = meta.profile(instagram, token, &item.author_id);
+            // The name only decorates, so the reply does not wait long for it: `{name}` is then
+            // "there", and the person's next message asks again.
+            if let Ok(Some(p)) = tokio::time::timeout(NAME_LIMIT, asked).await {
                 // The contact learns the name with the item.
                 let stmt = sql(
                     "WITH c AS (UPDATE contacts SET display_name = COALESCE($2, display_name), \
@@ -1048,7 +1050,9 @@ const COMMENT_CHAT_NOTICE: &str = "Facebook created this chat because";
 /// same words, by the same person, as a comment of this account within a day). Meta has no
 /// message of the person to react to there ("This person isn't available right now", code 551)
 /// until they write the Page themselves, and what they write then is not in this set. One query
-/// for any number of items; only Facebook DMs are looked at (Instagram makes no such chat).
+/// for any number of items; only Facebook DMs are looked at (Instagram makes no such chat). The
+/// notice is looked for once per person (`chat`), not once per item: that search reads the
+/// person's whole chat when there is no notice, which is most chats.
 pub async fn comment_chat(
     db: &impl ConnectionTrait,
     items: &[InboxItem],
@@ -1064,13 +1068,18 @@ pub async fn comment_chat(
     let like = format!("{COMMENT_CHAT_NOTICE}%");
     let rows = db
         .query_all_raw(sql(
-            "SELECT d.id FROM inbox_items d WHERE d.id = ANY($1) AND ( \
-               d.text ILIKE $2 OR ( \
-                 EXISTS (SELECT 1 FROM inbox_items n WHERE n.social_account_id = d.social_account_id \
-                   AND n.kind = 'dm' AND n.author_id = d.author_id AND n.text ILIKE $2) \
-                 AND EXISTS (SELECT 1 FROM inbox_items c WHERE c.social_account_id = d.social_account_id \
-                   AND c.kind = 'comment' AND c.author_id = d.author_id AND c.text = d.text \
-                   AND abs(extract(epoch FROM (c.received_at - d.received_at))) < 86400)))",
+            "WITH d AS MATERIALIZED (SELECT id, social_account_id, author_id, text, received_at \
+               FROM inbox_items WHERE id = ANY($1)), \
+             chat AS MATERIALIZED (SELECT p.social_account_id, p.author_id \
+               FROM (SELECT DISTINCT social_account_id, author_id FROM d) p \
+               CROSS JOIN LATERAL (SELECT 1 FROM inbox_items n \
+                 WHERE n.social_account_id = p.social_account_id AND n.kind = 'dm' \
+                 AND n.author_id = p.author_id AND n.text ILIKE $2 LIMIT 1) n) \
+             SELECT d.id FROM d WHERE d.text ILIKE $2 OR ( \
+               (d.social_account_id, d.author_id) IN (SELECT social_account_id, author_id FROM chat) \
+               AND EXISTS (SELECT 1 FROM inbox_items c WHERE c.social_account_id = d.social_account_id \
+                 AND c.kind = 'comment' AND c.author_id = d.author_id AND c.text = d.text \
+                 AND abs(extract(epoch FROM (c.received_at - d.received_at))) < 86400))",
             vec![ids.into(), like.into()],
         ))
         .await?;

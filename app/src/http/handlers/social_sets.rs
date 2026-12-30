@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 use crate::http::handlers::api_tokens::Actor;
 use crate::http::handlers::auth::{internal, Body, FromWeb};
+use crate::http::handlers::queue;
 use crate::http::handlers::teams::InTeam;
 use crate::http::handlers::waitlist::error;
 use crate::http::requests::social_sets::{ListQuery, SetName};
@@ -65,16 +66,28 @@ async fn sets_json(
     for (set, account) in Membership::accounts_of(db, &ids).await? {
         accounts.entry(set).or_default().push(account);
     }
+    let mut queues = queue::zones(&ids).await?;
     Ok(sets
         .into_iter()
         .map(|s| {
             let account_ids = accounts.remove(&s.id).unwrap_or_default();
+            // As `GET /social-sets/{id}/queue` answers it: a deleted set's queue is a 404 there.
+            let (time_zone, slot_count) = match s.deleted_at {
+                Some(_) => (None, None),
+                None => queues
+                    .remove(&s.id)
+                    .map_or((Some("UTC".to_owned()), Some(0)), |(zone, slots)| {
+                        (Some(zone), Some(slots))
+                    }),
+            };
             SocialSet {
                 id: s.id,
                 name: s.name,
                 is_default: s.is_default,
                 account_count: account_ids.len(),
                 account_ids,
+                time_zone,
+                slot_count,
                 created_at: chrono_of(s.created_at),
                 deleted_at: s.deleted_at.map(chrono_of),
             }

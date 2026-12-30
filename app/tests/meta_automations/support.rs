@@ -31,6 +31,12 @@ pub const WEB: &str = "http://localhost:3000";
 #[derive(Default)]
 pub struct Mock {
     pub mode: AtomicU8,
+    /// Requests whose path or body holds one of these are not answered until it is taken out.
+    pub hang: Mutex<Vec<String>>,
+    /// POSTs whose body holds one of these are refused, as `mode` 2 does for all.
+    pub refuse: Mutex<Vec<String>>,
+    /// The POSTs that had to wait for `hang`.
+    pub hung: AtomicUsize,
     /// (path, form body) of every POST taken, oldest first.
     pub posts: Mutex<Vec<(String, String)>>,
     /// What the mock AI model answers, and how many times it was asked.
@@ -60,6 +66,14 @@ impl Mock {
 }
 
 async fn handler(State(m): State<Arc<Mock>>, method: Method, uri: Uri, body: Bytes) -> Response {
+    let asked = format!("{} {}", uri.path(), String::from_utf8_lossy(&body));
+    let hangs = || m.hang.lock().unwrap().iter().any(|h| asked.contains(h));
+    if method == Method::POST && hangs() {
+        m.hung.fetch_add(1, Ordering::SeqCst);
+    }
+    while hangs() {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
     if method != Method::POST {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -91,6 +105,9 @@ async fn handler(State(m): State<Arc<Mock>>, method: Method, uri: Uri, body: Byt
         let body = json!({"error": {"message": "mock refusal", "code": code}});
         (StatusCode::BAD_REQUEST, Json(body)).into_response()
     };
+    if m.refuse.lock().unwrap().iter().any(|r| asked.contains(r)) {
+        return refused(200);
+    }
     match m.mode.load(Ordering::SeqCst) {
         1 => refused(613),
         2 => refused(200),
@@ -465,6 +482,46 @@ impl Env {
             .await
             .unwrap()
             .expect("a new item")
+    }
+
+    /// Waits until no flow of the team has an answer it did not go on from yet.
+    pub async fn answers_done(&self) {
+        let sql = format!(
+            "SELECT count(*) AS n FROM automation_runs WHERE team_id = '{}' AND \
+             reply_item_id IS NOT NULL AND (status = 'running' OR \
+             (status = 'waiting' AND awaiting_reply))",
+            self.team
+        );
+        for _ in 0..500 {
+            if self.count(&sql).await == 0 {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("a flow did not go on from its answer");
+    }
+
+    /// Waits until `n` POSTs have come that hang.
+    pub async fn hanging(&self, n: usize) {
+        for _ in 0..500 {
+            if self.mock.hung.load(Ordering::SeqCst) >= n {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("nothing hangs");
+    }
+
+    /// Waits until the mock took `n` messages, and gives them.
+    pub async fn messages(&self, n: usize) -> Vec<String> {
+        for _ in 0..500 {
+            let sent = self.mock.to("/messages");
+            if sent.len() >= n {
+                return sent;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("not {n} messages: {:?}", self.mock.to("/messages"));
     }
 
     /// Hits in the last day of a rate limit bucket.

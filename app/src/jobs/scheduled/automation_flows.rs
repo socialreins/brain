@@ -11,7 +11,7 @@ pub const NAME: &str = "automation flows";
 pub const PERIOD: Duration = MINUTE;
 
 pub async fn handle(app: AppState) {
-    if let Err(e) = automations::tick(&app).await {
+    if let Err(e) = automations::begin(&app).await {
         tracing::warn!(error = %e, "automation flow tick failed");
     }
 }

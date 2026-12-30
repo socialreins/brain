@@ -31,13 +31,34 @@ fn backoff(period: Duration, panics: u32) -> Duration {
 /// connections never answers): it is aborted, as a crash would end it, and the next one starts.
 pub(crate) async fn every<S, F, Fut>(
     name: &'static str,
-    (delay, period): (Duration, Duration),
+    when: (Duration, Duration),
     state: S,
     round: F,
 ) where
     S: Clone,
     F: Fn(S) -> Fut,
     Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    let round = move |state| {
+        let work = round(state);
+        async move {
+            work.await;
+            None
+        }
+    };
+    every_or_at(name, when, state, round).await
+}
+
+/// `every`, but a round may answer when the next one starts, instead of `period` after it.
+pub(crate) async fn every_or_at<S, F, Fut>(
+    name: &'static str,
+    (delay, period): (Duration, Duration),
+    state: S,
+    round: F,
+) where
+    S: Clone,
+    F: Fn(S) -> Fut,
+    Fut: std::future::Future<Output = Option<tokio::time::Instant>> + Send + 'static,
 {
     super::ticks::register(name, period, delay, chrono::Utc::now());
     let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + delay, period);
@@ -58,9 +79,12 @@ pub(crate) async fn every<S, F, Fut>(
                 tracing::error!(job = name, error = %e, consecutive_panics = panics, "background round panicked");
                 tokio::time::sleep(backoff(period, panics)).await;
             }
-            _ => {
+            done => {
                 panics = 0;
                 super::ticks::finished(name, chrono::Utc::now());
+                if let Some(Ok(Some(at))) = done {
+                    tick.reset_at(at);
+                }
             }
         }
     }
@@ -108,12 +132,13 @@ where
 /// models and database helpers work in it as they do in a request. The rounds start before the
 /// application is built, and a round that began without it would run, and spawn its tasks,
 /// with no scope for good (the models panic): it waits for the application first.
-pub(crate) fn in_scope<F, Fut>(
+pub(crate) fn in_scope<F, Fut, T>(
     round: F,
-) -> impl Fn(AppState) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+) -> impl Fn(AppState) -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send>>
 where
     F: Fn(AppState) -> Fut + Send + 'static,
-    Fut: std::future::Future<Output = ()> + Send + 'static,
+    Fut: std::future::Future<Output = T> + Send + 'static,
+    T: Send + 'static,
 {
     move |app: AppState| {
         let work = round(app.clone());
@@ -159,12 +184,15 @@ mod tests {
                 }
             },
         ));
-        tokio::time::sleep(300 * MS).await;
+        // Waits for the rounds, not for a fixed time: a loaded runner can take long over a panic.
+        tokio::time::timeout(5000 * MS, async {
+            while rounds.load(SeqCst) < 3 {
+                tokio::time::sleep(5 * MS).await;
+            }
+        })
+        .await
+        .expect("rounds after the panic did not run");
         assert!(!job.is_finished(), "the loop ended");
-        assert!(
-            rounds.load(SeqCst) >= 3,
-            "rounds after the panic did not run"
-        );
         job.abort();
     }
 
@@ -241,6 +269,26 @@ mod tests {
         assert_eq!(started.load(SeqCst), 1);
         tokio::time::sleep(MAX_ROUND).await;
         assert_eq!(started.load(SeqCst), 2);
+        job.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_round_can_say_when_the_next_one_starts() {
+        let began = tokio::time::Instant::now();
+        let rounds = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let job = tokio::spawn(every_or_at(
+            "test",
+            (Duration::ZERO, 60 * 1000 * MS),
+            rounds.clone(),
+            move |rounds| async move {
+                let mut rounds = rounds.lock().unwrap();
+                rounds.push(began.elapsed().as_secs());
+                // The first asks for the 7th second, the rest leave it to the period.
+                (rounds.len() == 1).then(|| began + 7 * 1000 * MS)
+            },
+        ));
+        tokio::time::sleep(130 * 1000 * MS).await;
+        assert_eq!(*rounds.lock().unwrap(), [0, 7, 67, 127]);
         job.abort();
     }
 

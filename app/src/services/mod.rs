@@ -31,6 +31,7 @@ pub mod newsletters;
 pub mod numbered;
 pub mod oauth;
 pub mod pictures;
+pub mod places;
 pub mod playlists;
 pub mod post_events;
 pub mod provider_apps;

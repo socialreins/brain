@@ -173,7 +173,7 @@ pub struct Envelope<'a> {
 pub fn compose(e: &Envelope<'_>, page: &str) -> (String, String) {
     // The team's name is its own text: `inert`, so it cannot pass as a link in our mail.
     let why = format!(
-        "You get this because you signed up on a {} page.",
+        "You get this because you signed up on a page of {}.",
         inert(e.team).trim()
     );
     let text = format!(
@@ -844,7 +844,7 @@ mod tests {
         let page = "https://web.test/newsletter/unsubscribe?token=t";
         let (text, html) = compose(&envelope, page);
         assert!(text.starts_with("Hello\n\n-- \nAnn & Co\n1 Main St\nSpringfield\n\n"));
-        let why = "You get this because you signed up on a Ann's evil example x page.";
+        let why = "You get this because you signed up on a page of Ann's evil example x.";
         assert!(text.contains(&format!("\n\n{why}\nUnsubscribe: ")));
         assert!(text.ends_with("Unsubscribe: https://web.test/newsletter/unsubscribe?token=t\n"));
         assert!(html.contains("<title>News &lt;1&gt;</title>"));
