@@ -56238,22 +56238,38 @@ mod teams {
             use app::database::{ConnectionTrait, DbBackend, Statement};
             use app::services::webhooks;
             use axum::http::HeaderMap;
+            use std::{collections::HashMap, sync::atomic::Ordering};
 
             /// Every request the receiver took: (path, headers, body).
             static HITS: std::sync::Mutex<Vec<(String, HeaderMap, String)>> =
                 std::sync::Mutex::new(Vec::new());
 
-            /// A receiver on 127.0.0.1: `/fail` answers 500, anything else 204.
+            /// While set, `/half` leaves every second request without an answer.
+            static HANGS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+            /// A receiver on 127.0.0.1: `/fail` answers 500, `/rare` one time in 20, `/limit` 429
+            /// the 5th time, `/slow` after 2 seconds, anything else 204.
             async fn receiver() -> String {
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let base = format!("http://{}", listener.local_addr().unwrap());
                 let hit = |uri: axum::http::Uri, headers: HeaderMap, body: String| async move {
                     let path = uri.path().to_owned();
-                    HITS.lock().unwrap().push((path.clone(), headers, body));
-                    if path == "/fail" {
-                        axum::http::StatusCode::INTERNAL_SERVER_ERROR
-                    } else {
-                        axum::http::StatusCode::NO_CONTENT
+                    let n = {
+                        let mut hits = HITS.lock().unwrap();
+                        hits.push((path.clone(), headers, body));
+                        hits.iter().filter(|h| h.0 == path).count()
+                    };
+                    let wait = match path.as_str() {
+                        "/half" if n % 2 == 0 && HANGS.load(Ordering::SeqCst) => 60_000,
+                        "/slow" => 2100,
+                        _ => 0,
+                    };
+                    tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+                    match path.as_str() {
+                        "/fail" => axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                        "/rare" if n % 20 == 0 => axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                        "/limit" if n == 5 => axum::http::StatusCode::TOO_MANY_REQUESTS,
+                        _ => axum::http::StatusCode::NO_CONTENT,
                     }
                 };
                 let app = Router::new().fallback(hit);
@@ -56348,6 +56364,150 @@ mod teams {
                 assert!(quiet[0].3, "sent in the first round, although newest");
                 let busy = deliveries(&db, &teams[0]).await;
                 assert!(busy.iter().any(|d| d.2 == 0), "more than one round holds");
+            }
+
+            /// A new team whose webhook is `url`, with 120 due events.
+            async fn queue_120(s: &TestServer, db: &DatabaseConnection, url: &str) -> String {
+                let (_, cookie, _) = user(s, db).await;
+                let team = current(s, &cookie).await["id"].as_str().unwrap().to_owned();
+                assert_eq!(put(s, &cookie, url).await.status_code(), 201);
+                let queue = "INSERT INTO webhook_deliveries \
+                    (id, team_id, target_id, event, payload) SELECT gen_random_uuid(), $1, \
+                    gen_random_uuid(), 'post.target.published', '{}' FROM generate_series(1, 120)";
+                exec(db, queue, &team).await;
+                team
+            }
+
+            async fn empty_queue(db: &DatabaseConnection) {
+                let all = "DELETE FROM webhook_deliveries";
+                db.execute_unprepared(all).await.unwrap();
+                HITS.lock().unwrap().clear();
+            }
+
+            /// How often each delivery id arrived.
+            fn arrivals() -> HashMap<String, usize> {
+                let mut n = HashMap::new();
+                for h in HITS.lock().unwrap().iter() {
+                    let id = h.1["socialreins-delivery"].to_str().unwrap().to_owned();
+                    *n.entry(id).or_default() += 1;
+                }
+                n
+            }
+
+            /// A round goes on past one batch, a rare failure included, but not for a receiver
+            /// in trouble: it gets its share of the first batch, as ever.
+            #[tokio::test]
+            #[serial]
+            async fn a_round_sends_all_that_is_due_and_lets_a_receiver_in_trouble_rest() {
+                let (s, db, state) = on_mock().await;
+                let hook = receiver().await;
+                empty_queue(&db).await;
+                let mut teams = Vec::new();
+                for path in ["/hook", "/rare", "/fail", "/limit", "/slow"] {
+                    teams.push((path, queue_120(&s, &db, &format!("{hook}{path}")).await));
+                }
+                webhooks::tick(&state).await.unwrap();
+                for (path, team) in teams {
+                    let got = deliveries(&db, &team).await;
+                    let tried = got.iter().filter(|d| d.2 == 1).count();
+                    let done = got.iter().filter(|d| d.3).count();
+                    let want = match path {
+                        "/hook" => (120, 120),
+                        "/rare" => (120, 114),
+                        "/fail" => (10, 0),
+                        "/limit" => (10, 9),
+                        _ => (10, 10),
+                    };
+                    assert_eq!((tried, done), want, "{path}");
+                }
+                assert!(arrivals().values().all(|n| *n == 1), "none twice");
+            }
+
+            /// A deploy during a round: the batch on its way is finished and recorded, and the
+            /// next instance sends the rest.
+            #[tokio::test]
+            #[serial]
+            async fn a_round_cut_by_a_shutdown_sends_nothing_twice() {
+                use app::services::in_flight;
+                let (s, db, state) = on_mock().await;
+                let hook = receiver().await;
+                empty_queue(&db).await;
+                let team = queue_120(&s, &db, &format!("{hook}/hook")).await;
+                let (round, ()) = tokio::join!(webhooks::tick(&state), async {
+                    while HITS.lock().unwrap().is_empty() {
+                        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                    }
+                    in_flight::stop();
+                });
+                let cut = arrivals().len();
+                let again = webhooks::tick(&state).await;
+                in_flight::reopen();
+                round.unwrap();
+                again.unwrap();
+                assert!(cut < 120, "{cut}");
+                assert_eq!(arrivals().len(), cut, "no round after the stop");
+                let done = deliveries(&db, &team).await;
+                assert_eq!(done.iter().filter(|d| d.3).count(), cut, "all recorded");
+                webhooks::tick(&state).await.unwrap();
+                let got = arrivals();
+                assert_eq!(got.len(), 120);
+                assert!(got.values().all(|n| *n == 1), "none twice");
+            }
+
+            /// A process killed in the middle of a batch: every event still arrives, and what
+            /// arrives again (the receiver had it, brain had not written that down) carries the
+            /// same delivery id.
+            #[tokio::test]
+            #[serial]
+            async fn a_round_cut_by_a_kill_loses_nothing_and_repeats_with_the_same_id() {
+                let (s, db, state) = on_mock().await;
+                let hook = receiver().await;
+                empty_queue(&db).await;
+                let team = queue_120(&s, &db, &format!("{hook}/half")).await;
+                let done = || async {
+                    let all = deliveries(&db, &team).await;
+                    all.iter().filter(|d| d.3).count()
+                };
+                HANGS.store(true, Ordering::SeqCst);
+                // The other process is a runtime of its own; dropping it ends its tasks and
+                // connections where they are.
+                let (kill, killed) = tokio::sync::oneshot::channel::<()>();
+                let process = std::thread::spawn(move || {
+                    let rt = tokio::runtime::Runtime::new().unwrap();
+                    rt.block_on(async {
+                        let (_s, _db, state) = on_mock().await;
+                        tokio::select! {
+                            _ = webhooks::tick(&state) => {}
+                            _ = killed => {}
+                        }
+                    });
+                    rt.shutdown_background();
+                });
+                for _ in 0..1000 {
+                    if arrivals().len() == 50 && done().await == 25 {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                assert_eq!((arrivals().len(), done().await), (50, 25), "half a batch");
+                kill.send(()).unwrap();
+                tokio::task::spawn_blocking(|| process.join().unwrap())
+                    .await
+                    .unwrap();
+                HANGS.store(false, Ordering::SeqCst);
+                // Postgres frees the lock when it sees that the connection is gone.
+                for _ in 0..1000 {
+                    webhooks::tick(&state).await.unwrap();
+                    if done().await == 120 {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                assert_eq!(done().await, 120, "every event arrives");
+                let got = arrivals();
+                assert_eq!(got.len(), 120, "a repeat has the id of its first time");
+                assert_eq!(got.values().filter(|n| **n == 2).count(), 25);
+                assert!(got.values().all(|n| *n <= 2));
             }
 
             #[tokio::test]
