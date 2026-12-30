@@ -184,12 +184,15 @@ mod tests {
                 }
             },
         ));
-        tokio::time::sleep(300 * MS).await;
+        // Waits for the rounds, not for a fixed time: a loaded runner can take long over a panic.
+        tokio::time::timeout(5000 * MS, async {
+            while rounds.load(SeqCst) < 3 {
+                tokio::time::sleep(5 * MS).await;
+            }
+        })
+        .await
+        .expect("rounds after the panic did not run");
         assert!(!job.is_finished(), "the loop ended");
-        assert!(
-            rounds.load(SeqCst) >= 3,
-            "rounds after the panic did not run"
-        );
         job.abort();
     }
 
