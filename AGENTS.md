@@ -71,7 +71,8 @@ cargo run -p socialreins-brain
   `threads_no_dm`, `no_dm_access` and Meta's `outside_window`; nothing is sent; a call with nothing usable is given
   back), `auto` also runs one automation the settings own (`team_ai.auto_automation_id`:
   `ai_reply_publicly` on every account, 10 minute cool-down): `run_matching` runs it after the team's other
-  automations and, with `skip_handled` (default on), skips a comment another automation acted on or holds a draft
+  automations and, with `skip_handled` (default on), skips a comment another automation acted on, may have answered
+  (an unclear send, or a run cut off at one: `handled`) or holds a draft
   for (`skipped: handled`). That automation answers `409 managed` to `PUT`, enable, disable and `DELETE` on
   `/v1/automations/{id}` and carries `managed: true`; switching the mode off switches it off and keeps it.
   Suggestions take `previous` and a member's `feedback` (up to 300 characters, its addresses allowed) and keep only
@@ -427,7 +428,8 @@ cargo run -p socialreins-brain
   retried.
   That work shares 8 places (`services/places.rs`): an account starts with 2, earns up to 6 while
   its work ends quickly and loses them when it slows, so a Page whose calls hang never holds them
-  all. The name lookup of a DM has 5 seconds (`NAME_LIMIT`), then `{name}` is "there"; a send keeps
+  all. Work that has run for 5 seconds leaves its shared place to the next and goes on (`Shared::hold`,
+  64 spare at most; flows use it too), so many hanging Pages do not hold them all either. The name lookup of a DM has 5 seconds (`NAME_LIMIT`), then `{name}` is "there"; a send keeps
   its long limit, because one cut short may have gone out. What waits is only in memory: the
   `automation sweep` round (`automations::sweep`, every minute, 4 accounts at once, one item at a
   time for each, 45 seconds to start items) takes items stored over 2 minutes ago that nobody
@@ -512,7 +514,7 @@ cargo run -p socialreins-brain
   (`answers_waiting`), and `automations::begin` (every minute) queues the due ones, the answered runs
   nobody went on with included. Both go through `start`: one task a chat, its runs one after another, with a
   place for the chat, the account (`ACCOUNT_AT_ONCE`, 1 on X so its budget holds) and the process
-  (`RUNS_AT_ONCE`); only then one statement (`claim_due`) moves them to `running`, so a queued run
+  (`RUNS_AT_ONCE`, which a slow run gives back); only then one statement (`claim_due`) moves them to `running`, so a queued run
   belongs to no instance. Never send a step without claiming it, and never retry one. Every claim and park
   checks `UNCHANGED` (the flow is on and has the steps the run started on, `steps_hash`). A quick reply click is
   a `dm` item with `button_payload` (`trigger_of`: `button_clicked`, never `dm_received`). A Bluesky like or
