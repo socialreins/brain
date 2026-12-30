@@ -1,7 +1,7 @@
 //! A Page whose calls to Meta hang keeps nobody else waiting: other Pages are still answered, the
 //! Bluesky round still ends, and what hung goes out once.
-use app::services::{automations, inbox};
 use app::models::SocialAccount;
+use app::services::{automations, inbox};
 use serde_json::{json, Value};
 use serial_test::serial;
 use std::{sync::atomic::Ordering::SeqCst, time::Duration};
@@ -74,7 +74,10 @@ async fn pages_that_hang_leave_the_others_answered() {
             waiting.push(person);
         }
     }
-    assert!(within(5, || e.mock.hung.load(SeqCst) >= 6).await, "they hang");
+    assert!(
+        within(5, || e.mock.hung.load(SeqCst) >= 6).await,
+        "they hang"
+    );
     let person = digits();
     let res = e.deliver(&dm(&well.external_id, &person)).await;
     assert_eq!(res.status_code(), 200);

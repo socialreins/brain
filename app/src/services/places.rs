@@ -80,7 +80,10 @@ impl Places {
         // Let go under the lock, so the last of several that end together sees it is the last.
         let mut accounts = self.accounts.lock().unwrap_or_else(PoisonError::into_inner);
         drop(mine);
-        if accounts.get(&account).is_some_and(|a| Arc::strong_count(a) == 1) {
+        if accounts
+            .get(&account)
+            .is_some_and(|a| Arc::strong_count(a) == 1)
+        {
             accounts.remove(&account);
         }
     }
@@ -138,7 +141,11 @@ mod tests {
         }
         let slow = start(&places, busy, 40, 10 * SECOND);
         tokio::time::sleep(5 * SECOND).await;
-        assert_eq!(slow.load(SeqCst), MOST, "two places are left for the others");
+        assert_eq!(
+            slow.load(SeqCst),
+            MOST,
+            "two places are left for the others"
+        );
         // Each slow end takes one place away, down to the two it began with.
         tokio::time::sleep(10 * SECOND).await;
         let before = slow.load(SeqCst);
