@@ -154,7 +154,7 @@ async fn an_upload_is_shown_small_in_fixed_sizes_and_never_changed() {
     let photo = jpeg(1600, 1200);
     let (path, key) = e.upload(photo.clone()).await;
     // Uploading makes nothing: the copies come with the first view.
-    assert_eq!(e.stored().await, [key.clone()]);
+    assert_eq!(e.stored().await, [key.as_str()]);
     for (w, dimensions) in [
         ("480", (640, 480)),
         ("160", (213, 160)),
