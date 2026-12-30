@@ -2052,49 +2052,19 @@ fn decode_rgb(bytes: &[u8]) -> Option<(image::RgbImage, Option<Vec<u8>>)> {
     Some((rgb, icc))
 }
 
-/// A JPEG being written, which fails once it is over `max` bytes: the rest of a try that is
-/// already too large is not worth its time or its memory.
-struct Capped {
-    out: Vec<u8>,
-    max: usize,
-}
-
-impl std::io::Write for Capped {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if self.out.len() + bytes.len() > self.max {
-            return Err(std::io::ErrorKind::FileTooLarge.into());
-        }
-        self.out.extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-/// `rgb` as a JPEG of at most `max` bytes, `None` when it would be larger.
-fn encode_jpeg(
-    rgb: &image::RgbImage,
-    quality: u8,
-    icc: Option<&[u8]>,
-    max: usize,
-) -> Option<Vec<u8>> {
+fn encode_jpeg(rgb: &image::RgbImage, quality: u8, icc: Option<&[u8]>) -> Option<Vec<u8>> {
     use image::ImageEncoder;
-    let mut to = Capped {
-        out: Vec::new(),
-        max,
-    };
-    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut to, quality);
+    let mut out = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality);
     if let Some(icc) = icc {
         encoder.set_icc_profile(icc.to_vec()).ok()?;
     }
     encoder.encode_image(rgb).ok()?;
-    Some(to.out)
+    Some(out)
 }
 
-/// `full` at `w` by `h`. Not `image`'s own resize: that one keeps 16 bytes a pixel of a half
-/// scaled copy, hundreds of MB for a phone's photo, where this keeps 3 and is much faster.
+/// `full` at `w` by `h`. Not with `image`'s own resize, which holds a half scaled copy at 16 bytes
+/// a pixel, hundreds of MB for a phone's photo: this one holds it at 3, and is faster.
 fn resized(full: &image::RgbImage, w: u32, h: u32) -> Option<image::RgbImage> {
     use fast_image_resize::{
         images::{Image, ImageRef},
@@ -2114,7 +2084,7 @@ fn resized(full: &image::RgbImage, w: u32, h: u32) -> Option<image::RgbImage> {
 /// `MAX_PIXELS`. An animated one becomes its first frame.
 pub fn to_jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
     let (rgb, icc) = decode_rgb(bytes)?;
-    encode_jpeg(&rgb, 90, icc.as_deref(), usize::MAX)
+    encode_jpeg(&rgb, 90, icc.as_deref())
 }
 
 /// JPEG qualities `fit` tries at the image's own size, best first.
@@ -2137,8 +2107,7 @@ pub fn fit(bytes: &[u8], max: usize, side: u32) -> Option<Vec<u8>> {
     let target = max / 10 * 9;
     // The colour profile is kept unless it would take much of the room itself.
     let icc = icc.filter(|p| p.len() <= target / 4);
-    let encode_jpeg =
-        |rgb: &image::RgbImage, q: u8, max: usize| encode_jpeg(rgb, q, icc.as_deref(), max);
+    let encode_jpeg = |rgb: &image::RgbImage, q: u8| encode_jpeg(rgb, q, icc.as_deref());
     let sized = |scale: f64| {
         let to = |v: u32| ((f64::from(v) * scale).round() as u32).max(1);
         resized(&full, to(w), to(h))
@@ -2148,16 +2117,13 @@ pub fn fit(bytes: &[u8], max: usize, side: u32) -> Option<Vec<u8>> {
     let mut len = 0;
     if scale == 1.0 {
         for q in FIT_QUALITIES {
-            // Only the try whose size picks the scale below is written to its end.
-            let sizing = q == FIT_SCALED_QUALITY;
-            let max = if sizing { usize::MAX } else { target };
-            let Some(out) = encode_jpeg(&full, q, max) else {
-                continue;
-            };
+            let out = encode_jpeg(&full, q)?;
             if out.len() <= target {
                 return Some(out);
             }
-            len = out.len();
+            if q == FIT_SCALED_QUALITY {
+                len = out.len();
+            }
         }
     }
     for _ in 0..FIT_SCALES {
@@ -2165,7 +2131,7 @@ pub fn fit(bytes: &[u8], max: usize, side: u32) -> Option<Vec<u8>> {
             // A JPEG's size follows its pixel count; a little under, so one step usually does.
             scale *= ((target as f64 / len as f64).sqrt() * 0.95).min(0.9);
         }
-        let out = encode_jpeg(&sized(scale)?, FIT_SCALED_QUALITY, usize::MAX)?;
+        let out = encode_jpeg(&sized(scale)?, FIT_SCALED_QUALITY)?;
         if out.len() <= target {
             return Some(out);
         }
@@ -2372,15 +2338,6 @@ mod tests {
             let off = off.map(|(g, w)| g.abs_diff(*w)).max().unwrap();
             assert!(off <= 3, "{from:?} to {to:?}: off by {off}");
         }
-    }
-
-    #[test]
-    fn a_jpeg_over_its_cap_is_given_up() {
-        let png = image::load_from_memory(&noise_png(200, 200, false)).unwrap();
-        let rgb = png.into_rgb8();
-        let whole = encode_jpeg(&rgb, 80, None, usize::MAX).unwrap();
-        assert_eq!(encode_jpeg(&rgb, 80, None, whole.len()), Some(whole.clone()));
-        assert_eq!(encode_jpeg(&rgb, 80, None, whole.len() - 1), None);
     }
 
     #[test]
