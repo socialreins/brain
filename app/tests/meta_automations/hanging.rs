@@ -311,16 +311,17 @@ async fn the_ai_answers_when_the_reply_that_was_going_out_failed() {
 async fn the_ai_answers_after_a_crash_only_when_no_reply_can_have_gone_out() {
     let flow =
         json!([{"type": "like_comment"}, {"type": "reply_publicly", "text": "Sent by mail"}]);
-    let tag = || json!([{"type": "tag_contact", "tag": "fan"}]);
-    // (the automation's actions, a flow beside it, where the process dies, whether the AI answers)
-    for (actions, steps, dies_at, answers) in [
-        (own_reply(), None, "Sent+by+mail", false),
-        (tag(), Some(&flow), "Sent+by+mail", false),
-        (tag(), Some(&flow), "/likes", true),
+    // (the flow, or the action list that replies when there is none, where the process dies, whether the AI answers)
+    for (steps, dies_at, answers) in [
+        (None, "Sent+by+mail", false),
+        (Some(&flow), "Sent+by+mail", false),
+        (Some(&flow), "/likes", true),
     ] {
-        let case = format!("{actions} {steps:?} {dies_at}");
-        let (e, _, ai) = answered_by_both(actions).await;
+        let case = format!("{steps:?} {dies_at}");
+        let (e, own, ai) = answered_by_both(own_reply()).await;
         if let Some(steps) = steps {
+            let gone = e.delete(&format!("/v1/automations/{own}")).await;
+            assert_eq!(gone.status_code(), 204);
             e.automation(json!({"name": "Flow", "trigger": "comment_received", "steps": steps}))
                 .await;
         }
