@@ -289,12 +289,7 @@ async fn an_answer_is_followed_at_once_and_only_once() {
     let comment = e.item("comment", &person, "the guide?", 0).await;
     // The answer, with rounds of the scheduler racing the run it starts.
     let round = || automations::begin(&e.state);
-    let (_, a1, a2, a3) = tokio::join!(
-        e.item("dm", &person, "yes", 0),
-        round(),
-        round(),
-        round()
-    );
+    let (_, a1, a2, a3) = tokio::join!(e.item("dm", &person, "yes", 0), round(), round(), round());
     a1.and(a2).and(a3).unwrap();
     // No tick is waited for: the run goes on by itself.
     let sent = e.messages(2).await;
@@ -364,15 +359,23 @@ async fn a_message_from_before_the_next_question_does_not_answer_it() {
     let second = {
         let first = e.store_dm(&e.account, &person, "medium", 0).await;
         let second = e.store_dm(&e.account, &person, "please", 0).await;
-        automations::run(&e.state, &e.account, &first).await.unwrap();
+        automations::run(&e.state, &e.account, &first)
+            .await
+            .unwrap();
         second
     };
     e.messages(2).await;
     e.answers_done().await;
-    automations::run(&e.state, &e.account, &second).await.unwrap();
+    automations::run(&e.state, &e.account, &second)
+        .await
+        .unwrap();
     tick(&e).await;
     assert_eq!(e.run(&a, comment.id).await.unwrap().0, "waiting");
-    assert_eq!(e.mock.to("/messages").len(), 2, "still asking for the colour");
+    assert_eq!(
+        e.mock.to("/messages").len(),
+        2,
+        "still asking for the colour"
+    );
     e.item("dm", &person, "blue", 0).await;
     let sent = e.messages(3).await;
     assert!(sent[2].contains("Thanks"), "{sent:?}");

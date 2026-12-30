@@ -482,7 +482,7 @@ impl Env {
         let sql = format!(
             "SELECT count(*) AS n FROM automation_runs WHERE team_id = '{}' AND \
              reply_item_id IS NOT NULL AND (status = 'running' OR \
-             (status = 'waiting' AND resume_at <= now()))",
+             (status = 'waiting' AND awaiting_reply))",
             self.team
         );
         for _ in 0..500 {
