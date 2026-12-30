@@ -25662,6 +25662,37 @@ mod teams {
 
                 #[tokio::test]
                 #[serial]
+                async fn an_account_is_read_at_every_fifth_tick_not_the_sixth() {
+                    let (_, db, state, _, _, team_id, _) = team().await;
+                    read(&db, &state, &team_id).await;
+                    let account = mastodon_account(&db, &team_id).await.id;
+                    // Ticks are a minute apart, and an account is stamped a moment into its tick.
+                    for (age, due) in [(299, true), (275, true), (239, false)] {
+                        let back = format!(
+                            "UPDATE social_accounts SET mastodon_synced_at = \
+                             now() - interval '{age} seconds' WHERE id = '{account}'"
+                        );
+                        app::database::ConnectionTrait::execute_unprepared(&db, &back)
+                            .await
+                            .unwrap();
+                        app::services::mastodon_inbox::tick(&state).await.unwrap();
+                        let cols = "SELECT mastodon_synced_at > now() - interval '1 minute' AS ok \
+                                    FROM social_accounts WHERE id = $1";
+                        let stmt = app::database::Statement::from_sql_and_values(
+                            app::database::DbBackend::Postgres,
+                            cols,
+                            [account.into()],
+                        );
+                        let row = app::database::ConnectionTrait::query_one_raw(&db, stmt)
+                            .await
+                            .unwrap()
+                            .unwrap();
+                        assert_eq!(row.try_get::<bool>("", "ok").unwrap(), due, "{age}");
+                    }
+                }
+
+                #[tokio::test]
+                #[serial]
                 async fn a_reply_names_the_author_and_is_as_visible_as_what_it_answers() {
                     let (s, db, state, _, cookie, team_id, _) = team().await;
                     OWN.lock().unwrap().push(status("400", US, None, "public"));
@@ -51285,7 +51316,7 @@ mod teams {
                         checked > Utc::now() - Duration::minutes(1),
                         "the round checked it"
                     );
-                    // The scheduler leaves a feed checked in the last 15 minutes alone, and one
+                    // The scheduler leaves a feed checked in the last 10 minutes alone, and one
                     // switched off.
                     blog.put("now", rss(&[("n2", "Later", ""), ("now", "now", "")]));
                     reader::tick(&state).await.unwrap();
@@ -51305,6 +51336,30 @@ mod teams {
                     let all = posts(&s, &owner).await;
                     assert_eq!(all.len(), 5);
                     assert_eq!(all[4]["body"], "Later\nhttps://blog.example/n2");
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn every_round_checks_every_feed_and_a_restart_does_not() {
+                    let (s, db, state, blog) = on_blog().await;
+                    let (owner, team_id, _) = owner_with_account(&s, &db).await;
+                    let set = default_set(&db, &team_id).await.to_string();
+                    blog.put("a", rss(&[]));
+                    let id = added(&s, &owner, input(&blog.url("a"), &set, "draft")).await;
+                    // (seconds since the check, whether a round checks it again): rounds start
+                    // every 900 seconds, and a feed is stamped up to 300 seconds into its round.
+                    for (age, due) in [(899, true), (870, true), (610, true), (590, false)] {
+                        let back = format!(
+                            "UPDATE feeds SET last_checked_at = now() - interval '{age} seconds' \
+                             WHERE id = '{id}'"
+                        );
+                        sql(&db, back).await;
+                        reader::tick(&state).await.unwrap();
+                        let f = feed(&s, &owner, &id).await;
+                        let at: DateTime<Utc> =
+                            f["last_checked_at"].as_str().unwrap().parse().unwrap();
+                        assert_eq!(at > Utc::now() - Duration::minutes(1), due, "{age}");
+                    }
                 }
 
                 #[tokio::test]

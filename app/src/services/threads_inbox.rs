@@ -55,6 +55,9 @@ use crate::services::inbox::{self, Attachment, Fresh};
 /// is due or `TICK_BUDGET` is spent, so the rate follows what is due and how fast Threads
 /// answers, not a fixed number a minute (it was 6, which fit 30 accounts in 5 minutes).
 const FAST_EVERY_MINUTES: i64 = 5;
+/// Taken off that wait when a tick looks for what is due: an account is stamped a moment after
+/// its tick began, so at the full 5 minutes it is still too young and would wait for the sixth.
+const TICK_SLACK_SECONDS: i64 = 30;
 const READ_CHUNK: i64 = 16;
 const READ_SLOTS: usize = 8;
 /// No new chunk is claimed after this; the next tick carries on (a claimed account is stamped,
@@ -674,7 +677,7 @@ async fn round(app: &AppState) -> Result<usize, DbErr> {
            (threads_full_at IS NULL OR threads_full_at < now() - make_interval(mins => $2)) \
              AS full \
          FROM social_accounts WHERE provider = 'threads' \
-         AND (threads_synced_at IS NULL OR threads_synced_at < now() - make_interval(mins => $1)) \
+         AND (threads_synced_at IS NULL OR threads_synced_at < now() - make_interval(secs => $1)) \
          AND (inbox_error_at IS NULL OR inbox_error_at < now() - make_interval(mins => $3)) \
          AND (inbox_retry_at IS NULL OR inbox_retry_at < now()) \
          AND COALESCE(meta->>'reconnect', 'false') <> 'true' \
@@ -684,7 +687,7 @@ async fn round(app: &AppState) -> Result<usize, DbErr> {
            threads_full_at = CASE WHEN due.full THEN now() ELSE a.threads_full_at END \
          FROM due WHERE a.id = due.id RETURNING a.id, due.first, due.full",
         vec![
-            (FAST_EVERY_MINUTES as i32).into(),
+            ((FAST_EVERY_MINUTES * 60 - TICK_SLACK_SECONDS) as f64).into(),
             (FULL_EVERY_MINUTES as i32).into(),
             PAUSE_MINUTES.into(),
             READ_CHUNK.into(),

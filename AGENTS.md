@@ -665,7 +665,7 @@ cargo run -p socialreins-brain
   is the only way a feed is read: `public_url`, `PublicOnly`, at most 3 redirects each checked
   again, 10 seconds, 1 MB; its `test_origin` (tests only, never from the environment) lets the
   tests' one loopback server through and nothing else. `feeds::tick` (every 15 minutes, own
-  advisory lock) claims each due feed (`claim`, one statement, also the once-a-minute limit of
+  advisory lock; due at `DUE_SECS`, 10 minutes, since a stamp made during a round is younger than the period when the next one starts) claims each due feed (`claim`, one statement, also the once-a-minute limit of
   `POST /feeds/{id}/check`) and `check` posts its new items, 5 a check and oldest first, through
   `posts::create_group_guarded`: the guard marks the item seen in the group's transaction, so
   an item never posts twice. A refused item is retried 3 times (`feed_items.failed`), 10 failed
