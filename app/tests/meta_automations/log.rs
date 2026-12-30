@@ -58,6 +58,45 @@ async fn skipped_runs_are_counted_by_reason_and_can_be_listed() {
 
 #[tokio::test]
 #[serial]
+async fn a_run_names_who_it_answered() {
+    let e = env().await;
+    let a = e.automation(reply_all(json!({}))).await;
+    let item = e.item("comment", &digits(), "one", 0).await;
+    e.mock.mode.store(1, Ordering::SeqCst);
+    let refused = e.item("comment", &digits(), "two", 0).await;
+    let page = runs(&e, &a, "").await;
+    for (run, item) in [(0, &refused), (1, &item)] {
+        let alone: Value =
+            e.s.get(&format!("/v1/inbox-items/{}", item.id))
+                .add_header("cookie", e.cookie.clone())
+                .await
+                .json();
+        assert_eq!(page["runs"][run]["author"], alone["author"]);
+        assert_eq!(page["runs"][run]["author"]["id"], json!(item.author_id));
+        assert_eq!(page["runs"][run]["inbox_item_number"], alone["number"]);
+    }
+    // The answer of a retry too, which takes the place of the run on the page.
+    e.mock.mode.store(0, Ordering::SeqCst);
+    let id = page["runs"][0]["id"].as_str().unwrap();
+    let res = e.post(&retry_path(&a, id), json!({})).await;
+    assert_eq!(
+        res.json::<Value>()["author"]["id"],
+        json!(refused.author_id)
+    );
+    // Only of the team's own items: another team's stays as closed as its own address is.
+    e.sql(&format!(
+        "WITH t AS (INSERT INTO teams (id, name, code) VALUES (gen_random_uuid(), 'Other', 'zz9zz9') RETURNING id) \
+         UPDATE inbox_items SET team_id = (SELECT id FROM t) WHERE id = '{}'",
+        item.id
+    ))
+    .await;
+    let page = runs(&e, &a, "").await;
+    assert_eq!(page["runs"][1]["inbox_item_id"], json!(item.id));
+    assert_eq!(page["runs"][1]["author"], Value::Null);
+}
+
+#[tokio::test]
+#[serial]
 async fn a_rate_limited_action_list_is_retried_by_a_person_once() {
     let e = env().await;
     let a = e.automation(reply_all(json!({}))).await;
