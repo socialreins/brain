@@ -7,7 +7,7 @@
 //! small daily limit, so both are read once a UTC day for a week (`SPARSE`), and X stops at a
 //! month's limit for the whole install (`x_left`, `x_spend`).
 //!
-//! `tick` (every 15 minutes) reads the due targets, grouped by account and batched as each
+//! `tick` (every 15 minutes) reads the due targets, 500 a pass (`GO_ON`: further passes), grouped by account and batched as each
 //! platform allows. A batch is claimed first (`claim`, one statement, which is also the
 //! once-a-minute limit of `POST /posts/{id}/metrics/refresh`), so two instances never read one
 //! target twice and no connection is held while a platform is asked. A failed batch keeps the
@@ -97,8 +97,21 @@ pub const EVERY_SECS: u64 = 15 * 60;
 const LOCK: i64 = 0x004d_4554_5249_4353;
 /// No batch starts after this much of a round; what is left stays due.
 const ROUND: Duration = Duration::from_secs(5 * 60);
-/// Targets a round takes, the longest unread first.
-const PER_TICK: usize = 500;
+/// Targets one pass of a round takes, the longest unread first.
+const PER_PASS: usize = 500;
+/// The networks a round goes on with after a full first pass. Their limits are per account
+/// (Meta counts a call with a Page's token against that Page alone), so more accounts are more
+/// room. The others have a limit or a price for the whole install or per address, and keep to
+/// what fits in the first pass.
+const GO_ON: &str = "p.platform IN ('facebook', 'instagram', 'threads')";
+/// A later pass leaves an account at this many reads in `SHARE_MINUTES`, so the later passes add
+/// at most 960 calls a day to an account: a fifth of the least Meta allows one that anybody saw
+/// (4,800 for each person who engaged with a Page, or each impression, in 24 hours). The inbox
+/// and publishing share that limit.
+const SHARE: i64 = 10;
+/// Shorter than from the end of one round (`ROUND`) to the start of the next, so a round's reads
+/// do not count against the next.
+const SHARE_MINUTES: i64 = 10;
 /// Accounts read at once.
 const AT_ONCE: usize = 8;
 const FACEBOOK_FIELDS: &str =
@@ -186,14 +199,15 @@ async fn x_spend(db: &impl ConnectionTrait, n: i64, limit: i64) -> Result<bool, 
 }
 
 /// The published targets of supported platforms that match `cond`, the longest unread first, at
-/// most `PER_TICK`. An account that needs a reconnect is left out, as is a disconnected one, and
+/// most `PER_PASS`. An account that needs a reconnect is left out, as is a disconnected one, and
 /// X once its month is spent. TikTok's id of a video is in its link (`remote_id` is the publish
 /// id), which only a public video has. LinkedIn gives a Page's numbers, and a profile's only with
-/// `MEMBER_STATS_SCOPE`.
+/// `MEMBER_STATS_SCOPE`. `turns` is a condition on `turn`, a target's place among those of its
+/// `account` that match.
 async fn due(
     app: &AppState,
     db: &impl ConnectionTrait,
-    cond: &str,
+    (cond, turns): (&str, &str),
     values: Vec<Value>,
 ) -> Result<Vec<Due>, DbErr> {
     let mut platforms = supported(app);
@@ -204,7 +218,9 @@ async fn due(
     let platforms = platforms.join(", ");
     let video = "substring(t.remote_url from '/video/([0-9]+)$')";
     let text = format!(
-        "SELECT t.id AS target, t.social_account_id AS account, \
+        "SELECT * FROM (SELECT t.id AS target, t.social_account_id AS account, m.fetched_at, \
+           row_number() OVER (PARTITION BY t.social_account_id \
+             ORDER BY m.fetched_at ASC NULLS FIRST, t.id) AS turn, \
            CASE WHEN p.platform = 'tiktok' THEN {video} ELSE t.remote_id END AS remote_id, \
            t.published_at <= now() - interval '1 hour' AS old, \
            COALESCE(m.fetched_at > now() - interval '1 minute', false) AS recent \
@@ -217,8 +233,8 @@ async fn due(
            AND (p.platform <> 'tiktok' OR {video} IS NOT NULL) \
            AND (p.platform <> 'linkedin' OR a.meta->>'organization' IS NOT NULL \
              OR a.meta->'scopes' @> '[\"{MEMBER_STATS_SCOPE}\"]') \
-           AND COALESCE(a.meta->>'reconnect', 'false') <> 'true' AND {cond} \
-         ORDER BY m.fetched_at ASC NULLS FIRST, t.id LIMIT {PER_TICK}"
+           AND COALESCE(a.meta->>'reconnect', 'false') <> 'true' AND {cond}) d \
+         WHERE {turns} ORDER BY fetched_at ASC NULLS FIRST, target LIMIT {PER_PASS}"
     );
     let rows = db.query_all_raw(sql(&text, values)).await?;
     rows.iter()
@@ -236,7 +252,23 @@ async fn due(
 
 /// The targets of post `id` a refresh may read, whatever their age.
 pub async fn of_post(app: &AppState, id: Uuid) -> Result<Vec<Due>, DbErr> {
-    due(app, &app.db, "p.id = $1", vec![id.into()]).await
+    due(app, &app.db, ("p.id = $1", "true"), vec![id.into()]).await
+}
+
+/// What is due for a later pass of a round: of the `GO_ON` networks, at most `SHARE` an account,
+/// and none of the accounts in `skip`.
+async fn due_later(app: &AppState, skip: &HashSet<Uuid>) -> Result<Vec<Due>, DbErr> {
+    let cond = format!(
+        "{} AND {GO_ON} AND t.social_account_id <> ALL($1)",
+        due_now()
+    );
+    let turns = format!(
+        "turn <= {SHARE} AND turn + (SELECT count(*) FROM post_targets s \
+           JOIN post_metrics r ON r.target_id = s.id WHERE s.social_account_id = d.account \
+           AND r.fetched_at > now() - interval '{SHARE_MINUTES} minutes') <= {SHARE}"
+    );
+    let skip: Vec<Uuid> = skip.iter().copied().collect();
+    due(app, &app.db, (&cond, &turns), vec![skip.into()]).await
 }
 
 /// Marks `batch` as tried now and returns the targets this call got: one tried within the last
@@ -612,25 +644,26 @@ async fn record(
 /// others). An
 /// account whose token cannot be had (it needs a reconnect, or its renewal failed) is skipped:
 /// its targets are claimed all the same, so they wait their turn again (an hour, or 12) and do
-/// not fill the front of every round while the account is out.
+/// not fill the front of every round while the account is out. Whether the network answered for
+/// the account.
 async fn read_account(
     app: &AppState,
     account: Uuid,
     rows: Vec<Due>,
     until: Instant,
-) -> Result<(), DbErr> {
+) -> Result<bool, DbErr> {
     let Some(account) = SocialAccount::find(account)
         .await
         .map_err(crate::models::db_err)?
     else {
-        return Ok(());
+        return Ok(false);
     };
     // Posting off: the account is not read either, as X charges for it.
     if account.provider == "x" && !crate::http::handlers::x::x_posts(&account.meta) {
-        return claim(&app.db, &rows).await.map(|_| ());
+        return claim(&app.db, &rows).await.map(|_| false);
     }
     let Ok(token) = publish::credential(app, &account).await else {
-        return claim(&app.db, &rows).await.map(|_| ());
+        return claim(&app.db, &rows).await.map(|_| false);
     };
     let size = match account.provider.as_str() {
         "bluesky" => 25,
@@ -638,6 +671,7 @@ async fn read_account(
         _ => 50,
     };
     let x_limit = (account.provider == "x").then_some(app.connectors.x.stats_reads);
+    let mut answered = true;
     for batch in rows.chunks(size) {
         if Instant::now() >= until {
             break;
@@ -668,40 +702,75 @@ async fn read_account(
         let got = fetch(app, &account, &token, &ids).await;
         if let Err(e) = &got {
             tracing::warn!(error = %e, account = %account.id, "metrics read failed");
+            answered = false;
         }
         record(&app.db, &batch, &got).await?;
     }
-    Ok(())
+    Ok(answered)
+}
+
+/// The accounts being read, `AT_ONCE` at a time.
+#[derive(Default)]
+struct Reads {
+    running: tokio::task::JoinSet<Option<Uuid>>,
+    /// The accounts a later pass leaves alone: being read now, or not answered this round.
+    skip: HashSet<Uuid>,
+}
+
+impl Reads {
+    /// Starts the reads of `rows`, each account as a place is free; no batch starts after `until`.
+    async fn start(&mut self, app: &AppState, rows: Vec<Due>, until: Instant) {
+        let mut by_account: HashMap<Uuid, Vec<Due>> = HashMap::new();
+        for d in rows {
+            by_account.entry(d.account).or_default().push(d);
+        }
+        for (account, rows) in by_account {
+            if self.running.len() >= AT_ONCE {
+                self.ended().await;
+            }
+            self.skip.insert(account);
+            let app = app.clone();
+            self.running.spawn(crate::http::task::keep(async move {
+                // A task of its own has no application context, which the models need.
+                let done = app.within(read_account(&app, account, rows, until));
+                match done.await {
+                    Ok(answered) => answered.then_some(account),
+                    Err(e) => {
+                        tracing::warn!(error = %e, account = %account, "metrics not saved");
+                        None
+                    }
+                }
+            }));
+        }
+    }
+
+    /// Waits for one read to end; `false` when none is running. A read that panicked ends its own
+    /// task only.
+    async fn ended(&mut self) -> bool {
+        let Some(done) = self.running.join_next().await else {
+            return false;
+        };
+        if let Ok(Some(account)) = done {
+            self.skip.remove(&account);
+        }
+        true
+    }
 }
 
 /// Reads and stores the counts of `rows`, `AT_ONCE` accounts at a time; no batch starts after
 /// `until`.
 pub async fn read(app: &AppState, rows: Vec<Due>, until: Instant) {
-    let mut by_account: HashMap<Uuid, Vec<Due>> = HashMap::new();
-    for d in rows {
-        by_account.entry(d.account).or_default().push(d);
-    }
-    let mut running = tokio::task::JoinSet::new();
-    for (account, rows) in by_account {
-        if running.len() >= AT_ONCE {
-            running.join_next().await;
-        }
-        let app = app.clone();
-        running.spawn(crate::http::task::keep(async move {
-            // A task of its own has no application context, which the models need.
-            let done = app.within(read_account(&app, account, rows, until));
-            if let Err(e) = done.await {
-                tracing::warn!(error = %e, account = %account, "metrics not saved");
-            }
-        }));
-    }
-    // A read that panicked ends its own task only.
-    while running.join_next().await.is_some() {}
+    let mut reads = Reads::default();
+    reads.start(app, rows, until).await;
+    while reads.ended().await {}
 }
 
-/// One round: the due targets, read within `ROUND`. Skips while another instance holds the lock.
-/// The lock is transaction-level, as in the other ticks, and covers only the read of what is
-/// due: each batch is claimed before its platform is asked, so no connection waits on one.
+/// One round: passes of the due targets, `PER_PASS` each, until a pass is not full or `ROUND` is
+/// spent. The first pass takes every network, the later ones `due_later`. A pass starts while the
+/// last accounts of the one before are still read, so an account that hangs holds one place and
+/// not the round. Skips while another instance holds the lock.
+/// The lock is transaction-level, as in the other ticks, and covers only the first read of what
+/// is due: each batch is claimed before its platform is asked, so no connection waits on one.
 pub async fn tick(app: &AppState) -> Result<(), DbErr> {
     app.within(tick_in_scope(app)).await
 }
@@ -721,8 +790,21 @@ async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
     if !locked {
         return Ok(());
     }
-    let rows = due(app, &lock, &due_now(), vec![]).await?;
+    let mut rows = due(app, &lock, (&due_now(), "true"), vec![]).await?;
     lock.commit().await?;
-    read(app, rows, Instant::now() + ROUND).await;
-    Ok(())
+    let until = Instant::now() + ROUND;
+    let mut reads = Reads::default();
+    let done = loop {
+        let full = rows.len() == PER_PASS;
+        reads.start(app, rows, until).await;
+        if !full || Instant::now() >= until {
+            break Ok(());
+        }
+        rows = match due_later(app, &reads.skip).await {
+            Ok(rows) => rows,
+            Err(e) => break Err(e),
+        };
+    };
+    while reads.ended().await {}
+    done
 }

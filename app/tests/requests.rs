@@ -51898,6 +51898,9 @@ mod teams {
                         let err = json!({"message": msg, "code": 100, "error_subcode": 33});
                         return (StatusCode::BAD_REQUEST, Json(json!({ "error": err })));
                     };
+                    if one["hangs"] == true {
+                        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    }
                     // A Reel is a video node, without the fields of a post; a `broken` object
                     // takes no field at all.
                     if one["broken"] == true || (one["video"] == true && q["fields"] == post) {
@@ -52658,6 +52661,85 @@ mod teams {
                     CALLS.lock().unwrap().clear();
                     metrics::tick(&state).await.unwrap();
                     assert!(CALLS.lock().unwrap().is_empty());
+                }
+
+                /// `n` published posts each on `accounts` new accounts of `platform`.
+                async fn many(
+                    db: &DatabaseConnection,
+                    (team, set, base): (&str, &str, &str),
+                    platform: &str,
+                    (accounts, n): (usize, usize),
+                ) -> Vec<String> {
+                    let mut made = Vec::new();
+                    for _ in 0..accounts {
+                        let a = account(db, team, platform, base).await;
+                        for _ in 0..n {
+                            let m = published(db, (team, set), &a, platform, &ago(10)).await;
+                            put(&m.remote, json!({}));
+                            made.push(m.remote);
+                        }
+                    }
+                    made
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_round_goes_on_with_meta_alone_and_a_share_an_account() {
+                    let (s, db, state, base) = on_networks().await;
+                    let (_, team, set) = owner(&s, &db).await;
+                    let at = (team.as_str(), set.as_str(), base.as_str());
+                    // The first pass: the oldest 500, whoever they are of.
+                    let first = many(&db, at, "facebook", (20, 25)).await;
+                    let busy = many(&db, at, "facebook", (1, 25)).await;
+                    let small = many(&db, at, "instagram", (30, 2)).await;
+                    let other = many(&db, at, "bluesky", (1, 3)).await;
+                    metrics::tick(&state).await.unwrap();
+                    let asked: HashSet<String> = ["facebook", "instagram", "bluesky"]
+                        .iter()
+                        .flat_map(|n| calls(n).concat())
+                        .collect();
+                    let of = |ids: &[String]| ids.iter().filter(|id| asked.contains(*id)).count();
+                    assert_eq!(of(&first), 500);
+                    assert_eq!(of(&small), 60, "every small account in the same round");
+                    assert_eq!(
+                        of(&busy),
+                        10,
+                        "a later pass leaves the rest for the next round"
+                    );
+                    assert_eq!(of(&other), 0, "a limit per address or install: as before");
+                    assert_eq!(asked.len(), 570);
+                    assert_eq!(
+                        calls("facebook").len() + calls("instagram").len(),
+                        570,
+                        "once each"
+                    );
+                    // The next round takes what was left.
+                    metrics::tick(&state).await.unwrap();
+                    assert_eq!(calls("facebook").len(), 525);
+                    assert_eq!(calls("bluesky").concat().len(), 3);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn an_account_that_hangs_does_not_hold_up_the_round() {
+                    let (s, db, state, base) = on_networks().await;
+                    let (_, team, set) = owner(&s, &db).await;
+                    let at = (team.as_str(), set.as_str(), base.as_str());
+                    let stuck = many(&db, at, "facebook", (1, 1)).await;
+                    put(&stuck[0], json!({"hangs": true}));
+                    many(&db, at, "facebook", (1, 24)).await;
+                    many(&db, at, "facebook", (19, 25)).await;
+                    many(&db, at, "facebook", (5, 1)).await;
+                    let round = tokio::spawn(async move { metrics::tick(&state).await });
+                    for _ in 0..150 {
+                        if calls("facebook").len() == 505 {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    }
+                    assert_eq!(calls("facebook").len(), 505);
+                    assert!(!round.is_finished(), "one account still hangs");
+                    round.abort();
                 }
 
                 #[tokio::test]
