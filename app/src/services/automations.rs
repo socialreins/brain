@@ -56,10 +56,7 @@ use uuid::Uuid;
 use crate::{
     http::handlers::ai_key::key_of,
     http::handlers::pages,
-    models::{
-        chrono_of, db_err, timestamp_of, Automation, AutomationRun, InboxItem, Membership,
-        SocialAccount,
-    },
+    models::{chrono_of, db_err, Automation, AutomationRun, InboxItem, Membership, SocialAccount},
     state::AppState,
 };
 
@@ -1482,42 +1479,103 @@ async fn answers_waiting(db: &DatabaseConnection, item: &InboxItem) -> Result<bo
 
 /// Items automations never finished (a crash, a restart, a database error) are older than this
 /// before the sweep takes them, so it never races the round that stored them.
-const SWEEP_AFTER_MINUTES: i64 = 2;
+const SWEEP_AFTER_MINUTES: i32 = 2;
 /// Older items are left alone: a reply days late does more harm than none.
-const SWEEP_WITHIN_HOURS: i64 = 24;
-const SWEEP_BATCH: u64 = 50;
+const SWEEP_WITHIN_HOURS: i32 = 24;
+const SWEEP_BATCH: i64 = 50;
+/// Accounts a sweep works on at once, each one item after another.
+const SWEEP_ACCOUNTS: usize = 4;
+/// A sweep starts no item after this long; it still waits for those it started.
+const SWEEP_BUDGET: Duration = Duration::from_secs(45);
 
-/// Runs automations again over recent items they never finished, oldest first. A run that did
-/// happen is not repeated (`claim` is unique per automation and item).
+/// Runs automations again over recent items they never finished, each account's oldest first. A
+/// run that did happen is not repeated (`claim` is unique per automation and item).
 pub async fn sweep(app: &AppState) -> Result<(), DbErr> {
     app.within(sweep_in_scope(app)).await
 }
 
 async fn sweep_in_scope(app: &AppState) -> Result<(), DbErr> {
+    let deadline = Instant::now() + SWEEP_BUDGET;
     // Ages count from when brain stored the item (`created_at`), not the platform's time, so a
-    // round still running over late items is never raced.
-    let now = chrono::Utc::now();
-    let items = InboxItem::query()
-        .filter(InboxItem::automated_at.is_null())
-        .filter(InboxItem::created_at.lt(timestamp_of(
-            now - chrono::Duration::minutes(SWEEP_AFTER_MINUTES),
-        )))
-        .filter(InboxItem::created_at.gt(timestamp_of(
-            now - chrono::Duration::hours(SWEEP_WITHIN_HOURS),
-        )))
-        .order_by(InboxItem::created_at.asc())
-        .limit(SWEEP_BATCH)
-        .get()
+    // round still running over late items is never raced. Every account's oldest item comes before
+    // any account's second, so one that left hundreds does not fill the batch.
+    let rows = app
+        .db
+        .query_all_raw(sql(
+            "SELECT id, social_account_id FROM (SELECT id, social_account_id, created_at, \
+             row_number() OVER (PARTITION BY social_account_id ORDER BY created_at, id) AS turn \
+             FROM inbox_items WHERE automated_at IS NULL \
+             AND created_at < now() - make_interval(mins => $1) \
+             AND created_at > now() - make_interval(hours => $2)) waiting \
+             ORDER BY turn, created_at LIMIT $3",
+            vec![
+                SWEEP_AFTER_MINUTES.into(),
+                SWEEP_WITHIN_HOURS.into(),
+                SWEEP_BATCH.into(),
+            ],
+        ))
+        .await?;
+    let mut accounts: Vec<(Uuid, Vec<Uuid>)> = Vec::new();
+    for r in rows {
+        let (item, account) = (r.try_get("", "id")?, r.try_get("", "social_account_id")?);
+        match accounts.iter_mut().find(|a| a.0 == account) {
+            Some(a) => a.1.push(item),
+            None => accounts.push((account, vec![item])),
+        }
+    }
+    // The fewest first: an account whose network hangs piles items up, and goes last.
+    accounts.sort_by_key(|a| a.1.len());
+    let mut running = tokio::task::JoinSet::new();
+    for (account, items) in accounts {
+        if running.len() == SWEEP_ACCOUNTS {
+            swept(running.join_next().await);
+        }
+        let app = app.clone();
+        running.spawn(crate::http::task::keep(async move {
+            sweep_account(&app, account, &items, deadline).await
+        }));
+    }
+    while let Some(done) = running.join_next().await {
+        swept(Some(done));
+    }
+    Ok(())
+}
+
+/// Says why one account's part of a sweep ended early: its items wait for the next one.
+fn swept(done: Option<Result<Result<(), DbErr>, tokio::task::JoinError>>) {
+    match done {
+        Some(Ok(Err(e))) => tracing::warn!(error = %e, "automation sweep of an account ended"),
+        Some(Err(e)) => tracing::error!(error = %e, "automation sweep of an account panicked"),
+        _ => {}
+    }
+}
+
+async fn sweep_account(
+    app: &AppState,
+    account: Uuid,
+    items: &[Uuid],
+    deadline: Instant,
+) -> Result<(), DbErr> {
+    let Some(account) = SocialAccount::find(account)
         .await
-        .map_err(db_err)?;
-    for item in items {
-        let Some(account) = SocialAccount::find(item.social_account_id)
+        .map_err(crate::models::db_err)?
+    else {
+        return Ok(());
+    };
+    for &id in items {
+        if Instant::now() >= deadline || in_flight::stopping() {
+            break;
+        }
+        // Read now: the work it waited behind may have done it since.
+        let item = InboxItem::query()
+            .filter(InboxItem::id.eq(id))
+            .filter(InboxItem::automated_at.is_null())
+            .first()
             .await
-            .map_err(crate::models::db_err)?
-        else {
+            .map_err(db_err)?;
+        let Some(item) = item else {
             continue;
         };
-        let id = item.id;
         // A Meta item is filled in first (the author's name, a Reel's post), as the webhook does.
         let ran = if matches!(account.provider.as_str(), "facebook" | "instagram") {
             crate::services::meta_inbox::enrich_and_run(app, &account, item).await

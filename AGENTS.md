@@ -425,6 +425,13 @@ cargo run -p socialreins-brain
   on account and remote id, so redeliveries are harmless), names, links and automations run
   after it. Meta replies and DMs go out through `inbox::send` like Bluesky ones, once, never
   retried.
+  That work shares 8 places (`services/places.rs`): an account starts with 2, earns up to 6 while
+  its work ends quickly and loses them when it slows, so a Page whose calls hang never holds them
+  all. The name lookup of a DM has 5 seconds (`NAME_LIMIT`), then `{name}` is "there"; a send keeps
+  its long limit, because one cut short may have gone out. What waits is only in memory: the
+  `automation sweep` round (`automations::sweep`, every minute, 4 accounts at once, one item at a
+  time for each, 45 seconds to start items) takes items stored over 2 minutes ago that nobody
+  finished, on every network. It is not part of the Bluesky round, which must never wait for a send.
   Opening a DM item (`GET /v1/inbox-items/{id}`) marks its conversation seen on Messenger or
   Instagram (`sender_action=mark_seen` on the Page's `/messages`; `pages_messaging`, and
   `instagram_manage_messages` through the linked Page) once a minute for a conversation, never

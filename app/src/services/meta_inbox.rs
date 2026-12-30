@@ -837,6 +837,9 @@ pub async fn follow_up(app: &AppState, fresh: Vec<(SocialAccount, InboxItem)>) {
     }
 }
 
+/// The longest a new DM waits for its sender's name.
+const NAME_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 pub(crate) async fn enrich_and_run(
     app: &AppState,
     account: &SocialAccount,
@@ -846,12 +849,11 @@ pub(crate) async fn enrich_and_run(
     let token = inbox::secret(app, account);
     if let Some(token) = &token {
         if item.kind == "dm" {
-            if let Some(p) = app
-                .connectors
-                .meta
-                .profile(instagram, token, &item.author_id)
-                .await
-            {
+            let meta = &app.connectors.meta;
+            let asked = meta.profile(instagram, token, &item.author_id);
+            // The name only decorates, so the reply does not wait long for it: `{name}` is then
+            // "there", and the person's next message asks again.
+            if let Ok(Some(p)) = tokio::time::timeout(NAME_LIMIT, asked).await {
                 // The contact learns the name with the item.
                 let stmt = sql(
                     "WITH c AS (UPDATE contacts SET display_name = COALESCE($2, display_name), \

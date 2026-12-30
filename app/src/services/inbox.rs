@@ -340,7 +340,7 @@ async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
     }
     let deadline = Instant::now() + TICK_BUDGET;
     while round(app).await? == READ_CHUNK as usize && Instant::now() < deadline {}
-    automations::sweep(app).await
+    Ok(())
 }
 
 /// One chunk: claims it and reads it, returning how many accounts it claimed.
