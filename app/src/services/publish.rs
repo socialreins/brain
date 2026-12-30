@@ -1237,6 +1237,14 @@ static POST_SLOTS: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(POSTS_A
 static TARGET_SLOTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(8)));
 /// Posts, and targets, one team publishes at once in this process, taken before the shared
 /// slots above: a team with many large videos waits for its own, and never holds all of those.
+/// A post that only waits for its platform gives its places back (`connectors::PostHold`),
+/// unless it keeps files in memory meanwhile (`keeps_files`).
+///
+/// The order places are taken in, always: the post's team, its network, the process
+/// (`TEAM_POSTS`, `NETWORK_POSTS`, `POST_SLOTS`), then each target's team, network, process
+/// (`TEAM_TARGETS`, `NETWORK_TARGETS`, `TARGET_SLOTS`). Nothing that holds a later one waits for
+/// an earlier one, and none is taken again after a wait, so they cannot deadlock and a post
+/// back from its wait never queues.
 pub const TEAM_AT_ONCE: usize = 3;
 /// Posts, and targets, of one network (`network`) publishing at once in this process, taken
 /// before the shared slots: a network that hangs keeps its own waiting and leaves two of the
@@ -2310,7 +2318,7 @@ async fn publish_post_in_scope(app: &AppState, id: Uuid) -> Result<(), DbErr> {
         vec![id.into(), LEASE_MINUTES.into()],
     );
     db.execute_raw(stmt).await?;
-    let _team_slot = team_slot(&TEAM_POSTS, team).acquire_owned().await;
+    let team_place = team_slot(&TEAM_POSTS, team).acquire_owned().await;
     // Then its network's, so posts waiting on a network that hangs hold no shared one either.
     let network = network_slot(&NETWORK_POSTS, &platform)
         .acquire_owned()
@@ -2510,11 +2518,18 @@ async fn publish_post_in_scope(app: &AppState, id: Uuid) -> Result<(), DbErr> {
     } else {
         Arc::new(ingest(app, &post).await)
     };
-    // The post slot is given back once every target waits for its platform or is done
-    // (`connectors::idle`); a post that has not started still queues for one, so a stopping
+    // The post's places are given back once every target waits for its platform or is done
+    // (`connectors::idle`); a post that has not started still queues for them, so a stopping
     // process hands it back.
+    let keeps = publisher(app, &post.platform)
+        .is_none_or(|to| keeps_files(to, post.cover.is_some(), &stored));
+    let (_kept, team_place) = if keeps {
+        (Some(team_place), None)
+    } else {
+        (None, Some(team_place))
+    };
     let hold = Arc::new(crate::services::connectors::PostHold::new(
-        slot,
+        (slot, team_place),
         pending.len(),
     ));
     let runs: Vec<_> = pending
@@ -2550,6 +2565,16 @@ async fn publish_post_in_scope(app: &AppState, id: Uuid) -> Result<(), DbErr> {
         clear_lease(db, id).await?;
     }
     settled
+}
+
+/// Whether a post's targets hold files in memory while they wait for the platform (`load`,
+/// `load_cover`): an image, a GIF or a PDF brain uploads itself, or a cover set after the
+/// publish. Such a post keeps its team's place until it ends, so a team's waiting posts never
+/// fill the memory. A video is read a piece at a time and is not kept.
+fn keeps_files(to: &dyn Publisher, cover: bool, stored: &Media) -> bool {
+    let video = |s: &Stored| s.content_type.starts_with("video/");
+    (cover && !to.cover_in_publish())
+        || (!to.by_url() && stored.values().flatten().any(|s| !video(s)))
 }
 
 /// Clears the lease of a post this process is done with, unless another run still has one of its
@@ -4163,6 +4188,37 @@ mod tests {
         // same post again at once, round and round until it is an hour late.
         assert!(!frees_a_place(true, "scheduled"));
         assert!(!frees_a_place(false, "queued"));
+    }
+
+    #[test]
+    fn a_waiting_post_keeps_its_teams_place_only_with_files_in_memory() {
+        let x = X::new(None).unwrap();
+        let threads = Threads::new(None).unwrap();
+        let youtube = YouTube::new(None).unwrap();
+        let media = |types: &[&str]| -> Media {
+            let file = |t: &&str| Stored {
+                key: "k".into(),
+                content_type: (*t).into(),
+                size: 1,
+                remote: None,
+            };
+            let one = |(i, t): (usize, &&str)| (format!("https://a.example/{i}"), Ok(file(t)));
+            types.iter().enumerate().map(one).collect()
+        };
+        assert!(!keeps_files(&x, false, &media(&[])));
+        assert!(!keeps_files(&x, false, &media(&["video/mp4"])));
+        assert!(keeps_files(&x, false, &media(&["image/gif"])));
+        // Threads fetches by link; YouTube's cover is read before the video goes up.
+        assert!(!keeps_files(&threads, false, &media(&["image/png"])));
+        assert!(!keeps_files(&youtube, false, &media(&["video/mp4"])));
+        assert!(keeps_files(
+            &youtube,
+            true,
+            &media(&["video/mp4", "image/png"])
+        ));
+        // One that could not be stored holds nothing.
+        let lost = Media::from([("https://a.example/1".into(), Err(Fail::Storage))]);
+        assert!(!keeps_files(&x, false, &lost));
     }
 
     #[test]
