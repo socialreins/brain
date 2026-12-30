@@ -522,7 +522,9 @@ cargo run -p socialreins-brain
 - `app/src/http/handlers/queue.rs`: posting queues. `queue_schedules` holds one row per set (an IANA
   `time_zone`, `slots` as sorted minutes of the week, weekday 0 Sunday). `queue: true` on a create
   takes `queue::pick` inside the insert's transaction, under a per-set advisory lock held until
-  commit; a slot is free when no `scheduled` post of the set is at that exact time.
+  commit; a slot is free when no `scheduled` post of the set is at that exact time. Every answer with a
+  set (`GET /v1/social-sets`) carries its queue's `time_zone` and `slot_count` (`queue::zones`, one query for
+  all sets), so web needs no queue read per set; both are null on a deleted set, whose queue is a 404.
 - `app/src/http/handlers/testimonials.rs`: quotes kept from comments and mentions (`testimonials`).
   `POST /v1/testimonials` copies the item's text and author, refuses a kind that is not a comment or
   mention (`422 not_a_comment`) and one already saved (`409 already_testimonial`); `permission`

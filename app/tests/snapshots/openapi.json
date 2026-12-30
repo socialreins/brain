@@ -32490,6 +32490,21 @@
           },
           "name": {
             "type": "string"
+          },
+          "slot_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "How many weekly slots that queue has. Null on a deleted set.",
+            "minimum": 0
+          },
+          "time_zone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The zone of the set's posting queue, an IANA name: `UTC` until one is saved. Null on a deleted set."
           }
         }
       },

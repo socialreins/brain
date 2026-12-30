@@ -1,7 +1,7 @@
 //! The posting queue of a social set: a weekly schedule of posting times in an IANA zone. Every
 //! member reads and replaces it, as with posts; a set token only its own set's. `POST /posts`
 //! and `POST /post-groups` with `queue: true` take the earliest free slot (`pick`).
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement};
 use axum::{
@@ -150,6 +150,22 @@ async fn schedule(set: Uuid) -> Result<Option<Stored>, DbErr> {
             stored_secondary(&r),
         ))
     }))
+}
+
+/// The zone and the number of slots of each of `sets` that has a saved queue, in one query.
+pub(crate) async fn zones(sets: &[Uuid]) -> Result<HashMap<Uuid, (String, usize)>, DbErr> {
+    let rows = QueueSchedule::query()
+        .filter(QueueSchedule::social_set_id.is_in(sets.to_vec()))
+        .get()
+        .await
+        .map_err(db_err)?;
+    Ok(rows
+        .into_iter()
+        .map(|r| {
+            let slots = stored_slots(&r).len();
+            (r.social_set_id, (r.time_zone, slots))
+        })
+        .collect())
 }
 
 /// Whether the set's queue has a slot, of `kind` or of either.
