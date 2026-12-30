@@ -28,6 +28,8 @@ use uuid::Uuid;
 struct Mock {
     /// The notifications each read of an account gives, by its DID, one entry a read.
     notes: Mutex<HashMap<String, VecDeque<Value>>>,
+    /// Comments given so far: each is dated a second after the one before, over all reads.
+    given: Mutex<i64>,
     /// An answer to this comment waits until it is taken out.
     hold: Mutex<Option<String>>,
     /// The comments answers came in for, in the order they came.
@@ -170,16 +172,19 @@ impl Env {
     /// The account's next read finds these comments, `keys` oldest first.
     fn comments(&self, keys: &[&str]) {
         let us = format!("at://{}/app.bsky.feed.post/ours", self.did);
-        let now = Utc::now();
-        let notes = keys.iter().enumerate().map(|(i, key)| {
-            let at = now - chrono::Duration::milliseconds(100 * (keys.len() - i) as i64);
+        let start = Utc::now() - chrono::Duration::minutes(1);
+        let mut given = self.mock.given.lock().unwrap();
+        let notes = keys.iter().map(|key| {
+            *given += 1;
+            let at = start + chrono::Duration::seconds(*given);
             let ours = json!({"uri": us, "cid": "c"});
             json!({"uri": format!("at://did:plc:{key}/app.bsky.feed.post/{key}"), "cid": "c",
                 "reason": "reply", "indexedAt": at.to_rfc3339(),
                 "author": {"did": format!("did:plc:{key}"), "handle": format!("{key}.test")},
                 "record": {"text": "price?", "reply": {"root": ours, "parent": ours}}})
         });
-        let newest_first: Vec<Value> = notes.rev().collect();
+        let mut newest_first: Vec<Value> = notes.collect();
+        newest_first.reverse();
         let mut all = self.mock.notes.lock().unwrap();
         let reads = all.entry(self.did.clone()).or_default();
         reads.push_back(newest_first.into());
