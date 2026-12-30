@@ -2301,7 +2301,7 @@ mod tests {
         // a limit nothing reaches are left alone.
         assert_eq!(fit(b"GIF89a not really", 1_000_000, 2000), None);
         assert_eq!(fit(b"\x89PNG\r\n\x1a\n not really", 1_000_000, 2000), None);
-        assert_eq!(fit(&noise_png(64, 64, false), 100, 2000), None);
+        assert_eq!(fit(noise_png(64, 64, false), 100, 2000), None);
     }
 
     #[test]
@@ -2362,7 +2362,7 @@ mod tests {
 
     #[test]
     fn a_shrunk_image_lays_its_transparency_on_white() {
-        let out = fit(&noise_png(1000, 800, true), 500_000, 2000).unwrap();
+        let out = fit(noise_png(1000, 800, true), 500_000, 2000).unwrap();
         assert!(out.len() <= 450_000, "{}", out.len());
         let back = image::load_from_memory(&out).unwrap().into_rgb8();
         let (w, h) = back.dimensions();
