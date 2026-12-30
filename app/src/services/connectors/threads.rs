@@ -568,8 +568,10 @@ impl Threads {
             .request(method, format!("{}/{VERSION}/{path}", self.graph_url))
             .query(query)
             .bearer_auth(token);
-        if let Some(f) = form {
-            req = req.form(f);
+        // A write keeps the client's longer limit: one cut short may have gone out.
+        match form {
+            Some(f) => req = req.form(f),
+            None => req = req.timeout(super::INBOX_READ_LIMIT),
         }
         let res = req.send().await.map_err(|e| {
             tracing::warn!(error = %e.without_url(), "threads inbox call failed");

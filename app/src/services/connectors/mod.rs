@@ -298,6 +298,12 @@ pub fn before_post(e: bluesky::PostError) -> bluesky::PostError {
     }
 }
 
+/// How long one read for the inbox may take, on every network whose client allows more (publishing
+/// needs minutes): a read that hangs holds one of its round's few places all that time. Nothing is
+/// lost with a read cut short, the next round asks again. Never on a call that changes something:
+/// one cut short may have gone out.
+pub const INBOX_READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// Whether a Graph answer (Facebook, Instagram, Threads) is a rate limit: a `429`, the codes of an
 /// app, a user or a call rate (4, 17, 32, 613), or those of a product's own limit (80000 to 80014).
 pub fn graph_rate_limited(status: reqwest::StatusCode, body: &serde_json::Value) -> bool {
@@ -372,6 +378,77 @@ pub fn never_sent(e: &reqwest::Error) -> bool {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// The clock stands still while something runs and jumps to the next timer when all wait, so
+    /// a server that never answers shows each call's limit at once.
+    #[tokio::test(start_paused = true)]
+    async fn an_inbox_read_that_hangs_is_given_up_and_a_write_keeps_its_time() {
+        // Connections open, and nobody ever answers one.
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", silent.local_addr().unwrap());
+        let mut threads = threads::Threads::new(None).unwrap();
+        threads.graph_url = base.clone();
+        let mut x = x::X::new(None).unwrap();
+        x.api_url = base.clone();
+        let mut youtube = youtube::YouTube::new(None).unwrap();
+        youtube.api_url = base.clone();
+        let mut linkedin = linkedin::LinkedIn::new(None).unwrap();
+        linkedin.api_url = base.clone();
+        let mut meta = meta::Meta::new(None, "v26.0").unwrap();
+        meta.graph_url = base;
+        async fn took(call: impl std::future::Future<Output = bool>) -> u64 {
+            let began = tokio::time::Instant::now();
+            assert!(call.await, "nothing answered");
+            began.elapsed().as_secs()
+        }
+        let limit = INBOX_READ_LIMIT.as_secs();
+        let post = "urn:li:share:1";
+        assert_eq!(
+            took(async { threads.conversation("t", "1", None).await.is_err() }).await,
+            limit
+        );
+        assert_eq!(
+            took(async {
+                x.mentions("t", "1", (Some("1"), None), 5, None)
+                    .await
+                    .is_err()
+            })
+            .await,
+            limit
+        );
+        assert_eq!(
+            took(async { x.dm_events("t", 1, None).await.is_err() }).await,
+            limit
+        );
+        assert_eq!(
+            took(async { youtube.threads("t", "c", None).await.is_err() }).await,
+            limit
+        );
+        assert_eq!(
+            took(async { linkedin.comments("t", post).await.is_err() }).await,
+            limit
+        );
+        assert_eq!(
+            took(async { linkedin.post("t", post).await.is_err() }).await,
+            limit
+        );
+        assert_eq!(
+            took(async { meta.history("t", "1/feed", &[]).await.is_err() }).await,
+            limit
+        );
+        assert_eq!(
+            took(async { threads.manage_reply("t", "1", true).await.is_err() }).await,
+            60
+        );
+        assert_eq!(
+            took(async { x.reply("t", "hi", "1").await.is_err() }).await,
+            120
+        );
+        assert_eq!(
+            took(async { youtube.reply("t", "1", "hi").await.is_err() }).await,
+            60
+        );
+    }
 
     #[test]
     fn the_unsent_mark_comes_and_goes() {

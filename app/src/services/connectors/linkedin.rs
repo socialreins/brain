@@ -933,7 +933,11 @@ impl LinkedIn {
             return Err(failed("This is not a LinkedIn post id."));
         };
         let (_, body) = self
-            .send(self.rest(Method::GET, &path, token), "Comments")
+            .send(
+                self.rest(Method::GET, &path, token)
+                    .timeout(super::INBOX_READ_LIMIT),
+                "Comments",
+            )
             .await?;
         Ok(body["elements"]
             .as_array()
@@ -949,7 +953,11 @@ impl LinkedIn {
             return Err(failed("This is not a LinkedIn post id."));
         };
         let (_, body) = self
-            .send(self.rest(Method::GET, &path, token), "Lookup")
+            .send(
+                self.rest(Method::GET, &path, token)
+                    .timeout(super::INBOX_READ_LIMIT),
+                "Lookup",
+            )
             .await?;
         Ok(body["commentary"].as_str().unwrap_or_default().to_owned())
     }

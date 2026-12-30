@@ -7,7 +7,7 @@ use reqwest::{header::HeaderMap, Method, StatusCode};
 use serde_json::{json, Value};
 
 use super::{out_of_credits, plain_id, reason, X};
-use crate::services::inbox::Attachment;
+use crate::services::{connectors::INBOX_READ_LIMIT, inbox::Attachment};
 
 /// X's pay-per-use prices for what an inbox read returns, in millionths of a US dollar (read
 /// 2026-11-25 from docs.x.com/x-api/getting-started/pricing; X may change them). A user that an
@@ -349,6 +349,12 @@ fn parse_dms(body: &Value) -> DmEvents {
 }
 
 impl X {
+    /// `read` of a page of the inbox, which has `INBOX_READ_LIMIT`: a write keeps the client's
+    /// longer limit, because one cut short may have gone out.
+    async fn page(&self, req: reqwest::RequestBuilder, step: &str) -> Result<Value, ApiError> {
+        self.read(req.timeout(INBOX_READ_LIMIT), step).await
+    }
+
     async fn read(&self, req: reqwest::RequestBuilder, step: &str) -> Result<Value, ApiError> {
         let (status, headers, body) = self
             .call(req, step)
@@ -402,7 +408,7 @@ impl X {
         let req = self
             .api(Method::GET, &format!("/2/users/{user_id}/mentions"), token)
             .query(&q);
-        self.read(req, "Mentions").await.map(|b| parse_mentions(&b))
+        self.page(req, "Mentions").await.map(|b| parse_mentions(&b))
     }
 
     /// The newest direct message events across the user's conversations (`dm.read`). X has no
@@ -428,7 +434,7 @@ impl X {
             q.push(("pagination_token", p.into()));
         }
         let req = self.api(Method::GET, "/2/dm_events", token).query(&q);
-        self.read(req, "Messages").await.map(|b| parse_dms(&b))
+        self.page(req, "Messages").await.map(|b| parse_dms(&b))
     }
 
     /// Sends a DM (`dm.write`); the new event's id. X refuses a person who does not follow the

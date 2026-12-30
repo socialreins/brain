@@ -40,6 +40,7 @@ pub mod rate_limit;
 pub mod repeat;
 pub mod reply_learning;
 pub mod reply_rules;
+pub mod rounds;
 pub mod settings;
 pub mod setup_state;
 pub mod short_links;

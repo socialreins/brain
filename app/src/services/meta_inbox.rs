@@ -28,7 +28,7 @@ use std::{
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement};
 use chrono::{DateTime, Duration, FixedOffset, Utc};
 use serde_json::Value;
-use tokio::sync::Semaphore;
+use tokio::{sync::Semaphore, task::JoinHandle};
 use uuid::Uuid;
 
 use crate::{
@@ -47,7 +47,7 @@ use crate::services::inbox::{self, Attachment, Button, Fresh, Via};
 
 use crate::services::pictures;
 
-use crate::services::rate_limit;
+use crate::services::{rate_limit, rounds};
 
 /// A private reply to a comment works within 7 days of it.
 pub(crate) const PRIVATE_REPLY_DAYS: i64 = 7;
@@ -59,7 +59,7 @@ const MAX_PAYLOAD_CHARS: usize = 200;
 pub(crate) const HUMAN_AGENT_DAYS: i64 = 7;
 /// An account is read again this long after its last read. A tick claims `BACKFILL_CHUNK`
 /// accounts at a time, oldest read first, reads `BACKFILL_SLOTS` at once and claims the next chunk
-/// until nothing is due or `TICK_BUDGET` is spent, so a thousand accounts fit in the hour (it was
+/// as soon as a place is free, until nothing is due or `TICK_BUDGET` is spent, so a thousand accounts fit in the hour (it was
 /// 4 a minute, one after another: 240 an hour at best).
 const BACKFILL_EVERY_MINUTES: i64 = 60;
 const BACKFILL_CHUNK: i64 = 12;
@@ -2115,7 +2115,7 @@ async fn newer_message(
 }
 
 /// One tick: rounds of due accounts, oldest read first, until none is due or `TICK_BUDGET` is
-/// spent. A round claims at most `BACKFILL_CHUNK` accounts not read for an hour (or ever: a new
+/// spent (`rounds::keep_full`). A round claims at most `BACKFILL_CHUNK` accounts not read for an hour (or ever: a new
 /// connection) by stamping them, so a second instance skips them and a crash costs one hour, and
 /// reads them `BACKFILL_SLOTS` at a time. An account whose token is known dead, or whose read was
 /// refused in the last hour, waits.
@@ -2124,9 +2124,8 @@ pub async fn tick(app: &AppState) -> Result<(), DbErr> {
 }
 
 async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
-    let deadline = Instant::now() + TICK_BUDGET;
-    while round(app).await? == BACKFILL_CHUNK as usize && Instant::now() < deadline {}
-    Ok(())
+    let sizes = (BACKFILL_SLOTS, BACKFILL_CHUNK as usize);
+    rounds::keep_full(sizes, TICK_BUDGET, || round(app)).await
 }
 
 /// Reads the Facebook and Instagram accounts of `team` now, instead of waiting for the hourly
@@ -2195,8 +2194,8 @@ static REFRESH_SLOTS: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(BACK
 /// A Refresh waits this long for its reads, and answers then.
 const REFRESH_BUDGET: Wait = Wait::from_secs(40);
 
-/// One chunk: claims it and reads it, returning how many accounts it claimed.
-async fn round(app: &AppState) -> Result<usize, DbErr> {
+/// One chunk: claims it and starts its reads, one for each account it claimed.
+async fn round(app: &AppState) -> Result<Vec<JoinHandle<()>>, DbErr> {
     let claim = sql(
         "WITH due AS (SELECT id, meta_synced_at IS NULL AS first FROM social_accounts \
          WHERE provider IN ('facebook', 'instagram') \
@@ -2212,7 +2211,6 @@ async fn round(app: &AppState) -> Result<usize, DbErr> {
         ],
     );
     let rows = app.db.query_all_raw(claim).await?;
-    let claimed = rows.len();
     let mut reads = Vec::new();
     for row in rows {
         let id: Uuid = row.try_get("", "id")?;
@@ -2237,10 +2235,7 @@ async fn round(app: &AppState) -> Result<usize, DbErr> {
             }
         }));
     }
-    for r in reads {
-        let _ = r.await;
-    }
-    Ok(claimed)
+    Ok(reads)
 }
 
 /// How long the hourly read waits for a Page to be subscribed again.

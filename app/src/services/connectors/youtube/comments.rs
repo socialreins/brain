@@ -8,7 +8,10 @@ use reqwest::{header::CONTENT_LENGTH, Url};
 use serde_json::{json, Value};
 
 use super::{code, failed, refusal, video_id, watch_url, YouTube};
-use crate::services::connectors::bluesky::{Author, PostError};
+use crate::services::connectors::{
+    bluesky::{Author, PostError},
+    INBOX_READ_LIMIT,
+};
 
 /// A comment, top level or reply.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -210,7 +213,13 @@ impl YouTube {
         let url = Url::parse_with_params(&format!("{}/youtube/v3/{path}", self.api_url), params)
             .map_err(|_| failed(format!("{step}: not a valid request.")))?;
         let (status, _, body) = self
-            .raw(self.client.get(url).bearer_auth(token), step)
+            .raw(
+                self.client
+                    .get(url)
+                    .bearer_auth(token)
+                    .timeout(INBOX_READ_LIMIT),
+                step,
+            )
             .await?;
         if status.is_success() {
             Ok(body)

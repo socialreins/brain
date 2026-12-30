@@ -29,7 +29,7 @@ use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, Value as Par
 use chrono::{DateTime, Duration, FixedOffset, Utc};
 use serde_json::Value;
 use socialreins_core::post::mastodon_length;
-use tokio::sync::Semaphore;
+use tokio::{sync::Semaphore, task::JoinHandle};
 use uuid::Uuid;
 
 use crate::{
@@ -44,10 +44,12 @@ use crate::services::connectors::{
 };
 
 use crate::services::inbox::{self, Attachment, Fresh};
+use crate::services::rounds;
 use crate::services::threads_inbox::{hand_on, Above};
 
 /// An account is read again this long after its last read. A tick claims `READ_CHUNK` accounts at
-/// a time, oldest read first, reads `READ_SLOTS` at once and claims the next chunk until nothing
+/// a time, oldest read first, reads `READ_SLOTS` at once and claims the next chunk as soon as a
+/// place is free, until nothing
 /// is due or `TICK_BUDGET` is spent.
 const EVERY_MINUTES: i32 = 5;
 const READ_CHUNK: i64 = 16;
@@ -472,18 +474,16 @@ async fn captions(
 }
 
 /// One tick: rounds of due accounts, oldest read first, until none is due or `TICK_BUDGET` is
-/// spent. A round claims its accounts by stamping them, so a second instance skips them and a
+/// spent (`rounds::keep_full`). A round claims its accounts by stamping them, so a second instance skips them and a
 /// crash costs one interval.
 pub async fn tick(app: &AppState) -> Result<(), DbErr> {
-    app.within(async {
-        let deadline = Instant::now() + TICK_BUDGET;
-        while round(app).await? == READ_CHUNK as usize && Instant::now() < deadline {}
-        Ok(())
-    })
-    .await
+    let sizes = (READ_SLOTS, READ_CHUNK as usize);
+    app.within(rounds::keep_full(sizes, TICK_BUDGET, || round(app)))
+        .await
 }
 
-async fn round(app: &AppState) -> Result<usize, DbErr> {
+/// One chunk: claims it and starts its reads, one for each account it claimed.
+async fn round(app: &AppState) -> Result<Vec<JoinHandle<()>>, DbErr> {
     let claim = sql(
         "WITH due AS (SELECT id FROM social_accounts WHERE provider = 'mastodon' \
          AND (mastodon_synced_at IS NULL \
@@ -502,7 +502,6 @@ async fn round(app: &AppState) -> Result<usize, DbErr> {
         ],
     );
     let rows = app.db.query_all_raw(claim).await?;
-    let claimed = rows.len();
     let mut reads = Vec::new();
     for row in rows {
         let id: Uuid = row.try_get("", "id")?;
@@ -523,10 +522,7 @@ async fn round(app: &AppState) -> Result<usize, DbErr> {
             }
         }));
     }
-    for r in reads {
-        let _ = r.await;
-    }
-    Ok(claimed)
+    Ok(reads)
 }
 
 /// Whether `text` already names `acct` (`ann`, or `ann@other.example`), who `host` knows.
