@@ -94,6 +94,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
     use super::*;
+    use crate::http::task::spawn;
 
     const SECOND: Duration = Duration::from_secs(1);
 
@@ -102,7 +103,7 @@ mod tests {
         let started = Arc::new(AtomicUsize::new(0));
         for _ in 0..n {
             let (places, started) = (places.clone(), started.clone());
-            tokio::spawn(async move {
+            spawn(async move {
                 let work = async {
                     started.fetch_add(1, SeqCst);
                     tokio::time::sleep(each).await;
@@ -167,7 +168,7 @@ mod tests {
         let (order, one) = (Arc::new(Mutex::new(Vec::new())), Uuid::now_v7());
         for i in 0..12 {
             let (places, order) = (places.clone(), order.clone());
-            tokio::spawn(async move {
+            spawn(async move {
                 let work = async {
                     order.lock().unwrap().push(i);
                     tokio::time::sleep(SECOND).await;
