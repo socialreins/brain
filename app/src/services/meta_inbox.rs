@@ -28,7 +28,7 @@ use std::{
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement};
 use chrono::{DateTime, Duration, FixedOffset, Utc};
 use serde_json::Value;
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore};
 use uuid::Uuid;
 
 use crate::{
@@ -2222,25 +2222,83 @@ async fn round(app: &AppState) -> Result<usize, DbErr> {
             let Ok(_slot) = SLOTS.acquire().await else {
                 return;
             };
-            let account = match SocialAccount::find(id).await.map_err(crate::models::db_err) {
-                Ok(Some(a)) => a,
-                Ok(None) => return,
-                Err(e) => return tracing::error!(error = %e, account = %id, "meta backfill failed"),
-            };
-            if let Err(e) = resubscribe(&app, &account).await {
-                tracing::error!(error = %e, account = %id, "meta resubscribe failed");
-            }
-            match backfill(&app, &account, first).await {
-                Ok(0) => {}
-                Ok(n) => tracing::info!(account = %id, items = n, "meta backfill stored items"),
-                Err(e) => tracing::error!(error = %e, account = %id, "meta backfill failed"),
-            }
+            history(&app, id, first).await;
         }));
     }
     for r in reads {
         let _ = r.await;
     }
     Ok(claimed)
+}
+
+/// The read of one account that was claimed for it. `first`: it was never read before.
+async fn history(app: &AppState, id: Uuid, first: bool) {
+    let account = match SocialAccount::find(id).await.map_err(crate::models::db_err) {
+        Ok(Some(a)) => a,
+        Ok(None) => return,
+        Err(e) => return tracing::error!(error = %e, account = %id, "meta backfill failed"),
+    };
+    if let Err(e) = resubscribe(app, &account).await {
+        tracing::error!(error = %e, account = %id, "meta resubscribe failed");
+    }
+    match backfill(app, &account, first).await {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(account = %id, items = n, "meta backfill stored items"),
+        Err(e) => tracing::error!(error = %e, account = %id, "meta backfill failed"),
+    }
+}
+
+/// Told by a connect (`connected`), heard by `read_connected`.
+static CONNECTED: Notify = Notify::const_new();
+/// First reads at once across the process, apart from `SLOTS`: a new account does not wait for
+/// the hourly reads of the others.
+static FIRST_SLOTS: Semaphore = Semaphore::const_new(BACKFILL_SLOTS);
+
+/// Accounts were just connected: their history is read now, in the background, instead of at the
+/// next round. Only a word to the scheduler, so a connect takes no longer and cannot fail by it.
+pub fn connected() {
+    CONNECTED.notify_one();
+}
+
+/// Reads what was just connected, for as long as the process runs. An account it does not get to
+/// (every place taken, a restart, another instance's connect) is read by the round (`tick`).
+pub async fn read_connected(app: AppState) {
+    loop {
+        CONNECTED.notified().await;
+        let app = app.clone();
+        // Its own task: the next connect does not wait for this one's reads.
+        crate::http::task::spawn(async move {
+            if let Err(e) = first_reads(&app).await {
+                tracing::warn!(error = %e, "meta first reads failed");
+            }
+        });
+    }
+}
+
+/// Starts the read of every account never read. Each is claimed as the round claims it, and only
+/// once it has a place, so no account is read by both and none waits here claimed.
+async fn first_reads(app: &AppState) -> Result<(), DbErr> {
+    loop {
+        // Never closed.
+        let place = FIRST_SLOTS.acquire().await;
+        let claim = sql(
+            "UPDATE social_accounts SET meta_synced_at = now() WHERE id = (\
+               SELECT id FROM social_accounts WHERE provider IN ('facebook', 'instagram') \
+               AND meta_synced_at IS NULL AND inbox_error_at IS NULL \
+               AND COALESCE(meta->>'reconnect', 'false') <> 'true' \
+               ORDER BY created_at DESC LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id",
+            vec![],
+        );
+        let Some(row) = app.db.query_one_raw(claim).await? else {
+            return Ok(());
+        };
+        let id: Uuid = row.try_get("", "id")?;
+        let app = app.clone();
+        crate::http::task::spawn(async move {
+            let _place = place;
+            history(&app, id, true).await;
+        });
+    }
 }
 
 /// How long the hourly read waits for a Page to be subscribed again.

@@ -441,8 +441,9 @@ cargo run -p socialreins-brain
   from a list: it runs in the background, a refusal or a timeout is logged and dropped so the
   read always answers, and a permission the account lacks stops it for that account for the day
   (`rate_limit_hits` bucket `meta-seen-denied:<account>`).
-  `meta_inbox::tick` (every minute, 4 accounts; each account at connect and then hourly,
-  `social_accounts.meta_synced_at`) reads the last 7 days of a Page's posts and comments, an
+  `meta_inbox::tick` (every minute, 4 accounts; each account once connected and then hourly,
+  `social_accounts.meta_synced_at`; the first read starts right after the connect, which only calls
+  `meta_inbox::connected`, and the round takes what that did not reach) reads the last 7 days of a Page's posts and comments, an
   Instagram account's media and comments, and the conversations (`meta_inbox::backfill`), so a
   webhook outage or a new connection leaves no hole. A Page's comments are read with
   `filter=stream`, so replies under a comment (a reply to our reply included) come with them;
