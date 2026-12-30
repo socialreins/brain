@@ -76,6 +76,7 @@ fn connection_json(a: SocialAccount, set_ids: Vec<Uuid>) -> Connection {
         .then(|| crate::services::connectors::mastodon::Limits::from_meta(&a.meta));
     let telegram_inbox =
         (a.provider == "telegram").then(|| a.meta["inbox"]["enabled"].as_bool() == Some(true));
+    let posting_off = a.provider == "x" && !crate::http::handlers::x::x_posts(&a.meta);
     Connection {
         status,
         id: a.id,
@@ -89,7 +90,7 @@ fn connection_json(a: SocialAccount, set_ids: Vec<Uuid>) -> Connection {
         webhook_error: a.meta["webhook_error"].as_str().map(str::to_owned),
         reconnect: a.meta["reconnect"].as_bool() == Some(true),
         replies_denied: a.meta["replies_denied"].as_bool() == Some(true),
-        posting_off: a.provider == "x" && !crate::http::handlers::x::x_posts(&a.meta),
+        posting_off,
         long_posts: crate::http::handlers::x::x_long_posts(&a.meta),
         detected_long_posts: a.meta["long_posts"].as_bool(),
         plan: a.meta["plan"].as_str().map(str::to_owned),
