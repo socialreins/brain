@@ -331,9 +331,10 @@ pub async fn test(
 }
 
 /// Starts a draft: every confirmed subscriber who did not unsubscribe becomes a recipient and
-/// the newsletter is `sending`; each recipient is then mailed at most once, 50 a minute for
-/// the first 250 and then about 5 a second, and never tried again. Owners and admins.
-/// `confirm_total` must be the number of those subscribers at this moment, else `409 audience_changed` with the current `total`. In this
+/// the newsletter is `sending`; each recipient is then mailed at most once, 50 a minute, after
+/// the first 250 about 5 a second, and
+/// never tried again. Owners and admins. `confirm_total` must be the number of those
+/// subscribers at this moment, else `409 audience_changed` with the current `total`. In this
 /// order: `409 already_started` for anything but a draft, `422 sender_required` without the
 /// team's `newsletter_sender`, `422 test_required` unless a test went out since the last edit,
 /// `422 no_recipients`, `422 too_many_recipients` over 5000, `409 audience_changed`,

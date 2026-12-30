@@ -1,10 +1,11 @@
 //! Newsletters: one email to every confirmed subscriber of a team who did not unsubscribe.
 //! A start (`start`) snapshots the audience into `newsletter_recipients`; `tick` (every minute,
-//! own advisory lock) then claims pending recipients, `PER_SECOND` for all newsletters and
-//! instances together and fewer of a new one's, in one short transaction (`claim`, with each mail's hit of the cap over
-//! all teams), commits, only then sends, and goes on so until nobody is left or `ROUND` is
-//! over. A recipient moves `pending` to `sending` (claimed) to `mailing` (committed right before
-//! the mail call) to an end state, and never back once it was `mailing`, so nobody
+//! own advisory lock) then claims a second's worth of pending recipients in one short
+//! transaction (`claim`, with each mail's hit of the cap over all teams), commits, only then
+//! sends, and goes on so until nobody is left or `ROUND` is over: `PER_SECOND` for all
+//! newsletters and instances together, fewer of a new one (`GENTLE_MAILS`).
+//! A recipient moves `pending` to `sending` (claimed) to `mailing` (committed
+//! right before the mail call) to an end state, and never back once it was `mailing`, so nobody
 //! is mailed a newsletter twice: one cut off mid-mail ends `failed: interrupted`, one only
 //! claimed goes back to `pending` (`recover`). Never mail a recipient without claiming it, and never
 //! retry one. Any error of the mail provider (a rate limit, a refusal, an outage) pauses the
@@ -455,7 +456,8 @@ enum Next {
 
 /// Moves pending recipients of the sending newsletters to `sending`, each with its hit of
 /// `MAILS_PER_DAY`, as many as this second has left of `PER_SECOND` (the hits say how many it
-/// had) and as a new newsletter may have (`GENTLE_MAILS`). Call it in a transaction that holds `NEWSLETTER_LOCK` and commits before any send:
+/// had) and as a new newsletter may have (`GENTLE_MAILS`). Call it in a transaction that holds
+/// `NEWSLETTER_LOCK` and commits before any send:
 /// `SKIP LOCKED` keeps two callers off the same recipient. At the cap the rest stay `pending`,
 /// for a later round.
 async fn claim(txn: &impl ConnectionTrait) -> Result<Next, DbErr> {
