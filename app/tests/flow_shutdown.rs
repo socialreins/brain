@@ -3,7 +3,6 @@
 #[path = "support/entities.rs"]
 mod entities;
 #[path = "support/sql.rs"]
-#[allow(dead_code)]
 mod sql;
 #[path = "meta_automations/support.rs"]
 #[allow(dead_code)]
