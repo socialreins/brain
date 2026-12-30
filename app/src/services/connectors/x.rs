@@ -460,17 +460,20 @@ impl X {
                 "X takes up to 4 images, or one GIF, or one video, but not a mix.",
             ));
         }
-        let mut ids = Vec::new();
+        let mut uploads = Vec::new();
         for (i, m) in media.iter().enumerate() {
-            let id = self.upload(token, m).await.map_err(super::before_post)?;
-            // The tweet is not made yet, and a refusal only costs the description.
-            if !m.alt.is_empty() && !VIDEO_TYPES.contains(&m.content_type) {
-                if let Err(e) = self.describe(token, &id, m.alt).await {
-                    super::alt_note(i + 1, &e);
+            uploads.push(async move {
+                let id = self.upload(token, m).await.map_err(super::before_post)?;
+                // The tweet is not made yet, and a refusal only costs the description.
+                if !m.alt.is_empty() && !VIDEO_TYPES.contains(&m.content_type) {
+                    if let Err(e) = self.describe(token, &id, m.alt).await {
+                        super::alt_note(i + 1, &e);
+                    }
                 }
-            }
-            ids.push(id);
+                Ok(id)
+            });
         }
+        let ids = super::in_order(uploads).await?;
         let mut body = json!({});
         if !text.is_empty() {
             body["text"] = json!(text);

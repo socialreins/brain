@@ -19926,8 +19926,17 @@ mod teams {
                     let images = sent["content"]["multiImage"]["images"].as_array().unwrap();
                     assert_eq!(images.len(), 2);
                     assert_ne!(images[0]["id"], images[1]["id"]);
-                    let sizes: Vec<usize> =
-                        UPLOADS.lock().unwrap()[ups..].iter().map(|u| u.1).collect();
+                    // They go up side by side, so each is found by its own upload address.
+                    let uploads = UPLOADS.lock().unwrap()[ups..].to_vec();
+                    assert_eq!(uploads.len(), 2);
+                    let sizes: Vec<usize> = images
+                        .iter()
+                        .map(|i| {
+                            let n = i["id"].as_str().unwrap().rsplit(':').next().unwrap();
+                            let path = format!("/upload/img/{n}");
+                            uploads.iter().find(|u| u.0 == path).unwrap().1
+                        })
+                        .collect();
                     assert_eq!(sizes, [64, 48]);
                 }
 
@@ -26949,7 +26958,9 @@ mod teams {
                     publish::tick(&state).await.unwrap();
                     let p = get_post(&s, &cookie, &id).await;
                     assert_eq!(p["status"], "published", "{p}");
-                    let started = mock.inits.lock().unwrap()[inits..].to_vec();
+                    // They go up side by side: the larger, first in the post, is put first here.
+                    let mut started = mock.inits.lock().unwrap()[inits..].to_vec();
+                    started.sort_by_key(|i| std::cmp::Reverse(i["total_bytes"].as_u64()));
                     assert_eq!(started.len(), 2);
                     assert_eq!(
                         started[0],
@@ -26968,6 +26979,9 @@ mod teams {
                         .collect();
                     assert_eq!(mine.len(), 2);
                     assert!(mine.iter().all(|a| a.1 == "0"));
+                    // The post names them in its own order: the 64 byte picture, then the 48.
+                    let size = |id: &Value| mine.iter().find(|a| json!(a.0) == *id).unwrap().2;
+                    assert_eq!(size(&ids[0]), size(&ids[1]) + 16);
 
                     // A GIF is its own category.
                     let id = id_of(&create(&s, &cookie, x_post(&set, "gif")).await);
@@ -30477,10 +30491,12 @@ mod teams {
                     assert!(calls[0].1["video_url"].ends_with(".mp4"));
 
                     let post = meta_post(&set, "instagram", "both");
-                    let (p, calls) =
+                    let (p, mut calls) =
                         publish_one(ctx, &cookie, post, &["/img.jpg", "/clip.mp4"]).await;
                     assert_eq!(p["status"], "published", "{p}");
                     assert_eq!(calls.len(), 4);
+                    // The items are made side by side: the image is put first here.
+                    calls[..2].sort_by_key(|c| c.1.get("media_type").cloned());
                     assert_eq!(calls[0].1["media_type"], "IMAGE");
                     assert_eq!(calls[0].1["is_carousel_item"], "true");
                     assert_eq!(calls[1].1["media_type"], "VIDEO");
@@ -30510,9 +30526,10 @@ mod teams {
                     assert!(url.starts_with("http://localhost:8080/media/"), "{url}");
                     assert!(url.ends_with(".jpg"), "{url}");
                     let post = meta_post(&set, "instagram", "png carousel");
-                    let (p, calls) =
+                    let (p, mut calls) =
                         publish_one(ctx, &cookie, post, &["/photo.png", "/clip.mp4"]).await;
                     assert_eq!(p["status"], "published", "{p}");
+                    calls[..2].sort_by_key(|c| c.1.get("media_type").cloned());
                     assert_eq!(calls[0].1["is_carousel_item"], "true");
                     assert!(calls[0].1["image_url"].ends_with(".jpg"), "{:?}", calls[0]);
 
