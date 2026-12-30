@@ -47583,6 +47583,92 @@ mod teams {
                         assert_eq!(b.count(), first + 9, "the next instance mails the rest");
                     }
 
+                    /// Lets newsletter `id` have mailed `n` more people, `ago` seconds ago.
+                    async fn mailed_before(b: &Brain, id: &str, n: u64, ago: u32) {
+                        let rows = format!(
+                            "INSERT INTO newsletter_recipients (id, newsletter_id, status, \
+                             updated_at) SELECT gen_random_uuid(), '{id}', 'sent', \
+                             now() - interval '{ago} seconds' FROM generate_series(1, {n})"
+                        );
+                        sql(&b.db, rows).await;
+                    }
+
+                    /// A minute goes by for what newsletter `id` has mailed.
+                    async fn a_minute_later(b: &Brain, id: &str) {
+                        let age = format!(
+                            "UPDATE newsletter_recipients SET updated_at = updated_at - \
+                             interval '1 minute' WHERE newsletter_id = '{id}' AND status = 'sent'"
+                        );
+                        sql(&b.db, age).await;
+                    }
+
+                    /// Long enough for a round to mail somebody it should not.
+                    async fn some_time() {
+                        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                    }
+
+                    /// 50 a minute at first, whatever else is sending, and a pause or a new
+                    /// instance does not start or end that early.
+                    #[tokio::test]
+                    #[serial]
+                    async fn a_new_newsletter_goes_slowly_beside_another_and_after_a_resume() {
+                        use app::services::in_flight;
+                        let b = brain().await;
+                        let (owner, long) = sending_to(&b, 10, "Long").await;
+                        sending_to(&b, 3, "Short").await;
+                        mailed_before(&b, &long, 195, 120).await;
+                        mailed_before(&b, &long, 48, 5).await;
+                        let first = b.count() + 5;
+                        let (one, two, ()) = tokio::join!(
+                            newsletters::tick(&b.state),
+                            newsletters::tick(&b.state),
+                            async {
+                                until_mailed(&b, first).await;
+                                some_time().await;
+                                in_flight::stop();
+                            }
+                        );
+                        in_flight::reopen();
+                        one.unwrap();
+                        two.unwrap();
+                        assert_eq!(b.count(), first, "2 of the long one, 3 of the short one");
+                        let n = shown(&b.s, &owner, &long).await;
+                        assert_eq!(n["counts"], counts(253, 245, 0, 8));
+
+                        let pause = format!(
+                            "UPDATE newsletters SET status = 'paused', pause_reason = 'x' \
+                             WHERE id = '{long}'"
+                        );
+                        sql(&b.db, pause).await;
+                        let res = act(&b.s, &owner, &long, "resume").await;
+                        assert_eq!(res.status_code(), 200);
+                        tokio::join!(b.tick(), async {
+                            some_time().await;
+                            assert_eq!(b.count(), first, "a resume is no way around it");
+                            a_minute_later(&b, &long).await;
+                        });
+                        assert_eq!(b.count(), first + 8);
+                        assert_eq!(shown(&b.s, &owner, &long).await["status"], "sent");
+                    }
+
+                    /// The faster pace starts when the first 250 mails are a minute old.
+                    #[tokio::test]
+                    #[serial]
+                    async fn a_newsletter_goes_faster_after_its_first_250_mails() {
+                        let b = brain().await;
+                        let (owner, id) = sending_to(&b, 8, "Faster").await;
+                        mailed_before(&b, &id, 250, 5).await;
+                        let before = b.count();
+                        tokio::join!(b.tick(), async {
+                            some_time().await;
+                            assert_eq!(b.count(), before, "the sender still has this minute");
+                            a_minute_later(&b, &id).await;
+                            mailed_before(&b, &id, 60, 1).await;
+                        });
+                        assert_eq!(b.count(), before + 8, "however many this minute had");
+                        assert_eq!(shown(&b.s, &owner, &id).await["status"], "sent");
+                    }
+
                     #[tokio::test]
                     #[serial]
                     async fn who_left_after_the_start_gets_no_mail_and_the_cap_holds_the_rest() {

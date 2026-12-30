@@ -235,7 +235,8 @@ cargo run -p socialreins-brain
   `confirm_total` equal to the snapshot's row count (one a team per 24 hours, 5000 recipients).
   `newsletters::tick` (every minute, for up to `ROUND`, own advisory lock held for each claim only) again
   and again moves a second's worth of recipients, `PER_SECOND` (5) over all newsletters and instances (counted
-  from the hits, as Resend takes 10 requests a second from one account and sign-in mail shares them), `pending` to
+  from the hits, as Resend takes 10 requests a second from one account and sign-in mail shares them) and `GENTLE_PER_MINUTE` (50) of a newsletter until its first `GENTLE_MAILS` (250) are
+  a minute old, so its sender has 5 minutes to cancel a mistake, `pending` to
   `sending` with their hit of the cap over all teams
   (`MAILS_PER_DAY`, `claim`, `SKIP LOCKED`), commits, then `attempt` reads the subscriber again
   (`addressee`, which also makes their unsubscribe token: its hash for lookups, a sealed copy so each
