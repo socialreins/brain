@@ -460,28 +460,23 @@ async fn an_answer_that_overtakes_a_slow_question_still_answers_it() {
 #[tokio::test]
 #[serial]
 async fn an_answer_that_comes_during_a_step_before_the_wait_still_answers() {
-    let e = env_with(Opts {
-        ai_key: true,
-        ..Opts::default()
-    })
-    .await;
+    let e = env().await;
     let a = e
         .automation(json!({"name": "Steps", "trigger": "comment_received",
             "steps": [{"type": "send_dm", "text": "Want it?"},
                       {"type": "tag_contact", "tag": "asked"},
-                      {"type": "ai_draft_reply", "prompt": "Say thanks"},
+                      {"type": "like_comment"},
                       {"type": "wait_for_reply", "minutes": 60},
                       {"type": "send_dm", "text": "Here it is"}]}))
         .await;
     let person = digits();
     let comment = e.store_item(&person, "the guide?").await;
-    // The answer comes after the question and its tag, while the model writes the draft.
-    e.mock.ai_hold.store(true, SeqCst);
+    // The answer comes after the question and its tag, while the like is slow.
+    e.mock.hang.lock().unwrap().push("/likes".into());
     let meanwhile = async {
-        e.mock.ai_started.notified().await;
+        e.hanging(1).await;
         let answer = e.store_dm(&e.account, &person, "yes", 0).await;
-        e.mock.ai_hold.store(false, SeqCst);
-        e.mock.ai_release.notify_one();
+        e.mock.hang.lock().unwrap().clear();
         answer
     };
     let (answer, ()) = tokio::join!(meanwhile, follow_up(&e, &comment));
