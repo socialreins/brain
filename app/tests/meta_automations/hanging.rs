@@ -228,12 +228,12 @@ async fn the_ai_answers_when_the_reply_that_was_going_out_failed() {
 #[tokio::test]
 #[serial]
 async fn only_a_run_that_is_answering_now_holds_the_ai_reply_and_not_for_good() {
-    let tag = json!([{"type": "tag_contact", "tag": "fan"}]);
+    let silent = json!([{"type": "like_comment"}, {"type": "tag_contact", "tag": "fan"}]);
     // (the other automation's actions, how its run stands, whether the AI answers at once)
     for (actions, status, answers) in [
         (own_reply(), "running", false),
         (own_reply(), "waiting", true),
-        (tag, "running", true),
+        (silent, "running", true),
     ] {
         let case = format!("{actions} {status}");
         let (e, own, ai) = answered_by_both(actions).await;
