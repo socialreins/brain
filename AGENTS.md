@@ -359,6 +359,9 @@ cargo run -p socialreins-brain
   and remote id), so a reread adds nothing; a refused saved cursor starts the read over. Trade-off:
   while a long backlog is read back, items newer than the round's first page wait until it ends.
   Only the 50 latest conversations are listed, so older ones with news past that are never seen.
+  The automations on what a read found run beside the rounds (`hand_on`), never inside one: an
+  account's reads one after another, in the order they came, at most `READ_CHUNK` accounts at
+  once. What waits is only in memory, and the `automation sweep` round takes it after a restart.
   A page or conversation that fails after an earlier one (`Notifications::stopped`,
   `Messages::stopped`) keeps what the earlier ones gave and resumes at the failed one; a 429
   also sets `inbox_retry_at` (5 minutes) so the tick skips the account, a refused password sets
