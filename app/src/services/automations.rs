@@ -1428,8 +1428,11 @@ async fn run_in_scope(
     };
     // A DM a waiting flow was waiting for belongs to that flow: nothing else answers it. A comment
     // someone already answered on the network itself is answered: no automation replies to it.
-    if !answers_waiting(&app.db, item).await? && !inbox::answered_by_hand(&app.db, item.id).await? {
-        run_matching(app, account, item).await?;
+    if !answers_waiting(&app.db, item).await?
+        && !inbox::answered_by_hand(&app.db, item.id).await?
+        && !run_matching(app, account, item).await?
+    {
+        return Ok(());
     }
     // Done to the end: the sweep leaves it alone from now on.
     app.db
@@ -1478,7 +1481,9 @@ async fn answers_waiting(db: &DatabaseConnection, item: &InboxItem) -> Result<bo
 }
 
 /// Items automations never finished (a crash, a restart, a database error) are older than this
-/// before the sweep takes them, so it never races the round that stored them.
+/// before the sweep takes them. One whose send is slow, or that waits for a place, may still be
+/// worked on then: each automation runs once on it (`claim`), and the AI reply waits for the
+/// others (`answering`).
 const SWEEP_AFTER_MINUTES: i32 = 2;
 /// Older items are left alone: a reply days late does more harm than none.
 const SWEEP_WITHIN_HOURS: i32 = 24;
@@ -1605,19 +1610,21 @@ pub(crate) async fn live_set_ids(
     Membership::live_sets_of(db, account).await
 }
 
+/// False when another runner is still answering the item, so it is not done: that runner goes on
+/// to the AI reply itself, or the sweep does once its run is called interrupted (`recover_stuck`).
 async fn run_matching(
     app: &AppState,
     account: &SocialAccount,
     item: &InboxItem,
-) -> Result<(), DbErr> {
+) -> Result<bool, DbErr> {
     let db = &app.db;
     let Some(trigger) = trigger_of(item) else {
-        return Ok(());
+        return Ok(true);
     };
     // Comments from before the account was connected (a first read goes back 7 days) never
     // run automations.
     if chrono_of(item.received_at) < chrono_of(account.created_at) {
-        return Ok(());
+        return Ok(true);
     }
     // The automations this item is not for, or that were off when it came, say why.
     automation_misses::record_unreached(
@@ -1640,7 +1647,7 @@ async fn run_matching(
         .await
         .map_err(db_err)?;
     if autos.is_empty() {
-        return Ok(());
+        return Ok(true);
     }
     // The AI settings' automatic comment replies run after every automation of the team, so
     // they can leave alone what another one already handled.
@@ -1772,9 +1779,16 @@ async fn run_matching(
             automation_misses::record(db, (a.id, a.team_id, item.id), &["no_public_page"]).await;
             continue;
         }
-        if Some(a.id) == managed && skip_handled && handled(db, a.id, item.id).await? {
-            skip_run(db, &a, item, "handled").await?;
-            continue;
+        if Some(a.id) == managed && skip_handled {
+            // Asked before `handled`, so an answer that ends in between is seen by one of them.
+            // Whoever sends it decides about this one next, knowing how it went.
+            if answering(db, a.id, item.id).await? {
+                return Ok(false);
+            }
+            if handled(db, a.id, item.id).await? {
+                skip_run(db, &a, item, "handled").await?;
+                continue;
+            }
         }
         // Read for each automation, so a pause during the round holds the rest back.
         let held = match guard {
@@ -1786,8 +1800,9 @@ async fn run_matching(
             skip_run(db, &a, item, why).await?;
             continue;
         }
-        // Last of the conditions, as it may cost an AI call: only a message that got this far.
-        if cond.question {
+        // Last of the conditions, as it may cost an AI call: only a message that got this far, and
+        // that this automation has no run for (the sweep took it again).
+        if cond.question && !run_exists(db, &a, item).await? {
             // A cool-down or cap that already holds the run is no reason to pay for a judgment.
             if let Some(why) = limited(db, &a, item, Uuid::nil()).await? {
                 skip_run(db, &a, item, why).await?;
@@ -1875,7 +1890,7 @@ async fn run_matching(
             stopped = true;
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Whether an automation other than `managed` answered `item` (a reply or a DM sent) or held a
@@ -1888,6 +1903,24 @@ async fn handled(db: &impl ConnectionTrait, managed: Uuid, item: Uuid) -> Result
          AND x->>'type' IN ('reply_publicly', 'ai_reply_publicly', 'send_dm', 'ai_send_dm', \
          'fallback_public_reply', 'ai_draft_reply') AND x->>'status' IN ('sent', 'done')) \
          OR EXISTS (SELECT 1 FROM inbox_items WHERE id = $1 AND ai_draft IS NOT NULL) AS yes",
+        vec![item.into(), managed.into()],
+    );
+    match db.query_one_raw(stmt).await? {
+        Some(r) => r.try_get("", "yes"),
+        None => Ok(false),
+    }
+}
+
+/// Whether an automation other than `managed` is at work on `item` right now and may answer it
+/// (what `handled` counts), so nobody knows yet whether it did. A run that waits is not at work.
+async fn answering(db: &impl ConnectionTrait, managed: Uuid, item: Uuid) -> Result<bool, DbErr> {
+    let stmt = sql(
+        "SELECT EXISTS (SELECT 1 FROM automation_runs r \
+         JOIN automations a ON a.id = r.automation_id, \
+         jsonb_array_elements(COALESCE(a.steps, a.actions)) x \
+         WHERE r.inbox_item_id = $1 AND r.automation_id <> $2 AND r.status = 'running' \
+         AND x->>'type' IN ('reply_publicly', 'ai_reply_publicly', 'send_dm', 'ai_send_dm', \
+         'ai_draft_reply')) AS yes",
         vec![item.into(), managed.into()],
     );
     match db.query_one_raw(stmt).await? {
