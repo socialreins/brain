@@ -15,11 +15,7 @@ fn session(env: &Env) -> String {
     let idle: u64 = env
         .get("DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS")
         .unwrap_or(1800);
-    format!(
-        "SET statement_timeout = {}; SET idle_in_transaction_session_timeout = {}",
-        statement * 1000,
-        idle * 1000
-    )
+    crate::database::session(statement, idle)
 }
 
 #[config::section]
