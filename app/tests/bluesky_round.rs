@@ -520,3 +520,211 @@ async fn what_a_dead_process_held_is_free_once_its_time_is_over() {
         format!("SELECT count(*) AS n FROM inbox_action_locks WHERE inbox_item_id = '{item}'");
     assert_eq!(e.count(&left).await, 0, "the lock goes with the action");
 }
+
+impl Env {
+    /// `comment`, in a thread, so it can be replied to.
+    async fn answerable(&self, key: &str) -> Uuid {
+        let id = self.comment(key).await;
+        self.sql(&format!(
+            "UPDATE inbox_items SET root_remote_id = 'at://did:plc:us/app.bsky.feed.post/ours', \
+             root_remote_cid = 'c' WHERE id = '{id}'"
+        ))
+        .await;
+        id
+    }
+
+    /// The person behind `cookie` replies to `item` on `route` (`reply` or `reply-jobs`), in a
+    /// task of its own: the status and the body.
+    fn replies(
+        &self,
+        cookie: &str,
+        item: Uuid,
+        route: &str,
+    ) -> tokio::task::JoinHandle<(u16, Value)> {
+        let (router, cookie) = (self.router.clone(), cookie.to_owned());
+        let path = format!("/v1/inbox-items/{item}/{route}");
+        tokio::spawn(async move {
+            let res = axum_test::TestServer::new(router)
+                .post(&path)
+                .add_header("origin", "http://localhost:3000")
+                .add_header("cookie", cookie)
+                .json(&json!({"text": "Thanks"}))
+                .await;
+            (res.status_code().as_u16(), res.json::<Value>())
+        })
+    }
+
+    /// The state and error of the item's last queued reply, once it ended.
+    async fn job_of(&self, item: Uuid) -> (String, String) {
+        for _ in 0..500 {
+            let stmt = Statement::from_string(
+                DbBackend::Postgres,
+                format!(
+                    "SELECT state, COALESCE(error, '') AS error FROM reply_jobs \
+                     WHERE inbox_item_id = '{item}' AND finished_at IS NOT NULL \
+                     ORDER BY created_at DESC LIMIT 1"
+                ),
+            );
+            if let Some(r) = self.db.query_one_raw(stmt).await.unwrap() {
+                return (
+                    r.try_get("", "state").unwrap(),
+                    r.try_get("", "error").unwrap(),
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the reply job never ended");
+    }
+
+    /// The next reply to `item` is not sent but warns that one may be up; the one after goes.
+    async fn warns_once(&self, cookie: &str, item: Uuid) {
+        let before = self.asked().len();
+        let (status, said) = self.replies(cookie, item, "reply").await.unwrap();
+        assert_eq!((status, &said["error"]), (422, &json!("send_unsure")));
+        let words = said["message"].as_str().unwrap();
+        assert!(words.contains("may have been sent"), "{words}");
+        assert_eq!(self.asked().len(), before, "nothing went out");
+        let (status, said) = self.replies(cookie, item, "reply").await.unwrap();
+        assert_eq!(status, 201, "{said}");
+        assert_eq!(self.asked().len(), before + 1);
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn replies_that_wait_for_the_network_leave_the_pool_to_the_others() {
+    let e = env_with(Some(2)).await;
+    let cookie = e.member().await;
+    let (a, b) = (e.answerable("a").await, e.answerable("b").await);
+    e.hold(Some("*"));
+    let replies = [
+        e.replies(&cookie, a, "reply"),
+        e.replies(&cookie, b, "reply"),
+    ];
+    e.until_asked(2).await;
+    let started = Instant::now();
+    let other = e.db.execute_unprepared("SELECT 1").await;
+    let waited = started.elapsed();
+    e.hold(None);
+    for r in replies {
+        assert_eq!(r.await.unwrap().0, 201);
+    }
+    assert!(other.is_ok(), "no connection was left: {other:?}");
+    assert!(waited < Duration::from_secs(1), "waited {waited:?}");
+}
+
+#[tokio::test]
+#[serial]
+async fn one_reply_to_an_item_at_a_time_by_click_or_queue() {
+    let e = env().await;
+    let (cookie, item) = (e.member().await, e.answerable("a").await);
+    e.hold(Some("*"));
+    let first = e.replies(&cookie, item, "reply");
+    e.until_asked(1).await;
+    let (status, said) = e.replies(&cookie, item, "reply").await.unwrap();
+    assert_eq!((status, &said["error"]), (409, &json!("reply_in_progress")));
+    assert_eq!(e.replies(&cookie, item, "reply-jobs").await.unwrap().0, 202);
+    let job = e.job_of(item).await;
+    e.hold(None);
+    assert_eq!(job, ended("failed", "reply_in_progress"));
+    assert_eq!(first.await.unwrap().0, 201);
+    assert_eq!(e.asked(), ["a"]);
+    // Done and recorded: a second reply is the person's own wish.
+    assert_eq!(e.replies(&cookie, item, "reply").await.unwrap().0, 201);
+}
+
+#[tokio::test]
+#[serial]
+async fn a_reply_waits_out_a_process_from_before_the_lock_table() {
+    let e = env().await;
+    let (cookie, item) = (e.member().await, e.answerable("a").await);
+    let old = app::database::TransactionTrait::begin(&e.db).await.unwrap();
+    let lock = Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 1))",
+        [item.to_string().into()],
+    );
+    old.execute_raw(lock).await.unwrap();
+    let (status, said) = e.replies(&cookie, item, "reply").await.unwrap();
+    old.commit().await.unwrap();
+    assert_eq!((status, &said["error"]), (409, &json!("reply_in_progress")));
+    assert!(e.asked().is_empty());
+    assert_eq!(e.replies(&cookie, item, "reply").await.unwrap().0, 201);
+}
+
+#[tokio::test]
+#[serial]
+async fn after_a_dead_process_the_next_reply_warns_before_it_sends() {
+    let e = env().await;
+    let (cookie, item) = (e.member().await, e.answerable("a").await);
+    let left = |until: &str| {
+        format!(
+            "INSERT INTO inbox_action_locks (inbox_item_id, action, holder, until) \
+             VALUES ('{item}', 'reply', gen_random_uuid(), now() {until}) \
+             ON CONFLICT (inbox_item_id, action) DO UPDATE SET until = excluded.until"
+        )
+    };
+    e.sql(&left("+ interval '1 minute'")).await;
+    let (status, said) = e.replies(&cookie, item, "reply").await.unwrap();
+    assert_eq!((status, &said["error"]), (409, &json!("reply_in_progress")));
+    e.sql(&left("- interval '1 second'")).await;
+    e.warns_once(&cookie, item).await;
+    // The queue says the same: `unsure`, which the page never offers a plain Retry for.
+    e.sql(&left("- interval '1 second'")).await;
+    assert_eq!(e.replies(&cookie, item, "reply-jobs").await.unwrap().0, 202);
+    assert_eq!(e.job_of(item).await, ended("unsure", "send_unsure"));
+    assert_eq!(e.asked().len(), 1);
+}
+
+#[tokio::test]
+#[serial]
+async fn a_reply_cut_off_in_its_call_is_not_sent_again_unasked() {
+    let e = env().await;
+    let (cookie, item) = (e.member().await, e.answerable("a").await);
+    e.hold(Some("*"));
+    // The router itself, so aborting the task drops the handler as a closed connection does.
+    let request = axum::http::Request::post(format!("/v1/inbox-items/{item}/reply"))
+        .header("origin", "http://localhost:3000")
+        .header("cookie", &cookie)
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(
+            json!({"text": "Thanks"}).to_string(),
+        ))
+        .unwrap();
+    let sending = tokio::spawn(tower::ServiceExt::oneshot(e.router.clone(), request));
+    e.until_asked(1).await;
+    sending.abort();
+    assert!(sending.await.is_err());
+    e.hold(None);
+    // The lock is let go in the background.
+    for _ in 0..100 {
+        let held = format!(
+            "SELECT count(*) AS n FROM inbox_action_locks \
+             WHERE inbox_item_id = '{item}' AND until > now()"
+        );
+        if e.count(&held).await == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    e.warns_once(&cookie, item).await;
+}
+
+#[tokio::test]
+#[serial]
+async fn a_reply_that_went_out_but_was_not_recorded_is_not_sent_again_unasked() {
+    let e = env().await;
+    let (cookie, item) = (e.member().await, e.answerable("a").await);
+    e.sql(&format!(
+        "CREATE FUNCTION no_reply_row() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN IF NEW.inbox_item_id = '{item}' THEN RAISE 'no'; END IF; RETURN NEW; END $$; \
+         CREATE TRIGGER no_reply_row BEFORE INSERT ON inbox_replies \
+         FOR EACH ROW EXECUTE FUNCTION no_reply_row()"
+    ))
+    .await;
+    let first = e.replies(&cookie, item, "reply").await;
+    e.sql("DROP FUNCTION no_reply_row() CASCADE").await;
+    assert_eq!(first.unwrap().0, 500);
+    assert_eq!(e.asked(), ["a"]);
+    e.warns_once(&cookie, item).await;
+}
