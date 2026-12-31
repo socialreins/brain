@@ -36,6 +36,9 @@ const WEB: &str = "http://localhost:3000";
 const ALL: &str = "tweet.read tweet.write users.read offline.access media dm.read dm.write like.write tweet.moderate.write";
 const OLD: &str = "tweet.read tweet.write users.read offline.access media.write";
 
+/// Takes a read by its path and query.
+type Cut = fn(&str, &str) -> bool;
+
 /// 0 works, 1 out of credits, 2 usage cap, 3 refuses DMs and posts (not allowed), 4 a failure,
 /// 6 a server error on every write, 7 a 403 about a missing scope on reads.
 #[derive(Default)]
@@ -50,7 +53,7 @@ struct Mock {
     mentions: Mutex<Value>,
     dms: Mutex<Value>,
     /// A call whose path and query this takes gets half an answer.
-    cut: Mutex<Option<fn(&str, &str) -> bool>>,
+    cut: Mutex<Option<Cut>>,
     /// What the AI model answers.
     ai: Mutex<String>,
 }
@@ -2019,7 +2022,7 @@ async fn a_page_of_dms_that_breaks_off_is_read_again() {
         .assert_status_ok();
     let dm = ("dm".to_owned(), "502".to_owned(), None);
     // First the probe, then the page after it.
-    let cuts: [fn(&str, &str) -> bool; 2] = [
+    let cuts: [Cut; 2] = [
         |path, _| path == "/2/dm_events",
         |path, query| path == "/2/dm_events" && !query.starts_with("max_results=1&"),
     ];
