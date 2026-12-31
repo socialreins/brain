@@ -326,6 +326,7 @@ async fn post_of(
     let stmt = Statement::from_sql_and_values(
         DbBackend::Postgres,
         "SELECT post_id FROM post_targets WHERE social_account_id = $1 AND remote_id = $2 \
+         AND share IS DISTINCT FROM 'repost' \
          LIMIT 1",
         [account.into(), remote.to_owned().into()],
     );

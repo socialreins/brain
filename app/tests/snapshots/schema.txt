@@ -604,6 +604,9 @@ column post_targets.remote_id text null=YES default=
 column post_targets.remote_url text null=YES default=
 column post_targets.retried bool null=NO default=false
 column post_targets.retry_at timestamptz null=YES default=
+column post_targets.share text null=YES default=
+column post_targets.shared_cid text null=YES default=
+column post_targets.shared_id text null=YES default=
 column post_targets.social_account_id uuid null=YES default=
 column post_targets.status text null=NO default=
 column post_targets.updated_at timestamptz null=NO default=now()
@@ -1279,6 +1282,7 @@ constraint post_targets post_targets_parts_check CHECK ((jsonb_typeof(parts) = '
 constraint post_targets post_targets_pkey PRIMARY KEY (id)
 constraint post_targets post_targets_post_id_fkey FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE
 constraint post_targets post_targets_post_id_social_account_id_key UNIQUE (post_id, social_account_id)
+constraint post_targets post_targets_share_check CHECK ((share = ANY (ARRAY['quote'::text, 'repost'::text])))
 constraint post_targets post_targets_social_account_id_fkey FOREIGN KEY (social_account_id) REFERENCES social_accounts(id) ON DELETE SET NULL
 constraint post_targets post_targets_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'publishing'::text, 'published'::text, 'failed'::text, 'deleted'::text])))
 constraint posts posts_approval_by_fkey FOREIGN KEY (approval_by) REFERENCES users(id) ON DELETE SET NULL

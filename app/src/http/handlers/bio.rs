@@ -372,6 +372,7 @@ async fn latest(db: &impl ConnectionTrait, set: Uuid) -> Result<Vec<PublicPost>,
              WHERE p.social_set_id = $1 AND p.status <> 'deleted' AND t.status = 'published' \
              AND t.remote_url LIKE 'https://%' AND t.published_at IS NOT NULL \
              AND t.visibility_note IS NULL AND p.platform <> 'telegram' \
+             AND t.share IS DISTINCT FROM 'repost' \
              AND (p.platform <> 'tiktok' OR p.tiktok->>'privacy_level' = 'PUBLIC_TO_EVERYONE') \
              AND (p.platform <> 'youtube' OR p.youtube->>'privacy' = 'public') \
              ORDER BY COALESCE(p.group_id, p.id), t.published_at DESC) latest \
@@ -384,7 +385,9 @@ async fn latest(db: &impl ConnectionTrait, set: Uuid) -> Result<Vec<PublicPost>,
             Ok(PublicPost {
                 platform: r.try_get("", "platform")?,
                 url: r.try_get("", "remote_url")?,
-                text: first_line(&r.try_get::<String>("", "body")?),
+                text: first_line(&socialreins_core::post::without_mentions(
+                    &r.try_get::<String>("", "body")?,
+                )),
                 image_url: r.try_get("", "image_url")?,
                 published_at: r.try_get("", "published_at")?,
             })

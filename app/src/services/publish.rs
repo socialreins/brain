@@ -182,6 +182,47 @@ pub trait Publisher: Send + Sync {
         self.publish(account, secret, body, media, None).await
     }
 
+    /// The network quotes a post in one with its own text or media.
+    fn quotes(&self) -> bool {
+        false
+    }
+
+    /// The network reposts a post alone.
+    fn reposts(&self) -> bool {
+        false
+    }
+
+    /// `publish` quoting `original`, the account's own post; also whether it did quote (not on a
+    /// server that cannot, or when the original turns out to be gone). Only where `quotes`.
+    async fn publish_quote(
+        &self,
+        account: &SocialAccount,
+        secret: &str,
+        body: &str,
+        media: &[Attachment],
+        _: &Remote,
+    ) -> Result<(Remote, bool), PublishError> {
+        let made = self.publish(account, secret, body, media, None).await?;
+        Ok((made, false))
+    }
+
+    /// Reposts `original`; the answer's id is what `unrepost` needs. Only where `reposts`.
+    async fn repost(&self, _: &SocialAccount, _: &str, _: &Remote) -> Result<Remote, PublishError> {
+        Err(PublishError::Failed("This platform cannot repost.".into()))
+    }
+
+    /// Undoes a repost and never touches the original: `repost_id` as `repost` gave it,
+    /// `original_id` the reposted post's.
+    async fn unrepost(
+        &self,
+        _: &SocialAccount,
+        _: &str,
+        _repost_id: &str,
+        _original_id: &str,
+    ) -> Result<(), PublishError> {
+        Err(PublishError::Failed("This platform cannot repost.".into()))
+    }
+
     /// Sets the cover of the live video `remote_id`. Only where a cover is not
     /// `cover_in_publish`: Facebook and YouTube. A failure is a warning, the post stays up.
     async fn set_cover(
@@ -229,6 +270,57 @@ impl Publisher for Bluesky {
             .publish_post(&creds(account, secret), body, &media, reply)
             .await?;
         Ok(Remote { id, cid, url: None })
+    }
+
+    fn quotes(&self) -> bool {
+        true
+    }
+
+    fn reposts(&self) -> bool {
+        true
+    }
+
+    async fn publish_quote(
+        &self,
+        account: &SocialAccount,
+        secret: &str,
+        body: &str,
+        media: &[Attachment],
+        original: &Remote,
+    ) -> Result<(Remote, bool), PublishError> {
+        let media: Vec<(&crate::services::media::Blob, &str, &str)> = media
+            .iter()
+            .map(|a| (&a.bytes, a.content_type.as_str(), a.alt.as_str()))
+            .collect();
+        let quoted = (original.id.as_str(), original.cid.as_str());
+        let (id, cid) =
+            Bluesky::publish_quote(self, &creds(account, secret), body, &media, quoted).await?;
+        Ok((Remote { id, cid, url: None }, true))
+    }
+
+    async fn repost(
+        &self,
+        account: &SocialAccount,
+        secret: &str,
+        original: &Remote,
+    ) -> Result<Remote, PublishError> {
+        let subject = (original.id.as_str(), original.cid.as_str());
+        let id = Bluesky::repost(self, &creds(account, secret), subject).await?;
+        Ok(Remote {
+            id,
+            cid: String::new(),
+            url: original.url.clone(),
+        })
+    }
+
+    async fn unrepost(
+        &self,
+        account: &SocialAccount,
+        secret: &str,
+        repost_id: &str,
+        _: &str,
+    ) -> Result<(), PublishError> {
+        self.delete_repost(&creds(account, secret), repost_id).await
     }
 
     fn timeout(&self) -> Duration {
@@ -366,6 +458,60 @@ impl Publisher for Threads {
             cid: String::new(),
             url,
         })
+    }
+
+    fn quotes(&self) -> bool {
+        true
+    }
+
+    fn reposts(&self) -> bool {
+        true
+    }
+
+    async fn publish_quote(
+        &self,
+        account: &SocialAccount,
+        secret: &str,
+        body: &str,
+        media: &[Attachment],
+        original: &Remote,
+    ) -> Result<(Remote, bool), PublishError> {
+        let what = "a JPEG or PNG image or an MP4 or MOV video";
+        let items = by_type(media, &threads::MEDIA_TYPES, what)?;
+        let quote = Some(original.id.as_str());
+        let (id, url, quoted) = self
+            .publish_quoting(&account.external_id, secret, body, &items, None, quote)
+            .await?;
+        let made = Remote {
+            id,
+            cid: String::new(),
+            url,
+        };
+        Ok((made, quoted))
+    }
+
+    async fn repost(
+        &self,
+        _: &SocialAccount,
+        secret: &str,
+        original: &Remote,
+    ) -> Result<Remote, PublishError> {
+        let id = Threads::repost(self, secret, &original.id).await?;
+        Ok(Remote {
+            id,
+            cid: String::new(),
+            url: original.url.clone(),
+        })
+    }
+
+    async fn unrepost(
+        &self,
+        _: &SocialAccount,
+        secret: &str,
+        repost_id: &str,
+        _: &str,
+    ) -> Result<(), PublishError> {
+        self.delete_post(secret, repost_id).await
     }
 
     async fn delete(
@@ -544,6 +690,31 @@ impl Publisher for X {
             cid: String::new(),
             url: None,
         })
+    }
+
+    fn reposts(&self) -> bool {
+        true
+    }
+
+    /// The repost has no id of its own: the reposted tweet's stands for it.
+    async fn repost(
+        &self,
+        account: &SocialAccount,
+        secret: &str,
+        original: &Remote,
+    ) -> Result<Remote, PublishError> {
+        X::repost(self, secret, &account.external_id, &original.id).await?;
+        Ok(original.clone())
+    }
+
+    async fn unrepost(
+        &self,
+        account: &SocialAccount,
+        secret: &str,
+        _: &str,
+        original_id: &str,
+    ) -> Result<(), PublishError> {
+        X::unrepost(self, secret, &account.external_id, original_id).await
     }
 
     async fn delete(
@@ -916,6 +1087,13 @@ impl Publisher for Pinterest {
     }
 }
 
+/// The server of a Mastodon account.
+fn mastodon_host(account: &SocialAccount) -> Result<&str, PublishError> {
+    account.meta["host"]
+        .as_str()
+        .ok_or_else(|| PublishError::Failed("The account has no Mastodon server on record.".into()))
+}
+
 impl Mastodon {
     /// One public status on the account's server: text with up to 4 images, or one video or
     /// GIF, each with its alt text. Held first to the server's own limits (`meta.limits`, read at
@@ -927,7 +1105,8 @@ impl Mastodon {
         secret: &str,
         body: &str,
         media: &[Attachment],
-    ) -> Result<Remote, PublishError> {
+        quote: Option<&str>,
+    ) -> Result<(Remote, bool), PublishError> {
         let fail = |msg: String| Err(PublishError::Failed(msg));
         let Some(host) = account.meta["host"].as_str() else {
             return fail("The account has no Mastodon server on record. Reconnect it.".into());
@@ -978,13 +1157,18 @@ impl Mastodon {
             .map(|a| (&a.bytes, a.content_type.as_str(), a.alt.as_str()))
             .collect();
         let key = crate::services::connectors::target_key();
-        let (id, url) = self.post(host, secret, body, &files, &key).await?;
+        let quote = match quote {
+            Some(id) if self.quotes(host).await? => Some(id),
+            _ => None,
+        };
+        let (id, url, quoted) = self.post(host, secret, body, &files, &key, quote).await?;
         let url = url.or_else(|| mastodon::status_url(host, account.handle.as_deref()?, &id));
-        Ok(Remote {
+        let made = Remote {
             id,
             cid: String::new(),
             url,
-        })
+        };
+        Ok((made, quoted))
     }
 }
 
@@ -998,7 +1182,54 @@ impl Publisher for Mastodon {
         media: &[Attachment],
         _: Option<(&Remote, &Remote)>,
     ) -> Result<Remote, PublishError> {
-        self.status(account, secret, body, media).await
+        let (made, _) = self.status(account, secret, body, media, None).await?;
+        Ok(made)
+    }
+
+    fn quotes(&self) -> bool {
+        true
+    }
+
+    fn reposts(&self) -> bool {
+        true
+    }
+
+    async fn publish_quote(
+        &self,
+        account: &SocialAccount,
+        secret: &str,
+        body: &str,
+        media: &[Attachment],
+        original: &Remote,
+    ) -> Result<(Remote, bool), PublishError> {
+        self.status(account, secret, body, media, Some(&original.id))
+            .await
+    }
+
+    async fn repost(
+        &self,
+        account: &SocialAccount,
+        secret: &str,
+        original: &Remote,
+    ) -> Result<Remote, PublishError> {
+        let host = mastodon_host(account)?;
+        let id = self.reblog(host, secret, &original.id).await?;
+        Ok(Remote {
+            id,
+            cid: String::new(),
+            url: original.url.clone(),
+        })
+    }
+
+    async fn unrepost(
+        &self,
+        account: &SocialAccount,
+        secret: &str,
+        _: &str,
+        original_id: &str,
+    ) -> Result<(), PublishError> {
+        self.unreblog(mastodon_host(account)?, secret, original_id)
+            .await
     }
 
     async fn delete(
@@ -1007,12 +1238,7 @@ impl Publisher for Mastodon {
         secret: &str,
         remote_id: &str,
     ) -> Result<(), PublishError> {
-        let Some(host) = account.meta["host"].as_str() else {
-            return Err(PublishError::Failed(
-                "The account has no Mastodon server on record.".into(),
-            ));
-        };
-        Mastodon::delete(self, host, secret, remote_id).await
+        Mastodon::delete(self, mastodon_host(account)?, secret, remote_id).await
     }
 
     fn url(&self, account: &SocialAccount, remote_id: &str) -> Option<String> {
@@ -3109,6 +3335,8 @@ pub async fn claim_target(db: &DatabaseConnection, id: Uuid) -> Result<bool, DbE
 struct Notes {
     alt: Option<String>,
     visibility: Option<String>,
+    /// The post went out quoting the one it mentions.
+    quoted: bool,
 }
 
 /// What `send` posts: the body, the media links with their alt texts, and the cover, TikTok,
@@ -3120,6 +3348,7 @@ type Content<'a> = (
     Option<&'a tiktok::Options>,
     Option<&'a youtube::Options>,
     Option<&'a pinterest::Options>,
+    Option<&'a Remote>,
 );
 
 /// One post (or thread part), its media read from storage, with its time limit; `Err` holds what
@@ -3129,7 +3358,7 @@ async fn send(
     publisher: &dyn Publisher,
     account: &SocialAccount,
     secret: &str,
-    (body, (media, alt), cover, tiktok, youtube, pinterest): Content<'_>,
+    (body, (media, alt), cover, tiktok, youtube, pinterest, quote): Content<'_>,
     reply: Option<(&Remote, &Remote)>,
 ) -> Result<(Remote, Notes), String> {
     let how = (publisher.by_url(), account.provider.as_str());
@@ -3150,7 +3379,12 @@ async fn send(
         }
     }
     let sent = async {
-        match (cover, tiktok, youtube, pinterest) {
+        if let Some(original) = quote {
+            return publisher
+                .publish_quote(account, secret, body, &media, original)
+                .await;
+        }
+        let made = match (cover, tiktok, youtube, pinterest) {
             (Some(c), _, _, _) => {
                 publisher
                     .publish_with_cover(account, secret, body, &media, c)
@@ -3176,7 +3410,8 @@ async fn send(
                     .publish(account, secret, body, &media, reply)
                     .await
             }
-        }
+        };
+        made.map(|made| (made, false))
     };
     let (limit, extra) = patience(publisher.timeout(), &media);
     let sent = crate::services::connectors::PATIENCE.scope(extra, sent);
@@ -3198,18 +3433,94 @@ async fn send(
         .flatten();
     let sent = youtube::REFRESH.scope(refresh, sent);
     match tokio::time::timeout(limit, sent).await {
-        Ok((Ok(remote), (notes, kept))) => Ok((
+        Ok((Ok((remote, quoted)), (notes, kept))) => Ok((
             remote,
             Notes {
                 alt: (!notes.is_empty()).then(|| notes.join(" ")),
                 visibility: kept,
+                quoted,
             },
         )),
-        Ok((Err(PublishError::Reconnect), _)) => Err(refused(app, publisher, account).await),
-        Ok((Err(PublishError::Denied), _)) => Err(denied(publisher)),
-        Ok((Err(PublishError::Failed(msg)), _)) => Err(unanswered(msg)),
+        Ok((Err(e), _)) => Err(why(app, publisher, account, e).await),
         Err(_) => Err(TIMED_OUT.to_owned()),
     }
+}
+
+/// What a failed publish call says to the user.
+async fn why(
+    app: &AppState,
+    publisher: &dyn Publisher,
+    account: &SocialAccount,
+    error: PublishError,
+) -> String {
+    match error {
+        PublishError::Reconnect => refused(app, publisher, account).await,
+        PublishError::Denied => denied(publisher),
+        PublishError::Failed(msg) => unanswered(msg),
+    }
+}
+
+/// Reposts `original` as the account, within the publisher's time limit; `Err` as `send`.
+async fn send_repost(
+    app: &AppState,
+    publisher: &dyn Publisher,
+    account: &SocialAccount,
+    secret: &str,
+    original: &Remote,
+) -> Result<(Remote, Notes), String> {
+    let call = publisher.repost(account, secret, original);
+    match tokio::time::timeout(publisher.timeout(), call).await {
+        Ok(Ok(made)) => {
+            let notes = Notes {
+                alt: None,
+                visibility: None,
+                quoted: false,
+            };
+            Ok((made, notes))
+        }
+        Ok(Err(e)) => Err(why(app, publisher, account, e).await),
+        Err(_) => Err(TIMED_OUT.to_owned()),
+    }
+}
+
+/// Post `number` of the team as it is up on `account`: the post itself, or the one of its group
+/// for this network. A target that is itself a repost stands for what it reposted.
+async fn mentioned(
+    db: &DatabaseConnection,
+    post: &Post,
+    account: &SocialAccount,
+    number: i64,
+) -> Result<Option<Remote>, DbErr> {
+    let stmt = sql(
+        "SELECT t.remote_id, t.remote_cid, t.remote_url, t.share, t.shared_id, t.shared_cid \
+         FROM posts m JOIN posts p ON p.id = m.id OR p.group_id = m.group_id \
+         JOIN post_targets t ON t.post_id = p.id \
+         WHERE m.team_id = $1 AND m.number = $2 AND p.id <> $3 AND p.status <> 'deleted' \
+         AND t.social_account_id = $4 AND t.status = 'published' AND t.remote_id IS NOT NULL \
+         ORDER BY (p.id = m.id) DESC, t.published_at DESC LIMIT 1",
+        vec![
+            post.team_id.into(),
+            number.into(),
+            post.id.into(),
+            account.id.into(),
+        ],
+    );
+    let Some(row) = db.query_one_raw(stmt).await? else {
+        return Ok(None);
+    };
+    let repost = row.try_get::<Option<String>>("", "share")?.as_deref() == Some("repost");
+    let (id, cid) = match repost {
+        true => ("shared_id", "shared_cid"),
+        false => ("remote_id", "remote_cid"),
+    };
+    let id: Option<String> = row.try_get("", id)?;
+    let cid = row.try_get::<Option<String>>("", cid)?.unwrap_or_default();
+    // Bluesky names a post by both; a target recovered without its cid cannot be shared.
+    if account.provider == "bluesky" && cid.is_empty() {
+        return Ok(None);
+    }
+    let url = row.try_get("", "remote_url")?;
+    Ok(id.map(|id| Remote { id, cid, url }))
 }
 
 /// How long a publish of `media` may take, and the processing checks its platform's poll adds
@@ -3352,7 +3663,9 @@ async fn publish_claimed(
     let base = (post.short_links == Some(true)).then_some(app.site.short_link_base.as_str());
     let plan =
         |text: &str| crate::services::short_links::body(&post.platform, text, tags.as_ref(), base);
-    let planned_body = plan(&post.body);
+    // A mention never goes out as text (`post::without_mentions`).
+    let own_body = socialreins_core::post::without_mentions(&post.body);
+    let planned_body = plan(&own_body);
     let planned_parts: Vec<_> = thread.iter().map(|p| plan(&p.body)).collect();
     let planned_comment = post
         .first_comment
@@ -3450,6 +3763,29 @@ async fn publish_claimed(
             url: t.remote_url.clone(),
         })
     });
+    // The mentioned post, on this account: quoted beside the post's own words or media,
+    // reposted when there are none, else left out. Not for a thread resumed after its root.
+    let number = socialreins_core::post::mentions(&post.body)
+        .first()
+        .copied();
+    let original = match number.filter(|_| resumed.is_none()) {
+        Some(number) => mentioned(db, post, &account, number).await?,
+        None => None,
+    };
+    let bare = own_body.trim().is_empty() && media.is_empty() && thread.is_empty();
+    let reposting = original.as_ref().filter(|_| bare && publisher.reposts());
+    let quoting = original.as_ref().filter(|_| !bare && publisher.quotes());
+    if let Some(number) = number.filter(|_| bare && reposting.is_none() && resumed.is_none()) {
+        let why = match original {
+            Some(_) => format!("{} cannot repost it", publisher.name()),
+            None => "it is not published on this account".into(),
+        };
+        let msg = format!(
+            "Nothing was posted: this post only mentions post #{number}, and {why}. \
+             Add some text, or publish that post here first."
+        );
+        return fail_target(db, id, &msg).await;
+    }
     // On Cloud an X post costs the team one credit each, the root and every thread part. They
     // are taken here, before anything is sent, so posts due together cannot spend the same
     // credit; `publish_target` gives back what did not go out. A crash in between keeps them.
@@ -3480,28 +3816,23 @@ async fn publish_claimed(
     let root = match resumed {
         Some(root) => root,
         None => {
+            let out = async {
+                if let Some(original) = reposting {
+                    return send_repost(app, publisher, &account, &secret, original).await;
+                }
+                let content = (
+                    body.as_str(),
+                    (media.as_slice(), alt.as_slice()),
+                    in_call,
+                    tiktok.as_ref(),
+                    youtube.as_ref(),
+                    pinterest.as_ref(),
+                    quoting,
+                );
+                send(with, publisher, &account, &secret, content, None).await
+            };
             let root = match crate::services::connectors::TARGET
-                .scope(
-                    id,
-                    meta::TRIAL.scope(
-                        trial,
-                        send(
-                            with,
-                            publisher,
-                            &account,
-                            &secret,
-                            (
-                                &body,
-                                (&media, &alt),
-                                in_call,
-                                tiktok.as_ref(),
-                                youtube.as_ref(),
-                                pinterest.as_ref(),
-                            ),
-                            None,
-                        ),
-                    ),
-                )
+                .scope(id, meta::TRIAL.scope(trial, out))
                 .await
             {
                 Ok((remote, note)) => {
@@ -3522,11 +3853,16 @@ async fn publish_claimed(
                 }
             };
             let (root, notes) = root;
+            let (share, shared) = match (reposting, quoting.filter(|_| notes.quoted)) {
+                (Some(o), _) => (Some("repost"), Some(o)),
+                (None, Some(o)) => (Some("quote"), Some(o)),
+                (None, None) => (None, None),
+            };
             // The remote id first: whatever fails after this, the post is known to be live.
             let stmt = sql(
                 "UPDATE post_targets SET remote_id = $2, remote_cid = $3, remote_url = $4, \
-                 alt_error = $5, visibility_note = $6, published_at = now(), updated_at = now() \
-                 WHERE id = $1",
+                 alt_error = $5, visibility_note = $6, share = $7, shared_id = $8, \
+                 shared_cid = $9, published_at = now(), updated_at = now() WHERE id = $1",
                 vec![
                     id.into(),
                     root.id.clone().into(),
@@ -3537,6 +3873,9 @@ async fn publish_claimed(
                         .into(),
                     notes.alt.into(),
                     notes.visibility.into(),
+                    share.into(),
+                    shared.map(|o| o.id.clone()).into(),
+                    shared.map(|o| o.cid.clone()).into(),
                 ],
             );
             let lost = "It went out but could not be saved: it may be live, check the account.";
@@ -3579,6 +3918,7 @@ async fn publish_claimed(
         let content = (
             part_body.as_str(),
             (part.media.as_slice(), part.media_alt.as_slice()),
+            None,
             None,
             None,
             None,
@@ -3667,7 +4007,8 @@ pub async fn sent_body(app: &AppState, post: &Post) -> Result<String, DbErr> {
 pub async fn sent_text(app: &AppState, post: &Post, text: &str) -> Result<String, DbErr> {
     let tags = utm_tags(app, post).await?;
     let base = (post.short_links == Some(true)).then_some(app.site.short_link_base.as_str());
-    let planned = crate::services::short_links::body(&post.platform, text, tags.as_ref(), base);
+    let text = socialreins_core::post::without_mentions(text);
+    let planned = crate::services::short_links::body(&post.platform, &text, tags.as_ref(), base);
     let codes = match base {
         Some(_) => crate::services::short_links::known(&app.db, post.id).await?,
         None => HashMap::new(),
@@ -4040,10 +4381,15 @@ pub async fn takedown(app: &AppState, post: &Post) -> Result<Vec<String>, DbErr>
         };
         let parts: Vec<serde_json::Value> =
             serde_json::from_value(t.parts.clone()).unwrap_or_default();
+        // A repost is undone, never deleted: its original stays up.
+        let reposted = t
+            .shared_id
+            .as_deref()
+            .filter(|_| t.share.as_deref() == Some("repost"));
         let mut problem = None;
         for (i, part) in parts.iter().enumerate().rev() {
             let remote_id = part["remote_id"].as_str().unwrap_or_default();
-            problem = delete_one(app, publisher, &account, remote_id, &name).await;
+            problem = delete_one(app, publisher, &account, (remote_id, None), &name).await;
             if problem.is_some() {
                 break;
             }
@@ -4055,7 +4401,7 @@ pub async fn takedown(app: &AppState, post: &Post) -> Result<Vec<String>, DbErr>
             db.execute_raw(stmt).await?;
         }
         if problem.is_none() {
-            problem = delete_one(app, publisher, &account, root, &name).await;
+            problem = delete_one(app, publisher, &account, (root, reposted), &name).await;
         }
         match problem {
             Some(p) => problems.push(p),
@@ -4093,7 +4439,7 @@ async fn delete_one(
     app_state: &AppState,
     publisher: &dyn Publisher,
     account: &SocialAccount,
-    remote_id: &str,
+    (remote_id, reposted): (&str, Option<&str>),
     name: &str,
 ) -> Option<String> {
     let app = publisher.name();
@@ -4120,11 +4466,17 @@ async fn delete_one(
             ))
         }
     };
-    let done = tokio::time::timeout(
-        TARGET_TIMEOUT,
-        publisher.delete(account, &secret, remote_id),
-    )
-    .await;
+    let call = async {
+        match reposted {
+            Some(original) => {
+                publisher
+                    .unrepost(account, &secret, remote_id, original)
+                    .await
+            }
+            None => publisher.delete(account, &secret, remote_id).await,
+        }
+    };
+    let done = tokio::time::timeout(TARGET_TIMEOUT, call).await;
     match done {
         Ok(Ok(())) => None,
         Ok(Err(PublishError::Reconnect | PublishError::Denied)) => Some(format!(

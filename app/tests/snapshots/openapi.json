@@ -29509,7 +29509,7 @@
           },
           "body": {
             "type": "string",
-            "description": "At most 300 graphemes on Bluesky, 500 characters on Threads (an emoji counts its UTF-8 bytes, 4 for most), 3000 on LinkedIn, 63206 on Facebook, 2200 on\nInstagram, 280 on X as X counts them (a link is 23, a CJK character or emoji 2; 25,000 when every X account of the set has a paid X plan, its connection's `long_posts`). On YouTube the first line is the video's title (required, at most 100 characters)\nand the rest its description (at most 5000 bytes); neither may hold `<` or `>`\n(`invalid_text`). On TikTok at most 2200 characters, the video's caption.\nOn Telegram (`telegram`, a channel or group through the team's bot) at most 4096\ncharacters as UTF-16 code units, sent as plain text; with media it is the caption, and\none over 1024 goes out as a message of its own, a reply to the media."
+            "description": "At most 300 graphemes on Bluesky, 500 characters on Threads (an emoji counts its UTF-8 bytes, 4 for most), 3000 on LinkedIn, 63206 on Facebook, 2200 on\nInstagram, 280 on X as X counts them (a link is 23, a CJK character or emoji 2; 25,000 when every X account of the set has a paid X plan, its connection's `long_posts`). On YouTube the first line is the video's title (required, at most 100 characters)\nand the rest its description (at most 5000 bytes); neither may hold `<` or `>`\n(`invalid_text`). On TikTok at most 2200 characters, the video's caption.\nOn Telegram (`telegram`, a channel or group through the team's bot) at most 4096\ncharacters as UTF-16 code units, sent as plain text; with media it is the caption, and\none over 1024 goes out as a message of its own, a reply to the media.\n\n`{{post:<number>}}` mentions one of the team's own posts. The token is never sent and\ncounts toward no limit. When that post (or its copy in the same group) is published on\nthe same account, Bluesky, Mastodon 4.5+ and Threads quote it beside the text or media,\nand with no other text or media Bluesky, Mastodon, Threads and X repost it. Otherwise it\nis only removed, and a target left with nothing to post fails saying so. One a post, in\n`body` only: `422 mention_limit`, `mention_place`, `mention_unknown` (no such post),\n`mention_self`, or `mention_thread_empty` (a thread whose first post is only the token)."
           },
           "cover": {
             "type": [
@@ -33139,6 +33139,13 @@
             ],
             "format": "date-time",
             "description": "When the waiting retry is due: set only while the target is `pending` for it, `null`\nonce the retry has run (or there is none)."
+          },
+          "share": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "How this account shared the post the text mentions (`{{post:<number>}}`): `quote` beside\nits own words or media, `repost` alone (`remote_url` is then the reposted post's, and a\ntake down undoes the repost only). `null` when it mentions none or it was left out."
           },
           "social_account_id": {
             "type": [

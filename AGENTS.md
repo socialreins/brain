@@ -331,6 +331,13 @@ cargo run -p socialreins-brain
   a failed insert never fails the publish step. `GET /v1/posts/{id}/events` is any member of the
   team's, newest first, `limit` (1 to 200, 50 by default) and an opaque `cursor`; another team's
   post is a `404`. Rows go with their post (and their target) by cascade, so no purge of its own.
+- `app/src/services/publish.rs`: `{{post:<number>}}` in a body mentions one of the team's posts
+  (`post::mentions`, `post::without_mentions` in core: the token never goes out and counts toward no
+  limit). Where that post (or its group copy) is up on the same account, `publisher.quotes` puts it
+  beside the post's own text or media and `publisher.reposts` shares it alone; `post_targets.share`
+  (`quote` or `repost`), `shared_id` and `shared_cid` record it. A repost's take down calls
+  `unrepost` and never `delete`, and metrics, inbox and dry-run reads skip repost targets. X only
+  reposts (a quote or a link costs more on pay per use).
 - `app/src/services/publish.rs`: a post's `first_comment` (Facebook, Instagram, LinkedIn, YouTube) goes out
   once, after its target is saved as `published`: `post_targets.comment_status` is claimed
   (`posting`) before the call and never reset, so it is never retried; a failure only sets

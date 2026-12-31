@@ -259,7 +259,7 @@ pub async fn public(
         let first = rows.swap_remove(0);
         Ok::<_, DbErr>(Some(PublicPage {
             team: team.name,
-            body: first.body,
+            body: socialreins_core::post::without_mentions(&first.body).into_owned(),
             media: serde_json::from_value(first.media).unwrap_or_default(),
             media_alt: first
                 .media_alt

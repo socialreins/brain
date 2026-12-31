@@ -221,6 +221,7 @@ async fn targets_of(
             cover_error: t.cover_error,
             alt_error: t.alt_error,
             visibility_note: t.visibility_note,
+            share: t.share,
             retried: t.retried,
             metrics: read.map(|m| Metrics {
                 likes: m.likes,
@@ -504,7 +505,11 @@ async fn checked(
         Ok(set) => set,
         Err(res) => return Ok(Err(res)),
     };
-    Ok(match account_problem(a.team.id, set, input).await? {
+    let mut problem = account_problem(a.team.id, set, input).await?;
+    if problem.is_none() {
+        problem = mention_problem(a, input).await?;
+    }
+    Ok(match problem {
         Some(p) => Err(refusal(&input.platform, &p)),
         None => Ok(set),
     })
@@ -938,6 +943,51 @@ async fn account_problem(
     Ok(None)
 }
 
+/// The problem with the post the text mentions: a number that is no post the caller sees.
+/// Whether it is published matters only when this one goes out.
+async fn mention_problem(a: &Actor, input: &PostInput) -> Result<Option<Problem>, DbErr> {
+    let Some(&number) = post::mentions(&input.body).first() else {
+        return Ok(None);
+    };
+    let mut found = PostRow::query()
+        .filter(PostRow::team_id.eq(a.team.id))
+        .filter(PostRow::number.eq(number));
+    if let Some(set) = a.set_id() {
+        found = found.filter(PostRow::social_set_id.eq(set));
+    }
+    Ok(match found.first().await.map_err(db_err)? {
+        Some(_) => None,
+        None => Some(Problem {
+            code: "mention_unknown".into(),
+            field: Some("body".into()),
+            detail: Some(format!("There is no post #{number} to mention.")),
+            ..Default::default()
+        }),
+    })
+}
+
+/// The problem when an edit of `found` mentions that post itself, or a copy of it in its group.
+async fn own_mention(found: &PostRow, input: &PostInput) -> Result<Option<Problem>, DbErr> {
+    let Some(&number) = post::mentions(&input.body).first() else {
+        return Ok(None);
+    };
+    let same = PostRow::query()
+        .filter(PostRow::team_id.eq(found.team_id))
+        .filter(PostRow::number.eq(number))
+        .first()
+        .await
+        .map_err(db_err)?;
+    let own = same.is_some_and(|p| {
+        p.id == found.id || found.group_id.is_some() && p.group_id == found.group_id
+    });
+    Ok(own.then(|| Problem {
+        code: "mention_self".into(),
+        field: Some("body".into()),
+        detail: Some("A post cannot mention itself.".into()),
+        ..Default::default()
+    }))
+}
+
 /// The problem when a media link of the post (its own, a thread part's or the cover) is brain's
 /// link to an upload that is not the team's: another team's, or one deleted since.
 async fn upload_problem(
@@ -1199,6 +1249,7 @@ async fn examine(
     for c in &mut checks {
         c.rules
             .extend(account_problem(a.team.id, set, &c.input).await?);
+        c.rules.extend(mention_problem(a, &c.input).await?);
         c.rules
             .extend(upload_problem(app, &app.db, a, &c.input).await?);
     }
@@ -2039,6 +2090,9 @@ pub async fn update_post(app: &AppState, a: &Actor, id: Uuid, mut input: PostInp
             let live = accounts_in(a.team.id, set).await?;
             let fits = |id: &Uuid| live.iter().any(|(p, l)| l == id && *p == input.platform);
             input.account_ids = Some(stored.map(|ids| ids.into_iter().filter(fits).collect()));
+        }
+        if let Some(p) = own_mention(&found, &input).await? {
+            return Ok(Err(refusal(&input.platform, &p)));
         }
         let set = match checked_fully(app, a, &input).await? {
             Ok(set) => set,

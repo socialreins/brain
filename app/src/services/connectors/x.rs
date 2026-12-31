@@ -603,6 +603,46 @@ impl X {
             .collect())
     }
 
+    /// Reposts the tweet `id` as the user `user` (`tweet.write`). Never a quote: that left the
+    /// self-serve API, and a post with a link is billed far higher.
+    pub async fn repost(&self, token: &str, user: &str, id: &str) -> Result<(), PostError> {
+        let (Some(user), Some(id)) = (plain_id(user), plain_id(id)) else {
+            return Err(failed("This is not an X post id."));
+        };
+        let req = self
+            .api(Method::POST, &format!("/2/users/{user}/retweets"), token)
+            .json(&json!({ "tweet_id": id }));
+        let body = self.send(req, "Post", false).await?;
+        if body["data"]["retweeted"].as_bool() == Some(true) {
+            Ok(())
+        } else {
+            Err(failed(super::in_doubt(
+                "Post: X did not confirm the repost.",
+            )))
+        }
+    }
+
+    /// Undoes the user's repost of the tweet `id`; the tweet is not touched.
+    pub async fn unrepost(&self, token: &str, user: &str, id: &str) -> Result<(), PostError> {
+        let (Some(user), Some(id)) = (plain_id(user), plain_id(id)) else {
+            return Err(failed("This is not an X post id."));
+        };
+        let path = format!("/2/users/{user}/retweets/{id}");
+        let req = self.api(Method::DELETE, &path, token);
+        let (status, headers, body) = self.call(req, "Delete").await?;
+        if status == StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        if !status.is_success() {
+            return Err(refusal(status, &headers, &body, "Delete", false));
+        }
+        if body["data"]["retweeted"].as_bool() == Some(false) {
+            Ok(())
+        } else {
+            Err(failed("Delete: X did not undo the repost."))
+        }
+    }
+
     /// Takes a tweet down (`tweet.write`). A tweet already gone counts as down.
     pub async fn delete_post(&self, token: &str, id: &str) -> Result<(), PostError> {
         let Some(id) = plain_id(id) else {

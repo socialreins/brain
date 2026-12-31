@@ -431,7 +431,7 @@ async fn context_of(item: &InboxItem) -> Result<ai::Context, DbErr> {
                 true => format!("{count} attached"),
                 false => format!("{count} attached: {}", alts.join("; ")),
             });
-            ctx.caption = Some(p.body);
+            ctx.caption = Some(socialreins_core::post::without_mentions(&p.body).into_owned());
         }
     }
     let earlier = if dm {
