@@ -644,7 +644,8 @@ cargo run -p socialreins-brain
   day for a week, and every X post read is counted first against the month's limit (`x_spend`). `metrics::tick` (every 15
   minutes, own advisory lock held only while it reads what is due; 500 targets, then further passes of
   Facebook, Instagram and Threads only, `SHARE` an account, within `ROUND`: those limits are per account, the others'
-  are for the install or the address) and
+  are for the install or the address. Meta's app-wide limit (codes 4 and 341, `Uncounted::AppLimited`) ends the
+  round's Facebook and Instagram reads and leaves the rest unclaimed; a per-account code skips that account only) and
   `POST /v1/posts/{id}/metrics/refresh` both go through `claim`, one statement that marks a batch
   as tried, so a target is never read twice within a minute and no connection is held while a
   platform is asked. `fetched_at` is the last try; a failed one keeps the numbers, a missing post

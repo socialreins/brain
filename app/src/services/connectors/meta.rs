@@ -187,8 +187,17 @@ pub enum Uncounted {
     /// Graph refused the request itself, such as a field one of the objects does not have:
     /// asking for each id alone tells which.
     Refused(String),
+    /// The whole app is over its limit: no account can be asked for now.
+    AppLimited(PostError),
     /// The token, a rate limit or Meta out of reach: asking again would not help.
     Failed(PostError),
+}
+
+/// Graph refuses the whole app, whoever's token is used: its call limit (4), or "application
+/// limit reached" (341). The other limits (17, 32, 613, 80000 to 80014) are, or may be, those of
+/// one user, Page or account.
+fn app_limited(body: &Value) -> bool {
+    matches!(body["error"]["code"].as_i64(), Some(4 | 341))
 }
 
 /// A `4xx` that is about what was asked, not about the token, a permission or a rate limit.
@@ -496,6 +505,9 @@ impl Meta {
             .await
             .map_err(|refused| match refused {
                 Refused::Graph(status, body) if missing(status, &body) => Uncounted::Missing,
+                Refused::Graph(status, body) if app_limited(&body) => {
+                    Uncounted::AppLimited(post_error(Refused::Graph(status, body), "Metrics"))
+                }
                 Refused::Graph(status, body) if about_the_request(status, &body) => {
                     Uncounted::Refused(format!("Metrics: {}", reason(&body, status)))
                 }

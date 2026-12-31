@@ -51922,6 +51922,10 @@ mod teams {
                         let err = json!({"message": msg, "code": 100, "error_subcode": 33});
                         return (StatusCode::BAD_REQUEST, Json(json!({ "error": err })));
                     };
+                    if let Some(code) = one["code"].as_i64() {
+                        let err = json!({"message": "Request limit reached", "code": code});
+                        return (StatusCode::BAD_REQUEST, Json(json!({ "error": err })));
+                    }
                     if one["hangs"] == true {
                         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
                     }
@@ -52742,6 +52746,66 @@ mod teams {
                     metrics::tick(&state).await.unwrap();
                     assert_eq!(calls("facebook").len(), 525);
                     assert_eq!(calls("bluesky").concat().len(), 3);
+                }
+
+                /// The posts of `ids` a round has claimed, read or not.
+                async fn claimed(db: &DatabaseConnection, ids: &[String]) -> i64 {
+                    let stmt = Statement::from_sql_and_values(
+                        DbBackend::Postgres,
+                        "SELECT count(*) AS n FROM post_metrics m \
+                         JOIN post_targets t ON t.id = m.target_id WHERE t.remote_id = ANY($1)",
+                        [ids.to_vec().into()],
+                    );
+                    let row = db.query_one_raw(stmt).await.unwrap().unwrap();
+                    row.try_get("", "n").unwrap()
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn metas_limit_of_the_whole_app_ends_its_reads_and_no_others() {
+                    let (s, db, state, base) = on_networks().await;
+                    let (_, team, set) = owner(&s, &db).await;
+                    let at = (team.as_str(), set.as_str(), base.as_str());
+                    // More than a pass of Meta's posts, and Threads' only in a later one.
+                    let mut meta = many(&db, at, "facebook", (20, 21)).await;
+                    meta.extend(many(&db, at, "instagram", (5, 21)).await);
+                    let threads = many(&db, at, "threads", (2, 1)).await;
+                    for id in &meta {
+                        put(id, json!({"code": 4}));
+                    }
+                    metrics::tick(&state).await.unwrap();
+                    let asked = calls("facebook").len() + calls("instagram").len();
+                    assert!(
+                        (1..=8).contains(&asked),
+                        "only those already running: {asked}"
+                    );
+                    let taken = claimed(&db, &meta).await;
+                    assert!(taken <= 8 * 21, "the others are left as they were: {taken}");
+                    assert_eq!(calls("threads").len(), threads.len(), "an app of its own");
+                    // The limit is over: the next round reads every post it had left.
+                    for id in &meta {
+                        put(id, json!({}));
+                    }
+                    CALLS.lock().unwrap().clear();
+                    metrics::tick(&state).await.unwrap();
+                    let asked = calls("facebook").len() + calls("instagram").len();
+                    assert_eq!(asked as i64, meta.len() as i64 - taken);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_limit_of_one_account_does_not_stop_the_others() {
+                    let (s, db, state, base) = on_networks().await;
+                    let (_, team, set) = owner(&s, &db).await;
+                    let at = (team.as_str(), set.as_str(), base.as_str());
+                    for code in [17, 32, 613, 80_001, 80_002] {
+                        for id in many(&db, at, "facebook", (2, 1)).await {
+                            put(&id, json!({ "code": code }));
+                        }
+                    }
+                    many(&db, at, "facebook", (20, 1)).await;
+                    metrics::tick(&state).await.unwrap();
+                    assert_eq!(calls("facebook").len(), 30);
                 }
 
                 #[tokio::test]
