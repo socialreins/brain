@@ -504,7 +504,11 @@ impl TikTok {
             )])
             .bearer_auth(token)
             .json(&json!({ "filters": { "video_ids": ids } }));
-        let data = self.send(req, "Statistics").await?;
+        let (status, mut body) = self.raw(req, "Statistics").await?;
+        if status.is_success() {
+            body = super::whole(body, "Statistics")?;
+        }
+        let data = Self::data(status, &body, "Statistics")?;
         Ok(data["videos"].as_array().cloned().unwrap_or_default())
     }
 

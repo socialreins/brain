@@ -568,8 +568,11 @@ impl Threads {
             .request(method, format!("{}/{VERSION}/{path}", self.graph_url))
             .query(query)
             .bearer_auth(token);
-        if let Some(f) = form {
-            req = req.form(f);
+        let reads = form.is_none();
+        // A write keeps the client's longer limit: one cut short may have gone out.
+        match form {
+            Some(f) => req = req.form(f),
+            None => req = req.timeout(super::INBOX_READ_LIMIT),
         }
         let res = req.send().await.map_err(|e| {
             tracing::warn!(error = %e.without_url(), "threads inbox call failed");
@@ -577,6 +580,11 @@ impl Threads {
         })?;
         let status = res.status();
         let body: Value = res.json().await.unwrap_or(Value::Null);
+        if reads && super::unread(status, &body) {
+            return Err(InboxError::Threads(
+                "Threads' answer could not be read.".into(),
+            ));
+        }
         if status.is_success() {
             return Ok(body);
         }
@@ -706,6 +714,7 @@ impl Threads {
             "Insights",
         )
         .await
+        .and_then(|body| super::whole(body, "Insights"))
     }
 
     /// One post or reply, as the account sees it.

@@ -565,6 +565,7 @@ impl Pinterest {
         if !status.is_success() {
             return Err(refusal(status, &body, "Statistics"));
         }
+        let body = super::whole(body, "Statistics")?;
         Ok(Some(body["pin_metrics"]["lifetime_metrics"].clone()))
     }
 

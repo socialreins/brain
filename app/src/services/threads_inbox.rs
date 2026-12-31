@@ -32,7 +32,7 @@ use std::{
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, Value as Param};
 use chrono::{DateTime, Duration, FixedOffset, Utc};
 use serde_json::Value;
-use tokio::sync::Semaphore;
+use tokio::{sync::Semaphore, task::JoinHandle};
 use uuid::Uuid;
 
 use crate::{
@@ -40,7 +40,7 @@ use crate::{
     state::AppState,
 };
 
-use crate::services::automations;
+use crate::services::{automations, rounds};
 
 use crate::services::connectors::{
     bluesky::{Author, InboxError, PostError},
@@ -51,7 +51,8 @@ use crate::services::connectors::{
 use crate::services::inbox::{self, Attachment, Fresh};
 
 /// An account is read again this long after its last read. A tick claims `READ_CHUNK` accounts at
-/// a time, oldest read first, reads `READ_SLOTS` at once and claims the next chunk until nothing
+/// a time, oldest read first, reads `READ_SLOTS` at once and claims the next chunk as soon as a
+/// place is free, until nothing
 /// is due or `TICK_BUDGET` is spent, so the rate follows what is due and how fast Threads
 /// answers, not a fixed number a minute (it was 6, which fit 30 accounts in 5 minutes).
 const FAST_EVERY_MINUTES: i64 = 5;
@@ -652,7 +653,7 @@ pub(crate) fn hand_on(app: &AppState, account: &SocialAccount, items: Vec<InboxI
 }
 
 /// One tick: rounds of due accounts, oldest read first, until none is due or `TICK_BUDGET` is
-/// spent. A round claims at most `READ_CHUNK` accounts (never read, or not for 5 minutes) that
+/// spent (`rounds::keep_full`). A round claims at most `READ_CHUNK` accounts (never read, or not for 5 minutes) that
 /// are not known to need a reconnect or the replies permission, by stamping them so a second
 /// instance skips them and a crash costs one interval, and reads them `READ_SLOTS` at a time. An
 /// account whose token was refused in the last hour, or that was rate limited in the last
@@ -662,13 +663,12 @@ pub async fn tick(app: &AppState) -> Result<(), DbErr> {
 }
 
 async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
-    let deadline = Instant::now() + TICK_BUDGET;
-    while round(app).await? == READ_CHUNK as usize && Instant::now() < deadline {}
-    Ok(())
+    let sizes = (READ_SLOTS, READ_CHUNK as usize);
+    rounds::keep_full(sizes, TICK_BUDGET, || round(app)).await
 }
 
-/// One chunk: claims it and reads it, returning how many accounts it claimed.
-async fn round(app: &AppState) -> Result<usize, DbErr> {
+/// One chunk: claims it and starts its reads, one for each account it claimed.
+async fn round(app: &AppState) -> Result<Vec<JoinHandle<()>>, DbErr> {
     let claim = sql(
         "WITH due AS (SELECT id, threads_synced_at IS NULL AS first, \
            (threads_full_at IS NULL OR threads_full_at < now() - make_interval(mins => $2)) \
@@ -691,7 +691,6 @@ async fn round(app: &AppState) -> Result<usize, DbErr> {
         ],
     );
     let rows = app.db.query_all_raw(claim).await?;
-    let claimed = rows.len();
     let mut reads = Vec::new();
     for row in rows {
         let id: Uuid = row.try_get("", "id")?;
@@ -724,10 +723,7 @@ async fn round(app: &AppState) -> Result<usize, DbErr> {
             }
         }));
     }
-    for r in reads {
-        let _ = r.await;
-    }
-    Ok(claimed)
+    Ok(reads)
 }
 
 /// A delivery of the Threads webhook names these users (a mention's `target_id`, the owner of

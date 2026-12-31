@@ -4,6 +4,8 @@
 //! post, a read that fails leaves the comment as it arrived and is tried again, and the reader
 //! shows the caption. X gives no caption (see `x_inbox::read_mentions`), so nothing is read for it.
 //! Needs `DATABASE_URL` like the request tests.
+#[path = "support/cut.rs"]
+mod cut;
 #[path = "support/entities.rs"]
 mod entities;
 #[path = "support/sql.rs"]
@@ -50,6 +52,8 @@ struct Mock {
     /// (method, path, query)
     calls: Mutex<Vec<(String, String, String)>>,
     fail: AtomicBool,
+    /// Every read gets half an answer.
+    cut: AtomicBool,
     /// A per-post answer, by id: what the network says the post is.
     posts: Mutex<HashMap<String, Value>>,
 }
@@ -75,6 +79,9 @@ async fn handler(State(m): State<Arc<Mock>>, method: Method, uri: Uri, _: Bytes)
         .lock()
         .unwrap()
         .push((method.to_string(), path.clone(), query.clone()));
+    if m.cut.load(Ordering::SeqCst) {
+        return cut::cut();
+    }
     if m.fail.load(Ordering::SeqCst) {
         let body = json!({"error": {"message": "nope", "type": "OAuthException", "code": 100}});
         return (StatusCode::BAD_REQUEST, Json(body)).into_response();
@@ -532,4 +539,38 @@ async fn x_keeps_no_caption_and_reads_nothing() {
     assert!(e.caption("x", "900").await.is_none());
     let shown = e.shown(item).await;
     assert!(shown.get("post").is_none(), "{shown}");
+}
+
+/// An empty caption would be kept as the post's text, and the post never read again.
+#[tokio::test]
+#[serial]
+async fn a_caption_that_breaks_off_is_tried_again() {
+    let e = env().await;
+    for (provider, root) in [
+        ("facebook", "101_9"),
+        ("instagram", "1789"),
+        ("threads", "555"),
+        ("linkedin", "urn:li:share:7001"),
+    ] {
+        let known = post(root, "Our summer menu", "https://post.test/1");
+        e.mock.posts.lock().unwrap().insert(root.into(), known);
+        e.comment(provider, &format!("c-{provider}"), root).await;
+        let account = e.account(provider).await;
+        let read = || async {
+            match provider {
+                "threads" => threads_inbox::captions(&e.state, &account).await,
+                "linkedin" => linkedin_inbox::captions(&e.state, &account).await,
+                _ => meta_inbox::captions(&e.state, &account).await,
+            }
+            .unwrap()
+        };
+        e.mock.cut.store(true, Ordering::SeqCst);
+        assert_eq!(read().await, 0, "{provider}");
+        assert!(e.caption(provider, root).await.unwrap().3, "{provider}");
+        e.mock.cut.store(false, Ordering::SeqCst);
+        e.retry_now(provider, root).await;
+        assert_eq!(read().await, 1, "{provider}");
+        let (text, ..) = e.caption(provider, root).await.unwrap();
+        assert_eq!(text, "Our summer menu", "{provider}");
+    }
 }

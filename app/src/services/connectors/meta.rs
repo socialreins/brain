@@ -529,6 +529,7 @@ impl Meta {
                 }
                 other => Uncounted::Failed(post_error(other, "Metrics")),
             })
+            .and_then(|body| super::whole(body, "Metrics").map_err(Uncounted::Failed))
     }
 
     /// One Graph API call on `path` under the version.
@@ -1122,9 +1123,11 @@ impl Meta {
         let url = format!("{}/{}/{path}", self.graph_url, self.version);
         let req = self.client.get(url).query(query);
         let req = req.timeout(Duration::from_secs(20));
-        self.raw(req, Some(token), None, "Inbox")
-            .await
-            .map_err(inbox_error)
+        let body = self.raw(req, Some(token), None, "Inbox").await;
+        match body.map_err(inbox_error)? {
+            Value::Null => Err(InboxError::Meta("Meta's answer could not be read.".into())),
+            body => Ok(body),
+        }
     }
 
     /// A public reply under `comment`: `{comment}/comments` on Facebook (`pages_manage_engagement`),

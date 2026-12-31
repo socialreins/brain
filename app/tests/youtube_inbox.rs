@@ -2,6 +2,8 @@
 //! (cursor, budget, shared budget, quota, no retry, resuming a long sweep), what is stored and
 //! shown, replies and moderation, and the 30-day purge. Needs `DATABASE_URL` like the request
 //! tests.
+#[path = "support/cut.rs"]
+mod cut;
 #[path = "support/sql.rs"]
 mod sql;
 use std::sync::{
@@ -34,8 +36,11 @@ const WEB: &str = "http://localhost:3000";
 const CHANNEL: &str = "UCus";
 const VIDEO: &str = "vid_12345A";
 
+/// Takes a read by its path and query.
+type Cut = fn(&str, &str) -> bool;
+
 /// 0 works, 1 quota used up, 2 a server error on every read, 3 YouTube refuses the token, 4
-/// comments are off on the video (every write).
+/// comments are off on the video (every write), 5 no answer while it lasts on the channel's name.
 #[derive(Default)]
 struct Mock {
     mode: AtomicU8,
@@ -46,6 +51,8 @@ struct Mock {
     /// Thread pages of one video, by video id, for the slow pass over older videos.
     videos: Mutex<std::collections::HashMap<String, Value>>,
     replies: Mutex<Value>,
+    /// A read whose path and query this takes gets half an answer.
+    cut: Mutex<Option<Cut>>,
     /// The channel `channels.list` answers with.
     channel: Mutex<String>,
 }
@@ -85,6 +92,9 @@ async fn handler(
         .lock()
         .unwrap()
         .push((method.to_string(), path.clone(), query.clone(), parsed));
+    if m.cut.lock().unwrap().is_some_and(|cut| cut(&path, &query)) {
+        return cut::cut();
+    }
     match m.mode.load(Ordering::SeqCst) {
         1 => {
             let b = json!({"error": {"code": 403, "message": "quota",
@@ -131,6 +141,9 @@ async fn handler(
         }
         ("DELETE", "/youtube/v3/comments") => StatusCode::NO_CONTENT.into_response(),
         ("GET", "/youtube/v3/channels") => {
+            while m.mode.load(Ordering::SeqCst) == 5 {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
             let channel = m.channel.lock().unwrap().clone();
             Json(json!({"items": [{"id": channel, "snippet": {"title": "New name",
                 "customUrl": "@newname",
@@ -1513,4 +1526,117 @@ async fn a_channels_name_is_read_again_and_goes_when_its_access_ended() {
         e.account
     );
     assert_eq!(e.count(&bare).await, 1);
+}
+
+/// Taken for "no channel" it would flag the account, and a person would have to connect it again.
+#[tokio::test]
+#[serial]
+async fn a_name_read_that_breaks_off_flags_no_reconnect_and_is_read_again() {
+    let e = env(false).await;
+    e.own_channel().await;
+    e.sql(&format!(
+        "UPDATE social_accounts SET meta = meta || jsonb_build_object('profile_at', \
+         now() - interval '26 days') WHERE id = '{}'",
+        e.account
+    ))
+    .await;
+    let now = |what: &str| {
+        format!(
+            "SELECT count(*) AS n FROM social_accounts WHERE id = '{}' AND {what}",
+            e.account
+        )
+    };
+    *e.mock.cut.lock().unwrap() = Some(|path, _| path == "/youtube/v3/channels");
+    youtube_inbox::profiles(&e.state).await.unwrap();
+    assert_eq!(e.count(&now("meta->>'reconnect' = 'true'")).await, 0);
+    assert_eq!(e.count(&now("display_name = 'New name'")).await, 0);
+    *e.mock.cut.lock().unwrap() = None;
+    youtube_inbox::profiles(&e.state).await.unwrap();
+    assert_eq!(e.count(&now("display_name = 'New name'")).await, 1);
+    assert_eq!(e.mock.seen("GET", "/youtube/v3/channels").len(), 2);
+}
+
+/// A channel that does not answer holds up its own name, not the comments of every channel.
+#[tokio::test]
+#[serial]
+async fn a_hanging_name_read_holds_up_no_round_and_runs_once() {
+    let e = env(false).await;
+    e.own_channel().await;
+    e.sql(&format!(
+        "UPDATE social_accounts SET meta = meta || jsonb_build_object('profile_at', \
+         now() - interval '26 days') WHERE id = '{0}'; \
+         INSERT INTO youtube_inbox (social_account_id, enabled, next_poll_at) \
+         VALUES ('{0}', true, now())",
+        e.account
+    ))
+    .await;
+    let named = || e.mock.seen("GET", "/youtube/v3/channels").len();
+    e.mock.mode.store(5, Ordering::SeqCst);
+    let first = youtube_inbox::start_profiles(&e.state);
+    for _ in 0..500 {
+        if named() == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    // The next hour comes while the first still waits.
+    youtube_inbox::start_profiles(&e.state).await.unwrap();
+    let round = youtube_inbox::tick(&e.state);
+    let round = tokio::time::timeout(std::time::Duration::from_secs(10), round).await;
+    let comments = e.mock.seen("GET", "/youtube/v3/commentThreads").len();
+    let asked = named();
+    e.mock.mode.store(0, Ordering::SeqCst);
+    first.await.unwrap();
+    round.expect("the round waited for the name").unwrap();
+    assert_eq!((asked, named()), (1, 1));
+    assert!(comments > 0);
+    let sql = format!(
+        "SELECT count(*) AS n FROM social_accounts WHERE id = '{}' AND display_name = 'New name'",
+        e.account
+    );
+    assert_eq!(e.count(&sql).await, 1);
+}
+
+#[tokio::test]
+#[serial]
+async fn a_first_read_whose_page_breaks_off_goes_on_from_that_page() {
+    let e = env(false).await;
+    *e.mock.pages.lock().unwrap() = (0..3)
+        .map(|n| {
+            let token = if n == 0 { "".into() } else { format!("p{n}") };
+            let new = thread(&format!("UgxP{n}"), "ann", "x", n + 1, vec![], 0);
+            let mut page = json!({"items": [new]});
+            if n < 2 {
+                page["nextPageToken"] = json!(format!("p{}", n + 1));
+            }
+            (token, page)
+        })
+        .collect();
+    e.put(json!({"enabled": true})).await.assert_status_ok();
+    *e.mock.cut.lock().unwrap() = Some(|_, query| query.contains("pageToken=p1"));
+    e.tick().await;
+    assert_eq!(e.items().await.len(), 1);
+    assert_eq!(e.cursor().await, (false, Some("p1".to_owned())));
+    *e.mock.cut.lock().unwrap() = None;
+    e.tick().await;
+    assert_eq!(e.items().await.len(), 3);
+    assert_eq!(e.cursor().await, (true, None));
+}
+
+/// Taken for "no replies" they would count as read and never be asked for again.
+#[tokio::test]
+#[serial]
+async fn replies_that_break_off_are_read_again() {
+    let e = env(false).await;
+    let new = thread("UgxT", "ann", "x", 1, vec![], 1);
+    *e.mock.pages.lock().unwrap() = vec![(String::new(), json!({"items": [new]}))];
+    *e.mock.replies.lock().unwrap() =
+        json!({"items": [comment("UgxT.R1", "bob", "me too", 1, Some("UgxT"))]});
+    e.put(json!({"enabled": true})).await.assert_status_ok();
+    *e.mock.cut.lock().unwrap() = Some(|path, _| path == "/youtube/v3/comments");
+    e.tick().await;
+    assert_eq!(e.items().await.len(), 1);
+    *e.mock.cut.lock().unwrap() = None;
+    e.tick().await;
+    assert_eq!(e.items().await.len(), 2);
 }
