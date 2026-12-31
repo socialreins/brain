@@ -56248,7 +56248,8 @@ mod teams {
             static HANGS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
             /// A receiver on 127.0.0.1: `/fail` answers 500, `/rare` one time in 20, `/limit` 429
-            /// the 5th time, `/slow` after 2 seconds, anything else 204.
+            /// the 5th time, `/slow` after 2 seconds, `/breaks` 500 after 100 good answers;
+            /// `/later`, `/date`, `/far` and `/soon` refuse with a `Retry-After`; anything else 204.
             async fn receiver() -> String {
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let base = format!("http://{}", listener.local_addr().unwrap());
@@ -56265,12 +56266,27 @@ mod teams {
                         _ => 0,
                     };
                     tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
-                    match path.as_str() {
-                        "/fail" => axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                        "/rare" if n % 20 == 0 => axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                        "/limit" if n == 5 => axum::http::StatusCode::TOO_MANY_REQUESTS,
-                        _ => axum::http::StatusCode::NO_CONTENT,
+                    use axum::http::StatusCode;
+                    let in_10_minutes = || {
+                        let at = chrono::Utc::now() + chrono::Duration::seconds(600);
+                        at.format("%a, %d %b %Y %H:%M:%S GMT").to_string()
+                    };
+                    let (status, wait) = match path.as_str() {
+                        "/fail" => (StatusCode::INTERNAL_SERVER_ERROR, None),
+                        "/rare" if n % 20 == 0 => (StatusCode::INTERNAL_SERVER_ERROR, None),
+                        "/breaks" if n > 100 => (StatusCode::INTERNAL_SERVER_ERROR, None),
+                        "/limit" if n == 5 => (StatusCode::TOO_MANY_REQUESTS, None),
+                        "/later" => (StatusCode::TOO_MANY_REQUESTS, Some("600".to_owned())),
+                        "/date" => (StatusCode::SERVICE_UNAVAILABLE, Some(in_10_minutes())),
+                        "/far" => (StatusCode::TOO_MANY_REQUESTS, Some("9999999".to_owned())),
+                        "/soon" => (StatusCode::TOO_MANY_REQUESTS, Some("1".to_owned())),
+                        _ => (StatusCode::NO_CONTENT, None),
+                    };
+                    let mut answer = HeaderMap::new();
+                    if let Some(wait) = wait {
+                        answer.insert("retry-after", wait.parse().unwrap());
                     }
+                    (status, answer)
                 };
                 let app = Router::new().fallback(hit);
                 tokio::spawn(async move { axum::serve(listener, app).await });
@@ -56421,6 +56437,69 @@ mod teams {
                     assert_eq!((tried, done), want, "{path}");
                 }
                 assert!(arrivals().values().all(|n| *n == 1), "none twice");
+            }
+
+            /// A receiver that breaks down gets one more batch, however well it did before.
+            #[tokio::test]
+            #[serial]
+            async fn a_receiver_that_breaks_down_in_a_round_rests_after_one_batch() {
+                let (s, db, state) = on_mock().await;
+                let hook = receiver().await;
+                empty_queue(&db).await;
+                let team = queue_120(&s, &db, &format!("{hook}/breaks")).await;
+                webhooks::tick(&state).await.unwrap();
+                let got = deliveries(&db, &team).await;
+                assert_eq!(got.iter().filter(|d| d.3).count(), 100);
+                assert_eq!(got.iter().filter(|d| d.2 == 1).count(), 110);
+            }
+
+            /// A `Retry-After` holds all that waits for that receiver, for an hour at most, and
+            /// never brings a retry forward.
+            #[tokio::test]
+            #[serial]
+            async fn a_receiver_that_says_retry_after_is_left_alone_that_long() {
+                let (s, db, state) = on_mock().await;
+                let hook = receiver().await;
+                empty_queue(&db).await;
+                let mut teams = Vec::new();
+                for (path, wait) in [
+                    ("/later", 600),
+                    ("/date", 600),
+                    ("/far", 3600),
+                    ("/soon", 60),
+                ] {
+                    let team = queue_120(&s, &db, &format!("{hook}{path}")).await;
+                    teams.push((path, team, wait));
+                }
+                webhooks::tick(&state).await.unwrap();
+                for (path, team, wait) in &teams {
+                    // The tried ones of `/soon`: the others may go after the second it asked for.
+                    let stmt = Statement::from_sql_and_values(
+                        DbBackend::Postgres,
+                        "SELECT min(extract(epoch FROM next_attempt_at - now()))::float8 AS first, \
+                         max(extract(epoch FROM next_attempt_at - now()))::float8 AS last \
+                         FROM webhook_deliveries WHERE team_id = $1 AND (attempts = 1 OR $2)",
+                        [
+                            team.parse::<uuid::Uuid>().unwrap().into(),
+                            (*path != "/soon").into(),
+                        ],
+                    );
+                    let row = db.query_one_raw(stmt).await.unwrap().unwrap();
+                    let first: f64 = row.try_get("", "first").unwrap();
+                    let last: f64 = row.try_get("", "last").unwrap();
+                    let wait = f64::from(*wait);
+                    assert!(
+                        first > wait - 15.0 && last <= wait,
+                        "{path}: {first} to {last}"
+                    );
+                }
+                let held = || {
+                    let hits = HITS.lock().unwrap();
+                    hits.iter().filter(|h| h.0 != "/soon").count()
+                };
+                let before = held();
+                webhooks::tick(&state).await.unwrap();
+                assert_eq!(held(), before, "nothing in the next round");
             }
 
             /// A deploy during a round: the batch on its way is finished and recorded, and the
