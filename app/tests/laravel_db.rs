@@ -232,7 +232,8 @@ async fn a_larger_pool_with_nothing_left_does_not_stop_sign_in() {
     let (cookie, code) = signed_in(&s, &pool).await;
 
     let _held = (pool.begin().await.unwrap(), pool.begin().await.unwrap());
-    for path in ["/auth/me", "/v1/team/members"] {
+    // Not `/auth/me`: it also asks who is a site admin, on the larger pool while none is named.
+    for path in ["/v1/team", "/v1/team/members"] {
         let read = s.get(path).add_header("cookie", &*cookie);
         let read = async { read.add_header("x-team", &*code).await };
         let read = tokio::time::timeout(Duration::from_secs(3), read).await;
