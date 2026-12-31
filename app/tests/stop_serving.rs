@@ -476,8 +476,17 @@ async fn a_stuck_request_shuts_nobody_out_and_ends_at_the_limit() {
             == "1"
     })
     .await;
+    // Connected before the stop, and its request comes just after.
+    let mut late = TcpStream::connect(("127.0.0.1", first.port)).unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
     first.stop();
     let stopped = Instant::now();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    late.write_all(b"GET /health HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n")
+        .unwrap();
+    let mut answer = String::new();
+    let _ = late.read_to_string(&mut answer);
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
     while stopped.elapsed() < limit - Duration::from_secs(1) {
         assert!(first.answers().await, "after {:?}", stopped.elapsed());
         tokio::time::sleep(Duration::from_millis(100)).await;

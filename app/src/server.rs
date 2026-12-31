@@ -1,6 +1,9 @@
 use std::{future::IntoFuture, process::ExitCode, time::Duration};
 
-use axum::Router;
+use axum::{
+    serve::{Listener, ListenerExt},
+    Router,
+};
 
 use crate::{config::Config, connect_when_ready, mail, state::AppState};
 
@@ -137,6 +140,38 @@ where
 /// takes longer (an upload, a retry) is not begun while stopping (`http::reply::restarting`).
 const LAST_REQUESTS: Duration = Duration::from_secs(20);
 
+/// How long a connection made just before the stop has to send its request. Closed at once it would
+/// get no answer.
+const FIRST_REQUEST: Duration = Duration::from_millis(500);
+
+/// Waits until `stopped` says so.
+async fn told(stopped: &mut tokio::sync::watch::Receiver<bool>) {
+    let _ = stopped.wait_for(|stopped| *stopped).await;
+}
+
+/// The listener until the stop: then it takes no more connections, and leaves them to its twin.
+struct BeforeStop {
+    listener: tokio::net::TcpListener,
+    stopped: tokio::sync::watch::Receiver<bool>,
+}
+
+impl Listener for BeforeStop {
+    type Io = tokio::net::TcpStream;
+    type Addr = std::net::SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        tokio::select! {
+            biased;
+            () = told(&mut self.stopped) => std::future::pending().await,
+            connection = Listener::accept(&mut self.listener) => connection,
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        self.listener.local_addr()
+    }
+}
+
 /// Answers on `listener` until `stopping` ends, then waits for what is in progress: posts and
 /// requests, for `limit` at most, and the other sends. With one container brain's successor starts only
 /// after this process is gone, so new connections are answered during that wait. Connections made
@@ -153,12 +188,18 @@ pub async fn serve(
     // The same socket twice: closing the first leaves the port open, and nobody is refused between.
     let first = listener.into_std()?;
     let second = tokio::net::TcpListener::from_std(first.try_clone()?)?;
-    let first = tokio::net::TcpListener::from_std(first)?;
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let first = BeforeStop {
+        listener: tokio::net::TcpListener::from_std(first)?,
+        stopped: stopped.clone(),
+    };
 
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let before = axum::serve(first, app.clone())
-        .with_graceful_shutdown(async {
-            let _ = stopped.await;
+    // `tap_io` only because axum knows the peer's address of its own listeners alone.
+    let before = axum::serve(first.tap_io(|_| {}), app.clone())
+        .with_graceful_shutdown(async move {
+            let mut stopped = stopped;
+            told(&mut stopped).await;
+            tokio::time::sleep(FIRST_REQUEST).await;
         })
         .into_future();
     let mut before = std::pin::pin!(before);
@@ -166,7 +207,7 @@ pub async fn serve(
         ended = &mut before => return ended,
         () = stopping => {}
     }
-    drop(stop);
+    let _ = stop.send(true);
 
     let (close, closed) = tokio::sync::oneshot::channel::<()>();
     let meanwhile = axum::serve(second, app)
