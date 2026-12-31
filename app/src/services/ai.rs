@@ -1282,7 +1282,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let routes = axum::Router::new().fallback(answer);
-        tokio::spawn(async move { axum::serve(listener, routes).await });
+        crate::http::task::spawn(async move { axum::serve(listener, routes).await });
         let mut ai = Ai::new(None).unwrap();
         ai.anthropic_url.clone_from(&url);
         ai.openai_url = url;
@@ -1299,7 +1299,7 @@ mod tests {
     fn ask_many(ai: &Ai, t: &Target, user: &'static str, n: usize) -> Vec<JoinHandle<bool>> {
         let one = |_| {
             let (ai, t) = (ai.clone(), t.clone());
-            tokio::spawn(async move { ai.write(&t, "", user).await.is_ok() })
+            crate::http::task::spawn(async move { ai.write(&t, "", user).await.is_ok() })
         };
         (0..n).map(one).collect()
     }
