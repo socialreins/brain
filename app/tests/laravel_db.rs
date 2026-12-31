@@ -158,12 +158,14 @@ async fn signed_in(s: &TestServer, db: &DatabaseConnection) -> (String, String) 
 }
 
 /// One team's writes that wait for its row (a slow delete holds it) used to take every connection
-/// of the small pool, and each request of every other team failed after five seconds.
+/// of the small pool, and each request of every other team failed after five seconds. Its waiting
+/// posts must not take the larger pool either, which sign-in reads through.
 #[tokio::test(flavor = "multi_thread")]
 #[serial]
 async fn writes_stuck_in_one_team_leave_the_other_teams_alone() {
     let mut config = Config::from_env().expect("DATABASE_URL must point at a test Postgres");
     config.laravel_max_connections = 2;
+    config.database_max_connections = 5;
     let pool = connect_when_ready(&config, Duration::from_secs(30), Duration::from_secs(1))
         .await
         .expect("database");
@@ -174,15 +176,28 @@ async fn writes_stuck_in_one_team_leave_the_other_teams_alone() {
     let (stuck, code) = signed_in(&s, &pool).await;
     let (other, _) = signed_in(&s, &pool).await;
 
+    let sets = s.get("/v1/social-sets").add_header("cookie", &*stuck).await;
+    let set = sets.json::<serde_json::Value>()[0]["id"].clone();
+
     let held = pool.begin().await.unwrap();
     let lock = format!("SELECT 1 FROM teams WHERE code = '{code}' FOR UPDATE");
     held.execute_unprepared(&lock).await.unwrap();
-    let writes = join_all((0..5).map(|n| {
+    let writes = join_all((0..10).map(|n| {
+        let (path, body) = if n % 2 == 0 {
+            let post =
+                serde_json::json!({"social_set_id": set, "platform": "bluesky", "body": "Hi"});
+            ("/v1/posts", post)
+        } else {
+            (
+                "/v1/social-sets",
+                serde_json::json!({"name": format!("Set {n}")}),
+            )
+        };
         let write = s
-            .post("/v1/social-sets")
+            .post(path)
             .add_header("origin", "http://localhost:3000")
             .add_header("cookie", &*stuck)
-            .json(&serde_json::json!({"name": format!("Set {n}")}));
+            .json(&body);
         async move { write.await.status_code().as_u16() }
     }));
     let others = async {
@@ -197,5 +212,5 @@ async fn writes_stuck_in_one_team_leave_the_other_teams_alone() {
     };
     let (writes, ()) = tokio::join!(writes, others);
     // Nothing the stuck team sent is lost: each write goes through once the row is free.
-    assert_eq!(writes, [201; 5]);
+    assert_eq!(writes, [201; 10]);
 }
