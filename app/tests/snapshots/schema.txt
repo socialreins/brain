@@ -271,6 +271,10 @@ column idempotency_keys.team_id uuid null=NO default=
 column idempotency_keys.token_id uuid null=YES default=
 column inbox_accounts.inbox_id uuid null=NO default=
 column inbox_accounts.social_account_id uuid null=NO default=
+column inbox_action_locks.action text null=NO default=
+column inbox_action_locks.holder uuid null=NO default=
+column inbox_action_locks.inbox_item_id uuid null=NO default=
+column inbox_action_locks.until timestamptz null=NO default=
 column inbox_actions.action text null=NO default=
 column inbox_actions.created_at timestamptz null=NO default=now()
 column inbox_actions.detail jsonb null=NO default='{}'::jsonb
@@ -1138,6 +1142,8 @@ constraint idempotency_keys idempotency_keys_token_id_fkey FOREIGN KEY (token_id
 constraint inbox_accounts inbox_accounts_inbox_id_fkey FOREIGN KEY (inbox_id) REFERENCES inboxes(id) ON DELETE CASCADE
 constraint inbox_accounts inbox_accounts_pkey PRIMARY KEY (inbox_id, social_account_id)
 constraint inbox_accounts inbox_accounts_social_account_id_fkey FOREIGN KEY (social_account_id) REFERENCES social_accounts(id) ON DELETE CASCADE
+constraint inbox_action_locks inbox_action_locks_inbox_item_id_fkey FOREIGN KEY (inbox_item_id) REFERENCES inbox_items(id) ON DELETE CASCADE
+constraint inbox_action_locks inbox_action_locks_pkey PRIMARY KEY (inbox_item_id, action)
 constraint inbox_actions inbox_actions_done_by_fkey FOREIGN KEY (done_by) REFERENCES users(id) ON DELETE SET NULL
 constraint inbox_actions inbox_actions_inbox_item_id_fkey FOREIGN KEY (inbox_item_id) REFERENCES inbox_items(id) ON DELETE SET NULL
 constraint inbox_actions inbox_actions_pkey PRIMARY KEY (id)
@@ -1544,6 +1550,7 @@ index idempotency_keys CREATE INDEX idempotency_keys_created_idx ON public.idemp
 index idempotency_keys CREATE UNIQUE INDEX idempotency_keys_pkey ON public.idempotency_keys USING btree (team_id, key)
 index inbox_accounts CREATE INDEX inbox_accounts_account_idx ON public.inbox_accounts USING btree (social_account_id)
 index inbox_accounts CREATE UNIQUE INDEX inbox_accounts_pkey ON public.inbox_accounts USING btree (inbox_id, social_account_id)
+index inbox_action_locks CREATE UNIQUE INDEX inbox_action_locks_pkey ON public.inbox_action_locks USING btree (inbox_item_id, action)
 index inbox_actions CREATE INDEX inbox_actions_item_idx ON public.inbox_actions USING btree (inbox_item_id, created_at DESC)
 index inbox_actions CREATE UNIQUE INDEX inbox_actions_pkey ON public.inbox_actions USING btree (id)
 index inbox_digests CREATE INDEX inbox_digests_unsent ON public.inbox_digests USING btree (created_at) WHERE (sent_at IS NULL)
