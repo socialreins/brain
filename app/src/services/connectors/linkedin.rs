@@ -1105,6 +1105,86 @@ impl LinkedIn {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use axum::{extract::Path, http::HeaderMap, routing, Json, Router};
+    use object_store::ObjectStoreExt;
+    use serde_json::{json, Value};
+
+    /// A PDF left in the store goes up as it is read: the same request as when it was held whole.
+    /// One that is gone from the store posts nothing and says so, so the target is tried again.
+    #[tokio::test]
+    async fn a_stored_pdf_goes_up_with_its_length_and_a_missing_one_posts_nothing() {
+        type Seen = Arc<Mutex<Vec<(HeaderMap, bytes::Bytes)>>>;
+        let (puts, posts) = (Seen::default(), Arc::new(Mutex::new(0)));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let plan =
+            json!({"value": {"uploadUrl": format!("{base}/up"), "document": "urn:li:document:1"}});
+        let (seen, made) = (puts.clone(), posts.clone());
+        let app = Router::new()
+            .route("/rest/documents", routing::post(|| async { Json(plan) }))
+            .route(
+                "/rest/documents/{urn}",
+                routing::get(|_: Path<String>| async { Json(json!({"status": "AVAILABLE"})) }),
+            )
+            .route(
+                "/up",
+                routing::put(move |h: HeaderMap, body: bytes::Bytes| async move {
+                    seen.lock().unwrap().push((h, body));
+                }),
+            )
+            .route(
+                "/rest/posts",
+                routing::post(move |_: Json<Value>| async move {
+                    *made.lock().unwrap() += 1;
+                    [("x-restli-id", "urn:li:share:1")]
+                }),
+            );
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let mut linkedin = super::LinkedIn::new(None).unwrap();
+        linkedin.api_url = base;
+
+        // Larger than one read of the store.
+        let file: Vec<u8> = (0..300_000u32).map(|i| i as u8).collect();
+        let store = Arc::new(object_store::memory::InMemory::new());
+        let path = object_store::path::Path::from("doc");
+        store.put(&path, file.clone().into()).await.unwrap();
+        let stored = |key: &str| crate::services::media::Blob::Stored {
+            store: store.clone(),
+            key: key.into(),
+            size: file.len() as u64,
+        };
+        let post = async |key: &str| {
+            let bytes = stored(key);
+            let pdf = super::File {
+                bytes: &bytes,
+                content_type: super::PDF_TYPE,
+                alt: "",
+            };
+            linkedin
+                .publish_post("urn:li:person:a", "tok", "Hi", &[pdf])
+                .await
+        };
+        assert_eq!(post("doc").await.ok().as_deref(), Some("urn:li:share:1"));
+        {
+            let seen = puts.lock().unwrap();
+            let [(headers, body)] = &seen[..] else {
+                panic!("{} uploads", seen.len());
+            };
+            assert!(body[..] == file[..], "the bytes changed on the way");
+            assert_eq!(headers["content-length"], "300000");
+            assert_eq!(headers.get("transfer-encoding"), None);
+            assert_eq!(headers["content-type"], "application/pdf");
+            assert_eq!(headers["authorization"], "Bearer tok");
+        }
+        let Err(super::PostError::Failed(why)) = post("gone").await else {
+            panic!("a missing file must fail the post");
+        };
+        assert!(why.ends_with(crate::services::connectors::UNSENT), "{why}");
+        assert_eq!(*posts.lock().unwrap(), 1);
+    }
+
     #[test]
     fn a_page_actor_is_its_organization_and_a_profile_actor_is_the_person() {
         let org = "urn:li:organization:99";
