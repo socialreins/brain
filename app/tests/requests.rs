@@ -7799,7 +7799,7 @@ mod teams {
                     "DELETE FROM media_uploads WHERE team_id = '{team_id}' AND pending"
                 ))
                 .await;
-                // A running upload counts the most it may take, so a nearly full team waits: past
+                // A running upload that says no length counts the most it may take, so a nearly full team waits: past
                 // the budget the answer is 413 with the numbers, and the file is not stored.
                 let budget = state.site.team_storage_bytes;
                 run(format!(
@@ -8014,7 +8014,7 @@ mod teams {
             async fn uploads_count_against_the_teams_own_storage_budget() {
                 use app::database::ConnectionTrait;
                 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
-                // What an upload in progress reserves, whatever the file's own size.
+                // What an upload in progress that says no length reserves.
                 const RESERVE: i64 = 100_000_000;
                 // The env default, for a team with no budget of its own.
                 let (s, db, _) = on_mock_storage(52_000_000, RESERVE).await;
@@ -8089,11 +8089,101 @@ mod teams {
 
             #[tokio::test]
             #[serial]
+            async fn an_upload_in_progress_takes_the_room_its_length_says() {
+                use app::database::ConnectionTrait;
+                const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+                const MP4: &[u8] = b"\0\0\0\x18ftypmp42\0\0\0\0";
+                // A budget far under what the largest file may take.
+                let (s, db, state) = on_mock_storage(52_000_000, 1000).await;
+                let (cookie, team_id, _) = owner_with_account(&s, &db).await;
+                async fn said(
+                    (s, cookie): (&TestServer, &str),
+                    length: &str,
+                    bytes: Vec<u8>,
+                ) -> (u16, Value) {
+                    let res = req(s, Method::POST, "/v1/uploads", cookie)
+                        .content_type("application/octet-stream")
+                        .bytes(bytes.into())
+                        .add_header("content-length", length)
+                        .await;
+                    (res.status_code().as_u16(), res.json::<Value>())
+                }
+                let budget = |bytes: i64| {
+                    let db = db.clone();
+                    let sql = format!(
+                        "DELETE FROM media_uploads WHERE team_id = '{team_id}'; \
+                         UPDATE teams SET storage_budget_bytes = {bytes} WHERE id = '{team_id}'"
+                    );
+                    async move { db.execute_unprepared(&sql).await.unwrap() }
+                };
+                let rows = || {
+                    let sql = format!(
+                        "SELECT count(*) AS n, coalesce(sum(size), 0)::bigint AS bytes \
+                         FROM media_uploads WHERE team_id = '{team_id}'"
+                    );
+                    let db = db.clone();
+                    async move {
+                        let sql = app::database::Statement::from_string(
+                            app::database::DbBackend::Postgres,
+                            sql,
+                        );
+                        let row = db.query_one_raw(sql).await.unwrap().unwrap();
+                        let n = |c: &str| row.try_get::<i64>("", c).unwrap();
+                        (n("n"), n("bytes"))
+                    }
+                };
+                let me = (&s, cookie.as_str());
+
+                // It fits to the last byte, and one more is refused.
+                assert_eq!(said(me, "600", file(PNG, 600)).await.0, 201);
+                let (status, body) = said(me, "401", file(PNG, 401)).await;
+                assert_eq!((status, &body["used"]), (413, &json!(600)), "{body}");
+                assert_eq!(said(me, "400", file(PNG, 400)).await.0, 201);
+                assert_eq!(rows().await, (2, 1000));
+
+                // More than it said is cut off: no row, no file, nothing counted.
+                budget(1000).await;
+                let (status, body) = said(me, "64", file(PNG, 5000)).await;
+                assert_eq!(
+                    (status, &body),
+                    (400, &json!({"error": "upload_interrupted"}))
+                );
+                assert_eq!(rows().await, (0, 0));
+                // Less than it said counts what came.
+                assert_eq!(said(me, "900", file(PNG, 64)).await.0, 201);
+                assert_eq!(rows().await, (1, 64));
+                // No length, or one that says nothing, reserves the most a file may take.
+                for length in ["", "-5", "many"] {
+                    let (status, body) = said(me, length, file(PNG, 64)).await;
+                    assert_eq!((status, &body["error"]), (413, &json!("storage_limit")));
+                }
+
+                // Side by side: two that fit together both pass, two that do not never do.
+                let other = TestServer::new(app::bootstrap::front_blocking(
+                    state.clone(),
+                    &Config::from_env().unwrap(),
+                ));
+                let too = (&other, cookie.as_str());
+                for (size, passed) in [(40_000_000, 2), (51_000_000, 1)] {
+                    budget(101_000_000).await;
+                    let length = size.to_string();
+                    let (a, b) = tokio::join!(
+                        said(me, &length, file(MP4, size)),
+                        said(too, &length, file(MP4, size))
+                    );
+                    let made = [&a, &b].iter().filter(|r| r.0 == 201).count() as i64;
+                    assert_eq!(made, passed, "{size}: {a:?} and {b:?}");
+                    assert_eq!(rows().await, (passed, passed * size as i64));
+                }
+            }
+
+            #[tokio::test]
+            #[serial]
             async fn two_parallel_uploads_cannot_both_pass_the_budget() {
                 use app::database::ConnectionTrait;
                 const MP4: &[u8] = b"\0\0\0\x18ftypmp42\0\0\0\0";
                 const FILE: usize = 51_000_000;
-                // Two files that fit one at a time (each reserves the 100 MB a still may take)
+                // Two files that fit one at a time (each says no length, so reserves the 100 MB a still may take)
                 // but not together: 102 MB of files against a 101 MB budget.
                 let (s, db, state) = on_mock_storage(52_000_000, 101_000_000).await;
                 let (cookie, team_id, _) = owner_with_account(&s, &db).await;
@@ -64397,7 +64487,7 @@ mod admin_console {
     }
 
     /// The console reads each team's upload storage and sets its own budget; uploads obey it (one
-    /// in progress reserves the 100 MB a still may take).
+    /// in progress that says no length reserves the 100 MB a still may take).
     #[tokio::test]
     #[serial]
     async fn the_console_sets_a_teams_upload_storage_budget() {
