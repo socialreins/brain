@@ -135,3 +135,54 @@ async fn migrations_time_out_on_a_table_lock() {
     assert_eq!(show(&db, "lock_timeout").await, "15s");
     db.close().await.unwrap();
 }
+
+/// The framework's migrator runs on a connection of its own, made in `migrations::run`. The app's
+/// timeouts must not reach it: here its first statement takes longer than the app allows one.
+#[tokio::test]
+#[serial]
+async fn a_migration_may_run_longer_than_a_statement_of_the_app() {
+    let mut config = Config::from_env().expect("DATABASE_URL must point at a test Postgres");
+    let admin = connect(&config).await.expect("database reachable");
+    let name = format!("migrating_{}", uuid::Uuid::now_v7().simple());
+    admin
+        .execute_unprepared(&format!("CREATE DATABASE {name}"))
+        .await
+        .unwrap();
+    let (server, _) = config.database_url.rsplit_once('/').unwrap();
+    config.database_url = format!("{server}/{name}");
+
+    // The migrator's first change of the schema notes its session's settings and takes two seconds.
+    let db = app::migrating_pool(&config).await.expect("a connection");
+    db.execute_unprepared(
+        "CREATE TABLE seen (statement text, idle text, lock text, jit text);
+         CREATE FUNCTION slow_first() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN
+           IF NOT EXISTS (SELECT 1 FROM public.seen) THEN
+             INSERT INTO public.seen VALUES (current_setting('statement_timeout'),
+               current_setting('idle_in_transaction_session_timeout'),
+               current_setting('lock_timeout'), current_setting('jit'));
+             PERFORM pg_sleep(2);
+           END IF;
+         END $$;
+         CREATE EVENT TRIGGER slow_first ON ddl_command_start EXECUTE FUNCTION slow_first();",
+    )
+    .await
+    .unwrap();
+
+    std::env::set_var("DATABASE_STATEMENT_TIMEOUT_SECONDS", "1");
+    std::env::set_var("DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS", "1");
+    let ran = app::database::migrations::run(&config.database_url, &db).await;
+    std::env::remove_var("DATABASE_STATEMENT_TIMEOUT_SECONDS");
+    std::env::remove_var("DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS");
+
+    let seen = "SELECT concat_ws(' ', statement, idle, lock, jit) FROM seen";
+    let seen = Statement::from_string(DbBackend::Postgres, seen);
+    let seen = db.query_one_raw(seen).await.unwrap();
+    let seen = seen.map(|row| row.try_get_by_index::<String>(0).unwrap());
+    db.close().await.unwrap();
+    admin
+        .execute_unprepared(&format!("DROP DATABASE {name} WITH (FORCE)"))
+        .await
+        .unwrap();
+    ran.expect("a slow migration is not cut");
+    assert_eq!(seen.as_deref(), Some("0 0 15s off"));
+}
