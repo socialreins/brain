@@ -516,9 +516,13 @@ pub(crate) mod tests {
             let mut meta = meta::Meta::new(None, "v26.0").unwrap();
             meta.graph_url = base.clone();
             let mut mastodon = mastodon::Mastodon::new().unwrap();
-            mastodon.test_origin = Some(base);
+            mastodon.test_origin = Some(base.clone());
+            let mut tiktok = tiktok::TikTok::new(None).unwrap();
+            tiktok.api_url = base.clone();
+            let mut pinterest = pinterest::Pinterest::new(None).unwrap();
+            pinterest.api_url = base;
             let since = (Some("1"), None);
-            for (what, failed) in [
+            let reads = [
                 (
                     "threads mentions",
                     threads.mentions("1", "t", 0, None).await.is_err(),
@@ -547,6 +551,49 @@ pub(crate) mod tests {
                     linkedin.comments("t", post).await.is_err(),
                 ),
                 ("linkedin post", linkedin.post("t", post).await.is_err()),
+                // Read as empty, these flag a reconnect, make a second playlist or item, close a
+                // playlist, or save a post's numbers as none or as gone.
+                ("youtube channel", youtube.channel("t").await.is_err()),
+                (
+                    "youtube numbers",
+                    youtube.statistics("t", &["v"]).await.is_err(),
+                ),
+                (
+                    "youtube playlist by title",
+                    youtube
+                        .find_playlist("t", "a", chrono::Utc::now())
+                        .await
+                        .is_err(),
+                ),
+                (
+                    "youtube playlist by id",
+                    youtube.playlist_exists("t", "p").await.is_err(),
+                ),
+                (
+                    "youtube playlist item",
+                    youtube.playlist_item("t", "p", "v").await.is_err(),
+                ),
+                ("threads numbers", threads.insights("t", "1").await.is_err()),
+                ("x numbers", x.statistics("t", &["1"]).await.is_err()),
+                (
+                    "linkedin numbers",
+                    linkedin
+                        .member_statistic("t", post, "REACTION")
+                        .await
+                        .is_err(),
+                ),
+                (
+                    "meta numbers",
+                    meta.counts("t", "1", "like_count").await.is_err(),
+                ),
+                (
+                    "tiktok numbers",
+                    tiktok.statistics("t", &["1"]).await.is_err(),
+                ),
+                (
+                    "pinterest numbers",
+                    pinterest.metrics("t", "1").await.is_err(),
+                ),
                 (
                     "meta history",
                     meta.history("t", "1/feed", &[]).await.is_err(),
@@ -558,9 +605,12 @@ pub(crate) mod tests {
                         .await
                         .is_err(),
                 ),
-            ] {
-                assert!(failed, "{what} took half an answer for a whole one");
-            }
+            ];
+            let wrong: Vec<_> = reads.iter().filter(|(_, failed)| !failed).collect();
+            assert!(
+                wrong.is_empty(),
+                "half an answer taken for a whole: {wrong:?}"
+            );
             // X may bill what it began to answer, but not a call that never reached it.
             let page = x.mentions("t", "1", since, 5, None).await;
             assert_eq!(page.unwrap_err(), x::inbox::ApiError::Unread);

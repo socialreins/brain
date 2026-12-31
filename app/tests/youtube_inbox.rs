@@ -1528,6 +1528,34 @@ async fn a_channels_name_is_read_again_and_goes_when_its_access_ended() {
     assert_eq!(e.count(&bare).await, 1);
 }
 
+/// Taken for "no channel" it would flag the account, and a person would have to connect it again.
+#[tokio::test]
+#[serial]
+async fn a_name_read_that_breaks_off_flags_no_reconnect_and_is_read_again() {
+    let e = env(false).await;
+    e.own_channel().await;
+    e.sql(&format!(
+        "UPDATE social_accounts SET meta = meta || jsonb_build_object('profile_at', \
+         now() - interval '26 days') WHERE id = '{}'",
+        e.account
+    ))
+    .await;
+    let now = |what: &str| {
+        format!(
+            "SELECT count(*) AS n FROM social_accounts WHERE id = '{}' AND {what}",
+            e.account
+        )
+    };
+    *e.mock.cut.lock().unwrap() = Some(|path, _| path == "/youtube/v3/channels");
+    youtube_inbox::profiles(&e.state).await.unwrap();
+    assert_eq!(e.count(&now("meta->>'reconnect' = 'true'")).await, 0);
+    assert_eq!(e.count(&now("display_name = 'New name'")).await, 0);
+    *e.mock.cut.lock().unwrap() = None;
+    youtube_inbox::profiles(&e.state).await.unwrap();
+    assert_eq!(e.count(&now("display_name = 'New name'")).await, 1);
+    assert_eq!(e.mock.seen("GET", "/youtube/v3/channels").len(), 2);
+}
+
 /// A channel that does not answer holds up its own name, not the comments of every channel.
 #[tokio::test]
 #[serial]
