@@ -18,6 +18,7 @@ DELETE /v1/inboxes/{id}
 DELETE /v1/labels/{id}
 DELETE /v1/lists/{id}
 DELETE /v1/lists/{id}/posts/{post_id}
+DELETE /v1/mailings/{id}
 DELETE /v1/media-library/{id}
 DELETE /v1/newsletters/{id}
 DELETE /v1/posts/{id}
@@ -132,6 +133,7 @@ GET /v1/invitations/{token}
 GET /v1/labels
 GET /v1/lists
 GET /v1/lists/{id}
+GET /v1/mailings/{id}
 GET /v1/me
 GET /v1/media-library
 GET /v1/newsletters
@@ -260,6 +262,10 @@ POST /v1/labels
 POST /v1/lists
 POST /v1/lists/{id}/playlists/{account_id}/retry
 POST /v1/lists/{id}/posts
+POST /v1/mailings/{id}/cancel
+POST /v1/mailings/{id}/resume
+POST /v1/mailings/{id}/send
+POST /v1/mailings/{id}/test
 POST /v1/media-library
 POST /v1/newsletters
 POST /v1/newsletters/{id}/cancel
@@ -349,6 +355,7 @@ PUT /v1/feeds/{id}
 PUT /v1/inboxes/{id}
 PUT /v1/labels/{id}
 PUT /v1/lists/{id}/order
+PUT /v1/mailings/{id}
 PUT /v1/newsletters/{id}
 PUT /v1/posts/{id}
 PUT /v1/posts/{id}/labels

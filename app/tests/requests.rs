@@ -47622,7 +47622,9 @@ mod teams {
                         assert_eq!(res.status_code(), 200, "{}", res.text());
                         for what in ["send", "cancel", "resume"] {
                             let what = format!("{path}/{what}");
-                            let res = req(&b.s, Method::POST, &what, &owner).json(&json!({})).await;
+                            let res = req(&b.s, Method::POST, &what, &owner)
+                                .json(&json!({}))
+                                .await;
                             assert_ne!(res.status_code(), 404, "{what}: {}", res.text());
                         }
                         let res = req(&b.s, Method::DELETE, &path, &owner).await;
