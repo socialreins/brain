@@ -743,7 +743,8 @@ async fn on_error(app: &AppState, account: &SocialAccount, e: ApiError) -> Resul
         | ApiError::NotAllowed(_)
         | ApiError::Refused(_)
         | ApiError::Maybe(_)
-        | ApiError::Unreachable => {
+        | ApiError::Unreachable
+        | ApiError::NeverSent => {
             tracing::warn!(account = %id, why = %said, "x inbox read failed");
             let n = db
                 .query_one_raw(sql(
@@ -850,8 +851,8 @@ async fn give_back(app: &AppState, team: Uuid, held: Option<String>) {
     }
 }
 
-/// X said no, so nothing went out. A 5xx, an answer with no id or no answer at all may have
-/// done it, and keeps its credit.
+/// X said no, or its connection never opened, so nothing went out. A 5xx, an answer with no id
+/// or no answer at all may have done it, and keeps its credit.
 fn clearly_refused(e: &ApiError) -> bool {
     !matches!(e, ApiError::Unreachable | ApiError::Maybe(_))
 }

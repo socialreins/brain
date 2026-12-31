@@ -17,7 +17,10 @@ use serde_json::Value;
 use crate::http::extract::State;
 use crate::http::handlers::auth::internal;
 use crate::http::handlers::waitlist::error;
-use crate::services::{meta_inbox, places::Places};
+use crate::services::{
+    meta_inbox,
+    places::{self, Places},
+};
 use crate::state::AppState;
 
 /// Largest delivery taken. Meta batches events; a few hundred fit in this.
@@ -86,7 +89,10 @@ pub async fn receive(State(app): State<AppState>, headers: HeaderMap, body: Byte
         crate::http::task::spawn(async move {
             // Waits its turn: a burst of deliveries (a viral post) must not run every automation
             // at once. What is still waiting is stored, and the sweep takes it after 2 minutes.
-            FOLLOW_UPS.run(account, || follow_up(&later, mine)).await;
+            let well = || places::well(later.db.clone());
+            FOLLOW_UPS
+                .run(account, well, || follow_up(&later, mine))
+                .await;
         });
     }
     match stored {

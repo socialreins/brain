@@ -12,7 +12,7 @@ use std::{
 };
 
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait, Value};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use reqwest::{header::CONTENT_TYPE, Url};
 use socialreins_core::{token, webhook};
 use uuid::Uuid;
@@ -37,6 +37,8 @@ const TEAM_SHARE: i64 = 10;
 const ROUND: Duration = Duration::from_secs(45);
 /// A receiver that took longer than this to answer holds up the others (see `Tries`).
 const SLOW: Duration = Duration::from_secs(2);
+/// The longest a receiver's `Retry-After` holds its team's deliveries.
+const HOLD_MAX: u64 = 3600;
 const DELIVERY_LOCK: i64 = 0x0057_4542_484f_4f4b;
 
 /// The HTTP client for webhooks.
@@ -81,7 +83,7 @@ impl Webhooks {
         public_url(&url, self.allow_private).then_some(url)
     }
 
-    /// POSTs `body`, signed; the receiver's status code, or an error code: `blocked_address`,
+    /// POSTs `body`, signed; what the receiver answered, or an error code: `blocked_address`,
     /// `timeout` or `unreachable`. The response body is never read.
     pub async fn send(
         &self,
@@ -90,7 +92,7 @@ impl Webhooks {
         event: &str,
         id: Uuid,
         body: String,
-    ) -> Result<u16, &'static str> {
+    ) -> Result<Reply, &'static str> {
         let url = self.check_url(url).ok_or("blocked_address")?;
         let signature = webhook::signature(secret, Utc::now().timestamp(), &body);
         let sent = self
@@ -104,7 +106,7 @@ impl Webhooks {
             .send()
             .await;
         match sent {
-            Ok(res) => Ok(res.status().as_u16()),
+            Ok(res) => Ok(Reply::of(&res)),
             Err(e) => Err(error_code(&e)),
         }
     }
@@ -119,7 +121,7 @@ impl Webhooks {
         kind: &str,
         url: &str,
         body: String,
-    ) -> Result<ChatReply, &'static str> {
+    ) -> Result<Reply, &'static str> {
         let url = self.check_url(url).ok_or("blocked_address")?;
         if !self.allow_private && !crate::services::chat::host_ok(kind, &url) {
             return Err("blocked_address");
@@ -137,26 +139,39 @@ impl Webhooks {
             .send()
             .await;
         match sent {
-            Ok(res) => Ok(ChatReply {
-                status: res.status().as_u16(),
-                retry_after: res
-                    .headers()
-                    .get(reqwest::header::RETRY_AFTER)
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.trim().parse::<f64>().ok())
-                    .filter(|s| s.is_finite() && *s >= 0.0)
-                    .map(|s| s.ceil() as u64),
-            }),
+            Ok(res) => Ok(Reply::of(&res)),
             Err(e) => Err(error_code(&e)),
         }
     }
 }
 
-/// What a chat platform answered: the status, and `Retry-After` in seconds when it sent one.
+/// What a receiver answered: the status, and `Retry-After` in seconds when it sent one.
 #[derive(Clone, Copy, Debug)]
-pub struct ChatReply {
+pub struct Reply {
     pub status: u16,
     pub retry_after: Option<u64>,
+}
+
+impl Reply {
+    fn of(res: &reqwest::Response) -> Self {
+        let wait = res.headers().get(reqwest::header::RETRY_AFTER);
+        Self {
+            status: res.status().as_u16(),
+            retry_after: wait
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| retry_after(v, Utc::now())),
+        }
+    }
+}
+
+/// The seconds a `Retry-After` asks for, given as a number or as an HTTP date.
+fn retry_after(value: &str, now: DateTime<Utc>) -> Option<u64> {
+    let value = value.trim();
+    if let Ok(secs) = value.parse::<f64>() {
+        return (secs.is_finite() && secs >= 0.0).then(|| secs.ceil() as u64);
+    }
+    let at = DateTime::parse_from_rfc2822(value).ok()?;
+    u64::try_from((at.to_utc() - now).num_seconds()).ok()
 }
 
 /// `https://`, no credentials, and a host that is a name other than `localhost` or a public
@@ -278,7 +293,9 @@ fn sql(sql: &str, values: Vec<Value>) -> Statement {
 struct Tries {
     made: usize,
     failed: usize,
-    /// It asked for less (429), held up the batch, or an outcome was not saved.
+    /// More than half of its last batch failed: it broke down.
+    broke: bool,
+    /// It asked for less (429, `Retry-After`), held up the batch, or an outcome was not saved.
     stop: bool,
 }
 
@@ -286,7 +303,7 @@ impl Tries {
     /// Its team waits for the next round. A rare failure is no reason: the delivery is tried
     /// again later anyway.
     fn rests(&self) -> bool {
-        self.stop || self.failed * 10 > self.made
+        self.stop || self.broke || self.failed * 10 > self.made
     }
 }
 
@@ -387,6 +404,11 @@ async fn batch(
                 }
                 None => Err("secret_unreadable"),
             };
+            let hold = match sent {
+                Ok(r) if matches!(r.status, 429 | 503) => r.retry_after.unwrap_or(0),
+                _ => 0,
+            };
+            let sent = sent.map(|r| r.status);
             let failed = !matches!(sent, Ok(code) if (200..300).contains(&code));
             let mut stop = sent == Ok(429) || began.elapsed() > SLOW;
             if let Err(e) = record(&app, "webhook_deliveries", id, attempts + 1, sent).await {
@@ -394,18 +416,50 @@ async fn batch(
                 // Still due: the next batch must not send it again at once.
                 stop = true;
             }
-            (failed, stop)
+            (failed, stop, hold)
         });
         runs.push((team, run));
     }
+    // By team: the tries of this batch, those that failed, and the longest `Retry-After`.
+    let mut tally: HashMap<Uuid, (usize, usize, u64)> = HashMap::new();
     for (team, run) in runs {
-        let (failed, stop) = run.await.unwrap_or((true, true));
+        let (failed, stop, hold) = run.await.unwrap_or((true, true, 0));
+        let n = tally.entry(team).or_default();
+        *n = (n.0 + 1, n.1 + usize::from(failed), n.2.max(hold));
+        teams.entry(team).or_default().stop |= stop;
+    }
+    for (team, (made, failed, secs)) in tally {
         let tries = teams.entry(team).or_default();
-        tries.made += 1;
-        tries.failed += usize::from(failed);
-        tries.stop |= stop;
+        tries.made += made;
+        tries.failed += failed;
+        tries.broke = failed * 2 > made;
+        if secs > 0 {
+            // Events too old to be held are still due.
+            tries.stop = true;
+            if let Err(e) = hold(app, team, secs).await {
+                tracing::error!(error = %e, %team, "webhook hold not saved");
+            }
+        }
     }
     Ok(any)
+}
+
+/// Leaves a receiver alone for the `secs` it asked for, `HOLD_MAX` at most: what waits for it is
+/// due then, or later when its own backoff says so. Not what is over a day old: a receiver that
+/// asks again and again would keep it from its tries, and so from being given up, for ever.
+async fn hold(app: &AppState, team: Uuid, secs: u64) -> Result<(), DbErr> {
+    let stmt = sql(
+        "UPDATE webhook_deliveries SET next_attempt_at = \
+           GREATEST(next_attempt_at, now() + make_interval(secs => $2)) \
+         WHERE team_id = $1 AND delivered_at IS NULL AND attempts < $3 \
+           AND created_at > now() - interval '1 day'",
+        vec![
+            team.into(),
+            (secs.min(HOLD_MAX) as f64).into(),
+            MAX_ATTEMPTS.into(),
+        ],
+    );
+    app.db.execute_raw(stmt).await.map(|_| ())
 }
 
 /// Saves one try of a delivery in `table` (`webhook_deliveries` or `chat_deliveries`):
@@ -511,6 +565,24 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert_eq!(retry_in(0), None);
+    }
+
+    #[test]
+    fn retry_after_is_seconds_or_a_date() {
+        let now = DateTime::parse_from_rfc3339("2026-12-31T10:00:00Z")
+            .unwrap()
+            .to_utc();
+        for (value, secs) in [
+            ("120", Some(120)),
+            (" 0.2 ", Some(1)),
+            ("Thu, 31 Dec 2026 10:02:00 GMT", Some(120)),
+            ("Thu, 31 Dec 2026 09:00:00 GMT", None),
+            ("-5", None),
+            ("inf", None),
+            ("soon", None),
+        ] {
+            assert_eq!(retry_after(value, now), secs, "{value}");
+        }
     }
 
     #[test]

@@ -71,7 +71,8 @@ cargo run -p socialreins-brain
   `threads_no_dm`, `no_dm_access` and Meta's `outside_window`; nothing is sent; a call with nothing usable is given
   back), `auto` also runs one automation the settings own (`team_ai.auto_automation_id`:
   `ai_reply_publicly` on every account, 10 minute cool-down): `run_matching` runs it after the team's other
-  automations and, with `skip_handled` (default on), skips a comment another automation acted on or holds a draft
+  automations and, with `skip_handled` (default on), skips a comment another automation acted on, may have answered
+  (an unclear send, or a run cut off at one: `handled`) or holds a draft
   for (`skipped: handled`). That automation answers `409 managed` to `PUT`, enable, disable and `DELETE` on
   `/v1/automations/{id}` and carries `managed: true`; switching the mode off switches it off and keeps it.
   Suggestions take `previous` and a member's `feedback` (up to 300 characters, its addresses allowed) and keep only
@@ -213,7 +214,7 @@ cargo run -p socialreins-brain
   `422`, 5 MB streamed (`413` past it), 8 seconds in all, no stored copy, no cookie or auth header
   on the way out, and the type sent back is the one the bytes show, never the other server's
   header; `image_limiter` 120 a minute per IP, and the bytes served go to one info line,
-  never one a request. `POST /v1/public/pages/{code}/report` ("Report this page") stores a `page_reports` row and mails `CONTACT_TO`: 5 an hour for an address (`429`); the daily caps (10 for an address, 20 for a page, 200 in all) only stop the mail, the report is always stored; Turnstile when on. An admin sets `post_pages.taken_down_at` (`PUT /v1/admin/pages/{code}/takedown`, `GET /v1/admin/page-reports`): the page answers `404` whatever the team's `enabled` says. A wall is reported and taken down the same way (`POST /v1/public/testimonials/{team}/report`, `PUT /v1/admin/walls/{team}/takedown` sets `teams.wall_hidden` and `wall_hidden_at`): one reporter (their email) reports one wall once, and `GET /v1/admin/page-reports` lists every kind. A link in bio page is too (`POST /v1/public/bio/{handle}/report`, `PUT /v1/admin/bio/{handle}/takedown` sets `bio_pages.taken_down_at`): while it is down the page, its buttons and its rename redirects answer `404`, the team reads `taken_down: true`, and a delete answers `409 taken_down`. `pages::mail_report` mails all three kinds. Turnstile (when set) is also checked on invitations (`POST /v1/team/invitations`) and the newsletter subscribe form; invitations also have a daily cap per IP (60, counted only when the client address is known) and overall (2,000).
+  never one a request. For a picture uploaded to brain, `&w=` asks for its small copy (`Media::small`, below), and one over 5 MB asked for whole is served as its 1200 copy. `POST /v1/public/pages/{code}/report` ("Report this page") stores a `page_reports` row and mails `CONTACT_TO`: 5 an hour for an address (`429`); the daily caps (10 for an address, 20 for a page, 200 in all) only stop the mail, the report is always stored; Turnstile when on. An admin sets `post_pages.taken_down_at` (`PUT /v1/admin/pages/{code}/takedown`, `GET /v1/admin/page-reports`): the page answers `404` whatever the team's `enabled` says. A wall is reported and taken down the same way (`POST /v1/public/testimonials/{team}/report`, `PUT /v1/admin/walls/{team}/takedown` sets `teams.wall_hidden` and `wall_hidden_at`): one reporter (their email) reports one wall once, and `GET /v1/admin/page-reports` lists every kind. A link in bio page is too (`POST /v1/public/bio/{handle}/report`, `PUT /v1/admin/bio/{handle}/takedown` sets `bio_pages.taken_down_at`): while it is down the page, its buttons and its rename redirects answer `404`, the team reads `taken_down: true`, and a delete answers `409 taken_down`. `pages::mail_report` mails all three kinds. Turnstile (when set) is also checked on invitations (`POST /v1/team/invitations`) and the newsletter subscribe form; invitations also have a daily cap per IP (60, counted only when the client address is known) and overall (2,000).
 - `app/src/http/handlers/subscribers.rs`: newsletter sign-ups from public pages. `teams.newsletter`
   (`PATCH /v1/team`, owner or admin) puts an email box on live pages; `POST /v1/public/pages/{code}/subscribe`
   stores `subscribers (team_id, email)` unconfirmed and mails a link (once an hour per email, 20 a day per IP,
@@ -261,9 +262,9 @@ cargo run -p socialreins-brain
 - `app/src/services/media.rs`: post media. Publishing downloads each URL (Drive and Dropbox share links rewritten)
   once into local disk (`MEDIA_DIR`) or an S3-compatible bucket (`S3_*`, `config.rs`), saved in
   `post_media`, and the publisher reads the stored bytes (LinkedIn, YouTube, X and Bluesky upload them themselves; a PDF is LinkedIn's document post only, any other platform's target fails it in `publish::send`), or (Threads, Facebook, Instagram and TikTok,
-  which download media themselves) gets an unguessable `/media/` link to them (`media::link`, `http/handlers/media.rs`). Instagram (posts, carousel items, covers) takes JPEG images only and TikTok photos JPEG or WebP, so `publish::ingest` swaps a PNG (and for Instagram a WebP) for a JPEG (`media::to_jpeg`: quality 90, same size, upright by EXIF, RGB colour profile kept, transparency on white); one that does not decode is refused as before. A still image over a platform's limit for one (`post::IMAGE_LIMITS`: Bluesky 1 MB, X 5 MB) is shrunk the same way (`media::fit`: JPEG quality down to 70, then scaled down, a bounded number of tries); a GIF never is, nor an animated WebP or PNG (`media::animated`, which the save-time probe also reads), and `publish::media_problem` refuses what still does not fit. Conversions run two at a time in the process (`media::CONVERTING`). Every download goes through
+  which download media themselves) gets an unguessable `/media/` link to them (`media::link`, `http/handlers/media.rs`). Instagram (posts, carousel items, covers) takes JPEG images only and TikTok photos JPEG or WebP, so `publish::ingest` swaps a PNG (and for Instagram a WebP) for a JPEG (`media::to_jpeg`: quality 90, same size, upright by EXIF, RGB colour profile kept, transparency on white); one that does not decode is refused as before. A still image over a platform's limit for one (`post::IMAGE_LIMITS`: Bluesky 1 MB, X 5 MB) is shrunk the same way (`media::fit`: JPEG quality down to 70, then scaled down, a bounded number of tries); a GIF never is, nor an animated WebP or PNG (`media::animated`, which the save-time probe also reads), and `publish::media_problem` refuses what still does not fit. Conversions run two at a time in the process (`media::CONVERTING`). The image sets `MALLOC_MMAP_THRESHOLD_`, or glibc keeps tens of MB for each blocking thread that converted a picture: keep it. Every download goes through
   `PublicOnly`. An upload (`http/handlers/uploads.rs`, `POST /v1/uploads`) is already stored: a post names it by its `/media/` link and publishing copies it in the store (`Media::upload_key`, which matches the link by its decoded path, never its host). Its row is written `pending` with `MEDIA_MAX_BYTES` reserved before the file streams (3 at once per team), and `media::release_uploads` deletes a row under `FOR UPDATE` after a re-check, while a post save holds its uploads `FOR SHARE` (`uploads::foreign`); with billing on it also releases a day-old upload of a team with no live plan, since none of its posts will publish; `release_orphans` deletes stored uploads with no row. The team's upload bytes are capped by its `teams.storage_budget_bytes` when an admin set one, else `TEAM_STORAGE_BYTES` (5 GiB, 0 unlimited), checked under the team's upload advisory lock around the insert, so parallel uploads cannot both pass (`413 storage_limit` with `used` and `budget`); `MEDIA_MAX_BYTES` still caps one file, and a larger video goes in as a link. The media library counts nothing: it holds public URLs, not bytes. Drive answers a large file with a confirmation page: `Media::open` follows its form once, to a Drive host only (`drive_page`), and tells a file that is not shared (`NotShared`) from one over its download quota (`DriveQuota`) and a page it could not get past (`DriveConfirm`). A video (up to `MEDIA_MAX_BYTES`, 1 GiB) is never held whole: `download` streams it to the store in `PART_BYTES` parts within a deadline that grows with its size (`INGEST_DEADLINE`, `MIN_SPEED`, `STALL`, `INGEST_CEILING`), `publish::load` hands it on as a `media::Blob::Stored` that connectors read by range (`Blob::range`, `Blob::body`), and `/media/{name}` streams it with `Range`. Only images, covers and PDFs (`MAX_STILL_BYTES`) are read whole. Posts of one group take turns per URL (`media::TURNS`, per process) so a video is downloaded once and copied in the store for the others (`Media::copied`); each post still owns its file. `publish::patience` gives a publish with a large video more time and `connectors::extra_polls` more processing checks. Files go once the post settles or is deleted, and the hourly sweep deletes the
-  rest after 7 days; a storage error is only logged. Cleanup lists `posts/<post id>/` in the
+  rest after 7 days; a storage error is only logged. Small copies for the web's thumbnails (`Media::small`, asked for with `w` on `/media/{name}` and `/v1/public/image`): JPEGs in the sizes of `media::SMALL` only, all made in one decode on first view (`make_small`: one picture at a time and in `CONVERTING`'s turns, requests for one picture share it), stored beside the upload as `uploads/<team>/<id>.w<size>`, an empty one meaning the file itself is shown. They have no row: every request reads the upload's row first, `delete_upload` deletes them with the file and `release_orphans` with an upload that has no row; never publish one, and they do not count toward the team's storage. Cleanup lists `posts/<post id>/` in the
   store, so it also catches files no row names. Local disk assumes one brain instance: run
   more than one replica only with the `S3_*` bucket. A team's publish places, post claims and
   short rate limits are shared through Postgres; `POST_SLOTS`, `TARGET_SLOTS` and the per-URL
@@ -359,6 +360,9 @@ cargo run -p socialreins-brain
   and remote id), so a reread adds nothing; a refused saved cursor starts the read over. Trade-off:
   while a long backlog is read back, items newer than the round's first page wait until it ends.
   Only the 50 latest conversations are listed, so older ones with news past that are never seen.
+  The automations on what a read found run beside the rounds (`hand_on`), never inside one: an
+  account's reads one after another, in the order they came, at most `READ_CHUNK` accounts at
+  once. What waits is only in memory, and the `automation sweep` round takes it after a restart.
   A page or conversation that fails after an earlier one (`Notifications::stopped`,
   `Messages::stopped`) keeps what the earlier ones gave and resumes at the failed one; a 429
   also sets `inbox_retry_at` (5 minutes) so the tick skips the account, a refused password sets
@@ -427,7 +431,8 @@ cargo run -p socialreins-brain
   retried.
   That work shares 8 places (`services/places.rs`): an account starts with 2, earns up to 6 while
   its work ends quickly and loses them when it slows, so a Page whose calls hang never holds them
-  all. The name lookup of a DM has 5 seconds (`NAME_LIMIT`), then `{name}` is "there"; a send keeps
+  all. Work that has run for 5 seconds leaves its shared place to the next and goes on (`Shared::hold`,
+  64 spare at most, and not while the database is slow, `places::well`; flows use it too), so many hanging Pages do not hold them all either. The name lookup of a DM has 5 seconds (`NAME_LIMIT`), then `{name}` is "there"; a send keeps
   its long limit, because one cut short may have gone out. What waits is only in memory: the
   `automation sweep` round (`automations::sweep`, every minute, 4 accounts at once, one item at a
   time for each, 45 seconds to start items) takes items stored over 2 minutes ago that nobody
@@ -441,8 +446,9 @@ cargo run -p socialreins-brain
   from a list: it runs in the background, a refusal or a timeout is logged and dropped so the
   read always answers, and a permission the account lacks stops it for that account for the day
   (`rate_limit_hits` bucket `meta-seen-denied:<account>`).
-  `meta_inbox::tick` (every minute, 4 accounts; each account at connect and then hourly,
-  `social_accounts.meta_synced_at`) reads the last 7 days of a Page's posts and comments, an
+  `meta_inbox::tick` (every minute, 4 accounts; each account once connected and then hourly,
+  `social_accounts.meta_synced_at`; the first read starts right after the connect, which only calls
+  `meta_inbox::connected`, and the round takes what that did not reach) reads the last 7 days of a Page's posts and comments, an
   Instagram account's media and comments, and the conversations (`meta_inbox::backfill`), so a
   webhook outage or a new connection leaves no hole. A Page's comments are read with
   `filter=stream`, so replies under a comment (a reply to our reply included) come with them;
@@ -512,7 +518,7 @@ cargo run -p socialreins-brain
   (`answers_waiting`), and `automations::begin` (every minute) queues the due ones, the answered runs
   nobody went on with included. Both go through `start`: one task a chat, its runs one after another, with a
   place for the chat, the account (`ACCOUNT_AT_ONCE`, 1 on X so its budget holds) and the process
-  (`RUNS_AT_ONCE`); only then one statement (`claim_due`) moves them to `running`, so a queued run
+  (`RUNS_AT_ONCE`, which a slow run gives back); only then one statement (`claim_due`) moves them to `running`, so a queued run
   belongs to no instance. Never send a step without claiming it, and never retry one. Every claim and park
   checks `UNCHANGED` (the flow is on and has the steps the run started on, `steps_hash`). A quick reply click is
   a `dm` item with `button_payload` (`trigger_of`: `button_clicked`, never `dm_received`). A Bluesky like or
@@ -640,7 +646,11 @@ cargo run -p socialreins-brain
   names: LinkedIn, TikTok and X only while their tick in the console is on (`provider_apps::FlagDef`), since they need
   an approval or money; never read one that needs a new scope without such a tick. `SPARSE` (X, LinkedIn) is once a UTC
   day for a week, and every X post read is counted first against the month's limit (`x_spend`). `metrics::tick` (every 15
-  minutes, own advisory lock held only while it reads what is due) and
+  minutes, own advisory lock held only while it reads what is due; 500 targets, then further passes of
+  Facebook, Instagram and Threads only, `SHARE` an account, within `ROUND`: those limits are per account, the others'
+  are for the install or the address. Meta's app-wide limit (codes 4 and 341, `Uncounted::AppLimited`) ends the
+  round's Facebook and Instagram reads and leaves the rest unclaimed, and the other
+  networks get the places Meta had in the first pass (`due_others`); a per-account code skips that account only) and
   `POST /v1/posts/{id}/metrics/refresh` both go through `claim`, one statement that marks a batch
   as tried, so a target is never read twice within a minute and no connection is held while a
   platform is asked. `fetched_at` is the last try; a failed one keeps the numbers, a missing post
@@ -665,7 +675,7 @@ cargo run -p socialreins-brain
   is the only way a feed is read: `public_url`, `PublicOnly`, at most 3 redirects each checked
   again, 10 seconds, 1 MB; its `test_origin` (tests only, never from the environment) lets the
   tests' one loopback server through and nothing else. `feeds::tick` (every 15 minutes, own
-  advisory lock) claims each due feed (`claim`, one statement, also the once-a-minute limit of
+  advisory lock; due at `DUE_SECS`, 10 minutes, since a stamp made during a round is younger than the period when the next one starts) claims each due feed (`claim`, one statement, also the once-a-minute limit of
   `POST /feeds/{id}/check`) and `check` posts its new items, 5 a check and oldest first, through
   `posts::create_group_guarded`: the guard marks the item seen in the group's transaction, so
   an item never posts twice. A refused item is retried 3 times (`feed_items.failed`), 10 failed
@@ -720,7 +730,8 @@ cargo run -p socialreins-brain
   `webhooks::with_event`, so its event is queued in the same statement; README documents the
   payload and signature. `webhooks::tick` sends a batch of 50, then batches with up to `TEAM_SHARE` a team
   until nothing is due or `ROUND` is over; a team whose receiver is in trouble (`Tries::rests`: slow, a 429, over
-  1 in 10 failed) waits for the next round. Chat alerts stay one a channel a round.
+  1 in 10 failed, or over half of its last batch) waits for the next round, and a `Retry-After` moves all it has
+  queued (`hold`, up to `HOLD_MAX`) except events over a day old, so none waits for ever. Chat alerts stay one a channel a round.
 
 - Shutdown, everything that is not a post: `services/in_flight.rs`. A round or run of automations, broadcasts, newsletters, outbound webhooks, notice mails and daily digests (`send_due` and `send_digests` in `mail/`) takes `in_flight::begin()` before it claims anything (none once `stop` was called) and keeps it until it is settled; between two sends it looks at `in_flight::stopping()` and hands back what it did not start. `drain` (60 s, next to `publish::drain`) waits for the send in progress. An item whose automations did not run is taken by the next instance's `automations::sweep`. A new loop that sends something does the same.
 - Shutdown: `publish::drain` waits `PUBLISH_DRAIN_SECONDS` (default 120; `Config::publish_drain`, `publish::set_drain`) for posts publishing, and exits as soon as none is. On Railway it should cover `publish::STUCK_MINUTES` (31 min, the longest a claimed post may run) with `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` above it, or a deploy can cut a post into "may have posted"; brain warns at start otherwise (`config::drain_warning`). SocialReins runs 1860 and 1920; a publish-now post still waiting for a slot goes back to `scheduled` with its daily-cap hit given back (`hand_back_reserved`) instead of waiting as left behind. The X token call has its own 30 s timeout (`TOKEN_TIMEOUT`) since it runs under the account's row lock.

@@ -14907,6 +14907,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "w",
+            "in": "query",
+            "description": "`160`, `480` or `1200`: a small JPEG copy that covers a square of that many pixels, for a picture uploaded to brain. The picture itself comes back when it has no such copy, for a picture of another host and for any other value",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {

@@ -7,7 +7,10 @@ use reqwest::{header::HeaderMap, Method, StatusCode};
 use serde_json::{json, Value};
 
 use super::{out_of_credits, plain_id, reason, X};
-use crate::services::inbox::Attachment;
+use crate::services::{
+    connectors::{bluesky::PostError, UNSENT},
+    inbox::Attachment,
+};
 
 /// X's pay-per-use prices for what an inbox read returns, in millionths of a US dollar (read
 /// 2026-11-25 from docs.x.com/x-api/getting-started/pricing; X may change them). A user that an
@@ -37,8 +40,10 @@ pub enum ApiError {
     Refused(String),
     /// X may have done it: a 5xx, or an answer with no id. Never given back, never retried.
     Maybe(String),
-    /// X could not be reached.
+    /// X could not be reached; the call may have got through.
     Unreachable,
+    /// The connection to X never opened, so nothing was sent.
+    NeverSent,
 }
 
 impl ApiError {
@@ -59,6 +64,7 @@ impl ApiError {
                     .into()
             }
             Self::Unreachable => "X could not be reached.".into(),
+            Self::NeverSent => "X could not be reached. Nothing was sent.".into(),
         }
     }
 }
@@ -350,10 +356,10 @@ fn parse_dms(body: &Value) -> DmEvents {
 
 impl X {
     async fn read(&self, req: reqwest::RequestBuilder, step: &str) -> Result<Value, ApiError> {
-        let (status, headers, body) = self
-            .call(req, step)
-            .await
-            .map_err(|_| ApiError::Unreachable)?;
+        let (status, headers, body) = self.call(req, step).await.map_err(|e| match e {
+            PostError::Failed(why) if why.contains(UNSENT) => ApiError::NeverSent,
+            _ => ApiError::Unreachable,
+        })?;
         if status.is_success() {
             return Ok(body);
         }
@@ -512,6 +518,30 @@ mod tests {
             h.insert("x-rate-limit-reset", r.parse().unwrap());
         }
         h
+    }
+
+    #[tokio::test]
+    async fn a_message_is_in_doubt_only_once_its_connection_opened() {
+        use crate::services::connectors::tests::{hangs_up, in_trouble};
+        let port = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed = format!("http://{}", port.local_addr().unwrap());
+        drop(port);
+        let mut x = X::new(None).unwrap();
+        for (url, never) in [
+            (closed, true),
+            ("http://nobody.invalid".to_owned(), true),
+            (hangs_up().await, false),
+            (in_trouble().await, false),
+        ] {
+            x.api_url = url.clone();
+            let post = x.reply("t", "hi", "1").await.unwrap_err();
+            let dm = x.send_dm("t", DmTo::Person("1"), "hi").await.unwrap_err();
+            for e in [post, dm] {
+                assert_eq!(e == ApiError::NeverSent, never, "{url}: {e:?}");
+                let doubt = matches!(e, ApiError::Unreachable | ApiError::Maybe(_));
+                assert_eq!(doubt, !never, "{url}: {e:?}");
+            }
+        }
     }
 
     #[test]
