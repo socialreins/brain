@@ -235,33 +235,24 @@ pub fn kept_private(note: &str) {
     let _ = VISIBILITY.try_with(|n| *n.borrow_mut() = Some(note.to_owned()));
 }
 
-/// How many pictures of one album go up at the same time.
+/// How many pictures of one album go up at the same time, on Facebook and LinkedIn. Not on X, where
+/// each upload holds a copy of its piece, nor on Instagram, whose wait for the items only starts
+/// earlier.
 const UPLOADS_AT_ONCE: usize = 3;
 
 /// Runs the uploads of one album, `UPLOADS_AT_ONCE` at a time, and answers their results in the
 /// album's order, never the order they finished in. The first picture that fails, in that same
 /// order, ends it: its error is the answer, no other upload starts and those under way are
-/// dropped. Only for calls that prepare a post, never for the one that makes it. The notes on
-/// alt texts (`alt_note`) are kept in the album's order too.
+/// dropped. Only for calls that prepare a post, never for the one that makes it.
 pub(super) async fn in_order<T, F>(uploads: Vec<F>) -> Result<Vec<T>, bluesky::PostError>
 where
     F: std::future::Future<Output = Result<T, bluesky::PostError>>,
 {
-    use futures_util::StreamExt;
-    let mut noted = Vec::with_capacity(uploads.len());
-    for upload in uploads {
-        noted.push(ALT_NOTES.scope(Default::default(), async {
-            let done = upload.await;
-            (done, ALT_NOTES.with(|n| n.take()))
-        }));
-    }
-    let mut all = Vec::with_capacity(noted.len());
-    let mut running = futures_util::stream::iter(noted).buffered(UPLOADS_AT_ONCE);
-    while let Some((done, notes)) = running.next().await {
-        let _ = ALT_NOTES.try_with(|n| n.borrow_mut().extend(notes));
-        all.push(done?);
-    }
-    Ok(all)
+    use futures_util::{StreamExt, TryStreamExt};
+    futures_util::stream::iter(uploads)
+        .buffered(UPLOADS_AT_ONCE)
+        .try_collect()
+        .await
 }
 
 /// Records that the alt text of image `n` (1-based) was not sent, and `why`.
@@ -674,7 +665,6 @@ pub(crate) mod tests {
             most.fetch_max(n, Ordering::SeqCst);
             tokio::time::sleep(Duration::from_secs(20 - i as u64)).await;
             now.fetch_sub(1, Ordering::SeqCst);
-            super::alt_note(i, &PostError::Denied);
             if fails {
                 return Err(PostError::Failed(format!("picture {i}")));
             }
@@ -682,25 +672,15 @@ pub(crate) mod tests {
         };
         let run = |bad: &'static [usize]| async move {
             let all = (1..=10).map(|i| upload(i, bad.contains(&i))).collect();
-            super::ALT_NOTES
-                .scope(Default::default(), async {
-                    let done = super::in_order(all).await;
-                    (done, super::ALT_NOTES.with(|n| n.take()))
-                })
-                .await
+            super::in_order(all).await
         };
-        let (done, notes) = run(&[]).await;
+        let done = run(&[]).await;
         assert_eq!(done.ok().unwrap(), (1..=10).collect::<Vec<_>>());
         assert_eq!(most.load(Ordering::SeqCst), 3);
-        assert_eq!(notes.len(), 10);
-        for (i, note) in notes.iter().enumerate() {
-            let start = format!("Alt text of image {} was", i + 1);
-            assert!(note.starts_with(&start), "{note}");
-        }
         // Picture 3 fails before 2 does: the error is still the one the album meets first, and
         // the rest never start.
         begun.store(0, Ordering::SeqCst);
-        let (done, _) = run(&[2, 3]).await;
+        let done = run(&[2, 3]).await;
         assert!(matches!(done, Err(PostError::Failed(e)) if e == "picture 2"));
         assert!(begun.load(Ordering::SeqCst) <= 4);
     }

@@ -30486,12 +30486,10 @@ mod teams {
                     assert!(calls[0].1["video_url"].ends_with(".mp4"));
 
                     let post = meta_post(&set, "instagram", "both");
-                    let (p, mut calls) =
+                    let (p, calls) =
                         publish_one(ctx, &cookie, post, &["/img.jpg", "/clip.mp4"]).await;
                     assert_eq!(p["status"], "published", "{p}");
                     assert_eq!(calls.len(), 4);
-                    // The items are made side by side: the image is put first here.
-                    calls[..2].sort_by_key(|c| c.1.get("media_type").cloned());
                     assert_eq!(calls[0].1["media_type"], "IMAGE");
                     assert_eq!(calls[0].1["is_carousel_item"], "true");
                     assert_eq!(calls[1].1["media_type"], "VIDEO");
@@ -30521,10 +30519,9 @@ mod teams {
                     assert!(url.starts_with("http://localhost:8080/media/"), "{url}");
                     assert!(url.ends_with(".jpg"), "{url}");
                     let post = meta_post(&set, "instagram", "png carousel");
-                    let (p, mut calls) =
+                    let (p, calls) =
                         publish_one(ctx, &cookie, post, &["/photo.png", "/clip.mp4"]).await;
                     assert_eq!(p["status"], "published", "{p}");
-                    calls[..2].sort_by_key(|c| c.1.get("media_type").cloned());
                     assert_eq!(calls[0].1["is_carousel_item"], "true");
                     assert!(calls[0].1["image_url"].ends_with(".jpg"), "{:?}", calls[0]);
 

@@ -859,21 +859,17 @@ impl Meta {
                 }
             }
             many => {
-                let mut items = Vec::new();
+                let mut children = Vec::new();
                 for (i, m) in many.iter().enumerate() {
-                    let path = &path;
-                    items.push(async move {
-                        let item = if m.video {
-                            [("media_type", "VIDEO"), ("video_url", m.url)]
-                        } else {
-                            [("media_type", "IMAGE"), ("image_url", m.url)]
-                        };
-                        let mut form = item.to_vec();
-                        form.push(("is_carousel_item", "true"));
-                        self.container_alt(path, token, &form, (i + 1, m)).await
-                    });
+                    let item = if m.video {
+                        [("media_type", "VIDEO"), ("video_url", m.url)]
+                    } else {
+                        [("media_type", "IMAGE"), ("image_url", m.url)]
+                    };
+                    let mut form = item.to_vec();
+                    form.push(("is_carousel_item", "true"));
+                    children.push(self.container_alt(&path, token, &form, (i + 1, m)).await?);
                 }
-                let children = super::in_order(items).await?;
                 self.finished(token, &children, until).await?;
                 let children = children.join(",");
                 top.extend([("media_type", "CAROUSEL"), ("children", children.as_str())]);
@@ -1525,15 +1521,13 @@ mod tests {
         let router = Router::new().route(
             "/v1.0/{node}/{edge}",
             post(
-                move |Path((_, edge)): Path<(String, String)>, Form(form): Form<Fields>| {
+                move |Path(_): Path<(String, String)>, Form(form): Form<Fields>| {
                     let seen = seen.clone();
                     async move {
-                        // Picture `n` of the album has the id `100 + n`; a carousel's own is 200.
-                        let link = form.get("url").or(form.get("image_url")).cloned();
+                        // Picture `n` of the album has the id `100 + n`; the post's own is 200.
+                        let link = form.get("url").cloned();
                         let Some(link) = link else {
-                            if edge != "media_publish" {
-                                seen.lock().unwrap().push(form);
-                            }
+                            seen.lock().unwrap().push(form);
                             return (StatusCode::OK, Json(json!({"id": "200"})));
                         };
                         let name = link.rsplit('/').next().unwrap().to_owned();
@@ -1549,10 +1543,6 @@ mod tests {
                 },
             ),
         );
-        let router = router.route(
-            "/v1.0/{node}",
-            axum::routing::get(|| async { Json(json!({"status_code": "FINISHED"})) }),
-        );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         crate::http::task::spawn(async move { axum::serve(listener, router).await });
@@ -1567,35 +1557,25 @@ mod tests {
         let urls: Vec<String> = (1..=5).map(|i| format!("https://x.test/{i}.jpg")).collect();
         let good: Vec<Item<'_>> = urls.iter().map(|u| item(u.as_str())).collect();
         m.publish_facebook("1", "tok", "hi", &good).await.unwrap();
-        m.publish_instagram("1", "tok", "hi", &good, None)
-            .await
-            .unwrap();
         {
             let posts = posts.lock().unwrap();
-            assert_eq!(posts.len(), 2);
+            assert_eq!(posts.len(), 1);
             for i in 0..5 {
                 assert_eq!(
                     posts[0][&format!("attached_media[{i}]")],
                     format!("{{\"media_fbid\":\"{}\"}}", 101 + i)
                 );
             }
-            assert_eq!(posts[1]["children"], "101,102,103,104,105");
         }
         let mut bad = good;
         bad[1] = item("https://x.test/bad/2.jpg");
         bad[2] = item("https://x.test/bad/3.jpg");
-        for err in [
-            m.publish_facebook("1", "tok", "hi", &bad).await.err(),
-            m.publish_instagram("1", "tok", "hi", &bad, None)
-                .await
-                .err(),
-        ] {
-            assert!(
-                matches!(&err, Some(PostError::Failed(e)) if e.contains("no 2")),
-                "{err:?}"
-            );
-        }
-        assert_eq!(posts.lock().unwrap().len(), 2, "nothing more was made");
+        let err = m.publish_facebook("1", "tok", "hi", &bad).await.err();
+        assert!(
+            matches!(&err, Some(PostError::Failed(e)) if e.contains("no 2")),
+            "{err:?}"
+        );
+        assert_eq!(posts.lock().unwrap().len(), 1, "nothing more was made");
     }
 
     #[tokio::test]
