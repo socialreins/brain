@@ -111,9 +111,10 @@ tokio::task_local! {
     pub static SLOTS: std::sync::Arc<Slots>;
 }
 
-/// The global post slot a post holds while it publishes, given back when every one of its targets
-/// is waiting or done: a post that is only waiting for its platform needs no slot, and a post not
-/// yet started still queues for one, so a stopping process hands those back as before.
+/// The places a post holds while it publishes (its team's, its network's and the shared one),
+/// given back when every one of its targets is waiting or done: a post that is only waiting for
+/// its platform needs none, and a post not yet started still queues for them, so a stopping
+/// process hands those back as before.
 pub struct PostHold {
     held: std::sync::Mutex<Option<Box<dyn Send>>>,
     active: std::sync::atomic::AtomicUsize,
@@ -128,7 +129,7 @@ impl PostHold {
         }
     }
 
-    /// One target stopped working (it waits or it ended); the last one gives the slot back.
+    /// One target stopped working (it waits or it ended); the last one gives the places back.
     fn one_less(&self) {
         if self
             .active
