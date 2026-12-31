@@ -37,6 +37,7 @@ DELETE /v1/team/media-drive/connection
 DELETE /v1/team/members/{user_id}
 DELETE /v1/team/webhook
 DELETE /v1/testimonials/{id}
+DELETE /v1/uploads/{id}
 DELETE /v1/views/{id}
 GET /.well-known/oauth-authorization-server
 GET /.well-known/oauth-protected-resource
@@ -308,6 +309,8 @@ POST /v1/team/webhook/test
 POST /v1/teams
 POST /v1/testimonials
 POST /v1/uploads
+POST /v1/uploads/parts
+POST /v1/uploads/{id}/finish
 POST /v1/views
 POST /v1/waitlist
 POST /v1/waitlist/name
@@ -360,4 +363,5 @@ PUT /v1/team/ai/learning/schedule
 PUT /v1/team/ai/reply-setup
 PUT /v1/team/media-drive
 PUT /v1/team/webhook
+PUT /v1/uploads/{id}/parts/{n}
 PUT /v1/views/{id}

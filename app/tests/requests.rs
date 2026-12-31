@@ -8179,6 +8179,184 @@ mod teams {
 
             #[tokio::test]
             #[serial]
+            async fn an_upload_in_parts_is_the_same_file_whatever_happens_on_the_way() {
+                use app::database::ConnectionTrait;
+                const MP4: &[u8] = b"\0\0\0\x18ftypmp42\0\0\0\0";
+                const SIZE: usize = 20_000_000;
+                const BUDGET: i64 = 50_000_000;
+                let (s, db, state) =
+                    on_mock_set(52_000_000, Some("https://brain.test"), None).await;
+                let (cookie, team_id, _) = owner_with_account(&s, &db).await;
+                let run = |sql: String| {
+                    let db = db.clone();
+                    async move { db.execute_unprepared(&sql).await.unwrap() }
+                };
+                run(format!(
+                    "UPDATE teams SET storage_budget_bytes = {BUDGET} WHERE id = '{team_id}'"
+                ))
+                .await;
+                async fn start(s: &TestServer, who: &str, size: usize) -> (u16, Value) {
+                    let res = req(s, Method::POST, "/v1/uploads/parts", who)
+                        .json(&json!({"size": size}))
+                        .await;
+                    (res.status_code().as_u16(), res.json::<Value>())
+                }
+                async fn open(s: &TestServer, who: &str, size: usize) -> String {
+                    let (status, body) = start(s, who, size).await;
+                    assert_eq!(status, 201, "{body}");
+                    assert_eq!(body["part_size"], 8 << 20);
+                    body["id"].as_str().unwrap().to_owned()
+                }
+                async fn part(
+                    (s, who): (&TestServer, &str),
+                    id: &str,
+                    n: i64,
+                    bytes: &[u8],
+                ) -> u16 {
+                    let res = req(s, Method::PUT, &format!("/v1/uploads/{id}/parts/{n}"), who)
+                        .content_type("application/octet-stream")
+                        .bytes(bytes.to_vec().into())
+                        .await;
+                    res.status_code().as_u16()
+                }
+                async fn call(s: &TestServer, m: Method, path: &str, who: &str) -> (u16, Value) {
+                    let res = req(s, m, &format!("/v1/uploads/{path}"), who).await;
+                    let body = serde_json::from_str(&res.text()).unwrap_or(Value::Null);
+                    (res.status_code().as_u16(), body)
+                }
+                let files = || {
+                    let dir = media_dir().join("uploads").join(&team_id);
+                    std::fs::read_dir(dir).map_or(0, |d| d.count())
+                };
+                // Every byte tells its place, so parts in a wrong order show.
+                let mut whole: Vec<u8> = (0..SIZE).map(|i| (i / 7 % 251) as u8).collect();
+                whole[..MP4.len()].copy_from_slice(MP4);
+                let parts: Vec<&[u8]> = whole.chunks(8 << 20).collect();
+                // A second process on the same store: what a restart, or another replica, is.
+                let other = TestServer::new(app::bootstrap::front_blocking(
+                    state.clone(),
+                    &Config::from_env().unwrap(),
+                ));
+                let me = (&s, cookie.as_str());
+
+                // Out of order, one twice, across processes; a part that broke off leaves nothing.
+                let id = open(&s, &cookie, SIZE).await;
+                assert_eq!(part(me, &id, 2, parts[2]).await, 204);
+                assert_eq!(part(me, &id, 0, &parts[0][..5000]).await, 400);
+                assert_eq!(part(me, &id, 0, parts[0]).await, 204);
+                assert_eq!(part((&other, &cookie), &id, 0, parts[0]).await, 204);
+                // Not a file with a hole: the missing part can still come.
+                let finish = format!("{id}/finish");
+                let early = call(&s, Method::POST, &finish, &cookie).await;
+                assert_eq!(early, (400, json!({"error": "upload_interrupted"})));
+                assert_eq!(files(), 2, "the two parts, no half file");
+                assert_eq!(part(me, &id, 1, &[parts[1], b"x"].concat()).await, 400);
+                assert_eq!(part((&other, &cookie), &id, 1, parts[1]).await, 204);
+                for n in [3, -1] {
+                    assert_eq!(part(me, &id, n, parts[2]).await, 404, "no part {n}");
+                }
+
+                // Only the person who opened it, in the team it is for.
+                let (member, _) = joined(&s, &db, &team_id, "member").await;
+                let (stranger, _, _) = owner_with_account(&s, &db).await;
+                for who in [&member, &stranger] {
+                    assert_eq!(part((&s, who), &id, 0, parts[0]).await, 404);
+                    assert_eq!(call(&s, Method::POST, &finish, who).await.0, 404);
+                    assert_eq!(call(&s, Method::DELETE, &id, who).await.0, 404);
+                }
+
+                // Asked twice at once and once more: one file, one answer.
+                let (one, two) = tokio::join!(
+                    call(&s, Method::POST, &finish, &cookie),
+                    call(&other, Method::POST, &finish, &cookie)
+                );
+                assert_eq!(one.0, 201, "{one:?}");
+                assert_eq!(one, two);
+                assert_eq!(one, call(&s, Method::POST, &finish, &cookie).await);
+                assert_eq!(one.1["content_type"], "video/mp4");
+                assert_eq!(one.1["size"], SIZE);
+                let link = one.1["url"].as_str().unwrap();
+                let got = s
+                    .get(link.strip_prefix("https://brain.test").unwrap())
+                    .await;
+                assert!(got.as_bytes()[..] == whole[..], "byte for byte the same");
+                assert_eq!(files(), 1, "the parts went");
+                assert_eq!(part(me, &id, 0, parts[0]).await, 404, "it is closed");
+                assert_eq!(call(&s, Method::DELETE, &id, &cookie).await.0, 404);
+                assert_eq!(files(), 1);
+
+                // The room is held from the start: 20 MB kept and 20 MB opened leave 10 MB.
+                let id = open(&s, &cookie, SIZE).await;
+                let (status, body) = start(&s, &cookie, SIZE).await;
+                assert_eq!((status, &body["used"]), (413, &json!(2 * SIZE)), "{body}");
+                // Cancelled, it and its parts are gone at once.
+                assert_eq!(part(me, &id, 0, parts[0]).await, 204);
+                assert_eq!(files(), 2);
+                assert_eq!(call(&s, Method::DELETE, &id, &cookie).await.0, 204);
+                assert_eq!(files(), 1);
+                assert_eq!(part(me, &id, 1, parts[1]).await, 404);
+                assert_eq!(
+                    call(&s, Method::POST, &format!("{id}/finish"), &cookie)
+                        .await
+                        .0,
+                    404
+                );
+
+                // Three open ones are a team's three in progress. One left alone for a while gives
+                // its place and its room to the next, one that still gets parts does not.
+                let mut three = Vec::new();
+                for _ in 0..3 {
+                    three.push(open(&s, &cookie, 9_000_000).await);
+                }
+                let busy = json!({"error": "uploads_in_progress"});
+                assert_eq!(start(&s, &cookie, 1000).await, (429, busy.clone()));
+                let old = "created_at = now() - interval '5 hours', parts_at = now() - interval";
+                run(format!(
+                    "UPDATE media_uploads SET {old} '14 minutes' WHERE id = '{}'",
+                    three[0]
+                ))
+                .await;
+                assert_eq!(start(&s, &cookie, 1000).await, (429, busy));
+                assert_eq!(
+                    part(me, &three[0], 1, &vec![1; 9_000_000 - (8 << 20)]).await,
+                    204
+                );
+                run(format!(
+                    "UPDATE media_uploads SET {old} '16 minutes' WHERE id = '{}'",
+                    three[1]
+                ))
+                .await;
+                open(&s, &cookie, 1000).await;
+                assert_eq!(part(me, &three[1], 0, parts[0]).await, 404);
+                run(format!(
+                    "UPDATE media_uploads SET {old} '16 minutes' WHERE id = '{}'",
+                    three[2]
+                ))
+                .await;
+                state.media.release_uploads(&db, 24, false).await.unwrap();
+                assert_eq!(part(me, &three[2], 0, parts[0]).await, 404, "the sweep's");
+                assert_eq!(
+                    part(me, &three[0], 1, &vec![1; 9_000_000 - (8 << 20)]).await,
+                    204
+                );
+
+                // The first part tells what the file is; what brain does not take ends there.
+                run(format!(
+                    "DELETE FROM media_uploads WHERE team_id = '{team_id}'; \
+                     UPDATE teams SET storage_budget_bytes = 0 WHERE id = '{team_id}'"
+                ))
+                .await;
+                assert_eq!(start(&s, &cookie, 100_000_001).await.0, 413);
+                assert_eq!(start(&s, &cookie, 0).await.0, 422);
+                for (size, head, status) in [(SIZE, &b"text"[..], 422), (60_000_000, MP4, 413)] {
+                    let id = open(&s, &cookie, size).await;
+                    assert_eq!(part(me, &id, 0, &file(head, 8 << 20)).await, status);
+                    assert_eq!(part(me, &id, 1, parts[1]).await, 404);
+                }
+            }
+
+            #[tokio::test]
+            #[serial]
             async fn two_parallel_uploads_cannot_both_pass_the_budget() {
                 use app::database::ConnectionTrait;
                 const MP4: &[u8] = b"\0\0\0\x18ftypmp42\0\0\0\0";
