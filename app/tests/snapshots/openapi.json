@@ -14896,7 +14896,7 @@
         "tags": [
           "posts"
         ],
-        "summary": "Public: the image at `url`, fetched by brain and served from it. `400 invalid_url` for anything\nbut a public https URL (a redirect to one included), `422 not_an_image`, `413 image_too_large`,\n`429 rate_limited`, `502` or `504` when the origin could not be read.",
+        "summary": "Public: the image at `url`, fetched by brain and served from it. `400 invalid_url` for anything\nbut a public https URL (a redirect to one included), `422 not_an_image`, `413 image_too_large`,\n`429 rate_limited`, `424` when the origin could not be read.",
         "operationId": "image",
         "parameters": [
           {
@@ -14904,6 +14904,15 @@
             "in": "query",
             "description": "The image's public https URL, percent-encoded",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "w",
+            "in": "query",
+            "description": "`160`, `480` or `1200`: a small JPEG copy that covers a square of that many pixels, for a picture uploaded to brain. The picture itself comes back when it has no such copy, for a picture of another host and for any other value",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -14966,25 +14975,16 @@
               }
             }
           },
+          "424": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "429": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "502": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "504": {
             "content": {
               "application/json": {
                 "schema": {

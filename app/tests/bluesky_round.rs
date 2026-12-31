@@ -1,7 +1,8 @@
 //! The Bluesky inbox round with an account whose comments are answered by an automation, against
 //! a mock Bluesky: the answers hold up no other account's read, go out in the order the comments
-//! were read, once each, and a shutdown between two of them loses none. A process of its own: one
-//! test stops automations for the whole process. Needs `DATABASE_URL` like the request tests.
+//! were read, once each, and a shutdown between two of them loses none. Likes and other actions:
+//! one at a time per item, with no database connection held while Bluesky answers. A process of
+//! its own: one test stops automations for the whole process. Needs `DATABASE_URL` like the request tests.
 use std::{
     collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
@@ -9,7 +10,9 @@ use std::{
 };
 
 use app::database::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
-use app::services::{automations, in_flight, inbox};
+use app::models::{Automation, InboxItem, SocialAccount};
+use app::services::bluesky_actions::Action;
+use app::services::{automation_effects, automations, in_flight, inbox};
 use app::{config::Config, connect, state::AppState};
 use axum::{
     body::Bytes,
@@ -30,16 +33,18 @@ struct Mock {
     notes: Mutex<HashMap<String, VecDeque<Value>>>,
     /// Comments given so far: each is dated a second after the one before, over all reads.
     given: Mutex<i64>,
-    /// An answer to this comment waits until it is taken out.
+    /// An answer to (or a like of) this comment waits until it is taken out; `*` is all of them.
     hold: Mutex<Option<String>>,
-    /// The comments answers came in for, in the order they came.
+    /// The comments answers and likes came in for, in the order they came.
     asked: Mutex<Vec<String>>,
 }
 
-/// The key of the comment an answer goes under.
+/// The key of the comment an answer goes under, or a like is for.
 fn under(body: &Value) -> String {
-    let uri = body["record"]["reply"]["parent"]["uri"].as_str();
-    uri.unwrap_or_default()
+    let record = &body["record"];
+    let uri = record["reply"]["parent"]["uri"].as_str();
+    uri.or(record["subject"]["uri"].as_str())
+        .unwrap_or_default()
         .rsplit('/')
         .next()
         .unwrap()
@@ -85,7 +90,8 @@ async fn handler(
         "createRecord" => {
             let key = under(&body);
             m.asked.lock().unwrap().push(key.clone());
-            while m.hold.lock().unwrap().as_deref() == Some(key.as_str()) {
+            let held = |hold: Option<&str>| hold == Some("*") || hold == Some(key.as_str());
+            while held(m.hold.lock().unwrap().as_deref()) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             json!({"uri": format!("at://did:plc:us/app.bsky.feed.post/re-{key}"), "cid": "c"})
@@ -102,11 +108,16 @@ struct Env {
     team: Uuid,
     account: Uuid,
     did: String,
-    _router: Router,
+    router: Router,
 }
 
 /// A team whose automation answers every comment on its one Bluesky account, which is due.
 async fn env() -> Env {
+    env_with(None).await
+}
+
+/// `env` with a pool of `pool` connections.
+async fn env_with(pool: Option<u32>) -> Env {
     let mock = Arc::new(Mock::default());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let pds = format!("http://{}", listener.local_addr().unwrap());
@@ -114,6 +125,9 @@ async fn env() -> Env {
     tokio::spawn(async move { axum::serve(listener, router).await });
     let mut config = Config::from_env().expect("DATABASE_URL must point at a test Postgres");
     config.bluesky.allow_insecure_pds = true;
+    if let Some(n) = pool {
+        config.database_max_connections = n;
+    }
     let db = connect(&config).await.expect("database reachable");
     // Rows other runs left would be claimed too: out of this test's reach.
     db.execute_unprepared(
@@ -123,8 +137,8 @@ async fn env() -> Env {
     .await
     .unwrap();
     let state = AppState::new(db.clone(), &config);
-    // The application the models run in; the router itself is not used.
-    let _router = app::bootstrap::front_blocking(state.clone(), &config);
+    // The application the models run in.
+    let router = app::bootstrap::front_blocking(state.clone(), &config);
     let (team, account) = (Uuid::now_v7(), Uuid::now_v7());
     let digits = team.as_u128().to_string();
     let letter = |d: u8| (b'p' + d % 10) as char;
@@ -164,7 +178,7 @@ async fn env() -> Env {
         team,
         account,
         did,
-        _router,
+        router,
     }
 }
 
@@ -343,4 +357,166 @@ async fn a_shutdown_between_two_answers_loses_none_and_doubles_none() {
     let mut all = e.asked();
     all.sort();
     assert_eq!(all, ["a", "b", "c"]);
+}
+
+impl Env {
+    /// A comment with key `key`, stored and not looked at by any automation.
+    async fn comment(&self, key: &str) -> Uuid {
+        let id = Uuid::now_v7();
+        self.sql(&format!(
+            "INSERT INTO inbox_items (id, team_id, social_account_id, platform, kind, remote_id, \
+             remote_cid, author_id, text, received_at, state, automated_at) VALUES ('{id}', '{}', \
+             '{}', 'bluesky', 'comment', 'at://did:plc:{key}/app.bsky.feed.post/{key}', 'c', \
+             'did:plc:{key}', 'hi', now(), 'open', now())",
+            self.team, self.account
+        ))
+        .await;
+        id
+    }
+
+    /// An automation likes `item`, in a task of its own: the result's status and reason.
+    async fn automation_likes(&self, item: Uuid) -> tokio::task::JoinHandle<(String, String)> {
+        let (item, account, a) = self
+            .state
+            .within(async {
+                let team = self.team;
+                (
+                    InboxItem::of_team(team, item).await.unwrap().unwrap(),
+                    SocialAccount::find(self.account).await.unwrap().unwrap(),
+                    Automation::query()
+                        .filter(Automation::team_id.eq(team))
+                        .first()
+                        .await
+                        .unwrap()
+                        .unwrap(),
+                )
+            })
+            .await;
+        let state = self.state.clone();
+        tokio::spawn(async move {
+            let what = ("like_comment", Action::Like);
+            let done = automation_effects::bluesky(&state, &account, &item, &a, what).await;
+            (done.status, done.reason.unwrap_or_default())
+        })
+    }
+
+    /// A member of the team, signed in: their cookie.
+    async fn member(&self) -> String {
+        let (user, secret) = (Uuid::now_v7(), socialreins_core::token::new());
+        let hash = socialreins_core::token::hash(&secret);
+        self.sql(&format!(
+            "INSERT INTO users (id, email, name, current_team_id) \
+             VALUES ('{user}', '{user}@example.com', 'm', '{}'); \
+             INSERT INTO team_user (team_id, user_id, role) VALUES ('{}', '{user}', 'member'); \
+             INSERT INTO sessions (token_hash, user_id, expires_at) \
+             VALUES ('{hash}', '{user}', now() + interval '1 hour')",
+            self.team, self.team
+        ))
+        .await;
+        format!("sr_session={secret}")
+    }
+
+    /// The person behind `cookie` likes `item`: the status and the error, if any.
+    async fn click(&self, cookie: &str, item: Uuid) -> (u16, Value) {
+        let res = axum_test::TestServer::new(self.router.clone())
+            .post(&format!("/v1/inbox-items/{item}/actions"))
+            .add_header("origin", "http://localhost:3000")
+            .add_header("cookie", cookie.to_owned())
+            .json(&json!({"action": "like", "confirm": true}))
+            .await;
+        (
+            res.status_code().as_u16(),
+            res.json::<Value>()["error"].clone(),
+        )
+    }
+}
+
+fn ended(status: &str, reason: &str) -> (String, String) {
+    (status.to_owned(), reason.to_owned())
+}
+
+#[tokio::test]
+#[serial]
+async fn likes_that_wait_for_bluesky_leave_the_pool_to_the_others() {
+    let e = env_with(Some(2)).await;
+    let (a, b) = (e.comment("a").await, e.comment("b").await);
+    e.hold(Some("*"));
+    let likes = [e.automation_likes(a).await, e.automation_likes(b).await];
+    e.until_asked(2).await;
+    let started = Instant::now();
+    let other = e.db.execute_unprepared("SELECT 1").await;
+    let waited = started.elapsed();
+    e.hold(None);
+    for like in likes {
+        assert_eq!(like.await.unwrap(), ended("done", ""));
+    }
+    assert!(other.is_ok(), "no connection was left: {other:?}");
+    assert!(waited < Duration::from_secs(1), "waited {waited:?}");
+}
+
+#[tokio::test]
+#[serial]
+async fn one_like_of_an_item_at_a_time_whoever_does_it() {
+    let e = env().await;
+    let (cookie, item) = (e.member().await, e.comment("a").await);
+    e.hold(Some("*"));
+    let like = e.automation_likes(item).await;
+    e.until_asked(1).await;
+    let second = e.automation_likes(item).await.await.unwrap();
+    let click = e.click(&cookie, item).await;
+    // Another item is not held up by it.
+    let other = e.comment("b").await;
+    let other = e.automation_likes(other).await;
+    e.until_asked(2).await;
+    e.hold(None);
+    assert_eq!(second, ended("skipped", "action_in_progress"));
+    assert_eq!(click, (409, json!("action_in_progress")));
+    assert_eq!(like.await.unwrap(), ended("done", ""));
+    assert_eq!(other.await.unwrap(), ended("done", ""));
+    assert_eq!(e.asked(), ["a", "b"]);
+    // Once it is done the item is free again.
+    assert_eq!(e.click(&cookie, item).await.0, 200);
+}
+
+#[tokio::test]
+#[serial]
+async fn a_like_cut_off_in_its_call_frees_the_item() {
+    let e = env().await;
+    let (cookie, item) = (e.member().await, e.comment("a").await);
+    e.hold(Some("*"));
+    let like = e.automation_likes(item).await;
+    e.until_asked(1).await;
+    like.abort();
+    assert!(like.await.is_err());
+    e.hold(None);
+    let mut last = (0, Value::Null);
+    for _ in 0..100 {
+        last = e.click(&cookie, item).await;
+        if last.0 == 200 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("still held: {last:?}");
+}
+
+#[tokio::test]
+#[serial]
+async fn what_a_dead_process_held_is_free_once_its_time_is_over() {
+    let e = env().await;
+    let (cookie, item) = (e.member().await, e.comment("a").await);
+    e.sql(&format!(
+        "INSERT INTO inbox_action_locks (inbox_item_id, action, holder, until) \
+         VALUES ('{item}', 'like', gen_random_uuid(), now() + interval '1 minute')"
+    ))
+    .await;
+    let early = e.click(&cookie, item).await;
+    assert_eq!(early, (409, json!("action_in_progress")));
+    e.sql("UPDATE inbox_action_locks SET until = now() - interval '1 second'")
+        .await;
+    assert_eq!(e.click(&cookie, item).await.0, 200);
+    assert_eq!(e.asked(), ["a"]);
+    let left =
+        format!("SELECT count(*) AS n FROM inbox_action_locks WHERE inbox_item_id = '{item}'");
+    assert_eq!(e.count(&left).await, 0, "the lock goes with the action");
 }

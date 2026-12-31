@@ -47,6 +47,7 @@ use crate::services::connectors::{
 use crate::services::inbox::{self, filter_sql, Filters, Via};
 use crate::services::meta_inbox;
 use crate::services::numbered::{self, InboxId, ItemId, ID_PARAM};
+use crate::services::team_turn::team_turn;
 use crate::services::youtube_inbox;
 use crate::{
     models::{
@@ -988,6 +989,7 @@ pub async fn create(
         let (id, name, filters) = (Uuid::now_v7(), c.name, serde_json::json!(c.filters));
         let account_ids = c.account_ids;
         let ids = account_ids.clone();
+        let _turn = team_turn(team).await?;
         let made = db::transaction(async |_| {
             // The team row lock keeps concurrent creates under the caps.
             db::query!("SELECT 1 FROM teams WHERE id = {team} FOR NO KEY UPDATE")

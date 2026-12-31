@@ -868,6 +868,9 @@ pub enum InboxError {
         code: String,
     },
     Unreachable,
+    /// A write whose connection to Bluesky never opened (refused, or no such name): nothing was
+    /// sent. A read ends `Unreachable` either way.
+    NeverSent,
     /// Not sent, for a reason found before calling (e.g. `unsupported_pds`, `too_long`).
     Invalid(&'static str),
     /// Meta refused the Page token, or a permission was not granted: connect the account again.
@@ -928,7 +931,7 @@ impl InboxError {
             Self::RepliesDisabled => "replies_disabled",
             Self::PostGone => "post_unavailable",
             Self::Refused { .. } => "bluesky_refused",
-            Self::Unreachable => "bluesky_unreachable",
+            Self::Unreachable | Self::NeverSent => "bluesky_unreachable",
             Self::Invalid(code) => code,
             // Not `reconnect_required`: the web app words that one for Bluesky.
             Self::MetaReconnect => "meta_reconnect_required",
@@ -978,6 +981,7 @@ impl InboxError {
                 .into(),
             Self::Refused { code, .. } => format!("Bluesky refused it ({code})."),
             Self::Unreachable => "Bluesky could not be reached.".into(),
+            Self::NeverSent => "Bluesky could not be reached. Nothing was sent.".into(),
             Self::Invalid("outside_window") => "Meta only takes this message within 24 hours of \
                                                 the person's last message, or 7 days of their \
                                                 comment."
@@ -1163,8 +1167,8 @@ impl InboxError {
     }
 }
 
-/// What a reply or message that failed says: a server error, or a call that got no answer, may
-/// have sent it.
+/// What a reply or message that failed says: a server error, or a call that got no answer after
+/// its connection opened, may have sent it.
 fn sent_error(e: InboxError) -> InboxError {
     match e {
         InboxError::Unreachable | InboxError::Refused { status: 500.., .. } => {
@@ -1512,8 +1516,13 @@ impl Bluesky {
                 req = req.header("atproto-proxy", proxy);
             }
             let res = req.send().await.map_err(|e| {
+                let never = body.is_some() && super::never_sent(&e);
                 tracing::warn!(error = %e.without_url(), method, "bluesky call failed");
-                InboxError::Unreachable
+                if never {
+                    InboxError::NeverSent
+                } else {
+                    InboxError::Unreachable
+                }
             })?;
             let status = res.status();
             let read = json_capped::<Value>(res, MAX_LIST_BODY, method).await;
@@ -2402,6 +2411,35 @@ mod tests {
             .xrpc(&c, "app.bsky.graph.muteActor", &[], Some(&body))
             .await;
         assert!(wrote.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_message_is_in_doubt_only_once_its_connection_opened() {
+        use crate::services::connectors::tests::{hangs_up, in_trouble};
+        // A port nobody listens on, a name that does not exist, a call cut off, a server error.
+        let port = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed = format!("http://{}", port.local_addr().unwrap());
+        drop(port);
+        for (pds, code) in [
+            (closed, "bluesky_unreachable"),
+            ("http://nobody.invalid".to_owned(), "bluesky_unreachable"),
+            (hangs_up().await, SEND_UNSURE),
+            (in_trouble().await, SEND_UNSURE),
+        ] {
+            let mut b = Bluesky::new(&pds, &pds).unwrap();
+            b.allow_insecure_pds = true;
+            let c = Creds {
+                pds: &pds,
+                did: "did:plc:a",
+                password: "p",
+            };
+            sign_in(&b, &c);
+            let post = ("at://did:plc:b/app.bsky.feed.post/1", "cid");
+            let reply = b.reply(&c, "hi", &[], (post, post), &[]).await;
+            assert_eq!(reply.unwrap_err().code(), code, "reply, {pds}");
+            let dm = b.send_dm(&c, Some("convo"), "did:plc:b", "hi", &[]).await;
+            assert_eq!(dm.unwrap_err().code(), code, "message, {pds}");
+        }
     }
 
     async fn while_down(down: String) {

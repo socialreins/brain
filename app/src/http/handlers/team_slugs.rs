@@ -23,6 +23,7 @@ use crate::http::resources::team_slugs::{SlugAddress, SlugCheck};
 use crate::http::resources::teams::Team;
 use crate::http::resources::waitlist::Error;
 use crate::services::rate_limit::ClientIp;
+use crate::services::team_turn::team_turn;
 use crate::{
     models::{db_err, Team as TeamRow},
     state::AppState,
@@ -97,6 +98,10 @@ pub async fn change(
         Err(reason) => return bad_slug(reason),
     };
     let id = t.team.id;
+    let _turn = match team_turn(id).await {
+        Ok(turn) => turn,
+        Err(e) => return internal(e, "team slug change"),
+    };
     let saved = app.within(db::transaction(async |_| {
         // Locked, so the slug given up below is the one this change replaces.
         db::query!("SELECT 1 FROM teams WHERE id = {id} FOR UPDATE")

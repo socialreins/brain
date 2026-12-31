@@ -1,6 +1,8 @@
 //! The X inbox against a mock X (no real X call): opt-in settings, the cost-aware poll (cursors,
 //! budget, credits, no retry), what is stored, replies, DMs, actions and team credits. Needs
 //! `DATABASE_URL` like the request tests.
+#[path = "support/cut.rs"]
+mod cut;
 #[path = "support/entities.rs"]
 mod entities;
 #[path = "support/sql.rs"]
@@ -34,8 +36,11 @@ const WEB: &str = "http://localhost:3000";
 const ALL: &str = "tweet.read tweet.write users.read offline.access media dm.read dm.write like.write tweet.moderate.write";
 const OLD: &str = "tweet.read tweet.write users.read offline.access media.write";
 
+/// Takes a read by its path and query.
+type Cut = fn(&str, &str) -> bool;
+
 /// 0 works, 1 out of credits, 2 usage cap, 3 refuses DMs and posts (not allowed), 4 a failure,
-/// 6 a server error on every write, 7 a 403 about a missing scope on reads.
+/// 6 a server error on every write, 7 a 403 about a missing scope on reads, 8 a like waits.
 #[derive(Default)]
 struct Mock {
     mode: AtomicU8,
@@ -43,8 +48,12 @@ struct Mock {
     calls: Mutex<Vec<(String, String, String, Value)>>,
     /// Mentions come in two pages: the second (a `pagination_token`) is refused with a 429.
     paged: std::sync::atomic::AtomicBool,
+    /// The second page, when it is not refused.
+    older: Mutex<Option<Value>>,
     mentions: Mutex<Value>,
     dms: Mutex<Value>,
+    /// A call whose path and query this takes gets half an answer.
+    cut: Mutex<Option<Cut>>,
     /// What the AI model answers.
     ai: Mutex<String>,
 }
@@ -70,6 +79,9 @@ async fn handler(State(m): State<Arc<Mock>>, method: Method, uri: Uri, body: Byt
         .lock()
         .unwrap()
         .push((method.to_string(), path.clone(), query.clone(), parsed));
+    if m.cut.lock().unwrap().is_some_and(|cut| cut(&path, &query)) {
+        return cut::cut();
+    }
     match m.mode.load(Ordering::SeqCst) {
         1 => {
             let b = json!({"title": "CreditsDepleted", "detail": "Your app has no credits."});
@@ -83,6 +95,11 @@ async fn handler(State(m): State<Arc<Mock>>, method: Method, uri: Uri, body: Byt
             let b = json!({"type": "https://api.x.com/2/problems/dm-recipient-not-accepting",
                 "detail": "This person does not accept your messages."});
             return (StatusCode::FORBIDDEN, Json(b)).into_response();
+        }
+        8 if path == "/2/users/1/likes" => {
+            while m.mode.load(Ordering::SeqCst) == 8 {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
         }
         6 if method != Method::GET => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         7 if method == Method::GET => {
@@ -98,7 +115,10 @@ async fn handler(State(m): State<Arc<Mock>>, method: Method, uri: Uri, body: Byt
     match (method.as_str(), path.as_str()) {
         ("GET", "/2/users/1/mentions") if m.paged.load(Ordering::SeqCst) => {
             if query.contains("pagination_token") {
-                return StatusCode::TOO_MANY_REQUESTS.into_response();
+                return match m.older.lock().unwrap().clone() {
+                    Some(page) => Json(page).into_response(),
+                    None => StatusCode::TOO_MANY_REQUESTS.into_response(),
+                };
             }
             let mut page = m.mentions.lock().unwrap().clone();
             page["meta"]["next_token"] = json!("n2");
@@ -1949,4 +1969,131 @@ async fn history_is_never_answered_by_an_automation() {
     let got: Vec<_> = marks(&e).await.split_off(2);
     let seen: Vec<_> = got.iter().map(|m| (m.0.as_str(), m.2)).collect();
     assert_eq!(seen, [("40", true), ("41", false)]);
+}
+
+/// Two clicks on Like at once are one call to X (it bills each), and no transaction stays open
+/// while X answers.
+#[tokio::test]
+#[serial]
+async fn a_double_click_is_one_call_and_holds_no_connection() {
+    let e = env(ALL, false).await;
+    e.put(json!({"enabled": true})).await.assert_status_ok();
+    e.tick().await;
+    let path = format!("/v1/inbox-items/{}/x-action", e.item("30").await);
+    e.mock.mode.store(8, Ordering::SeqCst);
+    let like = || e.post(&path, json!({"action": "like"}));
+    let second = async {
+        while e.mock.seen("POST", "/2/users/1/likes").is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let second = like().await;
+        let row =
+            e.db.query_one_raw(Statement::from_string(
+                DbBackend::Postgres,
+                "SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database() \
+                 AND state = 'idle in transaction'",
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        e.mock.mode.store(0, Ordering::SeqCst);
+        (second, row.try_get::<i64>("", "n").unwrap())
+    };
+    let (first, (second, open)) = tokio::join!(like(), second);
+    assert_eq!(first.status_code(), 204, "{}", first.text());
+    assert_eq!(second.status_code(), 409);
+    assert_eq!(second.json::<Value>()["error"], "action_in_progress");
+    assert_eq!(e.mock.seen("POST", "/2/users/1/likes").len(), 1);
+    assert_eq!(open, 0, "a transaction was open during the call");
+    // Free again.
+    let res = like().await;
+    assert_eq!(res.status_code(), 204, "{}", res.text());
+}
+
+/// A page that breaks off is not an empty page: the cursor stays, what it held comes at the next
+/// read, and as X may bill it all the same, the most it could cost is counted.
+#[tokio::test]
+#[serial]
+async fn a_page_of_mentions_that_breaks_off_is_read_again_and_counted() {
+    let e = env(ALL, false).await;
+    e.put(json!({"enabled": true})).await.assert_status_ok();
+    e.sql(&format!(
+        "UPDATE x_inbox SET mentions_since_id = '10' WHERE social_account_id = '{}'",
+        e.account
+    ))
+    .await;
+    e.mock.paged.store(true, Ordering::SeqCst);
+    *e.mock.older.lock().unwrap() = Some(json!({
+        "data": [tweet("15", "8", "hello @us", None)],
+        "includes": {"users": [{"id": "8", "username": "bob", "name": "Bob"}]},
+        "meta": {"newest_id": "15", "oldest_id": "15", "result_count": 1}}));
+    *e.mock.cut.lock().unwrap() = Some(|_, query| query.contains("pagination_token"));
+    e.tick().await;
+    assert_eq!(e.items().await.len(), 2, "the first page is kept");
+    assert_eq!(e.row().await, ("10".to_owned(), 1));
+    let asked = e.mock.seen("GET", "/2/users/1/mentions");
+    assert_eq!(asked.len(), 2, "not asked again in the same round");
+    let most: f64 = asked[1]
+        .0
+        .split('&')
+        .find_map(|p| p.strip_prefix("max_results="))
+        .unwrap()
+        .parse()
+        .unwrap();
+    // 3 posts and 3 people of the first page, then a post and its author for each asked for.
+    let spent = e.get().await["spent_usd"].as_f64().unwrap();
+    assert!((spent - 0.045 - most * 0.015).abs() < 1e-9, "{spent}");
+    // The same posts, asked for again the same day: X bills them once, so only what came counts.
+    e.tick().await;
+    let again = e.get().await["spent_usd"].as_f64().unwrap();
+    assert!((again - spent - 0.045).abs() < 1e-9, "{again}");
+
+    *e.mock.cut.lock().unwrap() = None;
+    e.tick().await;
+    assert!(e.items().await.iter().any(|i| i.1 == "15"));
+    assert_eq!(e.row().await, ("30".to_owned(), 0));
+}
+
+#[tokio::test]
+#[serial]
+async fn a_page_of_dms_that_breaks_off_is_read_again() {
+    let e = env(ALL, false).await;
+    *e.mock.dms.lock().unwrap() = json!({
+        "data": [dm_event("502", "7", "7-1", 5)],
+        "includes": {"users": users()}, "meta": {"result_count": 1}});
+    e.put(json!({"enabled": true, "read_dms": true}))
+        .await
+        .assert_status_ok();
+    let dm = ("dm".to_owned(), "502".to_owned(), None);
+    // First the probe, then the page after it.
+    let cuts: [Cut; 2] = [
+        |path, _| path == "/2/dm_events",
+        |path, query| path == "/2/dm_events" && !query.starts_with("max_results=1&"),
+    ];
+    for cut in cuts {
+        *e.mock.cut.lock().unwrap() = Some(cut);
+        let before = e.get().await["spent_usd"].as_f64().unwrap();
+        e.tick().await;
+        assert!(!e.items().await.contains(&dm));
+        assert!(e.get().await["spent_usd"].as_f64().unwrap() > before);
+        assert!(e.get().await["last_error"].is_string());
+    }
+    *e.mock.cut.lock().unwrap() = None;
+    e.tick().await;
+    assert!(e.items().await.contains(&dm));
+}
+
+#[tokio::test]
+#[serial]
+async fn a_reply_whose_answer_breaks_off_may_be_out_and_is_not_sent_again() {
+    let e = env(ALL, false).await;
+    e.put(json!({"enabled": true})).await.assert_status_ok();
+    e.tick().await;
+    *e.mock.cut.lock().unwrap() = Some(|path, _| path == "/2/tweets");
+    let path = format!("/v1/inbox-items/{}/reply", e.item("30").await);
+    let res = e.post(&path, json!({"text": "thanks!"})).await;
+    assert_eq!(res.status_code(), 422);
+    assert_eq!(res.json::<Value>()["error"], "send_unsure");
+    e.tick().await;
+    assert_eq!(e.mock.seen("POST", "/2/tweets").len(), 1);
 }

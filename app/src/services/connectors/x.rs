@@ -610,7 +610,7 @@ impl X {
             ("ids", ids.join(",").as_str()),
             ("tweet.fields", "public_metrics"),
         ]);
-        let body = self.send(req, "Statistics", false).await?;
+        let body = super::whole(self.send(req, "Statistics", false).await?, "Statistics")?;
         Ok(body["data"]
             .as_array()
             .into_iter()

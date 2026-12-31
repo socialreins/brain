@@ -23,7 +23,7 @@ use socialreins_core::{
 };
 use uuid::Uuid;
 
-use crate::http::handlers::auth::{internal, Body, CurrentUser, FromWeb};
+use crate::http::handlers::auth::{internal, on_either_pool, Body, CurrentUser, FromWeb};
 use crate::http::handlers::waitlist::{error, Reply};
 use crate::http::requests::teams::{
     NamedTeam, NewInvitation, RoleChange, SwitchTeam, TeamChange, TeamName, TeamNamed,
@@ -32,6 +32,7 @@ use crate::http::requests::teams::{
 use crate::http::resources::teams::{Invitation, InvitationPreview, Member, Team, UtmPreview};
 use crate::http::resources::waitlist::Error;
 use crate::services::rate_limit::{daily_refund, daily_reserve, ClientIp};
+use crate::services::team_turn::team_turn;
 use crate::services::turnstile;
 use crate::{
     models::{chrono_of, db_err, timestamp_of, Team as TeamRow, TeamInvitation, TeamUser, User},
@@ -284,13 +285,18 @@ pub(crate) async fn team_by_code(
     // user's membership is joined in, so a team they are not in is not found (one query).
     let found = app
         .within(async {
-            db::query!(
-                "SELECT t.*, m.role AS member_role FROM teams t \
-                 JOIN team_user m ON m.team_id = t.id AND m.user_id = {user_id} \
-                 WHERE t.code = {named} OR lower(t.slug) = {named} \
-                 ORDER BY (t.code = {named}) DESC LIMIT 1"
-            )
-            .select_one()
+            let named = &named;
+            on_either_pool(app, |db| async move {
+                db::query!(
+                    &db,
+                    "SELECT t.*, m.role AS member_role FROM teams t \
+                     JOIN team_user m ON m.team_id = t.id AND m.user_id = {user_id} \
+                     WHERE t.code = {named} OR lower(t.slug) = {named} \
+                     ORDER BY (t.code = {named}) DESC LIMIT 1"
+                )
+                .select_one()
+                .await
+            })
             .await?
             .map(|row| team_and_role(&row))
             .transpose()
@@ -666,6 +672,10 @@ pub async fn destroy(
         Ok(found) => found,
         Err(e) => return internal(e, "team channels"),
     };
+    let turn = match team_turn(team_id).await {
+        Ok(turn) => turn,
+        Err(e) => return internal(e, "team delete"),
+    };
     let deleted = app.within(db::transaction(async |_| {
         // The team row lock orders this against role changes (see `change_member`), so the
         // owner check below cannot be stale.
@@ -724,7 +734,10 @@ pub async fn destroy(
         }
         Ok(None)
     }));
-    match deleted.await {
+    let deleted = deleted.await;
+    // Not held over the calls to Google below.
+    drop(turn);
+    match deleted {
         Ok(None) => {
             for channel in &channels {
                 crate::http::handlers::youtube::revoke(&app, channel).await;
@@ -781,6 +794,7 @@ async fn change_member(
     target: Uuid,
     to: Option<Role>,
 ) -> laravel::Result<Change> {
+    let _turn = team_turn(team_id).await?;
     db::transaction(async |_| {
         db::query!("SELECT 1 FROM teams WHERE id = {team_id} FOR UPDATE")
             .select()
@@ -1048,6 +1062,10 @@ async fn send_invitation(app: &AppState, t: &InTeam, email: String, role: Role) 
         timestamp_of(now + Duration::days(INVITATION_DAYS)),
     );
     // Re-inviting a pending address replaces its invitation, so the old link stops working.
+    let turn = match team_turn(team_id).await {
+        Ok(turn) => turn,
+        Err(e) => return internal(e, "invitation insert"),
+    };
     let replaced = db::transaction(async |_| {
         if app.billing.on() {
             // One invitation at a time per team, so two cannot both take the last seat.
@@ -1077,7 +1095,10 @@ async fn send_invitation(app: &AppState, t: &InTeam, email: String, role: Role) 
             .ok_or_else(|| laravel::Error::msg("invitation vanished"))?;
         Ok(Ok(row))
     });
-    let row = match replaced.await {
+    let replaced = replaced.await;
+    // Not held while the mail is sent.
+    drop(turn);
+    let row = match replaced {
         Ok(Ok(row)) => row,
         Ok(Err(_)) => {
             return crate::http::handlers::billing::plan_limit(

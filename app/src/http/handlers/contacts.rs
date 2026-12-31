@@ -6,6 +6,7 @@
 //! `opted_out` keeps a contact out of broadcasts (`crate::services::broadcasts`). Like the inbox,
 //! these routes take a session only.
 use crate::http::extract::State;
+use crate::services::team_turn::team_turn;
 use std::collections::{HashMap, HashSet};
 
 use crate::database::{
@@ -567,6 +568,7 @@ async fn import_rows(
     rows: Vec<ImportRow>,
 ) -> Result<Result<ImportSummary, Response>, DbErr> {
     let limits = billing::limits_of(app.billing.on(), &app.db, team).await?;
+    let _turn = team_turn(team).await?;
     let txn = app.db.begin().await?;
     // One import at a time per team, so a plan's contact cap cannot be passed by two at once.
     // `NO KEY`: rows that point at the team (a post, an upload) are written meanwhile.
