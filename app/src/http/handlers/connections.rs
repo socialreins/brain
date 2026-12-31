@@ -4,6 +4,7 @@
 //! their own controllers (`threads.rs`, `meta.rs`, `linkedin.rs`, `youtube.rs`, `x.rs`, `tiktok.rs`, `pinterest.rs`, `mastodon.rs`) and save through `save_account`, and so does `telegram.rs` (a bot token, no OAuth). The list takes an API
 //! token too; a set token sees only its set's accounts, each showing that set alone.
 use crate::http::extract::State;
+use crate::services::team_turn::team_turn;
 use std::collections::{HashMap, HashSet};
 
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
@@ -387,6 +388,7 @@ pub(crate) async fn save_account(
     row: NewAccount,
     refresh: impl IntoIterator<Item = AccountColumn>,
 ) -> Result<(bool, Connection), DbErr> {
+    let _turn = team_turn(team_id).await;
     let txn = app.db.begin().await?;
     if app.billing.on() {
         // One connect at a time per team, so two cannot both take the last place.

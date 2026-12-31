@@ -13,6 +13,7 @@ use crate::database::{
     ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, DbErr, Statement,
     TransactionTrait,
 };
+use crate::services::team_turn::team_turn;
 use axum::{
     body::{to_bytes, Bytes},
     extract::{rejection::QueryRejection, FromRequestParts, Path, Query},
@@ -1438,6 +1439,7 @@ pub async fn create_post(
         if let Some(res) = first_refusal(&checks) {
             return Ok(res);
         }
+        let turn = team_turn(a.team.id).await;
         let txn = app.db.begin().await?;
         if queued {
             let Some(at) = queue::pick(&txn, set, queue_slot).await? else {
@@ -1471,6 +1473,7 @@ pub async fn create_post(
             }
         }
         txn.commit().await?;
+        drop(turn);
         let mut one = posts_json(&app.db, a, rows).await?;
         Ok::<_, DbErr>((StatusCode::CREATED, Json(one.remove(0))).into_response())
     };
@@ -1842,6 +1845,7 @@ pub(crate) async fn create_group_guarded(
                 return Ok(res);
             }
         }
+        let turn = team_turn(a.team.id).await;
         let txn = app.db.begin().await?;
         if let Some(guard) = guard {
             if txn.execute_raw(guard).await?.rows_affected() == 0 {
@@ -1862,6 +1866,7 @@ pub(crate) async fn create_group_guarded(
             Err(res) => return Ok(res),
         };
         txn.commit().await?;
+        drop(turn);
         let skipped = if valid.len() < checks.len() {
             let accounts = accounts_in(a.team.id, set).await?;
             let left_out = checks.iter().filter(|c| !c.ok());
