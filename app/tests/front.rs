@@ -417,6 +417,16 @@ const TABLE_ROUTES: &[(&str, &str)] = &[
     ("POST", "/v1/admin/server-settings/monitoring/test"),
     ("PUT", "/v1/admin/teams/x/storage-budget"),
     ("POST", "/v1/uploads"),
+    ("POST", "/v1/uploads/parts"),
+    (
+        "PUT",
+        "/v1/uploads/00000000-0000-0000-0000-000000000000/parts/x",
+    ),
+    (
+        "POST",
+        "/v1/uploads/00000000-0000-0000-0000-000000000000/finish",
+    ),
+    ("DELETE", "/v1/uploads/00000000-0000-0000-0000-000000000000"),
     ("PATCH", "/auth/me"),
     ("POST", "/auth/terms"),
     ("POST", "/auth/link"),
