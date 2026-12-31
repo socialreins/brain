@@ -48,10 +48,10 @@ pub const MAIL_BUCKET: &str = "newsletter:mail";
 /// half of what Resend takes from one account (10 requests a second), as sign-in and notice
 /// mail share it and a 429 pauses a newsletter.
 const PER_SECOND: i64 = 5;
-/// The first mails of a newsletter go out at `GENTLE_PER_MINUTE`, which gives its sender 5
-/// minutes to see a mistake and cancel before most people have it. Mails are counted, not
-/// minutes, so a pause does not use the time up.
-const GENTLE_MAILS: i64 = 250;
+/// The first mails of a newsletter go out at `GENTLE_PER_MINUTE`, which gives its sender 10
+/// minutes to see a mistake and cancel while at most a tenth of a list of `MAX_RECIPIENTS` has
+/// it. Mails are counted, not minutes, so a pause does not use the time up.
+const GENTLE_MAILS: i64 = 500;
 const GENTLE_PER_MINUTE: i64 = 50;
 /// This many sends of a newsletter failing in a row pause it.
 const FAILS_IN_A_ROW: i64 = 5;
