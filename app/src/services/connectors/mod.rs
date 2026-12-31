@@ -298,7 +298,7 @@ pub fn before_post(e: bluesky::PostError) -> bluesky::PostError {
     }
 }
 
-/// How long one read for the inbox may take, on every network whose client allows more (publishing
+/// How long one read for the inbox may take, where the network's client allows more (publishing
 /// needs minutes): a read that hangs holds one of its round's few places all that time. Nothing is
 /// lost with a read cut short, the next round asks again. Never on a call that changes something:
 /// one cut short may have gone out.
@@ -393,9 +393,7 @@ pub(crate) mod tests {
         let mut youtube = youtube::YouTube::new(None).unwrap();
         youtube.api_url = base.clone();
         let mut linkedin = linkedin::LinkedIn::new(None).unwrap();
-        linkedin.api_url = base.clone();
-        let mut meta = meta::Meta::new(None, "v26.0").unwrap();
-        meta.graph_url = base;
+        linkedin.api_url = base;
         async fn took(call: impl std::future::Future<Output = bool>) -> u64 {
             let began = tokio::time::Instant::now();
             assert!(call.await, "nothing answered");
@@ -430,10 +428,6 @@ pub(crate) mod tests {
         );
         assert_eq!(
             took(async { linkedin.post("t", post).await.is_err() }).await,
-            limit
-        );
-        assert_eq!(
-            took(async { meta.history("t", "1/feed", &[]).await.is_err() }).await,
             limit
         );
         assert_eq!(

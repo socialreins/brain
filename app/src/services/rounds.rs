@@ -1,5 +1,4 @@
-//! How the inbox rounds that read many accounts go through them (Threads, Mastodon, the history of
-//! Facebook and Instagram).
+//! How the inbox rounds of Threads and Mastodon, which read many accounts, go through them.
 use std::{future::Future, time::Duration};
 
 use futures_util::stream::{FuturesUnordered, StreamExt};
