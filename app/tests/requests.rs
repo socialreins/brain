@@ -52704,14 +52704,14 @@ mod teams {
                     assert_eq!(of(&small), 60, "every small account in the same round");
                     assert_eq!(
                         of(&busy),
-                        10,
+                        5,
                         "a later pass leaves the rest for the next round"
                     );
                     assert_eq!(of(&other), 0, "a limit per address or install: as before");
-                    assert_eq!(asked.len(), 570);
+                    assert_eq!(asked.len(), 565);
                     assert_eq!(
                         calls("facebook").len() + calls("instagram").len(),
-                        570,
+                        565,
                         "once each"
                     );
                     // The next round takes what was left.

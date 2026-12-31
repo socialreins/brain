@@ -7,8 +7,8 @@
 //! small daily limit, so both are read once a UTC day for a week (`SPARSE`), and X stops at a
 //! month's limit for the whole install (`x_left`, `x_spend`).
 //!
-//! `tick` (every 15 minutes) reads the due targets, 500 a pass (`GO_ON`: further passes), grouped by account and batched as each
-//! platform allows. A batch is claimed first (`claim`, one statement, which is also the
+//! `tick` (every 15 minutes) reads the due targets, 500 a pass (`GO_ON`: further passes),
+//! grouped by account and batched as each platform allows. A batch is claimed first (`claim`, one statement, which is also the
 //! once-a-minute limit of `POST /posts/{id}/metrics/refresh`), so two instances never read one
 //! target twice and no connection is held while a platform is asked. A failed batch keeps the
 //! old numbers, stores `error` and waits twice as long per failed try, at most a day; a post the
@@ -105,10 +105,10 @@ const PER_PASS: usize = 500;
 /// what fits in the first pass.
 const GO_ON: &str = "p.platform IN ('facebook', 'instagram', 'threads')";
 /// A later pass leaves an account at this many reads in `SHARE_MINUTES`, so the later passes add
-/// at most 960 calls a day to an account: a fifth of the least Meta allows one that anybody saw
-/// (4,800 for each person who engaged with a Page, or each impression, in 24 hours). The inbox
-/// and publishing share that limit.
-const SHARE: i64 = 10;
+/// at most 960 calls a day to an account (a Reel takes two): a fifth of the least Meta allows one
+/// that anybody saw (4,800 for each person who engaged with a Page, or each impression, in 24
+/// hours). The inbox and publishing share that limit.
+const SHARE: i64 = 5;
 /// Shorter than from the end of one round (`ROUND`) to the start of the next, so a round's reads
 /// do not count against the next.
 const SHARE_MINUTES: i64 = 10;
