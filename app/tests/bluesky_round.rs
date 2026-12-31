@@ -500,6 +500,26 @@ async fn a_like_cut_off_in_its_call_frees_the_item() {
     panic!("still held: {last:?}");
 }
 
+/// How long a click is refused after a process died in the middle: short for a button, long for a
+/// reply, whose call may outlast a break of the database (a second one is a second message).
+#[tokio::test]
+#[serial]
+async fn a_dead_process_holds_a_button_for_minutes_and_a_reply_for_longer() {
+    let e = env().await;
+    let item = e.answerable("a").await;
+    let _like = action_lock::take(&e.db, item, Some("like")).await.unwrap();
+    let _any = action_lock::take(&e.db, item, None).await.unwrap();
+    let _reply = action_lock::take_reply(&e.db, item).await.unwrap();
+    for (action, least, most) in [("like", 170, 180), ("any", 170, 180), ("reply", 590, 600)] {
+        let held = format!(
+            "SELECT count(*) AS n FROM inbox_action_locks WHERE inbox_item_id = '{item}' \
+             AND action = '{action}' AND until - now() BETWEEN interval '{least} seconds' \
+             AND interval '{most} seconds'"
+        );
+        assert_eq!(e.count(&held).await, 1, "{action}");
+    }
+}
+
 #[tokio::test]
 #[serial]
 async fn what_a_dead_process_held_is_free_once_its_time_is_over() {

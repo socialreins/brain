@@ -2010,6 +2010,116 @@ async fn a_double_click_is_one_call_and_holds_no_connection() {
     assert_eq!(res.status_code(), 204, "{}", res.text());
 }
 
+impl Env {
+    /// Waits until a like has reached X, where mode 8 keeps it.
+    async fn until_liking(&self) {
+        while self.mock.seen("POST", "/2/users/1/likes").is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Runs the automations on an item that is there already.
+    async fn automate(&self, item: Uuid) {
+        let stmt = Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT * FROM inbox_items WHERE id = $1",
+            [item.into()],
+        );
+        let row = self.db.query_one_raw(stmt).await.unwrap().unwrap();
+        let item = app::models::InboxItem::from_result(&row).unwrap();
+        let account = entities::account(&self.db, self.account).await;
+        app::services::automations::run(&self.state, &account, &item)
+            .await
+            .unwrap();
+    }
+
+    /// Lets X answer in a second: time enough for a call that no lock stops to reach it.
+    async fn answers_soon(&self) {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        self.mock.mode.store(0, Ordering::SeqCst);
+    }
+
+    /// Seconds until the lock held on `item` runs out.
+    async fn lock_left(&self, item: Uuid) -> f64 {
+        let stmt = Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT extract(epoch FROM until - now())::float8 AS n FROM inbox_action_locks \
+             WHERE inbox_item_id = $1",
+            [item.into()],
+        );
+        let row = self.db.query_one_raw(stmt).await.unwrap();
+        row.expect("a lock is held").try_get("", "n").unwrap()
+    }
+}
+
+/// X bills every like: an automation's and a person's at the same moment are one.
+#[tokio::test]
+#[serial]
+async fn an_automation_and_a_click_at_the_same_moment_are_one_call() {
+    let e = env(ALL, false).await;
+    e.put(json!({"enabled": true})).await.assert_status_ok();
+    // Both came before the automation, which has not looked at them yet.
+    let a = e.arrive_as("comment", &who(), "hello").await;
+    let b = e.arrive_as("comment", &who(), "hello").await;
+    let id = e
+        .automation(json!({"trigger": "comment_received", "actions": [{"type": "like_comment"}]}))
+        .await;
+    let click = |item: Uuid| {
+        let path = format!("/v1/inbox-items/{item}/x-action");
+        let e = &e;
+        async move { e.post(&path, json!({"action": "like"})).await }
+    };
+
+    // The automation is first: the click is told so.
+    e.mock.mode.store(8, Ordering::SeqCst);
+    let second = async {
+        e.until_liking().await;
+        tokio::join!(click(a), e.answers_soon()).0
+    };
+    let ((), clicked) = tokio::join!(e.automate(a), second);
+    assert_eq!(e.mock.seen("POST", "/2/users/1/likes").len(), 1);
+    assert_eq!(clicked.status_code(), 409, "{}", clicked.text());
+    assert_eq!(clicked.json::<Value>()["error"], "action_in_progress");
+    assert_eq!(e.runs(&id).await, vec![run("sent", None)]);
+
+    // The click is first: the automation leaves the item alone, and says why.
+    e.mock.calls.lock().unwrap().clear();
+    e.mock.mode.store(8, Ordering::SeqCst);
+    let second = async {
+        e.until_liking().await;
+        tokio::join!(e.automate(b), e.answers_soon());
+    };
+    let (clicked, ()) = tokio::join!(click(b), second);
+    assert_eq!(clicked.status_code(), 204, "{}", clicked.text());
+    assert_eq!(e.mock.seen("POST", "/2/users/1/likes").len(), 1);
+    assert_eq!(
+        e.runs(&id).await[1],
+        run("skipped", Some("action_in_progress"))
+    );
+}
+
+/// A lock outlives a call however long X takes, though it is short enough for a dead process.
+#[tokio::test]
+#[serial]
+async fn an_action_on_x_keeps_its_lock_while_x_answers() {
+    let e = env(ALL, false).await;
+    e.put(json!({"enabled": true})).await.assert_status_ok();
+    e.tick().await;
+    let item = e.item("30").await;
+    let path = format!("/v1/inbox-items/{item}/x-action");
+    e.mock.mode.store(8, Ordering::SeqCst);
+    let watch = async {
+        e.until_liking().await;
+        let before = e.lock_left(item).await;
+        tokio::time::sleep(std::time::Duration::from_secs(21)).await;
+        let after = e.lock_left(item).await;
+        e.mock.mode.store(0, Ordering::SeqCst);
+        (before, after)
+    };
+    let (_, (before, after)) = tokio::join!(e.post(&path, json!({"action": "like"})), watch);
+    assert!(after > before - 5.0, "{before} s left, then {after} s");
+}
+
 /// A page that breaks off is not an empty page: the cursor stays, what it held comes at the next
 /// read, and as X may bill it all the same, the most it could cost is counted.
 #[tokio::test]
