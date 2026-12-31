@@ -295,7 +295,7 @@ struct Tries {
     failed: usize,
     /// More than half of its last batch failed: it broke down.
     broke: bool,
-    /// It asked for less (429), held up the batch, or an outcome was not saved.
+    /// It asked for less (429, `Retry-After`), held up the batch, or an outcome was not saved.
     stop: bool,
 }
 
@@ -434,19 +434,25 @@ async fn batch(
         tries.failed += failed;
         tries.broke = failed * 2 > made;
         if secs > 0 {
-            hold(app, team, secs).await?;
+            // Events too old to be held are still due.
+            tries.stop = true;
+            if let Err(e) = hold(app, team, secs).await {
+                tracing::error!(error = %e, %team, "webhook hold not saved");
+            }
         }
     }
     Ok(any)
 }
 
 /// Leaves a receiver alone for the `secs` it asked for, `HOLD_MAX` at most: what waits for it is
-/// due then, or later when its own backoff says so.
+/// due then, or later when its own backoff says so. Not what is over a day old: a receiver that
+/// asks again and again would keep it from its tries, and so from being given up, for ever.
 async fn hold(app: &AppState, team: Uuid, secs: u64) -> Result<(), DbErr> {
     let stmt = sql(
         "UPDATE webhook_deliveries SET next_attempt_at = \
            GREATEST(next_attempt_at, now() + make_interval(secs => $2)) \
-         WHERE team_id = $1 AND delivered_at IS NULL AND attempts < $3",
+         WHERE team_id = $1 AND delivered_at IS NULL AND attempts < $3 \
+           AND created_at > now() - interval '1 day'",
         vec![
             team.into(),
             (secs.min(HOLD_MAX) as f64).into(),
