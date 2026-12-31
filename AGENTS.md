@@ -337,8 +337,9 @@ cargo run -p socialreins-brain
   beside the post's own text or media and `publisher.reposts` shares it alone; `post_targets.share`
   (`quote` or `repost`), `shared_id` and `shared_cid` record it. A repost's take down calls
   `unrepost` and never `delete`, and metrics, inbox and dry-run reads skip repost targets. X only
-  reposts (a quote or a link costs more on pay per use). While an account's repost of a post is up,
-  another one (a repeat's copy too) fails before any call or credit.
+  reposts (a quote or a link costs more on pay per use). While an X or Mastodon
+  account's repost is up, another (a repeat's copy too) fails before any call or credit
+  (`Publisher::repost_once`).
 - `app/src/services/publish.rs`: a post's `first_comment` (Facebook, Instagram, LinkedIn, YouTube) goes out
   once, after its target is saved as `published`: `post_targets.comment_status` is claimed
   (`posting`) before the call and never reset, so it is never retried; a failure only sets

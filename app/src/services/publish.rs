@@ -211,6 +211,12 @@ pub trait Publisher: Send + Sync {
         Err(PublishError::Failed("This platform cannot repost.".into()))
     }
 
+    /// A repost is a state of the original, not a post of its own: doing it again makes nothing
+    /// and one undo takes it all back.
+    fn repost_once(&self) -> bool {
+        false
+    }
+
     /// Undoes a repost and never touches the original: `repost_id` as `repost` gave it,
     /// `original_id` the reposted post's.
     async fn unrepost(
@@ -693,6 +699,10 @@ impl Publisher for X {
     }
 
     fn reposts(&self) -> bool {
+        true
+    }
+
+    fn repost_once(&self) -> bool {
         true
     }
 
@@ -1191,6 +1201,10 @@ impl Publisher for Mastodon {
     }
 
     fn reposts(&self) -> bool {
+        true
+    }
+
+    fn repost_once(&self) -> bool {
         true
     }
 
@@ -3816,9 +3830,9 @@ async fn publish_claimed(
     let bare = own_body.trim().is_empty() && media.is_empty() && thread.is_empty();
     let reposting = original.as_ref().filter(|_| bare && publisher.reposts());
     let quoting = original.as_ref().filter(|_| !bare && publisher.quotes());
-    // Reposting what the account's repost already holds up makes nothing new on X or Mastodon,
-    // yet would be billed and shown as published, and one take down would undo both.
-    if let Some(original) = reposting {
+    // Where a second repost makes nothing (X, Mastodon), it would still be billed and shown as
+    // published, and one take down would undo both.
+    if let Some(original) = reposting.filter(|_| publisher.repost_once()) {
         if reposted(db, &account, original).await? {
             let msg = format!(
                 "Nothing was posted: this account has already reposted post #{}. \

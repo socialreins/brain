@@ -52,8 +52,8 @@ pub struct PostInput {
     /// counts toward no limit. When that post (or its copy in the same group) is published on
     /// the same account, Bluesky, Mastodon 4.5+ and Threads quote it beside the text or media,
     /// and with no other text or media Bluesky, Mastodon, Threads and X repost it. Otherwise it
-    /// is only removed, and a target left with nothing to post fails saying so. So does a repost
-    /// (a repeat's next copy too) while the account's earlier repost of that post is up. One a post, in
+    /// is only removed, and a target left with nothing to post fails saying so. So does a repost on X
+    /// or Mastodon (a repeat's next copy too) while the account's earlier repost is up. One a post, in
     /// `body` only: `422 mention_limit`, `mention_place`, `mention_unknown` (no such post),
     /// `mention_self`, or `mention_thread_empty` (a thread whose first post is only the token).
     #[serde(default)]
