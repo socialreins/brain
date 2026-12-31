@@ -982,7 +982,7 @@ async fn facebook_and_telegram_add_the_originals_link() {
 
         let bare = e.publish(platform, &mention(&first)).await;
         assert_eq!(published(&bare)["share"], Value::Null);
-        assert_eq!(sent(&e.mock), [link.clone()]);
+        assert_eq!(sent(&e.mock), std::slice::from_ref(&link));
 
         // Taking it down takes down the new post alone.
         e.mock.clear();
