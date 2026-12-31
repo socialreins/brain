@@ -453,9 +453,10 @@ async fn free_while_x_processes(content_type: &'static str) -> (usize, usize) {
 }
 
 #[tokio::test]
-async fn x_gives_its_places_back_while_it_processes_a_video_and_not_for_one_of_several_images() {
+async fn x_gives_its_places_back_while_it_processes_a_video_and_never_for_a_gif_or_an_image() {
     assert_eq!(free_while_x_processes("video/mp4").await, (1, 1));
-    assert_eq!(free_while_x_processes("image/gif").await, (1, 1));
-    // The next image's upload follows.
+    // Its bytes stay in memory for the whole wait, once for each target.
+    assert_eq!(free_while_x_processes("image/gif").await, (0, 0));
+    // So do an image's, and the next image's upload may follow.
     assert_eq!(free_while_x_processes("image/png").await, (0, 0));
 }
