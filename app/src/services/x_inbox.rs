@@ -11,7 +11,8 @@
 //!   new;
 //! - each account has a monthly budget (`budget_micros`, $2 by default); what X returned is
 //!   counted against it and polling stops, `paused_reason = budget`, when it is used up, until the
-//!   month turns or the budget is raised;
+//!   month turns or the budget is raised. A read X got whose answer never came may be billed too:
+//!   it counts for the most it could cost, once a day (`unread_cost`), and is asked for again;
 //! - when X says the app is out of credits, or its usage cap is reached, polling stops
 //!   (`credits`, `usage_capped`) until a person resumes it. No refusal is ever retried in a loop:
 //!   a failed round waits for the next interval, and five in a row pause it (`errors`).
@@ -24,10 +25,13 @@
 //! and the replies under an older post of the account need `search/recent` or a conversation call
 //! of their own, a paid read per post. A reply written under an old post is seen only when it also
 //! @s the account, which the mentions read then brings in.
-use std::sync::LazyLock;
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, Mutex},
+};
 
 use crate::database::{ConnectionTrait, DbBackend, DbErr, QueryResult, Statement, Value};
-use chrono::{DateTime, Datelike, Duration, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
@@ -377,6 +381,20 @@ impl Round {
         self.reads += reads as i32;
     }
 
+    /// `read` of `what` (an account's mentions or DMs), which could cost `most`. One whose answer
+    /// never came may be billed by X, so it counts for all of that.
+    fn bill<T>(
+        &mut self,
+        what: (Uuid, &'static str),
+        read: Result<T, ApiError>,
+        most: i64,
+    ) -> Result<T, ApiError> {
+        if matches!(read, Err(ApiError::Unread)) {
+            self.cost += unread_cost(what, most, Utc::now().date_naive());
+        }
+        read
+    }
+
     /// The budget left, or `Budget` when it cannot cover `least` (what the call asked for can
     /// cost at most).
     fn room(&self, s: &Settings, least: i64) -> Result<i64, Stop> {
@@ -387,6 +405,21 @@ impl Round {
             Ok(left)
         }
     }
+}
+
+/// What a read whose answer never came adds to the budget: `most`, less what such reads of the same
+/// account counted on this day (UTC) already. The next try asks for the same posts, which X bills
+/// once a day, so a few hours of trouble at X must not use up the month. In memory: after a
+/// restart it counts again.
+fn unread_cost(what: (Uuid, &'static str), most: i64, day: NaiveDate) -> i64 {
+    type Counted = HashMap<(Uuid, &'static str), (NaiveDate, i64)>;
+    static COUNTED: LazyLock<Mutex<Counted>> = LazyLock::new(Mutex::default);
+    let mut counted = COUNTED.lock().unwrap_or_else(|e| e.into_inner());
+    counted.retain(|_, (on, _)| *on >= day);
+    let (_, already) = counted.entry(what).or_insert((day, 0));
+    let more = (most - *already).max(0);
+    *already += more;
+    more
 }
 
 /// Stores `found` (newest first, as X sends them) oldest first, leaving out the account's own.
@@ -455,7 +488,7 @@ async fn read_mentions(
             50
         };
         let max = (left / per).clamp(5, most) as u32;
-        let r: Mentions = app
+        let read = app
             .connectors
             .x
             .mentions(
@@ -465,7 +498,8 @@ async fn read_mentions(
                 max,
                 page.as_deref(),
             )
-            .await?;
+            .await;
+        let r: Mentions = round.bill((account.id, "mentions"), read, i64::from(max) * per)?;
         round.pay(r.cost_micros(), r.posts);
         if pages == 0 {
             newest = r.newest_id.clone();
@@ -505,7 +539,8 @@ async fn read_dms(
     let per = DM_READ_MICROS + USER_READ_MICROS;
     round.room(s, per)?;
     // X has no `since_id` for DMs: ask for the newest event, and for more only if it is new.
-    let probe = app.connectors.x.dm_events(token, 1, None).await?;
+    let probe = app.connectors.x.dm_events(token, 1, None).await;
+    let probe = round.bill((account.id, "dms"), probe, per)?;
     // A group's event counts, though it is not kept: it says something came since the last read.
     let Some(top) = probe.newest_id.clone() else {
         round.pay(probe.cost_micros(), probe.events);
@@ -540,11 +575,12 @@ async fn read_dms(
             (false, _) => 50,
         };
         let max = (left / per).clamp(1, most) as u32;
-        let r = app
+        let read = app
             .connectors
             .x
             .dm_events(token, max, page.as_deref())
-            .await?;
+            .await;
+        let r = round.bill((account.id, "dms"), read, i64::from(max) * per)?;
         round.pay(r.cost_micros(), r.events);
         let held = |id: &str| seen.is_some_and(|s| !newer(id, s));
         let old = |e: &DmEvent| held(&e.id) || e.at < floor;
@@ -743,7 +779,8 @@ async fn on_error(app: &AppState, account: &SocialAccount, e: ApiError) -> Resul
         | ApiError::NotAllowed(_)
         | ApiError::Refused(_)
         | ApiError::Maybe(_)
-        | ApiError::Unreachable => {
+        | ApiError::Unreachable
+        | ApiError::Unread => {
             tracing::warn!(account = %id, why = %said, "x inbox read failed");
             let n = db
                 .query_one_raw(sql(
@@ -986,5 +1023,22 @@ pub async fn act(
             }
             Err(refused(e, Via::Public))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_without_an_answer_count_once_a_day() {
+        let (one, other) = (Uuid::now_v7(), Uuid::now_v7());
+        let day = Utc::now().date_naive();
+        assert_eq!(unread_cost((one, "dms"), 20, day), 20);
+        assert_eq!(unread_cost((one, "dms"), 200, day), 180);
+        assert_eq!(unread_cost((one, "dms"), 200, day), 0);
+        assert_eq!(unread_cost((one, "mentions"), 750, day), 750);
+        assert_eq!(unread_cost((other, "dms"), 20, day), 20);
+        assert_eq!(unread_cost((one, "dms"), 200, day.succ_opt().unwrap()), 200);
     }
 }

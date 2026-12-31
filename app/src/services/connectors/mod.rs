@@ -324,6 +324,13 @@ pub fn before_post(e: bluesky::PostError) -> bluesky::PostError {
 /// one cut short may have gone out.
 pub const INBOX_READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
 
+/// Whether a call that only reads got a 2xx whose body broke off or was no JSON (the clients give
+/// `Null` for both). It is a failed read: taken for an empty list, it would move a cursor past what
+/// nobody saw. Never asked of a call that changes something: its 2xx says that it went through.
+pub fn unread(status: reqwest::StatusCode, body: &serde_json::Value) -> bool {
+    status.is_success() && body.is_null()
+}
+
 /// Whether a Graph answer (Facebook, Instagram, Threads) is a rate limit: a `429`, the codes of an
 /// app, a user or a call rate (4, 17, 32, 613), or those of a product's own limit (80000 to 80014).
 pub fn graph_rate_limited(status: reqwest::StatusCode, body: &serde_json::Value) -> bool {
@@ -554,6 +561,16 @@ pub(crate) mod tests {
             ] {
                 assert!(failed, "{what} took half an answer for a whole one");
             }
+            // X may bill what it began to answer, but not a call that never reached it.
+            let page = x.mentions("t", "1", since, 5, None).await;
+            assert_eq!(page.unwrap_err(), x::inbox::ApiError::Unread);
+            let nobody = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let closed = format!("http://{}", nobody.local_addr().unwrap());
+            drop(nobody);
+            let mut away = x::X::new(None).unwrap();
+            away.api_url = closed;
+            let page = away.mentions("t", "1", since, 5, None).await;
+            assert_eq!(page.unwrap_err(), x::inbox::ApiError::Unreachable);
             // A write's status says it went through: what it says does not change.
             let before = calls.load(SeqCst);
             assert!(threads.manage_reply("t", "1", true).await.is_ok());

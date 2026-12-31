@@ -568,6 +568,7 @@ impl Threads {
             .request(method, format!("{}/{VERSION}/{path}", self.graph_url))
             .query(query)
             .bearer_auth(token);
+        let reads = form.is_none();
         // A write keeps the client's longer limit: one cut short may have gone out.
         match form {
             Some(f) => req = req.form(f),
@@ -579,6 +580,11 @@ impl Threads {
         })?;
         let status = res.status();
         let body: Value = res.json().await.unwrap_or(Value::Null);
+        if reads && super::unread(status, &body) {
+            return Err(InboxError::Threads(
+                "Threads' answer could not be read.".into(),
+            ));
+        }
         if status.is_success() {
             return Ok(body);
         }

@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use super::{code, failed, refusal, video_id, watch_url, YouTube};
 use crate::services::connectors::{
     bluesky::{Author, PostError},
-    INBOX_READ_LIMIT,
+    unread, INBOX_READ_LIMIT,
 };
 
 /// A comment, top level or reply.
@@ -221,7 +221,11 @@ impl YouTube {
                 step,
             )
             .await?;
-        if status.is_success() {
+        if unread(status, &body) {
+            Err(failed(format!(
+                "{step}: YouTube's answer could not be read."
+            )))
+        } else if status.is_success() {
             Ok(body)
         } else {
             Err(comment_refusal(status, &body, step))

@@ -7,7 +7,10 @@ use reqwest::{header::HeaderMap, Method, StatusCode};
 use serde_json::{json, Value};
 
 use super::{out_of_credits, plain_id, reason, X};
-use crate::services::{connectors::INBOX_READ_LIMIT, inbox::Attachment};
+use crate::services::{
+    connectors::{bluesky::PostError, unread, INBOX_READ_LIMIT, UNSENT},
+    inbox::Attachment,
+};
 
 /// X's pay-per-use prices for what an inbox read returns, in millionths of a US dollar (read
 /// 2026-11-25 from docs.x.com/x-api/getting-started/pricing; X may change them). A user that an
@@ -39,6 +42,8 @@ pub enum ApiError {
     Maybe(String),
     /// X could not be reached.
     Unreachable,
+    /// A read X got, whose answer did not come or broke off: X may bill it all the same.
+    Unread,
 }
 
 impl ApiError {
@@ -59,6 +64,7 @@ impl ApiError {
                     .into()
             }
             Self::Unreachable => "X could not be reached.".into(),
+            Self::Unread => "X's answer did not arrive.".into(),
         }
     }
 }
@@ -348,28 +354,38 @@ fn parse_dms(body: &Value) -> DmEvents {
     }
 }
 
+/// The body of a 2xx, or what the refusal means.
+fn answered(
+    answer: Result<(StatusCode, HeaderMap, Value), PostError>,
+    step: &str,
+) -> Result<Value, ApiError> {
+    let (status, headers, body) = answer.map_err(|_| ApiError::Unreachable)?;
+    if status.is_success() {
+        return Ok(body);
+    }
+    Err(match classify(status, &headers, &body) {
+        // X words a DM it will not take in more than one way: a 403 on a DM send is that.
+        ApiError::Refused(why) if step == "Message" && status == StatusCode::FORBIDDEN => {
+            ApiError::NotAllowed(why)
+        }
+        e => e,
+    })
+}
+
 impl X {
-    /// `read` of a page of the inbox, which has `INBOX_READ_LIMIT`: a write keeps the client's
-    /// longer limit, because one cut short may have gone out.
+    /// A page of the inbox, which has `INBOX_READ_LIMIT`: a write keeps the client's longer limit,
+    /// because one cut short may have gone out. A page that does not come whole is `Unread`,
+    /// unless the connection never opened.
     async fn page(&self, req: reqwest::RequestBuilder, step: &str) -> Result<Value, ApiError> {
-        self.read(req.timeout(INBOX_READ_LIMIT), step).await
+        match self.call(req.timeout(INBOX_READ_LIMIT), step).await {
+            Err(PostError::Failed(why)) if !why.contains(UNSENT) => Err(ApiError::Unread),
+            Ok((status, _, body)) if unread(status, &body) => Err(ApiError::Unread),
+            answer => answered(answer, step),
+        }
     }
 
     async fn read(&self, req: reqwest::RequestBuilder, step: &str) -> Result<Value, ApiError> {
-        let (status, headers, body) = self
-            .call(req, step)
-            .await
-            .map_err(|_| ApiError::Unreachable)?;
-        if status.is_success() {
-            return Ok(body);
-        }
-        Err(match classify(status, &headers, &body) {
-            // X words a DM it will not take in more than one way: a 403 on a DM send is that.
-            ApiError::Refused(why) if step == "Message" && status == StatusCode::FORBIDDEN => {
-                ApiError::NotAllowed(why)
-            }
-            e => e,
-        })
+        answered(self.call(req, step).await, step)
     }
 
     /// Mentions of the user, and replies to their posts (a reply mentions its author): newest

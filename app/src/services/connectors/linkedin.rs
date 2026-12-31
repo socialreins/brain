@@ -926,6 +926,20 @@ impl LinkedIn {
             .ok_or_else(|| failed("Comment: LinkedIn sent no comment id."))
     }
 
+    /// One read for the inbox: in `INBOX_READ_LIMIT`, and never half an answer.
+    async fn inbox_read(&self, path: &str, token: &str, step: &str) -> Result<Value, PostError> {
+        let req = self.rest(Method::GET, path, token);
+        let (_, body) = self
+            .send(req.timeout(super::INBOX_READ_LIMIT), step)
+            .await?;
+        if body.is_null() {
+            return Err(failed(format!(
+                "{step}: LinkedIn's answer could not be read."
+            )));
+        }
+        Ok(body)
+    }
+
     /// The comments on a post, or the replies to a comment (`GET /rest/socialActions/{post or
     /// comment}/comments`), as LinkedIn lists them; one page, never retried. A post's list holds
     /// its own comments, and `replies` says which have more under them. For a Page's post this needs
@@ -936,13 +950,7 @@ impl LinkedIn {
         let Some(path) = urn_segment(post).map(|e| format!("socialActions/{e}/comments")) else {
             return Err(failed("This is not a LinkedIn post id."));
         };
-        let (_, body) = self
-            .send(
-                self.rest(Method::GET, &path, token)
-                    .timeout(super::INBOX_READ_LIMIT),
-                "Comments",
-            )
-            .await?;
+        let body = self.inbox_read(&path, token, "Comments").await?;
         Ok(body["elements"]
             .as_array()
             .map(|a| a.iter().filter_map(comment_of).collect())
@@ -956,13 +964,7 @@ impl LinkedIn {
         let Some(path) = encoded(urn).map(|e| format!("posts/{e}")) else {
             return Err(failed("This is not a LinkedIn post id."));
         };
-        let (_, body) = self
-            .send(
-                self.rest(Method::GET, &path, token)
-                    .timeout(super::INBOX_READ_LIMIT),
-                "Lookup",
-            )
-            .await?;
+        let body = self.inbox_read(&path, token, "Lookup").await?;
         Ok(body["commentary"].as_str().unwrap_or_default().to_owned())
     }
 

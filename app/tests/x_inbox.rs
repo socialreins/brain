@@ -1996,6 +1996,10 @@ async fn a_page_of_mentions_that_breaks_off_is_read_again_and_counted() {
     // 3 posts and 3 people of the first page, then a post and its author for each asked for.
     let spent = e.get().await["spent_usd"].as_f64().unwrap();
     assert!((spent - 0.045 - most * 0.015).abs() < 1e-9, "{spent}");
+    // The same posts, asked for again the same day: X bills them once, so only what came counts.
+    e.tick().await;
+    let again = e.get().await["spent_usd"].as_f64().unwrap();
+    assert!((again - spent - 0.045).abs() < 1e-9, "{again}");
 
     *e.mock.cut.lock().unwrap() = None;
     e.tick().await;
@@ -2014,10 +2018,10 @@ async fn a_page_of_dms_that_breaks_off_is_read_again() {
         .await
         .assert_status_ok();
     let dm = ("dm".to_owned(), "502".to_owned(), None);
-    // First the page after the probe, then the probe itself.
+    // First the probe, then the page after it.
     let cuts: [fn(&str, &str) -> bool; 2] = [
-        |path, query| path == "/2/dm_events" && !query.starts_with("max_results=1&"),
         |path, _| path == "/2/dm_events",
+        |path, query| path == "/2/dm_events" && !query.starts_with("max_results=1&"),
     ];
     for cut in cuts {
         *e.mock.cut.lock().unwrap() = Some(cut);
