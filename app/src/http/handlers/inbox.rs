@@ -1,6 +1,6 @@
 //! Inboxes and their items, for the current team. Members read inboxes, reply to items,
 //! mark them done and assign them; owners and admins create, change and delete inboxes, as with sets. Every
-//! team has an "All" inbox (made on first list) that holds every item and cannot be changed or
+//! team has an "All" inbox (made on first use) that holds every item and cannot be changed or
 //! deleted. A custom inbox holds the items of its accounts (`inbox_accounts`; an account may be
 //! in several), narrowed by its `filters`.
 use crate::http::extract::State;
@@ -740,8 +740,24 @@ fn closed_to_tokens(platform: &str) -> bool {
     matches!(platform, "linkedin" | "youtube")
 }
 
-/// The team's "All" inbox, which every team has.
+/// Makes the team's "All" inbox when it is missing.
+async fn make_all_inbox(team: Uuid) -> Result<(), DbErr> {
+    // `WHERE NOT EXISTS`: a proposed row takes a number from the identity, kept or not.
+    let all_id = Uuid::now_v7();
+    db::query!(
+        "INSERT INTO inboxes (id, team_id, name, is_all) SELECT {all_id}, {team}, 'All', true \
+         WHERE NOT EXISTS (SELECT 1 FROM inboxes WHERE team_id = {team} AND is_all) \
+         ON CONFLICT (team_id) WHERE is_all DO NOTHING"
+    )
+    .insert()
+    .await
+    .map_err(db_err)?;
+    Ok(())
+}
+
+/// The team's "All" inbox, made when it is missing: nobody may have opened the Inbox yet.
 pub(crate) async fn all_inbox(team_id: Uuid) -> Result<Option<Uuid>, DbErr> {
+    make_all_inbox(team_id).await?;
     let found = InboxRow::query()
         .filter(InboxRow::team_id.eq(team_id) & InboxRow::is_all.eq(true))
         .first()
@@ -905,16 +921,8 @@ pub fn open_counts_sql(team_id: Uuid, inboxes: &[(Option<Uuid>, Filters)]) -> St
     responses((status = 200, body = [Inbox]), (status = 401, body = Error)))]
 pub async fn list(State(app): State<AppState>, t: InTeam) -> Response {
     let found = async {
-        // `WHERE NOT EXISTS`: a proposed row takes a number from the identity, kept or not.
-        let (all_id, team) = (Uuid::now_v7(), t.team.id);
-        db::query!(
-            "INSERT INTO inboxes (id, team_id, name, is_all) SELECT {all_id}, {team}, 'All', true \
-             WHERE NOT EXISTS (SELECT 1 FROM inboxes WHERE team_id = {team} AND is_all) \
-             ON CONFLICT (team_id) WHERE is_all DO NOTHING"
-        )
-        .insert()
-        .await
-        .map_err(db_err)?;
+        let team = t.team.id;
+        make_all_inbox(team).await?;
         let rows = InboxRow::query()
             .filter(InboxRow::team_id.eq(team))
             .order_by(InboxRow::is_all.desc())
@@ -1136,6 +1144,9 @@ pub struct Narrow<'a> {
     pub cursor: Option<Uuid>,
 }
 
+/// What the open list asks of a group, as `narrow_sql` writes it into `rest`.
+const IS_OPEN: &str = " AND i.conv_open > 0";
+
 /// The two halves of a `WHERE` over `inbox_items i`, written for the alias `i`: `scope`, what an
 /// item must be to be in the inbox at all (its accounts and filters, the kind, account, network
 /// and tag asked for), then `rest`, what narrows the rows a caller lists (`state`, `q`,
@@ -1226,7 +1237,7 @@ fn narrow_sql(
         );
     }
     match state {
-        Some("open") if grouped => rest += " AND i.conv_open > 0",
+        Some("open") if grouped => rest += IS_OPEN,
         Some(_) if grouped => rest += " AND i.conv_open = 0",
         Some(state) => {
             values.push(state.to_owned().into());
@@ -1389,7 +1400,8 @@ fn scope_as(scope: &str, alias: &str) -> String {
 ///   `conv_*` are counted over that conversation's items in the scope for the page's heads only.
 ///   For `state` `open` the conversations are found from the open DMs (a conversation is open
 ///   when one of its items is), so the work follows the open conversations, not the whole history
-///   (a team with very many open conversations still reads them all, as the old query did).
+///   (a team with very many open conversations still reads each one's latest item; without a
+///   search, `conv_*` are counted only after the page is cut).
 ///   Otherwise, for a search (`hit` is not `TRUE`), a head must also have a DM of its
 ///   conversation that matches (which `rest` demands anyway through `conv_hit`): Postgres can
 ///   then find the few conversations that match through the trigram indexes on `text`,
@@ -1418,16 +1430,26 @@ fn grouped_sql(scope: &str, rest: &str, hit: &str, limit: usize, state: Option<&
          AND i.contact_id = h.contact_id AND i.social_account_id = h.social_account_id"
     );
     let heads = if state == Some("open") {
-        format!(
+        let open = format!(
             "FROM (SELECT DISTINCT o.social_account_id, o.contact_id FROM inbox_items o \
              WHERE o.team_id = $1{o} AND o.kind = 'dm' AND o.contact_id IS NOT NULL \
              AND o.state = 'open') k \
              CROSS JOIN LATERAL (SELECT h.* FROM inbox_items h WHERE h.team_id = $1{h} \
                AND h.kind = 'dm' AND h.contact_id = k.contact_id \
                AND h.social_account_id = k.social_account_id \
-               ORDER BY h.received_at DESC, h.id DESC LIMIT 1) h \
-             CROSS JOIN LATERAL ({count}) c"
-        )
+               ORDER BY h.received_at DESC, h.id DESC LIMIT 1) h"
+        );
+        let page = if hit == "TRUE" {
+            // Every conversation here has an open DM in the scope, so `conv_open > 0` holds.
+            let rest = rest.replace(IS_OPEN, "");
+            format!(
+                "FROM (SELECT i.* FROM (SELECT h.* {open}) i WHERE TRUE{rest} \
+                 ORDER BY i.received_at DESC, i.id DESC LIMIT ${limit}) h"
+            )
+        } else {
+            open
+        };
+        format!("{page} CROSS JOIN LATERAL ({count}) c")
     } else {
         // A search: the head's conversation must have a DM in scope that matches, which `rest`
         // demands anyway through `conv_hit`. Said here too, Postgres can start from the few
@@ -3198,6 +3220,22 @@ mod tests {
             let sql = grouped_sql(&scope, " AND i.conv_open > 0", "TRUE", 51, state);
             assert!(sql.contains("UNION ALL") && sql.contains("LIMIT $51"));
             assert_eq!(sql.contains("SELECT DISTINCT o."), state == Some("open"));
+        }
+    }
+
+    #[test]
+    fn the_open_page_is_cut_before_its_conversations_are_counted() {
+        let rest = " AND i.conv_open > 0 AND i.assigned_to = $2";
+        let sql = grouped_sql("", rest, "TRUE", 51, Some("open"));
+        let cut = "WHERE TRUE AND i.assigned_to = $2 \
+                   ORDER BY i.received_at DESC, i.id DESC LIMIT $51) h CROSS JOIN LATERAL";
+        assert!(sql.contains(cut), "{sql}");
+        // A search narrows by what is counted, and the other lists count for their heads anyway.
+        let searched = grouped_sql("", rest, "i.text ILIKE $3", 51, Some("open"));
+        assert!(!searched.contains("LIMIT $51) h"), "{searched}");
+        for state in [None, Some("done")] {
+            let sql = grouped_sql("", "", "TRUE", 51, state);
+            assert!(!sql.contains("LIMIT $51) h"), "{sql}");
         }
     }
 

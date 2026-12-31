@@ -40,6 +40,11 @@ pub struct PostTarget {
     /// The target was sent again once automatically, after an error that sent nothing.
     #[default]
     pub retried: bool,
+    /// How the post the mentioned one went out here: `quote`, `repost` or `None`.
+    pub share: Option<String>,
+    /// The quoted or reposted post's id on the platform, and its Bluesky cid.
+    pub shared_id: Option<String>,
+    pub shared_cid: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -71,6 +76,9 @@ impl PostTarget {
                 .try_get::<Option<DateTime<FixedOffset>>>("", "retry_at")?
                 .map(timestamp_of),
             retried: r.try_get("", "retried")?,
+            share: r.try_get("", "share")?,
+            shared_id: r.try_get("", "shared_id")?,
+            shared_cid: r.try_get("", "shared_cid")?,
             created_at: timestamp_of(r.try_get::<DateTime<FixedOffset>>("", "created_at")?),
             updated_at: timestamp_of(r.try_get::<DateTime<FixedOffset>>("", "updated_at")?),
             ..Self::default()

@@ -12861,6 +12861,15 @@
                 }
               }
             }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -14591,6 +14600,15 @@
             }
           },
           "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
             "content": {
               "application/json": {
                 "schema": {
@@ -18769,6 +18787,15 @@
                 }
               }
             }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -21008,7 +21035,7 @@
         "tags": [
           "posts"
         ],
-        "summary": "Uploads a file (the raw request body) for a post's media: a JPEG, PNG, WebP or GIF image or\na PDF up to 100 MB, or an MP4 or MOV video up to `MEDIA_MAX_BYTES`, told by its bytes. Any\nmember, and any whole-team token that may write (`403 team_token_required` for a set token).\n`422 media_type_not_supported` for another type (or an\nempty body), `413 media_too_large` over the size, `409 too_many_uploads` when the team keeps\n200 uploads, `413 storage_limit` when the file would pass the team's upload budget\n(`used` and `budget`, in bytes, counting `MEDIA_MAX_BYTES` for an upload in progress until\nit is in), `429 uploads_in_progress` while 3 of the team's uploads are running, `429\nrate_limited` past 60 a minute. `402 plan_limit` with billing on and no live plan. Each\nplatform's own media rules apply when a post is saved. Not idempotent: an `Idempotency-Key`\non a body over 64 KiB is `413`.",
+        "summary": "Uploads a file (the raw request body) for a post's media: a JPEG, PNG, WebP or GIF image or\na PDF up to 100 MB, or an MP4 or MOV video up to `MEDIA_MAX_BYTES`, told by its bytes. Any\nmember, and any whole-team token that may write (`403 team_token_required` for a set token).\n`422 media_type_not_supported` for another type (or an\nempty body), `413 media_too_large` over the size, `409 too_many_uploads` when the team keeps\n200 uploads, `413 storage_limit` when the file would pass the team's upload budget\n(`used` and `budget`, in bytes, counting an upload in progress by its `Content-Length`, or by\n`MEDIA_MAX_BYTES` without one, until it is in), `400 upload_interrupted` for a body that breaks\noff or is longer than its `Content-Length`, `429 uploads_in_progress` while 3 of the team's\nuploads are running, `429 rate_limited` past 60 a minute. `402 plan_limit` with billing on and no live plan. Each\nplatform's own media rules apply when a post is saved. Not idempotent: an `Idempotency-Key`\non a body over 64 KiB is `413`.",
         "operationId": "create",
         "requestBody": {
           "content": {
@@ -21090,6 +21117,15 @@
             }
           },
           "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
             "content": {
               "application/json": {
                 "schema": {
@@ -29509,7 +29545,7 @@
           },
           "body": {
             "type": "string",
-            "description": "At most 300 graphemes on Bluesky, 500 characters on Threads (an emoji counts its UTF-8 bytes, 4 for most), 3000 on LinkedIn, 63206 on Facebook, 2200 on\nInstagram, 280 on X as X counts them (a link is 23, a CJK character or emoji 2; 25,000 when every X account of the set has a paid X plan, its connection's `long_posts`). On YouTube the first line is the video's title (required, at most 100 characters)\nand the rest its description (at most 5000 bytes); neither may hold `<` or `>`\n(`invalid_text`). On TikTok at most 2200 characters, the video's caption.\nOn Telegram (`telegram`, a channel or group through the team's bot) at most 4096\ncharacters as UTF-16 code units, sent as plain text; with media it is the caption, and\none over 1024 goes out as a message of its own, a reply to the media."
+            "description": "At most 300 graphemes on Bluesky, 500 characters on Threads (an emoji counts its UTF-8 bytes, 4 for most), 3000 on LinkedIn, 63206 on Facebook, 2200 on\nInstagram, 280 on X as X counts them (a link is 23, a CJK character or emoji 2; 25,000 when every X account of the set has a paid X plan, its connection's `long_posts`). On YouTube the first line is the video's title (required, at most 100 characters)\nand the rest its description (at most 5000 bytes); neither may hold `<` or `>`\n(`invalid_text`). On TikTok at most 2200 characters, the video's caption.\nOn Telegram (`telegram`, a channel or group through the team's bot) at most 4096\ncharacters as UTF-16 code units, sent as plain text; with media it is the caption, and\none over 1024 goes out as a message of its own, a reply to the media.\n\n`{{post:<number>}}` mentions one of the team's own posts. The token is never sent and\ncounts toward no limit. When that post (or its copy in the same group) is published on\nthe same account, Bluesky, Mastodon 4.5+ and Threads quote it beside the text or media,\nand with no other text or media Bluesky, Mastodon, Threads and X repost it. LinkedIn\nreshares it beside text or alone, never beside media. A Facebook Page and a public Telegram\nchannel get the post's link after the text (70 characters are kept for it in their length\nlimits). Otherwise it is only removed, and a target left with nothing to post fails saying so. So does a repost on X\nor Mastodon (a repeat's next copy too) while the account's earlier repost is up. One a post, in\n`body` only: `422 mention_limit`, `mention_place`, `mention_unknown` (no such post),\n`mention_self`, or `mention_thread_empty` (a thread whose first post is only the token)."
           },
           "cover": {
             "type": [
@@ -33139,6 +33175,13 @@
             ],
             "format": "date-time",
             "description": "When the waiting retry is due: set only while the target is `pending` for it, `null`\nonce the retry has run (or there is none)."
+          },
+          "share": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "How this account shared the post the text mentions (`{{post:<number>}}`): `quote` beside\nits own words or media, `repost` alone (`remote_url` is then the reposted post's, and a\ntake down undoes the repost only). A LinkedIn reshare is `quote`, with or without words.\n`null` when it mentions none, it was left out, or its link was added to the text\n(Facebook, Telegram)."
           },
           "social_account_id": {
             "type": [

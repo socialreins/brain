@@ -448,7 +448,7 @@ async fn own_older(db: &impl ConnectionTrait, account: Uuid) -> Result<Vec<Strin
                (row_number() OVER (ORDER BY published_at DESC, id) - 1) / $2 AS part, \
                (count(*) OVER () + $2 - 1) / $2 AS parts \
              FROM post_targets WHERE social_account_id = $1 AND status = 'published' \
-             AND remote_id IS NOT NULL \
+             AND remote_id IS NOT NULL AND share IS DISTINCT FROM 'repost' \
              AND published_at < now() - make_interval(days => $3) \
              AND published_at > now() - make_interval(days => $4)) \
              SELECT remote_id AS id FROM own \

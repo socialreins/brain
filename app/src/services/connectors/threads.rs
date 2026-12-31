@@ -366,6 +366,23 @@ impl Threads {
         media: &[Item<'_>],
         reply_to: Option<&str>,
     ) -> Result<(String, Option<String>), PostError> {
+        let (id, link, _) = self
+            .publish_quoting(user, token, text, media, reply_to, None)
+            .await?;
+        Ok((id, link))
+    }
+
+    /// `publish_post` quoting the post `quote`; also whether it did. A quoted post that is gone
+    /// makes the container fail: it is made again without the quote (a container is not a post).
+    pub async fn publish_quoting(
+        &self,
+        user: &str,
+        token: &str,
+        text: &str,
+        media: &[Item<'_>],
+        reply_to: Option<&str>,
+        quote: Option<&str>,
+    ) -> Result<(String, Option<String>, bool), PostError> {
         let mut top: Vec<(&str, String)> = Vec::new();
         if !text.is_empty() {
             top.push(("text", text.to_owned()));
@@ -373,27 +390,20 @@ impl Threads {
         if let Some(r) = reply_to {
             top.push(("reply_to_id", r.to_owned()));
         }
-        let container = match media {
-            [] => {
-                top.push(("media_type", "TEXT".into()));
-                self.container(user, token, &top).await?
-            }
-            [one] => {
-                top.extend(item(one));
-                self.container_alt(user, token, &top, (1, one)).await?
-            }
-            many => {
-                let mut children = Vec::new();
-                for (i, m) in many.iter().enumerate() {
-                    let mut p = item(m);
-                    p.push(("is_carousel_item", "true".into()));
-                    children.push(self.container_alt(user, token, &p, (i + 1, m)).await?);
+        let mut quoted = quote.is_some();
+        if let Some(q) = quote {
+            top.push(("quote_post_id", q.to_owned()));
+        }
+        let container = match self.top_container(user, token, &top, media).await {
+            Ok(container) => container,
+            Err(e) => match quote {
+                Some(q) if self.gone(token, q).await => {
+                    quoted = false;
+                    top.retain(|(k, _)| *k != "quote_post_id");
+                    self.top_container(user, token, &top, media).await?
                 }
-                self.finished(token, &children).await?;
-                top.push(("media_type", "CAROUSEL".into()));
-                top.push(("children", children.join(",")));
-                self.container(user, token, &top).await?
-            }
+                _ => return Err(e),
+            },
         };
         self.finished(token, std::slice::from_ref(&container))
             .await?;
@@ -411,7 +421,12 @@ impl Threads {
             .await?;
         let id =
             id_of(&made).ok_or_else(|| failed(super::in_doubt("Publish: Threads sent no id.")))?;
-        // Best effort: the post is up, so a failed lookup only leaves the link out.
+        let link = self.permalink(token, &id).await;
+        Ok((id, link, quoted))
+    }
+
+    /// Best effort: the post is up, so a failed lookup only leaves the link out.
+    async fn permalink(&self, token: &str, id: &str) -> Option<String> {
         let fields = [("fields", "permalink")];
         let link = self
             .call(
@@ -423,13 +438,65 @@ impl Threads {
                 "Link",
             )
             .await;
-        let link = link.ok().and_then(|v| {
+        link.ok().and_then(|v| {
             v["permalink"]
                 .as_str()
                 .filter(|l| l.starts_with("https://"))
                 .map(str::to_owned)
-        });
-        Ok((id, link))
+        })
+    }
+
+    /// The container of the post itself: its text and media, one item or a carousel.
+    async fn top_container(
+        &self,
+        user: &str,
+        token: &str,
+        top: &[(&str, String)],
+        media: &[Item<'_>],
+    ) -> Result<String, PostError> {
+        let mut top = top.to_vec();
+        match media {
+            [] => {
+                top.push(("media_type", "TEXT".into()));
+                self.container(user, token, &top).await
+            }
+            [one] => {
+                top.extend(item(one));
+                self.container_alt(user, token, &top, (1, one)).await
+            }
+            many => {
+                let mut children = Vec::new();
+                for (i, m) in many.iter().enumerate() {
+                    let mut p = item(m);
+                    p.push(("is_carousel_item", "true".into()));
+                    children.push(self.container_alt(user, token, &p, (i + 1, m)).await?);
+                }
+                self.finished(token, &children).await?;
+                top.push(("media_type", "CAROUSEL".into()));
+                top.push(("children", children.join(",")));
+                self.container(user, token, &top).await
+            }
+        }
+    }
+
+    /// Whether Threads says there is no such post (a refusal about the request itself, never a
+    /// call that got no clear answer).
+    async fn gone(&self, token: &str, id: &str) -> bool {
+        let fields = [("fields", "id")];
+        let path = format!("{VERSION}/{id}");
+        let read = self
+            .call_status(Method::GET, &path, Some(token), &fields, None, "Status")
+            .await;
+        matches!(read, Err((_, true)))
+    }
+
+    /// Reposts the post `id`; the repost's own id.
+    pub async fn repost(&self, token: &str, id: &str) -> Result<String, PostError> {
+        let path = format!("{VERSION}/{id}/repost");
+        let made = self
+            .call(Method::POST, &path, Some(token), &[], None, "Publish")
+            .await?;
+        id_of(&made).ok_or_else(|| failed(super::in_doubt("Publish: Threads sent no id.")))
     }
 
     /// `container` for image number `n` with its alt text (`alt_text`). A container is not a

@@ -538,7 +538,8 @@ impl Mastodon {
         text: &str,
         media: &[(&Blob, &str, &str)],
         key: &str,
-    ) -> Result<(String, Option<String>), PostError> {
+        quote: Option<&str>,
+    ) -> Result<(String, Option<String>, bool), PostError> {
         // Every upload first, then the waits: no upload is sent after a wait (`connectors::idle`).
         let mut ids = Vec::with_capacity(media.len());
         for file in media {
@@ -549,18 +550,39 @@ impl Mastodon {
                 self.processed(host, token, id).await?;
             }
         }
-        let body = json!({
+        let mut body = json!({
             "status": text,
             "media_ids": ids.iter().map(|(id, _)| id).collect::<Vec<_>>(),
             "visibility": "public",
         });
-        let req = self
-            .client
-            .post(self.url(host, "/api/v1/statuses"))
-            .bearer_auth(token)
-            .header("Idempotency-Key", key)
-            .json(&body);
-        let made = self.send(req, "Post").await?;
+        let request = |body: &Value| {
+            self.client
+                .post(self.url(host, "/api/v1/statuses"))
+                .bearer_auth(token)
+                .header("Idempotency-Key", key)
+                .json(body)
+        };
+        let quote = quote.filter(|id| valid_id(id));
+        let mut quoted = quote.is_some();
+        if let Some(id) = quote {
+            body["quoted_status_id"] = id.into();
+        }
+        let (mut status, mut made) = self.raw(request(&body), "Post").await?;
+        // Refused outright (nothing was made) and the quoted status is gone: without the quote.
+        // Any other answer may mean the status is up, and is never followed by a second send.
+        let refused = status.is_client_error() && !matches!(status.as_u16(), 401 | 429);
+        if let Some(id) = quote.filter(|_| refused) {
+            if matches!(self.read_status(host, token, id).await, Ok(None)) {
+                if let Some(body) = body.as_object_mut() {
+                    body.remove("quoted_status_id");
+                }
+                quoted = false;
+                (status, made) = self.raw(request(&body), "Post").await?;
+            }
+        }
+        if !status.is_success() {
+            return Err(refusal(status, &made, "Post"));
+        }
         let Some(id) = made["id"].as_str().filter(|i| valid_id(i)) else {
             return Err(failed(super::in_doubt(
                 "Post: the server sent no status id.",
@@ -571,7 +593,56 @@ impl Mastodon {
             .or_else(|| made["uri"].as_str())
             .filter(|u| u.starts_with("https://") || self.test_origin.is_some())
             .map(str::to_owned);
-        Ok((id.to_owned(), url))
+        Ok((id.to_owned(), url, quoted))
+    }
+
+    /// Whether the server can quote: Mastodon 4.5 (`api_versions.mastodon` 7) and later.
+    pub async fn quotes(&self, host: &str) -> Result<bool, PostError> {
+        let req = self
+            .client
+            .get(self.url(host, "/api/v2/instance"))
+            .timeout(Duration::from_secs(10));
+        // A read before the post: nothing was posted when it fails.
+        let (status, body) = self.raw(req, "Status").await.map_err(super::before_post)?;
+        if !status.is_success() {
+            return Err(refusal(status, &body, "Status"));
+        }
+        Ok(body["api_versions"]["mastodon"].as_u64().unwrap_or(0) >= 7)
+    }
+
+    /// Boosts status `id`; the boost's own id.
+    pub async fn reblog(&self, host: &str, token: &str, id: &str) -> Result<String, PostError> {
+        if !valid_id(id) {
+            return Err(failed("This is not a Mastodon status id."));
+        }
+        let req = self
+            .client
+            .post(self.url(host, &format!("/api/v1/statuses/{id}/reblog")))
+            .bearer_auth(token);
+        let made = self.send(req, "Post").await?;
+        match made["id"].as_str().filter(|i| valid_id(i)) {
+            Some(id) => Ok(id.to_owned()),
+            None => Err(failed(super::in_doubt(
+                "Post: the server sent no status id.",
+            ))),
+        }
+    }
+
+    /// Undoes the boost of status `id` (the original's id). One already gone counts as undone.
+    pub async fn unreblog(&self, host: &str, token: &str, id: &str) -> Result<(), PostError> {
+        if !valid_id(id) {
+            return Err(failed("This is not a Mastodon status id."));
+        }
+        let req = self
+            .client
+            .post(self.url(host, &format!("/api/v1/statuses/{id}/unreblog")))
+            .bearer_auth(token);
+        let (status, body) = self.raw(req, "Delete").await?;
+        if status.is_success() || status == StatusCode::NOT_FOUND {
+            Ok(())
+        } else {
+            Err(refusal(status, &body, "Delete"))
+        }
     }
 
     /// Status `id` as the server has it now (its counts), `None` when it is gone. One status a

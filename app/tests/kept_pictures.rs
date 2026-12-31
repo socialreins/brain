@@ -644,7 +644,19 @@ async fn a_facebook_commenters_photo_is_kept_and_shown() {
     e.s.get(&e.path_of(&renewed)).await.assert_status_ok();
 }
 
-/// A comment that arrives by webhook gets its author's photo in the follow-up, not an hour later.
+/// The photo on the comment `id`, which comes a moment after its follow-up.
+async fn photo_of(e: &Env, id: Uuid) -> Value {
+    for _ in 0..100 {
+        let photo = e.shown(id).await["author"]["avatar_url"].clone();
+        if photo.is_string() {
+            return photo;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("no photo came");
+}
+
+/// A comment that arrives by webhook gets its author's photo right after, not an hour later.
 #[tokio::test]
 #[serial]
 async fn a_webhook_comment_gets_its_authors_photo_in_the_follow_up() {
@@ -657,15 +669,15 @@ async fn a_webhook_comment_gets_its_authors_photo_in_the_follow_up() {
     let account = e.account("facebook").await;
     let item = stored_item(&e.db, id).await;
     meta_inbox::follow_up(&e.state, vec![(account.clone(), item.clone())]).await;
-    let first = e.shown(id).await["author"]["avatar_url"].clone();
+    let first = photo_of(&e, id).await;
     e.path_of(&first);
     // The person is known now: their next comment asks nobody.
     let calls = e.mock.calls.lock().unwrap().len();
     let next = e.comment_by("facebook", "w2", "101_1", "7003").await;
     let item = stored_item(&e.db, next).await;
     meta_inbox::follow_up(&e.state, vec![(account, item)]).await;
+    assert_eq!(photo_of(&e, next).await, first);
     assert_eq!(e.mock.calls.lock().unwrap().len(), calls);
-    assert_eq!(e.shown(next).await["author"]["avatar_url"], first);
 }
 
 /// The hourly sweep deletes a stored picture no row names (its account was removed, the photo was

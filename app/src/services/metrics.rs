@@ -238,6 +238,7 @@ async fn due(
          JOIN social_accounts a ON a.id = t.social_account_id \
          LEFT JOIN post_metrics m ON m.target_id = t.id \
          WHERE t.status = 'published' AND t.remote_id IS NOT NULL AND t.published_at IS NOT NULL \
+           AND t.share IS DISTINCT FROM 'repost' \
            AND p.platform IN ({platforms}) \
            AND (p.platform <> 'tiktok' OR {video} IS NOT NULL) \
            AND (p.platform <> 'linkedin' OR a.meta->>'organization' IS NOT NULL \

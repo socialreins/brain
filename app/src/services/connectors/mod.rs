@@ -858,9 +858,9 @@ pub(crate) mod tests {
         let mut c = mastodon::Mastodon::new().unwrap();
         c.test_origin = Some(down);
         let file = [(&png, "image/png", "")];
-        let e = c.post("m.test", "t", "hi", &file, "k").await;
+        let e = c.post("m.test", "t", "hi", &file, "k", None).await;
         assert!(again(e.err().unwrap()), "mastodon image");
-        let e = c.post("m.test", "t", "hi", &[], "k").await;
+        let e = c.post("m.test", "t", "hi", &[], "k", None).await;
         assert!(!again(e.err().unwrap()), "mastodon text");
     }
 

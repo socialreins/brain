@@ -377,6 +377,7 @@ impl Bluesky {
 
 const IMAGE_TYPES: [&str; 4] = ["image/jpeg", "image/png", "image/webp", "image/gif"];
 const POST_COLLECTION: &str = "app.bsky.feed.post";
+const REPOST_COLLECTION: &str = "app.bsky.feed.repost";
 const VIDEO_SERVICE: &str = "https://video.bsky.app";
 const VIDEO_UPLOAD_TIMEOUT: Duration = Duration::from_secs(150);
 /// How long Bluesky gets to process an uploaded video.
@@ -424,6 +425,11 @@ pub fn post_url(uri: &str) -> Option<String> {
 
 /// The repo DID and record key of `at://{did}/app.bsky.feed.post/{rkey}`.
 fn post_key(uri: &str) -> Option<(&str, &str)> {
+    record_key(uri, POST_COLLECTION)
+}
+
+/// The repo DID and record key of `at://{did}/{collection}/{rkey}`.
+fn record_key<'a>(uri: &'a str, collection_wanted: &str) -> Option<(&'a str, &'a str)> {
     let rest = uri.strip_prefix("at://")?;
     let mut parts = rest.split('/');
     let (did, collection, rkey) = (parts.next()?, parts.next()?, parts.next()?);
@@ -432,7 +438,7 @@ fn post_key(uri: &str) -> Option<(&str, &str)> {
             && s.chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '.' | '-' | '_' | '~'))
     };
-    (parts.next().is_none() && collection == POST_COLLECTION && plain(did) && plain(rkey))
+    (parts.next().is_none() && collection == collection_wanted && plain(did) && plain(rkey))
         .then_some((did, rkey))
 }
 
@@ -606,8 +612,43 @@ impl Bluesky {
         media: &[(&Blob, &str, &str)],
         reply: Option<(Ref<'_>, Ref<'_>)>,
     ) -> Result<(String, String), PostError> {
-        self.with_session(c, |s| self.create_post(s, c.did, text, media, reply))
+        self.with_session(c, |s| self.create_post(s, c.did, text, media, reply, None))
             .await
+    }
+
+    /// `publish_post` quoting the post `(uri, cid)`.
+    pub async fn publish_quote(
+        &self,
+        c: &Creds<'_>,
+        text: &str,
+        media: &[(&Blob, &str, &str)],
+        quoted: Ref<'_>,
+    ) -> Result<(String, String), PostError> {
+        self.with_session(c, |s| {
+            self.create_post(s, c.did, text, media, None, Some(quoted))
+        })
+        .await
+    }
+
+    /// Reposts the post `(uri, cid)`; returns the repost record's `at://` URI.
+    pub async fn repost(&self, c: &Creds<'_>, (uri, cid): Ref<'_>) -> Result<String, PostError> {
+        let created = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let body = serde_json::json!({ "repo": c.did, "collection": REPOST_COLLECTION,
+            "record": { "$type": REPOST_COLLECTION, "createdAt": created,
+                "subject": { "uri": uri, "cid": cid } } });
+        let body = &body;
+        self.with_session(c, |s| async move {
+            let made = self
+                .call_json(&s.pds, &s.jwt, "com.atproto.repo.createRecord", body)
+                .await?;
+            match made["uri"].as_str() {
+                Some(uri) if record_key(uri, REPOST_COLLECTION).is_some() => Ok(uri.to_owned()),
+                _ => Err(failed(crate::services::connectors::in_doubt(
+                    "Bluesky did not return the repost's id.",
+                ))),
+            }
+        })
+        .await
     }
 
     async fn create_post(
@@ -617,6 +658,7 @@ impl Bluesky {
         text: &str,
         media: &[(&Blob, &str, &str)],
         reply: Option<(Ref<'_>, Ref<'_>)>,
+        quoted: Option<Ref<'_>>,
     ) -> Result<(String, String), PostError> {
         let (pds, jwt) = (&s.pds, &s.jwt);
         let mut record = post_record(text, &[], reply);
@@ -655,6 +697,10 @@ impl Bluesky {
             if !images.is_empty() {
                 record["embed"] = images_embed(&images);
             }
+        }
+        if let Some(quoted) = quoted {
+            let media = record.get("embed").cloned();
+            record["embed"] = quote_embed(quoted, media);
         }
         let body =
             serde_json::json!({ "repo": did, "collection": POST_COLLECTION, "record": record });
@@ -809,10 +855,25 @@ impl Bluesky {
 
     /// Deletes the post at `uri` from the account's repo.
     pub async fn delete_post(&self, c: &Creds<'_>, uri: &str) -> Result<(), PostError> {
-        let Some((repo, rkey)) = post_key(uri).filter(|(repo, _)| *repo == c.did) else {
+        self.delete_record(c, uri, POST_COLLECTION).await
+    }
+
+    /// Undoes the repost whose record is at `uri`; the reposted post is not touched.
+    pub async fn delete_repost(&self, c: &Creds<'_>, uri: &str) -> Result<(), PostError> {
+        self.delete_record(c, uri, REPOST_COLLECTION).await
+    }
+
+    async fn delete_record(
+        &self,
+        c: &Creds<'_>,
+        uri: &str,
+        collection: &str,
+    ) -> Result<(), PostError> {
+        let Some((repo, rkey)) = record_key(uri, collection).filter(|(repo, _)| *repo == c.did)
+        else {
             return Err(failed("This post does not belong to the account."));
         };
-        let body = serde_json::json!({ "repo": repo, "collection": POST_COLLECTION, "rkey": rkey });
+        let body = serde_json::json!({ "repo": repo, "collection": collection, "rkey": rkey });
         let body = &body;
         self.with_session(c, |s| async move {
             self.call_json(&s.pds, &s.jwt, "com.atproto.repo.deleteRecord", body)
@@ -2278,6 +2339,17 @@ pub fn images_embed(images: &[(Value, &str)]) -> Value {
     serde_json::json!({ "$type": "app.bsky.embed.images", "images": images })
 }
 
+/// The embed of a quote of `(uri, cid)`, beside the post's own images or video when it has them.
+pub fn quote_embed((uri, cid): Ref<'_>, media: Option<Value>) -> Value {
+    let record = serde_json::json!({ "$type": "app.bsky.embed.record",
+        "record": { "uri": uri, "cid": cid } });
+    match media {
+        Some(media) => serde_json::json!({ "$type": "app.bsky.embed.recordWithMedia",
+            "record": record, "media": media }),
+        None => record,
+    }
+}
+
 /// A post record, a reply when `reply` holds `(parent, root)` as `(uri, cid)` pairs.
 pub fn post_record(text: &str, skip: &[Range<usize>], reply: Option<(Ref<'_>, Ref<'_>)>) -> Value {
     post_record_with(text, skip, reply, Vec::new())
@@ -2474,6 +2546,22 @@ mod tests {
             serde_json::json!({"$type": "app.bsky.embed.images", "images": [
                 {"alt": "a cat", "image": blob("a")}, {"alt": "", "image": blob("b")}]})
         );
+    }
+
+    #[test]
+    fn a_quote_keeps_the_posts_own_media_beside_the_quoted_post() {
+        let original = ("at://did:plc:a/app.bsky.feed.post/1", "c");
+        let alone = quote_embed(original, None);
+        assert_eq!(alone["$type"], "app.bsky.embed.record");
+        assert_eq!(
+            alone["record"],
+            serde_json::json!({"uri": original.0, "cid": "c"})
+        );
+        let images = images_embed(&[(serde_json::json!({}), "alt")]);
+        let both = quote_embed(original, Some(images.clone()));
+        assert_eq!(both["$type"], "app.bsky.embed.recordWithMedia");
+        assert_eq!(both["media"], images);
+        assert_eq!(both["record"], alone);
     }
 
     #[test]

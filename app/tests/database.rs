@@ -278,3 +278,26 @@ async fn a_savepoint_ends_alone() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+#[serial]
+async fn numbers_come_back_once_for_each_row_that_is_there() {
+    let db = pool().await;
+    let (a, b, gone) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    db.execute_unprepared(&format!(
+        "DROP TABLE IF EXISTS numbers_read; \
+         CREATE TABLE numbers_read (id uuid PRIMARY KEY, number bigint NOT NULL); \
+         INSERT INTO numbers_read VALUES ('{a}', 1), ('{b}', 2), ('{}', 3)",
+        Uuid::now_v7()
+    ))
+    .await
+    .unwrap();
+    // A page names one person many times, and someone who is deleted.
+    let asked = app::services::numbered::numbers(&db, "numbers_read", [a, b, a, gone, a]).await;
+    assert_eq!(asked.unwrap(), [(a, 1), (b, 2)].into());
+    let none = app::services::numbered::numbers(&db, "numbers_read", []).await;
+    assert!(none.unwrap().is_empty());
+    db.execute_unprepared("DROP TABLE numbers_read")
+        .await
+        .unwrap();
+}

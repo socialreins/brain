@@ -357,6 +357,18 @@ async fn tick_in_scope(app: &AppState) -> Result<(u64, u64), DbErr> {
             },
             _ => root.clone(),
         };
+        // A post that is only a mention has no words to know it by: any empty post would do.
+        let mentions = !socialreins_core::post::mentions(&sent.body).is_empty();
+        let bare = socialreins_core::post::without_mentions(&sent.body)
+            .trim()
+            .is_empty();
+        if parent.is_none() && mentions && bare && media.as_array().is_none_or(Vec::is_empty) {
+            continue;
+        }
+        // On Facebook a mention may have added a link that `sent_body` cannot know.
+        if parent.is_none() && mentions && acc.provider == "facebook" {
+            continue;
+        }
         let body = match &parent {
             None => publish::sent_body(app, &sent).await?,
             Some(_) => {

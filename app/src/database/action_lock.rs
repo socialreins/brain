@@ -1,18 +1,22 @@
 //! One action on an inbox item at a time, over every process, with no connection held while the
 //! network answers: a row in `inbox_action_locks` says who is at it and until when. The holder
 //! deletes the row once the action is done and logged; one a dead process left is free after
-//! `HOLD_SECS`. A reply can take longer than that, so it runs in `during`, which moves the end on.
+//! `ACTION_SECS` or `REPLY_SECS`. What can take longer runs in `during`, which moves the end on.
 use std::{future::Future, time::Duration};
 
 use uuid::Uuid;
 
 use super::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement};
 
-/// Longer than an action can take (X: a token renewal, 30 s, and two calls of up to 120 s each)
-/// and shorter than the 15 minutes after which an automation run counts as interrupted.
-const HOLD_SECS: i32 = 600;
-/// How often `during` moves the end on: nine may fail before the lock runs out.
-const RENEW_EVERY: Duration = Duration::from_secs(60);
+/// Longer than an action goes without asking the database (120 s, one call to X), so a database
+/// that stops answering in the middle cannot free the item while the call goes on.
+const ACTION_SECS: i32 = 180;
+/// A reply can be five such calls with no word from the database between them, and a second one is
+/// a second message: long, and shorter than the 15 minutes after which an automation run counts
+/// as interrupted.
+const REPLY_SECS: i32 = 600;
+/// How often `during` moves the end on.
+const RENEW_EVERY: Duration = Duration::from_secs(20);
 
 /// The right to act on an item. `release` it when the action is logged; dropped before that (the
 /// request was cut off), its time ends in the background and the next holder sees it was `cut_off`.
@@ -20,6 +24,7 @@ pub struct ActionLock {
     db: DatabaseConnection,
     item: Uuid,
     holder: Uuid,
+    secs: i32,
     held: bool,
     cut_off: bool,
 }
@@ -32,12 +37,12 @@ pub async fn take(
     action: Option<&str>,
 ) -> Result<Option<ActionLock>, DbErr> {
     let key = action.map_or_else(|| item.to_string(), |a| format!("{item}:{a}"));
-    row(db, item, action.unwrap_or("any"), (key, 2)).await
+    row(db, item, action.unwrap_or("any"), (key, 2), ACTION_SECS).await
 }
 
 /// Takes the lock on a person's reply to `item`; `None` while another reply is going out.
 pub async fn take_reply(db: &DatabaseConnection, item: Uuid) -> Result<Option<ActionLock>, DbErr> {
-    row(db, item, "reply", (item.to_string(), 1)).await
+    row(db, item, "reply", (item.to_string(), 1), REPLY_SECS).await
 }
 
 async fn row(
@@ -45,6 +50,7 @@ async fn row(
     item: Uuid,
     action: &str,
     (key, seed): (String, i64),
+    secs: i32,
 ) -> Result<Option<ActionLock>, DbErr> {
     let holder = Uuid::now_v7();
     // The advisory lock is the one a process from before this table holds during its call, so
@@ -61,7 +67,7 @@ async fn row(
             item.into(),
             action.into(),
             holder.into(),
-            f64::from(HOLD_SECS).into(),
+            f64::from(secs).into(),
             key.into(),
             seed.into(),
         ],
@@ -73,6 +79,7 @@ async fn row(
         db: db.clone(),
         item,
         holder,
+        secs,
         held: true,
         // Postgres sets `xmax` on a row the statement updated, not on one it inserted.
         cut_off: row.try_get("", "taken_over")?,
@@ -95,7 +102,7 @@ impl ActionLock {
         let renew = async {
             loop {
                 tokio::time::sleep(every).await;
-                ends_in(&self.db, (self.item, self.holder), HOLD_SECS).await;
+                ends_in(&self.db, (self.item, self.holder), self.secs).await;
             }
         };
         tokio::select! {

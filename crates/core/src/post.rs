@@ -1,4 +1,5 @@
 //! Post rules that do not need a database: per-platform limits and link facets.
+use std::borrow::Cow;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Bluesky: 300 graphemes, 4 images or one video.
@@ -451,9 +452,84 @@ pub fn validate(platform: &str, body: &str, media: &[String]) -> Result<(), Inva
     first(check(platform, body, media), |p| p.invalid)
 }
 
+/// What a mention keeps free on Facebook and Telegram, where publishing adds the mentioned
+/// post's link after the text: a blank line and the longest such address.
+pub const MENTION_LINK_ROOM: usize = 70;
+
+/// A `{{post:<number>}}` token, a mention of one of the team's own posts: its byte range in
+/// `body` and the number. Publishing removes it on every network, so it takes no room in a length.
+fn mention_at(body: &str, from: usize) -> Option<(std::ops::Range<usize>, i64)> {
+    const OPEN: &str = "{{post:";
+    let mut at = from;
+    while let Some(found) = body[at..].find(OPEN) {
+        let start = at + found;
+        let rest = &body[start + OPEN.len()..];
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if rest[digits..].starts_with("}}") {
+            if let Ok(number) = rest[..digits].parse() {
+                return Some((start..start + OPEN.len() + digits + 2, number));
+            }
+        }
+        at = start + OPEN.len();
+    }
+    None
+}
+
+/// The numbers of the posts `body` mentions, in order.
+pub fn mentions(body: &str) -> Vec<i64> {
+    let mut at = 0;
+    std::iter::from_fn(|| {
+        let (range, number) = mention_at(body, at)?;
+        at = range.end;
+        Some(number)
+    })
+    .collect()
+}
+
+/// `body` as it goes out: each mention removed, with the space or the empty line it leaves
+/// behind. A body without one is returned as it is.
+pub fn without_mentions(body: &str) -> Cow<'_, str> {
+    if mention_at(body, 0).is_none() {
+        return Cow::Borrowed(body);
+    }
+    let mut text = body.to_owned();
+    while let Some((range, _)) = mention_at(&text, 0) {
+        let before = text[..range.start].trim_end_matches([' ', '\t']);
+        let after = text[range.end..].trim_start_matches([' ', '\t']);
+        let alone = (before.is_empty() || before.ends_with('\n'))
+            && (after.is_empty() || after.starts_with(['\n', '\r']));
+        text = if alone {
+            // The token's own line goes; a blank line on either side stays as one.
+            let lines = |gap: &str| gap.matches('\n').count();
+            let above = lines(&before[before.trim_end().len()..]);
+            let below = lines(&after[..after.len() - after.trim_start().len()]);
+            let (before, after) = (before.trim_end(), after.trim_start());
+            match (before.is_empty(), after.is_empty()) {
+                (false, false) => {
+                    let gap = if above.max(below) > 1 { "\n\n" } else { "\n" };
+                    format!("{before}{gap}{after}")
+                }
+                _ => format!("{before}{after}"),
+            }
+        } else {
+            let spaced = text[..range.start].ends_with([' ', '\t']);
+            let joined = before.is_empty()
+                || before.ends_with('\n')
+                || after.is_empty()
+                || after.starts_with(['\n', '\r', '.', ',', '!', '?', ':', ';', ')']);
+            let space = if spaced && !joined { " " } else { "" };
+            format!("{before}{space}{after}")
+        };
+    }
+    Cow::Owned(text)
+}
+
 /// Every problem `validate` could answer for the post, in its order. A text length comes as
 /// `(actual, limit, unit)` in the platform's own unit.
 pub fn check(platform: &str, body: &str, media: &[String]) -> Vec<Problem> {
+    let mentioned = !mentions(body).is_empty();
+    let body = without_mentions(body);
+    let body = body.as_ref();
     let chars = |max: usize| vec![(body.chars().count(), max, "characters")];
     let (lengths, max_media) = match platform {
         "bluesky" => (
@@ -533,7 +609,9 @@ pub fn check(platform: &str, body: &str, media: &[String]) -> Vec<Problem> {
     };
     let mut found = Vec::new();
     // A video needs a title, so a YouTube post needs a body even with its video.
-    if body.trim().is_empty() && (media.is_empty() || platform == "youtube") {
+    // A mention stands for a text: the picked post may be reposted. Where it cannot, the post
+    // is skipped at publish.
+    if body.trim().is_empty() && (media.is_empty() && !mentioned || platform == "youtube") {
         found.push(Problem::new(Invalid::Empty));
     }
     if matches!(platform, "instagram" | "youtube" | "tiktok" | "pinterest") && media.is_empty() {
@@ -542,8 +620,22 @@ pub fn check(platform: &str, body: &str, media: &[String]) -> Vec<Problem> {
     if platform == "youtube" && body.contains(['<', '>']) {
         found.push(Problem::new(Invalid::InvalidText));
     }
-    if let Some((actual, max, unit)) = lengths.into_iter().find(|(n, max, _)| n > max) {
-        let detail = format!("The text is {actual} {unit}; the limit is {max}.");
+    // Where publishing adds the mentioned post's link after the text, it needs its room.
+    let added = match platform {
+        "facebook" | "telegram" if mentioned && !body.is_empty() => MENTION_LINK_ROOM,
+        _ => 0,
+    };
+    if let Some((actual, max, unit)) = lengths
+        .into_iter()
+        .map(|(n, max, unit)| (n + added, max, unit))
+        .find(|(n, max, _)| n > max)
+    {
+        let detail = match added {
+            0 => format!("The text is {actual} {unit}; the limit is {max}."),
+            _ => format!(
+                "The text and the mentioned post's link are {actual} {unit}; the limit is {max}."
+            ),
+        };
         found.push(Problem::over(
             Invalid::TooLong,
             max as u64,
@@ -1069,7 +1161,7 @@ pub fn check_pinterest(platform: &str, choice: Option<PinterestChoice>) -> Vec<P
 /// X account without long posts, with its 1-based part.
 pub fn check_x_short<'a>(bodies: impl IntoIterator<Item = &'a str>) -> Option<Problem> {
     bodies.into_iter().enumerate().find_map(|(i, body)| {
-        let actual = x_weight(body);
+        let actual = x_weight(&without_mentions(body));
         let detail = format!(
             "The text is {actual} characters as X counts them; the limit is {X_MAX_WEIGHT}."
         );
@@ -1271,6 +1363,24 @@ mod tests {
 
     fn strs(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_link_added_for_a_mention_counts() {
+        for (platform, max) in [
+            ("telegram", TELEGRAM_MAX_CHARS),
+            ("facebook", FACEBOOK_MAX_CHARS),
+        ] {
+            let room = "a".repeat(max - MENTION_LINK_ROOM);
+            let fits = format!("{room} {{{{post:1}}}}");
+            assert_eq!(validate(platform, &fits, &[]), Ok(()), "{platform}");
+            let over = format!("{room}a {{{{post:1}}}}");
+            assert_eq!(validate(platform, &over, &[]), Err(Invalid::TooLong));
+            // Without a mention the whole limit is the text's.
+            assert_eq!(validate(platform, &"a".repeat(max), &[]), Ok(()));
+        }
+        let long = format!("{} {{{{post:1}}}}", "a".repeat(LINKEDIN_MAX_CHARS));
+        assert_eq!(validate("linkedin", &long, &[]), Ok(()));
     }
 
     #[test]
@@ -2223,5 +2333,50 @@ mod tests {
         assert_eq!(msg, "Media 1 is over 99 MB, Mastodon's limit for a video.");
         assert_eq!(image_limit("mastodon").map(|l| l.1), Some(16_000_000));
         assert_eq!(video_limit("mastodon"), Some(("Mastodon", 99_000_000)));
+    }
+
+    #[test]
+    fn a_mention_is_read_and_removed_without_leaving_a_hole() {
+        assert_eq!(mentions("see {{post:12}} and {{post:3}}"), [12, 3]);
+        for not in [
+            "{{post:}}",
+            "{{post:a}}",
+            "{{post: 1}}",
+            "{post:1}",
+            "{{title}}",
+        ] {
+            assert!(mentions(not).is_empty(), "{not}");
+            assert_eq!(without_mentions(not), not);
+        }
+        let cases = [
+            ("see {{post:1}} now", "see now"),
+            ("see {{post:1}}", "see"),
+            ("{{post:1}} see", "see"),
+            ("see {{post:1}}.", "see."),
+            ("one\n{{post:1}}\ntwo", "one\ntwo"),
+            ("one\n\n{{post:1}}\n\ntwo", "one\n\ntwo"),
+            ("one\n\n{{post:1}}", "one"),
+            ("{{post:1}}\n\ntwo", "two"),
+            ("one {{post:1}}\ntwo", "one\ntwo"),
+            ("{{post:1}}", ""),
+            ("  keep  my  spaces  ", "  keep  my  spaces  "),
+        ];
+        for (from, to) in cases {
+            assert_eq!(without_mentions(from), to, "{from:?}");
+        }
+    }
+
+    #[test]
+    fn a_mention_takes_no_room_and_stands_for_an_empty_text() {
+        let body = format!("{} {{{{post:1}}}}", "a".repeat(BLUESKY_MAX_GRAPHEMES));
+        assert_eq!(validate("bluesky", &body, &[]), Ok(()));
+        for platform in ["bluesky", "mastodon", "threads", "x", "linkedin"] {
+            assert_eq!(validate(platform, "{{post:1}}", &[]), Ok(()), "{platform}");
+        }
+        assert_eq!(validate("youtube", "{{post:1}}", &[]), Err(Invalid::Empty));
+        assert_eq!(
+            validate("instagram", "{{post:1}}", &[]),
+            Err(Invalid::MediaRequired)
+        );
     }
 }

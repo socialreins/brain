@@ -265,7 +265,9 @@ pub async fn act(
         Ok(None) => return reply(StatusCode::CONFLICT, "action_in_progress"),
         Err(e) => return internal(e, "x action lock"),
     };
-    let done = x_inbox::act(&app, &account, &item, action).await;
+    let done = lock
+        .during(x_inbox::act(&app, &account, &item, action))
+        .await;
     lock.release().await;
     match done {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),

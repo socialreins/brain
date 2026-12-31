@@ -1308,7 +1308,8 @@ const INSERT: &str = concat!(
     automated_at, read_by_them_at) \
     SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, \
     $19, $20, $21, $22, $23, $25, COALESCE((SELECT t.post_id FROM post_targets t \
-      WHERE t.social_account_id = $3 AND t.remote_id IN ($8, $9) LIMIT 1), \
+      WHERE t.social_account_id = $3 AND t.remote_id IN ($8, $9) \
+      AND t.share IS DISTINCT FROM 'repost' LIMIT 1), \
      CASE WHEN $4 = 'telegram' THEN (SELECT t.post_id FROM post_targets t \
       JOIN social_accounts a ON a.id = t.social_account_id WHERE t.social_account_id = $3 \
       AND CASE WHEN strpos($9, ':') = 0 THEN $9 \

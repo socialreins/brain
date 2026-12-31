@@ -91,13 +91,24 @@ pub struct Settings<'a> {
     pub idle_in_transaction_timeout: u64,
 }
 
+/// The settings of every session of the application, on this pool and on the framework's: how many
+/// seconds a statement may run and a transaction may sit idle (0 is no limit), and no JIT. Postgres
+/// compiles a statement whose cost it guesses to be high, and for brain's reads that cost more than
+/// it saved, in time and in the memory each connection then kept.
+pub fn session(statement_timeout: u64, idle_in_transaction_timeout: u64) -> String {
+    format!(
+        "SET statement_timeout = {}; SET idle_in_transaction_session_timeout = {}; SET jit = off",
+        statement_timeout * 1000,
+        idle_in_transaction_timeout * 1000
+    )
+}
+
 /// Connects a pool of its own to the database and proves it works. The pool opens its
 /// connections as they are needed, each with the session settings of `settings`.
 pub async fn connect(settings: Settings<'_>) -> Result<DatabaseConnection> {
-    let session = format!(
-        "SET statement_timeout = {}; SET idle_in_transaction_session_timeout = {}",
-        settings.statement_timeout * 1000,
-        settings.idle_in_transaction_timeout * 1000
+    let session = session(
+        settings.statement_timeout,
+        settings.idle_in_transaction_timeout,
     );
     open(settings.url, settings.max_connections, session).await
 }

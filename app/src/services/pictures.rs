@@ -14,16 +14,18 @@
 //!   that is past its `oe` time, or that the CDN refuses, or that is not a picture, has the post
 //!   read again from its network (one call) for a fresh link, so rows from before this existed
 //!   heal by themselves. A failure is tried again later, `ATTEMPTS` times in all.
-//! - `avatar`: a Facebook commenter's profile photo (`avatars`, `avatar`), read with the Page
+//! - `avatar`: a Facebook commenter's profile photo (`avatars`, `avatar_later`), read with the Page
 //!   token by the person's Page-scoped id and written to their comments and contact. Asked for
 //!   again every `AVATAR_DAYS` while the person still comments.
 use std::{
     future::Future,
+    sync::LazyLock,
     time::{Duration, Instant},
 };
 
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
 use object_store::{path::Path, ObjectStoreExt};
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use crate::{models::SocialAccount, state::AppState};
@@ -33,6 +35,8 @@ use crate::services::connectors::bluesky::InboxError;
 use crate::services::inbox;
 
 use crate::services::media::{self, ImageFail};
+
+use crate::services::places::{self, Places};
 
 /// Post pictures copied in one pass of one account.
 pub const A_ROUND: i64 = 10;
@@ -463,7 +467,7 @@ pub async fn avatars(app: &AppState, account: &SocialAccount, token: &str) -> Re
 
 /// The photo of the person who wrote one new Facebook comment (the webhook's follow-up): the
 /// kept one, else asked for now if the person was never asked about.
-pub async fn avatar(
+async fn avatar(
     app: &AppState,
     account: &SocialAccount,
     token: &str,
@@ -484,6 +488,33 @@ pub async fn avatar(
         Some(_) => show_avatars(&app.db, account.id, Some(author)).await,
         None => keep_avatar(app, account, token, author).await.map(|_| ()),
     }
+}
+
+/// Where photos of new commenters are read: a few at once, never all of them for one account.
+static PHOTOS: LazyLock<Places> = LazyLock::new(Places::default);
+/// Commenters whose photo waits there at most. One over that, or lost at a restart, is asked for
+/// at the person's next comment or by the hourly round (`avatars`).
+static WAITING: Semaphore = Semaphore::const_new(1000);
+
+/// `avatar`, after the caller has gone on: a photo only decorates, and a slow one must not hold
+/// the answer to the next comment.
+pub fn avatar_later(app: &AppState, account: &SocialAccount, token: String, author: String) {
+    let Ok(waiting) = WAITING.try_acquire() else {
+        return;
+    };
+    let (app, account) = (app.clone(), account.clone());
+    crate::http::task::spawn(async move {
+        let _waiting = waiting;
+        let read = || async {
+            if let Err(e) = avatar(&app, &account, &token, &author).await {
+                tracing::warn!(error = %e, account = %account.id, "facebook commenter photo not kept");
+            }
+            1
+        };
+        PHOTOS
+            .run(account.id, || places::well(app.db.clone()), read)
+            .await;
+    });
 }
 
 /// Rows older than this many days past the inbox's own retention go, with their files: one

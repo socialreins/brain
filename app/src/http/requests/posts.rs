@@ -47,6 +47,17 @@ pub struct PostInput {
     /// On Telegram (`telegram`, a channel or group through the team's bot) at most 4096
     /// characters as UTF-16 code units, sent as plain text; with media it is the caption, and
     /// one over 1024 goes out as a message of its own, a reply to the media.
+    ///
+    /// `{{post:<number>}}` mentions one of the team's own posts. The token is never sent and
+    /// counts toward no limit. When that post (or its copy in the same group) is published on
+    /// the same account, Bluesky, Mastodon 4.5+ and Threads quote it beside the text or media,
+    /// and with no other text or media Bluesky, Mastodon, Threads and X repost it. LinkedIn
+    /// reshares it beside text or alone, never beside media. A Facebook Page and a public Telegram
+    /// channel get the post's link after the text (70 characters are kept for it in their length
+    /// limits). Otherwise it is only removed, and a target left with nothing to post fails saying so. So does a repost on X
+    /// or Mastodon (a repeat's next copy too) while the account's earlier repost is up. One a post, in
+    /// `body` only: `422 mention_limit`, `mention_place`, `mention_unknown` (no such post),
+    /// `mention_self`, or `mention_thread_empty` (a thread whose first post is only the token).
     #[serde(default)]
     pub body: String,
     /// A PDF is a LinkedIn document: it must be the post's only media item, and the file's bytes
@@ -423,6 +434,7 @@ pub fn rule_problems(input: &PostInput, base: &str) -> Vec<Problem> {
         found.extend(post::check_pinterest(platform, choice));
     }
     let mut found: Vec<Problem> = found.into_iter().map(Problem::from).collect();
+    found.extend(mention_problems(input));
     if let Some(Err(field)) = input
         .utm
         .as_ref()
@@ -444,6 +456,37 @@ pub fn rule_problems(input: &PostInput, base: &str) -> Vec<Problem> {
         });
     }
     found
+}
+
+/// What a mention (`{{post:<number>}}`) may not do, whichever post it names (that one is checked
+/// against the team's posts, `handlers::posts::mention_problem`): one a post, in the main text
+/// only, and never the only words of a thread's first post.
+fn mention_problems(input: &PostInput) -> Option<Problem> {
+    let problem = |code: &str, field: &str, part: Option<usize>, detail: &str| Problem {
+        code: code.into(),
+        field: Some(field.into()),
+        part,
+        detail: Some(detail.into()),
+        ..Default::default()
+    };
+    let has = |text: &str| !post::mentions(text).is_empty();
+    let place = "Mention a post in the main text only.";
+    if let Some(i) = input.thread.iter().position(|p| has(&p.body)) {
+        return Some(problem("mention_place", "thread", Some(i + 1), place));
+    }
+    if input.first_comment.as_deref().is_some_and(has) {
+        return Some(problem("mention_place", "first_comment", None, place));
+    }
+    let mentioned = post::mentions(&input.body).len();
+    if mentioned > 1 {
+        let detail = "A post can mention one post.";
+        return Some(problem("mention_limit", "body", None, detail));
+    }
+    let bare = post::without_mentions(&input.body).trim().is_empty() && input.media.is_empty();
+    (mentioned == 1 && bare && !input.thread.is_empty()).then(|| {
+        let detail = "The first post of a thread needs its own text or media.";
+        problem("mention_thread_empty", "body", None, detail)
+    })
 }
 
 /// `scheduled_at`, with a past time meaning now (as the old app did).
