@@ -105,15 +105,16 @@ impl ActionLock {
     }
 
     pub async fn release(mut self) {
-        self.held = false;
         // Only the holder's own row: one that ran out may be someone else's by now.
         let stmt = Statement::from_sql_and_values(
             DbBackend::Postgres,
             "DELETE FROM inbox_action_locks WHERE inbox_item_id = $1 AND holder = $2",
             [self.item.into(), self.holder.into()],
         );
-        if let Err(e) = self.db.execute_raw(stmt).await {
-            tracing::warn!(error = %e, "inbox action lock not released, it runs out by itself");
+        match self.db.execute_raw(stmt).await {
+            Ok(_) => self.held = false,
+            // Dropped as held: its time ends as if the action was cut off.
+            Err(e) => tracing::warn!(error = %e, "inbox action lock not released"),
         }
     }
 }
