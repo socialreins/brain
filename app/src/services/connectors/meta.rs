@@ -51,6 +51,10 @@ const WAIT_STEPS: u32 = 72;
 /// Steps of `poll_every` each extra check for a large video adds (`extra_polls`; the target's
 /// limit grows by 50 seconds each, `publish::patience`).
 const EXTRA_STEPS: u32 = 9;
+/// Steps of `poll_every` a Facebook Reel is waited for after its upload: 4 minutes, and 50 seconds
+/// for each extra check of a large video.
+const REEL_STEPS: u32 = 48;
+const REEL_EXTRA_STEPS: u32 = 10;
 /// Times a cover is sent to a Reel that Facebook says does not exist, with 1, 2, ... times
 /// `poll_every` between them (30 seconds in all).
 const COVER_TRIES: u32 = 4;
@@ -187,8 +191,17 @@ pub enum Uncounted {
     /// Graph refused the request itself, such as a field one of the objects does not have:
     /// asking for each id alone tells which.
     Refused(String),
+    /// The whole app is over its limit: no account can be asked for now.
+    AppLimited(PostError),
     /// The token, a rate limit or Meta out of reach: asking again would not help.
     Failed(PostError),
+}
+
+/// Graph refuses the whole app, whoever's token is used: its call limit (4), or "application
+/// limit reached" (341). The other limits (17, 32, 613, 80000 to 80014) are, or may be, those of
+/// one user, Page or account.
+fn app_limited(body: &Value) -> bool {
+    matches!(body["error"]["code"].as_i64(), Some(4 | 341))
 }
 
 /// A `4xx` that is about what was asked, not about the token, a permission or a rate limit.
@@ -351,6 +364,18 @@ fn page(v: &Value) -> Option<Page> {
     })
 }
 
+/// The wait after the `made`th check of a Reel that is not ready, with `left` until brain gives
+/// up; None ends it. With `poll_every` at 5 seconds it is 2 seconds, then half a second more each
+/// time, up to 10, so a Reel that is ready soon goes out soon. The last check is at the end of
+/// `left`, or later when `POLLS` checks were not made by then.
+fn reel_wait(poll_every: Duration, made: u32, left: Duration) -> Option<Duration> {
+    let wait = poll_every * (made + 3).min(20) / 10;
+    if !left.is_zero() {
+        return Some(wait.min(left));
+    }
+    (made < POLLS).then_some(wait)
+}
+
 impl Meta {
     pub fn new(app: Option<(String, String)>, version: &str) -> Result<Self, String> {
         let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
@@ -486,19 +511,25 @@ impl Meta {
 
     /// `fields` of the object `id`, with the Page token: a Page post's reactions, comments and
     /// shares (`pages_read_engagement`) or an Instagram media's counts (`instagram_basic`). One
-    /// object a call: Graph v26 dropped `/?ids=`.
+    /// object a call: Graph v26 dropped `/?ids=`. 20 seconds at most, as `history`: a Page that
+    /// hangs holds one of the few places a round of `services::metrics` has.
     pub async fn counts(&self, token: &str, id: &str, fields: &str) -> Result<Value, Uncounted> {
         let url = format!("{}/{}/{id}", self.graph_url, self.version);
         let req = self.client.get(url).query(&[("fields", fields)]);
+        let req = req.timeout(Duration::from_secs(20));
         self.raw(req, Some(token), None, "Metrics")
             .await
             .map_err(|refused| match refused {
                 Refused::Graph(status, body) if missing(status, &body) => Uncounted::Missing,
+                Refused::Graph(status, body) if app_limited(&body) => {
+                    Uncounted::AppLimited(post_error(Refused::Graph(status, body), "Metrics"))
+                }
                 Refused::Graph(status, body) if about_the_request(status, &body) => {
                     Uncounted::Refused(format!("Metrics: {}", reason(&body, status)))
                 }
                 other => Uncounted::Failed(post_error(other, "Metrics")),
             })
+            .and_then(|body| super::whole(body, "Metrics").map_err(Uncounted::Failed))
     }
 
     /// One Graph API call on `path` under the version.
@@ -634,16 +665,11 @@ impl Meta {
                      a Reel.",
                 )),
                 many => {
-                    let mut attached = Vec::new();
+                    let mut photos = Vec::new();
                     for m in many {
-                        let photo = [("url", m.url), ("published", "false")];
-                        let made = self
-                            .post(&format!("{page}/photos"), token, &photo, "Upload")
-                            .await
-                            .map_err(super::before_post)?;
-                        let id = id_of(&made).ok_or_else(|| failed("Photo: Meta sent no id."))?;
-                        attached.push(serde_json::json!({ "media_fbid": id }).to_string());
+                        photos.push(self.unpublished_photo(page, token, m.url));
                     }
+                    let attached = super::in_order(photos).await?;
                     let keys: Vec<String> = (0..attached.len())
                         .map(|i| format!("attached_media[{i}]"))
                         .collect();
@@ -660,6 +686,23 @@ impl Meta {
                 }
             };
         id_of(&made).ok_or_else(|| failed(super::in_doubt("Post: Meta sent no id.")))
+    }
+
+    /// Has Meta fetch one photo of an album without publishing it; returns it as the
+    /// `attached_media` of the post to come.
+    async fn unpublished_photo(
+        &self,
+        page: &str,
+        token: &str,
+        url: &str,
+    ) -> Result<String, PostError> {
+        let photo = [("url", url), ("published", "false")];
+        let made = self
+            .post(&format!("{page}/photos"), token, &photo, "Upload")
+            .await
+            .map_err(super::before_post)?;
+        let id = id_of(&made).ok_or_else(|| failed("Photo: Meta sent no id."))?;
+        Ok(serde_json::json!({ "media_fbid": id }).to_string())
     }
 
     /// A Reel: start an upload session, have Meta fetch the file, wait for it, then publish.
@@ -692,9 +735,10 @@ impl Meta {
         self.send(upload, None, None, "Upload")
             .await
             .map_err(super::before_post)?;
-        // A large video gets more checks (`extra_polls`), each after the longest wait.
-        let polls = POLLS + super::extra_polls();
-        for i in 1..=polls {
+        // A large video gets more time (`extra_polls`).
+        let steps = REEL_STEPS + REEL_EXTRA_STEPS * super::extra_polls();
+        let until = tokio::time::Instant::now() + self.poll_every * steps;
+        for i in 1.. {
             let got = self
                 .get(&video, token, &[("fields", "status")], "Status")
                 .await
@@ -723,9 +767,11 @@ impl Meta {
                 self.post(&path, token, &form, "Publish").await?;
                 return Ok(video);
             }
-            if i < polls {
-                super::idle(self.poll_every * i.min(POLLS)).await;
-            }
+            let left = until.saturating_duration_since(tokio::time::Instant::now());
+            let Some(wait) = reel_wait(self.poll_every, i, left) else {
+                break;
+            };
+            super::idle(wait).await;
         }
         Err(failed(
             "Facebook did not finish receiving the video in time.",
@@ -1077,9 +1123,11 @@ impl Meta {
         let url = format!("{}/{}/{path}", self.graph_url, self.version);
         let req = self.client.get(url).query(query);
         let req = req.timeout(Duration::from_secs(20));
-        self.raw(req, Some(token), None, "Inbox")
-            .await
-            .map_err(inbox_error)
+        let body = self.raw(req, Some(token), None, "Inbox").await;
+        match body.map_err(inbox_error)? {
+            Value::Null => Err(InboxError::Meta("Meta's answer could not be read.".into())),
+            body => Ok(body),
+        }
     }
 
     /// A public reply under `comment`: `{comment}/comments` on Facebook (`pages_manage_engagement`),
@@ -1493,6 +1541,79 @@ mod tests {
         (m, checks)
     }
 
+    /// The pictures go up side by side and the first ones answer last; the album still names
+    /// them in its own order, is published once, and not at all when one is refused.
+    #[tokio::test]
+    async fn an_album_keeps_its_order_and_a_refused_picture_stops_it() {
+        use axum::{
+            extract::{Form, Path},
+            http::StatusCode,
+            routing::post,
+            Json, Router,
+        };
+        type Fields = std::collections::HashMap<String, String>;
+        let posts = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Fields>::new()));
+        let seen = posts.clone();
+        let router = Router::new().route(
+            "/v1.0/{node}/{edge}",
+            post(
+                move |Path(_): Path<(String, String)>, Form(form): Form<Fields>| {
+                    let seen = seen.clone();
+                    async move {
+                        // Picture `n` of the album has the id `100 + n`; the post's own is 200.
+                        let link = form.get("url").cloned();
+                        let Some(link) = link else {
+                            seen.lock().unwrap().push(form);
+                            return (StatusCode::OK, Json(json!({"id": "200"})));
+                        };
+                        let name = link.rsplit('/').next().unwrap().to_owned();
+                        let n: u64 = name.trim_end_matches(".jpg").parse().unwrap();
+                        tokio::time::sleep(Duration::from_millis(100 - 10 * n)).await;
+                        if link.contains("bad") {
+                            let body =
+                                json!({"error": {"code": 100, "message": format!("no {n}")}});
+                            return (StatusCode::BAD_REQUEST, Json(body));
+                        }
+                        (StatusCode::OK, Json(json!({"id": (100 + n).to_string()})))
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        crate::http::task::spawn(async move { axum::serve(listener, router).await });
+        let mut m = Meta::new(None, "v1.0").unwrap();
+        m.graph_url = base;
+        m.poll_every = Duration::from_millis(5);
+        let item = |url| Item {
+            url,
+            video: false,
+            alt: "",
+        };
+        let urls: Vec<String> = (1..=5).map(|i| format!("https://x.test/{i}.jpg")).collect();
+        let good: Vec<Item<'_>> = urls.iter().map(|u| item(u.as_str())).collect();
+        m.publish_facebook("1", "tok", "hi", &good).await.unwrap();
+        {
+            let posts = posts.lock().unwrap();
+            assert_eq!(posts.len(), 1);
+            for i in 0..5 {
+                assert_eq!(
+                    posts[0][&format!("attached_media[{i}]")],
+                    format!("{{\"media_fbid\":\"{}\"}}", 101 + i)
+                );
+            }
+        }
+        let mut bad = good;
+        bad[1] = item("https://x.test/bad/2.jpg");
+        bad[2] = item("https://x.test/bad/3.jpg");
+        let err = m.publish_facebook("1", "tok", "hi", &bad).await.err();
+        assert!(
+            matches!(&err, Some(PostError::Failed(e)) if e.contains("no 2")),
+            "{err:?}"
+        );
+        assert_eq!(posts.lock().unwrap().len(), 1, "nothing more was made");
+    }
+
     #[tokio::test]
     async fn media_id_not_available_at_publish_is_unsent_and_retryable() {
         use axum::{
@@ -1583,6 +1704,82 @@ mod tests {
         // Without a trial the same refusal is a missing permission, as before.
         let got = m.publish_instagram("1", "tok", "hi", &items, None).await;
         assert!(matches!(got, Err(PostError::Denied)), "{:?}", got.err());
+    }
+
+    #[test]
+    fn reel_checks_start_close_together_and_end_at_the_bound() {
+        let every = Duration::from_secs(5);
+        let mut left = every * REEL_STEPS;
+        let mut waits = Vec::new();
+        while let Some(wait) = reel_wait(every, waits.len() as u32 + 1, left) {
+            left -= wait;
+            waits.push(wait.as_secs_f64());
+        }
+        assert_eq!(waits[..4], [2.0, 2.5, 3.0, 3.5]);
+        assert!(waits.iter().all(|w| *w <= 10.0), "{waits:?}");
+        assert_eq!(waits.iter().sum::<f64>(), 240.0);
+        // 32 checks at most: the first, and one after each wait.
+        assert_eq!(waits.len(), 31);
+        // A bound that has already passed still leaves the least number of checks.
+        assert!(reel_wait(every, POLLS - 1, Duration::ZERO).is_some());
+        assert!(reel_wait(every, POLLS, Duration::ZERO).is_none());
+    }
+
+    /// A Reel is finished (published) once and only when Meta has the file; one that never gets
+    /// there is given up and never published.
+    #[tokio::test]
+    async fn a_slow_reel_is_published_once_and_a_stuck_one_never() {
+        use axum::{extract::Form, routing::get, routing::post, Json, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        for (slow, published) in [(6, 1), (usize::MAX, 0)] {
+            let checks = std::sync::Arc::new(AtomicUsize::new(0));
+            let finished = std::sync::Arc::new(AtomicUsize::new(0));
+            let (seen, ends) = (checks.clone(), finished.clone());
+            type Fields = std::collections::HashMap<String, String>;
+            let router =
+                Router::new()
+                    .route(
+                        "/v1.0/{page}/video_reels",
+                        post(move |Form(form): Form<Fields>| {
+                            if form["upload_phase"] == "finish" {
+                                ends.fetch_add(1, Ordering::SeqCst);
+                            }
+                            async { Json(json!({"video_id": "55", "success": true})) }
+                        }),
+                    )
+                    .route(
+                        "/video-upload/v1.0/{id}",
+                        post(|| async { Json(json!({"success": true})) }),
+                    )
+                    .route(
+                        "/v1.0/{id}",
+                        get(move || {
+                            let done = seen.fetch_add(1, Ordering::SeqCst) >= slow;
+                            let phase = if done { "complete" } else { "in_progress" };
+                            async move {
+                                Json(json!({"status": {"uploading_phase": {"status": phase}}}))
+                            }
+                        }),
+                    );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            crate::http::task::spawn(async move { axum::serve(listener, router).await });
+            let mut m = Meta::new(None, "v1.0").unwrap();
+            m.graph_url = base.clone();
+            m.rupload_url = base;
+            m.poll_every = Duration::from_millis(5);
+            let items = [Item {
+                url: "https://x.test/v.mp4",
+                video: true,
+                alt: "",
+            }];
+            let got = m.publish_facebook("1", "tok", "hi", &items).await;
+            assert_eq!(got.is_ok(), published == 1, "{:?}", got.err());
+            assert_eq!(finished.load(Ordering::SeqCst), published);
+            if published == 1 {
+                assert_eq!(checks.load(Ordering::SeqCst), slow + 1);
+            }
+        }
     }
 
     #[tokio::test]

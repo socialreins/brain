@@ -1,4 +1,5 @@
 //! What `automations` answers: the shapes its handlers serialise.
+use crate::http::resources::inbox::Author;
 use crate::services::automation_misses::{Miss, Verdict};
 use crate::services::automations::{Action, ActionResult, Conditions, Step};
 use crate::services::x_automation;
@@ -73,6 +74,8 @@ pub struct Run {
     pub inbox_item_id: Uuid,
     /// The item's `number`; `null` once the item is gone.
     pub inbox_item_number: Option<i64>,
+    /// Who wrote the item, as in `GET /inbox-items/{id}`; `null` once the item is gone.
+    pub author: Option<Author>,
     /// `running`, `waiting` (a flow at a `wait` step, or an action list that runs again after its AI provider gave no answer: `step_index` null, `results` empty, `resume_at` set), `sent`, `failed` or `skipped`. A flow's
     /// run is `sent` once every step went out, else it has the status of the send that ended it.
     pub status: String,

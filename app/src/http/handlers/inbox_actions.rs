@@ -3,7 +3,7 @@
 //! logged. Members like, repost, follow and mute; owners and admins block, hide, delete a reply
 //! and report.
 use crate::database::FromQueryResult;
-use crate::database::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
+use crate::database::{action_lock, ConnectionTrait, DbBackend, Statement};
 use crate::http::extract::State;
 use axum::{
     http::StatusCode,
@@ -162,22 +162,9 @@ pub async fn act(
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     // One attempt at a time per item and action, so a double click cannot like twice or file a
-    // report twice: the lock lives in this transaction, held across the call and its log.
-    let guard = async {
-        let txn = app.db.begin().await?;
-        let stmt = Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 2)) AS ok",
-            [format!("{}:{}", item.id, input.action.as_str()).into()],
-        );
-        let ok: bool = match txn.query_one_raw(stmt).await? {
-            Some(r) => r.try_get("", "ok")?,
-            None => false,
-        };
-        Ok::<_, crate::database::DbErr>(ok.then_some(txn))
-    };
-    let guard = match guard.await {
-        Ok(Some(txn)) => txn,
+    // report twice: held across the call and its log, without a database connection.
+    let lock = match action_lock::take(&app.db, item.id, Some(input.action.as_str())).await {
+        Ok(Some(lock)) => lock,
         Ok(None) => return reply(StatusCode::CONFLICT, "action_in_progress"),
         Err(e) => return internal(e, "inbox action lock"),
     };
@@ -190,7 +177,10 @@ pub async fn act(
             [item.id.into(), input.account.to_string().into()],
         );
         match app.db.query_one_raw(stmt).await {
-            Ok(Some(_)) => return reply(StatusCode::CONFLICT, "already_reported"),
+            Ok(Some(_)) => {
+                lock.release().await;
+                return reply(StatusCode::CONFLICT, "already_reported");
+            }
             Ok(None) => {}
             Err(e) => return internal(e, "inbox actions read"),
         }
@@ -227,7 +217,7 @@ pub async fn act(
         // The action happened (or not); the log is what failed.
         tracing::error!(error = %e, item = %item.id, "inbox action not logged");
     }
-    let _ = guard.commit().await;
+    lock.release().await;
     match outcome {
         Ok(remote_id) => Json(ActionDone {
             action: input.action,

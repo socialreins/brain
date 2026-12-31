@@ -3,6 +3,8 @@
 //! answer), a failure kept on the list without touching the post and tried again later, a
 //! renamed list, a playlist deleted on YouTube, a network without playlists, and a deleted list.
 //! Needs `DATABASE_URL` like the request tests.
+#[path = "support/cut.rs"]
+mod cut;
 #[path = "support/sql.rs"]
 mod sql;
 use std::sync::{
@@ -44,6 +46,8 @@ struct Mock {
     playlists: Mutex<Vec<(String, String, String, String)>>,
     /// Per playlist id, its video ids in order.
     items: Mutex<Vec<(String, Vec<String>)>>,
+    /// Reads of this path get half an answer.
+    cut: Mutex<Option<&'static str>>,
 }
 
 impl Mock {
@@ -83,6 +87,9 @@ async fn handler(State(m): State<Arc<Mock>>, method: Method, uri: Uri, body: Byt
         .lock()
         .unwrap()
         .push((method.to_string(), path.clone(), b.clone()));
+    if method == Method::GET && *m.cut.lock().unwrap() == Some(path.as_str()) {
+        return cut::cut();
+    }
     let mode = m.mode.load(Ordering::SeqCst);
     if mode == 1 {
         return refused(StatusCode::FORBIDDEN, "quotaExceeded");
@@ -843,4 +850,50 @@ async fn an_add_refused_as_not_found_keeps_a_playlist_youtube_still_has() {
     assert_eq!(e.mock.playlists.lock().unwrap().len(), 1);
     assert_eq!(e.mock.videos("PL1"), ["vidA"]);
     assert_eq!(e.playlist().await["status"], "created");
+}
+
+/// Half an answer is not "none": it makes no second playlist or item, and closes no playlist.
+#[tokio::test]
+#[serial]
+async fn a_read_that_breaks_off_makes_nothing_twice_and_closes_nothing() {
+    let e = env().await;
+    let cut = |path| *e.mock.cut.lock().unwrap() = path;
+    e.post(Some("vidA")).await;
+    // Made, but the answer was lost; the look for it breaks off.
+    e.mock.mode.store(2, Ordering::SeqCst);
+    e.tick().await;
+    e.mock.mode.store(3, Ordering::SeqCst);
+    cut(Some("/youtube/v3/playlists"));
+    e.later().await;
+    e.tick().await;
+    assert_eq!(e.mock.playlists.lock().unwrap().len(), 1);
+    // The same for the video in it.
+    cut(None);
+    e.later().await;
+    e.tick().await;
+    e.mock.mode.store(0, Ordering::SeqCst);
+    cut(Some("/youtube/v3/playlistItems"));
+    e.later().await;
+    e.tick().await;
+    assert_eq!(e.mock.videos("PL1"), ["vidA"]);
+    cut(None);
+    e.later().await;
+    e.tick().await;
+    assert_eq!(e.playlist().await["status"], "created");
+    // "Playlist not found" for a new video, and the check of the playlist breaks off.
+    e.post(Some("vidB")).await;
+    e.sql("UPDATE list_playlists SET made_at = now() - interval '1 hour'")
+        .await;
+    e.mock.mode.store(6, Ordering::SeqCst);
+    cut(Some("/youtube/v3/playlists"));
+    e.tick().await;
+    let p = e.playlist().await;
+    assert_eq!(p["status"], "failed");
+    assert_ne!(p["error"], playlists::GONE);
+    e.mock.mode.store(0, Ordering::SeqCst);
+    cut(None);
+    e.later().await;
+    e.tick().await;
+    assert_eq!(e.mock.videos("PL1"), ["vidA", "vidB"]);
+    assert_eq!(e.mock.playlists.lock().unwrap().len(), 1);
 }

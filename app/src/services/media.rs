@@ -29,7 +29,7 @@ use crate::services::webhooks::public_url;
 /// The largest video brain stores, whatever the platform, unless `MEDIA_MAX_BYTES` lowers it
 /// (`Media::max_bytes`): 1 GiB.
 pub const MAX_BYTES: usize = socialreins_core::post::MAX_VIDEO_BYTES as usize;
-/// The largest file that is not a video (an image, a PDF): it is read whole to convert or
+/// The largest file that is not a video (an image, a PDF): an image is read whole to convert or
 /// upload it, so it keeps the cap every file had before videos were streamed.
 pub const MAX_STILL_BYTES: usize = socialreins_core::post::MAX_MEDIA_BYTES as usize;
 /// Writes, reads and deletes one small file in `store`, so a bucket's address and keys are
@@ -102,6 +102,23 @@ static PROXY_IMAGES_SERVED: std::sync::atomic::AtomicU64 = std::sync::atomic::At
 /// Image conversions (`to_jpeg`, `fit`) running at once in the process, so the decode and resize
 /// buffers of many posts (up to a few hundred MB each) queue instead of piling up.
 static CONVERTING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+/// The sizes of the small copies brain makes of an uploaded picture for the web's thumbnails, the
+/// largest first, so each is made from the one before. A copy of size `w` covers a square of `w`
+/// pixels, unless its picture is more than twice as long as it is wide (`smalls`). A fixed list, so
+/// nobody can have brain compute or keep any other.
+pub const SMALL: [u32; 3] = [1200, 480, 160];
+/// The largest file a small copy is made of. The decoder holds the file twice next to the pixels,
+/// and anyone with a link may ask for a copy.
+const SMALL_MAX_FILE: u64 = 40 * 1024 * 1024;
+/// The largest colour profile a small copy carries. A picture with a larger one gets no copy, as
+/// its colours would be wrong without it.
+const SMALL_MAX_ICC: usize = 16 * 1024;
+/// Longest a request waits for a copy being made before it gets the file itself. The copy is
+/// finished either way.
+const SMALL_WAIT: Duration = Duration::from_secs(20);
+/// Only one picture's small copies are made at a time, on top of `CONVERTING`, so viewers never
+/// take both of the turns a post being published needs.
+static SMALLING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 /// One turn per post group and media URL (`Media::ingest`): posts of a group publish at once,
 /// and the first to take the turn downloads a video the others then copy in the store.
 // shortcut: turns are per process, so two brain instances may each download a group's video;
@@ -301,9 +318,9 @@ pub struct Stored {
     pub remote: Option<Arc<RemoteFile>>,
 }
 
-/// A file's bytes for a publisher: held in memory (an image, a cover, a PDF, each at most
-/// `MAX_STILL_BYTES`), or left in the store and read a range at a time (a video, and any file a
-/// platform fetches by its link), so a video is never held whole however large it is.
+/// A file's bytes for a publisher: held in memory (an image, a cover, each at most
+/// `MAX_STILL_BYTES`), or left in the store and read a piece at a time (a video, a PDF, and any
+/// file a platform fetches by its link), so a video is never held whole however large it is.
 #[derive(Clone)]
 pub enum Blob {
     Held(bytes::Bytes),
@@ -396,6 +413,17 @@ impl Blob {
                 .map_err(|e| Self::remote_failed(file.file.provider, e)),
         }
     }
+}
+
+/// The size a `w` parameter asks for: exactly one of `SMALL`, anything else is as if it was not sent.
+pub fn small_size(w: Option<&str>) -> Option<u32> {
+    let w = w?;
+    SMALL.into_iter().find(|size| size.to_string() == w)
+}
+
+/// Where the small copy of size `w` of the upload at `key` is stored: beside it.
+fn small_key(key: &str, w: u32) -> String {
+    format!("{key}.w{w}")
 }
 
 impl Media {
@@ -762,7 +790,7 @@ impl Media {
             txn.commit().await?;
             if let Some(row) = deleted {
                 let key: String = row.try_get("", "storage_key")?;
-                self.delete(&key).await;
+                self.delete_upload(&key).await;
                 gone += 1;
             }
         }
@@ -770,7 +798,8 @@ impl Media {
     }
 
     /// Deletes stored uploads at least `older` old that have no row: a file stored by a request
-    /// that died before its row went, or whose delete failed. Returns how many went.
+    /// that died before its row went, or whose delete failed, or whose team was deleted. A small
+    /// copy goes with its upload's row. Returns how many went.
     pub async fn release_orphans(
         &self,
         db: &DatabaseConnection,
@@ -791,12 +820,23 @@ impl Media {
             }
         }
         let mut gone = 0;
+        // Asked once for an upload and its copies.
+        let mut wanted: HashMap<String, bool> = HashMap::new();
         for key in old {
-            let stmt = sql(
-                "SELECT 1 AS ok FROM media_uploads WHERE storage_key = $1",
-                vec![key.clone().into()],
-            );
-            if db.query_one_raw(stmt).await?.is_none() && self.delete(&key).await {
+            let upload = key.split('.').next().unwrap_or(&key);
+            let kept = match wanted.get(upload) {
+                Some(kept) => *kept,
+                None => {
+                    let stmt = sql(
+                        "SELECT 1 AS ok FROM media_uploads WHERE storage_key = $1",
+                        vec![upload.into()],
+                    );
+                    let kept = db.query_one_raw(stmt).await?.is_some();
+                    wanted.insert(upload.to_owned(), kept);
+                    kept
+                }
+            };
+            if !kept && self.delete(&key).await {
                 gone += 1;
             }
         }
@@ -1145,11 +1185,31 @@ impl Media {
     /// cookie or auth header, since the request carries only what this method sets. The answer must
     /// be an `image/*` by its header and its first bytes, at most `PROXY_BYTES`, within
     /// `PROXY_TIMEOUT`. Nothing is stored: the bytes go straight back to the caller. A picture
-    /// brain keeps itself (`pictures.rs`) is read from the store instead.
-    pub async fn public_image(&self, url: &str) -> Result<Image, ImageFail> {
-        let image = match self.kept_picture(url).await {
-            Some(kept) => kept,
-            None => self.image(url).await?,
+    /// brain keeps itself (`pictures.rs`) is read from the store instead, and so is the small copy
+    /// of an upload when the caller asks for size `w`. An upload over `PROXY_BYTES` asked for
+    /// whole is served as its largest copy.
+    pub async fn public_image(
+        &self,
+        db: &DatabaseConnection,
+        url: &str,
+        w: Option<u32>,
+    ) -> Result<Image, ImageFail> {
+        let small = match w {
+            Some(w) => self.small_of(db, url, w).await,
+            None => None,
+        };
+        let image = match small {
+            Some(small) => small,
+            None => match self.kept_picture(url).await {
+                Some(kept) => kept,
+                None => match self.image(url).await {
+                    Err(ImageFail::TooLarge) if w.is_none() => self
+                        .small_of(db, url, SMALL[0])
+                        .await
+                        .ok_or(ImageFail::TooLarge)?,
+                    got => got?,
+                },
+            },
         };
         let served = image.bytes.len() as u64;
         let total =
@@ -1563,10 +1623,111 @@ impl Media {
         tokio::task::spawn_blocking(work).await.ok().flatten()
     }
 
+    /// The small copy of size `w` of the upload `url` names, while the upload has its row: whoever
+    /// could not get the file cannot get its copy.
+    async fn small_of(&self, db: &DatabaseConnection, url: &str, w: u32) -> Option<Image> {
+        let key = self.upload_key(url)?;
+        let stmt = sql(
+            "SELECT content_type FROM media_uploads WHERE storage_key = $1 AND NOT pending",
+            vec![key.clone().into()],
+        );
+        let row = match db.query_one_raw(stmt).await {
+            Ok(row) => row?,
+            Err(e) => {
+                tracing::warn!(error = %e, "upload lookup failed");
+                return None;
+            }
+        };
+        let content_type: String = row.try_get("", "content_type").ok()?;
+        Some(Image {
+            content_type: "image/jpeg".into(),
+            bytes: self.small(&key, &content_type, w).await?,
+        })
+    }
+
+    /// The small copy of size `w`, a JPEG, of the upload at `key`, whose row the caller has just
+    /// read. Made on first view, with the other sizes (one decode an upload, ever), and kept
+    /// beside the upload. `None` when the file itself is to be shown: it is no still picture, no
+    /// copy of it would do (`smalls`; an empty copy says so, so it is not tried again), or the
+    /// copy is not ready within `SMALL_WAIT`.
+    pub async fn small(&self, key: &str, content_type: &str, w: u32) -> Option<bytes::Bytes> {
+        if !matches!(content_type, "image/jpeg" | "image/png" | "image/webp") {
+            return None;
+        }
+        let copy = match self.read(&small_key(key, w)).await {
+            Ok(copy) => copy.into(),
+            Err(object_store::Error::NotFound { .. }) => {
+                // On its own, so a viewer who leaves does not waste the work.
+                let (media, key) = (self.clone(), key.to_owned());
+                let made = crate::http::task::spawn(async move { media.make_small(&key, w).await });
+                tokio::time::timeout(SMALL_WAIT, made).await.ok()?.ok()??
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "small copy read failed");
+                return None;
+            }
+        };
+        (!copy.is_empty()).then_some(copy)
+    }
+
+    /// Makes and stores every small copy of the upload at `key`, and returns the one of size `w`
+    /// (empty when there is none to show). Requests for one picture take turns, so the first
+    /// makes the copies and the others read them.
+    async fn make_small(&self, key: &str, w: u32) -> Option<bytes::Bytes> {
+        let _mine = turn_of(Uuid::nil(), key).lock_owned().await;
+        if let Ok(copy) = self.read(&small_key(key, w)).await {
+            return Some(copy.into());
+        }
+        let _one = SMALLING.acquire().await.ok()?;
+        let turn = CONVERTING.acquire().await.ok()?;
+        // Read once it is this picture's turn, so the ones that wait hold nothing.
+        let unread = |e: object_store::Error| {
+            tracing::warn!(error = %e, "upload not read for its small copies");
+        };
+        let path = Path::from(key);
+        let file = self.store.get(&path).await.map_err(unread).ok()?;
+        let copies = if file.meta.size > SMALL_MAX_FILE {
+            Default::default()
+        } else {
+            let bytes = file.bytes().await.map_err(unread).ok()?;
+            let work = move || {
+                let _turn = turn;
+                smalls(bytes)
+            };
+            // A decoder that panics leaves no copies, which is kept like any other refusal.
+            tokio::task::spawn_blocking(work).await.unwrap_or_default()
+        };
+        let mut asked = None;
+        for (size, copy) in SMALL.into_iter().zip(copies) {
+            let copy = bytes::Bytes::from(copy.unwrap_or_default());
+            let to = Path::from(small_key(key, size));
+            if let Err(e) = self.store.put(&to, copy.clone().into()).await {
+                tracing::warn!(error = %e, "small copy not stored");
+            }
+            if size == w {
+                asked = Some(copy);
+            }
+        }
+        // Deleted meanwhile: its copies were not there to go with it (`delete_upload`).
+        if let Err(object_store::Error::NotFound { .. }) = self.store.head(&path).await {
+            self.delete_upload(key).await;
+            return None;
+        }
+        asked
+    }
+
     /// The bytes of a stored file.
     pub async fn read(&self, key: &str) -> Result<Vec<u8>, object_store::Error> {
         let got = self.store.get(&Path::from(key)).await?;
         Ok(got.bytes().await?.to_vec())
+    }
+
+    /// Deletes a stored upload, then its small copies (that order: see `make_small`). What does not
+    /// go is an orphan for `release_orphans`.
+    async fn delete_upload(&self, key: &str) {
+        self.delete(key).await;
+        let copies = SMALL.map(|w| small_key(key, w));
+        futures_util::future::join_all(copies.iter().map(|copy| self.delete(copy))).await;
     }
 
     /// Deletes a stored file; true when it is gone. Errors are logged, never returned.
@@ -2020,6 +2181,13 @@ pub fn animated(bytes: &[u8]) -> bool {
 /// when that is an RGB one (a grey or CMYK profile would not match the RGB pixels). `None` when
 /// it does not decode or is over `MAX_PIXELS`.
 fn decode_rgb(bytes: &[u8]) -> Option<(image::RgbImage, Option<Vec<u8>>)> {
+    decode(bytes, false)
+}
+
+/// `decode_rgb`; with `plain`, `None` too for a picture that is not the same as a plain JPEG:
+/// one with any transparency, with four inks (CMYK), or with 16 bits a colour, which takes twice
+/// the memory.
+fn decode(bytes: &[u8], plain: bool) -> Option<(image::RgbImage, Option<Vec<u8>>)> {
     use image::ImageDecoder;
     let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
@@ -2028,6 +2196,10 @@ fn decode_rgb(bytes: &[u8]) -> Option<(image::RgbImage, Option<Vec<u8>>)> {
         .ok()?;
     let (w, h) = decoder.dimensions();
     if u64::from(w) * u64::from(h) > MAX_PIXELS {
+        return None;
+    }
+    let deep = |c: image::ColorType| c.bytes_per_pixel() / c.channel_count() > 1;
+    if plain && (deep(decoder.color_type()) || jpeg_inks(bytes) == Some(4)) {
         return None;
     }
     let orientation = decoder
@@ -2044,6 +2216,9 @@ fn decode_rgb(bytes: &[u8]) -> Option<(image::RgbImage, Option<Vec<u8>>)> {
         let pixels = raw.len() / 4;
         for i in 0..pixels {
             let a = u16::from(raw[i * 4 + 3]);
+            if plain && a < 255 {
+                return None;
+            }
             for c in 0..3 {
                 raw[i * 3 + c] = ((u16::from(raw[i * 4 + c]) * a + 255 * (255 - a)) / 255) as u8;
             }
@@ -2055,6 +2230,59 @@ fn decode_rgb(bytes: &[u8]) -> Option<(image::RgbImage, Option<Vec<u8>>)> {
         decoded.into_rgb8()
     };
     Some((rgb, icc))
+}
+
+/// How many colours a pixel of a JPEG has, from its frame header: 1 is grey, 3 colour, 4 CMYK,
+/// which the decoder only hands out as RGB. `None` for any other file.
+fn jpeg_inks(bytes: &[u8]) -> Option<u8> {
+    let mut at = bytes.starts_with(&[0xFF, 0xD8]).then_some(2usize)?;
+    loop {
+        // A segment: 0xFF (any number of them), its marker, its length with the two length bytes.
+        if *bytes.get(at)? != 0xFF {
+            return None;
+        }
+        let marker = *bytes.get(at + 1)?;
+        match marker {
+            0xFF => at += 1,
+            // A frame header: length, precision, height, width, then the number of components.
+            0xC0..=0xCF if !matches!(marker, 0xC4 | 0xC8 | 0xCC) => {
+                return bytes.get(at + 9).copied()
+            }
+            _ => {
+                let len = u16::from_be_bytes([*bytes.get(at + 2)?, *bytes.get(at + 3)?]);
+                at += 2 + usize::from(len.max(2));
+            }
+        }
+    }
+}
+
+/// The small copies (`SMALL`, in its order) of a still picture as JPEGs, upright, their colour
+/// profile kept. Never enlarged: a picture smaller than a size keeps its own. A copy that is not
+/// at most half the file is none, since the file will do. None at all for a picture a plain JPEG
+/// would change (`decode`), an animated one, one over `MAX_PIXELS` or one that does not decode.
+fn smalls(bytes: bytes::Bytes) -> [Option<Vec<u8>>; SMALL.len()] {
+    let most = bytes.len() / 2;
+    if animated(&bytes) {
+        return Default::default();
+    }
+    let Some((mut rgb, icc)) = decode(&bytes, true) else {
+        return Default::default();
+    };
+    drop(bytes);
+    if icc.as_ref().is_some_and(|p| p.len() > SMALL_MAX_ICC) {
+        return Default::default();
+    }
+    SMALL.map(|size| {
+        let (w, h) = rgb.dimensions();
+        let (short, long) = (f64::from(w.min(h)), f64::from(w.max(h)));
+        let size = f64::from(size);
+        let scale = (size / short).min(2.0 * size / long);
+        if scale < 1.0 {
+            let to = |v: u32| ((f64::from(v) * scale).round() as u32).max(1);
+            rgb = resized(&rgb, to(w), to(h))?;
+        }
+        encode_jpeg(&rgb, FIT_SCALED_QUALITY, icc.as_deref()).filter(|copy| copy.len() <= most)
+    })
 }
 
 fn encode_jpeg(rgb: &image::RgbImage, quality: u8, icc: Option<&[u8]>) -> Option<Vec<u8>> {
@@ -2430,6 +2658,116 @@ mod tests {
                 image::codecs::jpeg::JpegDecoder::new(std::io::Cursor::new(&out[..])).unwrap();
             assert_eq!(d.icc_profile().unwrap(), None);
         }
+    }
+
+    /// The sides of each copy `smalls` makes, none where it makes none.
+    fn small_sides(bytes: Vec<u8>) -> [Option<(u32, u32)>; 3] {
+        smalls(bytes.into()).map(|copy| {
+            let copy = image::load_from_memory(&copy?).unwrap();
+            Some((copy.width(), copy.height()))
+        })
+    }
+
+    /// A PNG of faint noise: large as a PNG, small as a JPEG.
+    fn grainy_png(w: u32, h: u32) -> Vec<u8> {
+        let noise = image::load_from_memory(&noise_png(w, h, false)).unwrap();
+        let mut faint = noise.into_rgb8();
+        faint.iter_mut().for_each(|v| *v = 100 + *v / 32);
+        let mut bytes = Vec::new();
+        let to = &mut std::io::Cursor::new(&mut bytes);
+        faint.write_to(to, image::ImageFormat::Png).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn small_copies_cover_their_size_and_are_never_enlarged() {
+        assert_eq!(small_size(Some("480")), Some(480));
+        for other in [None, Some("481"), Some("0480"), Some("+480"), Some("")] {
+            assert_eq!(small_size(other), None, "{other:?}");
+        }
+        // The shorter side is the size asked for, so a square of it is covered.
+        assert_eq!(
+            small_sides(grainy_png(2000, 1500)),
+            [Some((1600, 1200)), Some((640, 480)), Some((213, 160))]
+        );
+        // Up to twice as long as the size: a very wide picture does not stay huge.
+        assert_eq!(
+            small_sides(grainy_png(3000, 300)),
+            [Some((2400, 240)), Some((960, 96)), Some((320, 32))]
+        );
+        // Smaller than the size: as it is when a JPEG saves half the file, else no copy.
+        assert_eq!(
+            small_sides(grainy_png(700, 700)),
+            [Some((700, 700)), Some((480, 480)), Some((160, 160))]
+        );
+        let light = to_jpeg(&noise_png(150, 150, false)).unwrap();
+        assert_eq!(small_sides(light), [None; 3]);
+    }
+
+    #[test]
+    fn a_small_copy_is_upright_in_its_own_colours_or_there_is_none() {
+        use image::{ImageDecoder, ImageEncoder};
+        // Stored sideways, with an RGB profile of `icc` bytes.
+        let turned = |icc: usize| {
+            let mut profile = vec![0u8; icc];
+            profile[16..20].copy_from_slice(b"RGB ");
+            let pixels = noise_png(1200, 900, false);
+            let pixels = image::load_from_memory(&pixels).unwrap().into_rgb8();
+            let mut bytes = Vec::new();
+            let mut e = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 95);
+            e.set_exif_metadata(EXIF_TURNED.to_vec()).unwrap();
+            e.set_icc_profile(profile.clone()).unwrap();
+            e.write_image(&pixels, 1200, 900, image::ExtendedColorType::Rgb8)
+                .unwrap();
+            (bytes, profile)
+        };
+        let (bytes, profile) = turned(500);
+        assert_eq!(jpeg_inks(&bytes), Some(3));
+        let [_, copy, _] = smalls(bytes.clone().into());
+        let copy = copy.unwrap();
+        let mut d = image::codecs::jpeg::JpegDecoder::new(std::io::Cursor::new(&copy[..])).unwrap();
+        assert_eq!(d.dimensions(), (480, 640));
+        assert_eq!(d.icc_profile().unwrap(), Some(profile));
+        assert_eq!(d.exif_metadata().unwrap(), None);
+        // A huge profile is neither carried nor dropped.
+        assert_eq!(small_sides(turned(SMALL_MAX_ICC + 1).0), [None; 3]);
+
+        // Four inks: the same file with a frame header that says so.
+        let mut cmyk = bytes;
+        let frame = cmyk.windows(2).position(|w| w == [0xFF, 0xC0]).unwrap();
+        cmyk[frame + 9] = 4;
+        assert_eq!(jpeg_inks(&cmyk), Some(4));
+        assert_eq!(small_sides(cmyk), [None; 3]);
+        assert_eq!(jpeg_inks(&noise_png(8, 8, false)), None);
+        assert_eq!(jpeg_inks(b"\xFF\xD8\xFF\xE0\0"), None);
+
+        // Transparency, and 16 bits a colour, which take twice the memory to decode.
+        assert_eq!(small_sides(noise_png(900, 900, true)), [None; 3]);
+        let deep = image::ImageBuffer::from_fn(900, 900, |x, y| {
+            image::Rgb([(x * 71) as u16, (y * 67) as u16, (x * y) as u16])
+        });
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgb16(deep)
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        assert!(to_jpeg(&bytes).is_some());
+        assert_eq!(small_sides(bytes), [None; 3]);
+        // Too many pixels, and no picture at all.
+        let mut huge = Vec::new();
+        image::GrayImage::new(5_001, 5_000)
+            .write_to(
+                &mut std::io::Cursor::new(&mut huge),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        assert_eq!(small_sides(huge), [None; 3]);
+        assert_eq!(
+            small_sides(b"\x89PNG\r\n\x1a\n not really".to_vec()),
+            [None; 3]
+        );
     }
 
     #[test]
@@ -3269,5 +3607,61 @@ mod tests {
                 "{url}"
             );
         }
+    }
+
+    /// A conversion's buffers must go back to the system whichever thread it ran on. Left to
+    /// itself, glibc keeps tens of MB for every thread that has held one, and pictures converted
+    /// one after another on the blocking pool run a small container out of memory: the setting in
+    /// the Dockerfile stops that, and this runs with the same one.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn the_images_setting_gives_a_pictures_memory_back() {
+        const THREADS: usize = 16;
+        const NAME: &str = "MALLOC_MMAP_THRESHOLD_";
+        let image = include_str!("../../../Dockerfile");
+        let (_, value) = image.split_once(&format!("{NAME}=")).unwrap();
+        let value = value.split_whitespace().next().unwrap();
+        if std::env::var(NAME).as_deref() != Ok(value) {
+            // glibc reads it when a process starts, so the check runs in one of its own.
+            let test = "services::media::tests::the_images_setting_gives_a_pictures_memory_back";
+            let ran = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test])
+                .env(NAME, value)
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&ran.stdout);
+            assert!(ran.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        let held = || {
+            let status = std::fs::read_to_string("/proc/self/status").unwrap();
+            let line = status.lines().find(|l| l.starts_with("VmRSS:")).unwrap();
+            let kb: usize = line.split_whitespace().nth(1).unwrap().parse().unwrap();
+            kb / 1024
+        };
+        let before = held();
+        let (turn, done) = (
+            std::sync::Mutex::new(()),
+            std::sync::Barrier::new(THREADS + 1),
+        );
+        std::thread::scope(|s| {
+            for _ in 0..THREADS {
+                s.spawn(|| {
+                    let one = turn.lock().unwrap();
+                    // The file, then the pixels, twice: what glibc learns from the first round it
+                    // applies to the second.
+                    for mb in [5, 24, 5, 24] {
+                        drop(std::hint::black_box(vec![1u8; mb * 1024 * 1024]));
+                    }
+                    drop(one);
+                    done.wait();
+                    done.wait();
+                });
+            }
+            done.wait();
+            let after = held();
+            done.wait();
+            assert!(after < before + 50, "{before} MB before, {after} MB after");
+        });
     }
 }

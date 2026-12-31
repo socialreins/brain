@@ -27,7 +27,8 @@ use uuid::Uuid;
 pub const WEB: &str = "http://localhost:3000";
 
 /// What the mock does with a POST: 0 takes it, 1 answers Meta's rate limit (613), 2 answers a
-/// policy refusal (200), 3 answers "This person isn't available right now" (551).
+/// policy refusal (200), 3 answers "This person isn't available right now" (551), 4 answers a
+/// server error, after which nobody knows whether it was taken.
 #[derive(Default)]
 pub struct Mock {
     pub mode: AtomicU8,
@@ -112,6 +113,7 @@ async fn handler(State(m): State<Arc<Mock>>, method: Method, uri: Uri, body: Byt
         1 => refused(613),
         2 => refused(200),
         3 => refused(551),
+        4 => StatusCode::BAD_GATEWAY.into_response(),
         _ => {
             Json(json!({"id": "9_9", "message_id": "mid.1", "recipient_id": "777"})).into_response()
         }

@@ -3,7 +3,11 @@
 //! stores new items (Meta posts into the same table from its webhook, `meta_inbox`). New items then run
 //! the team's automations (`automations::run` picks the trigger from the item's kind). Replies, by people or automations, go out through `send`, at most
 //! once: nothing here retries a send.
-use std::{sync::LazyLock, time::Instant};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{LazyLock, Mutex, PoisonError},
+    time::Instant,
+};
 
 use crate::database::{
     ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, TransactionTrait, Value,
@@ -329,7 +333,8 @@ pub(crate) fn secret(app: &AppState, account: &SocialAccount) -> Option<String> 
 /// One ingest tick: rounds of the Bluesky accounts that are due (not paused, not read in the last
 /// `READ_EVERY_SECONDS`), oldest read first, until none is due or `TICK_BUDGET` is spent. A round
 /// claims its accounts by stamping `inbox_read_at`, so a second instance skips them and a crash
-/// costs one interval, then reads them 16 at a time and runs the automations on what was new.
+/// costs one interval, then reads them 16 at a time. The automations on what was new run beside
+/// the rounds (`hand_on`), so an account with many answers to send holds up nobody's read.
 pub async fn tick(app: &AppState) -> Result<(), DbErr> {
     app.within(tick_in_scope(app)).await
 }
@@ -378,7 +383,7 @@ async fn round(app: &AppState) -> Result<usize, DbErr> {
             crate::http::task::spawn(async move {
                 let id = a.id;
                 match store_new(&app, a).await {
-                    Ok(Some((account, fresh))) => run_fresh(&app, &account, &fresh).await,
+                    Ok(Some((account, fresh))) => hand_on(&app, account, fresh),
                     Ok(None) => {}
                     Err(e) => tracing::error!(error = %e, account = %id, "inbox ingest failed"),
                 }
@@ -389,6 +394,53 @@ async fn round(app: &AppState) -> Result<usize, DbErr> {
         let _ = read.await;
     }
     Ok(ids.len())
+}
+
+/// What one read of an account found, for its automations.
+type Batch = (SocialAccount, Vec<InboxItem>);
+
+/// The batches that wait behind the one at work, for each account that has work: they run one
+/// after another, in the order they were read. Memory only: after a restart the sweep of
+/// `automations` takes the items nobody finished.
+static BATCHES: LazyLock<Mutex<HashMap<Uuid, VecDeque<Batch>>>> = LazyLock::new(Mutex::default);
+/// Accounts whose automations run at once, as many as when a round waited for its chunk.
+static ANSWERING: Semaphore = Semaphore::const_new(READ_CHUNK as usize);
+
+/// Runs the automations over `fresh` in the background, after what the account still has to do.
+fn hand_on(app: &AppState, account: SocialAccount, fresh: Vec<InboxItem>) {
+    if fresh.is_empty() {
+        return;
+    }
+    let id = account.id;
+    let batch = (account, fresh);
+    {
+        let mut batches = BATCHES.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(waiting) = batches.get_mut(&id) {
+            waiting.push_back(batch);
+            return;
+        }
+        batches.insert(id, VecDeque::from([batch]));
+    }
+    let app = app.clone();
+    crate::http::task::spawn(async move {
+        while let Some((account, fresh)) = next_batch(id) {
+            let _place = ANSWERING.acquire().await;
+            let app = app.clone();
+            // Its own task: a panic costs this batch, not the ones behind it.
+            let run = async move { run_fresh(&app, &account, &fresh).await };
+            let _ = crate::http::task::spawn(run).await;
+        }
+    });
+}
+
+/// The account's next batch; its row goes with the last one, so the next read starts anew.
+fn next_batch(id: Uuid) -> Option<Batch> {
+    let mut batches = BATCHES.lock().unwrap_or_else(PoisonError::into_inner);
+    let next = batches.get_mut(&id)?.pop_front();
+    if next.is_none() {
+        batches.remove(&id);
+    }
+    next
 }
 
 /// Automations over one account's new items, oldest first. An item whose run fails keeps no

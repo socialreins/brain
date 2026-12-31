@@ -190,7 +190,7 @@ pub async fn test(_: FromWeb, State(app): State<AppState>, t: InTeam) -> Respons
         .send(&url, &secret, "ping", id, body.to_string())
         .await;
     let (status, error) = match sent {
-        Ok(code) => (Some(code), None),
+        Ok(reply) => (Some(reply.status), None),
         Err(code) => (None, Some(code.to_owned())),
     };
     Json(PingReply { status, error }).into_response()

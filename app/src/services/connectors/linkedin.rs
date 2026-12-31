@@ -10,7 +10,10 @@ use serde_json::{json, Value};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::bluesky::PostError;
-use crate::services::provider_apps::{Creds, Tick};
+use crate::services::{
+    media::Blob,
+    provider_apps::{Creds, Tick},
+};
 
 const AUTH_URL: &str = "https://www.linkedin.com/oauth/v2/authorization";
 const OAUTH_URL: &str = "https://www.linkedin.com/oauth/v2/accessToken";
@@ -626,7 +629,7 @@ impl LinkedIn {
         }
         let content = if pdfs == 1 {
             let id = self
-                .upload_document(&author, token, media[0].bytes.held()?)
+                .upload_document(&author, token, media[0].bytes)
                 .await
                 .map_err(super::before_post)?;
             Some(json!({"media": {"id": id, "title": document_title(text)}}))
@@ -639,11 +642,15 @@ impl LinkedIn {
         } else if media.is_empty() {
             None
         } else {
-            let mut ids = Vec::new();
+            let mut uploads = Vec::new();
             for m in media {
-                let id = self.upload_image(&author, token, m).await;
-                ids.push(id.map_err(super::before_post)?);
+                let author = &author;
+                uploads.push(async move {
+                    let id = self.upload_image(author, token, m).await;
+                    id.map_err(super::before_post)
+                });
             }
+            let ids = super::in_order(uploads).await?;
             let alt = |i: usize| media[i].alt;
             if let [one] = ids.as_slice() {
                 let mut item = json!({"id": one});
@@ -736,23 +743,29 @@ impl LinkedIn {
         linkedin || api
     }
 
-    /// PUTs `bytes` to a URL LinkedIn handed out (see `upload_allowed`); returns the answer's
-    /// `ETag`. The token goes along only to such a URL.
+    /// PUTs `bytes`, a stored file streamed as it is read, to a URL LinkedIn handed out (see
+    /// `upload_allowed`); returns the answer's `ETag`. The token goes along only to such a URL.
     async fn put(
         &self,
         url: &str,
         token: Option<&str>,
-        bytes: bytes::Bytes,
+        bytes: &Blob,
         content_type: &str,
     ) -> Result<String, PostError> {
         if !self.upload_allowed(url) {
             return Err(failed("Upload: LinkedIn sent an unexpected upload URL."));
         }
+        // Every upload comes before the post: a file the store cannot open posted nothing.
+        let body = bytes.body().await.map_err(|e| match e {
+            PostError::Failed(msg) => failed(super::unsent(msg, true)),
+            other => other,
+        })?;
         let mut req = self
             .client
             .put(url)
             .header("Content-Type", content_type)
-            .body(bytes);
+            .header("Content-Length", bytes.len())
+            .body(body);
         if let Some(t) = token {
             req = req.bearer_auth(t);
         }
@@ -776,7 +789,7 @@ impl LinkedIn {
         else {
             return Err(failed("Upload: LinkedIn sent no image upload URL."));
         };
-        self.put(url, Some(token), file.bytes.held()?, file.content_type)
+        self.put(url, Some(token), file.bytes, file.content_type)
             .await?;
         Ok(image.to_owned())
     }
@@ -787,7 +800,7 @@ impl LinkedIn {
         &self,
         owner: &str,
         token: &str,
-        bytes: &crate::services::media::Blob,
+        bytes: &Blob,
     ) -> Result<String, PostError> {
         let request = json!({"initializeUploadRequest": {
             "owner": owner, "fileSizeBytes": bytes.len(),
@@ -810,7 +823,7 @@ impl LinkedIn {
             let chunk = bytes.range(first..end).await?;
             // The docs upload video parts without the token.
             etags.push(
-                self.put(url, None, chunk, "application/octet-stream")
+                self.put(url, None, &Blob::Held(chunk), "application/octet-stream")
                     .await?,
             );
         }
@@ -833,7 +846,7 @@ impl LinkedIn {
         &self,
         owner: &str,
         token: &str,
-        bytes: bytes::Bytes,
+        bytes: &Blob,
     ) -> Result<String, PostError> {
         let request = json!({"initializeUploadRequest": {"owner": owner}});
         let value = self.initialize("documents", token, request).await?;
@@ -922,6 +935,15 @@ impl LinkedIn {
             .ok_or_else(|| failed("Comment: LinkedIn sent no comment id."))
     }
 
+    /// One read for the inbox: in `INBOX_READ_LIMIT`, and never half an answer.
+    async fn inbox_read(&self, path: &str, token: &str, step: &str) -> Result<Value, PostError> {
+        let req = self.rest(Method::GET, path, token);
+        let (_, body) = self
+            .send(req.timeout(super::INBOX_READ_LIMIT), step)
+            .await?;
+        super::whole(body, step)
+    }
+
     /// The comments on a post, or the replies to a comment (`GET /rest/socialActions/{post or
     /// comment}/comments`), as LinkedIn lists them; one page, never retried. A post's list holds
     /// its own comments, and `replies` says which have more under them. For a Page's post this needs
@@ -932,9 +954,7 @@ impl LinkedIn {
         let Some(path) = urn_segment(post).map(|e| format!("socialActions/{e}/comments")) else {
             return Err(failed("This is not a LinkedIn post id."));
         };
-        let (_, body) = self
-            .send(self.rest(Method::GET, &path, token), "Comments")
-            .await?;
+        let body = self.inbox_read(&path, token, "Comments").await?;
         Ok(body["elements"]
             .as_array()
             .map(|a| a.iter().filter_map(comment_of).collect())
@@ -948,9 +968,7 @@ impl LinkedIn {
         let Some(path) = encoded(urn).map(|e| format!("posts/{e}")) else {
             return Err(failed("This is not a LinkedIn post id."));
         };
-        let (_, body) = self
-            .send(self.rest(Method::GET, &path, token), "Lookup")
-            .await?;
+        let body = self.inbox_read(&path, token, "Lookup").await?;
         Ok(body["commentary"].as_str().unwrap_or_default().to_owned())
     }
 
@@ -975,7 +993,7 @@ impl LinkedIn {
         let (_, body) = self
             .send(self.rest(Method::GET, &path, token), "Statistics")
             .await?;
-        Ok(body["elements"][0]["count"].as_i64())
+        Ok(super::whole(body, "Statistics")?["elements"][0]["count"].as_i64())
     }
 
     /// The lifetime numbers of the posts `urns` of the Page `organization`, by URN
@@ -1096,6 +1114,86 @@ impl LinkedIn {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use axum::{extract::Path, http::HeaderMap, routing, Json, Router};
+    use object_store::ObjectStoreExt;
+    use serde_json::{json, Value};
+
+    /// A PDF left in the store goes up as it is read: the same request as when it was held whole.
+    /// One that is gone from the store posts nothing and says so, so the target is tried again.
+    #[tokio::test]
+    async fn a_stored_pdf_goes_up_with_its_length_and_a_missing_one_posts_nothing() {
+        type Seen = Arc<Mutex<Vec<(HeaderMap, bytes::Bytes)>>>;
+        let (puts, posts) = (Seen::default(), Arc::new(Mutex::new(0)));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let plan =
+            json!({"value": {"uploadUrl": format!("{base}/up"), "document": "urn:li:document:1"}});
+        let (seen, made) = (puts.clone(), posts.clone());
+        let app = Router::new()
+            .route("/rest/documents", routing::post(|| async { Json(plan) }))
+            .route(
+                "/rest/documents/{urn}",
+                routing::get(|_: Path<String>| async { Json(json!({"status": "AVAILABLE"})) }),
+            )
+            .route(
+                "/up",
+                routing::put(move |h: HeaderMap, body: bytes::Bytes| async move {
+                    seen.lock().unwrap().push((h, body));
+                }),
+            )
+            .route(
+                "/rest/posts",
+                routing::post(move |_: Json<Value>| async move {
+                    *made.lock().unwrap() += 1;
+                    [("x-restli-id", "urn:li:share:1")]
+                }),
+            );
+        crate::http::task::spawn(async move { axum::serve(listener, app).await });
+        let mut linkedin = super::LinkedIn::new(None).unwrap();
+        linkedin.api_url = base;
+
+        // Larger than one read of the store.
+        let file: Vec<u8> = (0..300_000u32).map(|i| i as u8).collect();
+        let store = Arc::new(object_store::memory::InMemory::new());
+        let path = object_store::path::Path::from("doc");
+        store.put(&path, file.clone().into()).await.unwrap();
+        let stored = |key: &str| crate::services::media::Blob::Stored {
+            store: store.clone(),
+            key: key.into(),
+            size: file.len() as u64,
+        };
+        let post = async |key: &str| {
+            let bytes = stored(key);
+            let pdf = super::File {
+                bytes: &bytes,
+                content_type: super::PDF_TYPE,
+                alt: "",
+            };
+            linkedin
+                .publish_post("urn:li:person:a", "tok", "Hi", &[pdf])
+                .await
+        };
+        assert_eq!(post("doc").await.ok().as_deref(), Some("urn:li:share:1"));
+        {
+            let seen = puts.lock().unwrap();
+            let [(headers, body)] = &seen[..] else {
+                panic!("{} uploads", seen.len());
+            };
+            assert!(body[..] == file[..], "the bytes changed on the way");
+            assert_eq!(headers["content-length"], "300000");
+            assert_eq!(headers.get("transfer-encoding"), None);
+            assert_eq!(headers["content-type"], "application/pdf");
+            assert_eq!(headers["authorization"], "Bearer tok");
+        }
+        let Err(super::PostError::Failed(why)) = post("gone").await else {
+            panic!("a missing file must fail the post");
+        };
+        assert!(why.ends_with(crate::services::connectors::UNSENT), "{why}");
+        assert_eq!(*posts.lock().unwrap(), 1);
+    }
+
     #[test]
     fn a_page_actor_is_its_organization_and_a_profile_actor_is_the_person() {
         let org = "urn:li:organization:99";

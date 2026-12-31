@@ -547,13 +547,24 @@ impl X {
             token,
         );
         let answer = self.send(req, "Upload", false).await?;
-        self.processed(id, token, &answer["data"]["processing_info"])
+        // A video is the tweet's only file and is read from the store, so its wait needs no
+        // publish place (`connectors::idle`). A GIF or an image is held in memory for each
+        // target, and the places bound how many are.
+        let video = category == "tweet_video";
+        self.processed(id, token, &answer["data"]["processing_info"], video)
             .await?;
         Ok(id.to_owned())
     }
 
-    /// Waits until X has processed the media; no `processing_info` means it is ready.
-    async fn processed(&self, id: &str, token: &str, first: &Value) -> Result<(), PostError> {
+    /// Waits until X has processed the media; no `processing_info` means it is ready. The wait
+    /// for a `video` holds no publish place.
+    async fn processed(
+        &self,
+        id: &str,
+        token: &str,
+        first: &Value,
+        video: bool,
+    ) -> Result<(), PostError> {
         let mut info = first.clone();
         // X names each wait itself (at most `MAX_WAIT_SECS`), so a large video gets three more
         // checks for each one another platform gets.
@@ -569,7 +580,12 @@ impl X {
             }
             let asked = info["check_after_secs"].as_u64().unwrap_or(1);
             let wait = Duration::from_secs(asked.min(MAX_WAIT_SECS)).max(self.poll_every);
-            tokio::time::sleep(wait.min(Duration::from_secs(MAX_WAIT_SECS))).await;
+            let wait = wait.min(Duration::from_secs(MAX_WAIT_SECS));
+            if video {
+                super::idle(wait).await;
+            } else {
+                tokio::time::sleep(wait).await;
+            }
             let req = self
                 .api(Method::GET, "/2/media/upload", token)
                 .query(&[("command", "STATUS"), ("media_id", id)]);
@@ -594,7 +610,7 @@ impl X {
             ("ids", ids.join(",").as_str()),
             ("tweet.fields", "public_metrics"),
         ]);
-        let body = self.send(req, "Statistics", false).await?;
+        let body = super::whole(self.send(req, "Statistics", false).await?, "Statistics")?;
         Ok(body["data"]
             .as_array()
             .into_iter()

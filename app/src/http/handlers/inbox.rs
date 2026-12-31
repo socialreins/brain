@@ -7,7 +7,8 @@ use crate::http::extract::State;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::database::{
-    ConnectionTrait, DatabaseTransaction, DbBackend, DbErr, Statement, TransactionTrait, Value,
+    action_lock, ConnectionTrait, DatabaseTransaction, DbBackend, DbErr, Statement,
+    TransactionTrait, Value,
 };
 use axum::{
     extract::{rejection::QueryRejection, FromRequestParts, Query},
@@ -47,6 +48,7 @@ use crate::services::connectors::{
 use crate::services::inbox::{self, filter_sql, Filters, Via};
 use crate::services::meta_inbox;
 use crate::services::numbered::{self, InboxId, ItemId, ID_PARAM};
+use crate::services::team_turn::team_turn;
 use crate::services::youtube_inbox;
 use crate::{
     models::{
@@ -988,6 +990,7 @@ pub async fn create(
         let (id, name, filters) = (Uuid::now_v7(), c.name, serde_json::json!(c.filters));
         let account_ids = c.account_ids;
         let ids = account_ids.clone();
+        let _turn = team_turn(team).await?;
         let made = db::transaction(async |_| {
             // The team row lock keeps concurrent creates under the caps.
             db::query!("SELECT 1 FROM teams WHERE id = {team} FOR NO KEY UPDATE")
@@ -2504,26 +2507,20 @@ pub(crate) async fn reply_now(
             Err(e) => return send_error(&e),
         }
     };
-    // One reply per item at a time, so a double click cannot send twice: the lock lives in
-    // this transaction, held across the send.
-    let guard = async {
-        let txn = app.db.begin().await?;
-        let stmt = Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 1)) AS ok",
-            [item.id.to_string().into()],
-        );
-        let ok: bool = match txn.query_one_raw(stmt).await? {
-            Some(r) => r.try_get("", "ok")?,
-            None => false,
-        };
-        Ok::<_, DbErr>(ok.then_some(txn))
-    };
-    let guard = match guard.await {
-        Ok(Some(txn)) => txn,
+    // One reply per item at a time, so a double click cannot send twice: held across the send,
+    // without a database connection.
+    let lock = match action_lock::take_reply(&app.db, item.id).await {
+        Ok(Some(lock)) => lock,
         Ok(None) => return reply(StatusCode::CONFLICT, "reply_in_progress"),
         Err(e) => return internal(e, "inbox reply lock"),
     };
+    // Nobody knows how the reply before this one ended: said once, before another goes out.
+    if lock.cut_off() {
+        lock.release().await;
+        return send_error(&InboxError::Unsure(
+            "This was not sent now, because the last reply here was cut off.".into(),
+        ));
+    }
     // Where the text came from, decided now from what was kept for the item: the client's hint
     // only says where to look.
     let claim = input.suggestion.as_ref().map(|s| (s.set_id, s.index));
@@ -2532,7 +2529,7 @@ pub(crate) async fn reply_now(
     } else {
         inbox::Origin::default()
     };
-    let sent = inbox::send_as_person(
+    let sending = inbox::send_as_person(
         app,
         &account,
         &item,
@@ -2540,9 +2537,15 @@ pub(crate) async fn reply_now(
         text,
         (user_id, person, &pictures),
         origin,
-    )
-    .await;
-    let _ = guard.commit().await;
+    );
+    let sent = lock.during(sending).await;
+    // A database error may have come after the send, so the lock is dropped, not released: the
+    // next reply is warned.
+    if sent.is_ok() {
+        lock.release().await;
+    } else {
+        drop(lock);
+    }
     match sent {
         Ok(Ok(_)) if !person => {}
         Ok(Ok(_)) => crate::http::handlers::ai_settings::learn_sent(&app.db, &item, text).await,

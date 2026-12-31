@@ -165,7 +165,7 @@ Numbers: next to their `id`, posts, lists, automations, broadcasts, newsletters,
 | GET, POST | `/webhooks/threads` | Threads' webhook (register `{BRAIN_URL}/webhooks/threads` in the Threads app, subscribe `replies` and `mentions`). Threads delivers only to an approved app, so brain polls anyway; a delivery just makes the accounts it names due for a read at the next tick (one early read per account in 30 seconds) and stores nothing. `GET` is the subscribe handshake as Meta's, with `THREADS_WEBHOOK_VERIFY_TOKEN`; `404` while the variable is unset. A `POST` needs `X-Hub-Signature-256`, the HMAC-SHA256 of the raw body under `THREADS_APP_SECRET` (`403` otherwise) |
 | GET | `/connect/meta/callback` | Where Meta sends the browser back (register `{BRAIN_URL}/connect/meta/callback` in the Meta app); lands on `{WEB_URL}/app/connections?pick=meta` when there is something to pick, `?connected=meta` when not, or `?connect_error=<code>&provider=meta` |
 | GET, POST, DELETE | `/v1/connections/meta/pick` | The caller's pending Meta pick (owner, admin): the Pages and Instagram accounts not connected yet (`{"facebook":[{"id","name","picture_url"}],"instagram":[...]}`, never tokens, `404` when none or over 15 minutes old); `{"facebook":[ids],"instagram":[ids]}` connects them (`201` with the accounts; `422 nothing_picked`, `invalid_pick`); drop it, `204` |
-| GET | `/media/{name}` | A stored post file at an unguessable link, for platforms that download media themselves (Threads, Facebook, Instagram); `404` once the post settles |
+| GET | `/media/{name}` | A stored post file at an unguessable link, for platforms that download media themselves (Threads, Facebook, Instagram); `404` once the post settles. An uploaded picture (`POST /v1/uploads`) too, where `?w=160`, `480` or `1200` gives a small JPEG copy that covers a square of that many pixels, made on first view and deleted with the upload; the file itself comes back for any other value and when it has no such copy (a GIF, an animation, transparency, CMYK, a file that is small already) |
 | GET | `/pictures/{name}` | Public: brain's own small copy of a picture a network only lends out (the picture of a post that comments sit under on Facebook, Instagram and Threads, a Facebook commenter's profile photo), at an unguessable name. `post.media_url` and a Facebook comment's `author.avatar_url` in the inbox are such links once the sync made the copy. `Cache-Control: public, max-age=31536000, immutable`; `404` for any other name |
 | PUT | `/v1/connections/{id}/sets` | `{"set_ids"}` (owner, admin): the sets of the current team holding the account; must include the default set |
 | PUT | `/v1/connections/{id}/default` | `{"post_by_default": bool}` (owner, admin): whether the composer ticks the account for a new post; on for every new account, and `post_by_default` shows on each connection |
@@ -1162,7 +1162,12 @@ id, the same on retries) and `SocialReins-Signature: t=<unix seconds>,v1=<hex>`.
 
 A 2xx answer within 10 seconds counts as delivered; redirects are not followed and the body is
 not read. Otherwise brain tries again after 1 minute, 5 minutes, 30 minutes, 2, 6, 12 and 24
-hours, then gives up. Brain only connects to public addresses, checked when the name resolves.
+hours, then gives up. A round every minute sends what is due for up to 45 seconds, the teams taking
+turns: up to 50 deliveries at once, then up to 10 at a time per team. A receiver that takes over 2 seconds,
+answers 429, or fails more than 1 in 10 tries or over half of a batch, gets the rest from the next round on. A
+`Retry-After` (seconds or a date) with a 429 or 503 holds everything queued for that receiver that long, for an hour
+at most, and never brings a retry forward; events over a day old are not held. A delivery can arrive more
+than once, always with the same `SocialReins-Delivery` id. Brain only connects to public addresses, checked when the name resolves.
 `group_id` ties the posts of one `POST /v1/post-groups` call and is `null` for a single post. To verify a delivery, compute HMAC-SHA256 with
 the whole secret (`whsec_...`) as the key over `<t>.<raw body>` and compare it with `v1`;
 refuse a `t` more than 5 minutes old:

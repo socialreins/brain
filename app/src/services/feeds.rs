@@ -29,10 +29,16 @@ use crate::services::connectors::bluesky::PublicOnly;
 
 use crate::services::media::{blocked, MAX_REDIRECTS};
 
+use crate::services::team_turn::TeamBusy;
+
 use crate::services::webhooks::public_url;
 
 /// How often the scheduler checks an active feed, in seconds.
 pub const EVERY_SECS: i64 = 15 * 60;
+/// How old a feed's last check is when a round checks it again. Less than `EVERY_SECS` by the
+/// longest round (`ROUND`): a feed is stamped after its round began, so at the full period it is
+/// still too young when the next one starts and would be checked every second round only.
+const DUE_SECS: i64 = EVERY_SECS - ROUND.as_secs() as i64;
 /// The least time between two checks of one feed, the manual ones included, in seconds.
 pub const CHECK_NOW_SECS: i64 = 60;
 /// New items posted per check; the rest wait for the next one.
@@ -421,7 +427,14 @@ enum Outcome {
     Draft,
     /// Nothing to post (Instagram alone, no image), or another check posted it meanwhile.
     Nothing,
+    /// Another write held the team's turn: no try is used up.
+    Busy(String),
     Failed(String),
+}
+
+/// The item's title as a feed's `last_error` names it.
+fn short(item: &Item) -> String {
+    item.title.chars().take(80).collect()
 }
 
 async fn error_code(res: Response) -> String {
@@ -478,14 +491,15 @@ async fn post_item(app: &AppState, a: &Actor, feed: &Feed, item: &Item) -> Resul
     );
     let create = |mode: &'static str| async move {
         let Ok(input) = input(mode) else {
-            return Err("internal".to_owned());
+            return Err(("internal".to_owned(), false));
         };
         let guard = Some(sql(&guard, key()));
         let res = posts::create_group_guarded(app, a, input, false, guard).await;
         if res.status() == StatusCode::CREATED {
             Ok(())
         } else {
-            Err(error_code(res).await)
+            let busy = res.extensions().get::<TeamBusy>().is_some();
+            Err((error_code(res).await, busy))
         }
     };
     let mode: &'static str = match feed.mode.as_str() {
@@ -495,14 +509,18 @@ async fn post_item(app: &AppState, a: &Actor, feed: &Feed, item: &Item) -> Resul
     };
     let mut outcome = Outcome::Posted;
     let mut made = create.clone()(mode).await;
-    if made.as_ref().is_err_and(|code| code == "queue_empty") {
+    if made.as_ref().is_err_and(|(code, _)| code == "queue_empty") {
         outcome = Outcome::Draft;
         made = create("draft").await;
     }
     match made {
         Ok(()) => Ok(outcome),
-        Err(code) if code == "guard_failed" => Ok(Outcome::Nothing),
-        Err(code) => {
+        Err((code, _)) if code == "guard_failed" => Ok(Outcome::Nothing),
+        Err((_, true)) => Ok(Outcome::Busy(format!(
+            "\"{}\" waits: another change to the team took too long. The next check tries again.",
+            short(item)
+        ))),
+        Err((code, false)) => {
             let again = "INSERT INTO feed_items (feed_id, guid_hash, failed, seen) \
                 VALUES ($1, $2, 1, false) ON CONFLICT (feed_id, guid_hash) DO UPDATE \
                 SET failed = feed_items.failed + 1, \
@@ -510,9 +528,9 @@ async fn post_item(app: &AppState, a: &Actor, feed: &Feed, item: &Item) -> Resul
             let mut values = key();
             values.push(MAX_TRIES.into());
             app.db.execute_raw(sql(again, values)).await?;
-            let title: String = item.title.chars().take(80).collect();
             Ok(Outcome::Failed(format!(
-                "\"{title}\" was not posted: {code}"
+                "\"{}\" was not posted: {code}",
+                short(item)
             )))
         }
     }
@@ -539,7 +557,8 @@ async fn seen_of(feed: Uuid, items: &[Item]) -> Result<HashSet<String>, DbErr> {
 
 /// One check of a claimed feed (`claim`): reads it and posts its new items, at most `PER_CHECK`
 /// and oldest first. A feed that cannot be read or parsed is a failed check; a refused item only
-/// sets `last_error` and is tried again by the next check, `MAX_TRIES` times in all.
+/// sets `last_error` and is tried again by the next check, `MAX_TRIES` times in all. A busy team ends
+/// the check without using up a try, however often.
 pub async fn check(app: &AppState, feed: Feed) -> Result<(), DbErr> {
     let db = &app.db;
     let fetched = app
@@ -606,6 +625,12 @@ pub async fn check(app: &AppState, feed: Feed) -> Result<(), DbErr> {
             Outcome::Draft => {
                 error = Some("The queue has no slots, so the post was saved as a draft.".into());
             }
+            Outcome::Busy(reason) => {
+                waiting = true;
+                error = Some(reason);
+                // The next items would wait for the same turn.
+                break;
+            }
             Outcome::Failed(reason) => {
                 waiting = true;
                 error = Some(reason);
@@ -634,7 +659,7 @@ const AT_ONCE: usize = 8;
 /// How long a round starts checks for; feeds it did not reach wait for the next tick.
 const ROUND: Duration = Duration::from_secs(5 * 60);
 
-/// One round: the active feeds not checked for `EVERY_SECS`, the longest unchecked first (new
+/// One round: the active feeds not checked for `DUE_SECS`, the longest unchecked first (new
 /// ones before all), `AT_ONCE` at a time, so a slow feed holds up one place and not the round.
 /// No check starts after `ROUND`: what is left is first in the next round. Skips while another
 /// instance holds the lock.
@@ -666,11 +691,11 @@ async fn round(app: &AppState) -> Result<(), DbErr> {
     if !locked {
         return Ok(());
     }
-    let every = EVERY_SECS as f64;
+    let age = DUE_SECS as f64;
     let due: Vec<Uuid> = Feed::query()
         .filter(db::raw!(
             "active AND (last_checked_at IS NULL \
-             OR last_checked_at <= now() - make_interval(secs => {every}::double precision))"
+             OR last_checked_at <= now() - make_interval(secs => {age}::double precision))"
         ))
         .order_by(db::raw!("COALESCE(last_checked_at, '-infinity'::timestamptz)").asc())
         .get()
@@ -693,7 +718,7 @@ async fn round(app: &AppState) -> Result<(), DbErr> {
         running.spawn(crate::http::task::keep(async move {
             // A task of its own has no application context, which the models need.
             let done = app.within(async {
-                match claim(id, EVERY_SECS, true).await? {
+                match claim(id, DUE_SECS, true).await? {
                     Some(feed) => check(&app, feed).await,
                     None => Ok(()),
                 }

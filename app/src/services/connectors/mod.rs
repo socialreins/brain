@@ -111,9 +111,10 @@ tokio::task_local! {
     pub static SLOTS: std::sync::Arc<Slots>;
 }
 
-/// The global post slot a post holds while it publishes, given back when every one of its targets
-/// is waiting or done: a post that is only waiting for its platform needs no slot, and a post not
-/// yet started still queues for one, so a stopping process hands those back as before.
+/// The places a post holds while it publishes (its team's, its network's and the shared one),
+/// given back when every one of its targets is waiting or done: a post that is only waiting for
+/// its platform needs none, and a post not yet started still queues for them, so a stopping
+/// process hands those back as before.
 pub struct PostHold {
     held: std::sync::Mutex<Option<Box<dyn Send>>>,
     active: std::sync::atomic::AtomicUsize,
@@ -128,7 +129,7 @@ impl PostHold {
         }
     }
 
-    /// One target stopped working (it waits or it ended); the last one gives the slot back.
+    /// One target stopped working (it waits or it ended); the last one gives the places back.
     fn one_less(&self) {
         if self
             .active
@@ -235,6 +236,26 @@ pub fn kept_private(note: &str) {
     let _ = VISIBILITY.try_with(|n| *n.borrow_mut() = Some(note.to_owned()));
 }
 
+/// How many pictures of one album go up at the same time, on Facebook and LinkedIn. Not on X, where
+/// each upload holds a copy of its piece, nor on Instagram, whose wait for the items only starts
+/// earlier.
+const UPLOADS_AT_ONCE: usize = 3;
+
+/// Runs the uploads of one album, `UPLOADS_AT_ONCE` at a time, and answers their results in the
+/// album's order, never the order they finished in. The first picture that fails, in that same
+/// order, ends it: its error is the answer, no other upload starts and those under way are
+/// dropped. Only for calls that prepare a post, never for the one that makes it.
+pub(super) async fn in_order<T, F>(uploads: Vec<F>) -> Result<Vec<T>, bluesky::PostError>
+where
+    F: std::future::Future<Output = Result<T, bluesky::PostError>>,
+{
+    use futures_util::{StreamExt, TryStreamExt};
+    futures_util::stream::iter(uploads)
+        .buffered(UPLOADS_AT_ONCE)
+        .try_collect()
+        .await
+}
+
 /// Records that the alt text of image `n` (1-based) was not sent, and `why`.
 pub fn alt_note(n: usize, why: &bluesky::PostError) {
     let why = match why {
@@ -296,6 +317,29 @@ pub fn before_post(e: bluesky::PostError) -> bluesky::PostError {
         }
         other => other,
     }
+}
+
+/// How long one read for the inbox may take, where the network's client allows more (publishing
+/// needs minutes): a read that hangs holds one of its round's few places all that time. Nothing is
+/// lost with a read cut short, the next round asks again. Never on a call that changes something:
+/// one cut short may have gone out.
+pub const INBOX_READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Whether a call that only reads got a 2xx whose body broke off or was no JSON (the clients give
+/// `Null` for both). It is a failed read: taken for an empty list, it would move a cursor past what
+/// nobody saw. Never asked of a call that changes something: its 2xx says that it went through.
+pub fn unread(status: reqwest::StatusCode, body: &serde_json::Value) -> bool {
+    status.is_success() && body.is_null()
+}
+
+/// The body of a read's 2xx, or a failed read when it broke off (`unread`). For a client whose
+/// `send` gives only the body.
+fn whole(body: serde_json::Value, step: &str) -> Result<serde_json::Value, bluesky::PostError> {
+    if body.is_null() {
+        let msg = format!("{step}: the answer could not be read.");
+        return Err(bluesky::PostError::Failed(msg));
+    }
+    Ok(body)
 }
 
 /// Whether a Graph answer (Facebook, Instagram, Threads) is a rate limit: a `429`, the codes of an
@@ -371,7 +415,248 @@ pub fn never_sent(e: &reqwest::Error) -> bool {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
     use super::*;
+
+    /// The clock stands still while something runs and jumps to the next timer when all wait, so
+    /// a server that never answers shows each call's limit at once.
+    #[tokio::test(start_paused = true)]
+    async fn an_inbox_read_that_hangs_is_given_up_and_a_write_keeps_its_time() {
+        // Connections open, and nobody ever answers one.
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", silent.local_addr().unwrap());
+        let mut threads = threads::Threads::new(None).unwrap();
+        threads.graph_url = base.clone();
+        let mut x = x::X::new(None).unwrap();
+        x.api_url = base.clone();
+        let mut youtube = youtube::YouTube::new(None).unwrap();
+        youtube.api_url = base.clone();
+        let mut linkedin = linkedin::LinkedIn::new(None).unwrap();
+        linkedin.api_url = base;
+        async fn took(call: impl std::future::Future<Output = bool>) -> u64 {
+            let began = tokio::time::Instant::now();
+            assert!(call.await, "nothing answered");
+            began.elapsed().as_secs()
+        }
+        let limit = INBOX_READ_LIMIT.as_secs();
+        let post = "urn:li:share:1";
+        assert_eq!(
+            took(async { threads.conversation("t", "1", None).await.is_err() }).await,
+            limit
+        );
+        assert_eq!(
+            took(async {
+                x.mentions("t", "1", (Some("1"), None), 5, None)
+                    .await
+                    .is_err()
+            })
+            .await,
+            limit
+        );
+        assert_eq!(
+            took(async { x.dm_events("t", 1, None).await.is_err() }).await,
+            limit
+        );
+        assert_eq!(
+            took(async { youtube.threads("t", "c", None).await.is_err() }).await,
+            limit
+        );
+        assert_eq!(
+            took(async { linkedin.comments("t", post).await.is_err() }).await,
+            limit
+        );
+        assert_eq!(
+            took(async { linkedin.post("t", post).await.is_err() }).await,
+            limit
+        );
+        assert_eq!(
+            took(async { threads.manage_reply("t", "1", true).await.is_err() }).await,
+            60
+        );
+        assert_eq!(
+            took(async { x.reply("t", "hi", "1").await.is_err() }).await,
+            120
+        );
+        assert_eq!(
+            took(async { youtube.reply("t", "1", "hi").await.is_err() }).await,
+            60
+        );
+    }
+
+    /// Answers every call with `status` and half a body, then closes the connection or, with
+    /// `stalls`, sends no more. Its address, and how many calls came.
+    async fn half(status: u16, stalls: bool) -> (String, std::sync::Arc<AtomicUsize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        crate::http::task::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                count.fetch_add(1, SeqCst);
+                crate::http::task::spawn(async move {
+                    let mut asked = [0; 8192];
+                    let _ = socket.read(&mut asked).await;
+                    let head = "content-type: application/json\r\ncontent-length: 1000";
+                    let answer = format!("HTTP/1.1 {status} X\r\n{head}\r\n\r\n{{\"data\": [");
+                    socket.write_all(answer.as_bytes()).await.unwrap();
+                    if !stalls {
+                        socket.shutdown().await.unwrap();
+                    }
+                    while socket.read(&mut asked).await.is_ok_and(|n| n > 0) {}
+                });
+            }
+        });
+        (base, calls)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn half_an_answer_to_a_read_is_a_failed_read_and_a_write_goes_out_once() {
+        let post = "urn:li:share:1";
+        for stalls in [false, true] {
+            let (base, calls) = half(200, stalls).await;
+            let mut threads = threads::Threads::new(None).unwrap();
+            threads.graph_url = base.clone();
+            let mut x = x::X::new(None).unwrap();
+            x.api_url = base.clone();
+            let mut youtube = youtube::YouTube::new(None).unwrap();
+            youtube.api_url = base.clone();
+            let mut linkedin = linkedin::LinkedIn::new(None).unwrap();
+            linkedin.api_url = base.clone();
+            let mut meta = meta::Meta::new(None, "v26.0").unwrap();
+            meta.graph_url = base.clone();
+            let mut mastodon = mastodon::Mastodon::new().unwrap();
+            mastodon.test_origin = Some(base.clone());
+            let mut tiktok = tiktok::TikTok::new(None).unwrap();
+            tiktok.api_url = base.clone();
+            let mut pinterest = pinterest::Pinterest::new(None).unwrap();
+            pinterest.api_url = base;
+            let since = (Some("1"), None);
+            let reads = [
+                (
+                    "threads mentions",
+                    threads.mentions("1", "t", 0, None).await.is_err(),
+                ),
+                (
+                    "threads posts",
+                    threads.my_posts("1", "t", "", None).await.is_err(),
+                ),
+                (
+                    "threads replies",
+                    threads.conversation("t", "1", None).await.is_err(),
+                ),
+                ("threads post", threads.post("t", "1").await.is_err()),
+                (
+                    "x mentions",
+                    x.mentions("t", "1", since, 5, None).await.is_err(),
+                ),
+                ("x dms", x.dm_events("t", 1, None).await.is_err()),
+                ("youtube", youtube.threads("t", "c", None).await.is_err()),
+                (
+                    "youtube replies",
+                    youtube.replies("t", "1", None).await.is_err(),
+                ),
+                (
+                    "linkedin comments",
+                    linkedin.comments("t", post).await.is_err(),
+                ),
+                ("linkedin post", linkedin.post("t", post).await.is_err()),
+                // Read as empty, these flag a reconnect, make a second playlist or item, close a
+                // playlist, or save a post's numbers as none or as gone.
+                ("youtube channel", youtube.channel("t").await.is_err()),
+                (
+                    "youtube numbers",
+                    youtube.statistics("t", &["v"]).await.is_err(),
+                ),
+                (
+                    "youtube playlist by title",
+                    youtube
+                        .find_playlist("t", "a", chrono::Utc::now())
+                        .await
+                        .is_err(),
+                ),
+                (
+                    "youtube playlist by id",
+                    youtube.playlist_exists("t", "p").await.is_err(),
+                ),
+                (
+                    "youtube playlist item",
+                    youtube.playlist_item("t", "p", "v").await.is_err(),
+                ),
+                ("threads numbers", threads.insights("t", "1").await.is_err()),
+                ("x numbers", x.statistics("t", &["1"]).await.is_err()),
+                (
+                    "linkedin numbers",
+                    linkedin
+                        .member_statistic("t", post, "REACTION")
+                        .await
+                        .is_err(),
+                ),
+                (
+                    "meta numbers",
+                    meta.counts("t", "1", "like_count").await.is_err(),
+                ),
+                (
+                    "tiktok numbers",
+                    tiktok.statistics("t", &["1"]).await.is_err(),
+                ),
+                (
+                    "pinterest numbers",
+                    pinterest.metrics("t", "1").await.is_err(),
+                ),
+                (
+                    "meta history",
+                    meta.history("t", "1/feed", &[]).await.is_err(),
+                ),
+                (
+                    "mastodon",
+                    mastodon
+                        .notifications("h", "t", mastodon::Page::Newest)
+                        .await
+                        .is_err(),
+                ),
+            ];
+            let wrong: Vec<_> = reads.iter().filter(|(_, failed)| !failed).collect();
+            assert!(
+                wrong.is_empty(),
+                "half an answer taken for a whole: {wrong:?}"
+            );
+            // X may bill what it began to answer, but not a call that never reached it.
+            let page = x.mentions("t", "1", since, 5, None).await;
+            assert_eq!(page.unwrap_err(), x::inbox::ApiError::Unread);
+            let nobody = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let closed = format!("http://{}", nobody.local_addr().unwrap());
+            drop(nobody);
+            let mut away = x::X::new(None).unwrap();
+            away.api_url = closed;
+            let page = away.mentions("t", "1", since, 5, None).await;
+            assert_eq!(page.unwrap_err(), x::inbox::ApiError::NeverSent);
+            // A write's status says it went through: what it says does not change.
+            let before = calls.load(SeqCst);
+            assert!(threads.manage_reply("t", "1", true).await.is_ok());
+            let x_reply = x.reply("t", "hi", "1").await;
+            assert!(matches!(x_reply, Err(x::inbox::ApiError::Maybe(_))));
+            match youtube.reply("t", "1", "hi").await {
+                Err(bluesky::PostError::Failed(why)) => assert!(reply_in_doubt(&why), "{why}"),
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(calls.load(SeqCst) - before, 3);
+        }
+        // A refusal stays the refusal its status says.
+        let (base, _) = half(401, false).await;
+        let mut x = x::X::new(None).unwrap();
+        x.api_url = base.clone();
+        let mut threads = threads::Threads::new(None).unwrap();
+        threads.graph_url = base;
+        let x = x.mentions("t", "1", (Some("1"), None), 5, None).await;
+        assert!(matches!(x, Err(x::inbox::ApiError::Reconnect)));
+        let threads = threads.conversation("t", "1", None).await;
+        assert!(matches!(
+            threads,
+            Err(bluesky::InboxError::ThreadsReconnect)
+        ));
+    }
 
     #[test]
     fn the_unsent_mark_comes_and_goes() {
@@ -625,5 +910,43 @@ pub(crate) mod tests {
         assert_eq!(gate.available_permits(), 8);
         // Outside a publish it is a plain sleep.
         super::idle(Duration::from_millis(1)).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_album_goes_up_three_at_a_time_in_its_own_order() {
+        use super::bluesky::PostError;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+        let (now, most, begun) = (
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+        );
+        // Later pictures are quicker, so they finish out of order.
+        let (now, most, begun) = (&now, &most, &begun);
+        let upload = |i: usize, fails: bool| async move {
+            begun.fetch_add(1, Ordering::SeqCst);
+            let n = now.fetch_add(1, Ordering::SeqCst) + 1;
+            most.fetch_max(n, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_secs(20 - i as u64)).await;
+            now.fetch_sub(1, Ordering::SeqCst);
+            if fails {
+                return Err(PostError::Failed(format!("picture {i}")));
+            }
+            Ok(i)
+        };
+        let run = |bad: &'static [usize]| async move {
+            let all = (1..=10).map(|i| upload(i, bad.contains(&i))).collect();
+            super::in_order(all).await
+        };
+        let done = run(&[]).await;
+        assert_eq!(done.ok().unwrap(), (1..=10).collect::<Vec<_>>());
+        assert_eq!(most.load(Ordering::SeqCst), 3);
+        // Picture 3 fails before 2 does: the error is still the one the album meets first, and
+        // the rest never start.
+        begun.store(0, Ordering::SeqCst);
+        let done = run(&[2, 3]).await;
+        assert!(matches!(done, Err(PostError::Failed(e)) if e == "picture 2"));
+        assert!(begun.load(Ordering::SeqCst) <= 4);
     }
 }

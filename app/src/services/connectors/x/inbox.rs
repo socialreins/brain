@@ -7,7 +7,10 @@ use reqwest::{header::HeaderMap, Method, StatusCode};
 use serde_json::{json, Value};
 
 use super::{out_of_credits, plain_id, reason, X};
-use crate::services::inbox::Attachment;
+use crate::services::{
+    connectors::{bluesky::PostError, unread, INBOX_READ_LIMIT, UNSENT},
+    inbox::Attachment,
+};
 
 /// X's pay-per-use prices for what an inbox read returns, in millionths of a US dollar (read
 /// 2026-11-25 from docs.x.com/x-api/getting-started/pricing; X may change them). A user that an
@@ -37,8 +40,12 @@ pub enum ApiError {
     Refused(String),
     /// X may have done it: a 5xx, or an answer with no id. Never given back, never retried.
     Maybe(String),
-    /// X could not be reached.
+    /// X could not be reached; the call may have got through.
     Unreachable,
+    /// A read X got, whose answer did not come or broke off: X may bill it all the same.
+    Unread,
+    /// The connection to X never opened, so nothing was sent.
+    NeverSent,
 }
 
 impl ApiError {
@@ -59,6 +66,8 @@ impl ApiError {
                     .into()
             }
             Self::Unreachable => "X could not be reached.".into(),
+            Self::Unread => "X's answer did not arrive.".into(),
+            Self::NeverSent => "X could not be reached. Nothing was sent.".into(),
         }
     }
 }
@@ -348,22 +357,41 @@ fn parse_dms(body: &Value) -> DmEvents {
     }
 }
 
-impl X {
-    async fn read(&self, req: reqwest::RequestBuilder, step: &str) -> Result<Value, ApiError> {
-        let (status, headers, body) = self
-            .call(req, step)
-            .await
-            .map_err(|_| ApiError::Unreachable)?;
-        if status.is_success() {
-            return Ok(body);
+/// The body of a 2xx, or what the refusal means.
+fn answered(
+    answer: Result<(StatusCode, HeaderMap, Value), PostError>,
+    step: &str,
+) -> Result<Value, ApiError> {
+    let (status, headers, body) = answer.map_err(|e| match e {
+        PostError::Failed(why) if why.contains(UNSENT) => ApiError::NeverSent,
+        _ => ApiError::Unreachable,
+    })?;
+    if status.is_success() {
+        return Ok(body);
+    }
+    Err(match classify(status, &headers, &body) {
+        // X words a DM it will not take in more than one way: a 403 on a DM send is that.
+        ApiError::Refused(why) if step == "Message" && status == StatusCode::FORBIDDEN => {
+            ApiError::NotAllowed(why)
         }
-        Err(match classify(status, &headers, &body) {
-            // X words a DM it will not take in more than one way: a 403 on a DM send is that.
-            ApiError::Refused(why) if step == "Message" && status == StatusCode::FORBIDDEN => {
-                ApiError::NotAllowed(why)
-            }
-            e => e,
-        })
+        e => e,
+    })
+}
+
+impl X {
+    /// A page of the inbox, which has `INBOX_READ_LIMIT`: a write keeps the client's longer limit,
+    /// because one cut short may have gone out. A page that does not come whole is `Unread`,
+    /// unless the connection never opened.
+    async fn page(&self, req: reqwest::RequestBuilder, step: &str) -> Result<Value, ApiError> {
+        match self.call(req.timeout(INBOX_READ_LIMIT), step).await {
+            Err(PostError::Failed(why)) if !why.contains(UNSENT) => Err(ApiError::Unread),
+            Ok((status, _, body)) if unread(status, &body) => Err(ApiError::Unread),
+            answer => answered(answer, step),
+        }
+    }
+
+    async fn read(&self, req: reqwest::RequestBuilder, step: &str) -> Result<Value, ApiError> {
+        answered(self.call(req, step).await, step)
     }
 
     /// Mentions of the user, and replies to their posts (a reply mentions its author): newest
@@ -402,7 +430,7 @@ impl X {
         let req = self
             .api(Method::GET, &format!("/2/users/{user_id}/mentions"), token)
             .query(&q);
-        self.read(req, "Mentions").await.map(|b| parse_mentions(&b))
+        self.page(req, "Mentions").await.map(|b| parse_mentions(&b))
     }
 
     /// The newest direct message events across the user's conversations (`dm.read`). X has no
@@ -428,7 +456,7 @@ impl X {
             q.push(("pagination_token", p.into()));
         }
         let req = self.api(Method::GET, "/2/dm_events", token).query(&q);
-        self.read(req, "Messages").await.map(|b| parse_dms(&b))
+        self.page(req, "Messages").await.map(|b| parse_dms(&b))
     }
 
     /// Sends a DM (`dm.write`); the new event's id. X refuses a person who does not follow the
@@ -512,6 +540,30 @@ mod tests {
             h.insert("x-rate-limit-reset", r.parse().unwrap());
         }
         h
+    }
+
+    #[tokio::test]
+    async fn a_message_is_in_doubt_only_once_its_connection_opened() {
+        use crate::services::connectors::tests::{hangs_up, in_trouble};
+        let port = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed = format!("http://{}", port.local_addr().unwrap());
+        drop(port);
+        let mut x = X::new(None).unwrap();
+        for (url, never) in [
+            (closed, true),
+            ("http://nobody.invalid".to_owned(), true),
+            (hangs_up().await, false),
+            (in_trouble().await, false),
+        ] {
+            x.api_url = url.clone();
+            let post = x.reply("t", "hi", "1").await.unwrap_err();
+            let dm = x.send_dm("t", DmTo::Person("1"), "hi").await.unwrap_err();
+            for e in [post, dm] {
+                assert_eq!(e == ApiError::NeverSent, never, "{url}: {e:?}");
+                let doubt = matches!(e, ApiError::Unreachable | ApiError::Maybe(_));
+                assert_eq!(doubt, !never, "{url}: {e:?}");
+            }
+        }
     }
 
     #[test]

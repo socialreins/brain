@@ -81,6 +81,7 @@ use crate::services::inbox::{self, Button, Via};
 
 use crate::services::rate_limit::reserve_in;
 
+use crate::services::places::{self, Shared};
 use crate::services::reply_rules::Languages;
 
 pub const TRIGGERS: [&str; 9] = [
@@ -113,7 +114,7 @@ const RESUME_BATCH: i64 = 500;
 /// account leaves places for the others.
 const RUNS_AT_ONCE: usize = 16;
 const ACCOUNT_AT_ONCE: usize = 4;
-static PLACES: Semaphore = Semaphore::const_new(RUNS_AT_ONCE);
+static PLACES: Shared = Shared::new(RUNS_AT_ONCE);
 /// How long a queued run waits for its turn, and a chat's turn starts runs; after that they are
 /// left `waiting` for the next round. Well under `STUCK_MINUTES`, so a run behind slow sends is
 /// never called stuck.
@@ -1921,13 +1922,22 @@ async fn run_matching(
 
 /// Whether an automation other than `managed` answered `item` (a reply or a DM sent) or held a
 /// draft for it, or the item holds a draft: "Skip comments an automation already handled". A
-/// run that only tagged, assigned, hid or mailed the team did not answer anyone.
+/// run that only tagged, assigned, hid or mailed the team did not answer anyone. A send that may
+/// have gone out counts, so nobody is answered twice: one the network gave no clear answer to, and
+/// that of a run cut off (`recover_stuck`) at a send, or anywhere in an action list with one (it
+/// does not keep how far it came).
 async fn handled(db: &impl ConnectionTrait, managed: Uuid, item: Uuid) -> Result<bool, DbErr> {
     let stmt = sql(
         "SELECT EXISTS (SELECT 1 FROM automation_runs r, jsonb_array_elements(r.results) x \
          WHERE r.inbox_item_id = $1 AND r.automation_id <> $2 \
          AND x->>'type' IN ('reply_publicly', 'ai_reply_publicly', 'send_dm', 'ai_send_dm', \
-         'fallback_public_reply', 'ai_draft_reply') AND x->>'status' IN ('sent', 'done')) \
+         'fallback_public_reply', 'ai_draft_reply') AND (x->>'status' IN ('sent', 'done') \
+         OR x->>'reason' IN ('send_unsure', 'threads_unsure', 'mastodon_unsure'))) \
+         OR EXISTS (SELECT 1 FROM automation_runs r JOIN automations a ON a.id = r.automation_id, \
+         jsonb_array_elements(CASE WHEN a.steps IS NULL THEN a.actions \
+         ELSE jsonb_build_array(a.steps->r.step_index) END) x \
+         WHERE r.inbox_item_id = $1 AND r.automation_id <> $2 AND r.reason = 'interrupted' \
+         AND x->>'type' IN ('reply_publicly', 'ai_reply_publicly', 'send_dm', 'ai_send_dm')) \
          OR EXISTS (SELECT 1 FROM inbox_items WHERE id = $1 AND ai_draft IS NOT NULL) AS yes",
         vec![item.into(), managed.into()],
     );
@@ -2970,10 +2980,10 @@ fn start(
             (
                 chat.acquire().await,
                 account.acquire().await,
-                PLACES.acquire().await,
+                PLACES.place().await,
             )
         });
-        let Ok(_turn) = turn.await else {
+        let Ok((_chat, _account, place)) = turn.await else {
             return 0;
         };
         // Counted before the claim, so a shutdown waits for it; one that has started leaves the
@@ -2990,7 +3000,11 @@ fn start(
         };
         // Claimed: one that parks again may be queued again.
         drop(runs);
-        work(&app, &due, budget.saturating_sub(started.elapsed())).await;
+        let left = budget.saturating_sub(started.elapsed());
+        let well = || places::well(app.db.clone());
+        PLACES
+            .hold(place, well, Box::pin(work(&app, &due, left)))
+            .await;
         due.len()
     }))
 }
