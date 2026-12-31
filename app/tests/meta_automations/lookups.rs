@@ -7,9 +7,9 @@ use uuid::Uuid;
 
 use super::support::*;
 
-/// A comment by `person` on `post` of the Facebook Page `page`.
+/// A comment by `person` on `post` of the Facebook Page `page`, later than any rule made this second.
 fn on_page(page: &str, post: &str, person: &str) -> Value {
-    let now = chrono::Utc::now().timestamp();
+    let now = chrono::Utc::now().timestamp() + 5;
     json!({"object": "page", "entry": [{"id": page, "time": now, "changes": [{"field": "feed",
         "value": {"item": "comment", "verb": "add", "comment_id": format!("{post}_{}", digits()),
             "post_id": post, "parent_id": post, "from": {"id": person, "name": "Ada Fan"},
