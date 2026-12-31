@@ -30,5 +30,8 @@ ARG APP_VERSION
 # Post media and uploads live here: uploads stay while a draft, scheduled or queued post names them,
 # so mount a volume to keep them across restarts and upgrades.
 ENV PORT=8080 GIT_COMMIT=$GIT_COMMIT APP_VERSION=$APP_VERSION MEDIA_DIR=/var/lib/brain/media
+# Every buffer of 1 MB or more goes back to the system when it is freed. By default glibc raises this limit as it goes and
+# keeps tens of MB for each thread that converted a picture, which adds up to a memory kill in a small container.
+ENV MALLOC_MMAP_THRESHOLD_=1048576
 EXPOSE 8080
 CMD ["brain-laravel"]

@@ -16,6 +16,10 @@
 //! reconnect of the account clears both (`reset`), so a lost permission heals itself.
 use std::{
     collections::{HashMap, HashSet},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::Duration,
 };
 
@@ -104,6 +108,8 @@ const PER_PASS: usize = 500;
 /// room. The others have a limit or a price for the whole install or per address, and keep to
 /// what fits in the first pass.
 const GO_ON: &str = "p.platform IN ('facebook', 'instagram', 'threads')";
+/// `GO_ON` once Meta's app is over its limit: Threads is an app of its own.
+const GO_ON_WITHOUT_META: &str = "p.platform = 'threads'";
 /// A later pass leaves an account at this many reads in `SHARE_MINUTES`, so the later passes add
 /// at most 960 calls a day to an account (a Reel takes two): a fifth of the least Meta allows one
 /// that anybody saw (4,800 for each person who engaged with a Page, or each impression, in 24
@@ -161,6 +167,8 @@ pub struct Counts {
 pub struct Due {
     target: Uuid,
     account: Uuid,
+    /// Of Facebook or Instagram, which share one app's limit.
+    meta: bool,
     remote_id: String,
     /// Published over an hour ago, so a platform that does not know it has lost it.
     old: bool,
@@ -222,6 +230,7 @@ async fn due(
            row_number() OVER (PARTITION BY t.social_account_id \
              ORDER BY m.fetched_at ASC NULLS FIRST, t.id) AS turn, \
            CASE WHEN p.platform = 'tiktok' THEN {video} ELSE t.remote_id END AS remote_id, \
+           p.platform IN ('facebook', 'instagram') AS meta, \
            t.published_at <= now() - interval '1 hour' AS old, \
            COALESCE(m.fetched_at > now() - interval '1 minute', false) AS recent \
          FROM post_targets t \
@@ -242,6 +251,7 @@ async fn due(
             Ok(Due {
                 target: r.try_get("", "target")?,
                 account: r.try_get("", "account")?,
+                meta: r.try_get("", "meta")?,
                 remote_id: r.try_get("", "remote_id")?,
                 old: r.try_get("", "old")?,
                 recent: r.try_get("", "recent")?,
@@ -257,9 +267,18 @@ pub async fn of_post(app: &AppState, id: Uuid) -> Result<Vec<Due>, DbErr> {
 
 /// What is due for a later pass of a round: of the `GO_ON` networks, at most `SHARE` an account,
 /// and none of the accounts in `skip`.
-async fn due_later(app: &AppState, skip: &HashSet<Uuid>) -> Result<Vec<Due>, DbErr> {
+async fn due_later(
+    app: &AppState,
+    skip: &HashSet<Uuid>,
+    meta_limited: bool,
+) -> Result<Vec<Due>, DbErr> {
+    let networks = if meta_limited {
+        GO_ON_WITHOUT_META
+    } else {
+        GO_ON
+    };
     let cond = format!(
-        "{} AND {GO_ON} AND t.social_account_id <> ALL($1)",
+        "{} AND {networks} AND t.social_account_id <> ALL($1)",
         due_now()
     );
     let turns = format!(
@@ -269,6 +288,16 @@ async fn due_later(app: &AppState, skip: &HashSet<Uuid>) -> Result<Vec<Due>, DbE
     );
     let skip: Vec<Uuid> = skip.iter().copied().collect();
     due(app, &app.db, (&cond, &turns), vec![skip.into()]).await
+}
+
+/// What is due of the networks a later pass does not take, without the accounts in `skip`.
+async fn due_others(app: &AppState, skip: &HashSet<Uuid>) -> Result<Vec<Due>, DbErr> {
+    let cond = format!(
+        "{} AND NOT ({GO_ON}) AND t.social_account_id <> ALL($1)",
+        due_now()
+    );
+    let skip: Vec<Uuid> = skip.iter().copied().collect();
+    due(app, &app.db, (&cond, "true"), vec![skip.into()]).await
 }
 
 /// Marks `batch` as tried now and returns the targets this call got: one tried within the last
@@ -319,13 +348,15 @@ type Read = Result<Counts, String>;
 /// Meta's answer for `ids`, by id, one call each (Graph v26 has no `/?ids=`); a post that is not
 /// there is left out. One that is refused is asked once more with `video` (the fields a video
 /// node has, for a Reel); what is still refused is that post's error only. `Err` is a failure of
-/// the account (token, rate limit, Meta down), where asking again would not help.
+/// the account (token, rate limit, Meta down), where asking again would not help; `limited` is set
+/// when it is the whole app's.
 async fn meta_counts(
     app: &AppState,
     token: &str,
     ids: &[&str],
     (fields, video): (&str, Option<&str>),
     counts: fn(&Json) -> Counts,
+    limited: &AtomicBool,
 ) -> Result<HashMap<String, Read>, String> {
     let mut found = HashMap::new();
     for id in ids {
@@ -340,6 +371,10 @@ async fn meta_counts(
             Ok(_) | Err(Uncounted::Missing) => {}
             Err(Uncounted::Refused(msg)) => {
                 found.insert((*id).to_owned(), Err(msg));
+            }
+            Err(Uncounted::AppLimited(e)) => {
+                limited.store(true, Ordering::Relaxed);
+                return Err(why(e));
             }
             Err(Uncounted::Failed(e)) => return Err(why(e)),
         }
@@ -453,6 +488,7 @@ async fn fetch(
     account: &SocialAccount,
     token: &str,
     ids: &[&str],
+    limited: &AtomicBool,
 ) -> Result<HashMap<String, Read>, String> {
     match account.provider.as_str() {
         "bluesky" => {
@@ -532,7 +568,7 @@ async fn fetch(
         }
         "facebook" => {
             let fields = (FACEBOOK_FIELDS, Some(FACEBOOK_VIDEO_FIELDS));
-            meta_counts(app, token, ids, fields, |p| {
+            let counts = |p: &Json| {
                 let post = p["reactions"].is_object();
                 let likes = if post { &p["reactions"] } else { &p["likes"] };
                 Counts {
@@ -542,18 +578,18 @@ async fn fetch(
                     shares: post.then(|| num(&p["shares"]["count"]).unwrap_or(0)),
                     views: None,
                 }
-            })
-            .await
+            };
+            meta_counts(app, token, ids, fields, counts, limited).await
         }
         "instagram" => {
-            meta_counts(app, token, ids, (INSTAGRAM_FIELDS, None), |m| Counts {
+            let counts = |m: &Json| Counts {
                 // Left out when the account hides its like counts.
                 likes: num(&m["like_count"]),
                 comments: num(&m["comments_count"]),
                 shares: None,
                 views: None,
-            })
-            .await
+            };
+            meta_counts(app, token, ids, (INSTAGRAM_FIELDS, None), counts, limited).await
         }
         "x" => {
             let posts = app.connectors.x.statistics(token, ids).await.map_err(why)?;
@@ -645,12 +681,14 @@ async fn record(
 /// account whose token cannot be had (it needs a reconnect, or its renewal failed) is skipped:
 /// its targets are claimed all the same, so they wait their turn again (an hour, or 12) and do
 /// not fill the front of every round while the account is out. Whether the network answered for
-/// the account.
+/// the account. Once `limited` is set, nothing more of Facebook or Instagram is claimed or asked
+/// for: what is left comes first in the next round.
 async fn read_account(
     app: &AppState,
     account: Uuid,
     rows: Vec<Due>,
     until: Instant,
+    limited: &AtomicBool,
 ) -> Result<bool, DbErr> {
     let Some(account) = SocialAccount::find(account)
         .await
@@ -658,6 +696,11 @@ async fn read_account(
     else {
         return Ok(false);
     };
+    let meta = matches!(account.provider.as_str(), "facebook" | "instagram");
+    let stopped = || meta && limited.load(Ordering::Relaxed);
+    if stopped() {
+        return Ok(false);
+    }
     // Posting off: the account is not read either, as X charges for it.
     if account.provider == "x" && !crate::http::handlers::x::x_posts(&account.meta) {
         return claim(&app.db, &rows).await.map(|_| false);
@@ -673,7 +716,7 @@ async fn read_account(
     let x_limit = (account.provider == "x").then_some(app.connectors.x.stats_reads);
     let mut answered = true;
     for batch in rows.chunks(size) {
-        if Instant::now() >= until {
+        if Instant::now() >= until || stopped() {
             break;
         }
         // What is left of X's month; a target past it stays unclaimed.
@@ -699,7 +742,7 @@ async fn read_account(
             }
         }
         let ids: Vec<&str> = batch.iter().map(|d| d.remote_id.as_str()).collect();
-        let got = fetch(app, &account, &token, &ids).await;
+        let got = fetch(app, &account, &token, &ids, limited).await;
         if let Err(e) = &got {
             tracing::warn!(error = %e, account = %account.id, "metrics read failed");
             answered = false;
@@ -715,6 +758,8 @@ struct Reads {
     running: tokio::task::JoinSet<Option<Uuid>>,
     /// The accounts a later pass leaves alone: being read now, or not answered this round.
     skip: HashSet<Uuid>,
+    /// Meta said its whole app, which Facebook and Instagram share, is over its limit.
+    meta_limited: Arc<AtomicBool>,
 }
 
 impl Reads {
@@ -730,9 +775,10 @@ impl Reads {
             }
             self.skip.insert(account);
             let app = app.clone();
+            let limited = self.meta_limited.clone();
             self.running.spawn(crate::http::task::keep(async move {
                 // A task of its own has no application context, which the models need.
-                let done = app.within(read_account(&app, account, rows, until));
+                let done = app.within(read_account(&app, account, rows, until, &limited));
                 match done.await {
                     Ok(answered) => answered.then_some(account),
                     Err(e) => {
@@ -769,6 +815,11 @@ pub async fn read(app: &AppState, rows: Vec<Due>, until: Instant) {
 /// spent. The first pass takes every network, the later ones `due_later`. A pass starts while the
 /// last accounts of the one before are still read, so an account that hangs holds one place and
 /// not the round. Skips while another instance holds the lock.
+///
+/// Meta's app-wide limit ends the reads of Facebook and Instagram. Their posts stay due and would
+/// fill the first pass of every round while it lasts, so the other networks then get the places
+/// Meta had in it: never more than one pass a round, as without the limit.
+///
 /// The lock is transaction-level, as in the other ticks, and covers only the first read of what
 /// is due: each batch is claimed before its platform is asked, so no connection waits on one.
 pub async fn tick(app: &AppState) -> Result<(), DbErr> {
@@ -794,17 +845,29 @@ async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
     lock.commit().await?;
     let until = Instant::now() + ROUND;
     let mut reads = Reads::default();
+    // Only a full first pass can have left another network out.
+    let metas = match rows.len() {
+        PER_PASS => rows.iter().filter(|d| d.meta).count(),
+        _ => 0,
+    };
     let done = loop {
         let full = rows.len() == PER_PASS;
         reads.start(app, rows, until).await;
         if !full || Instant::now() >= until {
             break Ok(());
         }
-        rows = match due_later(app, &reads.skip).await {
+        rows = match due_later(app, &reads.skip, reads.meta_limited.load(Ordering::Relaxed)).await {
             Ok(rows) => rows,
             Err(e) => break Err(e),
         };
     };
     while reads.ended().await {}
-    done
+    done?;
+    if metas > 0 && reads.meta_limited.load(Ordering::Relaxed) && Instant::now() < until {
+        let mut rows = due_others(app, &reads.skip).await?;
+        rows.truncate(metas);
+        reads.start(app, rows, until).await;
+        while reads.ended().await {}
+    }
+    Ok(())
 }

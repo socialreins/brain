@@ -570,7 +570,7 @@ pub(crate) mod tests {
             let mut away = x::X::new(None).unwrap();
             away.api_url = closed;
             let page = away.mentions("t", "1", since, 5, None).await;
-            assert_eq!(page.unwrap_err(), x::inbox::ApiError::Unreachable);
+            assert_eq!(page.unwrap_err(), x::inbox::ApiError::NeverSent);
             // A write's status says it went through: what it says does not change.
             let before = calls.load(SeqCst);
             assert!(threads.manage_reply("t", "1", true).await.is_ok());

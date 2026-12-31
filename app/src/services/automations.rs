@@ -81,7 +81,7 @@ use crate::services::inbox::{self, Button, Via};
 
 use crate::services::rate_limit::reserve_in;
 
-use crate::services::places::Shared;
+use crate::services::places::{self, Shared};
 use crate::services::reply_rules::Languages;
 
 pub const TRIGGERS: [&str; 9] = [
@@ -3001,7 +3001,10 @@ fn start(
         // Claimed: one that parks again may be queued again.
         drop(runs);
         let left = budget.saturating_sub(started.elapsed());
-        PLACES.hold(place, Box::pin(work(&app, &due, left))).await;
+        let well = || places::well(app.db.clone());
+        PLACES
+            .hold(place, well, Box::pin(work(&app, &due, left)))
+            .await;
         due.len()
     }))
 }

@@ -19,9 +19,11 @@ use std::{
 
 use tokio::{
     sync::{Semaphore, SemaphorePermit},
-    time::{timeout, Instant},
+    time::{sleep, timeout, Instant},
 };
 use uuid::Uuid;
+
+use crate::database::{ConnectionTrait, DatabaseConnection};
 
 const ALL: usize = 8;
 const START: usize = 2;
@@ -31,6 +33,15 @@ const QUICK: Duration = Duration::from_secs(5);
 /// Slow work that goes on without a shared place. It waits on a network and holds no database
 /// connection meanwhile; the limit is for when all of it goes on in the same moment.
 const SPARE: usize = 64;
+
+/// The database is well when it answers within this.
+const WELL: Duration = Duration::from_millis(100);
+
+/// Whether the database answers quickly, a free connection to it included.
+pub async fn well(db: DatabaseConnection) -> bool {
+    let asked = Instant::now();
+    db.execute_unprepared("SELECT 1").await.is_ok() && asked.elapsed() < WELL
+}
 
 /// The places every account shares.
 pub struct Shared {
@@ -52,19 +63,28 @@ impl Shared {
     }
 
     /// Runs `work` to its end, whatever its time: it is never cut short. Its `place` goes to the
-    /// next one when it ends, or once it is slow and there is a spare one for it.
-    pub async fn hold<W: Future + Unpin>(
+    /// next one when it ends, or once it is slow and there is a spare one for it. Not while the
+    /// database is what makes it slow (`well`): more work at once would only wait longer for a
+    /// connection, and fail.
+    pub async fn hold<W: Future + Unpin, D: Future<Output = bool>>(
         &self,
         place: Option<SemaphorePermit<'_>>,
+        well: impl Fn() -> D,
         mut work: W,
     ) -> W::Output {
         if let Ok(done) = timeout(QUICK, &mut work).await {
             return done;
         }
+        let leave = async {
+            while !well().await {
+                sleep(QUICK).await;
+            }
+            self.spare.acquire().await
+        };
         let _spare = tokio::select! {
             biased;
             done = &mut work => return done,
-            spare = self.spare.acquire() => spare,
+            spare = leave => spare,
         };
         drop(place);
         work.await
@@ -94,7 +114,12 @@ impl Default for Places {
 impl Places {
     /// Runs `work` once `account` and the process have a place for it. `work` answers how many
     /// items it handled; none (someone else did them) says nothing about the account's network.
-    pub async fn run<F: Future<Output = usize>>(&self, account: Uuid, work: impl FnOnce() -> F) {
+    pub async fn run<F: Future<Output = usize>, D: Future<Output = bool>>(
+        &self,
+        account: Uuid,
+        well: impl Fn() -> D,
+        work: impl FnOnce() -> F,
+    ) {
         let mine = {
             let mut accounts = self.accounts.lock().unwrap_or_else(PoisonError::into_inner);
             let new = || {
@@ -111,7 +136,7 @@ impl Places {
         let turn = self.all.place().await;
         let started = Instant::now();
         // Made only now, and on the heap: thousands may wait, and its state is tens of kilobytes.
-        let items = self.all.hold(turn, Box::pin(work())).await;
+        let items = self.all.hold(turn, well, Box::pin(work())).await;
         if items > 0 {
             let quick = started.elapsed() < QUICK * u32::try_from(items).unwrap_or(u32::MAX);
             let mut size = mine.size.lock().unwrap_or_else(PoisonError::into_inner);
@@ -158,7 +183,7 @@ mod tests {
                     tokio::time::sleep(each).await;
                     1
                 };
-                places.run(account, work).await;
+                places.run(account, || async { true }, work).await;
             });
         }
         started
@@ -201,6 +226,38 @@ mod tests {
             .collect();
         tokio::time::sleep(100 * QUICK).await;
         assert_eq!(started(&hung) + started(&more), ALL + SPARE);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_work_keeps_its_place_while_the_database_is_what_is_slow() {
+        let places = Arc::new(Places::default());
+        let well = Arc::new(AtomicUsize::new(0));
+        let started = Arc::new(AtomicUsize::new(0));
+        for _ in 0..12 {
+            let (places, well, started) = (places.clone(), well.clone(), started.clone());
+            spawn(async move {
+                let answers = || {
+                    let well = well.clone();
+                    async move { well.load(SeqCst) == 1 }
+                };
+                let work = || async {
+                    started.fetch_add(1, SeqCst);
+                    tokio::time::sleep(100 * SECOND).await;
+                    1
+                };
+                places.run(Uuid::now_v7(), answers, work).await;
+            });
+        }
+        tokio::time::sleep(10 * QUICK).await;
+        assert_eq!(
+            started.load(SeqCst),
+            ALL,
+            "no more work for a slow database"
+        );
+        // It is well again, and the work still waits on its network.
+        well.store(1, SeqCst);
+        tokio::time::sleep(2 * QUICK).await;
+        assert_eq!(started.load(SeqCst), 12);
     }
 
     #[tokio::test(start_paused = true)]
@@ -248,7 +305,7 @@ mod tests {
                     tokio::time::sleep(SECOND).await;
                     1
                 };
-                places.run(one, work).await;
+                places.run(one, || async { true }, work).await;
             });
         }
         tokio::time::sleep(20 * SECOND).await;
@@ -261,7 +318,7 @@ mod tests {
         let account = Uuid::now_v7();
         let hung = start(&places, account, 1, 1000 * SECOND);
         for _ in 0..5 {
-            places.run(account, || async { 0 }).await;
+            places.run(account, || async { true }, || async { 0 }).await;
         }
         let more = start(&places, account, 8, 1000 * SECOND);
         tokio::time::sleep(SECOND).await;
