@@ -547,22 +547,23 @@ impl X {
             token,
         );
         let answer = self.send(req, "Upload", false).await?;
-        // A video or a GIF is the tweet's only file, so nothing is uploaded after its wait and
-        // the wait needs no publish place (`connectors::idle`). Another image may follow one.
-        let alone = category != "tweet_image";
-        self.processed(id, token, &answer["data"]["processing_info"], alone)
+        // A video is the tweet's only file and is read from the store, so its wait needs no
+        // publish place (`connectors::idle`). A GIF or an image is held in memory for each
+        // target, and the places bound how many are.
+        let video = category == "tweet_video";
+        self.processed(id, token, &answer["data"]["processing_info"], video)
             .await?;
         Ok(id.to_owned())
     }
 
     /// Waits until X has processed the media; no `processing_info` means it is ready. The wait
-    /// holds no publish place when the media is `alone` in its tweet.
+    /// for a `video` holds no publish place.
     async fn processed(
         &self,
         id: &str,
         token: &str,
         first: &Value,
-        alone: bool,
+        video: bool,
     ) -> Result<(), PostError> {
         let mut info = first.clone();
         // X names each wait itself (at most `MAX_WAIT_SECS`), so a large video gets three more
@@ -580,7 +581,7 @@ impl X {
             let asked = info["check_after_secs"].as_u64().unwrap_or(1);
             let wait = Duration::from_secs(asked.min(MAX_WAIT_SECS)).max(self.poll_every);
             let wait = wait.min(Duration::from_secs(MAX_WAIT_SECS));
-            if alone {
+            if video {
                 super::idle(wait).await;
             } else {
                 tokio::time::sleep(wait).await;
