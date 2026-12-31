@@ -52768,7 +52768,7 @@ mod teams {
                     let at = (team.as_str(), set.as_str(), base.as_str());
                     // More than a pass of Meta's posts, and Threads' only in a later one.
                     let mut meta = many(&db, at, "facebook", (20, 21)).await;
-                    meta.extend(many(&db, at, "instagram", (5, 21)).await);
+                    meta.extend(many(&db, at, "instagram", (5, 17)).await);
                     let threads = many(&db, at, "threads", (2, 1)).await;
                     for id in &meta {
                         put(id, json!({"code": 4}));
