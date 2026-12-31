@@ -37598,6 +37598,14 @@ mod teams {
                 assert_eq!(no, json!({"error": "inbox_not_allowed"}));
                 let got = tool(&secrets[1], "list-inbox-items", json!({"kind": "dm"})).await;
                 assert_eq!(got["items"][0]["id"], dm.as_str(), "{got}");
+                // Empty fields of an item are left out; the page keeps its own.
+                assert_eq!(got["next_cursor"], Value::Null);
+                assert!(got.as_object().unwrap().contains_key("next_cursor"));
+                let empty = |v: &Value| v.is_null() || *v == json!([]);
+                assert!(
+                    !got["items"][0].as_object().unwrap().values().any(empty),
+                    "{got}"
+                );
                 let talk = tool(&secrets[2], "get-inbox-conversation", json!({"id": dm})).await;
                 assert_eq!(talk["items"][0]["text"], "yo", "{talk}");
                 let sent = json!({"id": dm, "text": "Hello back"});
@@ -45622,7 +45630,7 @@ mod teams {
                 assert!(err);
                 assert_eq!(e, json!({"error": "nothing_to_retry"}));
                 let (_, list) = mcp::call(&s, &team, "list-posts", json!({"group_id": gid})).await;
-                assert_eq!(list, g["posts"]);
+                assert_eq!(list, mcp::lean(g["posts"].clone()));
                 let args = json!({"social_set_id": default, "body": "x",
                     "overrides": {"x": {}}});
                 let (err, e) = mcp::call(&s, &team, "create-post-group", args).await;
@@ -47759,6 +47767,153 @@ mod teams {
                     (r["isError"] == true, serde_json::from_str(text).unwrap())
                 }
 
+                /// What REST answers without its `null`s and empty lists, as the long MCP lists are.
+                pub(super) fn lean(v: Value) -> Value {
+                    match v {
+                        Value::Object(m) => m
+                            .into_iter()
+                            .filter(|(_, v)| !v.is_null() && *v != json!([]))
+                            .map(|(k, v)| (k, lean(v)))
+                            .collect(),
+                        Value::Array(l) => l.into_iter().map(lean).collect(),
+                        v => v,
+                    }
+                }
+
+                /// One `list-posts` call: the ids, the size of the answer and its `more:` line.
+                async fn page(
+                    s: &TestServer,
+                    secret: &str,
+                    args: Value,
+                ) -> (Vec<String>, usize, Option<String>) {
+                    let params = json!({"name": "list-posts", "arguments": args});
+                    let res = rpc(s, Some(secret), "tools/call", params).await;
+                    let r = res.json::<Value>()["result"].clone();
+                    assert_ne!(r["isError"], true, "{r}");
+                    let texts: Vec<&str> = r["content"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|c| c["text"].as_str().unwrap())
+                        .collect();
+                    assert!(texts.len() <= 2, "{r}");
+                    let list = serde_json::from_str(texts[0]).unwrap();
+                    let size = texts.iter().map(|t| t.len()).sum();
+                    (ids(&list), size, texts.get(1).map(|t| (*t).to_owned()))
+                }
+
+                /// An assistant gets a page it can read, is told when more posts match, and reaches
+                /// every one of them once, in the order of `GET /posts`.
+                #[tokio::test]
+                #[serial]
+                async fn list_posts_answers_a_page_and_says_how_to_get_the_rest() {
+                    let (s, db) = on_mock(600).await;
+                    let (owner, team_id, _) = owner_with_account(&s, &db).await;
+                    let set = default_set(&db, &team_id).await;
+                    // 45 posts, three at each time and made at one moment, and 7 without a time.
+                    app::database::ConnectionTrait::execute_unprepared(
+                        &db,
+                        &format!(
+                            "INSERT INTO posts (id, team_id, social_set_id, platform, body, status, \
+                             scheduled_at, created_at) \
+                             SELECT gen_random_uuid(), '{team_id}', '{set}', 'bluesky', 'Post ' || g, \
+                             CASE WHEN g <= 45 THEN 'scheduled' ELSE 'draft' END, \
+                             CASE WHEN g <= 45 THEN timestamptz '2099-01-01T00:00:00.123456Z' \
+                               + (g / 3) * interval '1 hour' END, \
+                             timestamptz '2026-01-01T00:00:00.654321Z' + (g / 50) * interval '1 hour' \
+                             FROM generate_series(1, 52) g"
+                        ),
+                    )
+                    .await
+                    .unwrap();
+                    let ro = json!({"name": "ro", "read_only": true});
+                    let made = make_token(&s, &owner, ro).await;
+                    let secret = made["secret"].as_str().unwrap();
+                    let cursor_of = |more: &str| {
+                        let (_, rest) = more.split_once("cursor \"").expect("a cursor");
+                        rest.split_once('"').unwrap().0.to_owned()
+                    };
+
+                    for query in [
+                        "",
+                        "?order=desc",
+                        "?status=scheduled&order=desc",
+                        "?status=draft",
+                    ] {
+                        let path = format!("/v1/posts{query}");
+                        let all = bearer(&s, Method::GET, &path, secret).await.json::<Value>();
+                        let all = ids(&all);
+                        let mut args = json!({"limit": 7});
+                        for pair in query.trim_start_matches('?').split('&') {
+                            if let Some((k, v)) = pair.split_once('=') {
+                                args[k] = json!(v);
+                            }
+                        }
+                        let mut got = Vec::new();
+                        loop {
+                            let (ids, _, more) = page(&s, secret, args.clone()).await;
+                            assert!(ids.len() <= 7);
+                            got.extend(ids);
+                            let Some(more) = more else { break };
+                            assert!(more.starts_with("more: "), "{more}");
+                            assert!(more.contains(&format!("of {} ", all.len())), "{more}");
+                            assert!(!more.contains('\n'), "{more}");
+                            assert!(got.len() < all.len(), "a line only when there is more");
+                            args["cursor"] = json!(cursor_of(&more));
+                        }
+                        assert_eq!(got, all, "{query}");
+                    }
+
+                    // 20 unless asked for more, and never over 50, however many are asked for.
+                    let (first, _, more) = page(&s, secret, json!({})).await;
+                    assert_eq!(first.len(), 20);
+                    assert!(more.is_some());
+                    let (many, _, more) = page(&s, secret, json!({"limit": 2000})).await;
+                    assert_eq!((many.len(), more.is_some()), (50, true));
+                    // The posts of one day are one call.
+                    let window = json!({"status": "scheduled",
+                        "from": "2099-01-01T01:00:00Z", "to": "2099-01-01T03:00:00Z"});
+                    let (some, _, more) = page(&s, secret, window).await;
+                    assert_eq!((some.len(), more), (6, None));
+
+                    // A post that goes away between two pages takes no other with it.
+                    let (_, _, more) = page(&s, secret, json!({"limit": 7})).await;
+                    let cursor = cursor_of(&more.unwrap());
+                    let gone = format!(
+                        "DELETE FROM posts WHERE id IN ('{}', '{}')",
+                        first[0], first[6]
+                    );
+                    app::database::ConnectionTrait::execute_unprepared(&db, &gone)
+                        .await
+                        .unwrap();
+                    let (next, _, _) =
+                        page(&s, secret, json!({"limit": 7, "cursor": cursor})).await;
+                    assert_eq!(next, first[7..14]);
+
+                    // Long posts end the page early, and the rest still comes.
+                    app::database::ConnectionTrait::execute_unprepared(
+                        &db,
+                        "UPDATE posts SET body = repeat('words ', 1000)",
+                    )
+                    .await
+                    .unwrap();
+                    let (mut got, mut args) = (0, json!({}));
+                    loop {
+                        let (ids, size, more) = page(&s, secret, args.clone()).await;
+                        assert!(!ids.is_empty() && size < 50_000, "{size}");
+                        got += ids.len();
+                        let Some(more) = more else { break };
+                        args["cursor"] = json!(cursor_of(&more));
+                    }
+                    assert_eq!(got, 50);
+
+                    for bad in [json!({"cursor": "nope"}), json!({"limit": 0})] {
+                        let (err, e) = call(&s, secret, "list-posts", bad).await;
+                        assert!(err);
+                        assert_eq!(e, json!({"error": "invalid_query"}));
+                    }
+                }
+
                 #[tokio::test]
                 #[serial]
                 async fn mcp_needs_a_live_token_not_a_cookie() {
@@ -48319,7 +48474,7 @@ mod teams {
                     assert_eq!(got, p);
                     let (_, list) = call(&s, secret, "list-posts", json!({})).await;
                     let rest = bearer(&s, Method::GET, "/v1/posts", secret).await;
-                    assert_eq!(list, rest.json::<Value>());
+                    assert_eq!(list, lean(rest.json::<Value>()));
                     let (_, sets) = call(&s, secret, "list-social-sets", json!({})).await;
                     let rest = bearer(&s, Method::GET, "/v1/social-sets", secret).await;
                     assert_eq!(sets, rest.json::<Value>());
