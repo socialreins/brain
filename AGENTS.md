@@ -429,7 +429,7 @@ cargo run -p socialreins-brain
   That work shares 8 places (`services/places.rs`): an account starts with 2, earns up to 6 while
   its work ends quickly and loses them when it slows, so a Page whose calls hang never holds them
   all. Work that has run for 5 seconds leaves its shared place to the next and goes on (`Shared::hold`,
-  64 spare at most; flows use it too), so many hanging Pages do not hold them all either. The name lookup of a DM has 5 seconds (`NAME_LIMIT`), then `{name}` is "there"; a send keeps
+  64 spare at most, and not while the database is slow, `places::well`; flows use it too), so many hanging Pages do not hold them all either. The name lookup of a DM has 5 seconds (`NAME_LIMIT`), then `{name}` is "there"; a send keeps
   its long limit, because one cut short may have gone out. What waits is only in memory: the
   `automation sweep` round (`automations::sweep`, every minute, 4 accounts at once, one item at a
   time for each, 45 seconds to start items) takes items stored over 2 minutes ago that nobody
