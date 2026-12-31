@@ -56249,7 +56249,8 @@ mod teams {
 
             /// A receiver on 127.0.0.1: `/fail` answers 500, `/rare` one time in 20, `/limit` 429
             /// the 5th time, `/slow` after 2 seconds, `/breaks` 500 after 100 good answers;
-            /// `/later`, `/date`, `/far` and `/soon` refuse with a `Retry-After`; anything else 204.
+            /// `/later`, `/date`, `/far` and `/soon` refuse with a `Retry-After`, `/busy` only the
+            /// 5th time; anything else 204.
             async fn receiver() -> String {
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let base = format!("http://{}", listener.local_addr().unwrap());
@@ -56277,6 +56278,9 @@ mod teams {
                         "/breaks" if n > 100 => (StatusCode::INTERNAL_SERVER_ERROR, None),
                         "/limit" if n == 5 => (StatusCode::TOO_MANY_REQUESTS, None),
                         "/later" => (StatusCode::TOO_MANY_REQUESTS, Some("600".to_owned())),
+                        "/busy" if n == 5 => {
+                            (StatusCode::SERVICE_UNAVAILABLE, Some("600".to_owned()))
+                        }
                         "/date" => (StatusCode::SERVICE_UNAVAILABLE, Some(in_10_minutes())),
                         "/far" => (StatusCode::TOO_MANY_REQUESTS, Some("9999999".to_owned())),
                         "/soon" => (StatusCode::TOO_MANY_REQUESTS, Some("1".to_owned())),
@@ -56500,6 +56504,98 @@ mod teams {
                 let before = held();
                 webhooks::tick(&state).await.unwrap();
                 assert_eq!(held(), before, "nothing in the next round");
+            }
+
+            /// Time goes by for what waits for `team`.
+            async fn later(db: &DatabaseConnection, team: &str, minutes: u32) {
+                let shift = format!(
+                    "UPDATE webhook_deliveries SET \
+                       created_at = created_at - interval '{minutes} minutes', \
+                       next_attempt_at = next_attempt_at - interval '{minutes} minutes' \
+                     WHERE team_id = $1"
+                );
+                exec(db, &shift, team).await;
+            }
+
+            /// A receiver that always says `Retry-After`, for a team with new events all the
+            /// time: each answer holds the queue again, but every event still gets all its
+            /// tries, is given up and purged, and no round sends more than one batch.
+            #[tokio::test]
+            #[serial]
+            async fn an_endless_retry_after_does_not_keep_events_for_ever() {
+                let (s, db, state) = on_mock().await;
+                let hook = receiver().await;
+                empty_queue(&db).await;
+                let team = queue_120(&s, &db, &format!("{hook}/far")).await;
+                exec(
+                    &db,
+                    "UPDATE webhook_deliveries SET event = 'first' WHERE team_id = $1",
+                    &team,
+                )
+                .await;
+                let first = || async {
+                    let all = deliveries(&db, &team).await;
+                    all.into_iter().filter(|d| d.0 == "first").map(|d| d.2)
+                };
+                // Half an hour each: less than the hour the receiver asks for.
+                let mut steps = 0;
+                while first().await.any(|tries| tries < webhooks::MAX_ATTEMPTS) {
+                    assert!(steps < 240, "still waiting after 5 days");
+                    steps += 1;
+                    let before = HITS.lock().unwrap().len();
+                    webhooks::tick(&state).await.unwrap();
+                    let sent = HITS.lock().unwrap().len() - before;
+                    assert!(sent <= 50, "{sent} in one round");
+                    later(&db, &team, 30).await;
+                    let new = "INSERT INTO webhook_deliveries (id, team_id, target_id, event, \
+                        payload) SELECT gen_random_uuid(), $1, gen_random_uuid(), 'new', '{}' \
+                        FROM generate_series(1, 2)";
+                    exec(&db, new, &team).await;
+                }
+                assert_eq!(first().await.count(), 120);
+                assert!(first().await.all(|tries| tries == webhooks::MAX_ATTEMPTS));
+                later(&db, &team, 31 * 24 * 60).await;
+                db.execute_unprepared(&webhooks::purge_sql()).await.unwrap();
+                assert_eq!(first().await.count(), 0, "purged");
+            }
+
+            /// One `Retry-After` ends the round for its team, also when events too old to be
+            /// held are still due.
+            #[tokio::test]
+            #[serial]
+            async fn events_too_old_to_be_held_wait_for_the_next_round() {
+                let (s, db, state) = on_mock().await;
+                let hook = receiver().await;
+                empty_queue(&db).await;
+                let team = queue_120(&s, &db, &format!("{hook}/busy")).await;
+                later(&db, &team, 25 * 60).await;
+                webhooks::tick(&state).await.unwrap();
+                assert_eq!(arrivals().len(), 50, "one batch");
+                webhooks::tick(&state).await.unwrap();
+                assert_eq!(arrivals().len(), 120, "the rest is not held");
+            }
+
+            /// A hold that cannot be saved is its own team's trouble only.
+            #[tokio::test]
+            #[serial]
+            async fn a_hold_that_is_not_saved_stops_no_other_team() {
+                let (s, db, state) = on_mock().await;
+                let hook = receiver().await;
+                empty_queue(&db).await;
+                let sick = queue_120(&s, &db, &format!("{hook}/later")).await;
+                let well = queue_120(&s, &db, &format!("{hook}/hook")).await;
+                // Refuses to move an event that was not tried yet.
+                let refuse = "ALTER TABLE webhook_deliveries ADD CONSTRAINT no_hold CHECK \
+                    (attempts > 0 OR next_attempt_at < created_at + interval '5 minutes') NOT VALID";
+                db.execute_unprepared(refuse).await.unwrap();
+                let round = webhooks::tick(&state).await;
+                let allow = "ALTER TABLE webhook_deliveries DROP CONSTRAINT no_hold";
+                db.execute_unprepared(allow).await.unwrap();
+                round.unwrap();
+                let well = deliveries(&db, &well).await;
+                assert!(well.iter().all(|d| d.3), "the other team's round goes on");
+                let sick = deliveries(&db, &sick).await;
+                assert_eq!(sick.iter().filter(|d| d.2 == 1).count(), 25, "it rests");
             }
 
             /// A deploy during a round: the batch on its way is finished and recorded, and the
