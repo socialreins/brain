@@ -8511,7 +8511,9 @@ mod teams {
                 for (n, path) in paths.iter().enumerate() {
                     let mut all: FuturesUnordered<_> = (0..20).map(|_| finish(path)).collect();
                     for _ in 0..19 {
-                        let next = tokio::time::timeout(Duration::from_secs(20), all.next()).await;
+                        let next =
+                            tokio::time::timeout(std::time::Duration::from_secs(20), all.next())
+                                .await;
                         assert_eq!(next.expect("a second one runs"), Some(busy.clone()));
                     }
                     assert_eq!(
