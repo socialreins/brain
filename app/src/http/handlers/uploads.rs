@@ -37,7 +37,7 @@ use crate::http::handlers::library::lock;
 use crate::http::handlers::waitlist::error;
 use crate::http::resources::uploads::Upload;
 use crate::http::resources::waitlist::Error;
-use crate::services::media::{sniff, Fail, Stored, MAX_STILL_BYTES, PARTS_IDLE};
+use crate::services::media::{sniff, Fail, Media, Stored, MAX_STILL_BYTES, PARTS_IDLE};
 use crate::state::AppState;
 
 /// Most uploads a team keeps at once.
@@ -139,7 +139,7 @@ pub async fn release_pending(app: &AppState, id: Uuid) {
         Ok(Some(row)) => {
             if let Ok(key) = row.try_get::<String>("", "storage_key") {
                 let _ = app.media.store.delete(&key.as_str().into()).await;
-                delete_parts(app, &key, row.try_get("", "parts").unwrap_or(0)).await;
+                delete_parts(&app.media, &key, row.try_get("", "parts").unwrap_or(0)).await;
             }
         }
         Ok(None) => {}
@@ -238,12 +238,14 @@ async fn begin(
         // The team's advisory lock covers the check and the insert: two uploads at once cannot
         // both read the room left, so the budget holds against parallel uploads.
         lock(&txn, "uploads", a.team.id).await?;
-        // Uploads in parts whose page went away: their files go with the sweep.
-        txn.execute_raw(sql(
-            &format!("DELETE FROM media_uploads WHERE team_id = $1 AND pending AND {PARTS_IDLE}"),
-            vec![a.team.id.into()],
-        ))
-        .await?;
+        // Uploads in parts whose page went away; one that got a part meanwhile no longer matches.
+        let stmt = format!(
+            "DELETE FROM media_uploads WHERE team_id = $1 AND pending AND {PARTS_IDLE} \
+             RETURNING storage_key, size"
+        );
+        let left = txn
+            .query_all_raw(sql(&stmt, vec![a.team.id.into()]))
+            .await?;
         let (n, bytes, busy) = usage(&txn, a.team.id).await?;
         if busy >= MAX_IN_PROGRESS {
             return Ok(Err(reply(
@@ -274,6 +276,18 @@ async fn begin(
         ))
         .await?;
         txn.commit().await?;
+        // Only now are their rows gone. The answer does not wait; what stays is the sweep's.
+        if !left.is_empty() {
+            let media = app.media.clone();
+            crate::http::task::spawn(async move {
+                for row in left {
+                    let key = row.try_get::<String>("", "storage_key");
+                    if let (Ok(key), Ok(size)) = (key, row.try_get("", "size")) {
+                        delete_parts(&media, &key, size).await;
+                    }
+                }
+            });
+        }
         Ok::<_, DbErr>(Ok(()))
     };
     match reserved.await {
@@ -390,10 +404,10 @@ fn part_key(key: &str, n: i64) -> object_store::path::Path {
     format!("{key}.p{n}").into()
 }
 
-async fn delete_parts(app: &AppState, key: &str, size: i64) {
+pub async fn delete_parts(media: &Media, key: &str, size: i64) {
     futures_util::stream::iter(0..parts_of(size))
         .for_each_concurrent(8, |n| async move {
-            let _ = app.media.store.delete(&part_key(key, n)).await;
+            let _ = media.store.delete(&part_key(key, n)).await;
         })
         .await;
 }
@@ -535,7 +549,7 @@ pub async fn finish(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>)
     match res.status() {
         StatusCode::CREATED => {
             // Spawned, so the parts go even if the client went away.
-            let parts = async move { delete_parts(&app, &key, size).await };
+            let parts = async move { delete_parts(&app.media, &key, size).await };
             let _ = crate::http::task::spawn(parts).await;
         }
         StatusCode::UNPROCESSABLE_ENTITY | StatusCode::PAYLOAD_TOO_LARGE => {

@@ -794,7 +794,8 @@ impl Media {
             let stmt = sql(
                 &format!(
                     "DELETE FROM media_uploads u WHERE u.id = $4 AND ({RELEASABLE}) \
-                     RETURNING storage_key"
+                     RETURNING storage_key, \
+                     CASE WHEN pending AND parts_at IS NOT NULL THEN size ELSE 0 END AS parts"
                 ),
                 vec![
                     hours.into(),
@@ -808,6 +809,8 @@ impl Media {
             if let Some(row) = deleted {
                 let key: String = row.try_get("", "storage_key")?;
                 self.delete_upload(&key).await;
+                let parts = row.try_get("", "parts")?;
+                crate::http::handlers::uploads::delete_parts(self, &key, parts).await;
                 gone += 1;
             }
         }
