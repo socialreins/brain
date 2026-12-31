@@ -199,6 +199,7 @@ pub async fn create(
 
 /// The checks before an upload, and `reserve` bytes of the team's room held for it: its `pending`
 /// row and its key. `parts` marks one that comes in parts.
+#[allow(clippy::result_large_err)] // the answer itself, used once
 async fn begin(
     app: &AppState,
     a: &Actor,
@@ -389,6 +390,7 @@ async fn delete_parts(app: &AppState, key: &str, size: i64) {
 
 /// The key and size of the upload in parts `id`, noting that its page is still there; `None`
 /// when it is not open, or not this person's in this team.
+#[allow(clippy::result_large_err)] // the answer itself, used once
 async fn open(app: &AppState, a: &Actor, id: Uuid) -> Result<Option<(String, i64)>, Response> {
     let stmt = sql(
         "UPDATE media_uploads SET parts_at = now() WHERE id = $1 AND team_id = $2 \
