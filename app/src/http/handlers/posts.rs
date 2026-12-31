@@ -1086,69 +1086,84 @@ pub async fn list(
     list_posts(&app, &a, q).await
 }
 
-/// The body of `GET /posts`, shared with the MCP `list-posts` tool.
+/// Whether the filters of a list of posts are ones it knows.
+fn listable(q: &PostQuery) -> bool {
+    q.status.as_deref().is_none_or(|s| STATUSES.contains(&s))
+        && q.approval.as_deref().is_none_or(|s| APPROVALS.contains(&s))
+        && q.limit.is_none_or(|n| (1..=MAX_POSTS).contains(&n))
+        && q.order
+            .as_deref()
+            .is_none_or(|o| ["asc", "desc"].contains(&o))
+}
+
+/// The posts `q` names that the caller may see, in no order yet.
+async fn matching(a: &Actor, q: &PostQuery) -> Result<laravel::db::Builder<PostRow>, DbErr> {
+    let mut sel = PostRow::query()
+        .filter(PostRow::team_id.eq(a.team.id))
+        .filter(PostRow::in_live_set());
+    if let Some(set) = a.set_id() {
+        sel = sel.filter(PostRow::social_set_id.eq(set));
+    }
+    // The default set holds every account, so it lists every set's posts.
+    if let Some(set) = narrowed(a, q.social_set_id).await? {
+        sel = sel.filter(PostRow::social_set_id.eq(set));
+    }
+    if let Some(status) = &q.status {
+        sel = sel.filter(PostRow::status.eq(status.as_str()));
+    }
+    if let Some(from) = q.from {
+        sel = sel.filter(PostRow::scheduled_at.ge(timestamp_of(from)));
+    }
+    if let Some(to) = q.to {
+        sel = sel.filter(PostRow::scheduled_at.lt(timestamp_of(to)));
+    }
+    if let Some(group) = q.group_id {
+        sel = sel.filter(PostRow::group_id.eq(group));
+    }
+    if let Some(approval) = &q.approval {
+        sel = sel.filter(PostRow::approval.eq(approval.as_str()));
+    }
+    if let Some(label) = q.label_id {
+        sel = sel.filter(laravel::db::raw!(
+            "EXISTS (SELECT 1 FROM post_labels pl WHERE pl.post_id = posts.id AND pl.label_id = {label})"
+        ));
+    }
+    if let Some(repeats) = q.repeat {
+        sel = sel.filter(if repeats {
+            PostRow::repeat.is_not_null()
+        } else {
+            PostRow::repeat.is_null()
+        });
+    }
+    Ok(sel)
+}
+
+fn newest_first(q: &PostQuery) -> bool {
+    q.order.as_deref() == Some("desc")
+}
+
+/// `sel` by `scheduled_at`, unscheduled last either way.
+fn ordered(sel: laravel::db::Builder<PostRow>, desc: bool) -> laravel::db::Builder<PostRow> {
+    if desc {
+        // `desc` puts the unscheduled first in Postgres; the newest are wanted first.
+        sel.order_by(laravel::db::raw!("posts.scheduled_at IS NULL").asc())
+            .order_by(PostRow::scheduled_at.desc())
+            .order_by(PostRow::created_at.desc())
+            .order_by(PostRow::id.desc())
+    } else {
+        sel.order_by(PostRow::scheduled_at.asc())
+            .order_by(PostRow::created_at.asc())
+            .order_by(PostRow::id.asc())
+    }
+}
+
+/// The body of `GET /posts`.
 pub async fn list_posts(app: &AppState, a: &Actor, q: PostQuery) -> Response {
-    if q.status.as_deref().is_some_and(|s| !STATUSES.contains(&s))
-        || q.approval
-            .as_deref()
-            .is_some_and(|s| !APPROVALS.contains(&s))
-        || q.limit.is_some_and(|n| n == 0 || n > MAX_POSTS)
-        || q.order
-            .as_deref()
-            .is_some_and(|o| !["asc", "desc"].contains(&o))
-    {
+    if !listable(&q) {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
     }
     let found = async {
-        let mut sel = PostRow::query()
-            .filter(PostRow::team_id.eq(a.team.id))
-            .filter(PostRow::in_live_set());
-        if let Some(set) = a.set_id() {
-            sel = sel.filter(PostRow::social_set_id.eq(set));
-        }
-        // The default set holds every account, so it lists every set's posts.
-        if let Some(set) = narrowed(a, q.social_set_id).await? {
-            sel = sel.filter(PostRow::social_set_id.eq(set));
-        }
-        if let Some(status) = &q.status {
-            sel = sel.filter(PostRow::status.eq(status.as_str()));
-        }
-        if let Some(from) = q.from {
-            sel = sel.filter(PostRow::scheduled_at.ge(timestamp_of(from)));
-        }
-        if let Some(to) = q.to {
-            sel = sel.filter(PostRow::scheduled_at.lt(timestamp_of(to)));
-        }
-        if let Some(group) = q.group_id {
-            sel = sel.filter(PostRow::group_id.eq(group));
-        }
-        if let Some(approval) = &q.approval {
-            sel = sel.filter(PostRow::approval.eq(approval.as_str()));
-        }
-        if let Some(label) = q.label_id {
-            sel = sel.filter(laravel::db::raw!(
-                "EXISTS (SELECT 1 FROM post_labels pl WHERE pl.post_id = posts.id AND pl.label_id = {label})"
-            ));
-        }
-        if let Some(repeats) = q.repeat {
-            sel = sel.filter(if repeats {
-                PostRow::repeat.is_not_null()
-            } else {
-                PostRow::repeat.is_null()
-            });
-        }
-        let sel = if q.order.as_deref() == Some("desc") {
-            // `desc` puts the unscheduled first in Postgres; the newest are wanted first.
-            sel.order_by(laravel::db::raw!("posts.scheduled_at IS NULL").asc())
-                .order_by(PostRow::scheduled_at.desc())
-                .order_by(PostRow::created_at.desc())
-                .order_by(PostRow::id.desc())
-        } else {
-            sel.order_by(PostRow::scheduled_at.asc())
-                .order_by(PostRow::created_at.asc())
-                .order_by(PostRow::id.asc())
-        };
-        let rows = sel
+        let rows = ordered(matching(a, &q).await?, newest_first(&q))
             .limit(q.limit.unwrap_or(MAX_POSTS))
             .get()
             .await
@@ -1159,6 +1174,93 @@ pub async fn list_posts(app: &AppState, a: &Actor, q: PostQuery) -> Response {
         Ok(list) => Json(list).into_response(),
         Err(e) => internal(e, "post list"),
     }
+}
+
+/// Where a page of posts ended: the last post's times and id, not a count of posts, so the next
+/// page misses none when an earlier post is published or deleted meanwhile.
+type PostPlace = (Option<DateTime<FixedOffset>>, DateTime<FixedOffset>, Uuid);
+
+/// The cursor of a page that ended with `p`.
+pub(crate) fn post_cursor(p: &Post) -> String {
+    let at = |t: DateTime<FixedOffset>| t.to_rfc3339_opts(SecondsFormat::Micros, true);
+    let due = p.scheduled_at.map(at).unwrap_or_default();
+    URL_SAFE_NO_PAD.encode(format!("{due}|{}|{}", at(p.created_at), p.id))
+}
+
+fn post_after(cursor: &str) -> Option<PostPlace> {
+    let raw = String::from_utf8(URL_SAFE_NO_PAD.decode(cursor).ok()?).ok()?;
+    let (due, rest) = raw.split_once('|')?;
+    let (made, id) = rest.split_once('|')?;
+    let at = |t: &str| DateTime::parse_from_rfc3339(t).ok();
+    let due = match due {
+        "" => None,
+        t => Some(at(t)?),
+    };
+    Some((due, at(made)?, id.parse().ok()?))
+}
+
+/// `sel` from the post after `place`, in the order of `ordered`.
+fn beyond(
+    sel: laravel::db::Builder<PostRow>,
+    (due, made, id): PostPlace,
+    desc: bool,
+) -> laravel::db::Builder<PostRow> {
+    let made = made.to_rfc3339();
+    match (due.map(|t| t.to_rfc3339()), desc) {
+        (Some(due), false) => sel.filter(laravel::db::raw!(
+            "(posts.scheduled_at IS NULL OR (posts.scheduled_at, posts.created_at, posts.id) > \
+             ({due}::text::timestamptz, {made}::text::timestamptz, {id}::uuid))"
+        )),
+        (Some(due), true) => sel.filter(laravel::db::raw!(
+            "(posts.scheduled_at IS NULL OR (posts.scheduled_at, posts.created_at, posts.id) < \
+             ({due}::text::timestamptz, {made}::text::timestamptz, {id}::uuid))"
+        )),
+        (None, false) => sel.filter(laravel::db::raw!(
+            "(posts.scheduled_at IS NULL AND (posts.created_at, posts.id) > \
+             ({made}::text::timestamptz, {id}::uuid))"
+        )),
+        (None, true) => sel.filter(laravel::db::raw!(
+            "(posts.scheduled_at IS NULL AND (posts.created_at, posts.id) < \
+             ({made}::text::timestamptz, {id}::uuid))"
+        )),
+    }
+}
+
+/// At most `limit` posts of `q` after `cursor`, and whether more follow, for the MCP
+/// `list-posts` tool. The `Err` response is the `422` of a query it cannot read, or a `500`.
+pub(crate) async fn posts_page(
+    app: &AppState,
+    a: &Actor,
+    q: &PostQuery,
+    cursor: Option<&str>,
+    limit: usize,
+) -> Result<(Vec<Post>, bool), Response> {
+    let place = cursor.map(post_after);
+    if !listable(q) || limit == 0 || place.is_some_and(|p| p.is_none()) {
+        return Err(reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query"));
+    }
+    let desc = newest_first(q);
+    let found = async {
+        let mut sel = matching(a, q).await?;
+        if let Some(place) = place.flatten() {
+            sel = beyond(sel, place, desc);
+        }
+        let mut rows = ordered(sel, desc)
+            .limit(limit as u64 + 1)
+            .get()
+            .await
+            .map_err(db_err)?;
+        let more = rows.len() > limit;
+        rows.truncate(limit);
+        Ok::<_, DbErr>((posts_json(&app.db, a, rows).await?, more))
+    };
+    found.await.map_err(|e| internal(e, "post page"))
+}
+
+/// How many posts `q` names in all.
+pub(crate) async fn count_posts(a: &Actor, q: &PostQuery) -> Result<u64, Response> {
+    let found = async { matching(a, q).await?.count().await.map_err(db_err) };
+    found.await.map_err(|e: DbErr| internal(e, "post count"))
 }
 
 /// One post with its targets.
