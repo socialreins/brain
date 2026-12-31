@@ -13,7 +13,7 @@ use crate::database::{
     ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, DbErr, Statement,
     TransactionTrait,
 };
-use crate::services::team_turn::team_turn;
+use crate::services::team_turn::{team_turn, TeamBusy};
 use axum::{
     body::{to_bytes, Bytes},
     extract::{rejection::QueryRejection, FromRequestParts, Path, Query},
@@ -1878,8 +1878,15 @@ pub(crate) async fn create_group_guarded(
         let body = CreatedGroup { group, skipped };
         Ok::<_, DbErr>((StatusCode::CREATED, Json(body)).into_response())
     };
-    made.await
-        .unwrap_or_else(|e| internal(e, "post group insert"))
+    made.await.unwrap_or_else(|e| {
+        let busy = matches!(&e, DbErr::Query(e) if e.is::<TeamBusy>());
+        let mut res = internal(e, "post group insert");
+        if busy {
+            // For a feed (`feeds::post_item`); who called the API gets the same answer as ever.
+            res.extensions_mut().insert(TeamBusy);
+        }
+        res
+    })
 }
 
 /// The group's posts with their targets, and how many targets it will have in all.

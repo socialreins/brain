@@ -17,10 +17,22 @@ type Turn = tokio::sync::Mutex<()>;
 /// made twice by the person who saw an error and tried again.
 const LONGEST_WAIT: Duration = Duration::from_secs(8);
 
+/// The wait for a team's turn took longer than `LONGEST_WAIT`: nothing is wrong with the write.
+#[derive(Clone, Copy, Debug)]
+pub struct TeamBusy;
+
+impl std::fmt::Display for TeamBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("waited too long behind another write of the team")
+    }
+}
+
+impl std::error::Error for TeamBusy {}
+
 static TURNS: LazyLock<Mutex<HashMap<Uuid, Weak<Turn>>>> = LazyLock::new(Mutex::default);
 
 /// Waits for `team`'s turn, first come first served; it ends when what this returns is dropped.
-/// Take it before the transaction, never inside one, and one at a time. An error after
+/// Take it before the transaction, never inside one, and one at a time. `TeamBusy` after
 /// `LONGEST_WAIT`, as when no connection is free: nothing is written then.
 pub async fn team_turn(team: Uuid) -> laravel::Result<tokio::sync::OwnedMutexGuard<()>> {
     let turn = {
@@ -30,9 +42,8 @@ pub async fn team_turn(team: Uuid) -> laravel::Result<tokio::sync::OwnedMutexGua
         turns.insert(team, Arc::downgrade(&turn));
         turn
     };
-    tokio::time::timeout(LONGEST_WAIT, turn.lock_owned())
-        .await
-        .map_err(|_| laravel::Error::msg("waited too long behind another write of the team"))
+    let turn = tokio::time::timeout(LONGEST_WAIT, turn.lock_owned()).await;
+    Ok(turn.map_err(|_| TeamBusy)?)
 }
 
 #[cfg(test)]
@@ -62,7 +73,7 @@ mod tests {
         let team = Uuid::now_v7();
         let first = team_turn(team).await.unwrap();
         let start = tokio::time::Instant::now();
-        assert!(team_turn(team).await.is_err());
+        assert!(team_turn(team).await.unwrap_err().is::<TeamBusy>());
         assert!(start.elapsed() < Duration::from_secs(10));
         drop(first);
         assert!(team_turn(team).await.is_ok());
