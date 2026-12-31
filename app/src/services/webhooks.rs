@@ -1,10 +1,15 @@
 //! Outbound webhooks: one https URL per team, signed with HMAC-SHA256 (see
 //! `socialreins_core::webhook`). A target's status change queues its event in
 //! `webhook_deliveries` in the same statement (`with_event`), once per target, event and try (`next_try`); a tick
-//! every minute sends due rows, retrying with backoff. The URL must be public: names resolve
-//! through `PublicOnly` and reqwest connects to exactly the checked addresses, with redirects
-//! off.
-use std::{net::IpAddr, sync::Arc, time::Duration};
+//! every minute sends due rows, batch after batch while there are any, retrying with backoff.
+//! The URL must be public: names resolve through `PublicOnly` and reqwest connects to exactly
+//! the checked addresses, with redirects off.
+use std::{
+    collections::HashMap,
+    net::IpAddr,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait, Value};
 use chrono::Utc;
@@ -15,6 +20,7 @@ use uuid::Uuid;
 use crate::state::AppState;
 
 use crate::services::connectors::bluesky::{public, PublicOnly, NOT_PUBLIC};
+use crate::services::in_flight;
 
 pub const MAX_URL_CHARS: usize = 2000;
 /// Characters of random secret after `whsec_`.
@@ -22,8 +28,15 @@ const SECRET_CHARS: usize = 48;
 /// Wait before the next try, by tries made so far; after the last, it gives up.
 const BACKOFF_MINUTES: [i32; 7] = [1, 5, 30, 120, 360, 720, 1440];
 pub const MAX_ATTEMPTS: i32 = BACKOFF_MINUTES.len() as i32 + 1;
-/// Deliveries sent per tick, all at once; the rest wait for the next one.
-const BATCH: i64 = 50;
+/// Deliveries sent at once; the next batch starts when all of them are answered.
+const BATCH: usize = 50;
+/// What one team gets of a batch after a round's first, so that a long queue reaches its
+/// receiver no harder than one batch does.
+const TEAM_SHARE: i64 = 10;
+/// How long a round may start batches: with the last one's timeout it ends inside its minute.
+const ROUND: Duration = Duration::from_secs(45);
+/// A receiver that took longer than this to answer holds up the others (see `Tries`).
+const SLOW: Duration = Duration::from_secs(2);
 const DELIVERY_LOCK: i64 = 0x0057_4542_484f_4f4b;
 
 /// The HTTP client for webhooks.
@@ -260,13 +273,35 @@ fn sql(sql: &str, values: Vec<Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
 
-/// One delivery round: sends up to 50 due deliveries at once and records each outcome. Skips
-/// while another instance holds the lock.
+/// How the receiver of one team does in a round.
+#[derive(Default)]
+struct Tries {
+    made: usize,
+    failed: usize,
+    /// It asked for less (429), held up the batch, or an outcome was not saved.
+    stop: bool,
+}
+
+impl Tries {
+    /// Its team waits for the next round. A rare failure is no reason: the delivery is tried
+    /// again later anyway.
+    fn rests(&self) -> bool {
+        self.stop || self.failed * 10 > self.made
+    }
+}
+
+/// One delivery round: a batch of up to 50 due deliveries, then more of them, `TEAM_SHARE` a
+/// team, until none is due or `ROUND` is over. Each outcome is recorded before the next batch
+/// is read. Skips while another instance holds the lock.
 pub async fn tick(app: &AppState) -> Result<(), DbErr> {
     app.within(tick_in_scope(app)).await
 }
 
 async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
+    let Some(_held) = in_flight::begin() else {
+        return Ok(());
+    };
+    let started = Instant::now();
     let lock = app.db.begin().await?;
     let row = lock
         .query_one_raw(sql(
@@ -281,35 +316,70 @@ async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
     if !locked {
         return Ok(());
     }
+    let mut teams = HashMap::new();
+    let mut more = batch(app, &mut teams, BATCH as i64).await?;
+    // Slack, Discord and Telegram alerts go out in the same round, under the same lock: once a
+    // round, as a channel takes one message a minute.
+    crate::services::chat::tick(app).await?;
+    while more && started.elapsed() < ROUND && !in_flight::stopping() {
+        // The lock went with its connection: another instance may be sending these by now.
+        lock.execute_raw(sql("SELECT 1", vec![])).await?;
+        more = batch(app, &mut teams, TEAM_SHARE).await?;
+    }
+    lock.commit().await
+}
+
+/// Sends one batch of due deliveries at once, up to `share` a team, and none of the teams whose
+/// receiver rests; whether there were any.
+async fn batch(
+    app: &AppState,
+    teams: &mut HashMap<Uuid, Tries>,
+    share: i64,
+) -> Result<bool, DbErr> {
+    let resting: Vec<Uuid> = teams
+        .iter()
+        .filter(|(_, t)| t.rests())
+        .map(|(id, _)| *id)
+        .collect();
     let due = app
         .db
         .query_all_raw(sql(
             // The teams take turns, so one with many events, or a receiver that never answers,
             // does not hold up the others.
-            "SELECT d.id, d.event, d.payload, d.attempts, w.url, w.secret \
+            "SELECT d.id, d.team_id, d.event, d.payload, d.attempts, w.url, w.secret \
              FROM (SELECT *, row_number() OVER (PARTITION BY team_id \
                  ORDER BY next_attempt_at, created_at, id) AS turn \
                FROM webhook_deliveries \
-               WHERE delivered_at IS NULL AND attempts < $1 AND next_attempt_at <= now()) d \
+               WHERE delivered_at IS NULL AND attempts < $1 AND next_attempt_at <= now() \
+                 AND team_id <> ALL($3)) d \
              JOIN team_webhooks w ON w.team_id = d.team_id \
+             WHERE d.turn <= $4 \
              ORDER BY d.turn, d.next_attempt_at, d.created_at, d.id LIMIT $2",
-            vec![MAX_ATTEMPTS.into(), BATCH.into()],
+            vec![
+                MAX_ATTEMPTS.into(),
+                (BATCH as i64).into(),
+                resting.into(),
+                share.into(),
+            ],
         ))
         .await?;
+    let any = !due.is_empty();
     let mut runs = Vec::new();
     for r in due {
         let id: Uuid = r.try_get("", "id")?;
+        let team: Uuid = r.try_get("", "team_id")?;
         let event: String = r.try_get("", "event")?;
         let payload: serde_json::Value = r.try_get("", "payload")?;
         let attempts: i32 = r.try_get("", "attempts")?;
         let url: String = r.try_get("", "url")?;
         let sealed: Vec<u8> = r.try_get("", "secret")?;
         let app = app.clone();
-        runs.push(crate::http::task::spawn(async move {
+        let run = crate::http::task::spawn(async move {
             let secret = app
                 .cipher
                 .decrypt(&sealed)
                 .and_then(|b| String::from_utf8(b).ok());
+            let began = Instant::now();
             let sent = match secret {
                 Some(s) => {
                     let body = payload.to_string();
@@ -317,17 +387,25 @@ async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
                 }
                 None => Err("secret_unreadable"),
             };
+            let failed = !matches!(sent, Ok(code) if (200..300).contains(&code));
+            let mut stop = sent == Ok(429) || began.elapsed() > SLOW;
             if let Err(e) = record(&app, "webhook_deliveries", id, attempts + 1, sent).await {
                 tracing::error!(error = %e, delivery = %id, "webhook outcome not saved");
+                // Still due: the next batch must not send it again at once.
+                stop = true;
             }
-        }));
+            (failed, stop)
+        });
+        runs.push((team, run));
     }
-    for run in runs {
-        let _ = run.await;
+    for (team, run) in runs {
+        let (failed, stop) = run.await.unwrap_or((true, true));
+        let tries = teams.entry(team).or_default();
+        tries.made += 1;
+        tries.failed += usize::from(failed);
+        tries.stop |= stop;
     }
-    // Slack, Discord and Telegram alerts go out in the same round, under the same lock.
-    crate::services::chat::tick(app).await?;
-    lock.commit().await
+    Ok(any)
 }
 
 /// Saves one try of a delivery in `table` (`webhook_deliveries` or `chat_deliveries`):
