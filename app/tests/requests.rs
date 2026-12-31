@@ -47601,6 +47601,34 @@ mod teams {
                         assert_eq!(res.json::<Value>()["error"], code);
                     }
 
+                    /// Ad blockers carry a rule for `/v1/newsletters/*` (Fanboy's Annoyance List), so
+                    /// the web app reaches one newsletter under `/v1/mailings`.
+                    #[tokio::test]
+                    #[serial]
+                    async fn one_newsletter_is_reached_at_an_address_ad_blockers_leave_alone() {
+                        let b = brain().await;
+                        let (_, owner, _) = user(&b.s, &b.db).await;
+                        sender_on(&b.s, &owner).await;
+                        let id = draft(&b.s, &owner, "Blocked", "Hello").await;
+                        let path = format!("/v1/mailings/{id}");
+                        let res = b.s.get(&path).add_header("cookie", &owner).await;
+                        assert_eq!(res.status_code(), 200, "{}", res.text());
+                        assert_eq!(res.json::<Value>(), shown(&b.s, &owner, &id).await);
+                        let res = req(&b.s, Method::PUT, &path, &owner)
+                            .json(&json!({"subject": "Changed", "body": "Hello"}))
+                            .await;
+                        assert_eq!(res.status_code(), 200, "{}", res.text());
+                        let res = req(&b.s, Method::POST, &format!("{path}/test"), &owner).await;
+                        assert_eq!(res.status_code(), 200, "{}", res.text());
+                        for what in ["send", "cancel", "resume"] {
+                            let what = format!("{path}/{what}");
+                            let res = req(&b.s, Method::POST, &what, &owner).json(&json!({})).await;
+                            assert_ne!(res.status_code(), 404, "{what}: {}", res.text());
+                        }
+                        let res = req(&b.s, Method::DELETE, &path, &owner).await;
+                        assert_eq!(res.status_code(), 204, "{}", res.text());
+                    }
+
                     #[tokio::test]
                     #[serial]
                     async fn sender_details_are_checked_and_shown_on_the_team() {
