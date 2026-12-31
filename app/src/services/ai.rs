@@ -14,6 +14,7 @@ use regex::Regex;
 
 use serde_json::{json, Value};
 use unicode_normalization::UnicodeNormalization;
+use uuid::Uuid;
 
 use crate::services::inbox::Via;
 
@@ -54,16 +55,19 @@ pub struct Target {
     pub key: String,
     pub base_url: Option<String>,
     pub model: Option<String>,
+    /// The team whose own key this is; `None` for ours. It says whose places a call takes.
+    pub team: Option<Uuid>,
 }
 
 impl Target {
-    /// The provider's own address and our model.
+    /// Our key, at the provider's own address with our model.
     pub fn plain(provider: &str, key: String) -> Self {
         Self {
             provider: provider.into(),
             key,
             base_url: None,
             model: None,
+            team: None,
         }
     }
 }
@@ -1215,11 +1219,118 @@ pub fn repeats_prompt(text: &str, owner: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    use tokio::task::JoinHandle;
+
     use super::*;
     use crate::services::reply_rules::NOTHING;
 
     const PROMPT: &str = "Send them to https://shop.example.com/guide, mail help@notevil.com \
                           or tag @bytech. Say thanks.";
+
+    /// A provider that counts the calls it holds: a prompt with `hang` is never answered, any
+    /// other after 100 ms.
+    async fn provider() -> (Ai, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+        let (now, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        struct Held(Arc<AtomicUsize>);
+        impl Drop for Held {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, SeqCst);
+            }
+        }
+        let (n, m) = (now.clone(), most.clone());
+        let answer = move |body: String| {
+            let (n, m) = (n.clone(), m.clone());
+            async move {
+                m.fetch_max(n.fetch_add(1, SeqCst) + 1, SeqCst);
+                let _held = Held(n);
+                if body.contains("hang") {
+                    std::future::pending::<()>().await;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                axum::Json(json!({"content": [{"type": "text", "text": "Yes."}],
+                    "choices": [{"message": {"content": "Yes."}}]}))
+            }
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let routes = axum::Router::new().fallback(answer);
+        tokio::spawn(async move { axum::serve(listener, routes).await });
+        let mut ai = Ai::new(None).unwrap();
+        ai.anthropic_url.clone_from(&url);
+        ai.openai_url = url;
+        (ai, now, most)
+    }
+
+    fn own_key(team: Uuid) -> Target {
+        Target {
+            team: Some(team),
+            ..Target::plain("openai", "key".into())
+        }
+    }
+
+    fn ask_many(ai: &Ai, t: &Target, user: &'static str, n: usize) -> Vec<JoinHandle<bool>> {
+        let one = |_| {
+            let (ai, t) = (ai.clone(), t.clone());
+            tokio::spawn(async move { ai.write(&t, "", user).await.is_ok() })
+        };
+        (0..n).map(one).collect()
+    }
+
+    async fn until(n: &AtomicUsize, want: usize) {
+        let reached = async {
+            while n.load(SeqCst) != want {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let reached = tokio::time::timeout(Duration::from_secs(5), reached).await;
+        assert!(reached.is_ok(), "{} calls, not {want}", n.load(SeqCst));
+    }
+
+    /// One test, because the places are the process's.
+    #[tokio::test]
+    async fn a_team_whose_provider_hangs_holds_up_only_itself() {
+        let (ai, now, most) = provider().await;
+        let (stuck, other) = (own_key(Uuid::now_v7()), own_key(Uuid::now_v7()));
+        let ours = Target::plain("anthropic", "ours".into());
+        let hanging = ask_many(&ai, &stuck, "hang", 40);
+        until(&now, 8).await;
+        for t in [&ours, &other] {
+            let answer = tokio::time::timeout(Duration::from_secs(5), ai.write(t, "", "hi")).await;
+            assert!(matches!(answer, Ok(Ok(_))), "{} waited", t.provider);
+        }
+        assert_eq!(
+            now.load(SeqCst),
+            8,
+            "the team never has more than its places"
+        );
+
+        // A caller that goes away gives its places back.
+        hanging.iter().for_each(JoinHandle::abort);
+        until(&now, 0).await;
+        let answer = tokio::time::timeout(Duration::from_secs(5), ai.write(&stuck, "", "hi")).await;
+        assert!(matches!(answer, Ok(Ok(_))), "a place was lost");
+
+        // Our key still has 8 calls out at most, and all of them are answered.
+        most.store(0, SeqCst);
+        for call in ask_many(&ai, &ours, "hi", 20) {
+            assert!(call.await.unwrap());
+        }
+        assert_eq!(most.load(SeqCst), 8);
+
+        // All own keys together have a limit too, and it leaves our key alone.
+        let teams: Vec<_> = (0..6).map(|_| own_key(Uuid::now_v7())).collect();
+        let many: Vec<_> = teams
+            .iter()
+            .flat_map(|t| ask_many(&ai, t, "hang", 8))
+            .collect();
+        until(&now, 32).await;
+        assert!(ai.write(&ours, "", "hi").await.is_ok());
+        assert_eq!(now.load(SeqCst), 32);
+        many.iter().for_each(JoinHandle::abort);
+        until(&now, 0).await;
+    }
 
     #[test]
     fn links_not_in_the_prompt_are_caught() {
