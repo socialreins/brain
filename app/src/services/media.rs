@@ -3608,4 +3608,60 @@ mod tests {
             );
         }
     }
+
+    /// A conversion's buffers must go back to the system whichever thread it ran on. Left to
+    /// itself, glibc keeps tens of MB for every thread that has held one, and pictures converted
+    /// one after another on the blocking pool run a small container out of memory: the setting in
+    /// the Dockerfile stops that, and this runs with the same one.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn the_images_setting_gives_a_pictures_memory_back() {
+        const THREADS: usize = 16;
+        const NAME: &str = "MALLOC_MMAP_THRESHOLD_";
+        let image = include_str!("../../../Dockerfile");
+        let (_, value) = image.split_once(&format!("{NAME}=")).unwrap();
+        let value = value.split_whitespace().next().unwrap();
+        if std::env::var(NAME).as_deref() != Ok(value) {
+            // glibc reads it when a process starts, so the check runs in one of its own.
+            let test = "services::media::tests::the_images_setting_gives_a_pictures_memory_back";
+            let ran = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test])
+                .env(NAME, value)
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&ran.stdout);
+            assert!(ran.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        let held = || {
+            let status = std::fs::read_to_string("/proc/self/status").unwrap();
+            let line = status.lines().find(|l| l.starts_with("VmRSS:")).unwrap();
+            let kb: usize = line.split_whitespace().nth(1).unwrap().parse().unwrap();
+            kb / 1024
+        };
+        let before = held();
+        let (turn, done) = (
+            std::sync::Mutex::new(()),
+            std::sync::Barrier::new(THREADS + 1),
+        );
+        std::thread::scope(|s| {
+            for _ in 0..THREADS {
+                s.spawn(|| {
+                    let one = turn.lock().unwrap();
+                    // The file, then the pixels, twice: what glibc learns from the first round it
+                    // applies to the second.
+                    for mb in [5, 24, 5, 24] {
+                        drop(std::hint::black_box(vec![1u8; mb * 1024 * 1024]));
+                    }
+                    drop(one);
+                    done.wait();
+                    done.wait();
+                });
+            }
+            done.wait();
+            let after = held();
+            done.wait();
+            assert!(after < before + 50, "{before} MB before, {after} MB after");
+        });
+    }
 }
