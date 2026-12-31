@@ -35,7 +35,7 @@ const ALL: &str = "tweet.read tweet.write users.read offline.access media dm.rea
 const OLD: &str = "tweet.read tweet.write users.read offline.access media.write";
 
 /// 0 works, 1 out of credits, 2 usage cap, 3 refuses DMs and posts (not allowed), 4 a failure,
-/// 6 a server error on every write, 7 a 403 about a missing scope on reads.
+/// 6 a server error on every write, 7 a 403 about a missing scope on reads, 8 a like waits.
 #[derive(Default)]
 struct Mock {
     mode: AtomicU8,
@@ -83,6 +83,11 @@ async fn handler(State(m): State<Arc<Mock>>, method: Method, uri: Uri, body: Byt
             let b = json!({"type": "https://api.x.com/2/problems/dm-recipient-not-accepting",
                 "detail": "This person does not accept your messages."});
             return (StatusCode::FORBIDDEN, Json(b)).into_response();
+        }
+        8 if path == "/2/users/1/likes" => {
+            while m.mode.load(Ordering::SeqCst) == 8 {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
         }
         6 if method != Method::GET => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         7 if method == Method::GET => {
@@ -1949,4 +1954,43 @@ async fn history_is_never_answered_by_an_automation() {
     let got: Vec<_> = marks(&e).await.split_off(2);
     let seen: Vec<_> = got.iter().map(|m| (m.0.as_str(), m.2)).collect();
     assert_eq!(seen, [("40", true), ("41", false)]);
+}
+
+/// Two clicks on Like at once are one call to X (it bills each), and no transaction stays open
+/// while X answers.
+#[tokio::test]
+#[serial]
+async fn a_double_click_is_one_call_and_holds_no_connection() {
+    let e = env(ALL, false).await;
+    e.put(json!({"enabled": true})).await.assert_status_ok();
+    e.tick().await;
+    let path = format!("/v1/inbox-items/{}/x-action", e.item("30").await);
+    e.mock.mode.store(8, Ordering::SeqCst);
+    let like = || e.post(&path, json!({"action": "like"}));
+    let second = async {
+        while e.mock.seen("POST", "/2/users/1/likes").is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let second = like().await;
+        let row =
+            e.db.query_one_raw(Statement::from_string(
+                DbBackend::Postgres,
+                "SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database() \
+                 AND state = 'idle in transaction'",
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        e.mock.mode.store(0, Ordering::SeqCst);
+        (second, row.try_get::<i64>("", "n").unwrap())
+    };
+    let (first, (second, open)) = tokio::join!(like(), second);
+    assert_eq!(first.status_code(), 204, "{}", first.text());
+    assert_eq!(second.status_code(), 409);
+    assert_eq!(second.json::<Value>()["error"], "action_in_progress");
+    assert_eq!(e.mock.seen("POST", "/2/users/1/likes").len(), 1);
+    assert_eq!(open, 0, "a transaction was open during the call");
+    // Free again.
+    let res = like().await;
+    assert_eq!(res.status_code(), 204, "{}", res.text());
 }
