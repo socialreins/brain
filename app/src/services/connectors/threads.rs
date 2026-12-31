@@ -28,12 +28,8 @@ thumbnail_url,gif_url,is_reply,is_reply_owned_by_me,replied_to,root_post,has_rep
 profile_picture_url";
 /// A long-lived token lasts 60 days; used when Threads leaves `expires_in` out.
 const DEFAULT_EXPIRES_IN: i64 = 60 * 24 * 3600;
-/// Container status checks (`ReadyChecks`: 2 to 10 seconds apart): for `WAIT_STEPS` times
-/// `poll_every` (2 minutes), `EXTRA_STEPS` more for each extra check of a large video, and at
-/// least `POLLS` checks.
+/// Container status checks: now, then after 1, 2, ... `POLLS - 1` times `poll_every`.
 const POLLS: u32 = 7;
-const WAIT_STEPS: u32 = 24;
-const EXTRA_STEPS: u32 = 7;
 /// Longest one post (container, polls, the wait and the publish) may take.
 pub const PUBLISH_TIMEOUT: Duration = Duration::from_secs(360);
 /// Image and video types Threads takes.
@@ -493,10 +489,8 @@ impl Threads {
     /// video (`extra_polls`).
     async fn finished(&self, token: &str, containers: &[String]) -> Result<(), PostError> {
         let mut left: Vec<&String> = containers.iter().collect();
-        let steps = WAIT_STEPS + EXTRA_STEPS * super::extra_polls();
-        let until = tokio::time::Instant::now() + self.poll_every * steps;
-        let mut checks = super::ReadyChecks::new(self.poll_every, until, POLLS);
-        loop {
+        let polls = POLLS + super::extra_polls();
+        for i in 1..=polls {
             let mut still = Vec::new();
             for c in left {
                 let fields = [("fields", "status,error_message")];
@@ -527,8 +521,8 @@ impl Threads {
             if left.is_empty() {
                 return Ok(());
             }
-            if !checks.again().await {
-                break;
+            if i < polls {
+                super::idle(self.poll_every * i.min(POLLS)).await;
             }
         }
         Err(failed(

@@ -39,19 +39,20 @@ const PAGE_FIELDS: &str =
 /// Pages read per call, and calls at most: 1000 Pages.
 const PAGE_LIMIT: &str = "100";
 const PAGE_CALLS: usize = 10;
-/// Status checks of Instagram containers (`ReadyChecks`: 2 to 10 seconds apart), until
-/// `WAIT_STEPS` times `poll_every` (6 minutes) have passed since the first container was made,
-/// and at least `POLLS` checks. A carousel's items and the carousel itself share that one bound,
-/// so a 7-image carousel that takes a few minutes still goes out on its first attempt (it timed
-/// out twice under the old 50 second carousel wait), and `media_publish` always runs inside
-/// `PUBLISH_TIMEOUT`.
-const POLLS: u32 = 13;
+/// Status checks of Instagram containers, now and then after 1, 2, ... `MAX_STEP` times
+/// `poll_every` (5 to 30 seconds), until `WAIT_STEPS` times `poll_every` (6 minutes) have
+/// passed since the first container was made, and at least `POLLS` checks. A carousel's items
+/// and the carousel itself share that one bound, so a 7-image carousel that takes a few minutes
+/// still goes out on its first attempt (it timed out twice under the old 50 second carousel
+/// wait), and `media_publish` always runs inside `PUBLISH_TIMEOUT`.
+const POLLS: u32 = 10;
+const MAX_STEP: u32 = 6;
 const WAIT_STEPS: u32 = 72;
 /// Steps of `poll_every` each extra check for a large video adds (`extra_polls`; the target's
 /// limit grows by 50 seconds each, `publish::patience`).
 const EXTRA_STEPS: u32 = 9;
-/// The same for a Facebook Reel, from the end of its upload: 4 minutes, and 50 seconds for each
-/// extra check.
+/// Steps of `poll_every` a Facebook Reel is waited for after its upload: 4 minutes, and 50 seconds
+/// for each extra check of a large video.
 const REEL_STEPS: u32 = 48;
 const REEL_EXTRA_STEPS: u32 = 10;
 /// Times a cover is sent to a Reel that Facebook says does not exist, with 1, 2, ... times
@@ -352,6 +353,18 @@ fn page(v: &Value) -> Option<Page> {
         picture_url: text(&v["picture"]["data"]["url"]),
         instagram,
     })
+}
+
+/// The wait after the `made`th check of a Reel that is not ready, with `left` until brain gives
+/// up; None ends it. With `poll_every` at 5 seconds it is 2 seconds, then half a second more each
+/// time, up to 10, so a Reel that is ready soon goes out soon. The last check is at the end of
+/// `left`, or later when `POLLS` checks were not made by then.
+fn reel_wait(poll_every: Duration, made: u32, left: Duration) -> Option<Duration> {
+    let wait = poll_every * (made + 3).min(20) / 10;
+    if !left.is_zero() {
+        return Some(wait.min(left));
+    }
+    (made < POLLS).then_some(wait)
 }
 
 impl Meta {
@@ -712,8 +725,7 @@ impl Meta {
         // A large video gets more time (`extra_polls`).
         let steps = REEL_STEPS + REEL_EXTRA_STEPS * super::extra_polls();
         let until = tokio::time::Instant::now() + self.poll_every * steps;
-        let mut checks = super::ReadyChecks::new(self.poll_every, until, POLLS);
-        loop {
+        for i in 1.. {
             let got = self
                 .get(&video, token, &[("fields", "status")], "Status")
                 .await
@@ -742,9 +754,11 @@ impl Meta {
                 self.post(&path, token, &form, "Publish").await?;
                 return Ok(video);
             }
-            if !checks.again().await {
+            let left = until.saturating_duration_since(tokio::time::Instant::now());
+            let Some(wait) = reel_wait(self.poll_every, i, left) else {
                 break;
-            }
+            };
+            super::idle(wait).await;
         }
         Err(failed(
             "Facebook did not finish receiving the video in time.",
@@ -981,8 +995,8 @@ impl Meta {
         id_of(&made).ok_or_else(|| failed("Create: Meta sent no id."))
     }
 
-    /// Polls Instagram containers until all are `FINISHED`, or until `until` has passed and
-    /// `POLLS` checks were made.
+    /// Polls Instagram containers until all are `FINISHED`, waiting longer each time (up to
+    /// `MAX_STEP` times `poll_every`), until `until` has passed and `POLLS` checks were made.
     async fn finished(
         &self,
         token: &str,
@@ -990,8 +1004,7 @@ impl Meta {
         until: tokio::time::Instant,
     ) -> Result<(), PostError> {
         let mut left: Vec<&String> = containers.iter().collect();
-        let mut checks = super::ReadyChecks::new(self.poll_every, until, POLLS);
-        loop {
+        for i in 1.. {
             let mut still = Vec::new();
             for c in left {
                 let fields = [("fields", "status_code,status")];
@@ -1015,9 +1028,11 @@ impl Meta {
             if left.is_empty() {
                 return Ok(());
             }
-            if !checks.again().await {
+            let wait = self.poll_every * i.min(MAX_STEP);
+            if i >= POLLS && tokio::time::Instant::now() + wait > until {
                 break;
             }
+            super::idle(wait).await;
         }
         Err(failed(
             "Instagram did not finish processing the media in time.",
@@ -1674,6 +1689,25 @@ mod tests {
         // Without a trial the same refusal is a missing permission, as before.
         let got = m.publish_instagram("1", "tok", "hi", &items, None).await;
         assert!(matches!(got, Err(PostError::Denied)), "{:?}", got.err());
+    }
+
+    #[test]
+    fn reel_checks_start_close_together_and_end_at_the_bound() {
+        let every = Duration::from_secs(5);
+        let mut left = every * REEL_STEPS;
+        let mut waits = Vec::new();
+        while let Some(wait) = reel_wait(every, waits.len() as u32 + 1, left) {
+            left -= wait;
+            waits.push(wait.as_secs_f64());
+        }
+        assert_eq!(waits[..4], [2.0, 2.5, 3.0, 3.5]);
+        assert!(waits.iter().all(|w| *w <= 10.0), "{waits:?}");
+        assert_eq!(waits.iter().sum::<f64>(), 240.0);
+        // 32 checks at most: the first, and one after each wait.
+        assert_eq!(waits.len(), 31);
+        // A bound that has already passed still leaves the least number of checks.
+        assert!(reel_wait(every, POLLS - 1, Duration::ZERO).is_some());
+        assert!(reel_wait(every, POLLS, Duration::ZERO).is_none());
     }
 
     /// A Reel is finished (published) once and only when Meta has the file; one that never gets

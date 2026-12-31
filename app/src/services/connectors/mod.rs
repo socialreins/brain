@@ -197,48 +197,6 @@ pub async fn idle(time: std::time::Duration) {
     tokio::time::sleep(time).await;
 }
 
-/// The "is it ready?" checks of one wait for a platform, each after `idle`: `every` is the
-/// connector's `poll_every`, 5 seconds outside tests. The first comes after 2 seconds, each next
-/// one half a second later than the one before, up to 10 seconds, so a picture that is ready at
-/// once goes out at once and a video loses at most 10 seconds. The last check is at `until`, or
-/// later when `least` checks were not made by then.
-pub struct ReadyChecks {
-    every: std::time::Duration,
-    until: tokio::time::Instant,
-    least: u32,
-    made: u32,
-}
-
-impl ReadyChecks {
-    pub fn new(every: std::time::Duration, until: tokio::time::Instant, least: u32) -> Self {
-        Self {
-            every,
-            until,
-            least,
-            made: 0,
-        }
-    }
-
-    /// Called after a check that found nothing ready: waits for the next one, or answers false
-    /// when that was the last.
-    pub async fn again(&mut self) -> bool {
-        self.made += 1;
-        let mut wait = self.every * (self.made + 3).min(20) / 10;
-        let left = self
-            .until
-            .saturating_duration_since(tokio::time::Instant::now());
-        if left.is_zero() {
-            if self.made >= self.least {
-                return false;
-            }
-        } else {
-            wait = wait.min(left);
-        }
-        idle(wait).await;
-        true
-    }
-}
-
 tokio::task_local! {
     /// Extra processing checks for the publish running in this task: `publish::send` sets it
     /// from the size of the post's videos, so no connector call has to carry it.
@@ -639,32 +597,6 @@ pub(crate) mod tests {
         assert!(again(e.err().unwrap()), "mastodon image");
         let e = c.post("m.test", "t", "hi", &[], "k").await;
         assert!(!again(e.err().unwrap()), "mastodon text");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn ready_checks_start_close_together_and_end_at_the_bound() {
-        use std::time::Duration;
-        use tokio::time::Instant;
-        let start = Instant::now();
-        let every = Duration::from_secs(5);
-        let mut checks = super::ReadyChecks::new(every, start + every * 48, 10);
-        let mut at = vec![0.0];
-        while checks.again().await {
-            at.push(start.elapsed().as_secs_f64());
-        }
-        assert_eq!(at[..5], [0.0, 2.0, 4.5, 7.5, 11.0]);
-        let gaps: Vec<f64> = at.windows(2).map(|w| w[1] - w[0]).collect();
-        assert!(gaps.iter().all(|g| *g <= 10.01), "{gaps:?}");
-        // The last check is at the bound, and the calls stay few.
-        assert!((at.last().unwrap() - 240.0).abs() < 0.01, "{at:?}");
-        assert_eq!(at.len(), 32);
-        // A bound that has already passed still leaves the least number of checks.
-        let mut checks = super::ReadyChecks::new(every, start, 3);
-        let mut made = 1;
-        while checks.again().await {
-            made += 1;
-        }
-        assert_eq!(made, 3);
     }
 
     #[tokio::test]
