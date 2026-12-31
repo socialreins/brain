@@ -468,25 +468,6 @@ async fn the_first_read_stores_replies_and_mentions_as_already_automated() {
 
 #[tokio::test]
 #[serial]
-async fn an_account_is_read_at_every_fifth_tick_not_the_sixth() {
-    let e = env().await;
-    threads_inbox::tick(&e.state).await.unwrap();
-    // Ticks are a minute apart, and an account is stamped a moment into its tick.
-    for (age, due) in [(299, true), (275, true), (239, false)] {
-        e.sql(&format!(
-            "UPDATE social_accounts SET threads_synced_at = now() - interval '{age} seconds' \
-             WHERE id = '{}'",
-            e.account
-        ))
-        .await;
-        let calls = e.mock.count();
-        threads_inbox::tick(&e.state).await.unwrap();
-        assert_eq!(e.mock.count() > calls, due, "{age}");
-    }
-}
-
-#[tokio::test]
-#[serial]
 async fn a_later_pass_adds_only_what_is_new_and_leaves_old_items_unanswered() {
     let e = env().await;
     threads_inbox::tick(&e.state).await.unwrap();

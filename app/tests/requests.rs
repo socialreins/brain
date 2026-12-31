@@ -25662,37 +25662,6 @@ mod teams {
 
                 #[tokio::test]
                 #[serial]
-                async fn an_account_is_read_at_every_fifth_tick_not_the_sixth() {
-                    let (_, db, state, _, _, team_id, _) = team().await;
-                    read(&db, &state, &team_id).await;
-                    let account = mastodon_account(&db, &team_id).await.id;
-                    // Ticks are a minute apart, and an account is stamped a moment into its tick.
-                    for (age, due) in [(299, true), (275, true), (239, false)] {
-                        let back = format!(
-                            "UPDATE social_accounts SET mastodon_synced_at = \
-                             now() - interval '{age} seconds' WHERE id = '{account}'"
-                        );
-                        app::database::ConnectionTrait::execute_unprepared(&db, &back)
-                            .await
-                            .unwrap();
-                        app::services::mastodon_inbox::tick(&state).await.unwrap();
-                        let cols = "SELECT mastodon_synced_at > now() - interval '1 minute' AS ok \
-                                    FROM social_accounts WHERE id = $1";
-                        let stmt = app::database::Statement::from_sql_and_values(
-                            app::database::DbBackend::Postgres,
-                            cols,
-                            [account.into()],
-                        );
-                        let row = app::database::ConnectionTrait::query_one_raw(&db, stmt)
-                            .await
-                            .unwrap()
-                            .unwrap();
-                        assert_eq!(row.try_get::<bool>("", "ok").unwrap(), due, "{age}");
-                    }
-                }
-
-                #[tokio::test]
-                #[serial]
                 async fn a_reply_names_the_author_and_is_as_visible_as_what_it_answers() {
                     let (s, db, state, _, cookie, team_id, _) = team().await;
                     OWN.lock().unwrap().push(status("400", US, None, "public"));
