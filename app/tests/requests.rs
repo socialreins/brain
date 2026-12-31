@@ -8270,8 +8270,11 @@ mod teams {
                     call(&s, Method::POST, &finish, &cookie),
                     call(&other, Method::POST, &finish, &cookie)
                 );
+                // The one that came second hears that it is running, or the same answer.
+                let busy = json!({"error": "uploads_in_progress"});
+                let (one, two) = if one.0 == 201 { (one, two) } else { (two, one) };
                 assert_eq!(one.0, 201, "{one:?}");
-                assert_eq!(one, two);
+                assert!(two == one || two == (429, busy), "{two:?}");
                 assert_eq!(one, call(&s, Method::POST, &finish, &cookie).await);
                 assert_eq!(one.1["content_type"], "video/mp4");
                 assert_eq!(one.1["size"], SIZE);
@@ -8353,6 +8356,203 @@ mod teams {
                     assert_eq!(part(me, &id, 0, &file(head, 8 << 20)).await, status);
                     assert_eq!(part(me, &id, 1, parts[1]).await, 404);
                 }
+            }
+
+            /// A store whose first parts of an upload are read only when the test lets them, or not at all.
+            #[derive(Debug)]
+            struct Gate {
+                inner: std::sync::Arc<dyn object_store::ObjectStore>,
+                reads: std::sync::atomic::AtomicUsize,
+                open: tokio::sync::Semaphore,
+                failing: std::sync::atomic::AtomicBool,
+            }
+
+            impl std::fmt::Display for Gate {
+                fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("Gate")
+                }
+            }
+
+            #[async_trait::async_trait]
+            impl object_store::ObjectStore for Gate {
+                async fn put_opts(
+                    &self,
+                    to: &object_store::path::Path,
+                    payload: object_store::PutPayload,
+                    opts: object_store::PutOptions,
+                ) -> object_store::Result<object_store::PutResult> {
+                    self.inner.put_opts(to, payload, opts).await
+                }
+
+                async fn put_multipart_opts(
+                    &self,
+                    to: &object_store::path::Path,
+                    opts: object_store::PutMultipartOptions,
+                ) -> object_store::Result<Box<dyn object_store::MultipartUpload>> {
+                    self.inner.put_multipart_opts(to, opts).await
+                }
+
+                async fn get_opts(
+                    &self,
+                    from: &object_store::path::Path,
+                    options: object_store::GetOptions,
+                ) -> object_store::Result<object_store::GetResult> {
+                    use std::sync::atomic::Ordering::SeqCst;
+                    if from.as_ref().ends_with(".p0") {
+                        self.reads.fetch_add(1, SeqCst);
+                        self.open.acquire().await.expect("gate").forget();
+                        if self.failing.load(SeqCst) {
+                            return Err(object_store::Error::Generic {
+                                store: "Gate",
+                                source: "the store is away".into(),
+                            });
+                        }
+                    }
+                    self.inner.get_opts(from, options).await
+                }
+
+                fn delete_stream(
+                    &self,
+                    gone: futures_util::stream::BoxStream<
+                        'static,
+                        object_store::Result<object_store::path::Path>,
+                    >,
+                ) -> futures_util::stream::BoxStream<
+                    'static,
+                    object_store::Result<object_store::path::Path>,
+                > {
+                    self.inner.delete_stream(gone)
+                }
+
+                fn list(
+                    &self,
+                    prefix: Option<&object_store::path::Path>,
+                ) -> futures_util::stream::BoxStream<
+                    'static,
+                    object_store::Result<object_store::ObjectMeta>,
+                > {
+                    self.inner.list(prefix)
+                }
+
+                async fn list_with_delimiter(
+                    &self,
+                    prefix: Option<&object_store::path::Path>,
+                ) -> object_store::Result<object_store::ListResult> {
+                    self.inner.list_with_delimiter(prefix).await
+                }
+
+                async fn copy_opts(
+                    &self,
+                    from: &object_store::path::Path,
+                    to: &object_store::path::Path,
+                    options: object_store::CopyOptions,
+                ) -> object_store::Result<()> {
+                    self.inner.copy_opts(from, to, options).await
+                }
+            }
+
+            /// A brain whose store is a `Gate`, a cookie, and an upload in parts with its parts in.
+            async fn gated(ups: usize) -> (TestServer, std::sync::Arc<Gate>, String, Vec<String>) {
+                let (s, db, mut state) =
+                    on_mock_set(52_000_000, Some("https://brain.test"), None).await;
+                let (cookie, _, _) = owner_with_account(&s, &db).await;
+                let gate = std::sync::Arc::new(Gate {
+                    inner: state.media.store.clone(),
+                    reads: Default::default(),
+                    open: tokio::sync::Semaphore::new(0),
+                    failing: Default::default(),
+                });
+                state.media.store = gate.clone();
+                let s = TestServer::new(app::bootstrap::front_blocking(
+                    state,
+                    &Config::from_env().unwrap(),
+                ));
+                let mut paths = Vec::new();
+                for _ in 0..ups {
+                    let res = req(&s, Method::POST, "/v1/uploads/parts", &cookie)
+                        .json(&json!({"size": 9_000_000}))
+                        .await;
+                    let path = format!(
+                        "/v1/uploads/{}",
+                        res.json::<Value>()["id"].as_str().unwrap()
+                    );
+                    let mut first = vec![7; 8 << 20];
+                    first[..16].copy_from_slice(b"\0\0\0\x18ftypmp42\0\0\0\0");
+                    for (n, bytes) in [first, vec![9; 9_000_000 - (8 << 20)]]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let res = req(&s, Method::PUT, &format!("{path}/parts/{n}"), &cookie)
+                            .content_type("application/octet-stream")
+                            .bytes(bytes.into())
+                            .await;
+                        assert_eq!(res.status_code(), 204);
+                    }
+                    paths.push(format!("{path}/finish"));
+                }
+                (s, gate, cookie, paths)
+            }
+
+            #[tokio::test]
+            #[serial]
+            async fn one_finish_of_an_upload_runs_at_a_time() {
+                use futures_util::{stream::FuturesUnordered, StreamExt};
+                use std::sync::atomic::Ordering::SeqCst;
+                let (s, gate, cookie, paths) = gated(2).await;
+                let finish = |path: &str| {
+                    let req = req(&s, Method::POST, path, &cookie);
+                    async move {
+                        let res = req.await;
+                        (res.status_code().as_u16(), res.json::<Value>())
+                    }
+                };
+                let busy = (429, json!({"error": "uploads_in_progress"}));
+                // The one that runs waits for the store, so whatever answers now did not run.
+                for (n, path) in paths.iter().enumerate() {
+                    let mut all: FuturesUnordered<_> = (0..20).map(|_| finish(path)).collect();
+                    for _ in 0..19 {
+                        let next = tokio::time::timeout(Duration::from_secs(20), all.next()).await;
+                        assert_eq!(next.expect("a second one runs"), Some(busy.clone()));
+                    }
+                    assert_eq!(
+                        gate.reads.load(SeqCst),
+                        n + 1,
+                        "one of them reads the parts"
+                    );
+                    if n == 0 {
+                        // Another upload has a place of its own; this one ends and answers for good.
+                        gate.open.add_permits(1);
+                        let done = all.next().await.unwrap();
+                        assert_eq!(done.0, 201, "{done:?}");
+                        assert_eq!(finish(path).await, done);
+                    }
+                    // The second one's request is dropped here, while it runs.
+                }
+                // Its place is free again, and after one that failed too.
+                gate.open.add_permits(10);
+                gate.failing.store(true, SeqCst);
+                for _ in 0..2 {
+                    assert_ne!(finish(&paths[1]).await, busy);
+                }
+                gate.failing.store(false, SeqCst);
+                let done = finish(&paths[1]).await;
+                assert_eq!(done.0, 201, "{done:?}");
+            }
+
+            #[tokio::test]
+            #[serial]
+            async fn a_store_that_fails_during_a_finish_is_not_a_missing_part() {
+                use std::sync::atomic::Ordering::SeqCst;
+                let (s, gate, cookie, paths) = gated(1).await;
+                gate.open.add_permits(10);
+                gate.failing.store(true, SeqCst);
+                // The web app asks again after a 5xx, and starts over after a 400.
+                let res = req(&s, Method::POST, &paths[0], &cookie).await;
+                assert_eq!(res.status_code(), 500);
+                assert_eq!(res.json::<Value>(), json!({"error": "internal"}));
+                gate.failing.store(false, SeqCst);
+                let res = req(&s, Method::POST, &paths[0], &cookie).await;
+                assert_eq!(res.status_code(), 201, "its parts are still there");
             }
 
             #[tokio::test]
