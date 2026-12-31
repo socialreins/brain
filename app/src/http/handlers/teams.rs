@@ -1248,7 +1248,6 @@ pub async fn accept(
     if inv.email != user.email.to_lowercase() {
         return reply(StatusCode::FORBIDDEN, "email_mismatch");
     }
-    let _turn = team_turn(inv.team_id).await;
     let joined = db::transaction(async |_| {
         // The same team lock `change_member` takes, before the invitation: a demotion either
         // finishes first and leaves no live invitation, or starts after this member is in.
