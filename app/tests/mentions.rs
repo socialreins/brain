@@ -641,6 +641,47 @@ async fn x_reposts_only_and_a_repost_costs_one_credit() {
 
 #[tokio::test]
 #[serial]
+async fn an_account_reposts_a_post_once_while_that_repost_is_up() {
+    let e = env_with(true).await;
+    e.sql(&format!(
+        "INSERT INTO subscriptions (team_id, plan_id, provider, status) \
+         VALUES ('{}', 'scheduler', 'comp', 'active') \
+         ON CONFLICT (team_id) DO UPDATE SET status = 'active', provider = 'comp'; \
+         INSERT INTO credit_ledger (id, team_id, kind, amount, reason, ref) \
+         VALUES (gen_random_uuid(), '{}', 'x', 5, 'test', '{}')",
+        e.team,
+        e.team,
+        Uuid::now_v7()
+    ))
+    .await;
+    let balance = || async {
+        app::services::billing::balance(&e.db, e.team, app::services::billing::Kind::X)
+            .await
+            .unwrap()
+    };
+    for platform in ["x", "mastodon"] {
+        let first = e.publish(platform, "the original").await;
+        let repost = e.publish(platform, &mention(&first)).await;
+        assert_eq!(published(&repost)["share"], "repost");
+        let left = balance().await;
+        e.mock.clear();
+
+        let again = e.publish(platform, &mention(&first)).await;
+        assert_eq!(again["status"], "failed", "{again}");
+        let error = again["targets"][0]["error"].as_str().unwrap_or_default();
+        assert!(error.contains("already reposted"), "{again}");
+        assert_eq!(e.mock.count(), 0, "{platform}");
+        assert_eq!(balance().await, left);
+
+        // Taken down, it can be reposted anew.
+        e.take_down(&repost).await;
+        let anew = e.publish(platform, &mention(&first)).await;
+        assert_eq!(published(&anew)["share"], "repost");
+    }
+}
+
+#[tokio::test]
+#[serial]
 async fn a_repost_with_an_unknown_outcome_is_not_matched_by_its_empty_text() {
     let e = env().await;
     let first = e.publish("bluesky", "the original").await;
