@@ -794,9 +794,9 @@ mod tests {
     }
 
     /// A large file goes up in few parts, one after another, each a request X takes (8 MB). A part
-    /// X refuses ends the upload: no other part, no finalize and no post.
+    /// X refuses, or never answers, ends the upload: no other part, no finalize and no post.
     #[tokio::test]
-    async fn a_video_goes_up_in_few_parts_in_order_and_a_refused_one_ends_it() {
+    async fn a_video_goes_up_in_few_parts_in_order_and_a_failed_one_ends_it() {
         use axum::{extract::Path, http::StatusCode, routing, Json, Router};
         use std::sync::{Arc, Mutex};
 
@@ -815,13 +815,21 @@ mod tests {
                 "/2/media/upload/{id}/append",
                 routing::post(
                     move |h: HeaderMap, Path(_): Path<String>, body: bytes::Bytes| async move {
-                        let mut seen = seen.lock().unwrap();
-                        seen.push((h["content-type"].to_str().unwrap().to_owned(), body));
-                        // The first upload is taken; the second fails at its second part.
-                        if seen.len() == 5 {
-                            StatusCode::BAD_GATEWAY
-                        } else {
-                            StatusCode::NO_CONTENT
+                        let kind = h["content-type"].to_str().unwrap().to_owned();
+                        let nth = {
+                            let mut seen = seen.lock().unwrap();
+                            seen.push((kind, body));
+                            seen.len()
+                        };
+                        // The first upload is taken, the second is refused at its second part,
+                        // the third gets no answer (the clock then jumps to the call's limit).
+                        match nth {
+                            5 => StatusCode::BAD_GATEWAY,
+                            6 => {
+                                tokio::time::pause();
+                                std::future::pending().await
+                            }
+                            _ => StatusCode::NO_CONTENT,
                         }
                     },
                 )
@@ -870,12 +878,14 @@ mod tests {
             }
             assert!(sent == file, "the bytes changed on the way");
         }
-        let Err(PostError::Failed(why)) = post().await else {
-            panic!("a refused part must fail the post");
-        };
-        assert!(why.ends_with(super::super::UNSENT), "{why}");
-        assert_eq!(parts.lock().unwrap().len(), 5, "no part after the refused");
-        assert_eq!(*ends.lock().unwrap(), ["finalize", "post"]);
+        for tried in [5, 6] {
+            let Err(PostError::Failed(why)) = post().await else {
+                panic!("a failed part must fail the post");
+            };
+            assert!(why.ends_with(super::super::UNSENT), "{why}");
+            assert_eq!(parts.lock().unwrap().len(), tried, "a part after a failed");
+            assert_eq!(*ends.lock().unwrap(), ["finalize", "post"]);
+        }
     }
 
     #[test]
