@@ -19926,8 +19926,17 @@ mod teams {
                     let images = sent["content"]["multiImage"]["images"].as_array().unwrap();
                     assert_eq!(images.len(), 2);
                     assert_ne!(images[0]["id"], images[1]["id"]);
-                    let sizes: Vec<usize> =
-                        UPLOADS.lock().unwrap()[ups..].iter().map(|u| u.1).collect();
+                    // They go up side by side, so each is found by its own upload address.
+                    let uploads = UPLOADS.lock().unwrap()[ups..].to_vec();
+                    assert_eq!(uploads.len(), 2);
+                    let sizes: Vec<usize> = images
+                        .iter()
+                        .map(|i| {
+                            let n = i["id"].as_str().unwrap().rsplit(':').next().unwrap();
+                            let path = format!("/upload/img/{n}");
+                            uploads.iter().find(|u| u.0 == path).unwrap().1
+                        })
+                        .collect();
                     assert_eq!(sizes, [64, 48]);
                 }
 
@@ -32383,6 +32392,56 @@ mod teams {
                         assert!(fields.ends_with(",messaging_postbacks"), "{meta}");
                         assert!(meta.get("webhook_error").is_none(), "{meta}");
                     }
+                }
+
+                /// What is picked is read right after the connect, not at the next round, and once
+                /// even when a round comes at the same moment.
+                #[tokio::test]
+                #[serial]
+                async fn a_connect_is_followed_by_the_first_read_and_only_one() {
+                    use app::services::meta_inbox;
+                    let (s, db, state, _) = on_meta(true).await;
+                    clean(&db).await;
+                    // As the scheduler starts it; it ends with this test's runtime.
+                    let reader = state.clone();
+                    let scope = state.clone();
+                    tokio::spawn(
+                        async move { scope.within(meta_inbox::read_connected(reader)).await },
+                    );
+                    READS.lock().unwrap().clear();
+                    let (_, team_id) = owner_connected(&s, &db).await;
+                    let mut found = Vec::new();
+                    for _ in 0..200 {
+                        found = stored(&db, &team_id).await;
+                        let from = |p: &str| found.iter().any(|i| i.platform == p);
+                        if from("facebook") && from("instagram") {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    }
+                    assert!(found.len() >= 5, "{found:?}");
+                    assert!(found.iter().all(|i| i.automated_at.is_some()), "history");
+                    meta_inbox::tick(&state).await.unwrap();
+                    let lists = |edge: &str| {
+                        let reads = READS.lock().unwrap();
+                        reads.iter().filter(|r| *r == edge).count()
+                    };
+                    assert_eq!((lists("101/feed"), lists("1784/media")), (1, 1));
+
+                    // Another team connects while a round runs: whoever claims an account first
+                    // reads it.
+                    clean(&db).await;
+                    READS.lock().unwrap().clear();
+                    let round = async {
+                        for _ in 0..50 {
+                            meta_inbox::tick(&state).await.unwrap();
+                            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                        }
+                    };
+                    tokio::join!(owner_connected(&s, &db), round);
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    meta_inbox::tick(&state).await.unwrap();
+                    assert_eq!((lists("101/feed"), lists("1784/media")), (1, 1));
                 }
 
                 #[tokio::test]

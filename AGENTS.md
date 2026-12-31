@@ -360,6 +360,9 @@ cargo run -p socialreins-brain
   and remote id), so a reread adds nothing; a refused saved cursor starts the read over. Trade-off:
   while a long backlog is read back, items newer than the round's first page wait until it ends.
   Only the 50 latest conversations are listed, so older ones with news past that are never seen.
+  The automations on what a read found run beside the rounds (`hand_on`), never inside one: an
+  account's reads one after another, in the order they came, at most `READ_CHUNK` accounts at
+  once. What waits is only in memory, and the `automation sweep` round takes it after a restart.
   A page or conversation that fails after an earlier one (`Notifications::stopped`,
   `Messages::stopped`) keeps what the earlier ones gave and resumes at the failed one; a 429
   also sets `inbox_retry_at` (5 minutes) so the tick skips the account, a refused password sets
@@ -443,8 +446,9 @@ cargo run -p socialreins-brain
   from a list: it runs in the background, a refusal or a timeout is logged and dropped so the
   read always answers, and a permission the account lacks stops it for that account for the day
   (`rate_limit_hits` bucket `meta-seen-denied:<account>`).
-  `meta_inbox::tick` (every minute, 4 accounts; each account at connect and then hourly,
-  `social_accounts.meta_synced_at`) reads the last 7 days of a Page's posts and comments, an
+  `meta_inbox::tick` (every minute, 4 accounts; each account once connected and then hourly,
+  `social_accounts.meta_synced_at`; the first read starts right after the connect, which only calls
+  `meta_inbox::connected`, and the round takes what that did not reach) reads the last 7 days of a Page's posts and comments, an
   Instagram account's media and comments, and the conversations (`meta_inbox::backfill`), so a
   webhook outage or a new connection leaves no hole. A Page's comments are read with
   `filter=stream`, so replies under a comment (a reply to our reply included) come with them;

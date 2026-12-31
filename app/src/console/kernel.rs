@@ -32,6 +32,7 @@ macro_rules! rounds {
         pub fn run(app: AppState) {
             let schedule = Schedule::new(app);
             $(start_round!(schedule, $round);)*
+            meta_backfill::start_first_reads(schedule.app());
         }
     };
 }
