@@ -45,6 +45,8 @@ use crate::services::connectors::{
 
 use crate::services::inbox::{self, Attachment, Button, Fresh, Via};
 
+use crate::services::looked_up::LookedUp;
+
 use crate::services::pictures;
 
 use crate::services::rate_limit;
@@ -837,6 +839,14 @@ pub async fn follow_up(app: &AppState, fresh: Vec<(SocialAccount, InboxItem)>) {
     }
 }
 
+/// Links of Instagram posts and attachments of Facebook posts, for the comments under them.
+static LINKS: LazyLock<LookedUp<String>> = LazyLock::new(LookedUp::default);
+static ATTACHED: LazyLock<LookedUp<Vec<String>>> = LazyLock::new(LookedUp::default);
+/// How long those are kept: neither changes while the post is up.
+const POST_HOLDS: std::time::Duration = std::time::Duration::from_secs(600);
+/// A post that shows no attachment may be a Reel Meta still works on: asked again soon.
+const NOTHING_HOLDS: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// The longest a new DM waits for its sender's name.
 const NAME_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -876,7 +886,11 @@ pub(crate) async fn enrich_and_run(
             }
         } else if let (true, None, Some(media)) = (instagram, &item.permalink, &item.root_remote_id)
         {
-            if let Some(link) = app.connectors.meta.permalink(token, media).await {
+            let ask = async {
+                let link = app.connectors.meta.permalink(token, media).await?;
+                Some((link, POST_HOLDS))
+            };
+            if let Some(link) = LINKS.get(account.id, media, ask).await {
                 let stmt = sql(
                     "UPDATE inbox_items SET permalink = $2 WHERE id = $1",
                     vec![item.id.into(), link.into()],
@@ -892,8 +906,17 @@ pub(crate) async fn enrich_and_run(
             // A Reel's target keeps the video id, not the post id the comment names; only an
             // account with such a target (no `_`) pays for the lookup.
             if has_video_target(app, account.id).await? {
-                let ids = app.connectors.meta.attached(token, post).await;
-                if !ids.is_empty() {
+                let ask = async {
+                    let ids = app.connectors.meta.attached(token, post).await?;
+                    let holds = match ids.is_empty() {
+                        true => NOTHING_HOLDS,
+                        false => POST_HOLDS,
+                    };
+                    Some((ids, holds))
+                };
+                // Which of our posts that is, is read each time: one published since counts.
+                let ids = ATTACHED.get(account.id, post, ask).await;
+                if let Some(ids) = ids.filter(|ids| !ids.is_empty()) {
                     let stmt = sql(
                         "UPDATE inbox_items i SET post_id = t.post_id FROM (SELECT post_id \
                          FROM post_targets WHERE social_account_id = $2 \
@@ -909,11 +932,9 @@ pub(crate) async fn enrich_and_run(
         }
     }
     automations::run(app, account, &item).await?;
-    // The commenter's photo, after everything that answers them: kept already, or asked for now.
-    if let (false, "comment", Some(token)) = (instagram, item.kind.as_str(), &token) {
-        if let Err(e) = pictures::avatar(app, account, token, &item.author_id).await {
-            tracing::warn!(error = %e, account = %account.id, "facebook commenter photo not kept");
-        }
+    // The commenter's photo, on its own: the next comment does not wait for it.
+    if let (false, "comment", Some(token)) = (instagram, item.kind.as_str(), token) {
+        pictures::avatar_later(app, account, token, item.author_id);
     }
     Ok(())
 }
