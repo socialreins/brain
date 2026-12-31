@@ -44,6 +44,7 @@ async fn the_connection_has_the_old_pools_defaults() {
         show(&app, "idle_in_transaction_session_timeout").await,
         "30min"
     );
+    assert_eq!(show(&app, "jit").await, "off");
 }
 
 #[tokio::test]

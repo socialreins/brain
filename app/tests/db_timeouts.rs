@@ -1,5 +1,6 @@
 //! The app pool's Postgres timeouts (`DATABASE_STATEMENT_TIMEOUT_SECONDS`,
-//! `DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS`) and the migration pool's fixed lock timeout.
+//! `DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS`), its `jit = off` and the migration pool's fixed
+//! lock timeout.
 //! Needs `DATABASE_URL` like the request tests.
 use std::time::Duration;
 
@@ -7,7 +8,7 @@ use app::database::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, T
 use app::{config::Config, connect};
 use serial_test::serial;
 
-async fn show(db: &DatabaseConnection, setting: &str) -> String {
+async fn show(db: &impl ConnectionTrait, setting: &str) -> String {
     let stmt = Statement::from_string(DbBackend::Postgres, format!("SHOW {setting}"));
     let row = db.query_one_raw(stmt).await.unwrap().unwrap();
     row.try_get_by_index(0).unwrap()
@@ -104,6 +105,22 @@ async fn kill(db: &DatabaseConnection, pid: i32) {
     let stmt = Statement::from_string(DbBackend::Postgres, end);
     let row = db.query_one_raw(stmt).await.unwrap().unwrap();
     assert!(row.try_get_by_index::<bool>(0).unwrap(), "session ended");
+}
+
+/// Postgres compiles a statement it guesses to be expensive, which costs brain's short reads more
+/// than it saves: the app pool turns that off on each of its connections.
+#[tokio::test]
+#[serial]
+async fn every_connection_of_the_app_pool_runs_without_jit() {
+    let mut config = Config::from_env().expect("DATABASE_URL must point at a test Postgres");
+    config.database_max_connections = 2;
+    let db = connect(&config).await.expect("database reachable");
+    let (a, b) = (db.begin().await.unwrap(), db.begin().await.unwrap());
+    assert_ne!(pid(&a).await, pid(&b).await, "two connections");
+    assert_eq!(
+        (show(&a, "jit").await, show(&b, "jit").await),
+        ("off".into(), "off".into())
+    );
 }
 
 /// A migration that cannot take its table lock fails the boot instead of queueing every writer
