@@ -3,12 +3,12 @@
 //! (`http::handlers::ai_key::key_of`) goes first; without one, our `ANTHROPIC_API_KEY`, which on
 //! Cloud costs the team 1 `ai` credit a reply. Keys and prompts are never logged.
 use std::{
-    collections::HashSet,
-    sync::{Arc, LazyLock},
+    collections::{HashMap, HashSet},
+    sync::{Arc, LazyLock, Mutex, PoisonError},
     time::Duration,
 };
 
-use tokio::sync::Semaphore;
+use tokio::sync::{AcquireError, OwnedSemaphorePermit, Semaphore, SemaphorePermit};
 
 use regex::Regex;
 
@@ -25,10 +25,36 @@ pub const ANTHROPIC_MODEL: &str = "claude-haiku-5-5";
 pub const OPENAI_MODEL: &str = "gpt-4.1-mini";
 pub const ANTHROPIC_URL: &str = "https://api.anthropic.com";
 pub const OPENAI_URL: &str = "https://api.openai.com";
-/// Calls to a model in flight at once across the process: a burst of comments (a viral post)
+/// Calls on our key in flight at once across the process: a burst of comments (a viral post)
 /// waits its turn here instead of every automation calling at once into the provider's limit and
 /// the database pool. A call still has its own 20 second limit once it is sent.
-static CALLS: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(8));
+static CALLS: Semaphore = Semaphore::const_new(8);
+/// Calls on teams' own keys, which have places of their own: a team whose provider hangs keeps
+/// each one until the limit, and must not hold up the calls on our key or another team's. A call
+/// takes its team's place first and a shared one after it, so a team that waits for itself holds
+/// none of the shared.
+static OWN_CALLS: Semaphore = Semaphore::const_new(32);
+const TEAM_CALLS: usize = 8;
+/// shortcut: one small entry per team that used its own key, never removed; prune idle ones if a
+/// process ever serves very many.
+static TEAMS: LazyLock<Mutex<HashMap<Uuid, Arc<Semaphore>>>> = LazyLock::new(Mutex::default);
+
+/// A call's places, given back when dropped: its team's, for a team's own key, and a shared one.
+async fn turn(
+    team: Option<Uuid>,
+) -> Result<(Option<OwnedSemaphorePermit>, SemaphorePermit<'static>), AcquireError> {
+    let Some(team) = team else {
+        return Ok((None, CALLS.acquire().await?));
+    };
+    let places = TEAMS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(team)
+        .or_insert_with(|| Arc::new(Semaphore::new(TEAM_CALLS)))
+        .clone();
+    let place = places.acquire_owned().await?;
+    Ok((Some(place), OWN_CALLS.acquire().await?))
+}
 /// Most tokens an answer may take; the text is held to the network's limit afterwards too. Our
 /// model thinks before it answers and thinking counts here: at 800 the thinking alone used most
 /// of it and suggestions came back cut mid-sentence or empty, so this is far above any reply.
@@ -189,7 +215,7 @@ impl Ai {
             &self.client
         };
         // A burst waits its turn, but not for ever (a dry run of an automation has someone waiting).
-        let Ok(_turn) = tokio::time::timeout(Duration::from_secs(120), CALLS.acquire()).await
+        let Ok(Ok(_turn)) = tokio::time::timeout(Duration::from_secs(120), turn(t.team)).await
         else {
             return Err(None);
         };
