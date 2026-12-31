@@ -11,6 +11,7 @@ use axum::{
 };
 use laravel::db;
 use laravel::model::{create, update};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::http::handlers::auth::{internal, Body, FromWeb};
@@ -21,12 +22,13 @@ use crate::http::resources::automations::{
     Automation, Estimate, LinkedInAccount, LinkedInStatus, MissList, ReasonCount, Run, RunPage,
     RunStats, VerdictList,
 };
+use crate::http::resources::inbox::Author;
 use crate::http::resources::waitlist::Error;
 use crate::services::automation_misses::{self};
 use crate::services::automations::{self as rules, Action, Conditions, Step};
 use crate::services::dry_run::{self, Outcome, Sample};
 use crate::services::inbox;
-use crate::services::numbered::{self, AutomationId, ItemId, RunId, ID_PARAM};
+use crate::services::numbered::{AutomationId, ItemId, RunId, ID_PARAM};
 use crate::services::x_automation;
 use crate::{
     models::{
@@ -52,11 +54,46 @@ fn not_found() -> Response {
     reply(StatusCode::NOT_FOUND, "not_found")
 }
 
+/// The number and author of the inbox items the runs are about, in one read, by id. Only the
+/// team's own items, as `GET /inbox-items/{id}` answers.
+async fn run_items(
+    db: &impl ConnectionTrait,
+    team: Uuid,
+    runs: &[AutomationRun],
+) -> Result<HashMap<Uuid, (i64, Author)>, DbErr> {
+    if runs.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let ids: Vec<Uuid> = runs.iter().map(|r| r.inbox_item_id).collect();
+    let rows = db
+        .query_all_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT id, number, author_id, author_handle, author_name, author_avatar \
+             FROM inbox_items \
+             WHERE id IN (SELECT jsonb_array_elements_text($1::jsonb)::uuid) AND team_id = $2",
+            [serde_json::json!(ids).into(), team.into()],
+        ))
+        .await?;
+    rows.iter()
+        .map(|r| {
+            let author = Author {
+                id: r.try_get("", "author_id")?,
+                handle: r.try_get("", "author_handle")?,
+                name: r.try_get("", "author_name")?,
+                avatar_url: r.try_get("", "author_avatar")?,
+            };
+            Ok((r.try_get("", "id")?, (r.try_get("", "number")?, author)))
+        })
+        .collect()
+}
+
 fn run_json(
     r: AutomationRun,
     a: Option<&AutomationRow>,
-    items: &std::collections::HashMap<Uuid, i64>,
+    items: &mut HashMap<Uuid, (i64, Author)>,
 ) -> Run {
+    // An automation runs once on an item, so no two runs share one.
+    let (number, author) = items.remove(&r.inbox_item_id).unzip();
     Run {
         can_retry: a.is_some_and(|a| rules::retryable(&r, a)),
         retries: r.retries,
@@ -64,7 +101,8 @@ fn run_json(
         id: r.id,
         automation_id: r.automation_id,
         inbox_item_id: r.inbox_item_id,
-        inbox_item_number: items.get(&r.inbox_item_id).copied(),
+        inbox_item_number: number,
+        author,
         status: r.status,
         reason: r.reason,
         results: serde_json::from_value(r.results).unwrap_or_default(),
@@ -727,11 +765,10 @@ pub async fn runs(
         let more = rows.len() as u64 > PAGE;
         rows.truncate(PAGE as usize);
         let next_cursor = more.then(|| rows.last().map(|r| r.id)).flatten();
-        let items =
-            numbered::numbers(&app.db, "inbox_items", rows.iter().map(|r| r.inbox_item_id)).await?;
+        let mut items = run_items(&app.db, t.team.id, &rows).await?;
         let runs = rows
             .into_iter()
-            .map(|r| run_json(r, automation.as_ref(), &items))
+            .map(|r| run_json(r, automation.as_ref(), &mut items))
             .collect();
         Ok::<_, DbErr>(Some(RunPage { runs, next_cursor }))
     };
@@ -778,10 +815,9 @@ pub async fn retry(
             Err(code) => return Ok(Err(reply(StatusCode::CONFLICT, code))),
         }
         let run = AutomationRun::find(run_id).await.map_err(db_err)?;
-        let items =
-            numbered::numbers(&app.db, "inbox_items", run.iter().map(|r| r.inbox_item_id)).await?;
+        let mut items = run_items(&app.db, t.team.id, run.as_slice()).await?;
         Ok::<_, DbErr>(
-            run.map(|r| run_json(r, Some(&a), &items))
+            run.map(|r| run_json(r, Some(&a), &mut items))
                 .ok_or_else(not_found),
         )
     };

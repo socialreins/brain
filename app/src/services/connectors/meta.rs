@@ -486,10 +486,12 @@ impl Meta {
 
     /// `fields` of the object `id`, with the Page token: a Page post's reactions, comments and
     /// shares (`pages_read_engagement`) or an Instagram media's counts (`instagram_basic`). One
-    /// object a call: Graph v26 dropped `/?ids=`.
+    /// object a call: Graph v26 dropped `/?ids=`. 20 seconds at most, as `history`: a Page that
+    /// hangs holds one of the few places a round of `services::metrics` has.
     pub async fn counts(&self, token: &str, id: &str, fields: &str) -> Result<Value, Uncounted> {
         let url = format!("{}/{}/{id}", self.graph_url, self.version);
         let req = self.client.get(url).query(&[("fields", fields)]);
+        let req = req.timeout(Duration::from_secs(20));
         self.raw(req, Some(token), None, "Metrics")
             .await
             .map_err(|refused| match refused {
