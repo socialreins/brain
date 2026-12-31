@@ -30774,9 +30774,12 @@ mod teams {
                         json!({"object": "whatsapp_business_account", "entry": [{"id": "1"}]});
                     assert_eq!(deliver(&s, &other).await.status_code(), 200);
                     // A body over the cap is refused outright.
-                    let big = vec![b' '; 300 * 1024];
+                    let big = vec![b' '; 4 * 1024 * 1024 + 1];
                     let sig = socialreins_core::webhook::sign_sha256("msecret", &big);
                     assert_eq!(post(big, Some(&sig)).await.status_code(), 413);
+                    // So is one without a signature, before it is read.
+                    let big = vec![b' '; 4 * 1024 * 1024 + 1];
+                    assert_eq!(post(big, None).await.status_code(), 403);
                     assert_eq!(stored(&db, &team_id).await.len(), 1);
 
                     // No app secret, no webhook.
@@ -30787,6 +30790,34 @@ mod teams {
                         .bytes(body.into())
                         .await;
                     assert_eq!(res.status_code(), 404);
+                }
+
+                /// Meta puts up to 1,000 updates in one delivery, and sends a refused one again for 36 hours.
+                #[tokio::test]
+                #[serial]
+                async fn a_delivery_with_the_most_updates_meta_sends_is_stored_once() {
+                    let (s, db, _, _) = on_meta(true).await;
+                    clean(&db).await;
+                    let (_, team_id) = owner_connected(&s, &db).await;
+                    let when = now();
+                    let changes: Vec<Value> = (0..1000)
+                        .map(|n| {
+                            let one = page_comment(
+                                &format!("101_9_{n}"),
+                                &"word ".repeat(60),
+                                "777",
+                                when,
+                            );
+                            one["entry"][0]["changes"][0].clone()
+                        })
+                        .collect();
+                    let payload = json!({"object": "page", "entry": [
+                        {"id": "101", "time": when, "changes": changes}]});
+                    assert!(serde_json::to_vec(&payload).unwrap().len() > 256 * 1024);
+                    assert_eq!(deliver(&s, &payload).await.status_code(), 200);
+                    assert_eq!(stored(&db, &team_id).await.len(), 1000);
+                    assert_eq!(deliver(&s, &payload).await.status_code(), 200);
+                    assert_eq!(stored(&db, &team_id).await.len(), 1000, "sent again");
                 }
 
                 #[tokio::test]
