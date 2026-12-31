@@ -795,7 +795,8 @@ impl LinkedIn {
     }
 
     /// Uploads a video in the parts LinkedIn asks for, each read from the store by its range,
-    /// finalizes it and waits until LinkedIn has processed it.
+    /// finalizes it and waits until LinkedIn has processed it. One part after another: LinkedIn's
+    /// docs ask for its links to be used "in the same order", and it names the size of each.
     async fn upload_video(
         &self,
         owner: &str,
