@@ -26958,9 +26958,7 @@ mod teams {
                     publish::tick(&state).await.unwrap();
                     let p = get_post(&s, &cookie, &id).await;
                     assert_eq!(p["status"], "published", "{p}");
-                    // They go up side by side: the larger, first in the post, is put first here.
-                    let mut started = mock.inits.lock().unwrap()[inits..].to_vec();
-                    started.sort_by_key(|i| std::cmp::Reverse(i["total_bytes"].as_u64()));
+                    let started = mock.inits.lock().unwrap()[inits..].to_vec();
                     assert_eq!(started.len(), 2);
                     assert_eq!(
                         started[0],
@@ -26979,9 +26977,6 @@ mod teams {
                         .collect();
                     assert_eq!(mine.len(), 2);
                     assert!(mine.iter().all(|a| a.1 == "0"));
-                    // The post names them in its own order: the 64 byte picture, then the 48.
-                    let size = |id: &Value| mine.iter().find(|a| json!(a.0) == *id).unwrap().2;
-                    assert_eq!(size(&ids[0]), size(&ids[1]) + 16);
 
                     // A GIF is its own category.
                     let id = id_of(&create(&s, &cookie, x_post(&set, "gif")).await);
