@@ -531,7 +531,7 @@ cargo run -p socialreins-brain
   refusals apply, under the buttons' per-item lock, with an `inbox_actions` row that has no `done_by`.
   That lock (`database/action_lock.rs`, also of X's buttons) is a row in `inbox_action_locks`, not a
   transaction: never hold a connection of the pool while a network answers. A row a dead process
-  left is taken over after 10 minutes.
+  left is taken over after 3 minutes, a reply's after 10. `x_react` takes the lock of X's buttons.
   A person's reply (`reply_now`) takes `take_reply`, renewed while it sends (`during`: a Meta message
   with four pictures can take 10 minutes). A reply that was cut off, or went out and was not
   recorded, leaves its row, and the next one answers `send_unsure` once instead of sending.

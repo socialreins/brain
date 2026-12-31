@@ -41,7 +41,8 @@
 //! `automation_effects::bluesky`, the inbox buttons' own code. Why an automation did not run on
 //! an item is kept by `automation_misses`.
 use crate::database::{
-    ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, TransactionTrait, Value,
+    action_lock, ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement,
+    TransactionTrait, Value,
 };
 use laravel::db;
 use std::{
@@ -2378,7 +2379,20 @@ async fn x_react(
             return result("failed", Some("internal"));
         }
     }
-    match crate::services::x_inbox::act(app, account, item, what).await {
+    // The lock of the inbox's own X buttons, so an automation and a click are never both billed.
+    let lock = match action_lock::take(&app.db, item.id, None).await {
+        Ok(Some(lock)) => lock,
+        Ok(None) => return result("skipped", Some("action_in_progress")),
+        Err(e) => {
+            tracing::error!(error = %e, item = %item.id, "automation action lock");
+            return result("failed", Some("internal"));
+        }
+    };
+    let acted = lock
+        .during(crate::services::x_inbox::act(app, account, item, what))
+        .await;
+    lock.release().await;
+    match acted {
         Ok(()) => {
             if let Err(e) = crate::services::x_automation::spent(&app.db, account.id).await {
                 tracing::error!(error = %e, item = %item.id, "x write not counted against the budget");
