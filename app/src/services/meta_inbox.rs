@@ -847,6 +847,11 @@ const POST_HOLDS: std::time::Duration = std::time::Duration::from_secs(600);
 /// A post that shows no attachment may be a Reel Meta still works on: asked again soon.
 const NOTHING_HOLDS: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// The longest a comment waits for the link of its post, which only decorates.
+const LINK_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// The longest a comment waits to learn which of our posts it is under, which some rules need.
+const ATTACHED_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// The longest a new DM waits for its sender's name.
 const NAME_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -887,7 +892,8 @@ pub(crate) async fn enrich_and_run(
         } else if let (true, None, Some(media)) = (instagram, &item.permalink, &item.root_remote_id)
         {
             let ask = async {
-                let link = app.connectors.meta.permalink(token, media).await?;
+                let asked = app.connectors.meta.permalink(token, media);
+                let link = tokio::time::timeout(LINK_LIMIT, asked).await.ok()??;
                 Some((link, POST_HOLDS))
             };
             if let Some(link) = LINKS.get(account.id, media, ask).await {
@@ -907,7 +913,8 @@ pub(crate) async fn enrich_and_run(
             // account with such a target (no `_`) pays for the lookup.
             if has_video_target(app, account.id).await? {
                 let ask = async {
-                    let ids = app.connectors.meta.attached(token, post).await?;
+                    let asked = app.connectors.meta.attached(token, post);
+                    let ids = tokio::time::timeout(ATTACHED_LIMIT, asked).await.ok()??;
                     let holds = match ids.is_empty() {
                         true => NOTHING_HOLDS,
                         false => POST_HOLDS,
