@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::bluesky::PostError;
+use crate::services::media::Blob;
 use crate::services::provider_apps::{Creds, Tick};
 
 pub mod inbox;
@@ -35,8 +36,11 @@ const POLLS: u32 = 20;
 const MAX_WAIT_SECS: u64 = 15;
 /// Longest one post (uploads, video processing and the tweet) may take.
 pub const PUBLISH_TIMEOUT: Duration = Duration::from_secs(420);
-/// Bytes per append call; X allows 8 MB and advises 5.
+/// Bytes per append call, sent one after another. X takes up to 8 MB a segment; the whole request
+/// stays under that. `4_000_000` brings back the smaller parts, with twice the calls and waits.
 const CHUNK: usize = 4_000_000;
+/// Bytes read from the store at a time.
+const READ: usize = 4_000_000;
 pub const IMAGE_TYPES: [&str; 3] = ["image/jpeg", "image/png", "image/webp"];
 pub const GIF_TYPE: &str = "image/gif";
 pub const VIDEO_TYPES: [&str; 2] = ["video/mp4", "video/quicktime"];
@@ -134,7 +138,7 @@ struct TokenAnswer {
 
 /// One file to post: its bytes (a video's are read from the store a chunk at a time) and type.
 pub struct File<'a> {
-    pub bytes: &'a crate::services::media::Blob,
+    pub bytes: &'a Blob,
     pub content_type: &'a str,
     /// The image's alt text; empty for none.
     pub alt: &'a str,
@@ -245,22 +249,34 @@ pub fn status_url(handle: Option<&str>, id: &str) -> String {
     format!("https://x.com/{user}/status/{id}")
 }
 
-/// A `multipart/form-data` body of one text field and one file field, and its boundary.
-fn multipart(field: (&str, &str), file: (&str, &[u8])) -> (String, Vec<u8>) {
-    let boundary = format!("srx{}", uuid::Uuid::now_v7().simple());
-    let mut body = Vec::with_capacity(file.1.len() + 512);
-    body.extend_from_slice(
-        format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"\r\n\r\n{}\r\n\
-             --{boundary}\r\nContent-Disposition: form-data; name=\"{}\"; filename=\"chunk\"\r\n\
-             Content-Type: application/octet-stream\r\n\r\n",
-            field.0, field.1, file.0
-        )
-        .as_bytes(),
+/// What goes before and after the file's bytes in the `multipart/form-data` body of an append call.
+fn framing(boundary: &str, index: usize) -> (String, String) {
+    let head = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"segment_index\"\r\n\r\n{index}\r\n\
+         --{boundary}\r\nContent-Disposition: form-data; name=\"media\"; filename=\"chunk\"\r\n\
+         Content-Type: application/octet-stream\r\n\r\n"
     );
-    body.extend_from_slice(file.1);
-    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-    (format!("multipart/form-data; boundary={boundary}"), body)
+    (head, format!("\r\n--{boundary}--\r\n"))
+}
+
+/// The append call's body for the bytes `range` of `file` as segment `index`, and its content
+/// type. Read `READ` bytes at a time into the body itself, so little more than the part is held.
+async fn segment(
+    file: &Blob,
+    index: usize,
+    range: std::ops::Range<u64>,
+) -> Result<(String, Vec<u8>), PostError> {
+    let boundary = format!("srx{}", uuid::Uuid::now_v7().simple());
+    let (head, tail) = framing(&boundary, index);
+    let len = (range.end - range.start) as usize;
+    let mut body = Vec::with_capacity(head.len() + len + tail.len());
+    body.extend_from_slice(head.as_bytes());
+    for at in range.clone().step_by(READ) {
+        let end = (at + READ as u64).min(range.end);
+        body.extend_from_slice(&file.range(at..end).await?);
+    }
+    body.extend_from_slice(tail.as_bytes());
+    Ok((format!("multipart/form-data; boundary={boundary}"), body))
 }
 
 impl X {
@@ -530,11 +546,10 @@ impl X {
         let Some(id) = answer["data"]["id"].as_str().and_then(plain_id) else {
             return Err(failed("Upload: X sent no media id."));
         };
-        // One chunk is held at a time, read from the store by its range.
+        // One part is held at a time.
         for (i, at) in (0..len).step_by(CHUNK).enumerate() {
-            let chunk = file.bytes.range(at..at + CHUNK as u64).await?;
-            let (content_type, body) =
-                multipart(("segment_index", &i.to_string()), ("media", &chunk));
+            let end = (at + CHUNK as u64).min(len);
+            let (content_type, body) = segment(file.bytes, i, at..end).await?;
             let req = self
                 .api(Method::POST, &format!("/2/media/upload/{id}/append"), token)
                 .header("Content-Type", content_type)
@@ -778,6 +793,91 @@ mod tests {
         assert_eq!(status_url(Some("a/b"), "1"), "https://x.com/i/status/1");
     }
 
+    /// A large file goes up in few parts, one after another, each a request X takes (8 MB). A part
+    /// X refuses ends the upload: no other part, no finalize and no post.
+    #[tokio::test]
+    async fn a_video_goes_up_in_few_parts_in_order_and_a_refused_one_ends_it() {
+        use axum::{extract::Path, http::StatusCode, routing, Json, Router};
+        use std::sync::{Arc, Mutex};
+
+        type Seen = Arc<Mutex<Vec<(String, bytes::Bytes)>>>;
+        let (parts, ends) = (Seen::default(), Arc::new(Mutex::new(Vec::new())));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (seen, done, posted) = (parts.clone(), ends.clone(), ends.clone());
+        let id = || Json(json!({"data": {"id": "7"}}));
+        let app = Router::new()
+            .route(
+                "/2/media/upload/initialize",
+                routing::post(move || async move { id() }),
+            )
+            .route(
+                "/2/media/upload/{id}/append",
+                routing::post(
+                    move |h: HeaderMap, Path(_): Path<String>, body: bytes::Bytes| async move {
+                        let mut seen = seen.lock().unwrap();
+                        seen.push((h["content-type"].to_str().unwrap().to_owned(), body));
+                        // The first upload is taken; the second fails at its second part.
+                        if seen.len() == 5 {
+                            StatusCode::BAD_GATEWAY
+                        } else {
+                            StatusCode::NO_CONTENT
+                        }
+                    },
+                )
+                .layer(axum::extract::DefaultBodyLimit::max(8_000_000)),
+            )
+            .route(
+                "/2/media/upload/{id}/finalize",
+                routing::post(move |Path(_): Path<String>| async move {
+                    done.lock().unwrap().push("finalize");
+                    id()
+                }),
+            )
+            .route(
+                "/2/tweets",
+                routing::post(move || async move {
+                    posted.lock().unwrap().push("post");
+                    id()
+                }),
+            );
+        crate::http::task::spawn(async move { axum::serve(listener, app).await });
+        let mut x = X::new(None).unwrap();
+        x.api_url = base;
+
+        let file: Vec<u8> = (0..16_000_001u32).map(|i| (i / 251) as u8).collect();
+        let bytes = Blob::Held(file.clone().into());
+        let post = async || {
+            let video = File {
+                bytes: &bytes,
+                content_type: "video/mp4",
+                alt: "",
+            };
+            x.publish_post("tok", "Hi", &[video], None).await
+        };
+        assert_eq!(post().await.ok().as_deref(), Some("7"));
+        assert_eq!(*ends.lock().unwrap(), ["finalize", "post"]);
+        {
+            let seen = parts.lock().unwrap();
+            assert_eq!(seen.len(), 3, "16 MB must take three parts");
+            let mut sent = Vec::new();
+            for (i, (kind, body)) in seen.iter().enumerate() {
+                let boundary = kind.split("boundary=").nth(1).unwrap();
+                let (head, tail) = framing(boundary, i);
+                assert!(body.starts_with(head.as_bytes()), "part {i}");
+                assert!(body.ends_with(tail.as_bytes()), "part {i}");
+                sent.extend_from_slice(&body[head.len()..body.len() - tail.len()]);
+            }
+            assert!(sent == file, "the bytes changed on the way");
+        }
+        let Err(PostError::Failed(why)) = post().await else {
+            panic!("a refused part must fail the post");
+        };
+        assert!(why.ends_with(super::super::UNSENT), "{why}");
+        assert_eq!(parts.lock().unwrap().len(), 5, "no part after the refused");
+        assert_eq!(*ends.lock().unwrap(), ["finalize", "post"]);
+    }
+
     #[test]
     fn refusals_say_what_to_do() {
         let none = Value::Null;
@@ -855,15 +955,15 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_body_part_is_framed_with_its_boundary() {
-        let (content_type, body) = multipart(("segment_index", "2"), ("media", b"\x00\x01data"));
+    #[tokio::test]
+    async fn a_body_part_is_framed_with_its_boundary() {
+        let file = Blob::Held(bytes::Bytes::from_static(b"ab\x00\x01data"));
+        let (content_type, body) = segment(&file, 2, 2..8).await.unwrap();
         let boundary = content_type.split("boundary=").nth(1).unwrap();
         let text = String::from_utf8_lossy(&body);
         assert!(text.starts_with(&format!("--{boundary}\r\n")));
         assert!(text.contains("name=\"segment_index\"\r\n\r\n2\r\n"));
         assert!(text.contains("name=\"media\"; filename=\"chunk\""));
-        assert!(text.ends_with(&format!("\r\n--{boundary}--\r\n")));
-        assert!(body.windows(6).any(|w| w == b"\x00\x01data"));
+        assert!(text.ends_with(&format!("\r\n\r\n\x00\x01data\r\n--{boundary}--\r\n")));
     }
 }

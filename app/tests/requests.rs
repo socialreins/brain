@@ -26497,7 +26497,7 @@ mod teams {
                         .route("/img2.png", get(|| async { image("image/png", 48) }))
                         .route("/pic.gif", get(gif))
                         .route("/clip.mp4", get(move || video(64)))
-                        .route("/big.mp4", get(move || video(4_000_001)));
+                        .route("/big.mp4", get(move || video(7_900_001)));
                     tokio::spawn(async move { axum::serve(listener, app).await });
                     (base, mock)
                 }
@@ -27001,11 +27001,11 @@ mod teams {
                     assert_eq!(p["status"], "published", "{p}");
                     let started = mock.inits.lock().unwrap()[inits..].to_vec();
                     assert_eq!(started[0]["media_category"], "tweet_video");
-                    assert_eq!(started[0]["total_bytes"], 4_000_001);
+                    assert_eq!(started[0]["total_bytes"], 7_900_001);
                     let parts = mock.appends.lock().unwrap()[appends..].to_vec();
                     let indexes: Vec<&str> = parts.iter().map(|a| a.1.as_str()).collect();
                     assert_eq!(indexes, ["0", "1"]);
-                    assert!(parts[0].2 > 4_000_000 && parts[1].2 < 1_000);
+                    assert!(parts[0].2 > 7_900_000 && parts[1].2 < 1_000);
                     assert_eq!(mock.polls.load(Ordering::SeqCst), polls + 2);
                 }
 
