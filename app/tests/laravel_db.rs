@@ -240,3 +240,53 @@ async fn a_larger_pool_with_nothing_left_does_not_stop_sign_in() {
         assert_eq!(read.expect(path).status_code(), 200, "{path}");
     }
 }
+
+/// The web app gives up after 10 seconds. A write still waiting for its team's turn then must not
+/// be saved later, when the person has seen an error and tried again.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn a_write_that_waits_too_long_for_its_team_saves_nothing() {
+    let config = Config::from_env().expect("DATABASE_URL must point at a test Postgres");
+    let pool = connect_when_ready(&config, Duration::from_secs(30), Duration::from_secs(1))
+        .await
+        .expect("database");
+    let app = bootstrap::front(AppState::new(pool.clone(), &config), &config)
+        .await
+        .expect("router");
+    let s = TestServer::new(app);
+    let (cookie, code) = signed_in(&s, &pool).await;
+    let list = async |path: &str| {
+        let res = s.get(path).add_header("cookie", &*cookie).await;
+        res.json::<serde_json::Value>()
+    };
+    let set = list("/v1/social-sets").await[0]["id"].clone();
+    let write = async |path: &str, body: serde_json::Value| {
+        let post = s.post(path).add_header("origin", "http://localhost:3000");
+        let res = post.add_header("cookie", &*cookie).json(&body).await;
+        res.status_code().as_u16()
+    };
+    let new_set = |name: &str| write("/v1/social-sets", serde_json::json!({"name": name}));
+    let post = serde_json::json!({"social_set_id": set, "platform": "bluesky", "body": "Late"});
+
+    let held = pool.begin().await.unwrap();
+    let lock = format!("SELECT 1 FROM teams WHERE code = '{code}' FOR UPDATE");
+    held.execute_unprepared(&lock).await.unwrap();
+    let late = async {
+        // The first write has the turn by now and waits for the row.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let both = async { tokio::join!(new_set("Late"), write("/v1/posts", post.clone())) };
+        let answers = tokio::time::timeout(Duration::from_millis(9500), both).await;
+        held.commit().await.unwrap();
+        answers.expect("an answer before the web app gives up")
+    };
+    let (first, late) = tokio::join!(new_set("First"), late);
+    assert_eq!((first, late), (201, (500, 500)));
+
+    // The row is free now: what was refused stays unsaved, and the next write goes through.
+    assert_eq!(new_set("Next").await, 201);
+    let sets = list("/v1/social-sets").await.to_string();
+    assert!(sets.contains("First") && sets.contains("Next") && !sets.contains("Late"));
+    assert!(!list("/v1/posts").await.to_string().contains("Late"));
+    assert_eq!(write("/v1/posts", post).await, 201);
+    assert!(list("/v1/posts").await.to_string().contains("Late"));
+}
