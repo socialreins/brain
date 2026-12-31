@@ -13,7 +13,10 @@
 //! (so it may come twice, in any order, to any instance on the same store, and outlives a
 //! restart), `finish` reads the parts in order into `put_stream` like any body, and `cancel`
 //! lets go. One that gets no part for `media::PARTS_IDLE` is taken for left.
-use std::sync::Mutex;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex,
+};
 
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
 use axum::{
@@ -349,21 +352,22 @@ where
 const PART: i64 = 8 << 20;
 /// Parts of a team held in memory at once, in this process.
 const PARTS_AT_ONCE: usize = 6;
-/// Teams sending parts now, and how many.
+/// Teams sending parts now, and how many; and the uploads being finished, one place each.
 static SENDING: Mutex<Vec<(Uuid, usize)>> = Mutex::new(Vec::new());
 
-/// One of a team's places for a part.
+/// One of a team's places for a part, or an upload's only one for its `finish`. Free again when it
+/// is dropped, with the request too.
 struct Place(Uuid);
 
 impl Place {
-    fn take(team: Uuid) -> Option<Self> {
+    fn take(id: Uuid, most: usize) -> Option<Self> {
         let mut sending = SENDING.lock().unwrap_or_else(|e| e.into_inner());
-        match sending.iter_mut().find(|(t, _)| *t == team) {
-            Some((_, n)) if *n >= PARTS_AT_ONCE => return None,
+        match sending.iter_mut().find(|(t, _)| *t == id) {
+            Some((_, n)) if *n >= most => return None,
             Some((_, n)) => *n += 1,
-            None => sending.push((team, 1)),
+            None => sending.push((id, 1)),
         }
-        Some(Self(team))
+        Some(Self(id))
     }
 }
 
@@ -458,7 +462,7 @@ pub async fn part(
     if !(0..parts_of(size)).contains(&n) {
         return gone();
     }
-    let Some(_place) = Place::take(a.team.id) else {
+    let Some(_place) = Place::take(a.team.id, PARTS_AT_ONCE) else {
         return reply(StatusCode::TOO_MANY_REQUESTS, "uploads_in_progress");
     };
     let want = PART.min(size - n * PART) as usize;
@@ -500,24 +504,40 @@ pub async fn part(
 }
 
 /// `POST /v1/uploads/{id}/finish`: makes the file of its parts and answers as `create` does.
-/// Asked again it answers the same. `400 upload_interrupted` when a part is missing (another
-/// instance's disk has it, say): never a file with a hole.
+/// Asked again it answers the same, and `429 uploads_in_progress` while it runs: each one reads and
+/// writes the whole file. `400 upload_interrupted` when a part is missing (another instance's disk
+/// has it, say): never a file with a hole. `500` when the store fails, so it can be asked again.
 pub async fn finish(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>) -> Response {
     let (key, size) = match open(&app, &a, id).await {
         Ok(Some(open)) => open,
         Ok(None) => return finished(&app, &a, id).await,
         Err(res) => return res,
     };
+    let Some(_place) = Place::take(id, 1) else {
+        return reply(StatusCode::TOO_MANY_REQUESTS, "uploads_in_progress");
+    };
+    let missing = AtomicBool::new(false);
     let body = futures_util::stream::iter(0..parts_of(size))
         .then(|n| {
-            let (store, part) = (app.media.store.clone(), part_key(&key, n));
-            async move { store.get(&part).await.map(|got| got.into_stream()) }
+            let (store, part, missing) = (&app.media.store, part_key(&key, n), &missing);
+            async move {
+                let got = store.get(&part).await.inspect_err(|e| {
+                    tracing::warn!(error = %e, "upload part not read");
+                    let gone = matches!(e, object_store::Error::NotFound { .. });
+                    missing.store(gone, Ordering::Relaxed);
+                });
+                got.map(|got| got.into_stream())
+            }
         })
         .try_flatten()
         .boxed();
     let res = stream(&app, id, key.clone(), body).await;
     match res.status() {
-        StatusCode::CREATED => delete_parts(&app, &key, size).await,
+        StatusCode::CREATED => {
+            // Spawned, so the parts go even if the client went away.
+            let parts = async move { delete_parts(&app, &key, size).await };
+            let _ = crate::http::task::spawn(parts).await;
+        }
         StatusCode::UNPROCESSABLE_ENTITY | StatusCode::PAYLOAD_TOO_LARGE => {
             release_pending(&app, id).await
         }
@@ -526,6 +546,9 @@ pub async fn finish(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>)
             let other = finished(&app, &a, id).await;
             if other.status() == StatusCode::CREATED {
                 return other;
+            }
+            if res.status() == StatusCode::BAD_REQUEST && !missing.load(Ordering::Relaxed) {
+                return reply(StatusCode::INTERNAL_SERVER_ERROR, "internal");
             }
         }
     }
