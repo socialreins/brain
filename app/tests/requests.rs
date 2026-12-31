@@ -37610,6 +37610,92 @@ mod teams {
                 assert_eq!(got["state"], "done", "{got}");
             }
 
+            /// An assistant may be the first to look at the inbox: "All" is made for it as for the
+            /// web app. That is all a read-only token makes, and one kept out makes nothing.
+            #[tokio::test]
+            #[serial]
+            async fn mcp_reads_the_inbox_before_anybody_opened_it_on_the_web() {
+                let (s, db, state) = on_mock().await;
+                let (cookie, team, account, me) = owner(&s, &db).await;
+                set_inbox(
+                    &me,
+                    json!({"notifications": [note("reply", "did:plc:fan1", "c1", "hi", &at(10), &me)]}),
+                );
+                ingest(&db, &state, &account).await;
+                let secret = async |body: Value| {
+                    let res = req(&s, Method::POST, "/v1/api-tokens", &cookie)
+                        .json(&body)
+                        .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    res.json::<Value>()["secret"].as_str().unwrap().to_owned()
+                };
+                let posts_only = secret(json!({"name": "posts"})).await;
+                let look = secret(json!({"name": "look", "inbox": true, "read_only": true})).await;
+                let tool = async |secret: &str, name: &str, args: Value| {
+                    let params = json!({"name": name, "arguments": args});
+                    let res = s
+                        .post("/mcp")
+                        .add_header("accept", "application/json, text/event-stream")
+                        .add_header("mcp-protocol-version", "2025-11-25")
+                        .add_header("authorization", format!("Bearer {secret}"))
+                        .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                            "params": params}))
+                        .await
+                        .json::<Value>();
+                    let text = res["result"]["content"][0]["text"].as_str().unwrap();
+                    serde_json::from_str::<Value>(text).unwrap()
+                };
+                let inboxes = async || {
+                    use app::database::{ConnectionTrait, DbBackend, Statement};
+                    let sql = format!(
+                        "SELECT count(*) AS n, count(*) FILTER (WHERE is_all) AS a \
+                         FROM inboxes WHERE team_id = '{team}'"
+                    );
+                    let row = db
+                        .query_one_raw(Statement::from_string(DbBackend::Postgres, sql))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    let n = |c: &str| row.try_get::<i64>("", c).unwrap();
+                    (n("n"), n("a"))
+                };
+
+                let no = tool(&posts_only, "list-inbox-items", json!({})).await;
+                assert_eq!(no, json!({"error": "inbox_not_allowed"}));
+                assert_eq!(inboxes().await, (0, 0));
+
+                // Two at once still make one.
+                let (one, two) = tokio::join!(
+                    tool(&look, "list-inbox-items", json!({})),
+                    tool(&look, "list-inbox-items", json!({}))
+                );
+                assert_eq!(one["items"][0]["text"], "hi", "{one}");
+                assert_eq!(two, one);
+                assert_eq!(inboxes().await, (1, 1));
+
+                // The token still writes nothing else.
+                let id = one["items"][0]["id"].clone();
+                for (name, args) in [
+                    ("reply-to-inbox-item", json!({"id": id, "text": "no"})),
+                    ("set-inbox-item-state", json!({"id": id, "state": "done"})),
+                ] {
+                    let no = tool(&look, name, args).await;
+                    assert_eq!(no, json!({"error": "read_only_token"}), "{name}");
+                }
+
+                // The web app finds that inbox and makes no second one.
+                let page = items(
+                    &s,
+                    &cookie,
+                    all_inbox(&s, &cookie).await["id"].as_str().unwrap(),
+                    "",
+                )
+                .await;
+                assert_eq!(page["items"][0]["id"], id);
+                assert_eq!(page["items"][0]["state"], "open");
+                assert_eq!(inboxes().await, (1, 1));
+            }
+
             #[tokio::test]
             #[serial]
             async fn replies_go_out_in_the_thread_or_the_conversation() {
