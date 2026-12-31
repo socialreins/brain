@@ -1227,40 +1227,36 @@ fn beyond(
 }
 
 /// At most `limit` posts of `q` after `cursor`, and whether more follow, for the MCP
-/// `list-posts` tool. The `Err` response is the `422` of a query it cannot read, or a `500`.
+/// `list-posts` tool; `None` for a query it cannot read.
 pub(crate) async fn posts_page(
     app: &AppState,
     a: &Actor,
     q: &PostQuery,
     cursor: Option<&str>,
     limit: usize,
-) -> Result<(Vec<Post>, bool), Response> {
+) -> Result<Option<(Vec<Post>, bool)>, DbErr> {
     let place = cursor.map(post_after);
     if !listable(q) || limit == 0 || place.is_some_and(|p| p.is_none()) {
-        return Err(reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query"));
+        return Ok(None);
     }
     let desc = newest_first(q);
-    let found = async {
-        let mut sel = matching(a, q).await?;
-        if let Some(place) = place.flatten() {
-            sel = beyond(sel, place, desc);
-        }
-        let mut rows = ordered(sel, desc)
-            .limit(limit as u64 + 1)
-            .get()
-            .await
-            .map_err(db_err)?;
-        let more = rows.len() > limit;
-        rows.truncate(limit);
-        Ok::<_, DbErr>((posts_json(&app.db, a, rows).await?, more))
-    };
-    found.await.map_err(|e| internal(e, "post page"))
+    let mut sel = matching(a, q).await?;
+    if let Some(place) = place.flatten() {
+        sel = beyond(sel, place, desc);
+    }
+    let mut rows = ordered(sel, desc)
+        .limit(limit as u64 + 1)
+        .get()
+        .await
+        .map_err(db_err)?;
+    let more = rows.len() > limit;
+    rows.truncate(limit);
+    Ok(Some((posts_json(&app.db, a, rows).await?, more)))
 }
 
 /// How many posts `q` names in all.
-pub(crate) async fn count_posts(a: &Actor, q: &PostQuery) -> Result<u64, Response> {
-    let found = async { matching(a, q).await?.count().await.map_err(db_err) };
-    found.await.map_err(|e: DbErr| internal(e, "post count"))
+pub(crate) async fn count_posts(a: &Actor, q: &PostQuery) -> Result<u64, DbErr> {
+    matching(a, q).await?.count().await.map_err(db_err)
 }
 
 /// One post with its targets.

@@ -661,6 +661,7 @@ async fn list_posts(app: &AppState, a: &Actor, v: Value) -> CallToolResult {
     }
 }
 
+#[allow(clippy::result_large_err)]
 async fn posts_and_more(app: &AppState, a: &Actor, v: Value) -> Result<Vec<String>, Response> {
     let l = args::<PostList>(v).ok_or_else(|| invalid("invalid_query"))?;
     let q = PostQuery {
@@ -676,7 +677,9 @@ async fn posts_and_more(app: &AppState, a: &Actor, v: Value) -> Result<Vec<Strin
         order: l.order,
     };
     let limit = l.limit.map_or(POSTS, |n| n.min(MAX_POSTS as u64) as usize);
-    let (found, mut more) = posts::posts_page(app, a, &q, l.cursor.as_deref(), limit).await?;
+    let page = posts::posts_page(app, a, &q, l.cursor.as_deref(), limit).await;
+    let page = page.map_err(|e| internal(e, "mcp posts"))?;
+    let (found, mut more) = page.ok_or_else(|| invalid("invalid_query"))?;
     let mut list = String::from("[");
     let (mut shown, mut last) = (0, None);
     for p in &found {
@@ -697,7 +700,8 @@ async fn posts_and_more(app: &AppState, a: &Actor, v: Value) -> Result<Vec<Strin
     let Some(last) = last.filter(|_| more) else {
         return Ok(vec![list]);
     };
-    let total = posts::count_posts(a, &q).await?;
+    let total = posts::count_posts(a, &q).await;
+    let total = total.map_err(|e| internal(e, "mcp post count"))?;
     let cursor = posts::post_cursor(last);
     let more = format!(
         "more: this page has {shown} of {total} posts that match. For the next page call \
