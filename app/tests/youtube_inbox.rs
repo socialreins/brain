@@ -36,6 +36,9 @@ const WEB: &str = "http://localhost:3000";
 const CHANNEL: &str = "UCus";
 const VIDEO: &str = "vid_12345A";
 
+/// Takes a read by its path and query.
+type Cut = fn(&str, &str) -> bool;
+
 /// 0 works, 1 quota used up, 2 a server error on every read, 3 YouTube refuses the token, 4
 /// comments are off on the video (every write), 5 no answer while it lasts on the channel's name.
 #[derive(Default)]
@@ -49,7 +52,7 @@ struct Mock {
     videos: Mutex<std::collections::HashMap<String, Value>>,
     replies: Mutex<Value>,
     /// A read whose path and query this takes gets half an answer.
-    cut: Mutex<Option<fn(&str, &str) -> bool>>,
+    cut: Mutex<Option<Cut>>,
     /// The channel `channels.list` answers with.
     channel: Mutex<String>,
 }

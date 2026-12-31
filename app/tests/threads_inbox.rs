@@ -1583,10 +1583,11 @@ async fn the_slow_pass_reads_the_teams_own_older_posts_in_turns() {
 #[tokio::test]
 #[serial]
 async fn a_list_that_breaks_off_loses_nothing() {
+    // Reply 200 names the account too, so the mentions bring it as well.
     for (end, kept) in [
         ("/mentions", vec!["200", "203"]),
-        ("/1/threads", vec!["300"]),
-        ("/conversation", vec!["300"]),
+        ("/1/threads", vec!["200", "300"]),
+        ("/conversation", vec!["200", "300"]),
     ] {
         let e = env().await;
         *e.mock.cut.lock().unwrap() = Some(end);
