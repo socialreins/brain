@@ -668,7 +668,7 @@ pub async fn destroy(
         Ok(found) => found,
         Err(e) => return internal(e, "team channels"),
     };
-    let _turn = team_turn(team_id).await;
+    let turn = team_turn(team_id).await;
     let deleted = app.within(db::transaction(async |_| {
         // The team row lock orders this against role changes (see `change_member`), so the
         // owner check below cannot be stale.
@@ -727,7 +727,10 @@ pub async fn destroy(
         }
         Ok(None)
     }));
-    match deleted.await {
+    let deleted = deleted.await;
+    // Not held over the calls to Google below.
+    drop(turn);
+    match deleted {
         Ok(None) => {
             for channel in &channels {
                 crate::http::handlers::youtube::revoke(&app, channel).await;
@@ -1052,7 +1055,7 @@ async fn send_invitation(app: &AppState, t: &InTeam, email: String, role: Role) 
         timestamp_of(now + Duration::days(INVITATION_DAYS)),
     );
     // Re-inviting a pending address replaces its invitation, so the old link stops working.
-    let _turn = team_turn(team_id).await;
+    let turn = team_turn(team_id).await;
     let replaced = db::transaction(async |_| {
         if app.billing.on() {
             // One invitation at a time per team, so two cannot both take the last seat.
@@ -1082,7 +1085,10 @@ async fn send_invitation(app: &AppState, t: &InTeam, email: String, role: Role) 
             .ok_or_else(|| laravel::Error::msg("invitation vanished"))?;
         Ok(Ok(row))
     });
-    let row = match replaced.await {
+    let replaced = replaced.await;
+    // Not held while the mail is sent.
+    drop(turn);
+    let row = match replaced {
         Ok(Ok(row)) => row,
         Ok(Err(_)) => {
             return crate::http::handlers::billing::plan_limit(
