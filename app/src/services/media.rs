@@ -29,7 +29,7 @@ use crate::services::webhooks::public_url;
 /// The largest video brain stores, whatever the platform, unless `MEDIA_MAX_BYTES` lowers it
 /// (`Media::max_bytes`): 1 GiB.
 pub const MAX_BYTES: usize = socialreins_core::post::MAX_VIDEO_BYTES as usize;
-/// The largest file that is not a video (an image, a PDF): it is read whole to convert or
+/// The largest file that is not a video (an image, a PDF): an image is read whole to convert or
 /// upload it, so it keeps the cap every file had before videos were streamed.
 pub const MAX_STILL_BYTES: usize = socialreins_core::post::MAX_MEDIA_BYTES as usize;
 /// Writes, reads and deletes one small file in `store`, so a bucket's address and keys are
@@ -318,9 +318,9 @@ pub struct Stored {
     pub remote: Option<Arc<RemoteFile>>,
 }
 
-/// A file's bytes for a publisher: held in memory (an image, a cover, a PDF, each at most
-/// `MAX_STILL_BYTES`), or left in the store and read a range at a time (a video, and any file a
-/// platform fetches by its link), so a video is never held whole however large it is.
+/// A file's bytes for a publisher: held in memory (an image, a cover, each at most
+/// `MAX_STILL_BYTES`), or left in the store and read a piece at a time (a video, a PDF, and any
+/// file a platform fetches by its link), so a video is never held whole however large it is.
 #[derive(Clone)]
 pub enum Blob {
     Held(bytes::Bytes),

@@ -10,7 +10,10 @@ use serde_json::{json, Value};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::bluesky::PostError;
-use crate::services::provider_apps::{Creds, Tick};
+use crate::services::{
+    media::Blob,
+    provider_apps::{Creds, Tick},
+};
 
 const AUTH_URL: &str = "https://www.linkedin.com/oauth/v2/authorization";
 const OAUTH_URL: &str = "https://www.linkedin.com/oauth/v2/accessToken";
@@ -626,7 +629,7 @@ impl LinkedIn {
         }
         let content = if pdfs == 1 {
             let id = self
-                .upload_document(&author, token, media[0].bytes.held()?)
+                .upload_document(&author, token, media[0].bytes)
                 .await
                 .map_err(super::before_post)?;
             Some(json!({"media": {"id": id, "title": document_title(text)}}))
@@ -740,23 +743,29 @@ impl LinkedIn {
         linkedin || api
     }
 
-    /// PUTs `bytes` to a URL LinkedIn handed out (see `upload_allowed`); returns the answer's
-    /// `ETag`. The token goes along only to such a URL.
+    /// PUTs `bytes`, a stored file streamed as it is read, to a URL LinkedIn handed out (see
+    /// `upload_allowed`); returns the answer's `ETag`. The token goes along only to such a URL.
     async fn put(
         &self,
         url: &str,
         token: Option<&str>,
-        bytes: bytes::Bytes,
+        bytes: &Blob,
         content_type: &str,
     ) -> Result<String, PostError> {
         if !self.upload_allowed(url) {
             return Err(failed("Upload: LinkedIn sent an unexpected upload URL."));
         }
+        // Every upload comes before the post: a file the store cannot open posted nothing.
+        let body = bytes.body().await.map_err(|e| match e {
+            PostError::Failed(msg) => failed(super::unsent(msg, true)),
+            other => other,
+        })?;
         let mut req = self
             .client
             .put(url)
             .header("Content-Type", content_type)
-            .body(bytes);
+            .header("Content-Length", bytes.len())
+            .body(body);
         if let Some(t) = token {
             req = req.bearer_auth(t);
         }
@@ -780,7 +789,7 @@ impl LinkedIn {
         else {
             return Err(failed("Upload: LinkedIn sent no image upload URL."));
         };
-        self.put(url, Some(token), file.bytes.held()?, file.content_type)
+        self.put(url, Some(token), file.bytes, file.content_type)
             .await?;
         Ok(image.to_owned())
     }
@@ -791,7 +800,7 @@ impl LinkedIn {
         &self,
         owner: &str,
         token: &str,
-        bytes: &crate::services::media::Blob,
+        bytes: &Blob,
     ) -> Result<String, PostError> {
         let request = json!({"initializeUploadRequest": {
             "owner": owner, "fileSizeBytes": bytes.len(),
@@ -814,7 +823,7 @@ impl LinkedIn {
             let chunk = bytes.range(first..end).await?;
             // The docs upload video parts without the token.
             etags.push(
-                self.put(url, None, chunk, "application/octet-stream")
+                self.put(url, None, &Blob::Held(chunk), "application/octet-stream")
                     .await?,
             );
         }
@@ -837,7 +846,7 @@ impl LinkedIn {
         &self,
         owner: &str,
         token: &str,
-        bytes: bytes::Bytes,
+        bytes: &Blob,
     ) -> Result<String, PostError> {
         let request = json!({"initializeUploadRequest": {"owner": owner}});
         let value = self.initialize("documents", token, request).await?;

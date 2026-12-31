@@ -2806,7 +2806,8 @@ fn media_problem(
 }
 
 /// Each URL's stored file: its type and brain link, and its bytes, read into memory unless it
-/// is a video or the platform fetches it `by_url`.
+/// is a video, a PDF (LinkedIn's upload streams it: up to 100 MB for each account would fill the
+/// memory) or the platform fetches it `by_url`.
 async fn load(
     app: &AppState,
     media: &Media,
@@ -2819,7 +2820,8 @@ async fn load(
         let Some(Ok(s)) = media.get(url) else {
             return Err(media_error(Fail::Storage, n, platform, 0));
         };
-        let bytes = if by_url || s.content_type.starts_with("video/") {
+        let streamed = s.content_type.starts_with("video/") || s.content_type == linkedin::PDF_TYPE;
+        let bytes = if by_url || streamed {
             app.media.blob(s)
         } else {
             match app.media.read(&s.key).await {
