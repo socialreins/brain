@@ -365,6 +365,10 @@ async fn tick_in_scope(app: &AppState) -> Result<(u64, u64), DbErr> {
         if parent.is_none() && mentions && bare && media.as_array().is_none_or(Vec::is_empty) {
             continue;
         }
+        // On Facebook a mention may have added a link that `sent_body` cannot know.
+        if parent.is_none() && mentions && acc.provider == "facebook" {
+            continue;
+        }
         let body = match &parent {
             None => publish::sent_body(app, &sent).await?,
             Some(_) => {

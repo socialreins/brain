@@ -1,5 +1,12 @@
 //! The shape of brain's JSON errors: `{"error": code}` with a status, for every route.
-use axum::{extract::rejection::JsonRejection, http::StatusCode, Json};
+use axum::{
+    extract::rejection::JsonRejection,
+    http::{header, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
+
+use crate::services::in_flight;
 
 /// A status and a JSON body: what most handlers answer.
 pub type Reply = (StatusCode, Json<serde_json::Value>);
@@ -7,6 +14,15 @@ pub type Reply = (StatusCode, Json<serde_json::Value>);
 /// `status` with `{"error": code}`.
 pub fn error(status: StatusCode, code: &str) -> Reply {
     (status, Json(serde_json::json!({"error": code})))
+}
+
+/// The answer to a request for work that outlives it (an upload, a retry) while this process stops:
+/// `503 restarting`, try again in a few seconds. `None` otherwise.
+pub fn restarting() -> Option<Response> {
+    in_flight::stopping().then(|| {
+        let after = [(header::RETRY_AFTER, "10")];
+        (after, error(StatusCode::SERVICE_UNAVAILABLE, "restarting")).into_response()
+    })
 }
 
 /// A body axum could not read as the route's input, as a JSON error instead of axum's plain text.

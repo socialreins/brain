@@ -2750,6 +2750,10 @@ async fn requeue(
     a: &Actor,
     ids: &[Uuid],
 ) -> Result<Result<(Vec<Uuid>, Vec<SkippedTarget>), Response>, DbErr> {
+    // Queued here it would wait `STUCK_MINUTES` for the next process to call it left behind.
+    if let Some(res) = crate::http::reply::restarting() {
+        return Ok(Err(res));
+    }
     let txn = app.db.begin().await?;
     // The rows are locked, so two retries (or a retry and a settle) cannot interleave.
     let rows = PostRow::select_on(
@@ -2861,7 +2865,7 @@ fn publish_in_background(app: &AppState, ids: Vec<Uuid>) {
     params(("id" = String, Path, description = ID_PARAM), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 202, body = PostRetry), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
-        (status = 429, body = Error)))]
+        (status = 429, body = Error), (status = 503, body = Error)))]
 pub async fn retry_post(State(app): State<AppState>, a: Actor, PostId(id): PostId) -> Response {
     if !app.limiters.post.hit(&app.db, a.key()).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
@@ -2952,7 +2956,7 @@ pub async fn retry_cover(State(app): State<AppState>, a: Actor, PostId(id): Post
     params(("group_id" = Uuid, Path), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 202, body = GroupRetry), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
-        (status = 429, body = Error)))]
+        (status = 429, body = Error), (status = 503, body = Error)))]
 pub async fn retry_group(
     State(app): State<AppState>,
     a: Actor,

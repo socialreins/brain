@@ -161,13 +161,19 @@ pub async fn release_pending(app: &AppState, id: Uuid) {
     request_body(content = Vec<u8>, content_type = "application/octet-stream"),
     responses((status = 201, body = Upload), (status = 401, body = Error),
         (status = 402, body = Error), (status = 403, body = Error), (status = 409, body = Error),
-        (status = 413, body = Error), (status = 422, body = Error), (status = 429, body = Error)))]
+        (status = 413, body = Error), (status = 422, body = Error), (status = 429, body = Error),
+        (status = 503, body = Error)))]
 pub async fn create(
     State(app): State<AppState>,
     a: Actor,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
+    // It may need minutes this process no longer has. The routes of an upload in parts are short and
+    // may be asked again, so they are served until the end.
+    if let Some(res) = crate::http::reply::restarting() {
+        return res;
+    }
     // Held in the quota until the file is in, so parallel uploads cannot all stream to disk.
     // What the request says it carries, and never less than comes in (`stream` cuts it off there);
     // without a length, the most a file may take.

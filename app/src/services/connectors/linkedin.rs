@@ -293,6 +293,32 @@ fn new_comment_urn(parent: &str, header: Option<&str>, body: &Value) -> Option<S
 }
 
 /// The public link to a post.
+/// A public post in the feed with no content yet.
+fn post_body(author: &str, text: &str) -> Value {
+    json!({
+        "author": author,
+        "commentary": commentary(text),
+        "visibility": "PUBLIC",
+        "distribution": {
+            "feedDistribution": "MAIN_FEED",
+            "targetEntities": [],
+            "thirdPartyDistributionChannels": [],
+        },
+        "lifecycleState": "PUBLISHED",
+        "isReshareDisabledByAuthor": false,
+    })
+}
+
+/// The new post's URN, from `x-restli-id`.
+fn post_id(headers: &HeaderMap) -> Result<String, PostError> {
+    headers
+        .get("x-restli-id")
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| failed(super::in_doubt("Publish: LinkedIn sent no post id.")))
+}
+
 pub fn post_url(urn: &str) -> String {
     format!("https://www.linkedin.com/feed/update/{urn}")
 }
@@ -670,18 +696,7 @@ impl LinkedIn {
                 Some(json!({"multiImage": {"images": images}}))
             }
         };
-        let mut body = json!({
-            "author": author,
-            "commentary": commentary(text),
-            "visibility": "PUBLIC",
-            "distribution": {
-                "feedDistribution": "MAIN_FEED",
-                "targetEntities": [],
-                "thirdPartyDistributionChannels": [],
-            },
-            "lifecycleState": "PUBLISHED",
-            "isReshareDisabledByAuthor": false,
-        });
+        let mut body = post_body(&author, text);
         if let Some(c) = content {
             body["content"] = c;
         }
@@ -704,12 +719,31 @@ impl LinkedIn {
             Err((e, _)) => return Err(e),
             Ok(done) => done,
         };
-        headers
-            .get("x-restli-id")
-            .and_then(|v| v.to_str().ok())
-            .filter(|v| !v.is_empty())
-            .map(str::to_owned)
-            .ok_or_else(|| failed(super::in_doubt("Publish: LinkedIn sent no post id.")))
+        post_id(&headers)
+    }
+
+    /// Reshares `parent` (a post URN) as `author` with `text` over it, which may be empty
+    /// (`w_member_social`, or a Page's `w_organization_social`). A clear refusal (the original
+    /// gone or not to be reshared) posts the text alone; with no text nothing is posted.
+    /// Returns the post's URN and whether it is a reshare.
+    pub async fn reshare(
+        &self,
+        author: &str,
+        token: &str,
+        text: &str,
+        parent: &str,
+    ) -> Result<(String, bool), PostError> {
+        let mut body = post_body(author, text);
+        body["reshareContext"] = json!({ "parent": parent });
+        let req = self.rest(Method::POST, "posts", token).json(&body);
+        match self.send_status(req, "Publish").await {
+            Ok((headers, _)) => Ok((post_id(&headers)?, true)),
+            Err((PostError::Failed(_), Some(400 | 404 | 422))) if !text.is_empty() => {
+                let id = self.publish_post(author, token, text, &[]).await?;
+                Ok((id, false))
+            }
+            Err((e, _)) => Err(e),
+        }
     }
 
     /// `initializeUpload` of `kind` (`images` or `videos`): the `value` object.

@@ -146,7 +146,9 @@ pub struct Target {
     pub visibility_note: Option<String>,
     /// How this account shared the post the text mentions (`{{post:<number>}}`): `quote` beside
     /// its own words or media, `repost` alone (`remote_url` is then the reposted post's, and a
-    /// take down undoes the repost only). `null` when it mentions none or it was left out.
+    /// take down undoes the repost only). A LinkedIn reshare is `quote`, with or without words.
+    /// `null` when it mentions none, it was left out, or its link was added to the text
+    /// (Facebook, Telegram).
     pub share: Option<String>,
     /// The target was sent again once by itself, about 5 minutes after an error that certainly
     /// posted nothing (a rate limit, or the platform out of reach). A waiting retry is `pending`
