@@ -71,7 +71,8 @@ cargo run -p socialreins-brain
   `threads_no_dm`, `no_dm_access` and Meta's `outside_window`; nothing is sent; a call with nothing usable is given
   back), `auto` also runs one automation the settings own (`team_ai.auto_automation_id`:
   `ai_reply_publicly` on every account, 10 minute cool-down): `run_matching` runs it after the team's other
-  automations and, with `skip_handled` (default on), skips a comment another automation acted on or holds a draft
+  automations and, with `skip_handled` (default on), skips a comment another automation acted on, may have answered
+  (an unclear send, or a run cut off at one: `handled`) or holds a draft
   for (`skipped: handled`). That automation answers `409 managed` to `PUT`, enable, disable and `DELETE` on
   `/v1/automations/{id}` and carries `managed: true`; switching the mode off switches it off and keeps it.
   Suggestions take `previous` and a member's `feedback` (up to 300 characters, its addresses allowed) and keep only
@@ -359,6 +360,9 @@ cargo run -p socialreins-brain
   and remote id), so a reread adds nothing; a refused saved cursor starts the read over. Trade-off:
   while a long backlog is read back, items newer than the round's first page wait until it ends.
   Only the 50 latest conversations are listed, so older ones with news past that are never seen.
+  The automations on what a read found run beside the rounds (`hand_on`), never inside one: an
+  account's reads one after another, in the order they came, at most `READ_CHUNK` accounts at
+  once. What waits is only in memory, and the `automation sweep` round takes it after a restart.
   A page or conversation that fails after an earlier one (`Notifications::stopped`,
   `Messages::stopped`) keeps what the earlier ones gave and resumes at the failed one; a 429
   also sets `inbox_retry_at` (5 minutes) so the tick skips the account, a refused password sets
@@ -427,7 +431,8 @@ cargo run -p socialreins-brain
   retried.
   That work shares 8 places (`services/places.rs`): an account starts with 2, earns up to 6 while
   its work ends quickly and loses them when it slows, so a Page whose calls hang never holds them
-  all. The name lookup of a DM has 5 seconds (`NAME_LIMIT`), then `{name}` is "there"; a send keeps
+  all. Work that has run for 5 seconds leaves its shared place to the next and goes on (`Shared::hold`,
+  64 spare at most; flows use it too), so many hanging Pages do not hold them all either. The name lookup of a DM has 5 seconds (`NAME_LIMIT`), then `{name}` is "there"; a send keeps
   its long limit, because one cut short may have gone out. What waits is only in memory: the
   `automation sweep` round (`automations::sweep`, every minute, 4 accounts at once, one item at a
   time for each, 45 seconds to start items) takes items stored over 2 minutes ago that nobody
@@ -441,8 +446,9 @@ cargo run -p socialreins-brain
   from a list: it runs in the background, a refusal or a timeout is logged and dropped so the
   read always answers, and a permission the account lacks stops it for that account for the day
   (`rate_limit_hits` bucket `meta-seen-denied:<account>`).
-  `meta_inbox::tick` (every minute, 4 accounts; each account at connect and then hourly,
-  `social_accounts.meta_synced_at`) reads the last 7 days of a Page's posts and comments, an
+  `meta_inbox::tick` (every minute, 4 accounts; each account once connected and then hourly,
+  `social_accounts.meta_synced_at`; the first read starts right after the connect, which only calls
+  `meta_inbox::connected`, and the round takes what that did not reach) reads the last 7 days of a Page's posts and comments, an
   Instagram account's media and comments, and the conversations (`meta_inbox::backfill`), so a
   webhook outage or a new connection leaves no hole. A Page's comments are read with
   `filter=stream`, so replies under a comment (a reply to our reply included) come with them;
@@ -512,7 +518,7 @@ cargo run -p socialreins-brain
   (`answers_waiting`), and `automations::begin` (every minute) queues the due ones, the answered runs
   nobody went on with included. Both go through `start`: one task a chat, its runs one after another, with a
   place for the chat, the account (`ACCOUNT_AT_ONCE`, 1 on X so its budget holds) and the process
-  (`RUNS_AT_ONCE`); only then one statement (`claim_due`) moves them to `running`, so a queued run
+  (`RUNS_AT_ONCE`, which a slow run gives back); only then one statement (`claim_due`) moves them to `running`, so a queued run
   belongs to no instance. Never send a step without claiming it, and never retry one. Every claim and park
   checks `UNCHANGED` (the flow is on and has the steps the run started on, `steps_hash`). A quick reply click is
   a `dm` item with `button_payload` (`trigger_of`: `button_clicked`, never `dm_received`). A Bluesky like or
@@ -640,7 +646,9 @@ cargo run -p socialreins-brain
   names: LinkedIn, TikTok and X only while their tick in the console is on (`provider_apps::FlagDef`), since they need
   an approval or money; never read one that needs a new scope without such a tick. `SPARSE` (X, LinkedIn) is once a UTC
   day for a week, and every X post read is counted first against the month's limit (`x_spend`). `metrics::tick` (every 15
-  minutes, own advisory lock held only while it reads what is due) and
+  minutes, own advisory lock held only while it reads what is due; 500 targets, then further passes of
+  Facebook, Instagram and Threads only, `SHARE` an account, within `ROUND`: those limits are per account, the others'
+  are for the install or the address) and
   `POST /v1/posts/{id}/metrics/refresh` both go through `claim`, one statement that marks a batch
   as tried, so a target is never read twice within a minute and no connection is held while a
   platform is asked. `fetched_at` is the last try; a failed one keeps the numbers, a missing post
@@ -665,7 +673,7 @@ cargo run -p socialreins-brain
   is the only way a feed is read: `public_url`, `PublicOnly`, at most 3 redirects each checked
   again, 10 seconds, 1 MB; its `test_origin` (tests only, never from the environment) lets the
   tests' one loopback server through and nothing else. `feeds::tick` (every 15 minutes, own
-  advisory lock) claims each due feed (`claim`, one statement, also the once-a-minute limit of
+  advisory lock; due at `DUE_SECS`, 10 minutes, since a stamp made during a round is younger than the period when the next one starts) claims each due feed (`claim`, one statement, also the once-a-minute limit of
   `POST /feeds/{id}/check`) and `check` posts its new items, 5 a check and oldest first, through
   `posts::create_group_guarded`: the guard marks the item seen in the group's transaction, so
   an item never posts twice. A refused item is retried 3 times (`feed_items.failed`), 10 failed
@@ -718,9 +726,12 @@ cargo run -p socialreins-brain
 - `app/src/services/chat.rs` and `http/handlers/chat_channels.rs`: team alerts to Slack and Discord. A channel is an incoming webhook URL (sealed in `chat_channels.url`, answered only as `host` and `last4`; `chat::host_ok` allows only `hooks.slack.com/services/` and `discord.com/api/webhooks/`, and a "SocialReins connected" message must be taken before it is saved) with the events it picked (`chat::EVENTS`) and `snippets`. Sources queue a neutral row with `chat::queue` (once per channel and key, `chat_deliveries`): `webhooks::with_event` for `post_failed` and `post_published`, `post_mail::queue_awaiting` and `queue_decision` (`chat::queue_approval`), `expiry::notify` (`account_reconnect`), `inbox_mail::send_digest` (`inbox_digest`, the first lines stored only for a channel with snippets). `webhooks::tick` sends them (`chat::tick`, one channel's rows one after the other, stopping at its first failure) through `Webhooks::post_chat` with the same public-address check and `retry_in` backoff, formatting at send time (`chat::body`: Slack mrkdwn escaped, Discord embeds with no mentions; errors and snippets go through `operator_digest::clean`). Add an event: a name in `EVENTS`, a branch in `chat::message`, a queue call at its source.
 - `app/src/services/webhooks.rs`: outbound webhooks. Every `post_targets` status change goes through
   `webhooks::with_event`, so its event is queued in the same statement; README documents the
-  payload and signature.
+  payload and signature. `webhooks::tick` sends a batch of 50, then batches with up to `TEAM_SHARE` a team
+  until nothing is due or `ROUND` is over; a team whose receiver is in trouble (`Tries::rests`: slow, a 429, over
+  1 in 10 failed, or over half of its last batch) waits for the next round, and a `Retry-After` moves all it has
+  queued (`hold`, up to `HOLD_MAX`) except events over a day old, so none waits for ever. Chat alerts stay one a channel a round.
 
-- Shutdown, everything that is not a post: `services/in_flight.rs`. A round or run of automations, broadcasts, newsletters, notice mails and daily digests (`send_due` and `send_digests` in `mail/`) takes `in_flight::begin()` before it claims anything (none once `stop` was called) and keeps it until it is settled; between two sends it looks at `in_flight::stopping()` and hands back what it did not start. `drain` (60 s, next to `publish::drain`) waits for the send in progress. An item whose automations did not run is taken by the next instance's `automations::sweep`. A new loop that sends something does the same.
+- Shutdown, everything that is not a post: `services/in_flight.rs`. A round or run of automations, broadcasts, newsletters, outbound webhooks, notice mails and daily digests (`send_due` and `send_digests` in `mail/`) takes `in_flight::begin()` before it claims anything (none once `stop` was called) and keeps it until it is settled; between two sends it looks at `in_flight::stopping()` and hands back what it did not start. `drain` (60 s, next to `publish::drain`) waits for the send in progress. An item whose automations did not run is taken by the next instance's `automations::sweep`. A new loop that sends something does the same.
 - Shutdown: `publish::drain` waits `PUBLISH_DRAIN_SECONDS` (default 120; `Config::publish_drain`, `publish::set_drain`) for posts publishing, and exits as soon as none is. On Railway it should cover `publish::STUCK_MINUTES` (31 min, the longest a claimed post may run) with `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` above it, or a deploy can cut a post into "may have posted"; brain warns at start otherwise (`config::drain_warning`). SocialReins runs 1860 and 1920; a publish-now post still waiting for a slot goes back to `scheduled` with its daily-cap hit given back (`hand_back_reserved`) instead of waiting as left behind. The X token call has its own 30 s timeout (`TOKEN_TIMEOUT`) since it runs under the account's row lock.
 - `app/src/http/handlers/stripe.rs`: a checkout call carries Stripe's `Idempotency-Key` (`checkout_key`: team, price, minute), so a double click opens one session. What only a person can fix (a paid session with no team or pack, a refund or dispute, a second subscription that could not be cancelled) is mailed to `ADMIN_EMAILS` (`alert_admins`) as well as logged. There is still no reconciliation against Stripe's event list: subscription state comes only from webhooks.
 - Provider outages (`x_inbox::tick`, `youtube_inbox::tick`, `inbox::read_failed`, `automations::advance`): an X or YouTube inbox paused for `errors` ends the pause by itself after `RESUME_HOURS` (2) and reads once, re-pausing at once if that still fails (`budget`, `quota` and `credits` pauses are not touched); a Bluesky account whose read failed with an outage is left alone `OUTAGE_MINUTES`; a flow's AI step whose provider gave no answer (timeout, 429, 5xx) is parked and tried again in 5, 10 and 15 minutes like a rate-limited send (`ActionResult::unavailable`, `ai_reference`), the credit given back each time.

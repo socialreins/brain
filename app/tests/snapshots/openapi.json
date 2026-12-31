@@ -31419,6 +31419,17 @@
           "updated_at"
         ],
         "properties": {
+          "author": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Author",
+                "description": "Who wrote the item, as in `GET /inbox-items/{id}`; `null` once the item is gone."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "automation_id": {
             "type": "string",
             "format": "uuid"

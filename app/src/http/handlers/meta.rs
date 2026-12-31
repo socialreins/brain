@@ -435,6 +435,7 @@ pub async fn pick(
         for (p, ig) in body.instagram.iter().filter_map(ig_of) {
             saved.push(save(&app, who, p, Some(ig), unsubscribed.get(&p.id)).await?);
         }
+        crate::services::meta_inbox::connected();
         drop_pick(&app, &t).await?;
         Ok::<_, DbErr>(Ok(saved))
     };

@@ -92,6 +92,85 @@ async fn pages_that_hang_leave_the_others_answered() {
     }
 }
 
+/// Enough Pages hang at once to fill every place, twice over for the replies: another Page still
+/// waits seconds, not until the hanging calls end, and everyone is answered once.
+#[tokio::test]
+#[serial]
+async fn more_pages_that_hang_than_there_are_places_leave_the_others_answered() {
+    let e = env().await;
+    let mut hung = Vec::new();
+    for _ in 0..8 {
+        hung.push(new_account(&e.state, &e.db, e.team, "facebook", &digits()).await);
+    }
+    let mut pages: Vec<_> = hung.iter().collect();
+    pages.push(&e.account);
+    answer_dms(&e, &pages).await;
+    let ids = hung.iter().map(|p| p.external_id.clone());
+    e.mock.hang.lock().unwrap().extend(ids);
+    let mut people = Vec::new();
+    for _ in 0..2 {
+        for page in &hung {
+            people.push(digits());
+            e.deliver(&dm(&page.external_id, people.last().unwrap()))
+                .await;
+        }
+    }
+    let person = digits();
+    e.deliver(&dm(&e.account.external_id, &person)).await;
+    let answered = within(25, || !sent_to(&e, &person).is_empty()).await;
+    e.mock.hang.lock().unwrap().clear();
+    assert!(answered, "the Page that works waited for the others");
+    people.push(person);
+    assert!(within(10, || people.iter().all(|p| !sent_to(&e, p).is_empty())).await);
+    for p in &people {
+        assert_eq!(sent_to(&e, p).len(), 1, "{p}");
+    }
+}
+
+/// The same for flows that go on from an answer.
+#[tokio::test]
+#[serial]
+async fn more_flows_that_hang_than_there_are_places_leave_the_others_going() {
+    let e = env().await;
+    let mut hung = Vec::new();
+    for _ in 0..5 {
+        hung.push(new_account(&e.state, &e.db, e.team, "facebook", &digits()).await);
+    }
+    let mut ids: Vec<Uuid> = hung.iter().map(|p| p.id).collect();
+    ids.push(e.account.id);
+    e.automation(json!({"name": "Size", "trigger": "dm_received",
+        "conditions": {"keywords": ["start"], "account_ids": ids},
+        "steps": [{"type": "send_dm", "text": "Which size?"},
+                  {"type": "wait_for_reply", "minutes": 60},
+                  {"type": "send_dm", "text": "Here it is"}]}))
+        .await;
+    let mut chats: Vec<_> = hung.iter().flat_map(|p| [p; 4]).collect();
+    chats.push(&e.account);
+    let chats: Vec<_> = chats.into_iter().map(|page| (page, digits())).collect();
+    let say = async |(page, person): &(&SocialAccount, String), text: &str| {
+        let item = e.store_dm(page, person, text, 0).await;
+        automations::run(&e.state, page, &item).await.unwrap();
+    };
+    for chat in &chats {
+        say(chat, "start").await;
+    }
+    let ids = hung.iter().map(|p| p.external_id.clone());
+    e.mock.hang.lock().unwrap().extend(ids);
+    let (well, stuck) = chats.split_last().unwrap();
+    for chat in stuck {
+        say(chat, "medium").await;
+    }
+    e.hanging(16).await;
+    say(well, "medium").await;
+    let went_on = within(15, || sent_to(&e, &well.1).len() == 2).await;
+    e.mock.hang.lock().unwrap().clear();
+    assert!(went_on, "the Page that works waited for the others");
+    e.answers_done().await;
+    for (_, person) in &chats {
+        assert_eq!(sent_to(&e, person).len(), 2, "{person}");
+    }
+}
+
 #[tokio::test]
 #[serial]
 async fn a_name_lookup_that_hangs_costs_the_name_and_not_the_reply() {
@@ -225,6 +304,65 @@ async fn the_ai_answers_when_the_reply_that_was_going_out_failed() {
     assert!(sent[1].contains("Thanks+so+much"), "{sent:?}");
 }
 
+/// brain dies in the middle of an automation. When its reply was going out, Meta may have it, so
+/// the AI does not answer the comment as well; a flow that had not come to its reply sent none.
+#[tokio::test]
+#[serial]
+async fn the_ai_answers_after_a_crash_only_when_no_reply_can_have_gone_out() {
+    let flow =
+        json!([{"type": "like_comment"}, {"type": "reply_publicly", "text": "Sent by mail"}]);
+    // (the flow, or the action list that replies when there is none, where the process dies, whether the AI answers)
+    for (steps, dies_at, answers) in [
+        (None, "Sent+by+mail", false),
+        (Some(&flow), "Sent+by+mail", false),
+        (Some(&flow), "/likes", true),
+    ] {
+        let case = format!("{steps:?} {dies_at}");
+        let (e, own, ai) = answered_by_both(own_reply()).await;
+        if let Some(steps) = steps {
+            let gone = e.delete(&format!("/v1/automations/{own}")).await;
+            assert_eq!(gone.status_code(), 204);
+            e.automation(json!({"name": "Flow", "trigger": "comment_received", "steps": steps}))
+                .await;
+        }
+        let item = e.store_item(&digits(), "love this").await;
+        e.mock.hang.lock().unwrap().push(dies_at.into());
+        let (state, page, first) = (e.state.clone(), e.account.clone(), item.clone());
+        let first = tokio::spawn(async move { automations::run(&state, &page, &first).await });
+        e.hanging(1).await;
+        first.abort();
+        assert!(first.await.unwrap_err().is_cancelled());
+        e.mock.hang.lock().unwrap().clear();
+        e.sql(&format!(
+            "UPDATE automation_runs SET updated_at = now() - interval '20 minutes' \
+             WHERE inbox_item_id = '{0}'; UPDATE inbox_items \
+             SET created_at = now() - interval '20 minutes' WHERE id = '{0}'",
+            item.id
+        ))
+        .await;
+        automations::recover_stuck(&e.db).await.unwrap();
+        automations::sweep(&e.state).await.unwrap();
+        let sent = e.mock.to("/comments");
+        let by_ai = sent.iter().any(|m| m.contains("Thanks+so+much"));
+        assert_eq!(by_ai, answers, "{case} {sent:?}");
+        let why = e.run(&ai, item.id).await.unwrap().1;
+        assert_eq!(why.as_deref(), (!answers).then_some("handled"), "{case}");
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn a_reply_that_may_have_gone_out_is_not_followed_by_the_ai_reply() {
+    let (e, own, ai) = answered_by_both(own_reply()).await;
+    e.mock.mode.store(4, SeqCst);
+    let item = e.item("comment", &digits(), "love this", 0).await;
+    let why = e.run(&own, item.id).await.unwrap().1;
+    assert_eq!(why.as_deref(), Some("send_unsure"));
+    assert_eq!(e.mock.to("/comments").len(), 1);
+    let why = e.run(&ai, item.id).await.unwrap().1;
+    assert_eq!(why.as_deref(), Some("handled"));
+}
+
 #[tokio::test]
 #[serial]
 async fn only_a_run_that_is_answering_now_holds_the_ai_reply_and_not_for_good() {
@@ -251,7 +389,8 @@ async fn only_a_run_that_is_answering_now_holds_the_ai_reply_and_not_for_good() 
             assert_eq!(e.mock.to("/comments").len(), 1, "{case}");
             continue;
         }
-        // Its process died: once the run is called interrupted, the AI answers.
+        // Its process died: once the run is called interrupted, nobody waits for it. Its reply may
+        // have gone out, so the AI adds none.
         e.sql(&format!(
             "UPDATE automation_runs SET updated_at = now() - interval '20 minutes' \
              WHERE automation_id = '{own}'"
@@ -259,8 +398,9 @@ async fn only_a_run_that_is_answering_now_holds_the_ai_reply_and_not_for_good() 
         .await;
         automations::recover_stuck(&e.db).await.unwrap();
         run().await.unwrap();
-        assert_eq!(e.run(&ai, item.id).await.unwrap().0, "sent", "{case}");
-        assert_eq!(e.mock.to("/comments").len(), 1, "{case}");
+        let why = e.run(&ai, item.id).await.unwrap().1;
+        assert_eq!(why.as_deref(), Some("handled"), "{case}");
+        assert_eq!(e.mock.to("/comments").len(), 0, "{case}");
     }
 }
 
