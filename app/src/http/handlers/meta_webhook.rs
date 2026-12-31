@@ -22,6 +22,7 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 use crate::http::extract::State;
 use crate::http::handlers::auth::internal;
 use crate::http::handlers::waitlist::error;
+use crate::http::reply::Reply;
 use crate::services::{
     meta_inbox,
     places::{self, Places},
@@ -34,9 +35,10 @@ use crate::state::AppState;
 pub(crate) const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 /// A delivery up to this size is read at once. A larger one needs a place in `LARGE` first: anybody
-/// can post here, and the signature can only be checked with the whole body in memory.
+/// can post here, and the signature can only be checked with the whole body in memory. It keeps the
+/// place while it is stored, so a few of them leave the database free for the rest.
 const SMALL_BODY_BYTES: u64 = 256 * 1024;
-static LARGE: Semaphore = Semaphore::const_new(8);
+static LARGE: Semaphore = Semaphore::const_new(4);
 /// How long a large one may wait for its place and arrive, so a slow sender cannot keep a place.
 const LARGE_WAIT: Duration = Duration::from_secs(10);
 
@@ -46,7 +48,7 @@ static REFUSED: Mutex<Option<Instant>> = Mutex::new(None);
 const REFUSED_EVERY: Duration = Duration::from_secs(3600);
 
 /// Refuses a delivery that was not read, and says so: Meta only shows it as a failed delivery.
-fn refused(status: StatusCode, code: &str, bytes: Option<u64>) -> Response {
+fn refused(status: StatusCode, code: &str, bytes: Option<u64>) -> Reply {
     let mut last = REFUSED.lock().unwrap_or_else(|e| e.into_inner());
     if last.is_none_or(|at| at.elapsed() >= REFUSED_EVERY) {
         *last = Some(Instant::now());
@@ -54,11 +56,11 @@ fn refused(status: StatusCode, code: &str, bytes: Option<u64>) -> Response {
     } else {
         tracing::warn!(?bytes, code, "meta webhook: a delivery was refused unread");
     }
-    reply(status, code)
+    error(status, code)
 }
 
 /// The raw body, and the place a large one holds until it is dealt with.
-async fn read(request: Request) -> Result<(Bytes, Option<SemaphorePermit<'static>>), Response> {
+async fn read(request: Request) -> Result<(Bytes, Option<SemaphorePermit<'static>>), Reply> {
     let bytes = request.body().size_hint().exact();
     let small = bytes.is_some_and(|n| n <= SMALL_BODY_BYTES);
     let reading = async {
@@ -73,7 +75,7 @@ async fn read(request: Request) -> Result<(Bytes, Option<SemaphorePermit<'static
     } else {
         match tokio::time::timeout(LARGE_WAIT, reading).await {
             Ok(read) => read,
-            Err(_) => return Err(refused(StatusCode::SERVICE_UNAVAILABLE, "busy", bytes)),
+            Err(_) => return Err(refused(StatusCode::TOO_MANY_REQUESTS, "busy", bytes)),
         }
     };
     match body {
@@ -81,7 +83,7 @@ async fn read(request: Request) -> Result<(Bytes, Option<SemaphorePermit<'static
         Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => {
             Err(refused(e.status(), "payload_too_large", bytes))
         }
-        Err(e) => Err(e.into_response()),
+        Err(e) => Err(error(e.status(), "invalid_body")),
     }
 }
 
@@ -120,7 +122,7 @@ static FOLLOW_UPS: std::sync::LazyLock<Places> = std::sync::LazyLock::new(Places
 /// under `META_APP_SECRET` (`404` while Meta is not set up). A signed delivery is answered
 /// `200` once its items are stored, whatever it holds; a database failure is a `500`, so Meta
 /// sends it again (storing is idempotent). One over `MAX_BODY_BYTES` is a `413`, and a large one
-/// that finds no place in time a `503`.
+/// that finds no place in time a `429`.
 pub async fn receive(
     State(app): State<AppState>,
     headers: HeaderMap,
@@ -138,7 +140,7 @@ pub async fn receive(
     }
     let (body, _place) = match read(request).await {
         Ok(read) => read,
-        Err(refusal) => return refusal,
+        Err(refusal) => return refusal.into_response(),
     };
     if !app.connectors.meta.signed(&body, signature) {
         return reply(StatusCode::FORBIDDEN, "forbidden");
