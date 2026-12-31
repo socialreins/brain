@@ -35,7 +35,7 @@ const CHANNEL: &str = "UCus";
 const VIDEO: &str = "vid_12345A";
 
 /// 0 works, 1 quota used up, 2 a server error on every read, 3 YouTube refuses the token, 4
-/// comments are off on the video (every write).
+/// comments are off on the video (every write), 5 no answer while it lasts on the channel's name.
 #[derive(Default)]
 struct Mock {
     mode: AtomicU8,
@@ -131,6 +131,9 @@ async fn handler(
         }
         ("DELETE", "/youtube/v3/comments") => StatusCode::NO_CONTENT.into_response(),
         ("GET", "/youtube/v3/channels") => {
+            while m.mode.load(Ordering::SeqCst) == 5 {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
             let channel = m.channel.lock().unwrap().clone();
             Json(json!({"items": [{"id": channel, "snippet": {"title": "New name",
                 "customUrl": "@newname",
@@ -1513,4 +1516,45 @@ async fn a_channels_name_is_read_again_and_goes_when_its_access_ended() {
         e.account
     );
     assert_eq!(e.count(&bare).await, 1);
+}
+
+/// A channel that does not answer holds up its own name, not the comments of every channel.
+#[tokio::test]
+#[serial]
+async fn a_hanging_name_read_holds_up_no_round_and_runs_once() {
+    let e = env(false).await;
+    e.own_channel().await;
+    e.sql(&format!(
+        "UPDATE social_accounts SET meta = meta || jsonb_build_object('profile_at', \
+         now() - interval '26 days') WHERE id = '{0}'; \
+         INSERT INTO youtube_inbox (social_account_id, enabled, next_poll_at) \
+         VALUES ('{0}', true, now())",
+        e.account
+    ))
+    .await;
+    let named = || e.mock.seen("GET", "/youtube/v3/channels").len();
+    e.mock.mode.store(5, Ordering::SeqCst);
+    let first = youtube_inbox::start_profiles(&e.state);
+    for _ in 0..500 {
+        if named() == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    // The next hour comes while the first still waits.
+    youtube_inbox::start_profiles(&e.state).await.unwrap();
+    let round = youtube_inbox::tick(&e.state);
+    let round = tokio::time::timeout(std::time::Duration::from_secs(10), round).await;
+    let comments = e.mock.seen("GET", "/youtube/v3/commentThreads").len();
+    let asked = named();
+    e.mock.mode.store(0, Ordering::SeqCst);
+    first.await.unwrap();
+    round.expect("the round waited for the name").unwrap();
+    assert_eq!((asked, named()), (1, 1));
+    assert!(comments > 0);
+    let sql = format!(
+        "SELECT count(*) AS n FROM social_accounts WHERE id = '{}' AND display_name = 'New name'",
+        e.account
+    );
+    assert_eq!(e.count(&sql).await, 1);
 }

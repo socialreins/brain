@@ -37,7 +37,7 @@ use std::{
 
 use crate::database::{ConnectionTrait, DbBackend, DbErr, QueryResult, Statement, Value};
 use chrono::{DateTime, Duration, FixedOffset, Utc};
-use tokio::sync::Semaphore;
+use tokio::{sync::Semaphore, task::JoinHandle};
 use uuid::Uuid;
 
 use crate::{
@@ -1000,6 +1000,21 @@ pub async fn profiles(app: &AppState) -> Result<(), DbErr> {
     Ok(())
 }
 
+/// `profiles` beside the rounds: it goes through the channels one after another, and one that
+/// hangs would keep every inbox waiting. One at a time, so no channel is read twice.
+pub fn start_profiles(app: &AppState) -> JoinHandle<()> {
+    static RUNNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let app = app.clone();
+    crate::http::task::spawn(async move {
+        let Ok(_running) = RUNNING.try_lock() else {
+            return;
+        };
+        if let Err(e) = profiles(&app).await {
+            tracing::warn!(error = %e, "youtube channels not read again");
+        }
+    })
+}
+
 /// One round: a new Pacific day's channels start fresh, YouTube data past its 30 days goes (once
 /// an hour), then, while the shared budget lasts, every channel that is on, not paused, due, and
 /// not waiting for a reconnect is claimed (its next poll moves on first, so a crash never makes
@@ -1043,9 +1058,7 @@ async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
         if let Err(e) = purge(&app.db).await {
             tracing::warn!(error = %e, "youtube data purge failed");
         }
-        if let Err(e) = profiles(app).await {
-            tracing::warn!(error = %e, "youtube channels not read again");
-        }
+        start_profiles(app);
     }
     if shared_used(&app.db).await? >= app.connectors.youtube.inbox_units {
         return Ok(());
