@@ -52792,6 +52792,58 @@ mod teams {
                     assert_eq!(asked as i64, meta.len() as i64 - taken);
                 }
 
+                /// Meta's posts stay due while its app is over the limit, and are the longest unread.
+                #[tokio::test]
+                #[serial]
+                async fn metas_limit_does_not_keep_the_other_networks_waiting() {
+                    // Many accounts, and so few that all are running when the first pass ends.
+                    for (accounts, n, rounds) in [(26, 20, 2), (2, 260, 1)] {
+                        let (s, db, state, base) = on_networks().await;
+                        let (_, team, set) = owner(&s, &db).await;
+                        let at = (team.as_str(), set.as_str(), base.as_str());
+                        for id in many(&db, at, "facebook", (accounts, n)).await {
+                            put(&id, json!({"code": 4}));
+                        }
+                        let mut others = many(&db, at, "bluesky", (1, 3)).await;
+                        others.extend(many(&db, at, "youtube", (1, 3)).await);
+                        let list = others.join("', '");
+                        exec(
+                            &db,
+                            format!(
+                                "INSERT INTO post_metrics (target_id, post_id, team_id, platform, \
+                                 fetched_at) SELECT t.id, p.id, p.team_id, p.platform, {} \
+                                 FROM post_targets t JOIN posts p ON p.id = t.post_id \
+                                 WHERE t.remote_id IN ('{list}')",
+                                ago(90)
+                            ),
+                        )
+                        .await;
+                        for _ in 0..rounds {
+                            metrics::tick(&state).await.unwrap();
+                        }
+                        let mut asked = calls("bluesky").concat();
+                        asked.extend(calls("youtube").concat());
+                        asked.sort();
+                        others.sort();
+                        assert_eq!(asked, others, "{accounts} accounts: each read once");
+                    }
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn metas_limit_gives_the_other_networks_no_more_than_one_pass() {
+                    let (s, db, state, base) = on_networks().await;
+                    let (_, team, set) = owner(&s, &db).await;
+                    let at = (team.as_str(), set.as_str(), base.as_str());
+                    many(&db, at, "bluesky", (1, 20)).await;
+                    for id in many(&db, at, "facebook", (20, 25)).await {
+                        put(&id, json!({"code": 4}));
+                    }
+                    many(&db, at, "bluesky", (1, 520)).await;
+                    metrics::tick(&state).await.unwrap();
+                    assert_eq!(calls("bluesky").concat().len(), 500);
+                }
+
                 #[tokio::test]
                 #[serial]
                 async fn a_limit_of_one_account_does_not_stop_the_others() {

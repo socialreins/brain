@@ -167,6 +167,8 @@ pub struct Counts {
 pub struct Due {
     target: Uuid,
     account: Uuid,
+    /// Of Facebook or Instagram, which share one app's limit.
+    meta: bool,
     remote_id: String,
     /// Published over an hour ago, so a platform that does not know it has lost it.
     old: bool,
@@ -228,6 +230,7 @@ async fn due(
            row_number() OVER (PARTITION BY t.social_account_id \
              ORDER BY m.fetched_at ASC NULLS FIRST, t.id) AS turn, \
            CASE WHEN p.platform = 'tiktok' THEN {video} ELSE t.remote_id END AS remote_id, \
+           p.platform IN ('facebook', 'instagram') AS meta, \
            t.published_at <= now() - interval '1 hour' AS old, \
            COALESCE(m.fetched_at > now() - interval '1 minute', false) AS recent \
          FROM post_targets t \
@@ -248,6 +251,7 @@ async fn due(
             Ok(Due {
                 target: r.try_get("", "target")?,
                 account: r.try_get("", "account")?,
+                meta: r.try_get("", "meta")?,
                 remote_id: r.try_get("", "remote_id")?,
                 old: r.try_get("", "old")?,
                 recent: r.try_get("", "recent")?,
@@ -284,6 +288,16 @@ async fn due_later(
     );
     let skip: Vec<Uuid> = skip.iter().copied().collect();
     due(app, &app.db, (&cond, &turns), vec![skip.into()]).await
+}
+
+/// What is due of the networks a later pass does not take, without the accounts in `skip`.
+async fn due_others(app: &AppState, skip: &HashSet<Uuid>) -> Result<Vec<Due>, DbErr> {
+    let cond = format!(
+        "{} AND NOT ({GO_ON}) AND t.social_account_id <> ALL($1)",
+        due_now()
+    );
+    let skip: Vec<Uuid> = skip.iter().copied().collect();
+    due(app, &app.db, (&cond, "true"), vec![skip.into()]).await
 }
 
 /// Marks `batch` as tried now and returns the targets this call got: one tried within the last
@@ -800,7 +814,12 @@ pub async fn read(app: &AppState, rows: Vec<Due>, until: Instant) {
 /// One round: passes of the due targets, `PER_PASS` each, until a pass is not full or `ROUND` is
 /// spent. The first pass takes every network, the later ones `due_later`. A pass starts while the
 /// last accounts of the one before are still read, so an account that hangs holds one place and
-/// not the round. Meta's app-wide limit ends the reads of Facebook and Instagram. Skips while another instance holds the lock.
+/// not the round. Skips while another instance holds the lock.
+///
+/// Meta's app-wide limit ends the reads of Facebook and Instagram. Their posts stay due and would
+/// fill the first pass of every round while it lasts, so the other networks then get the places
+/// Meta had in it: never more than one pass a round, as without the limit.
+///
 /// The lock is transaction-level, as in the other ticks, and covers only the first read of what
 /// is due: each batch is claimed before its platform is asked, so no connection waits on one.
 pub async fn tick(app: &AppState) -> Result<(), DbErr> {
@@ -826,6 +845,11 @@ async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
     lock.commit().await?;
     let until = Instant::now() + ROUND;
     let mut reads = Reads::default();
+    // Only a full first pass can have left another network out.
+    let metas = match rows.len() {
+        PER_PASS => rows.iter().filter(|d| d.meta).count(),
+        _ => 0,
+    };
     let done = loop {
         let full = rows.len() == PER_PASS;
         reads.start(app, rows, until).await;
@@ -838,5 +862,12 @@ async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
         };
     };
     while reads.ended().await {}
-    done
+    done?;
+    if metas > 0 && reads.meta_limited.load(Ordering::Relaxed) && Instant::now() < until {
+        let mut rows = due_others(app, &reads.skip).await?;
+        rows.truncate(metas);
+        reads.start(app, rows, until).await;
+        while reads.ended().await {}
+    }
+    Ok(())
 }
