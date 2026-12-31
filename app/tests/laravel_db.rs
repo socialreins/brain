@@ -214,3 +214,28 @@ async fn writes_stuck_in_one_team_leave_the_other_teams_alone() {
     // Nothing the stuck team sent is lost: each write goes through once the row is free.
     assert_eq!(writes, [201; 10]);
 }
+
+/// Background work can hold every connection of the larger pool (each automation action keeps one
+/// during its call to the network). Sign-in then reads through the framework's pool.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn a_larger_pool_with_nothing_left_does_not_stop_sign_in() {
+    let mut config = Config::from_env().expect("DATABASE_URL must point at a test Postgres");
+    config.database_max_connections = 2;
+    let pool = connect_when_ready(&config, Duration::from_secs(30), Duration::from_secs(1))
+        .await
+        .expect("database");
+    let app = bootstrap::front(AppState::new(pool.clone(), &config), &config)
+        .await
+        .expect("router");
+    let s = TestServer::new(app);
+    let (cookie, code) = signed_in(&s, &pool).await;
+
+    let _held = (pool.begin().await.unwrap(), pool.begin().await.unwrap());
+    for path in ["/auth/me", "/v1/team/members"] {
+        let read = s.get(path).add_header("cookie", &*cookie);
+        let read = async { read.add_header("x-team", &*code).await };
+        let read = tokio::time::timeout(Duration::from_secs(3), read).await;
+        assert_eq!(read.expect(path).status_code(), 200, "{path}");
+    }
+}
