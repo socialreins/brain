@@ -529,6 +529,9 @@ cargo run -p socialreins-brain
 - `app/src/services/automation_effects.rs`: `like_comment` (on Bluesky; Facebook's is Meta moderation), `repost_comment` and
   `follow_back` on Bluesky go through `bluesky_actions::perform`, so the inbox buttons' own live-state check and
   refusals apply, under the buttons' per-item lock, with an `inbox_actions` row that has no `done_by`.
+  That lock (`database/action_lock.rs`, also of X's buttons) is a row in `inbox_action_locks`, not a
+  transaction: never hold a connection of the pool while a network answers. A row a dead process
+  left is taken over after 10 minutes.
   `network_limits` refuses `repost_comment` and `follow_back` for an account list with no Bluesky account
   (`bluesky_only_action`), `dry_run::effect_step` mirrors them: keep both in step.
 - `app/src/services/automation_misses.rs`: why an automation did not run on an item, `automation_misses` (one row per

@@ -11,6 +11,7 @@
 //! one JSON array, and the placeholder that takes it (`$2`, `$2::uuid[]`, `$2::text[]`) is rewritten
 //! to read the elements back (`ARRAY(SELECT jsonb_array_elements_text($2::jsonb)::uuid)`), so
 //! `= ANY($2)` and `unnest($2::uuid[])` keep working as they were written.
+pub mod action_lock;
 pub mod backfills;
 mod error;
 pub mod migrations;

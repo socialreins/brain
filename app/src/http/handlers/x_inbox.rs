@@ -2,7 +2,7 @@
 //! costs money, so `PUT /connections/{id}/x-inbox` is where a team turns it on for one account
 //! and sets how often it is read and what it may spend a month (`x_inbox`). Owners and admins
 //! change settings; every member can read them and act on items.
-use crate::database::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
+use crate::database::{action_lock, ConnectionTrait, DbBackend, Statement};
 use crate::http::extract::State;
 use axum::{
     extract::Path,
@@ -258,28 +258,15 @@ pub async fn act(
     if !app.limiters.post.hit(&app.db, t.current.0.id).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
-    // One action per item at a time, so a double click cannot take two credits: the lock lives in
-    // this transaction, held across the call.
-    let guard = async {
-        let txn = app.db.begin().await?;
-        let stmt = Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 2)) AS ok",
-            [item.id.to_string().into()],
-        );
-        let ok: bool = match txn.query_one_raw(stmt).await? {
-            Some(r) => r.try_get("", "ok")?,
-            None => false,
-        };
-        Ok::<_, crate::database::DbErr>(ok.then_some(txn))
-    };
-    let guard = match guard.await {
-        Ok(Some(txn)) => txn,
+    // One action per item at a time, so a double click cannot take two credits: held across the
+    // call, without a database connection.
+    let lock = match action_lock::take(&app.db, item.id, None).await {
+        Ok(Some(lock)) => lock,
         Ok(None) => return reply(StatusCode::CONFLICT, "action_in_progress"),
         Err(e) => return internal(e, "x action lock"),
     };
     let done = x_inbox::act(&app, &account, &item, action).await;
-    let _ = guard.commit().await;
+    lock.release().await;
     match done {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => {
