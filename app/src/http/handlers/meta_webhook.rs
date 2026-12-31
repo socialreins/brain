@@ -29,9 +29,9 @@ use crate::services::{
 };
 use crate::state::AppState;
 
-/// Largest delivery taken. Meta puts up to 1,000 updates in one and escapes what is not ASCII (an
-/// emoji is 12 bytes): 1,000 comments of 300 emoji each are 4.15 MB. A refused delivery is lost for
-/// good after 36 hours, and Meta stops sending to a webhook that keeps refusing.
+/// Largest delivery taken. Meta puts up to 1,000 updates in one: that many comments of 300 emoji
+/// each are 4.09 MB, with an emoji escaped to 12 bytes. A refused delivery is lost for good after
+/// 36 hours, and Meta stops sending to a webhook that keeps refusing.
 pub(crate) const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 /// A delivery up to this size is read at once. A larger one needs a place in `LARGE` first: anybody
