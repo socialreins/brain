@@ -43006,6 +43006,15 @@ mod teams {
                 let done = "?group=conversations&kind=dm&state=done";
                 let page = items(&s, &cookie, &all, open).await;
                 assert_eq!(texts(&page), ["ann four", "bob two"]);
+                // Counts are the whole conversation's on a cut page and on the one after it.
+                let first = items(&s, &cookie, &all, &format!("{open}&limit=1")).await;
+                assert_eq!(first["items"], json!([page["items"][0]]));
+                let next = first["next_cursor"].as_str().unwrap();
+                let second = format!("{open}&limit=1&cursor={next}");
+                let second = items(&s, &cookie, &all, &second).await;
+                assert_eq!(second["items"], json!([page["items"][1]]));
+                assert_eq!(second["items"][0]["conversation"]["count"], 2);
+                assert!(second["next_cursor"].is_null());
                 assert_eq!(
                     page["items"][0]["state"], "done",
                     "the latest item, as it is"
