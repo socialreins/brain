@@ -1,6 +1,8 @@
 //! The X inbox against a mock X (no real X call): opt-in settings, the cost-aware poll (cursors,
 //! budget, credits, no retry), what is stored, replies, DMs, actions and team credits. Needs
 //! `DATABASE_URL` like the request tests.
+#[path = "support/cut.rs"]
+mod cut;
 #[path = "support/entities.rs"]
 mod entities;
 #[path = "support/sql.rs"]
@@ -43,8 +45,12 @@ struct Mock {
     calls: Mutex<Vec<(String, String, String, Value)>>,
     /// Mentions come in two pages: the second (a `pagination_token`) is refused with a 429.
     paged: std::sync::atomic::AtomicBool,
+    /// The second page, when it is not refused.
+    older: Mutex<Option<Value>>,
     mentions: Mutex<Value>,
     dms: Mutex<Value>,
+    /// A call whose path and query this takes gets half an answer.
+    cut: Mutex<Option<fn(&str, &str) -> bool>>,
     /// What the AI model answers.
     ai: Mutex<String>,
 }
@@ -70,6 +76,9 @@ async fn handler(State(m): State<Arc<Mock>>, method: Method, uri: Uri, body: Byt
         .lock()
         .unwrap()
         .push((method.to_string(), path.clone(), query.clone(), parsed));
+    if m.cut.lock().unwrap().is_some_and(|cut| cut(&path, &query)) {
+        return cut::cut();
+    }
     match m.mode.load(Ordering::SeqCst) {
         1 => {
             let b = json!({"title": "CreditsDepleted", "detail": "Your app has no credits."});
@@ -98,7 +107,10 @@ async fn handler(State(m): State<Arc<Mock>>, method: Method, uri: Uri, body: Byt
     match (method.as_str(), path.as_str()) {
         ("GET", "/2/users/1/mentions") if m.paged.load(Ordering::SeqCst) => {
             if query.contains("pagination_token") {
-                return StatusCode::TOO_MANY_REQUESTS.into_response();
+                return match m.older.lock().unwrap().clone() {
+                    Some(page) => Json(page).into_response(),
+                    None => StatusCode::TOO_MANY_REQUESTS.into_response(),
+                };
             }
             let mut page = m.mentions.lock().unwrap().clone();
             page["meta"]["next_token"] = json!("n2");
@@ -1949,4 +1961,88 @@ async fn history_is_never_answered_by_an_automation() {
     let got: Vec<_> = marks(&e).await.split_off(2);
     let seen: Vec<_> = got.iter().map(|m| (m.0.as_str(), m.2)).collect();
     assert_eq!(seen, [("40", true), ("41", false)]);
+}
+
+/// A page that breaks off is not an empty page: the cursor stays, what it held comes at the next
+/// read, and as X may bill it all the same, the most it could cost is counted.
+#[tokio::test]
+#[serial]
+async fn a_page_of_mentions_that_breaks_off_is_read_again_and_counted() {
+    let e = env(ALL, false).await;
+    e.put(json!({"enabled": true})).await.assert_status_ok();
+    e.sql(&format!(
+        "UPDATE x_inbox SET mentions_since_id = '10' WHERE social_account_id = '{}'",
+        e.account
+    ))
+    .await;
+    e.mock.paged.store(true, Ordering::SeqCst);
+    *e.mock.older.lock().unwrap() = Some(json!({
+        "data": [tweet("15", "8", "hello @us", None)],
+        "includes": {"users": [{"id": "8", "username": "bob", "name": "Bob"}]},
+        "meta": {"newest_id": "15", "oldest_id": "15", "result_count": 1}}));
+    *e.mock.cut.lock().unwrap() = Some(|_, query| query.contains("pagination_token"));
+    e.tick().await;
+    assert_eq!(e.items().await.len(), 2, "the first page is kept");
+    assert_eq!(e.row().await, ("10".to_owned(), 1));
+    let asked = e.mock.seen("GET", "/2/users/1/mentions");
+    assert_eq!(asked.len(), 2, "not asked again in the same round");
+    let most: f64 = asked[1]
+        .0
+        .split('&')
+        .find_map(|p| p.strip_prefix("max_results="))
+        .unwrap()
+        .parse()
+        .unwrap();
+    // 3 posts and 3 people of the first page, then a post and its author for each asked for.
+    let spent = e.get().await["spent_usd"].as_f64().unwrap();
+    assert!((spent - 0.045 - most * 0.015).abs() < 1e-9, "{spent}");
+
+    *e.mock.cut.lock().unwrap() = None;
+    e.tick().await;
+    assert!(e.items().await.iter().any(|i| i.1 == "15"));
+    assert_eq!(e.row().await, ("30".to_owned(), 0));
+}
+
+#[tokio::test]
+#[serial]
+async fn a_page_of_dms_that_breaks_off_is_read_again() {
+    let e = env(ALL, false).await;
+    *e.mock.dms.lock().unwrap() = json!({
+        "data": [dm_event("502", "7", "7-1", 5)],
+        "includes": {"users": users()}, "meta": {"result_count": 1}});
+    e.put(json!({"enabled": true, "read_dms": true}))
+        .await
+        .assert_status_ok();
+    let dm = ("dm".to_owned(), "502".to_owned(), None);
+    // First the page after the probe, then the probe itself.
+    let cuts: [fn(&str, &str) -> bool; 2] = [
+        |path, query| path == "/2/dm_events" && !query.starts_with("max_results=1&"),
+        |path, _| path == "/2/dm_events",
+    ];
+    for cut in cuts {
+        *e.mock.cut.lock().unwrap() = Some(cut);
+        let before = e.get().await["spent_usd"].as_f64().unwrap();
+        e.tick().await;
+        assert!(!e.items().await.contains(&dm));
+        assert!(e.get().await["spent_usd"].as_f64().unwrap() > before);
+        assert!(e.get().await["last_error"].is_string());
+    }
+    *e.mock.cut.lock().unwrap() = None;
+    e.tick().await;
+    assert!(e.items().await.contains(&dm));
+}
+
+#[tokio::test]
+#[serial]
+async fn a_reply_whose_answer_breaks_off_may_be_out_and_is_not_sent_again() {
+    let e = env(ALL, false).await;
+    e.put(json!({"enabled": true})).await.assert_status_ok();
+    e.tick().await;
+    *e.mock.cut.lock().unwrap() = Some(|path, _| path == "/2/tweets");
+    let path = format!("/v1/inbox-items/{}/reply", e.item("30").await);
+    let res = e.post(&path, json!({"text": "thanks!"})).await;
+    assert_eq!(res.status_code(), 422);
+    assert_eq!(res.json::<Value>()["error"], "send_unsure");
+    e.tick().await;
+    assert_eq!(e.mock.seen("POST", "/2/tweets").len(), 1);
 }

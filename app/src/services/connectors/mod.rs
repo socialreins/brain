@@ -397,6 +397,8 @@ pub fn never_sent(e: &reqwest::Error) -> bool {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
     use super::*;
 
     /// The clock stands still while something runs and jumps to the next timer when all wait, so
@@ -462,6 +464,120 @@ pub(crate) mod tests {
             took(async { youtube.reply("t", "1", "hi").await.is_err() }).await,
             60
         );
+    }
+
+    /// Answers every call with `status` and half a body, then closes the connection or, with
+    /// `stalls`, sends no more. Its address, and how many calls came.
+    async fn half(status: u16, stalls: bool) -> (String, std::sync::Arc<AtomicUsize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        crate::http::task::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                count.fetch_add(1, SeqCst);
+                crate::http::task::spawn(async move {
+                    let mut asked = [0; 8192];
+                    let _ = socket.read(&mut asked).await;
+                    let head = "content-type: application/json\r\ncontent-length: 1000";
+                    let answer = format!("HTTP/1.1 {status} X\r\n{head}\r\n\r\n{{\"data\": [");
+                    socket.write_all(answer.as_bytes()).await.unwrap();
+                    if !stalls {
+                        socket.shutdown().await.unwrap();
+                    }
+                    while socket.read(&mut asked).await.is_ok_and(|n| n > 0) {}
+                });
+            }
+        });
+        (base, calls)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn half_an_answer_to_a_read_is_a_failed_read_and_a_write_goes_out_once() {
+        let post = "urn:li:share:1";
+        for stalls in [false, true] {
+            let (base, calls) = half(200, stalls).await;
+            let mut threads = threads::Threads::new(None).unwrap();
+            threads.graph_url = base.clone();
+            let mut x = x::X::new(None).unwrap();
+            x.api_url = base.clone();
+            let mut youtube = youtube::YouTube::new(None).unwrap();
+            youtube.api_url = base.clone();
+            let mut linkedin = linkedin::LinkedIn::new(None).unwrap();
+            linkedin.api_url = base.clone();
+            let mut meta = meta::Meta::new(None, "v26.0").unwrap();
+            meta.graph_url = base.clone();
+            let mut mastodon = mastodon::Mastodon::new().unwrap();
+            mastodon.test_origin = Some(base);
+            let since = (Some("1"), None);
+            for (what, failed) in [
+                (
+                    "threads mentions",
+                    threads.mentions("1", "t", 0, None).await.is_err(),
+                ),
+                (
+                    "threads posts",
+                    threads.my_posts("1", "t", "", None).await.is_err(),
+                ),
+                (
+                    "threads replies",
+                    threads.conversation("t", "1", None).await.is_err(),
+                ),
+                ("threads post", threads.post("t", "1").await.is_err()),
+                (
+                    "x mentions",
+                    x.mentions("t", "1", since, 5, None).await.is_err(),
+                ),
+                ("x dms", x.dm_events("t", 1, None).await.is_err()),
+                ("youtube", youtube.threads("t", "c", None).await.is_err()),
+                (
+                    "youtube replies",
+                    youtube.replies("t", "1", None).await.is_err(),
+                ),
+                (
+                    "linkedin comments",
+                    linkedin.comments("t", post).await.is_err(),
+                ),
+                ("linkedin post", linkedin.post("t", post).await.is_err()),
+                (
+                    "meta history",
+                    meta.history("t", "1/feed", &[]).await.is_err(),
+                ),
+                (
+                    "mastodon",
+                    mastodon
+                        .notifications("h", "t", mastodon::Page::Newest)
+                        .await
+                        .is_err(),
+                ),
+            ] {
+                assert!(failed, "{what} took half an answer for a whole one");
+            }
+            // A write's status says it went through: what it says does not change.
+            let before = calls.load(SeqCst);
+            assert!(threads.manage_reply("t", "1", true).await.is_ok());
+            let x_reply = x.reply("t", "hi", "1").await;
+            assert!(matches!(x_reply, Err(x::inbox::ApiError::Maybe(_))));
+            match youtube.reply("t", "1", "hi").await {
+                Err(bluesky::PostError::Failed(why)) => assert!(reply_in_doubt(&why), "{why}"),
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(calls.load(SeqCst) - before, 3);
+        }
+        // A refusal stays the refusal its status says.
+        let (base, _) = half(401, false).await;
+        let mut x = x::X::new(None).unwrap();
+        x.api_url = base.clone();
+        let mut threads = threads::Threads::new(None).unwrap();
+        threads.graph_url = base;
+        let x = x.mentions("t", "1", (Some("1"), None), 5, None).await;
+        assert!(matches!(x, Err(x::inbox::ApiError::Reconnect)));
+        let threads = threads.conversation("t", "1", None).await;
+        assert!(matches!(
+            threads,
+            Err(bluesky::InboxError::ThreadsReconnect)
+        ));
     }
 
     #[test]

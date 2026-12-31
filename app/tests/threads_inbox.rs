@@ -1,6 +1,8 @@
 //! The Threads inbox against a mock Threads (no real Threads call): what the poll stores and
 //! skips, the first read and old items never being answered, replying, hiding, the errors and
 //! the webhook hint. Needs `DATABASE_URL` like the request tests.
+#[path = "support/cut.rs"]
+mod cut;
 #[path = "support/sql.rs"]
 mod sql;
 use std::{
@@ -45,6 +47,8 @@ struct Mock {
     calls: Mutex<Vec<(String, String, String, String)>>,
     posts: Mutex<Value>,
     mentions: Mutex<Value>,
+    /// Paths that end in this get half an answer.
+    cut: Mutex<Option<&'static str>>,
     /// By post id: the conversation under it, and the post itself for `GET /{id}`.
     conversations: Mutex<HashMap<String, Value>>,
     nodes: Mutex<HashMap<String, Value>>,
@@ -76,6 +80,9 @@ async fn handler(State(m): State<Arc<Mock>>, method: Method, uri: Uri, body: Byt
         .lock()
         .unwrap()
         .push((method.to_string(), path.clone(), query.clone(), sent));
+    if m.cut.lock().unwrap().is_some_and(|end| path.ends_with(end)) {
+        return cut::cut();
+    }
     let mode = m.mode.load(Ordering::SeqCst);
     let publishing = path.ends_with("/threads") && method == Method::POST;
     match mode {
@@ -1570,4 +1577,39 @@ async fn the_slow_pass_reads_the_teams_own_older_posts_in_turns() {
     env.tick(false).await;
     let asked = env.mock.seen("GET", "/v1.0/700/conversation");
     assert_eq!(asked.len(), 1);
+}
+
+/// Each list of a pass that breaks off is read again by a later one: nothing is marked read.
+#[tokio::test]
+#[serial]
+async fn a_list_that_breaks_off_loses_nothing() {
+    for (end, kept) in [
+        ("/mentions", vec!["200", "203"]),
+        ("/1/threads", vec!["300"]),
+        ("/conversation", vec!["300"]),
+    ] {
+        let e = env().await;
+        *e.mock.cut.lock().unwrap() = Some(end);
+        threads_inbox::tick(&e.state).await.unwrap();
+        let ids = |items: Vec<(String, String, Option<String>, bool)>| {
+            items.into_iter().map(|i| i.1).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(e.items().await), kept, "{end}");
+        *e.mock.cut.lock().unwrap() = None;
+        e.tick(false).await;
+        assert_eq!(ids(e.items().await), ["200", "203", "300"], "{end}");
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn a_hide_whose_answer_breaks_off_is_sent_once() {
+    let e = env().await;
+    threads_inbox::tick(&e.state).await.unwrap();
+    *e.mock.cut.lock().unwrap() = Some("/manage_reply");
+    let path = format!("/v1/inbox-items/{}/actions", e.item("200").await);
+    let hide = json!({"action": "hide_reply", "confirm": true});
+    let res = e.post(&path, hide).await;
+    assert_eq!(res.status_code(), 200, "{}", res.text());
+    assert_eq!(e.mock.seen("POST", "/v1.0/200/manage_reply").len(), 1);
 }

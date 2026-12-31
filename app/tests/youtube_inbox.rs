@@ -2,6 +2,8 @@
 //! (cursor, budget, shared budget, quota, no retry, resuming a long sweep), what is stored and
 //! shown, replies and moderation, and the 30-day purge. Needs `DATABASE_URL` like the request
 //! tests.
+#[path = "support/cut.rs"]
+mod cut;
 #[path = "support/sql.rs"]
 mod sql;
 use std::sync::{
@@ -46,6 +48,8 @@ struct Mock {
     /// Thread pages of one video, by video id, for the slow pass over older videos.
     videos: Mutex<std::collections::HashMap<String, Value>>,
     replies: Mutex<Value>,
+    /// A read whose path and query this takes gets half an answer.
+    cut: Mutex<Option<fn(&str, &str) -> bool>>,
     /// The channel `channels.list` answers with.
     channel: Mutex<String>,
 }
@@ -85,6 +89,9 @@ async fn handler(
         .lock()
         .unwrap()
         .push((method.to_string(), path.clone(), query.clone(), parsed));
+    if m.cut.lock().unwrap().is_some_and(|cut| cut(&path, &query)) {
+        return cut::cut();
+    }
     match m.mode.load(Ordering::SeqCst) {
         1 => {
             let b = json!({"error": {"code": 403, "message": "quota",
@@ -1557,4 +1564,48 @@ async fn a_hanging_name_read_holds_up_no_round_and_runs_once() {
         e.account
     );
     assert_eq!(e.count(&sql).await, 1);
+}
+
+#[tokio::test]
+#[serial]
+async fn a_first_read_whose_page_breaks_off_goes_on_from_that_page() {
+    let e = env(false).await;
+    *e.mock.pages.lock().unwrap() = (0..3)
+        .map(|n| {
+            let token = if n == 0 { "".into() } else { format!("p{n}") };
+            let new = thread(&format!("UgxP{n}"), "ann", "x", n + 1, vec![], 0);
+            let mut page = json!({"items": [new]});
+            if n < 2 {
+                page["nextPageToken"] = json!(format!("p{}", n + 1));
+            }
+            (token, page)
+        })
+        .collect();
+    e.put(json!({"enabled": true})).await.assert_status_ok();
+    *e.mock.cut.lock().unwrap() = Some(|_, query| query.contains("pageToken=p1"));
+    e.tick().await;
+    assert_eq!(e.items().await.len(), 1);
+    assert_eq!(e.cursor().await, (false, Some("p1".to_owned())));
+    *e.mock.cut.lock().unwrap() = None;
+    e.tick().await;
+    assert_eq!(e.items().await.len(), 3);
+    assert_eq!(e.cursor().await, (true, None));
+}
+
+/// Taken for "no replies" they would count as read and never be asked for again.
+#[tokio::test]
+#[serial]
+async fn replies_that_break_off_are_read_again() {
+    let e = env(false).await;
+    let new = thread("UgxT", "ann", "x", 1, vec![], 1);
+    *e.mock.pages.lock().unwrap() = vec![(String::new(), json!({"items": [new]}))];
+    *e.mock.replies.lock().unwrap() =
+        json!({"items": [comment("UgxT.R1", "bob", "me too", 1, Some("UgxT"))]});
+    e.put(json!({"enabled": true})).await.assert_status_ok();
+    *e.mock.cut.lock().unwrap() = Some(|path, _| path == "/youtube/v3/comments");
+    e.tick().await;
+    assert_eq!(e.items().await.len(), 1);
+    *e.mock.cut.lock().unwrap() = None;
+    e.tick().await;
+    assert_eq!(e.items().await.len(), 2);
 }
