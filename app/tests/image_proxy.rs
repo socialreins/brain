@@ -193,6 +193,25 @@ async fn the_type_sent_back_is_the_one_the_bytes_show() {
     );
 }
 
+/// A dead picture link is the other host's failure, not brain's: a 5xx would be reported as an
+/// error of ours every time someone looks at the post.
+#[tokio::test]
+#[serial]
+async fn a_picture_its_host_cannot_give_is_not_a_server_error() {
+    let (s, _) = server(10).await;
+    let o = origin().await;
+    let base = format!("http://127.0.0.1:{}", o.port);
+    // Nothing listens on port 1.
+    for url in [
+        ask(&base, "/missing.png"),
+        ask("http://127.0.0.1:1", "/image.png"),
+    ] {
+        let res = s.get(&url).await;
+        res.assert_status(StatusCode::FAILED_DEPENDENCY);
+        res.assert_json(&serde_json::json!({"error": "upstream_unreachable"}));
+    }
+}
+
 #[tokio::test]
 #[serial]
 async fn a_redirect_to_a_private_address_is_refused() {

@@ -33,16 +33,17 @@ fn refuse(fail: ImageFail) -> Response {
         ImageFail::Blocked => reply(StatusCode::BAD_REQUEST, "invalid_url"),
         ImageFail::NotImage => reply(StatusCode::UNPROCESSABLE_ENTITY, "not_an_image"),
         ImageFail::TooLarge => reply(StatusCode::PAYLOAD_TOO_LARGE, "image_too_large"),
-        ImageFail::TimedOut => reply(StatusCode::GATEWAY_TIMEOUT, "upstream_timeout"),
+        // Not a 5xx: the other host failed, and every 5xx is reported as an error of brain's.
+        ImageFail::TimedOut => reply(StatusCode::FAILED_DEPENDENCY, "upstream_timeout"),
         ImageFail::Http(_) | ImageFail::Unreachable => {
-            reply(StatusCode::BAD_GATEWAY, "upstream_unreachable")
+            reply(StatusCode::FAILED_DEPENDENCY, "upstream_unreachable")
         }
     }
 }
 
 /// Public: the image at `url`, fetched by brain and served from it. `400 invalid_url` for anything
 /// but a public https URL (a redirect to one included), `422 not_an_image`, `413 image_too_large`,
-/// `429 rate_limited`, `502` or `504` when the origin could not be read.
+/// `429 rate_limited`, `424` when the origin could not be read.
 #[utoipa::path(get, path = "/public/image", tag = "posts",
     params(("url" = String, Query, description = "The image's public https URL, percent-encoded"),
         ("w" = Option<String>, Query, description = "`160`, `480` or `1200`: a small JPEG copy that covers a square of that many pixels, for a picture uploaded to brain. The picture itself comes back when it has no such copy, for a picture of another host and for any other value")),
@@ -54,8 +55,7 @@ fn refuse(fail: ImageFail) -> Response {
         (status = 413, body = Error),
         (status = 422, body = Error),
         (status = 429, body = Error),
-        (status = 502, body = Error),
-        (status = 504, body = Error)))]
+        (status = 424, body = Error)))]
 pub async fn image(
     app: Inject<AppState>,
     ClientIp(ip): ClientIp,
