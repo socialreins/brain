@@ -529,6 +529,7 @@ impl Meta {
                 }
                 other => Uncounted::Failed(post_error(other, "Metrics")),
             })
+            .and_then(|body| super::whole(body, "Metrics").map_err(Uncounted::Failed))
     }
 
     /// One Graph API call on `path` under the version.

@@ -332,6 +332,11 @@ impl YouTube {
         }
     }
 
+    /// `send` for a call that only reads: half an answer is a failed read, never "none".
+    async fn read(&self, req: RequestBuilder, step: &str) -> Result<Value, PostError> {
+        super::whole(self.send(req, step).await?.1, step)
+    }
+
     async fn token(&self, form: &[(&str, &str)], step: &str) -> Result<Token, PostError> {
         let Some((id, secret)) = self.app.get() else {
             return Err(failed("YouTube is not set up."));
@@ -399,7 +404,7 @@ impl YouTube {
             self.api_url
         );
         let req = self.client.get(url).bearer_auth(access_token);
-        let (_, body) = self.send(req, "Channel").await?;
+        let body = self.read(req, "Channel").await?;
         let Some(item) = body["items"].get(0) else {
             return Ok(None);
         };
@@ -634,7 +639,7 @@ impl YouTube {
         let url = Url::parse_with_params(&format!("{}/youtube/v3/videos", self.api_url), params)
             .map_err(|_| failed("These are not YouTube video ids."))?;
         let req = self.client.get(url).bearer_auth(token);
-        let (_, body) = self.send(req, "Statistics").await?;
+        let body = self.read(req, "Statistics").await?;
         Ok(body["items"].as_array().cloned().unwrap_or_default())
     }
 

@@ -714,6 +714,7 @@ impl Threads {
             "Insights",
         )
         .await
+        .and_then(|body| super::whole(body, "Insights"))
     }
 
     /// One post or reply, as the account sees it.

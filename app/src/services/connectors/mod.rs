@@ -331,6 +331,16 @@ pub fn unread(status: reqwest::StatusCode, body: &serde_json::Value) -> bool {
     status.is_success() && body.is_null()
 }
 
+/// The body of a read's 2xx, or a failed read when it broke off (`unread`). For a client whose
+/// `send` gives only the body.
+fn whole(body: serde_json::Value, step: &str) -> Result<serde_json::Value, bluesky::PostError> {
+    if body.is_null() {
+        let msg = format!("{step}: the answer could not be read.");
+        return Err(bluesky::PostError::Failed(msg));
+    }
+    Ok(body)
+}
+
 /// Whether a Graph answer (Facebook, Instagram, Threads) is a rate limit: a `429`, the codes of an
 /// app, a user or a call rate (4, 17, 32, 613), or those of a product's own limit (80000 to 80014).
 pub fn graph_rate_limited(status: reqwest::StatusCode, body: &serde_json::Value) -> bool {

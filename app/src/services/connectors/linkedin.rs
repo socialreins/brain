@@ -932,12 +932,7 @@ impl LinkedIn {
         let (_, body) = self
             .send(req.timeout(super::INBOX_READ_LIMIT), step)
             .await?;
-        if body.is_null() {
-            return Err(failed(format!(
-                "{step}: LinkedIn's answer could not be read."
-            )));
-        }
-        Ok(body)
+        super::whole(body, step)
     }
 
     /// The comments on a post, or the replies to a comment (`GET /rest/socialActions/{post or
@@ -989,7 +984,7 @@ impl LinkedIn {
         let (_, body) = self
             .send(self.rest(Method::GET, &path, token), "Statistics")
             .await?;
-        Ok(body["elements"][0]["count"].as_i64())
+        Ok(super::whole(body, "Statistics")?["elements"][0]["count"].as_i64())
     }
 
     /// The lifetime numbers of the posts `urns` of the Page `organization`, by URN

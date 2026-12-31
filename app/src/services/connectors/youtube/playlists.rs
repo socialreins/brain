@@ -7,7 +7,7 @@ use reqwest::Url;
 use serde_json::{json, Value};
 
 use super::{code, failed, refusal, video_id, YouTube};
-use crate::services::connectors::bluesky::PostError;
+use crate::services::connectors::{bluesky::PostError, whole};
 
 #[derive(Debug)]
 pub enum PlaylistError {
@@ -94,8 +94,8 @@ impl YouTube {
     ) -> Result<Option<String>, PostError> {
         let params = [("part", "snippet"), ("mine", "true"), ("maxResults", "50")];
         let url = self.playlists_url("playlists", &params)?;
-        let (_, body) = self
-            .send(self.client.get(url).bearer_auth(token), "Playlist")
+        let body = self
+            .read(self.client.get(url).bearer_auth(token), "Playlist")
             .await?;
         let found = body["items"].as_array().into_iter().flatten().find(|p| {
             let made = p["snippet"]["publishedAt"]
@@ -109,8 +109,8 @@ impl YouTube {
     /// Whether the channel still has playlist `id` (`playlists.list` by id).
     pub async fn playlist_exists(&self, token: &str, id: &str) -> Result<bool, PostError> {
         let url = self.playlists_url("playlists", &[("part", "id"), ("id", id)])?;
-        let (_, body) = self
-            .send(self.client.get(url).bearer_auth(token), "Playlist")
+        let body = self
+            .read(self.client.get(url).bearer_auth(token), "Playlist")
             .await?;
         Ok(body["items"].as_array().is_some_and(|i| !i.is_empty()))
     }
@@ -125,7 +125,10 @@ impl YouTube {
         let params = [("part", "id"), ("playlistId", playlist), ("videoId", video)];
         let url = self.playlists_url("playlistItems", &params)?;
         let req = self.client.get(url).bearer_auth(token);
-        let (status, _, body) = self.raw(req, "Playlist").await?;
+        let (status, _, mut body) = self.raw(req, "Playlist").await?;
+        if status.is_success() {
+            body = whole(body, "Playlist")?;
+        }
         match code(&body) {
             _ if status.is_success() => Ok(body["items"][0]["id"].as_str().map(str::to_owned)),
             "playlistNotFound" => Err(PlaylistError::Gone),
