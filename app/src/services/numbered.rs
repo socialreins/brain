@@ -49,11 +49,12 @@ pub async fn numbers(
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
+    // An array, not `IN (SELECT ...)`: for that Postgres guesses 100 rows and reads the whole table.
     let stmt = Statement::from_sql_and_values(
         DbBackend::Postgres,
         format!(
             "SELECT id, number FROM {table} \
-             WHERE id IN (SELECT jsonb_array_elements_text($1::jsonb)::uuid)"
+             WHERE id = ANY(ARRAY(SELECT jsonb_array_elements_text($1::jsonb)::uuid))"
         ),
         [serde_json::json!(ids).into()],
     );
