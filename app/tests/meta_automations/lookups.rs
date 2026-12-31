@@ -17,7 +17,7 @@ fn on_page(page: &str, post: &str, person: &str) -> Value {
 }
 
 fn on_instagram(account: &str, media: &str) -> Value {
-    let now = chrono::Utc::now().timestamp();
+    let now = chrono::Utc::now().timestamp() + 5;
     let who = digits();
     json!({"object": "instagram", "entry": [{"id": account, "time": now, "changes": [{
         "field": "comments", "value": {"id": digits(), "text": "hello", "media": {"id": media},
@@ -75,6 +75,29 @@ async fn the_comments_of_one_instagram_post_ask_for_its_link_once() {
     assert!(counts(&e, 5, 1, &linked(&other)).await);
     assert_eq!(asked(&e, &format!("/{one}")), 1);
     assert_eq!(asked(&e, &format!("/{other}")), 1);
+}
+
+/// The link only decorates: a comment is answered without it when Meta does not give it.
+#[tokio::test]
+#[serial]
+async fn a_link_lookup_that_hangs_costs_the_link_and_not_the_reply() {
+    let e = env().await;
+    let ig = new_account(&e.state, &e.db, e.team, "instagram", &digits()).await;
+    e.automation(reply_all(json!({"conditions": {"account_ids": [ig.id]}})))
+        .await;
+    let media = digits();
+    e.mock.hang.lock().unwrap().push(format!("/{media} "));
+    for _ in 0..2 {
+        e.deliver(&on_instagram(&ig.external_id, &media)).await;
+    }
+    let done = format!(
+        "inbox_items WHERE social_account_id = '{}' AND automated_at IS NOT NULL",
+        ig.id
+    );
+    let answered = counts(&e, 9, 2, &done).await;
+    e.mock.hang.lock().unwrap().clear();
+    assert!(answered, "the replies waited for the link");
+    assert_eq!(e.mock.sent(), 2, "{:?}", e.mock.posts.lock().unwrap());
 }
 
 /// A Reel's target keeps its video id. What Graph says about the post is kept, but not that it
