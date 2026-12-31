@@ -38,7 +38,7 @@ const MAX_WAIT_SECS: u64 = 15;
 pub const PUBLISH_TIMEOUT: Duration = Duration::from_secs(420);
 /// Bytes per append call, sent one after another. X takes up to 8 MB a segment; the whole request
 /// stays under that. `4_000_000` brings back the smaller parts, with twice the calls and waits.
-const CHUNK: usize = 4_000_000;
+const CHUNK: usize = 7_900_000;
 /// Bytes read from the store at a time.
 const READ: usize = 4_000_000;
 pub const IMAGE_TYPES: [&str; 3] = ["image/jpeg", "image/png", "image/webp"];
