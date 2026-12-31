@@ -1554,6 +1554,10 @@ pub async fn run_now(_: FromWeb, State(app): State<AppState>, t: InTeam) -> Resp
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
+    // The model is asked after the answer, and a run cut off counts as failed.
+    if let Some(res) = crate::http::reply::restarting() {
+        return res;
+    }
     let team = t.team.id;
     let ready = async {
         let settings = row_of(&app.db, team).await?;

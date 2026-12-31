@@ -2652,6 +2652,10 @@ async fn requeue(
     a: &Actor,
     ids: &[Uuid],
 ) -> Result<Result<(Vec<Uuid>, Vec<SkippedTarget>), Response>, DbErr> {
+    // Queued here it would wait `STUCK_MINUTES` for the next process to call it left behind.
+    if let Some(res) = crate::http::reply::restarting() {
+        return Ok(Err(res));
+    }
     let txn = app.db.begin().await?;
     // The rows are locked, so two retries (or a retry and a settle) cannot interleave.
     let rows = PostRow::select_on(

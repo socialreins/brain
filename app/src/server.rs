@@ -1,4 +1,4 @@
-use std::{process::ExitCode, time::Duration};
+use std::{future::IntoFuture, process::ExitCode, time::Duration};
 
 use axum::Router;
 
@@ -129,24 +129,88 @@ where
         client_ip_source = ip_source,
         "listening"
     );
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown())
-    .await?;
-    // The rest of the sends next to the posts: they need seconds, a video may need minutes.
-    tokio::join!(publish::drain(), in_flight::drain(Duration::from_secs(60)));
-    // Sign-in links are sent after their 202, and replies from the queue after theirs.
+    serve(listener, app, shutdown(), config.publish_drain).await?;
+    Ok(())
+}
+
+/// How long the last requests get once the listener is closed: nobody is answered meanwhile, and what
+/// takes longer (an upload, a retry) is not begun while stopping (`http::reply::restarting`).
+const LAST_REQUESTS: Duration = Duration::from_secs(20);
+
+/// Answers on `listener` until `stopping` ends, then waits for what is in progress: posts and
+/// requests, for `limit` at most, and the other sends. With one container brain's successor starts only
+/// after this process is gone, so new connections are answered during that wait. Connections made
+/// before it are closed after their request, as ever, so where the successor runs already the
+/// platform's proxy has none left here to send new requests to.
+/// What such a request may start is in AGENTS.md ("Shutdown").
+pub async fn serve(
+    listener: tokio::net::TcpListener,
+    app: Router,
+    stopping: impl std::future::Future<Output = ()>,
+    limit: Duration,
+) -> std::io::Result<()> {
+    let app = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
+    // The same socket twice: closing the first leaves the port open, and nobody is refused between.
+    let first = listener.into_std()?;
+    let second = tokio::net::TcpListener::from_std(first.try_clone()?)?;
+    let first = tokio::net::TcpListener::from_std(first)?;
+
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let before = axum::serve(first, app.clone())
+        .with_graceful_shutdown(async {
+            let _ = stopped.await;
+        })
+        .into_future();
+    let mut before = std::pin::pin!(before);
+    tokio::select! {
+        ended = &mut before => return ended,
+        () = stopping => {}
+    }
+    drop(stop);
+
+    let (close, closed) = tokio::sync::oneshot::channel::<()>();
+    let meanwhile = axum::serve(second, app)
+        .with_graceful_shutdown(async {
+            let _ = closed.await;
+        })
+        .into_future();
+    let mut meanwhile = std::pin::pin!(meanwhile);
+    let in_progress = async {
+        let (requests, ..) = tokio::join!(
+            tokio::time::timeout(limit, before),
+            publish::drain(),
+            // These need seconds, a video may need minutes.
+            in_flight::drain(Duration::from_secs(60)),
+            // Sign-in links are sent after their 202, and replies from the queue after theirs.
+            mail::drain(Duration::from_secs(20)),
+            reply_jobs::drain(Duration::from_secs(20)),
+        );
+        if requests.is_err() {
+            tracing::warn!("stopped with requests still open");
+        }
+    };
+    tokio::select! {
+        ended = &mut meanwhile => return ended,
+        () = in_progress => {}
+    }
+    drop(close);
+    if tokio::time::timeout(LAST_REQUESTS, meanwhile)
+        .await
+        .is_err()
+    {
+        tracing::warn!("stopped with requests still open");
+    }
+    // What the requests answered meanwhile left: posts to hand back and mail.
     tokio::join!(
+        publish::drain(),
         mail::drain(Duration::from_secs(20)),
         reply_jobs::drain(Duration::from_secs(20))
     );
     Ok(())
 }
 
-/// Ctrl-C locally, SIGTERM on Railway: stop accepting, finish in-flight requests, and stop
-/// claiming posts (`publish::stop`); `run` then waits for the ones publishing (`publish::drain`).
+/// Ctrl-C locally, SIGTERM on Railway: from then on nothing new is claimed (`stop`), and `serve` waits
+/// for what is in progress.
 async fn shutdown() {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;
@@ -161,6 +225,11 @@ async fn shutdown() {
     #[cfg(not(unix))]
     let term = std::future::pending::<()>();
     tokio::select! { () = ctrl_c => {}, () = term => {} }
+    stop();
+}
+
+/// Claims no more posts, replies, runs or rounds in this process.
+pub fn stop() {
     publish::stop();
     reply_jobs::stop();
     in_flight::stop();
