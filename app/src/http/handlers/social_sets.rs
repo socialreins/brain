@@ -175,7 +175,10 @@ pub async fn create(
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_name");
     };
     let team_id = t.team.id;
-    let _turn = team_turn(team_id).await;
+    let _turn = match team_turn(team_id).await {
+        Ok(turn) => turn,
+        Err(e) => return internal(e, "social set insert"),
+    };
     let made = db::transaction(async |_| {
         if live_count_locked(team_id).await? >= MAX_LIVE_SETS {
             return Ok(None);
@@ -312,7 +315,10 @@ pub async fn restore(
         return forbidden();
     }
     let team_id = t.team.id;
-    let _turn = team_turn(team_id).await;
+    let _turn = match team_turn(team_id).await {
+        Ok(turn) => turn,
+        Err(e) => return internal(e, "social set restore"),
+    };
     let restored = db::transaction(async |_| {
         let count = live_count_locked(team_id).await?;
         let since = restorable_since();

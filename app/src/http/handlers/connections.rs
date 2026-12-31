@@ -388,7 +388,7 @@ pub(crate) async fn save_account(
     row: NewAccount,
     refresh: impl IntoIterator<Item = AccountColumn>,
 ) -> Result<(bool, Connection), DbErr> {
-    let _turn = team_turn(team_id).await;
+    let _turn = team_turn(team_id).await?;
     let txn = app.db.begin().await?;
     if app.billing.on() {
         // One connect at a time per team, so two cannot both take the last place.

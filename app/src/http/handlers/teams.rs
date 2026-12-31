@@ -672,7 +672,10 @@ pub async fn destroy(
         Ok(found) => found,
         Err(e) => return internal(e, "team channels"),
     };
-    let turn = team_turn(team_id).await;
+    let turn = match team_turn(team_id).await {
+        Ok(turn) => turn,
+        Err(e) => return internal(e, "team delete"),
+    };
     let deleted = app.within(db::transaction(async |_| {
         // The team row lock orders this against role changes (see `change_member`), so the
         // owner check below cannot be stale.
@@ -791,7 +794,7 @@ async fn change_member(
     target: Uuid,
     to: Option<Role>,
 ) -> laravel::Result<Change> {
-    let _turn = team_turn(team_id).await;
+    let _turn = team_turn(team_id).await?;
     db::transaction(async |_| {
         db::query!("SELECT 1 FROM teams WHERE id = {team_id} FOR UPDATE")
             .select()
@@ -1059,7 +1062,10 @@ async fn send_invitation(app: &AppState, t: &InTeam, email: String, role: Role) 
         timestamp_of(now + Duration::days(INVITATION_DAYS)),
     );
     // Re-inviting a pending address replaces its invitation, so the old link stops working.
-    let turn = team_turn(team_id).await;
+    let turn = match team_turn(team_id).await {
+        Ok(turn) => turn,
+        Err(e) => return internal(e, "invitation insert"),
+    };
     let replaced = db::transaction(async |_| {
         if app.billing.on() {
             // One invitation at a time per team, so two cannot both take the last seat.

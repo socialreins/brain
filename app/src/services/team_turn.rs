@@ -6,16 +6,23 @@
 use std::{
     collections::HashMap,
     sync::{Arc, LazyLock, Mutex, PoisonError, Weak},
+    time::Duration,
 };
 
 use uuid::Uuid;
 
 type Turn = tokio::sync::Mutex<()>;
+
+/// Under the 10 seconds after which the web app gives up: a write saved later than that would be
+/// made twice by the person who saw an error and tried again.
+const LONGEST_WAIT: Duration = Duration::from_secs(8);
+
 static TURNS: LazyLock<Mutex<HashMap<Uuid, Weak<Turn>>>> = LazyLock::new(Mutex::default);
 
 /// Waits for `team`'s turn, first come first served; it ends when what this returns is dropped.
-/// Take it before the transaction, never inside one, and one at a time.
-pub async fn team_turn(team: Uuid) -> tokio::sync::OwnedMutexGuard<()> {
+/// Take it before the transaction, never inside one, and one at a time. An error after
+/// `LONGEST_WAIT`, as when no connection is free: nothing is written then.
+pub async fn team_turn(team: Uuid) -> laravel::Result<tokio::sync::OwnedMutexGuard<()>> {
     let turn = {
         let mut turns = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
         turns.retain(|_, turn| turn.strong_count() > 0);
@@ -23,13 +30,13 @@ pub async fn team_turn(team: Uuid) -> tokio::sync::OwnedMutexGuard<()> {
         turns.insert(team, Arc::downgrade(&turn));
         turn
     };
-    turn.lock_owned().await
+    tokio::time::timeout(LONGEST_WAIT, turn.lock_owned())
+        .await
+        .map_err(|_| laravel::Error::msg("waited too long behind another write of the team"))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
 
     const SOON: Duration = Duration::from_millis(50);
@@ -37,22 +44,35 @@ mod tests {
     #[tokio::test]
     async fn a_team_has_one_turn_and_another_team_its_own() {
         let (one, two) = (Uuid::now_v7(), Uuid::now_v7());
-        let first = team_turn(one).await;
+        let first = team_turn(one).await.unwrap();
         assert!(tokio::time::timeout(SOON, team_turn(one)).await.is_err());
         tokio::time::timeout(SOON, team_turn(two))
             .await
-            .expect("another team does not wait");
+            .expect("another team does not wait")
+            .unwrap();
         drop(first);
         tokio::time::timeout(SOON, team_turn(one))
             .await
-            .expect("the turn ended");
+            .expect("the turn ended")
+            .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_ends_before_the_web_app_gives_up() {
+        let team = Uuid::now_v7();
+        let first = team_turn(team).await.unwrap();
+        let start = tokio::time::Instant::now();
+        assert!(team_turn(team).await.is_err());
+        assert!(start.elapsed() < Duration::from_secs(10));
+        drop(first);
+        assert!(team_turn(team).await.is_ok());
     }
 
     #[tokio::test]
     async fn an_ended_turn_leaves_nothing_behind() {
         let team = Uuid::now_v7();
-        drop(team_turn(team).await);
-        let _other = team_turn(Uuid::now_v7()).await;
+        drop(team_turn(team).await.unwrap());
+        let _other = team_turn(Uuid::now_v7()).await.unwrap();
         assert!(!TURNS.lock().unwrap().contains_key(&team));
     }
 }

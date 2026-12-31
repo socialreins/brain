@@ -353,7 +353,7 @@ pub(crate) async fn mint(
         Ends::Unused(days) => (Some(idle_end(days)), Some(days)),
     };
     let id = Uuid::now_v7();
-    let _turn = team_turn(team_id).await;
+    let _turn = team_turn(team_id).await?;
     let made = db::transaction(async |_| {
         // The team row lock keeps concurrent creates under the cap.
         db::query!("SELECT 1 FROM teams WHERE id = {team_id} FOR UPDATE")

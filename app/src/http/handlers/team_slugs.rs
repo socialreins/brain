@@ -98,7 +98,10 @@ pub async fn change(
         Err(reason) => return bad_slug(reason),
     };
     let id = t.team.id;
-    let _turn = team_turn(id).await;
+    let _turn = match team_turn(id).await {
+        Ok(turn) => turn,
+        Err(e) => return internal(e, "team slug change"),
+    };
     let saved = app.within(db::transaction(async |_| {
         // Locked, so the slug given up below is the one this change replaces.
         db::query!("SELECT 1 FROM teams WHERE id = {id} FOR UPDATE")

@@ -1439,7 +1439,7 @@ pub async fn create_post(
         if let Some(res) = first_refusal(&checks) {
             return Ok(res);
         }
-        let turn = team_turn(a.team.id).await;
+        let turn = team_turn(a.team.id).await?;
         let txn = app.db.begin().await?;
         if queued {
             let Some(at) = queue::pick(&txn, set, queue_slot).await? else {
@@ -1845,7 +1845,7 @@ pub(crate) async fn create_group_guarded(
                 return Ok(res);
             }
         }
-        let turn = team_turn(a.team.id).await;
+        let turn = team_turn(a.team.id).await?;
         let txn = app.db.begin().await?;
         if let Some(guard) = guard {
             if txn.execute_raw(guard).await?.rows_affected() == 0 {

@@ -568,7 +568,7 @@ async fn import_rows(
     rows: Vec<ImportRow>,
 ) -> Result<Result<ImportSummary, Response>, DbErr> {
     let limits = billing::limits_of(app.billing.on(), &app.db, team).await?;
-    let _turn = team_turn(team).await;
+    let _turn = team_turn(team).await?;
     let txn = app.db.begin().await?;
     // One import at a time per team, so a plan's contact cap cannot be passed by two at once.
     // `NO KEY`: rows that point at the team (a post, an upload) are written meanwhile.
