@@ -7799,7 +7799,7 @@ mod teams {
                     "DELETE FROM media_uploads WHERE team_id = '{team_id}' AND pending"
                 ))
                 .await;
-                // A running upload counts the most it may take, so a nearly full team waits: past
+                // A running upload that says no length counts the most it may take, so a nearly full team waits: past
                 // the budget the answer is 413 with the numbers, and the file is not stored.
                 let budget = state.site.team_storage_bytes;
                 run(format!(
@@ -8014,7 +8014,7 @@ mod teams {
             async fn uploads_count_against_the_teams_own_storage_budget() {
                 use app::database::ConnectionTrait;
                 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
-                // What an upload in progress reserves, whatever the file's own size.
+                // What an upload in progress that says no length reserves.
                 const RESERVE: i64 = 100_000_000;
                 // The env default, for a team with no budget of its own.
                 let (s, db, _) = on_mock_storage(52_000_000, RESERVE).await;
@@ -8089,11 +8089,101 @@ mod teams {
 
             #[tokio::test]
             #[serial]
+            async fn an_upload_in_progress_takes_the_room_its_length_says() {
+                use app::database::ConnectionTrait;
+                const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+                const MP4: &[u8] = b"\0\0\0\x18ftypmp42\0\0\0\0";
+                // A budget far under what the largest file may take.
+                let (s, db, state) = on_mock_storage(52_000_000, 1000).await;
+                let (cookie, team_id, _) = owner_with_account(&s, &db).await;
+                async fn said(
+                    (s, cookie): (&TestServer, &str),
+                    length: &str,
+                    bytes: Vec<u8>,
+                ) -> (u16, Value) {
+                    let res = req(s, Method::POST, "/v1/uploads", cookie)
+                        .content_type("application/octet-stream")
+                        .bytes(bytes.into())
+                        .add_header("content-length", length)
+                        .await;
+                    (res.status_code().as_u16(), res.json::<Value>())
+                }
+                let budget = |bytes: i64| {
+                    let db = db.clone();
+                    let sql = format!(
+                        "DELETE FROM media_uploads WHERE team_id = '{team_id}'; \
+                         UPDATE teams SET storage_budget_bytes = {bytes} WHERE id = '{team_id}'"
+                    );
+                    async move { db.execute_unprepared(&sql).await.unwrap() }
+                };
+                let rows = || {
+                    let sql = format!(
+                        "SELECT count(*) AS n, coalesce(sum(size), 0)::bigint AS bytes \
+                         FROM media_uploads WHERE team_id = '{team_id}'"
+                    );
+                    let db = db.clone();
+                    async move {
+                        let sql = app::database::Statement::from_string(
+                            app::database::DbBackend::Postgres,
+                            sql,
+                        );
+                        let row = db.query_one_raw(sql).await.unwrap().unwrap();
+                        let n = |c: &str| row.try_get::<i64>("", c).unwrap();
+                        (n("n"), n("bytes"))
+                    }
+                };
+                let me = (&s, cookie.as_str());
+
+                // It fits to the last byte, and one more is refused.
+                assert_eq!(said(me, "600", file(PNG, 600)).await.0, 201);
+                let (status, body) = said(me, "401", file(PNG, 401)).await;
+                assert_eq!((status, &body["used"]), (413, &json!(600)), "{body}");
+                assert_eq!(said(me, "400", file(PNG, 400)).await.0, 201);
+                assert_eq!(rows().await, (2, 1000));
+
+                // More than it said is cut off: no row, no file, nothing counted.
+                budget(1000).await;
+                let (status, body) = said(me, "64", file(PNG, 5000)).await;
+                assert_eq!(
+                    (status, &body),
+                    (400, &json!({"error": "upload_interrupted"}))
+                );
+                assert_eq!(rows().await, (0, 0));
+                // Less than it said counts what came.
+                assert_eq!(said(me, "900", file(PNG, 64)).await.0, 201);
+                assert_eq!(rows().await, (1, 64));
+                // No length, or one that says nothing, reserves the most a file may take.
+                for length in ["", "-5", "many"] {
+                    let (status, body) = said(me, length, file(PNG, 64)).await;
+                    assert_eq!((status, &body["error"]), (413, &json!("storage_limit")));
+                }
+
+                // Side by side: two that fit together both pass, two that do not never do.
+                let other = TestServer::new(app::bootstrap::front_blocking(
+                    state.clone(),
+                    &Config::from_env().unwrap(),
+                ));
+                let too = (&other, cookie.as_str());
+                for (size, passed) in [(40_000_000, 2), (51_000_000, 1)] {
+                    budget(101_000_000).await;
+                    let length = size.to_string();
+                    let (a, b) = tokio::join!(
+                        said(me, &length, file(MP4, size)),
+                        said(too, &length, file(MP4, size))
+                    );
+                    let made = [&a, &b].iter().filter(|r| r.0 == 201).count() as i64;
+                    assert_eq!(made, passed, "{size}: {a:?} and {b:?}");
+                    assert_eq!(rows().await, (passed, passed * size as i64));
+                }
+            }
+
+            #[tokio::test]
+            #[serial]
             async fn two_parallel_uploads_cannot_both_pass_the_budget() {
                 use app::database::ConnectionTrait;
                 const MP4: &[u8] = b"\0\0\0\x18ftypmp42\0\0\0\0";
                 const FILE: usize = 51_000_000;
-                // Two files that fit one at a time (each reserves the 100 MB a still may take)
+                // Two files that fit one at a time (each says no length, so reserves the 100 MB a still may take)
                 // but not together: 102 MB of files against a 101 MB budget.
                 let (s, db, state) = on_mock_storage(52_000_000, 101_000_000).await;
                 let (cookie, team_id, _) = owner_with_account(&s, &db).await;
@@ -37598,6 +37688,14 @@ mod teams {
                 assert_eq!(no, json!({"error": "inbox_not_allowed"}));
                 let got = tool(&secrets[1], "list-inbox-items", json!({"kind": "dm"})).await;
                 assert_eq!(got["items"][0]["id"], dm.as_str(), "{got}");
+                // Empty fields of an item are left out; the page keeps its own.
+                assert_eq!(got["next_cursor"], Value::Null);
+                assert!(got.as_object().unwrap().contains_key("next_cursor"));
+                let empty = |v: &Value| v.is_null() || *v == json!([]);
+                assert!(
+                    !got["items"][0].as_object().unwrap().values().any(empty),
+                    "{got}"
+                );
                 let talk = tool(&secrets[2], "get-inbox-conversation", json!({"id": dm})).await;
                 assert_eq!(talk["items"][0]["text"], "yo", "{talk}");
                 let sent = json!({"id": dm, "text": "Hello back"});
@@ -37608,6 +37706,92 @@ mod teams {
                 let done = json!({"id": dm, "state": "done"});
                 let got = tool(&secrets[1], "set-inbox-item-state", done).await;
                 assert_eq!(got["state"], "done", "{got}");
+            }
+
+            /// An assistant may be the first to look at the inbox: "All" is made for it as for the
+            /// web app. That is all a read-only token makes, and one kept out makes nothing.
+            #[tokio::test]
+            #[serial]
+            async fn mcp_reads_the_inbox_before_anybody_opened_it_on_the_web() {
+                let (s, db, state) = on_mock().await;
+                let (cookie, team, account, me) = owner(&s, &db).await;
+                set_inbox(
+                    &me,
+                    json!({"notifications": [note("reply", "did:plc:fan1", "c1", "hi", &at(10), &me)]}),
+                );
+                ingest(&db, &state, &account).await;
+                let secret = async |body: Value| {
+                    let res = req(&s, Method::POST, "/v1/api-tokens", &cookie)
+                        .json(&body)
+                        .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    res.json::<Value>()["secret"].as_str().unwrap().to_owned()
+                };
+                let posts_only = secret(json!({"name": "posts"})).await;
+                let look = secret(json!({"name": "look", "inbox": true, "read_only": true})).await;
+                let tool = async |secret: &str, name: &str, args: Value| {
+                    let params = json!({"name": name, "arguments": args});
+                    let res = s
+                        .post("/mcp")
+                        .add_header("accept", "application/json, text/event-stream")
+                        .add_header("mcp-protocol-version", "2025-11-25")
+                        .add_header("authorization", format!("Bearer {secret}"))
+                        .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                            "params": params}))
+                        .await
+                        .json::<Value>();
+                    let text = res["result"]["content"][0]["text"].as_str().unwrap();
+                    serde_json::from_str::<Value>(text).unwrap()
+                };
+                let inboxes = async || {
+                    use app::database::{ConnectionTrait, DbBackend, Statement};
+                    let sql = format!(
+                        "SELECT count(*) AS n, count(*) FILTER (WHERE is_all) AS a \
+                         FROM inboxes WHERE team_id = '{team}'"
+                    );
+                    let row = db
+                        .query_one_raw(Statement::from_string(DbBackend::Postgres, sql))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    let n = |c: &str| row.try_get::<i64>("", c).unwrap();
+                    (n("n"), n("a"))
+                };
+
+                let no = tool(&posts_only, "list-inbox-items", json!({})).await;
+                assert_eq!(no, json!({"error": "inbox_not_allowed"}));
+                assert_eq!(inboxes().await, (0, 0));
+
+                // Two at once still make one.
+                let (one, two) = tokio::join!(
+                    tool(&look, "list-inbox-items", json!({})),
+                    tool(&look, "list-inbox-items", json!({}))
+                );
+                assert_eq!(one["items"][0]["text"], "hi", "{one}");
+                assert_eq!(two, one);
+                assert_eq!(inboxes().await, (1, 1));
+
+                // The token still writes nothing else.
+                let id = one["items"][0]["id"].clone();
+                for (name, args) in [
+                    ("reply-to-inbox-item", json!({"id": id, "text": "no"})),
+                    ("set-inbox-item-state", json!({"id": id, "state": "done"})),
+                ] {
+                    let no = tool(&look, name, args).await;
+                    assert_eq!(no, json!({"error": "read_only_token"}), "{name}");
+                }
+
+                // The web app finds that inbox and makes no second one.
+                let page = items(
+                    &s,
+                    &cookie,
+                    all_inbox(&s, &cookie).await["id"].as_str().unwrap(),
+                    "",
+                )
+                .await;
+                assert_eq!(page["items"][0]["id"], id);
+                assert_eq!(page["items"][0]["state"], "open");
+                assert_eq!(inboxes().await, (1, 1));
             }
 
             #[tokio::test]
@@ -43006,6 +43190,15 @@ mod teams {
                 let done = "?group=conversations&kind=dm&state=done";
                 let page = items(&s, &cookie, &all, open).await;
                 assert_eq!(texts(&page), ["ann four", "bob two"]);
+                // Counts are the whole conversation's on a cut page and on the one after it.
+                let first = items(&s, &cookie, &all, &format!("{open}&limit=1")).await;
+                assert_eq!(first["items"], json!([page["items"][0]]));
+                let next = first["next_cursor"].as_str().unwrap();
+                let second = format!("{open}&limit=1&cursor={next}");
+                let second = items(&s, &cookie, &all, &second).await;
+                assert_eq!(second["items"], json!([page["items"][1]]));
+                assert_eq!(second["items"][0]["conversation"]["count"], 2);
+                assert!(second["next_cursor"].is_null());
                 assert_eq!(
                     page["items"][0]["state"], "done",
                     "the latest item, as it is"
@@ -45622,7 +45815,7 @@ mod teams {
                 assert!(err);
                 assert_eq!(e, json!({"error": "nothing_to_retry"}));
                 let (_, list) = mcp::call(&s, &team, "list-posts", json!({"group_id": gid})).await;
-                assert_eq!(list, g["posts"]);
+                assert_eq!(list, mcp::lean(g["posts"].clone()));
                 let args = json!({"social_set_id": default, "body": "x",
                     "overrides": {"x": {}}});
                 let (err, e) = mcp::call(&s, &team, "create-post-group", args).await;
@@ -47759,6 +47952,153 @@ mod teams {
                     (r["isError"] == true, serde_json::from_str(text).unwrap())
                 }
 
+                /// What REST answers without its `null`s and empty lists, as the long MCP lists are.
+                pub(super) fn lean(v: Value) -> Value {
+                    match v {
+                        Value::Object(m) => m
+                            .into_iter()
+                            .filter(|(_, v)| !v.is_null() && *v != json!([]))
+                            .map(|(k, v)| (k, lean(v)))
+                            .collect(),
+                        Value::Array(l) => l.into_iter().map(lean).collect(),
+                        v => v,
+                    }
+                }
+
+                /// One `list-posts` call: the ids, the size of the answer and its `more:` line.
+                async fn page(
+                    s: &TestServer,
+                    secret: &str,
+                    args: Value,
+                ) -> (Vec<String>, usize, Option<String>) {
+                    let params = json!({"name": "list-posts", "arguments": args});
+                    let res = rpc(s, Some(secret), "tools/call", params).await;
+                    let r = res.json::<Value>()["result"].clone();
+                    assert_ne!(r["isError"], true, "{r}");
+                    let texts: Vec<&str> = r["content"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|c| c["text"].as_str().unwrap())
+                        .collect();
+                    assert!(texts.len() <= 2, "{r}");
+                    let list = serde_json::from_str(texts[0]).unwrap();
+                    let size = texts.iter().map(|t| t.len()).sum();
+                    (ids(&list), size, texts.get(1).map(|t| (*t).to_owned()))
+                }
+
+                /// An assistant gets a page it can read, is told when more posts match, and reaches
+                /// every one of them once, in the order of `GET /posts`.
+                #[tokio::test]
+                #[serial]
+                async fn list_posts_answers_a_page_and_says_how_to_get_the_rest() {
+                    let (s, db) = on_mock(600).await;
+                    let (owner, team_id, _) = owner_with_account(&s, &db).await;
+                    let set = default_set(&db, &team_id).await;
+                    // 45 posts, three at each time and made at one moment, and 7 without a time.
+                    app::database::ConnectionTrait::execute_unprepared(
+                        &db,
+                        &format!(
+                            "INSERT INTO posts (id, team_id, social_set_id, platform, body, status, \
+                             scheduled_at, created_at) \
+                             SELECT gen_random_uuid(), '{team_id}', '{set}', 'bluesky', 'Post ' || g, \
+                             CASE WHEN g <= 45 THEN 'scheduled' ELSE 'draft' END, \
+                             CASE WHEN g <= 45 THEN timestamptz '2099-01-01T00:00:00.123456Z' \
+                               + (g / 3) * interval '1 hour' END, \
+                             timestamptz '2026-01-01T00:00:00.654321Z' + (g / 50) * interval '1 hour' \
+                             FROM generate_series(1, 52) g"
+                        ),
+                    )
+                    .await
+                    .unwrap();
+                    let ro = json!({"name": "ro", "read_only": true});
+                    let made = make_token(&s, &owner, ro).await;
+                    let secret = made["secret"].as_str().unwrap();
+                    let cursor_of = |more: &str| {
+                        let (_, rest) = more.split_once("cursor \"").expect("a cursor");
+                        rest.split_once('"').unwrap().0.to_owned()
+                    };
+
+                    for query in [
+                        "",
+                        "?order=desc",
+                        "?status=scheduled&order=desc",
+                        "?status=draft",
+                    ] {
+                        let path = format!("/v1/posts{query}");
+                        let all = bearer(&s, Method::GET, &path, secret).await.json::<Value>();
+                        let all = ids(&all);
+                        let mut args = json!({"limit": 7});
+                        for pair in query.trim_start_matches('?').split('&') {
+                            if let Some((k, v)) = pair.split_once('=') {
+                                args[k] = json!(v);
+                            }
+                        }
+                        let mut got = Vec::new();
+                        loop {
+                            let (ids, _, more) = page(&s, secret, args.clone()).await;
+                            assert!(ids.len() <= 7);
+                            got.extend(ids);
+                            let Some(more) = more else { break };
+                            assert!(more.starts_with("more: "), "{more}");
+                            assert!(more.contains(&format!("of {} ", all.len())), "{more}");
+                            assert!(!more.contains('\n'), "{more}");
+                            assert!(got.len() < all.len(), "a line only when there is more");
+                            args["cursor"] = json!(cursor_of(&more));
+                        }
+                        assert_eq!(got, all, "{query}");
+                    }
+
+                    // 20 unless asked for more, and never over 50, however many are asked for.
+                    let (first, _, more) = page(&s, secret, json!({})).await;
+                    assert_eq!(first.len(), 20);
+                    assert!(more.is_some());
+                    let (many, _, more) = page(&s, secret, json!({"limit": 2000})).await;
+                    assert_eq!((many.len(), more.is_some()), (50, true));
+                    // The posts of one day are one call.
+                    let window = json!({"status": "scheduled",
+                        "from": "2099-01-01T01:00:00Z", "to": "2099-01-01T03:00:00Z"});
+                    let (some, _, more) = page(&s, secret, window).await;
+                    assert_eq!((some.len(), more), (6, None));
+
+                    // A post that goes away between two pages takes no other with it.
+                    let (_, _, more) = page(&s, secret, json!({"limit": 7})).await;
+                    let cursor = cursor_of(&more.unwrap());
+                    let gone = format!(
+                        "DELETE FROM posts WHERE id IN ('{}', '{}')",
+                        first[0], first[6]
+                    );
+                    app::database::ConnectionTrait::execute_unprepared(&db, &gone)
+                        .await
+                        .unwrap();
+                    let (next, _, _) =
+                        page(&s, secret, json!({"limit": 7, "cursor": cursor})).await;
+                    assert_eq!(next, first[7..14]);
+
+                    // Long posts end the page early, and the rest still comes.
+                    app::database::ConnectionTrait::execute_unprepared(
+                        &db,
+                        "UPDATE posts SET body = repeat('words ', 1000)",
+                    )
+                    .await
+                    .unwrap();
+                    let (mut got, mut args) = (0, json!({}));
+                    loop {
+                        let (ids, size, more) = page(&s, secret, args.clone()).await;
+                        assert!(!ids.is_empty() && size < 50_000, "{size}");
+                        got += ids.len();
+                        let Some(more) = more else { break };
+                        args["cursor"] = json!(cursor_of(&more));
+                    }
+                    assert_eq!(got, 50);
+
+                    for bad in [json!({"cursor": "nope"}), json!({"limit": 0})] {
+                        let (err, e) = call(&s, secret, "list-posts", bad).await;
+                        assert!(err);
+                        assert_eq!(e, json!({"error": "invalid_query"}));
+                    }
+                }
+
                 #[tokio::test]
                 #[serial]
                 async fn mcp_needs_a_live_token_not_a_cookie() {
@@ -48319,7 +48659,7 @@ mod teams {
                     assert_eq!(got, p);
                     let (_, list) = call(&s, secret, "list-posts", json!({})).await;
                     let rest = bearer(&s, Method::GET, "/v1/posts", secret).await;
-                    assert_eq!(list, rest.json::<Value>());
+                    assert_eq!(list, lean(rest.json::<Value>()));
                     let (_, sets) = call(&s, secret, "list-social-sets", json!({})).await;
                     let rest = bearer(&s, Method::GET, "/v1/social-sets", secret).await;
                     assert_eq!(sets, rest.json::<Value>());
@@ -64397,7 +64737,7 @@ mod admin_console {
     }
 
     /// The console reads each team's upload storage and sets its own budget; uploads obey it (one
-    /// in progress reserves the 100 MB a still may take).
+    /// in progress that says no length reserves the 100 MB a still may take).
     #[tokio::test]
     #[serial]
     async fn the_console_sets_a_teams_upload_storage_budget() {
