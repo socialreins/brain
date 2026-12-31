@@ -19926,8 +19926,17 @@ mod teams {
                     let images = sent["content"]["multiImage"]["images"].as_array().unwrap();
                     assert_eq!(images.len(), 2);
                     assert_ne!(images[0]["id"], images[1]["id"]);
-                    let sizes: Vec<usize> =
-                        UPLOADS.lock().unwrap()[ups..].iter().map(|u| u.1).collect();
+                    // They go up side by side, so each is found by its own upload address.
+                    let uploads = UPLOADS.lock().unwrap()[ups..].to_vec();
+                    assert_eq!(uploads.len(), 2);
+                    let sizes: Vec<usize> = images
+                        .iter()
+                        .map(|i| {
+                            let n = i["id"].as_str().unwrap().rsplit(':').next().unwrap();
+                            let path = format!("/upload/img/{n}");
+                            uploads.iter().find(|u| u.0 == path).unwrap().1
+                        })
+                        .collect();
                     assert_eq!(sizes, [64, 48]);
                 }
 
@@ -32383,6 +32392,56 @@ mod teams {
                         assert!(fields.ends_with(",messaging_postbacks"), "{meta}");
                         assert!(meta.get("webhook_error").is_none(), "{meta}");
                     }
+                }
+
+                /// What is picked is read right after the connect, not at the next round, and once
+                /// even when a round comes at the same moment.
+                #[tokio::test]
+                #[serial]
+                async fn a_connect_is_followed_by_the_first_read_and_only_one() {
+                    use app::services::meta_inbox;
+                    let (s, db, state, _) = on_meta(true).await;
+                    clean(&db).await;
+                    // As the scheduler starts it; it ends with this test's runtime.
+                    let reader = state.clone();
+                    let scope = state.clone();
+                    tokio::spawn(
+                        async move { scope.within(meta_inbox::read_connected(reader)).await },
+                    );
+                    READS.lock().unwrap().clear();
+                    let (_, team_id) = owner_connected(&s, &db).await;
+                    let mut found = Vec::new();
+                    for _ in 0..200 {
+                        found = stored(&db, &team_id).await;
+                        let from = |p: &str| found.iter().any(|i| i.platform == p);
+                        if from("facebook") && from("instagram") {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    }
+                    assert!(found.len() >= 5, "{found:?}");
+                    assert!(found.iter().all(|i| i.automated_at.is_some()), "history");
+                    meta_inbox::tick(&state).await.unwrap();
+                    let lists = |edge: &str| {
+                        let reads = READS.lock().unwrap();
+                        reads.iter().filter(|r| *r == edge).count()
+                    };
+                    assert_eq!((lists("101/feed"), lists("1784/media")), (1, 1));
+
+                    // Another team connects while a round runs: whoever claims an account first
+                    // reads it.
+                    clean(&db).await;
+                    READS.lock().unwrap().clear();
+                    let round = async {
+                        for _ in 0..50 {
+                            meta_inbox::tick(&state).await.unwrap();
+                            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                        }
+                    };
+                    tokio::join!(owner_connected(&s, &db), round);
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    meta_inbox::tick(&state).await.unwrap();
+                    assert_eq!((lists("101/feed"), lists("1784/media")), (1, 1));
                 }
 
                 #[tokio::test]
@@ -51285,7 +51344,7 @@ mod teams {
                         checked > Utc::now() - Duration::minutes(1),
                         "the round checked it"
                     );
-                    // The scheduler leaves a feed checked in the last 15 minutes alone, and one
+                    // The scheduler leaves a feed checked in the last 10 minutes alone, and one
                     // switched off.
                     blog.put("now", rss(&[("n2", "Later", ""), ("now", "now", "")]));
                     reader::tick(&state).await.unwrap();
@@ -51305,6 +51364,30 @@ mod teams {
                     let all = posts(&s, &owner).await;
                     assert_eq!(all.len(), 5);
                     assert_eq!(all[4]["body"], "Later\nhttps://blog.example/n2");
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn every_round_checks_every_feed_and_a_restart_does_not() {
+                    let (s, db, state, blog) = on_blog().await;
+                    let (owner, team_id, _) = owner_with_account(&s, &db).await;
+                    let set = default_set(&db, &team_id).await.to_string();
+                    blog.put("a", rss(&[]));
+                    let id = added(&s, &owner, input(&blog.url("a"), &set, "draft")).await;
+                    // (seconds since the check, whether a round checks it again): rounds start
+                    // every 900 seconds, and a feed is stamped up to 300 seconds into its round.
+                    for (age, due) in [(899, true), (870, true), (610, true), (590, false)] {
+                        let back = format!(
+                            "UPDATE feeds SET last_checked_at = now() - interval '{age} seconds' \
+                             WHERE id = '{id}'"
+                        );
+                        sql(&db, back).await;
+                        reader::tick(&state).await.unwrap();
+                        let f = feed(&s, &owner, &id).await;
+                        let at: DateTime<Utc> =
+                            f["last_checked_at"].as_str().unwrap().parse().unwrap();
+                        assert_eq!(at > Utc::now() - Duration::minutes(1), due, "{age}");
+                    }
                 }
 
                 #[tokio::test]
@@ -51898,6 +51981,9 @@ mod teams {
                         let err = json!({"message": msg, "code": 100, "error_subcode": 33});
                         return (StatusCode::BAD_REQUEST, Json(json!({ "error": err })));
                     };
+                    if one["hangs"] == true {
+                        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    }
                     // A Reel is a video node, without the fields of a post; a `broken` object
                     // takes no field at all.
                     if one["broken"] == true || (one["video"] == true && q["fields"] == post) {
@@ -52658,6 +52744,86 @@ mod teams {
                     CALLS.lock().unwrap().clear();
                     metrics::tick(&state).await.unwrap();
                     assert!(CALLS.lock().unwrap().is_empty());
+                }
+
+                /// `n` published posts each on `accounts` new accounts of `platform`.
+                async fn many(
+                    db: &DatabaseConnection,
+                    (team, set, base): (&str, &str, &str),
+                    platform: &str,
+                    (accounts, n): (usize, usize),
+                ) -> Vec<String> {
+                    let mut made = Vec::new();
+                    for _ in 0..accounts {
+                        let a = account(db, team, platform, base).await;
+                        for _ in 0..n {
+                            let m = published(db, (team, set), &a, platform, &ago(10)).await;
+                            put(&m.remote, json!({}));
+                            made.push(m.remote);
+                        }
+                    }
+                    made
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn a_round_goes_on_with_meta_alone_and_a_share_an_account() {
+                    let (s, db, state, base) = on_networks().await;
+                    let (_, team, set) = owner(&s, &db).await;
+                    let at = (team.as_str(), set.as_str(), base.as_str());
+                    // The first pass: the oldest 500, whoever they are of.
+                    let first = many(&db, at, "facebook", (20, 25)).await;
+                    let busy = many(&db, at, "facebook", (1, 25)).await;
+                    let small = many(&db, at, "instagram", (30, 2)).await;
+                    let other = many(&db, at, "bluesky", (1, 3)).await;
+                    metrics::tick(&state).await.unwrap();
+                    let asked: std::collections::HashSet<String> =
+                        ["facebook", "instagram", "bluesky"]
+                            .iter()
+                            .flat_map(|n| calls(n).concat())
+                            .collect();
+                    let of = |ids: &[String]| ids.iter().filter(|id| asked.contains(*id)).count();
+                    assert_eq!(of(&first), 500);
+                    assert_eq!(of(&small), 60, "every small account in the same round");
+                    assert_eq!(
+                        of(&busy),
+                        5,
+                        "a later pass leaves the rest for the next round"
+                    );
+                    assert_eq!(of(&other), 0, "a limit per address or install: as before");
+                    assert_eq!(asked.len(), 565);
+                    assert_eq!(
+                        calls("facebook").len() + calls("instagram").len(),
+                        565,
+                        "once each"
+                    );
+                    // The next round takes what was left.
+                    metrics::tick(&state).await.unwrap();
+                    assert_eq!(calls("facebook").len(), 525);
+                    assert_eq!(calls("bluesky").concat().len(), 3);
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn an_account_that_hangs_does_not_hold_up_the_round() {
+                    let (s, db, state, base) = on_networks().await;
+                    let (_, team, set) = owner(&s, &db).await;
+                    let at = (team.as_str(), set.as_str(), base.as_str());
+                    let stuck = many(&db, at, "facebook", (1, 1)).await;
+                    put(&stuck[0], json!({"hangs": true}));
+                    many(&db, at, "facebook", (1, 24)).await;
+                    many(&db, at, "facebook", (19, 25)).await;
+                    many(&db, at, "facebook", (5, 1)).await;
+                    let round = tokio::spawn(async move { metrics::tick(&state).await });
+                    for _ in 0..150 {
+                        if calls("facebook").len() == 505 {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    }
+                    assert_eq!(calls("facebook").len(), 505);
+                    assert!(!round.is_finished(), "one account still hangs");
+                    round.abort();
                 }
 
                 #[tokio::test]

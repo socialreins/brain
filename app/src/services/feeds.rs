@@ -33,6 +33,10 @@ use crate::services::webhooks::public_url;
 
 /// How often the scheduler checks an active feed, in seconds.
 pub const EVERY_SECS: i64 = 15 * 60;
+/// How old a feed's last check is when a round checks it again. Less than `EVERY_SECS` by the
+/// longest round (`ROUND`): a feed is stamped after its round began, so at the full period it is
+/// still too young when the next one starts and would be checked every second round only.
+const DUE_SECS: i64 = EVERY_SECS - ROUND.as_secs() as i64;
 /// The least time between two checks of one feed, the manual ones included, in seconds.
 pub const CHECK_NOW_SECS: i64 = 60;
 /// New items posted per check; the rest wait for the next one.
@@ -634,7 +638,7 @@ const AT_ONCE: usize = 8;
 /// How long a round starts checks for; feeds it did not reach wait for the next tick.
 const ROUND: Duration = Duration::from_secs(5 * 60);
 
-/// One round: the active feeds not checked for `EVERY_SECS`, the longest unchecked first (new
+/// One round: the active feeds not checked for `DUE_SECS`, the longest unchecked first (new
 /// ones before all), `AT_ONCE` at a time, so a slow feed holds up one place and not the round.
 /// No check starts after `ROUND`: what is left is first in the next round. Skips while another
 /// instance holds the lock.
@@ -666,11 +670,11 @@ async fn round(app: &AppState) -> Result<(), DbErr> {
     if !locked {
         return Ok(());
     }
-    let every = EVERY_SECS as f64;
+    let age = DUE_SECS as f64;
     let due: Vec<Uuid> = Feed::query()
         .filter(db::raw!(
             "active AND (last_checked_at IS NULL \
-             OR last_checked_at <= now() - make_interval(secs => {every}::double precision))"
+             OR last_checked_at <= now() - make_interval(secs => {age}::double precision))"
         ))
         .order_by(db::raw!("COALESCE(last_checked_at, '-infinity'::timestamptz)").asc())
         .get()
@@ -693,7 +697,7 @@ async fn round(app: &AppState) -> Result<(), DbErr> {
         running.spawn(crate::http::task::keep(async move {
             // A task of its own has no application context, which the models need.
             let done = app.within(async {
-                match claim(id, EVERY_SECS, true).await? {
+                match claim(id, DUE_SECS, true).await? {
                     Some(feed) => check(&app, feed).await,
                     None => Ok(()),
                 }

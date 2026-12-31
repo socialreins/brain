@@ -360,6 +360,9 @@ cargo run -p socialreins-brain
   and remote id), so a reread adds nothing; a refused saved cursor starts the read over. Trade-off:
   while a long backlog is read back, items newer than the round's first page wait until it ends.
   Only the 50 latest conversations are listed, so older ones with news past that are never seen.
+  The automations on what a read found run beside the rounds (`hand_on`), never inside one: an
+  account's reads one after another, in the order they came, at most `READ_CHUNK` accounts at
+  once. What waits is only in memory, and the `automation sweep` round takes it after a restart.
   A page or conversation that fails after an earlier one (`Notifications::stopped`,
   `Messages::stopped`) keeps what the earlier ones gave and resumes at the failed one; a 429
   also sets `inbox_retry_at` (5 minutes) so the tick skips the account, a refused password sets
@@ -443,8 +446,9 @@ cargo run -p socialreins-brain
   from a list: it runs in the background, a refusal or a timeout is logged and dropped so the
   read always answers, and a permission the account lacks stops it for that account for the day
   (`rate_limit_hits` bucket `meta-seen-denied:<account>`).
-  `meta_inbox::tick` (every minute, 4 accounts; each account at connect and then hourly,
-  `social_accounts.meta_synced_at`) reads the last 7 days of a Page's posts and comments, an
+  `meta_inbox::tick` (every minute, 4 accounts; each account once connected and then hourly,
+  `social_accounts.meta_synced_at`; the first read starts right after the connect, which only calls
+  `meta_inbox::connected`, and the round takes what that did not reach) reads the last 7 days of a Page's posts and comments, an
   Instagram account's media and comments, and the conversations (`meta_inbox::backfill`), so a
   webhook outage or a new connection leaves no hole. A Page's comments are read with
   `filter=stream`, so replies under a comment (a reply to our reply included) come with them;
@@ -642,7 +646,9 @@ cargo run -p socialreins-brain
   names: LinkedIn, TikTok and X only while their tick in the console is on (`provider_apps::FlagDef`), since they need
   an approval or money; never read one that needs a new scope without such a tick. `SPARSE` (X, LinkedIn) is once a UTC
   day for a week, and every X post read is counted first against the month's limit (`x_spend`). `metrics::tick` (every 15
-  minutes, own advisory lock held only while it reads what is due) and
+  minutes, own advisory lock held only while it reads what is due; 500 targets, then further passes of
+  Facebook, Instagram and Threads only, `SHARE` an account, within `ROUND`: those limits are per account, the others'
+  are for the install or the address) and
   `POST /v1/posts/{id}/metrics/refresh` both go through `claim`, one statement that marks a batch
   as tried, so a target is never read twice within a minute and no connection is held while a
   platform is asked. `fetched_at` is the last try; a failed one keeps the numbers, a missing post
@@ -667,7 +673,7 @@ cargo run -p socialreins-brain
   is the only way a feed is read: `public_url`, `PublicOnly`, at most 3 redirects each checked
   again, 10 seconds, 1 MB; its `test_origin` (tests only, never from the environment) lets the
   tests' one loopback server through and nothing else. `feeds::tick` (every 15 minutes, own
-  advisory lock) claims each due feed (`claim`, one statement, also the once-a-minute limit of
+  advisory lock; due at `DUE_SECS`, 10 minutes, since a stamp made during a round is younger than the period when the next one starts) claims each due feed (`claim`, one statement, also the once-a-minute limit of
   `POST /feeds/{id}/check`) and `check` posts its new items, 5 a check and oldest first, through
   `posts::create_group_guarded`: the guard marks the item seen in the group's transaction, so
   an item never posts twice. A refused item is retried 3 times (`feed_items.failed`), 10 failed
