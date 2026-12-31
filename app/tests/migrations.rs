@@ -293,3 +293,24 @@ async fn what_points_at_rows_deleted_by_the_thousand_has_an_index() {
     .await;
     assert_eq!(without, Vec::<String>::new());
 }
+
+/// Every DM asks whether a waiting flow already took it as its answer, and the Automations page
+/// counts the runs of one team: without an index of their own both read the runs of every team.
+/// An index with any other condition than `IS NOT NULL` cannot answer them.
+#[tokio::test]
+async fn a_teams_runs_and_an_answers_run_are_found_by_index() {
+    let config = Config::from_env().expect("test config");
+    let db = connect(&config).await.expect("migrates");
+    let found = strings(
+        &db,
+        "SELECT DISTINCT a.attname::text AS v FROM pg_index i \
+         JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0] \
+         WHERE i.indrelid = 'automation_runs'::regclass AND i.indisvalid \
+         AND a.attname IN ('reply_item_id', 'team_id') \
+         AND (i.indpred IS NULL OR pg_get_expr(i.indpred, i.indrelid) \
+           = '(' || quote_ident(a.attname) || ' IS NOT NULL)') \
+         ORDER BY v",
+    )
+    .await;
+    assert_eq!(found, ["reply_item_id", "team_id"]);
+}
