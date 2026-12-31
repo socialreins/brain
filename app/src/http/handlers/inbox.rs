@@ -1,6 +1,6 @@
 //! Inboxes and their items, for the current team. Members read inboxes, reply to items,
 //! mark them done and assign them; owners and admins create, change and delete inboxes, as with sets. Every
-//! team has an "All" inbox (made on first list) that holds every item and cannot be changed or
+//! team has an "All" inbox (made on first use) that holds every item and cannot be changed or
 //! deleted. A custom inbox holds the items of its accounts (`inbox_accounts`; an account may be
 //! in several), narrowed by its `filters`.
 use crate::http::extract::State;
@@ -740,8 +740,24 @@ fn closed_to_tokens(platform: &str) -> bool {
     matches!(platform, "linkedin" | "youtube")
 }
 
-/// The team's "All" inbox, which every team has.
+/// Makes the team's "All" inbox when it is missing.
+async fn make_all_inbox(team: Uuid) -> Result<(), DbErr> {
+    // `WHERE NOT EXISTS`: a proposed row takes a number from the identity, kept or not.
+    let all_id = Uuid::now_v7();
+    db::query!(
+        "INSERT INTO inboxes (id, team_id, name, is_all) SELECT {all_id}, {team}, 'All', true \
+         WHERE NOT EXISTS (SELECT 1 FROM inboxes WHERE team_id = {team} AND is_all) \
+         ON CONFLICT (team_id) WHERE is_all DO NOTHING"
+    )
+    .insert()
+    .await
+    .map_err(db_err)?;
+    Ok(())
+}
+
+/// The team's "All" inbox, made when it is missing: nobody may have opened the Inbox yet.
 pub(crate) async fn all_inbox(team_id: Uuid) -> Result<Option<Uuid>, DbErr> {
+    make_all_inbox(team_id).await?;
     let found = InboxRow::query()
         .filter(InboxRow::team_id.eq(team_id) & InboxRow::is_all.eq(true))
         .first()
@@ -905,16 +921,8 @@ pub fn open_counts_sql(team_id: Uuid, inboxes: &[(Option<Uuid>, Filters)]) -> St
     responses((status = 200, body = [Inbox]), (status = 401, body = Error)))]
 pub async fn list(State(app): State<AppState>, t: InTeam) -> Response {
     let found = async {
-        // `WHERE NOT EXISTS`: a proposed row takes a number from the identity, kept or not.
-        let (all_id, team) = (Uuid::now_v7(), t.team.id);
-        db::query!(
-            "INSERT INTO inboxes (id, team_id, name, is_all) SELECT {all_id}, {team}, 'All', true \
-             WHERE NOT EXISTS (SELECT 1 FROM inboxes WHERE team_id = {team} AND is_all) \
-             ON CONFLICT (team_id) WHERE is_all DO NOTHING"
-        )
-        .insert()
-        .await
-        .map_err(db_err)?;
+        let team = t.team.id;
+        make_all_inbox(team).await?;
         let rows = InboxRow::query()
             .filter(InboxRow::team_id.eq(team))
             .order_by(InboxRow::is_all.desc())
