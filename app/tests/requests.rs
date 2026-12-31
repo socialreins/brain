@@ -8559,6 +8559,93 @@ mod teams {
 
             #[tokio::test]
             #[serial]
+            async fn the_parts_of_a_left_upload_go_with_its_row() {
+                use app::database::ConnectionTrait;
+                const PART: usize = 8 << 20;
+                let (s, db, state) =
+                    on_mock_set(52_000_000, Some("https://brain.test"), None).await;
+                let (cookie, team_id, _) = owner_with_account(&s, &db).await;
+                let mut ids = Vec::new();
+                for _ in 0..3 {
+                    let res = req(&s, Method::POST, "/v1/uploads/parts", &cookie)
+                        .json(&json!({"size": 3 * PART}))
+                        .await;
+                    ids.push(res.json::<Value>()["id"].as_str().unwrap().to_owned());
+                }
+                let send = |id: &str, n: usize| {
+                    let path = format!("/v1/uploads/{id}/parts/{n}");
+                    let req = req(&s, Method::PUT, &path, &cookie)
+                        .content_type("application/octet-stream")
+                        .bytes(vec![7; PART].into());
+                    async move { req.await.status_code().as_u16() }
+                };
+                for id in &ids {
+                    assert_eq!((send(id, 1).await, send(id, 2).await), (204, 204));
+                }
+                let left = |id: &str| {
+                    let stmt = format!(
+                        "UPDATE media_uploads SET parts_at = now() - interval '16 minutes' \
+                         WHERE id = '{id}'"
+                    );
+                    let db = db.clone();
+                    async move { db.execute_unprepared(&stmt).await.unwrap() }
+                };
+                let budget = |bytes: usize| {
+                    let stmt = format!(
+                        "UPDATE teams SET storage_budget_bytes = {bytes} WHERE id = '{team_id}'"
+                    );
+                    let db = db.clone();
+                    async move { db.execute_unprepared(&stmt).await.unwrap() }
+                };
+                let parts = |id: &str| {
+                    let dir = media_dir().join("uploads").join(&team_id);
+                    let files = std::fs::read_dir(dir).unwrap();
+                    let name = |f: std::io::Result<std::fs::DirEntry>| f.unwrap().file_name();
+                    files
+                        .filter(|f| f.is_ok())
+                        .map(name)
+                        .filter(|f| f.to_string_lossy().starts_with(id))
+                        .count()
+                };
+                let start = || async {
+                    let res = req(&s, Method::POST, "/v1/uploads/parts", &cookie)
+                        .json(&json!({"size": 1000}))
+                        .await;
+                    res.status_code().as_u16()
+                };
+
+                // One that was left and gets a part again is alive.
+                left(&ids[0]).await;
+                assert_eq!(send(&ids[0], 1).await, 204);
+
+                // A start that is refused lets go of nothing, so neither do the files.
+                left(&ids[1]).await;
+                budget(1).await;
+                assert_eq!(start().await, 413);
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                assert_eq!(parts(&ids[1]), 2);
+
+                // The team's next upload lets go of the one that was left, its files after the answer.
+                budget(0).await;
+                assert_eq!(start().await, 201);
+                for _ in 0..100 {
+                    if parts(&ids[1]) == 0 {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+                assert_eq!(parts(&ids[1]), 0, "left behind by the next upload");
+                assert_eq!((parts(&ids[0]), parts(&ids[2])), (2, 2));
+
+                // So does the sweep.
+                left(&ids[2]).await;
+                state.media.release_uploads(&db, 24, false).await.unwrap();
+                assert_eq!(parts(&ids[2]), 0, "left behind by the sweep");
+                assert_eq!(parts(&ids[0]), 2, "a live one keeps its parts");
+            }
+
+            #[tokio::test]
+            #[serial]
             async fn two_parallel_uploads_cannot_both_pass_the_budget() {
                 use app::database::ConnectionTrait;
                 const MP4: &[u8] = b"\0\0\0\x18ftypmp42\0\0\0\0";
