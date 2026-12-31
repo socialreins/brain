@@ -532,6 +532,9 @@ cargo run -p socialreins-brain
   That lock (`database/action_lock.rs`, also of X's buttons) is a row in `inbox_action_locks`, not a
   transaction: never hold a connection of the pool while a network answers. A row a dead process
   left is taken over after 10 minutes.
+  A person's reply (`reply_now`) takes `take_reply`, renewed while it sends (`during`: a Meta message
+  with four pictures can take 10 minutes). A reply that was cut off, or went out and was not
+  recorded, leaves its row, and the next one answers `send_unsure` once instead of sending.
   `network_limits` refuses `repost_comment` and `follow_back` for an account list with no Bluesky account
   (`bluesky_only_action`), `dry_run::effect_step` mirrors them: keep both in step.
 - `app/src/services/automation_misses.rs`: why an automation did not run on an item, `automation_misses` (one row per

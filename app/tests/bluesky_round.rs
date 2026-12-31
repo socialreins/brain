@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use app::database::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
+use app::database::{action_lock, ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use app::models::{Automation, InboxItem, SocialAccount};
 use app::services::bluesky_actions::Action;
 use app::services::{automation_effects, automations, in_flight, inbox};
@@ -727,4 +727,30 @@ async fn a_reply_that_went_out_but_was_not_recorded_is_not_sent_again_unasked() 
     assert_eq!(first.unwrap().0, 500);
     assert_eq!(e.asked(), ["a"]);
     e.warns_once(&cookie, item).await;
+}
+
+#[tokio::test]
+#[serial]
+async fn a_lock_does_not_run_out_while_its_call_goes_on() {
+    let e = env().await;
+    let item = e.answerable("a").await;
+    let lock = action_lock::take_reply(&e.db, item).await.unwrap().unwrap();
+    e.sql(&format!(
+        "UPDATE inbox_action_locks SET until = now() + interval '1 second' \
+         WHERE inbox_item_id = '{item}'"
+    ))
+    .await;
+    let call = tokio::time::sleep(Duration::from_millis(1500));
+    lock.during_every(Duration::from_millis(200), call).await;
+    assert!(
+        action_lock::take_reply(&e.db, item)
+            .await
+            .unwrap()
+            .is_none(),
+        "taken while the call went on"
+    );
+    lock.release().await;
+    let next = action_lock::take_reply(&e.db, item).await.unwrap().unwrap();
+    assert!(!next.cut_off());
+    next.release().await;
 }
