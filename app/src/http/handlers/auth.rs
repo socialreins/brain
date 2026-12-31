@@ -763,6 +763,23 @@ impl<S: Send + Sync> FromRequestParts<S> for CurrentUser {
     }
 }
 
+/// How long a request's session or team read waits for the larger pool.
+const LARGER_POOL_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Runs `read`, a lookup every request needs, on the larger pool, and on the framework's own when
+/// that gave no answer soon: background work can hold the one, a few writes the other, and
+/// neither alone may stop sign-in. `read` can run twice, so it must not write.
+pub(crate) async fn on_either_pool<T, F: Future<Output = laravel::Result<T>>>(
+    app: &AppState,
+    read: impl Fn(db::Connection) -> F,
+) -> laravel::Result<T> {
+    let larger = read(app.db.laravel().clone());
+    match tokio::time::timeout(LARGER_POOL_WAIT, larger).await {
+        Ok(found) => found,
+        Err(_) => read(db::default_connection()?).await,
+    }
+}
+
 /// The user of an unexpired session cookie in `headers`, if any.
 pub(crate) async fn signed_in(
     app: &AppState,
@@ -775,13 +792,17 @@ pub(crate) async fn signed_in(
     let hash = token::hash(secret);
     let found = app
         .within(async {
-            let session = db::query!(
-                app.db.laravel(),
-                "SELECT u.*, s.token_hash AS s_token_hash, s.created_at AS s_created_at \
-                 FROM sessions s JOIN users u ON u.id = s.user_id \
-                 WHERE s.token_hash = {hash} AND s.expires_at > now()"
-            )
-            .select_one()
+            let hash = &hash;
+            let session = on_either_pool(app, |db| async move {
+                db::query!(
+                    &db,
+                    "SELECT u.*, s.token_hash AS s_token_hash, s.created_at AS s_created_at \
+                     FROM sessions s JOIN users u ON u.id = s.user_id \
+                     WHERE s.token_hash = {hash} AND s.expires_at > now()"
+                )
+                .select_one()
+                .await
+            })
             .await?;
             let Some(row) = session else {
                 return Ok(None);

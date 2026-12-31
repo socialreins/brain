@@ -23,7 +23,7 @@ use socialreins_core::{
 };
 use uuid::Uuid;
 
-use crate::http::handlers::auth::{internal, Body, CurrentUser, FromWeb};
+use crate::http::handlers::auth::{internal, on_either_pool, Body, CurrentUser, FromWeb};
 use crate::http::handlers::waitlist::{error, Reply};
 use crate::http::requests::teams::{
     NamedTeam, NewInvitation, RoleChange, SwitchTeam, TeamChange, TeamName, TeamNamed,
@@ -285,14 +285,18 @@ pub(crate) async fn team_by_code(
     // user's membership is joined in, so a team they are not in is not found (one query).
     let found = app
         .within(async {
-            db::query!(
-                app.db.laravel(),
-                "SELECT t.*, m.role AS member_role FROM teams t \
-                 JOIN team_user m ON m.team_id = t.id AND m.user_id = {user_id} \
-                 WHERE t.code = {named} OR lower(t.slug) = {named} \
-                 ORDER BY (t.code = {named}) DESC LIMIT 1"
-            )
-            .select_one()
+            let named = &named;
+            on_either_pool(app, |db| async move {
+                db::query!(
+                    &db,
+                    "SELECT t.*, m.role AS member_role FROM teams t \
+                     JOIN team_user m ON m.team_id = t.id AND m.user_id = {user_id} \
+                     WHERE t.code = {named} OR lower(t.slug) = {named} \
+                     ORDER BY (t.code = {named}) DESC LIMIT 1"
+                )
+                .select_one()
+                .await
+            })
             .await?
             .map(|row| team_and_role(&row))
             .transpose()
