@@ -51590,6 +51590,52 @@ mod teams {
                     assert!(posts(&s, &owner).await.is_empty());
                 }
 
+                /// Another write of the team can hold its turn for long (a large import). That is
+                /// not the item's fault, so it uses up none of its three tries.
+                #[tokio::test]
+                #[serial]
+                async fn an_item_that_met_a_busy_team_comes_back_and_posts_once() {
+                    let (s, db, _, blog) = on_blog().await;
+                    let (owner, team_id, _) = owner_with_account(&s, &db).await;
+                    let set = default_set(&db, &team_id).await.to_string();
+                    blog.put("a", rss(&[]));
+                    let id = added(&s, &owner, input(&blog.url("a"), &set, "draft")).await;
+                    blog.put("a", rss(&[("2", "Two", ""), ("1", "One", "")]));
+                    let marks = Statement::from_string(
+                        DbBackend::Postgres,
+                        format!("SELECT count(*) AS n FROM feed_items WHERE feed_id = '{id}'"),
+                    );
+
+                    let team = team_id.parse().unwrap();
+                    let turn = app::services::team_turn::team_turn(team).await.unwrap();
+                    for attempt in 1..=3 {
+                        let start = std::time::Instant::now();
+                        let f = check(&s, &db, &owner, &id).await;
+                        // The next item would wait for the same turn, so the check ends here.
+                        assert!(start.elapsed().as_secs() < 12, "{attempt}");
+                        let row = db.query_one_raw(marks.clone()).await.unwrap().unwrap();
+                        let marked: i64 = row.try_get("", "n").unwrap();
+                        assert_eq!(marked, 0, "{attempt}: no try used, not seen");
+                        assert_eq!(
+                            (&f["items_posted"], &f["active"]),
+                            (&json!(0), &json!(true))
+                        );
+                        let why = f["last_error"].as_str().unwrap();
+                        assert!(why.contains("\"One\" waits"), "{why}");
+                    }
+                    drop(turn);
+
+                    for _ in 0..2 {
+                        let f = check(&s, &db, &owner, &id).await;
+                        assert_eq!(
+                            (&f["items_posted"], &f["last_error"]),
+                            (&json!(2), &Value::Null)
+                        );
+                        let all = posts(&s, &owner).await;
+                        assert_eq!(bodies(&all).len(), 2, "each item once");
+                    }
+                }
+
                 #[tokio::test]
                 #[serial]
                 async fn an_unchanged_feed_clears_the_reason_of_a_failed_check() {
