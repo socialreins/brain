@@ -769,7 +769,7 @@ const LARGER_POOL_WAIT: std::time::Duration = std::time::Duration::from_millis(2
 /// Runs `read`, a lookup every request needs, on the larger pool, and on the framework's own when
 /// that gave no answer soon: background work can hold the one, a few writes the other, and
 /// neither alone may stop sign-in. `read` can run twice, so it must not write.
-pub(crate) async fn on_either_pool<T, F: Future<Output = laravel::Result<T>>>(
+pub(crate) async fn on_either_pool<T, F: std::future::Future<Output = laravel::Result<T>>>(
     app: &AppState,
     read: impl Fn(db::Connection) -> F,
 ) -> laravel::Result<T> {
