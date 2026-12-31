@@ -4,6 +4,10 @@
 //! as fast as when it could take every place; work that ends slowly takes one away. An account
 //! whose network hangs ends nothing, so it stays where it is and the others go on.
 //!
+//! Many accounts may hang at once. Work that has run for `QUICK` therefore leaves its shared
+//! place to the next and goes on (`Shared::hold`), at most `SPARE` at a time; it keeps the place
+//! of its account.
+//!
 //! Work starts in the order it came, for each account. What waits is held in memory only: the
 //! caller must have it stored, and something that takes it up after a restart.
 use std::{
@@ -13,7 +17,10 @@ use std::{
     time::Duration,
 };
 
-use tokio::{sync::Semaphore, time::Instant};
+use tokio::{
+    sync::{Semaphore, SemaphorePermit},
+    time::{timeout, Instant},
+};
 use uuid::Uuid;
 
 const ALL: usize = 8;
@@ -21,6 +28,48 @@ const START: usize = 2;
 const MOST: usize = 6;
 /// Quick: less than this for each item. A call that hangs until a limit is never quick.
 const QUICK: Duration = Duration::from_secs(5);
+/// Slow work that goes on without a shared place. It waits on a network and holds no database
+/// connection meanwhile; the limit is for when all of it goes on in the same moment.
+const SPARE: usize = 64;
+
+/// The places every account shares.
+pub struct Shared {
+    places: Semaphore,
+    spare: Semaphore,
+}
+
+impl Shared {
+    pub const fn new(places: usize) -> Self {
+        Self {
+            places: Semaphore::const_new(places),
+            spare: Semaphore::const_new(SPARE),
+        }
+    }
+
+    /// A place, once one is free (the semaphore is never closed).
+    pub async fn place(&self) -> Option<SemaphorePermit<'_>> {
+        self.places.acquire().await.ok()
+    }
+
+    /// Runs `work` to its end, whatever its time: it is never cut short. Its `place` goes to the
+    /// next one when it ends, or once it is slow and there is a spare one for it.
+    pub async fn hold<W: Future + Unpin>(
+        &self,
+        place: Option<SemaphorePermit<'_>>,
+        mut work: W,
+    ) -> W::Output {
+        if let Ok(done) = timeout(QUICK, &mut work).await {
+            return done;
+        }
+        let _spare = tokio::select! {
+            biased;
+            done = &mut work => return done,
+            spare = self.spare.acquire() => spare,
+        };
+        drop(place);
+        work.await
+    }
+}
 
 struct Account {
     free: Semaphore,
@@ -28,7 +77,7 @@ struct Account {
 }
 
 pub struct Places {
-    all: Semaphore,
+    all: Shared,
     /// Accounts with work running or waiting; the last one out removes its row.
     accounts: Mutex<HashMap<Uuid, Arc<Account>>>,
 }
@@ -36,7 +85,7 @@ pub struct Places {
 impl Default for Places {
     fn default() -> Self {
         Self {
-            all: Semaphore::new(ALL),
+            all: Shared::new(ALL),
             accounts: Mutex::default(),
         }
     }
@@ -57,13 +106,12 @@ impl Places {
             accounts.entry(account).or_insert_with(new).clone()
         };
         // The account's own place first: work that waits for it holds none of the shared ones.
-        // Neither semaphore is ever closed.
+        // It is never closed.
         let mut place = mine.free.acquire().await.ok();
-        let turn = self.all.acquire().await;
+        let turn = self.all.place().await;
         let started = Instant::now();
         // Made only now, and on the heap: thousands may wait, and its state is tens of kilobytes.
-        let items = Box::pin(work()).await;
-        drop(turn);
+        let items = self.all.hold(turn, Box::pin(work())).await;
         if items > 0 {
             let quick = started.elapsed() < QUICK * u32::try_from(items).unwrap_or(u32::MAX);
             let mut size = mine.size.lock().unwrap_or_else(PoisonError::into_inner);
@@ -128,6 +176,31 @@ mod tests {
         let other = start(&places, Uuid::now_v7(), 4, SECOND);
         tokio::time::sleep(3 * SECOND).await;
         assert_eq!(other.load(SeqCst), 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn many_accounts_that_hang_leave_the_shared_places_and_only_so_many_go_on() {
+        let places = Arc::new(Places::default());
+        let hang = 1000 * SECOND;
+        let started = |all: &[Arc<AtomicUsize>]| all.iter().map(|h| h.load(SeqCst)).sum::<usize>();
+        let hung: Vec<_> = (0..10)
+            .map(|_| start(&places, Uuid::now_v7(), 8, hang))
+            .collect();
+        tokio::time::sleep(SECOND).await;
+        assert_eq!(started(&hung), ALL);
+        let other = start(&places, Uuid::now_v7(), 4, SECOND);
+        tokio::time::sleep(3 * QUICK).await;
+        assert_eq!(other.load(SeqCst), 4);
+        assert!(
+            hung.iter().all(|h| h.load(SeqCst) == START),
+            "each account keeps its own places"
+        );
+        // Far more than there are spare places: the rest waits as before.
+        let more: Vec<_> = (0..60)
+            .map(|_| start(&places, Uuid::now_v7(), 8, hang))
+            .collect();
+        tokio::time::sleep(100 * QUICK).await;
+        assert_eq!(started(&hung) + started(&more), ALL + SPARE);
     }
 
     #[tokio::test(start_paused = true)]
