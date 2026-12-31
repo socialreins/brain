@@ -639,11 +639,15 @@ impl LinkedIn {
         } else if media.is_empty() {
             None
         } else {
-            let mut ids = Vec::new();
+            let mut uploads = Vec::new();
             for m in media {
-                let id = self.upload_image(&author, token, m).await;
-                ids.push(id.map_err(super::before_post)?);
+                let author = &author;
+                uploads.push(async move {
+                    let id = self.upload_image(author, token, m).await;
+                    id.map_err(super::before_post)
+                });
             }
+            let ids = super::in_order(uploads).await?;
             let alt = |i: usize| media[i].alt;
             if let [one] = ids.as_slice() {
                 let mut item = json!({"id": one});

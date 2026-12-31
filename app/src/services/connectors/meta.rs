@@ -489,10 +489,12 @@ impl Meta {
 
     /// `fields` of the object `id`, with the Page token: a Page post's reactions, comments and
     /// shares (`pages_read_engagement`) or an Instagram media's counts (`instagram_basic`). One
-    /// object a call: Graph v26 dropped `/?ids=`.
+    /// object a call: Graph v26 dropped `/?ids=`. 20 seconds at most, as `history`: a Page that
+    /// hangs holds one of the few places a round of `services::metrics` has.
     pub async fn counts(&self, token: &str, id: &str, fields: &str) -> Result<Value, Uncounted> {
         let url = format!("{}/{}/{id}", self.graph_url, self.version);
         let req = self.client.get(url).query(&[("fields", fields)]);
+        let req = req.timeout(Duration::from_secs(20));
         self.raw(req, Some(token), None, "Metrics")
             .await
             .map_err(|refused| match refused {
@@ -637,16 +639,11 @@ impl Meta {
                      a Reel.",
                 )),
                 many => {
-                    let mut attached = Vec::new();
+                    let mut photos = Vec::new();
                     for m in many {
-                        let photo = [("url", m.url), ("published", "false")];
-                        let made = self
-                            .post(&format!("{page}/photos"), token, &photo, "Upload")
-                            .await
-                            .map_err(super::before_post)?;
-                        let id = id_of(&made).ok_or_else(|| failed("Photo: Meta sent no id."))?;
-                        attached.push(serde_json::json!({ "media_fbid": id }).to_string());
+                        photos.push(self.unpublished_photo(page, token, m.url));
                     }
+                    let attached = super::in_order(photos).await?;
                     let keys: Vec<String> = (0..attached.len())
                         .map(|i| format!("attached_media[{i}]"))
                         .collect();
@@ -663,6 +660,23 @@ impl Meta {
                 }
             };
         id_of(&made).ok_or_else(|| failed(super::in_doubt("Post: Meta sent no id.")))
+    }
+
+    /// Has Meta fetch one photo of an album without publishing it; returns it as the
+    /// `attached_media` of the post to come.
+    async fn unpublished_photo(
+        &self,
+        page: &str,
+        token: &str,
+        url: &str,
+    ) -> Result<String, PostError> {
+        let photo = [("url", url), ("published", "false")];
+        let made = self
+            .post(&format!("{page}/photos"), token, &photo, "Upload")
+            .await
+            .map_err(super::before_post)?;
+        let id = id_of(&made).ok_or_else(|| failed("Photo: Meta sent no id."))?;
+        Ok(serde_json::json!({ "media_fbid": id }).to_string())
     }
 
     /// A Reel: start an upload session, have Meta fetch the file, wait for it, then publish.
@@ -1495,6 +1509,79 @@ mod tests {
         m.graph_url = base;
         m.poll_every = Duration::from_millis(20);
         (m, checks)
+    }
+
+    /// The pictures go up side by side and the first ones answer last; the album still names
+    /// them in its own order, is published once, and not at all when one is refused.
+    #[tokio::test]
+    async fn an_album_keeps_its_order_and_a_refused_picture_stops_it() {
+        use axum::{
+            extract::{Form, Path},
+            http::StatusCode,
+            routing::post,
+            Json, Router,
+        };
+        type Fields = std::collections::HashMap<String, String>;
+        let posts = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Fields>::new()));
+        let seen = posts.clone();
+        let router = Router::new().route(
+            "/v1.0/{node}/{edge}",
+            post(
+                move |Path(_): Path<(String, String)>, Form(form): Form<Fields>| {
+                    let seen = seen.clone();
+                    async move {
+                        // Picture `n` of the album has the id `100 + n`; the post's own is 200.
+                        let link = form.get("url").cloned();
+                        let Some(link) = link else {
+                            seen.lock().unwrap().push(form);
+                            return (StatusCode::OK, Json(json!({"id": "200"})));
+                        };
+                        let name = link.rsplit('/').next().unwrap().to_owned();
+                        let n: u64 = name.trim_end_matches(".jpg").parse().unwrap();
+                        tokio::time::sleep(Duration::from_millis(100 - 10 * n)).await;
+                        if link.contains("bad") {
+                            let body =
+                                json!({"error": {"code": 100, "message": format!("no {n}")}});
+                            return (StatusCode::BAD_REQUEST, Json(body));
+                        }
+                        (StatusCode::OK, Json(json!({"id": (100 + n).to_string()})))
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        crate::http::task::spawn(async move { axum::serve(listener, router).await });
+        let mut m = Meta::new(None, "v1.0").unwrap();
+        m.graph_url = base;
+        m.poll_every = Duration::from_millis(5);
+        let item = |url| Item {
+            url,
+            video: false,
+            alt: "",
+        };
+        let urls: Vec<String> = (1..=5).map(|i| format!("https://x.test/{i}.jpg")).collect();
+        let good: Vec<Item<'_>> = urls.iter().map(|u| item(u.as_str())).collect();
+        m.publish_facebook("1", "tok", "hi", &good).await.unwrap();
+        {
+            let posts = posts.lock().unwrap();
+            assert_eq!(posts.len(), 1);
+            for i in 0..5 {
+                assert_eq!(
+                    posts[0][&format!("attached_media[{i}]")],
+                    format!("{{\"media_fbid\":\"{}\"}}", 101 + i)
+                );
+            }
+        }
+        let mut bad = good;
+        bad[1] = item("https://x.test/bad/2.jpg");
+        bad[2] = item("https://x.test/bad/3.jpg");
+        let err = m.publish_facebook("1", "tok", "hi", &bad).await.err();
+        assert!(
+            matches!(&err, Some(PostError::Failed(e)) if e.contains("no 2")),
+            "{err:?}"
+        );
+        assert_eq!(posts.lock().unwrap().len(), 1, "nothing more was made");
     }
 
     #[tokio::test]

@@ -277,6 +277,26 @@ pub fn kept_private(note: &str) {
     let _ = VISIBILITY.try_with(|n| *n.borrow_mut() = Some(note.to_owned()));
 }
 
+/// How many pictures of one album go up at the same time, on Facebook and LinkedIn. Not on X, where
+/// each upload holds a copy of its piece, nor on Instagram, whose wait for the items only starts
+/// earlier.
+const UPLOADS_AT_ONCE: usize = 3;
+
+/// Runs the uploads of one album, `UPLOADS_AT_ONCE` at a time, and answers their results in the
+/// album's order, never the order they finished in. The first picture that fails, in that same
+/// order, ends it: its error is the answer, no other upload starts and those under way are
+/// dropped. Only for calls that prepare a post, never for the one that makes it.
+pub(super) async fn in_order<T, F>(uploads: Vec<F>) -> Result<Vec<T>, bluesky::PostError>
+where
+    F: std::future::Future<Output = Result<T, bluesky::PostError>>,
+{
+    use futures_util::{StreamExt, TryStreamExt};
+    futures_util::stream::iter(uploads)
+        .buffered(UPLOADS_AT_ONCE)
+        .try_collect()
+        .await
+}
+
 /// Records that the alt text of image `n` (1-based) was not sent, and `why`.
 pub fn alt_note(n: usize, why: &bluesky::PostError) {
     let why = match why {
@@ -693,5 +713,43 @@ pub(crate) mod tests {
         assert_eq!(gate.available_permits(), 8);
         // Outside a publish it is a plain sleep.
         super::idle(Duration::from_millis(1)).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_album_goes_up_three_at_a_time_in_its_own_order() {
+        use super::bluesky::PostError;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+        let (now, most, begun) = (
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+        );
+        // Later pictures are quicker, so they finish out of order.
+        let (now, most, begun) = (&now, &most, &begun);
+        let upload = |i: usize, fails: bool| async move {
+            begun.fetch_add(1, Ordering::SeqCst);
+            let n = now.fetch_add(1, Ordering::SeqCst) + 1;
+            most.fetch_max(n, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_secs(20 - i as u64)).await;
+            now.fetch_sub(1, Ordering::SeqCst);
+            if fails {
+                return Err(PostError::Failed(format!("picture {i}")));
+            }
+            Ok(i)
+        };
+        let run = |bad: &'static [usize]| async move {
+            let all = (1..=10).map(|i| upload(i, bad.contains(&i))).collect();
+            super::in_order(all).await
+        };
+        let done = run(&[]).await;
+        assert_eq!(done.ok().unwrap(), (1..=10).collect::<Vec<_>>());
+        assert_eq!(most.load(Ordering::SeqCst), 3);
+        // Picture 3 fails before 2 does: the error is still the one the album meets first, and
+        // the rest never start.
+        begun.store(0, Ordering::SeqCst);
+        let done = run(&[2, 3]).await;
+        assert!(matches!(done, Err(PostError::Failed(e)) if e == "picture 2"));
+        assert!(begun.load(Ordering::SeqCst) <= 4);
     }
 }
