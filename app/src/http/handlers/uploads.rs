@@ -10,10 +10,11 @@
 use crate::database::{ConnectionTrait, DbBackend, DbErr, Statement, TransactionTrait};
 use axum::{
     body::Body,
-    http::StatusCode,
+    http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
+use futures_util::StreamExt;
 use object_store::ObjectStoreExt;
 use uuid::Uuid;
 
@@ -52,8 +53,8 @@ fn sql(sql: &str, values: Vec<crate::database::Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
 
-/// The team's uploads: how many, their bytes (an upload in progress counts the most it may
-/// take), and how many are in progress.
+/// The team's uploads: how many, their bytes (an upload in progress counts the room
+/// kept for it), and how many are in progress.
 async fn usage(db: &impl ConnectionTrait, team: Uuid) -> Result<(i64, i64, i64), DbErr> {
     let stmt = sql(
         "SELECT count(*) AS n, coalesce(sum(size), 0)::bigint AS bytes, \
@@ -138,9 +139,10 @@ pub async fn release_pending(app: &AppState, id: Uuid) {
 /// `422 media_type_not_supported` for another type (or an
 /// empty body), `413 media_too_large` over the size, `409 too_many_uploads` when the team keeps
 /// 200 uploads, `413 storage_limit` when the file would pass the team's upload budget
-/// (`used` and `budget`, in bytes, counting `MEDIA_MAX_BYTES` for an upload in progress until
-/// it is in), `429 uploads_in_progress` while 3 of the team's uploads are running, `429
-/// rate_limited` past 60 a minute. `402 plan_limit` with billing on and no live plan. Each
+/// (`used` and `budget`, in bytes, counting an upload in progress by its `Content-Length`, or by
+/// `MEDIA_MAX_BYTES` without one, until it is in), `400 upload_interrupted` for a body that breaks
+/// off or is longer than its `Content-Length`, `429 uploads_in_progress` while 3 of the team's
+/// uploads are running, `429 rate_limited` past 60 a minute. `402 plan_limit` with billing on and no live plan. Each
 /// platform's own media rules apply when a post is saved. Not idempotent: an `Idempotency-Key`
 /// on a body over 64 KiB is `413`.
 #[utoipa::path(post, path = "/uploads", tag = "posts",
@@ -149,7 +151,12 @@ pub async fn release_pending(app: &AppState, id: Uuid) {
     responses((status = 201, body = Upload), (status = 401, body = Error),
         (status = 402, body = Error), (status = 403, body = Error), (status = 409, body = Error),
         (status = 413, body = Error), (status = 422, body = Error), (status = 429, body = Error)))]
-pub async fn create(State(app): State<AppState>, a: Actor, body: Body) -> Response {
+pub async fn create(
+    State(app): State<AppState>,
+    a: Actor,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
     if let Some(res) = refuses_set_token(&a) {
         return res;
     }
@@ -163,7 +170,14 @@ pub async fn create(State(app): State<AppState>, a: Actor, body: Body) -> Respon
     // Made here from ids only, so no part of the request reaches the path.
     let key = format!("uploads/{}/{id}", a.team.id);
     // Held in the quota until the file is in, so parallel uploads cannot all stream to disk.
-    let reserve = app.media.max_bytes.max(MAX_STILL_BYTES) as i64;
+    // What the request says it carries, and never less than comes in (`stream` cuts it off there);
+    // without a length, the most a file may take.
+    let most = app.media.max_bytes.max(MAX_STILL_BYTES) as i64;
+    let said = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok()?.parse::<i64>().ok())
+        .filter(|n| *n >= 0);
+    let reserve = said.map_or(most, |n| n.min(most));
     // Before the reservation commits, so a request dropped during the commit still clears it.
     let mut pending = Pending {
         app: app.clone(),
@@ -216,7 +230,7 @@ pub async fn create(State(app): State<AppState>, a: Actor, body: Body) -> Respon
             return internal(e, "upload reserve");
         }
     }
-    let res = stream(&app, id, key, body).await;
+    let res = stream(&app, id, key, (body, said)).await;
     if res.status() == StatusCode::CREATED {
         pending.done = true;
     } else {
@@ -225,9 +239,21 @@ pub async fn create(State(app): State<AppState>, a: Actor, body: Body) -> Respon
     res
 }
 
-/// Streams the file into the store and marks its row done: the `201`, or the error.
-async fn stream(app: &AppState, id: Uuid, key: String, body: Body) -> Response {
-    let (content_type, size) = match app.media.put_stream(&key, body.into_data_stream()).await {
+/// Streams the file into the store and marks its row done: the `201`, or the error. A body longer
+/// than the length it `said` breaks off there, since only that much room was kept for it.
+async fn stream(
+    app: &AppState,
+    id: Uuid,
+    key: String,
+    (body, said): (Body, Option<i64>),
+) -> Response {
+    let mut left = said.unwrap_or(i64::MAX);
+    let body = body.into_data_stream().map(move |chunk| {
+        let chunk = chunk.map_err(|_| ())?;
+        left -= chunk.len() as i64;
+        (left >= 0).then_some(chunk).ok_or(())
+    });
+    let (content_type, size) = match app.media.put_stream(&key, body).await {
         Ok(stored) => stored,
         Err(Fail::Unsupported) => {
             return reply(StatusCode::UNPROCESSABLE_ENTITY, "media_type_not_supported")
