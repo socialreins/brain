@@ -339,7 +339,12 @@ cargo run -p socialreins-brain
   `unrepost` and never `delete`, and metrics, inbox and dry-run reads skip repost targets. X only
   reposts (a quote or a link costs more on pay per use). While an X or Mastodon
   account's repost is up, another (a repeat's copy too) fails before any call or credit
-  (`Publisher::repost_once`).
+  (`Publisher::repost_once`). LinkedIn reshares (`reshareContext.parent`) beside text or alone, never
+  beside media (`quotes_media`), and records `quote` also with no words (`quotes_bare`: the reshare is a
+  post of its own, deleted like one); a clearly refused reshare posts the text alone. A Facebook Page and
+  a public Telegram channel have no share: `Publisher::link_to` adds the original's link after the text
+  (`share` stays null; a private channel has none). `core::post::check` keeps `MENTION_LINK_ROOM` free for
+  it, and `unknown_outcome` leaves a Facebook mention to a person, whose sent text it cannot know.
 - `app/src/services/publish.rs`: a post's `first_comment` (Facebook, Instagram, LinkedIn, YouTube) goes out
   once, after its target is saved as `published`: `post_targets.comment_status` is claimed
   (`posting`) before the call and never reset, so it is never retried; a failure only sets

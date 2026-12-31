@@ -187,6 +187,22 @@ pub trait Publisher: Send + Sync {
         false
     }
 
+    /// Whether it quotes beside media too, not only beside text.
+    fn quotes_media(&self) -> bool {
+        true
+    }
+
+    /// The network has no repost, and a quote with no words stands for one: a post of its own.
+    fn quotes_bare(&self) -> bool {
+        false
+    }
+
+    /// The public link to `original`, on a network with no share of its own that fits but that
+    /// shows an own link as one. `None` also when the post has no public link.
+    fn link_to(&self, _: &SocialAccount, _original: &Remote) -> Option<String> {
+        None
+    }
+
     /// The network reposts a post alone.
     fn reposts(&self) -> bool {
         false
@@ -430,6 +446,11 @@ impl Publisher for crate::services::connectors::telegram::Telegram {
         crate::services::connectors::telegram::post_url(account.handle.as_deref(), remote_id)
     }
 
+    /// By the chat's username as it is now: a channel gone private has no link.
+    fn link_to(&self, account: &SocialAccount, original: &Remote) -> Option<String> {
+        self.url(account, &original.id)
+    }
+
     fn name(&self) -> &'static str {
         "Telegram"
     }
@@ -633,6 +654,43 @@ impl Publisher for LinkedIn {
 
     fn url(&self, _: &SocialAccount, remote_id: &str) -> Option<String> {
         Some(linkedin::post_url(remote_id))
+    }
+
+    fn quotes(&self) -> bool {
+        true
+    }
+
+    /// LinkedIn documents no reshare that also carries media.
+    fn quotes_media(&self) -> bool {
+        false
+    }
+
+    fn quotes_bare(&self) -> bool {
+        true
+    }
+
+    async fn publish_quote(
+        &self,
+        account: &SocialAccount,
+        secret: &str,
+        body: &str,
+        _: &[Attachment],
+        original: &Remote,
+    ) -> Result<(Remote, bool), PublishError> {
+        if account
+            .token_expires_at
+            .is_some_and(|t| t <= laravel::time::Timestamp::now())
+        {
+            return Err(PublishError::Reconnect);
+        }
+        let author = linkedin::actor(&account.external_id, &account.meta);
+        let (id, quoted) = self.reshare(&author, secret, body, &original.id).await?;
+        let made = Remote {
+            id,
+            cid: String::new(),
+            url: None,
+        };
+        Ok((made, quoted))
     }
 
     async fn comment(
@@ -1310,6 +1368,13 @@ impl Publisher for Facebook {
 
     fn url(&self, _: &SocialAccount, remote_id: &str) -> Option<String> {
         Some(format!("https://www.facebook.com/{remote_id}"))
+    }
+
+    fn link_to(&self, account: &SocialAccount, original: &Remote) -> Option<String> {
+        original
+            .url
+            .clone()
+            .or_else(|| self.url(account, &original.id))
     }
 
     async fn comment(
@@ -3740,7 +3805,7 @@ async fn publish_claimed(
         None => HashMap::new(),
     };
     let base = base.unwrap_or_default();
-    let body = planned_body.sent(base, &codes);
+    let mut body = planned_body.sent(base, &codes);
     let limits = (post.platform.as_str(), app.media.max_bytes);
     if let Some(msg) = media_problem(stored, &media, &thread, limits) {
         return fail_target(db, id, &msg).await;
@@ -3819,7 +3884,8 @@ async fn publish_claimed(
         })
     });
     // The mentioned post, on this account: quoted beside the post's own words or media,
-    // reposted when there are none, else left out. Not for a thread resumed after its root.
+    // reposted when there are none, linked where the network has no share, else left out.
+    // Not for a thread resumed after its root.
     let number = socialreins_core::post::mentions(&post.body)
         .first()
         .copied();
@@ -3829,7 +3895,21 @@ async fn publish_claimed(
     };
     let bare = own_body.trim().is_empty() && media.is_empty() && thread.is_empty();
     let reposting = original.as_ref().filter(|_| bare && publisher.reposts());
-    let quoting = original.as_ref().filter(|_| !bare && publisher.quotes());
+    let quoting = original.as_ref().filter(|_| {
+        publisher.quotes()
+            && (!bare || publisher.quotes_bare())
+            && (media.is_empty() || publisher.quotes_media())
+    });
+    let linked = original
+        .as_ref()
+        .and_then(|o| publisher.link_to(&account, o));
+    // Added as it is, after the links were tagged and shortened: it is the post's own address.
+    if let Some(link) = &linked {
+        body = match body.is_empty() {
+            true => link.clone(),
+            false => format!("{body}\n\n{link}"),
+        };
+    }
     // Where a second repost makes nothing (X, Mastodon), it would still be billed and shown as
     // published, and one take down would undo both.
     if let Some(original) = reposting.filter(|_| publisher.repost_once()) {
@@ -3842,8 +3922,10 @@ async fn publish_claimed(
             return fail_target(db, id, &msg).await;
         }
     }
-    if let Some(number) = number.filter(|_| bare && reposting.is_none() && resumed.is_none()) {
+    let shares = reposting.is_some() || quoting.is_some() || linked.is_some();
+    if let Some(number) = number.filter(|_| bare && !shares && resumed.is_none()) {
         let why = match original {
+            Some(_) if account.provider == "telegram" => "this channel has no public link".into(),
             Some(_) => format!("{} cannot repost it", publisher.name()),
             None => "it is not published on this account".into(),
         };

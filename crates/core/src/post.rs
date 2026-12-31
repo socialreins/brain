@@ -452,6 +452,10 @@ pub fn validate(platform: &str, body: &str, media: &[String]) -> Result<(), Inva
     first(check(platform, body, media), |p| p.invalid)
 }
 
+/// What a mention keeps free on Facebook and Telegram, where publishing adds the mentioned
+/// post's link after the text: a blank line and the longest such address.
+pub const MENTION_LINK_ROOM: usize = 70;
+
 /// A `{{post:<number>}}` token, a mention of one of the team's own posts: its byte range in
 /// `body` and the number. Publishing removes it on every network, so it takes no room in a length.
 fn mention_at(body: &str, from: usize) -> Option<(std::ops::Range<usize>, i64)> {
@@ -616,8 +620,22 @@ pub fn check(platform: &str, body: &str, media: &[String]) -> Vec<Problem> {
     if platform == "youtube" && body.contains(['<', '>']) {
         found.push(Problem::new(Invalid::InvalidText));
     }
-    if let Some((actual, max, unit)) = lengths.into_iter().find(|(n, max, _)| n > max) {
-        let detail = format!("The text is {actual} {unit}; the limit is {max}.");
+    // Where publishing adds the mentioned post's link after the text, it needs its room.
+    let added = match platform {
+        "facebook" | "telegram" if mentioned && !body.is_empty() => MENTION_LINK_ROOM,
+        _ => 0,
+    };
+    if let Some((actual, max, unit)) = lengths
+        .into_iter()
+        .map(|(n, max, unit)| (n + added, max, unit))
+        .find(|(n, max, _)| n > max)
+    {
+        let detail = match added {
+            0 => format!("The text is {actual} {unit}; the limit is {max}."),
+            _ => format!(
+                "The text and the mentioned post's link are {actual} {unit}; the limit is {max}."
+            ),
+        };
         found.push(Problem::over(
             Invalid::TooLong,
             max as u64,
@@ -1345,6 +1363,24 @@ mod tests {
 
     fn strs(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_link_added_for_a_mention_counts() {
+        for (platform, max) in [
+            ("telegram", TELEGRAM_MAX_CHARS),
+            ("facebook", FACEBOOK_MAX_CHARS),
+        ] {
+            let room = "a".repeat(max - MENTION_LINK_ROOM);
+            let fits = format!("{room} {{{{post:1}}}}");
+            assert_eq!(validate(platform, &fits, &[]), Ok(()), "{platform}");
+            let over = format!("{room}a {{{{post:1}}}}");
+            assert_eq!(validate(platform, &over, &[]), Err(Invalid::TooLong));
+            // Without a mention the whole limit is the text's.
+            assert_eq!(validate(platform, &"a".repeat(max), &[]), Ok(()));
+        }
+        let long = format!("{} {{{{post:1}}}}", "a".repeat(LINKEDIN_MAX_CHARS));
+        assert_eq!(validate("linkedin", &long, &[]), Ok(()));
     }
 
     #[test]
