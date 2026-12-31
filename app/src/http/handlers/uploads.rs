@@ -148,7 +148,8 @@ pub async fn release_pending(app: &AppState, id: Uuid) {
     request_body(content = Vec<u8>, content_type = "application/octet-stream"),
     responses((status = 201, body = Upload), (status = 401, body = Error),
         (status = 402, body = Error), (status = 403, body = Error), (status = 409, body = Error),
-        (status = 413, body = Error), (status = 422, body = Error), (status = 429, body = Error)))]
+        (status = 413, body = Error), (status = 422, body = Error), (status = 429, body = Error),
+        (status = 503, body = Error)))]
 pub async fn create(State(app): State<AppState>, a: Actor, body: Body) -> Response {
     // It may need minutes this process no longer has.
     if let Some(res) = crate::http::reply::restarting() {

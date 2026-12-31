@@ -2767,7 +2767,7 @@ fn publish_in_background(app: &AppState, ids: Vec<Uuid>) {
     params(("id" = String, Path, description = ID_PARAM), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 202, body = PostRetry), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
-        (status = 429, body = Error)))]
+        (status = 429, body = Error), (status = 503, body = Error)))]
 pub async fn retry_post(State(app): State<AppState>, a: Actor, PostId(id): PostId) -> Response {
     if !app.limiters.post.hit(&app.db, a.key()).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
@@ -2858,7 +2858,7 @@ pub async fn retry_cover(State(app): State<AppState>, a: Actor, PostId(id): Post
     params(("group_id" = Uuid, Path), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 202, body = GroupRetry), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
-        (status = 429, body = Error)))]
+        (status = 429, body = Error), (status = 503, body = Error)))]
 pub async fn retry_group(
     State(app): State<AppState>,
     a: Actor,
