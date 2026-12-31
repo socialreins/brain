@@ -2568,9 +2568,9 @@ async fn publish_post_in_scope(app: &AppState, id: Uuid) -> Result<(), DbErr> {
 }
 
 /// Whether a post's targets hold files in memory while they wait for the platform (`load`,
-/// `load_cover`): an image, a GIF or a PDF brain uploads itself, or a cover set after the
-/// publish. Such a post keeps its team's place until it ends, so a team's waiting posts never
-/// fill the memory. A video is read a piece at a time and is not kept.
+/// `load_cover`): an image or a GIF brain uploads itself, or a cover set after the publish.
+/// Such a post keeps its team's place until it ends, so a team's waiting posts never fill the
+/// memory. A video is read a piece at a time and is not kept. A PDF is too, but still counts.
 fn keeps_files(to: &dyn Publisher, cover: bool, stored: &Media) -> bool {
     let video = |s: &Stored| s.content_type.starts_with("video/");
     (cover && !to.cover_in_publish())

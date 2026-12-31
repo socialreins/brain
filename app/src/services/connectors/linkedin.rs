@@ -1150,7 +1150,7 @@ mod tests {
                     [("x-restli-id", "urn:li:share:1")]
                 }),
             );
-        tokio::spawn(async move { axum::serve(listener, app).await });
+        crate::http::task::spawn(async move { axum::serve(listener, app).await });
         let mut linkedin = super::LinkedIn::new(None).unwrap();
         linkedin.api_url = base;
 
