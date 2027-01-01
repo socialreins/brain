@@ -21732,6 +21732,14 @@ mod teams {
                     // The web app has both.
                     assert_eq!(list(&s, &cookie).await.len(), 1);
                     assert_eq!(get_post(&s, &cookie, id).await["status"], "published");
+                    let web = req(&s, Method::GET, "/v1/analytics", &cookie).await;
+                    web.assert_status_ok();
+                    assert_eq!(web.json::<Value>()["totals"]["posts"], 1);
+
+                    // Nor is it counted in a token's analytics.
+                    let numbers = read(&s, &secret, "/v1/analytics").await;
+                    assert_eq!(numbers["totals"]["posts"], 0, "{numbers}");
+                    assert!(!numbers.to_string().contains("youtube"), "{numbers}");
 
                     assert_eq!(read(&s, &secret, "/v1/connections").await, json!([]));
                     let sets = read(&s, &secret, "/v1/social-sets").await;
