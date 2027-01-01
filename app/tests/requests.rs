@@ -54754,14 +54754,15 @@ mod teams {
                     let ro = json!({"name": "ro", "read_only": true});
                     let ro = secret(make_token(&s, &cookie, ro).await);
                     let res = bearer(&s, Method::GET, "/v1/analytics", &ro).await;
-                    // Every post counts for a token; YouTube's numbers do not.
-                    assert_eq!(res.json::<Value>()["totals"], sums(4, 5, 1, 2, 0));
+                    // A token counts no YouTube post (Developer Policies III.I.15).
+                    assert_eq!(res.json::<Value>()["totals"], sums(3, 5, 1, 2, 0));
                     let cm = json!({"name": "cm", "social_set_id": clients});
                     let cm = secret(make_token(&s, &cookie, cm).await);
                     for query in [String::new(), of(&set)] {
                         let path = format!("/v1/analytics{query}");
                         let res = bearer(&s, Method::GET, &path, &cm).await;
-                        assert_eq!(res.json::<Value>()["totals"], sums(1, 0, 0, 0, 0));
+                        // Its set holds the YouTube post alone.
+                        assert_eq!(res.json::<Value>()["totals"], sums(0, 0, 0, 0, 0));
                     }
 
                     let (err, v) = call(
