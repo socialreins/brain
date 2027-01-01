@@ -1594,6 +1594,21 @@ fn network_slot(slots: &NetworkSlots, platform: &str) -> Arc<Semaphore> {
         .clone()
 }
 
+type RepostKey = (Uuid, String);
+type RepostLock = Arc<tokio::sync::Mutex<()>>;
+/// One lock per (account, original), held from the "already reposted" check until the repost is
+/// stored. shortcut: this process only and never pruned; a claim row in the database if posts
+/// ever publish from more than one replica.
+static REPOSTING: LazyLock<std::sync::Mutex<HashMap<RepostKey, RepostLock>>> =
+    LazyLock::new(Default::default);
+
+fn repost_lock(account: Uuid, original: &str) -> RepostLock {
+    let mut map = REPOSTING.lock().unwrap_or_else(|e| e.into_inner());
+    map.entry((account, original.to_owned()))
+        .or_default()
+        .clone()
+}
+
 /// What a post fails with when its set is deleted before it goes out.
 pub const SET_DELETED: &str =
     "Not posted: its account set was deleted before it was due. Restoring the set does not \
@@ -3912,7 +3927,19 @@ async fn publish_claimed(
     }
     // Where a second repost makes nothing (X, Mastodon), it would still be billed and shown as
     // published, and one take down would undo both.
+    let mut _reposting = None;
     if let Some(original) = reposting.filter(|_| publisher.repost_once()) {
+        // Reposts due together would both pass the check. The wait is bounded, so a holder that
+        // waits for a publishing slot cannot stall the ones waiting for it.
+        let lock = repost_lock(account.id, &original.id).lock_owned();
+        let Ok(guard) = tokio::time::timeout(Duration::from_secs(60), lock).await else {
+            let msg = unsent(
+                "Another repost of the same post is still going out.".into(),
+                true,
+            );
+            return fail_target(db, id, &msg).await;
+        };
+        _reposting = Some(guard);
         if reposted(db, &account, original).await? {
             let msg = format!(
                 "Nothing was posted: this account has already reposted post #{}. \
