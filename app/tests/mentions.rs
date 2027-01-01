@@ -125,6 +125,8 @@ async fn handler(State(m): State<Arc<Mock>>, method: Method, uri: Uri, body: Byt
                 .into_response()
         }
         ("POST", ["api", "v1", "statuses", id, "reblog"]) => {
+            // Slow enough that a second repost due in the same round runs beside this one.
+            tokio::time::sleep(Wait::from_millis(300)).await;
             let n = 100 + m.next();
             Json(json!({"id": n.to_string(), "reblog": {"id": id}})).into_response()
         }
@@ -741,6 +743,32 @@ async fn an_account_reposts_a_post_once_while_that_repost_is_up() {
         let anew = e.publish(platform, &mention(&first)).await;
         assert_eq!(published(&anew)["share"], "repost");
     }
+}
+
+#[tokio::test]
+#[serial]
+async fn two_reposts_due_together_repost_once_and_one_says_so() {
+    let e = env().await;
+    let first = e.publish("mastodon", "the original").await;
+    let id = published(&first)["remote_id"].as_str().unwrap().to_owned();
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let res = e.save("mastodon", &mention(&first)).await;
+        assert_eq!(res.status_code(), 201, "{}", res.text());
+        ids.push(res.json::<Value>()["id"].as_str().unwrap().to_owned());
+    }
+    e.mock.clear();
+    publish::tick(&e.state).await.unwrap();
+
+    let (a, b) = (e.post(&ids[0]).await, e.post(&ids[1]).await);
+    let mut states = [a["status"].clone(), b["status"].clone()];
+    states.sort_by_key(Value::to_string);
+    assert_eq!(states, [json!("failed"), json!("published")], "{a} {b}");
+    let path = format!("/api/v1/statuses/{id}/reblog");
+    assert_eq!(e.mock.seen("POST", &path).len(), 1);
+    let lost = if a["status"] == "failed" { a } else { b };
+    let error = lost["targets"][0]["error"].as_str().unwrap_or_default();
+    assert!(error.contains("already reposted"), "{lost}");
 }
 
 #[tokio::test]
