@@ -55661,6 +55661,71 @@ mod teams {
                         .await
                 }
 
+                /// A task made from a YouTube comment carries its words, and one linked to a
+                /// YouTube post points at it: neither is shown to a token (Developer Policies
+                /// III.I.15).
+                #[tokio::test]
+                #[serial]
+                async fn an_api_token_sees_no_task_that_comes_from_youtube() {
+                    let (s, db) = on_mock(600).await;
+                    let (cookie, team, code) = owner(&s, &db).await;
+                    let res = req(&s, Method::POST, "/v1/api-tokens", &cookie)
+                        .add_header("x-team", code.clone())
+                        .json(&json!({"name": "assistant"}))
+                        .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let secret = res.json::<Value>()["secret"].as_str().unwrap().to_owned();
+                    let by_token = |method: Method, path: String| {
+                        s.method(method, &path)
+                            .add_header("authorization", format!("Bearer {secret}"))
+                    };
+                    let (account, item) = (uuid::Uuid::now_v7(), uuid::Uuid::now_v7());
+                    exec(
+                        &db,
+                        &format!(
+                            "INSERT INTO social_accounts (id, team_id, provider, external_id, \
+                             access_token) VALUES ('{account}', '{team}', 'youtube', 'UC1', decode('00', 'hex')); \
+                             INSERT INTO inbox_items (id, team_id, social_account_id, platform, \
+                             kind, remote_id, author_id, text, received_at) VALUES ('{item}', \
+                             '{team}', '{account}', 'youtube', 'comment', 'r1', 'a', 'hi', now())"
+                        ),
+                    )
+                    .await;
+                    let res = make(
+                        &s,
+                        &cookie,
+                        &code,
+                        json!({"title": "Ann: where is part two?", "inbox_item_id": item}),
+                    )
+                    .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let theirs = res.json::<Value>()["id"].as_str().unwrap().to_owned();
+                    make(&s, &cookie, &code, json!({"title": "Buy milk"}))
+                        .await
+                        .assert_status(axum::http::StatusCode::CREATED);
+
+                    assert_eq!(listed(&s, &cookie, &code, "").await.len(), 2);
+                    let res = by_token(Method::GET, "/v1/tasks".into()).await;
+                    res.assert_status_ok();
+                    let items = res.json::<Value>()["items"].clone();
+                    assert_eq!(items.as_array().unwrap().len(), 1, "{items}");
+                    assert_eq!(items[0]["title"], "Buy milk");
+                    let res = by_token(Method::GET, "/v1/tasks/counts".into()).await;
+                    res.assert_status_ok();
+                    assert_eq!(res.json::<Value>()["open"], 1);
+                    let path = format!("/v1/tasks/{theirs}");
+                    let res = by_token(Method::PATCH, path.clone())
+                        .json(&json!({"status": "done"}))
+                        .await;
+                    assert_eq!(res.status_code(), 404, "{}", res.text());
+                    let res = by_token(Method::DELETE, path).await;
+                    assert_eq!(res.status_code(), 404, "{}", res.text());
+                    let res = by_token(Method::POST, "/v1/tasks".into())
+                        .json(&json!({"title": "t", "inbox_item_id": item}))
+                        .await;
+                    assert_eq!(res.status_code(), 404, "{}", res.text());
+                }
+
                 #[tokio::test]
                 #[serial]
                 async fn a_task_is_trimmed_and_its_limits_are_checked() {

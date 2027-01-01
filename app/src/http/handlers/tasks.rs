@@ -65,6 +65,22 @@ fn may_delete(a: &Actor, t: &TaskRow) -> bool {
     a.token.is_some() || a.role != Role::Member || t.created_by == a.user_id
 }
 
+/// SQL that leaves out, for a token, the tasks that come from YouTube: a comment's words are in
+/// the task, and neither it nor a YouTube post is passed on through our API (III.I.15).
+const NOT_YOUTUBE: &str = "NOT EXISTS (SELECT 1 FROM inbox_items i \
+    WHERE i.id = tasks.inbox_item_id AND i.platform = 'youtube') \
+    AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.id = tasks.post_id AND p.platform = 'youtube')";
+
+/// Whether the task is one the caller has: a token has none that comes from YouTube.
+async fn shown(app: &AppState, a: &Actor, id: Uuid) -> Result<bool, crate::database::DbErr> {
+    if a.sees_youtube() {
+        return Ok(true);
+    }
+    let sql = format!("SELECT 1 FROM tasks WHERE id = $1 AND {NOT_YOUTUBE}");
+    let stmt = Statement::from_sql_and_values(DbBackend::Postgres, sql, [id.into()]);
+    Ok(app.db.query_one_raw(stmt).await?.is_some())
+}
+
 /// The start of `day` in `tz`, as an instant.
 fn day_start(day: NaiveDate, tz: Tz) -> DateTime<Utc> {
     let local = day.and_hms_opt(0, 0, 0).expect("midnight is a time");
@@ -87,6 +103,7 @@ fn counts_sql(
     from: DateTime<Utc>,
     to: DateTime<Utc>,
     mine: Option<Uuid>,
+    web: bool,
 ) -> Statement {
     let sql = "SELECT \
         COUNT(*) FILTER (WHERE status = 'open') AS open, \
@@ -95,6 +112,11 @@ fn counts_sql(
         COUNT(*) FILTER (WHERE status = 'open' AND due_at >= $3 AND due_at < $4) AS due_today, \
         COUNT(*) FILTER (WHERE status = 'open' AND assignee_id = $5) AS mine_open \
         FROM tasks WHERE team_id = $1";
+    let sql = if web {
+        sql.to_owned()
+    } else {
+        format!("{sql} AND {NOT_YOUTUBE}")
+    };
     Statement::from_sql_and_values(
         DbBackend::Postgres,
         sql,
@@ -110,10 +132,11 @@ async fn counts_of(
     from: DateTime<Utc>,
     to: DateTime<Utc>,
     mine: Option<Uuid>,
+    web: bool,
 ) -> Result<TaskCounts, crate::database::DbErr> {
     let Some(row) = app
         .db
-        .query_one_raw(counts_sql(team, now, from, to, mine))
+        .query_one_raw(counts_sql(team, now, from, to, mine, web))
         .await?
     else {
         return Err(crate::database::DbErr::RecordNotFound(
@@ -157,7 +180,8 @@ pub async fn counts(
     let today = now.with_timezone(&tz).date_naive();
     let from = day_start(today, tz);
     let to = day_start(today.succ_opt().unwrap_or(today), tz);
-    match counts_of(&app, a.team.id, now, from, to, a.user_id).await {
+    let web = a.sees_youtube();
+    match counts_of(&app, a.team.id, now, from, to, a.user_id, web).await {
         Ok(counts) => Json(counts).into_response(),
         Err(e) => internal(e, "task counts"),
     }
@@ -212,6 +236,14 @@ pub async fn index(a: Actor, q: Result<Query<TaskQuery>, QueryRejection>) -> Res
     };
 
     let mut sel = TaskRow::query().filter(TaskRow::team_id.eq(a.team.id));
+    if !a.sees_youtube() {
+        sel = sel.filter(db::raw!(
+            "NOT EXISTS (SELECT 1 FROM inbox_items i \
+            WHERE i.id = tasks.inbox_item_id AND i.platform = 'youtube') \
+            AND NOT EXISTS (SELECT 1 FROM posts p \
+            WHERE p.id = tasks.post_id AND p.platform = 'youtube')"
+        ));
+    }
     if status != "all" {
         sel = sel.filter(TaskRow::status.eq(status));
     }
@@ -306,15 +338,15 @@ pub async fn create(a: Actor, Body(input): Body<TaskInput>) -> Response {
     }
     if let Some(item) = input.inbox_item_id {
         match InboxItem::of_team(a.team.id, item).await.map_err(db_err) {
-            Ok(Some(_)) => {}
-            Ok(None) => return not_found(),
+            Ok(Some(i)) if a.sees_youtube() || i.platform != "youtube" => {}
+            Ok(_) => return not_found(),
             Err(e) => return internal(e, "task item"),
         }
     }
     if let Some(post) = input.post_id {
         match Post::of_team(a.team.id, post).await.map_err(db_err) {
-            Ok(Some(_)) => {}
-            Ok(None) => return not_found(),
+            Ok(Some(p)) if a.sees_youtube() || p.platform != "youtube" => {}
+            Ok(_) => return not_found(),
             Err(e) => return internal(e, "task post"),
         }
     }
@@ -371,7 +403,12 @@ async fn member(team: Uuid, user: Uuid) -> bool {
     responses((status = 200, body = Task), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error),
         (status = 422, body = Error)))]
-pub async fn update(a: Actor, Path(id): Path<Uuid>, Body(input): Body<TaskChange>) -> Response {
+pub async fn update(
+    State(app): State<AppState>,
+    a: Actor,
+    Path(id): Path<Uuid>,
+    Body(input): Body<TaskChange>,
+) -> Response {
     if let Some(res) = refuses_set_token(&a) {
         return res;
     }
@@ -384,6 +421,11 @@ pub async fn update(a: Actor, Path(id): Path<Uuid>, Body(input): Body<TaskChange
         Ok(None) => return not_found(),
         Err(e) => return internal(db_err(e), "task read"),
     };
+    match shown(&app, &a, id).await {
+        Ok(true) => {}
+        Ok(false) => return not_found(),
+        Err(e) => return internal(e, "task read"),
+    }
     let now = laravel::now();
     let (was_assignee, was_status) = (found.assignee_id, found.status.clone());
     let mut found = found;
@@ -447,7 +489,7 @@ pub async fn update(a: Actor, Path(id): Path<Uuid>, Body(input): Body<TaskChange
         ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 204), (status = 401, body = Error), (status = 403, body = Error),
         (status = 404, body = Error)))]
-pub async fn destroy(a: Actor, Path(id): Path<Uuid>) -> Response {
+pub async fn destroy(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>) -> Response {
     if let Some(res) = refuses_set_token(&a) {
         return res;
     }
@@ -460,6 +502,11 @@ pub async fn destroy(a: Actor, Path(id): Path<Uuid>) -> Response {
         Ok(None) => return not_found(),
         Err(e) => return internal(db_err(e), "task read"),
     };
+    match shown(&app, &a, id).await {
+        Ok(true) => {}
+        Ok(false) => return not_found(),
+        Err(e) => return internal(e, "task read"),
+    }
     if !may_delete(&a, &found) {
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
