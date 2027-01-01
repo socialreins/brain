@@ -534,7 +534,7 @@ mod tests {
     fn the_counts_are_one_statement() {
         let now = Utc::now();
         let id = Uuid::now_v7();
-        let stmt = counts_sql(id, now, now, now, Some(id));
+        let stmt = counts_sql(id, now, now, now, Some(id), true);
         let sql = stmt.sql.as_str();
         assert_eq!(sql.matches("SELECT").count(), 1);
         assert!(!sql.contains(';'));
