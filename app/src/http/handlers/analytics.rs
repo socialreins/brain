@@ -84,7 +84,8 @@ pub async fn show(
 /// The caller's published posts of the range, each with the numbers of its targets together
 /// and the clicks on its short links (null for a post with none).
 /// `$4` is a set token's set, `$5` the set asked for and `$6` a label; each may be null.
-/// `$7` is false for a token, which gets no LinkedIn numbers (`metrics::supported_for`).
+/// `$7` is false for a token, which gets no LinkedIn numbers (`metrics::supported_for`) and no
+/// YouTube post at all (Developer Policies III.I.15).
 const SCOPED: &str = "WITH scoped AS (SELECT p.id, p.platform, p.published_at, \
     COALESCE(sum(m.likes), 0)::bigint AS likes, COALESCE(sum(m.comments), 0)::bigint AS comments, \
     COALESCE(sum(m.shares), 0)::bigint AS shares, COALESCE(sum(m.views), 0)::bigint AS views, \
@@ -94,7 +95,7 @@ const SCOPED: &str = "WITH scoped AS (SELECT p.id, p.platform, p.published_at, \
     FROM posts p LEFT JOIN post_metrics m ON m.post_id = p.id \
       AND ($7 OR p.platform NOT IN ('linkedin', 'youtube')) \
     WHERE p.team_id = $1 AND p.status = 'published' AND p.published_at >= $2 \
-      AND p.published_at < $3 \
+      AND p.published_at < $3 AND ($7 OR p.platform <> 'youtube') \
       AND p.social_set_id IN (SELECT id FROM social_sets WHERE deleted_at IS NULL) \
       AND ($4::uuid IS NULL OR p.social_set_id = $4) \
       AND ($5::uuid IS NULL OR p.social_set_id = $5) \
