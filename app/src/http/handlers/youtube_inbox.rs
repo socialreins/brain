@@ -74,7 +74,7 @@ async fn account_of(team: Uuid, id: Uuid) -> Result<Option<SocialAccount>, crate
 /// The YouTube inbox settings of a channel: off, every 30 minutes and 300 units a day until set.
 /// Any member.
 #[utoipa::path(get, path = "/connections/{id}/youtube-inbox", tag = "inbox",
-    security(("session" = []), ("api_token" = [])), params(("id" = Uuid, Path)),
+    security(("session" = [])), params(("id" = Uuid, Path)),
     responses((status = 200, body = YouTubeInbox), (status = 401, body = Error),
         (status = 404, body = Error)))]
 pub async fn show(State(app): State<AppState>, t: InTeam, Path(id): Path<Uuid>) -> Response {
@@ -99,7 +99,7 @@ pub async fn show(State(app): State<AppState>, t: InTeam, Path(id): Path<Uuid>) 
 /// permission, `422` `invalid_poll` (10 to 1440 minutes) or `invalid_budget` (20 to 2000 units).
 #[utoipa::path(put, path = "/connections/{id}/youtube-inbox", tag = "inbox",
     request_body = YouTubeInboxInput,
-    security(("session" = []), ("api_token" = [])), params(("id" = Uuid, Path)),
+    security(("session" = [])), params(("id" = Uuid, Path)),
     responses((status = 200, body = YouTubeInbox), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
         (status = 422, body = Error)))]
@@ -150,7 +150,7 @@ pub async fn update(
 /// Starts reading again after a pause (`errors`, or a `budget` or `quota` pause before the day
 /// turns). Owners and admins. It reads at the next minute and never past the day's budget.
 #[utoipa::path(post, path = "/connections/{id}/youtube-inbox/resume", tag = "inbox",
-    security(("session" = []), ("api_token" = [])), params(("id" = Uuid, Path)),
+    security(("session" = [])), params(("id" = Uuid, Path)),
     responses((status = 200, body = YouTubeInbox), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error)))]
 pub async fn resume(

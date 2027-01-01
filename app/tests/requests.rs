@@ -21710,70 +21710,157 @@ mod teams {
 
                 fn refused(res: &axum_test::TestResponse) {
                     assert_eq!(res.status_code(), 403, "{}", res.text());
-                    res.assert_json(&json!({"error": "youtube_needs_person"}));
+                    res.assert_json(&json!({"error": "youtube_web_only"}));
+                }
+
+                async fn read(s: &TestServer, secret: &str, path: &str) -> Value {
+                    let res = by_token(s, Method::GET, path, secret).await;
+                    res.assert_status_ok();
+                    res.json()
+                }
+
+                /// Developer Policies III.I.15: nothing of YouTube is passed on through our API
+                /// or agent connector.
+                #[tokio::test]
+                #[serial]
+                async fn an_api_token_sees_no_youtube_channel_or_post() {
+                    let (s, db, state, base, cookie, _, set) = team().await;
+                    let secret = api_token(&s, &cookie).await;
+                    let live =
+                        publish_clip(&s, (&db, &state, &base), (&cookie, &set), "Live").await;
+                    let (id, number) = (live["id"].as_str().unwrap(), &live["number"]);
+                    // The web app has both.
+                    assert_eq!(list(&s, &cookie).await.len(), 1);
+                    assert_eq!(get_post(&s, &cookie, id).await["status"], "published");
+
+                    assert_eq!(read(&s, &secret, "/v1/connections").await, json!([]));
+                    let sets = read(&s, &secret, "/v1/social-sets").await;
+                    assert_eq!(sets[0]["account_count"], 0, "{sets}");
+                    assert_eq!(sets[0]["account_ids"], json!([]), "{sets}");
+                    let posts = read(&s, &secret, "/v1/posts").await;
+                    assert!(!posts.to_string().contains("youtube"), "{posts}");
+                    assert!(!posts.to_string().contains(id), "{posts}");
+                    let res = by_token(&s, Method::GET, &format!("/v1/posts/{id}"), &secret).await;
+                    assert_eq!(res.status_code(), 404, "{}", res.text());
+                    for (method, path) in [
+                        (Method::DELETE, format!("/v1/posts/{id}")),
+                        (Method::POST, format!("/v1/posts/{id}/retry")),
+                        (Method::POST, format!("/v1/posts/{id}/cover/retry")),
+                        (Method::POST, format!("/v1/posts/{id}/metrics/refresh")),
+                        (Method::POST, format!("/v1/posts/{id}/publish")),
+                    ] {
+                        let res = by_token(&s, method, &path, &secret).await;
+                        assert_eq!(res.status_code(), 404, "{path}: {}", res.text());
+                    }
+                    let res = by_token(&s, Method::POST, "/v1/posts", &secret)
+                        .json(&input(&set, &format!("{{{{post:{number}}}}} again"), None))
+                        .await;
+                    assert_eq!(res.status_code(), 422, "{}", res.text());
+                    assert_eq!(res.json::<Value>()["error"], "mention_unknown");
                 }
 
                 #[tokio::test]
                 #[serial]
-                async fn an_assistants_youtube_post_waits_for_a_person() {
-                    let (s, db, state, base, cookie, _, set) = team().await;
+                async fn an_api_token_makes_no_youtube_post() {
+                    let (s, _, _, _, cookie, _, set) = team().await;
                     let secret = api_token(&s, &cookie).await;
-                    let res = by_token(&s, Method::POST, "/v1/posts", &secret)
-                        .json(&youtube_post(&set, "From an assistant"))
-                        .await;
-                    assert_eq!(res.status_code(), 201, "{}", res.text());
-                    assert_eq!(res.json::<Value>()["approval"], "pending");
-                    // Its own page, under the team's code and not whichever team is active.
-                    let code = current(&s, &cookie).await["code"]
-                        .as_str()
-                        .unwrap()
-                        .to_owned();
-                    let post = res.json::<Value>();
-                    let page = format!("/t/{code}/posts/{}", post["number"]);
-                    assert!(post["url"].as_str().unwrap().ends_with(&page), "{post}");
-                    let id = id_of(&res);
-                    set_media(&db, &base, &id, &["/clip.mp4"]).await;
-                    // The team does not require approval, and it is still held.
-                    publish::tick(&state).await.unwrap();
-                    assert_eq!(get_post(&s, &cookie, &id).await["status"], "scheduled");
-                    for verb in ["approve", "publish"] {
-                        let path = format!("/v1/posts/{id}/{verb}");
-                        refused(&by_token(&s, Method::POST, &path, &secret).await);
-                    }
-                    let repeat = format!("/v1/posts/{id}/repeat");
                     refused(
-                        &by_token(&s, Method::PUT, &repeat, &secret)
-                            .json(&json!({"every": "day", "interval": 1}))
+                        &by_token(&s, Method::POST, "/v1/posts", &secret)
+                            .json(&youtube_post(&set, "From an assistant"))
                             .await,
                     );
-                    let res = req(
-                        &s,
-                        Method::POST,
-                        &format!("/v1/posts/{id}/approve"),
-                        &cookie,
-                    )
-                    .await;
-                    res.assert_status_ok();
-                    publish::tick(&state).await.unwrap();
-                    assert_eq!(get_post(&s, &cookie, &id).await["status"], "published");
+                    let mine = id_of(&create(&s, &cookie, input(&set, "Draft", None)).await);
+                    refused(
+                        &by_token(&s, Method::PUT, &format!("/v1/posts/{mine}"), &secret)
+                            .json(&youtube_post(&set, "Changed"))
+                            .await,
+                    );
+                    let group = json!({"social_set_id": set, "body": "Both",
+                        "platforms": ["bluesky", "youtube"]});
+                    refused(
+                        &by_token(&s, Method::POST, "/v1/post-groups", &secret)
+                            .json(&group)
+                            .await,
+                    );
+                    // Every platform of the set, for a token, leaves YouTube out: here there
+                    // is nothing else.
+                    let res = by_token(&s, Method::POST, "/v1/post-groups", &secret)
+                        .json(&json!({"social_set_id": set, "body": "All"}))
+                        .await;
+                    assert_eq!(res.status_code(), 422, "{}", res.text());
+                    res.assert_json(&json!({"error": "no_accounts"}));
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn an_api_token_reads_no_youtube_through_lists_or_review_links() {
+                    let (s, db, state, base, cookie, _, set) = team().await;
+                    let secret = api_token(&s, &cookie).await;
+                    let live =
+                        publish_clip(&s, (&db, &state, &base), (&cookie, &set), "Live").await;
+                    let live = live["id"].as_str().unwrap();
+                    let res = req(&s, Method::POST, "/v1/lists", &cookie)
+                        .json(&json!({"name": "Videos"}))
+                        .await;
+                    assert_eq!(res.status_code(), 201, "{}", res.text());
+                    let list_id = res.json::<Value>()["id"].as_str().unwrap().to_owned();
+                    let add = format!("/v1/lists/{list_id}/posts");
+                    req(&s, Method::POST, &add, &cookie)
+                        .json(&json!({"post_id": live}))
+                        .await
+                        .assert_status_ok();
+                    let detail = read(&s, &secret, &format!("/v1/lists/{list_id}")).await;
+                    assert_eq!(detail["items"], json!([]), "{detail}");
+                    assert!(!detail.to_string().contains("youtube"), "{detail}");
+
+                    let mut draft = youtube_post(&set, "Not yet");
+                    draft["scheduled_at"] = Value::Null;
+                    let draft = id_of(&create(&s, &cookie, draft).await);
+                    let res = by_token(&s, Method::POST, "/v1/review-links", &secret)
+                        .json(&json!({"name": "Client", "post_ids": [draft]}))
+                        .await;
+                    assert_eq!(res.status_code(), 422, "{}", res.text());
+                }
+
+                /// A webhook hands events to another program, so YouTube's posts make none.
+                #[tokio::test]
+                #[serial]
+                async fn a_youtube_post_tells_no_webhook() {
+                    let (s, db, state, base, cookie, team_id, set) = team().await;
+                    db.execute_unprepared(&format!(
+                        "INSERT INTO team_webhooks (team_id, url, secret) \
+                         VALUES ('{team_id}', 'https://hooks.example/x', 'whsec_x')"
+                    ))
+                    .await
+                    .unwrap();
+                    let live =
+                        publish_clip(&s, (&db, &state, &base), (&cookie, &set), "Live").await;
+                    assert_eq!(live["status"], "published");
+                    let row = db
+                        .query_one_raw(app::database::Statement::from_string(
+                            app::database::DbBackend::Postgres,
+                            "SELECT count(*) AS n FROM webhook_deliveries",
+                        ))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(row.try_get::<i64>("", "n").unwrap(), 0);
                 }
 
                 #[tokio::test]
                 #[serial]
                 async fn a_post_scheduled_before_the_rule_is_let_go() {
                     let (s, db, state, base, cookie, team_id, set) = team().await;
-                    let secret = api_token(&s, &cookie).await;
                     let mut ids = Vec::new();
                     for body in ["Earlier", "Later"] {
-                        let res = by_token(&s, Method::POST, "/v1/posts", &secret)
-                            .json(&youtube_post(&set, body))
-                            .await;
-                        let id = id_of(&res);
+                        let id = id_of(&create(&s, &cookie, youtube_post(&set, body)).await);
                         set_media(&db, &base, &id, &["/clip.mp4"]).await;
                         ids.push(id);
                     }
+                    // Both were held for a person, as a token's posts once were.
                     db.execute_unprepared(&format!(
-                        "UPDATE posts SET created_at = '2026-12-11 00:00:00+00' WHERE id = '{}'",
+                        "UPDATE posts SET approval = 'pending', created_by = NULL WHERE team_id = '{team_id}'; \
+                         UPDATE posts SET created_at = '2026-12-11 00:00:00+00' WHERE id = '{}'",
                         ids[0]
                     ))
                     .await
@@ -21796,46 +21883,6 @@ mod teams {
                     publish::tick(&state).await.unwrap();
                     assert_eq!(get_post(&s, &cookie, &ids[0]).await["status"], "published");
                     assert_eq!(get_post(&s, &cookie, &ids[1]).await["status"], "scheduled");
-                }
-
-                #[tokio::test]
-                #[serial]
-                async fn an_assistant_cannot_act_on_youtube_by_itself() {
-                    let (s, db, state, base, cookie, _, set) = team().await;
-                    let secret = api_token(&s, &cookie).await;
-                    // A person's post goes out as before; an assistant's edit holds it again.
-                    let res = create(&s, &cookie, youtube_post(&set, "Mine")).await;
-                    assert_eq!(res.json::<Value>()["approval"], Value::Null);
-                    let id = id_of(&res);
-                    let res = by_token(&s, Method::PUT, &format!("/v1/posts/{id}"), &secret)
-                        .json(&youtube_post(&set, "Changed"))
-                        .await;
-                    res.assert_status_ok();
-                    assert_eq!(res.json::<Value>()["approval"], "pending");
-                    // What is live is left alone.
-                    let live =
-                        publish_clip(&s, (&db, &state, &base), (&cookie, &set), "Live").await;
-                    let live = live["id"].as_str().unwrap();
-                    refused(
-                        &by_token(&s, Method::DELETE, &format!("/v1/posts/{live}"), &secret).await,
-                    );
-                    for path in ["retry", "cover/retry", "metrics/refresh"] {
-                        let path = format!("/v1/posts/{live}/{path}");
-                        refused(&by_token(&s, Method::POST, &path, &secret).await);
-                    }
-                    assert_eq!(get_post(&s, &cookie, live).await["status"], "published");
-                    // A playlist is a write on YouTube too.
-                    let res = req(&s, Method::POST, "/v1/lists", &cookie)
-                        .json(&json!({"name": "Videos"}))
-                        .await;
-                    assert_eq!(res.status_code(), 201, "{}", res.text());
-                    let list = res.json::<Value>()["id"].as_str().unwrap().to_owned();
-                    let add = format!("/v1/lists/{list}/posts");
-                    refused(
-                        &by_token(&s, Method::POST, &add, &secret)
-                            .json(&json!({"post_id": live}))
-                            .await,
-                    );
                 }
 
                 #[tokio::test]

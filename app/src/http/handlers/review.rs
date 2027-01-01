@@ -250,13 +250,14 @@ pub async fn create(
             )));
         }
         // Only this team's drafts and scheduled posts in live sets; another team's id is missing.
+        let count = format!(
+            "SELECT count(*) AS n FROM posts p WHERE p.team_id = $1 AND p.id = ANY($2) AND \
+             p.status IN ('draft', 'scheduled') AND p.social_set_id IN \
+             (SELECT id FROM social_sets WHERE deleted_at IS NULL AND team_id = $1){}",
+            a.without_youtube("p.platform")
+        );
         let found = txn
-            .query_one_raw(stmt(
-                "SELECT count(*) AS n FROM posts p WHERE p.team_id = $1 AND p.id = ANY($2) AND \
-                 p.status IN ('draft', 'scheduled') AND p.social_set_id IN \
-                 (SELECT id FROM social_sets WHERE deleted_at IS NULL AND team_id = $1)",
-                vec![team.into(), ids.clone().into()],
-            ))
+            .query_one_raw(stmt(&count, vec![team.into(), ids.clone().into()]))
             .await?
             .map(|r| r.try_get::<i64>("", "n"))
             .transpose()?
@@ -340,7 +341,8 @@ pub async fn show(State(app): State<AppState>, a: Actor, Path(id): Path<Uuid>) -
              p.scheduled_at, d.decision, d.comment, d.created_at AS decided_at, \
              (d.seen IS NOT NULL AND d.seen = {FINGERPRINT}) AS current \
              FROM review_items i JOIN posts p ON p.id = i.post_id {LATEST} \
-             WHERE i.link_id = $1 ORDER BY p.scheduled_at NULLS LAST, p.created_at, p.id"
+             WHERE i.link_id = $1{} ORDER BY p.scheduled_at NULLS LAST, p.created_at, p.id",
+            a.without_youtube("p.platform")
         );
         let mut said = conversations(&app.db, id, true).await?;
         let mut items = Vec::new();

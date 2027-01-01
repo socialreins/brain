@@ -231,7 +231,7 @@ pub fn with_event(update: &str) -> String {
                'platform', p.platform, 'status', c.status, 'remote_url', c.remote_url, \
                'error', c.error)) \
            FROM (SELECT gen_random_uuid() AS did, * FROM changed) c \
-           JOIN posts p ON p.id = c.post_id \
+           JOIN posts p ON p.id = c.post_id AND p.platform <> 'youtube' \
            JOIN team_webhooks w ON w.team_id = p.team_id \
            ON CONFLICT (target_id, event) DO NOTHING), \
          chat AS (INSERT INTO chat_deliveries (id, channel_id, event, dedupe_key, payload) \

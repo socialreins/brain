@@ -137,6 +137,9 @@ pub async fn list_connections(app: &AppState, a: &Actor) -> Response {
         if let Some(own) = a.set_id() {
             sel = sel.filter(SocialAccount::in_set(own));
         }
+        if !a.sees_youtube() {
+            sel = sel.filter(SocialAccount::provider.ne("youtube"));
+        }
         let rows = sel
             .order_by(SocialAccount::created_at.asc())
             .order_by(SocialAccount::id.asc())

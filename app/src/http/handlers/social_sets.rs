@@ -31,7 +31,9 @@ use crate::http::resources::waitlist::Error;
 use crate::jobs::purges::RESTORE_DAYS;
 use crate::services::team_turn::team_turn;
 use crate::{
-    models::{chrono_of, db_err, timestamp_of, Membership, SocialSet as SocialSetRow},
+    models::{
+        chrono_of, db_err, timestamp_of, Membership, SocialAccount, SocialSet as SocialSetRow,
+    },
     state::AppState,
 };
 
@@ -150,7 +152,23 @@ pub async fn list_sets(app: &AppState, a: &Actor, q: ListQuery) -> Response {
         .get()
         .await
         .map_err(db_err)?;
-        sets_json(&app.db, sets).await
+        let mut sets = sets_json(&app.db, sets).await?;
+        if !a.sees_youtube() {
+            let hidden: Vec<Uuid> = SocialAccount::query()
+                .filter(SocialAccount::team_id.eq(a.team.id))
+                .filter(SocialAccount::provider.eq("youtube"))
+                .get()
+                .await
+                .map_err(db_err)?
+                .into_iter()
+                .map(|s| s.id)
+                .collect();
+            for set in &mut sets {
+                set.account_ids.retain(|id| !hidden.contains(id));
+                set.account_count = set.account_ids.len();
+            }
+        }
+        Ok::<_, DbErr>(sets)
     };
     match found.await {
         Ok(sets) => Json(sets).into_response(),
