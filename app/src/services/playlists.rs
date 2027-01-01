@@ -82,11 +82,12 @@ const VIDEOS: &str = "FROM post_list_items i \
 /// `VIDEOS`, but for the accounts the post will publish on, found as publishing finds them (the
 /// team's YouTube accounts in the post's set, narrowed to the post's `account_ids` when it names
 /// some): a post has no target until it is queued, so none can be read. Its list gets its
-/// playlist now, so the playlist is there to open before the first video goes out.
+/// playlist now, so the playlist is there to open before the first video goes out. A post that
+/// waits for approval writes nothing to YouTube, so its list's playlist waits with it.
 const SCHEDULED: &str = "FROM post_list_items i \
     JOIN post_lists l ON l.id = i.list_id AND l.deleted_at IS NULL \
     JOIN posts p ON p.id = i.post_id AND p.status IN ('scheduled', 'queued') \
-      AND p.platform = 'youtube' \
+      AND p.platform = 'youtube' AND (p.approval IS NULL OR p.approval = 'approved') \
       AND (l.social_set_id IS NULL OR l.social_set_id = p.social_set_id) \
     JOIN social_sets s ON s.id = p.social_set_id AND s.deleted_at IS NULL \
     JOIN social_account_social_set m ON m.social_set_id = p.social_set_id \
