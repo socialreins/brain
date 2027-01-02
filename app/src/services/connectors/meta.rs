@@ -920,7 +920,7 @@ impl Meta {
             Ok(made) => made,
             // Meta sometimes refuses a fresh, FINISHED container with this message (the
             // container is gone, so nothing was published). Mark it unsent so the target's
-            // one automatic retry makes a new container and publishes it.
+            // automatic retry makes a new container and publishes it.
             Err(PostError::Failed(msg)) if msg.contains("Media ID is not available") => {
                 return Err(failed(super::unsent(super::without_doubt(&msg), true)));
             }

@@ -12794,8 +12794,10 @@ mod teams {
                     let set = default_set(&db, &team_id).await.to_string();
                     let id = id_of(&create(&s, &cookie, input(&set, "BUSY", Some(&past()))).await);
                     publish::tick(&state).await.unwrap();
-                    retry_now(&db, &id).await;
-                    publish::tick(&state).await.unwrap();
+                    for _ in 0..4 {
+                        retry_now(&db, &id).await;
+                        publish::tick(&state).await.unwrap();
+                    }
                     assert_eq!(get_post(&s, &cookie, &id).await["status"], "failed");
                     let res =
                         req(&s, Method::POST, &format!("/v1/posts/{id}/retry"), &cookie).await;
@@ -13193,44 +13195,66 @@ mod teams {
 
                 #[tokio::test]
                 #[serial]
-                async fn a_rate_limit_is_retried_once_five_minutes_later() {
+                async fn a_rate_limit_is_retried_with_growing_waits() {
                     let (s, db, state) = on_mock().await;
                     let (cookie, team_id, _) = owner_with_account(&s, &db).await;
                     let set = default_set(&db, &team_id).await.to_string();
                     let id = id_of(&create(&s, &cookie, input(&set, "BUSY", Some(&past()))).await);
-                    publish::tick(&state).await.unwrap();
-                    let p = get_post(&s, &cookie, &id).await;
-                    assert_eq!(p["status"], "queued", "{p}");
-                    let t = &p["targets"][0];
-                    assert_eq!(t["status"], "pending", "{p}");
-                    assert_eq!(t["retried"], true);
-                    let due: chrono::DateTime<Utc> =
-                        t["retry_at"].as_str().unwrap().parse().unwrap();
-                    assert!(due > Utc::now() + Duration::minutes(4), "{t}");
-                    let why = t["error"].as_str().unwrap();
-                    assert!(why.ends_with("Nothing was posted."), "{why}");
-                    let wait = post_targets::Entity::find_by_id(
-                        t["id"].as_str().unwrap().parse::<uuid::Uuid>().unwrap(),
-                    )
-                    .one(&crate::entities::fx().await)
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .retry_at
-                    .unwrap();
-                    let left = wait.to_utc() - Utc::now();
-                    assert!(left > Duration::minutes(4) && left <= Duration::minutes(5));
-                    // Not before its time, and a manual retry waits for it.
-                    publish::tick(&state).await.unwrap();
-                    assert_eq!(
-                        get_post(&s, &cookie, &id).await["targets"][0]["status"],
-                        "pending"
-                    );
-                    let res =
-                        req(&s, Method::POST, &format!("/v1/posts/{id}/retry"), &cookie).await;
-                    assert_eq!(res.status_code(), 409);
-                    // Due: sent again, refused again, and failed for good.
-                    retry_now(&db, &id).await;
+                    // A network that is down for a while: four more tries, each after a longer wait.
+                    for minutes in [5, 15, 60, 180] {
+                        publish::tick(&state).await.unwrap();
+                        let p = get_post(&s, &cookie, &id).await;
+                        assert_eq!(p["status"], "queued", "{minutes}: {p}");
+                        let t = &p["targets"][0];
+                        assert_eq!(t["status"], "pending", "{p}");
+                        assert_eq!(t["retried"], true);
+                        let why = t["error"].as_str().unwrap();
+                        assert!(why.ends_with("Nothing was posted."), "{why}");
+                        let due: chrono::DateTime<Utc> =
+                            t["retry_at"].as_str().unwrap().parse().unwrap();
+                        let left = due - Utc::now();
+                        assert!(
+                            left > Duration::minutes(minutes - 1)
+                                && left <= Duration::minutes(minutes),
+                            "{minutes}: {t}"
+                        );
+                        // Not before its time, and a manual retry waits for it.
+                        publish::tick(&state).await.unwrap();
+                        assert_eq!(
+                            get_post(&s, &cookie, &id).await["targets"][0]["status"],
+                            "pending"
+                        );
+                        let res =
+                            req(&s, Method::POST, &format!("/v1/posts/{id}/retry"), &cookie).await;
+                        assert_eq!(res.status_code(), 409);
+                        // A long wait is not a post left behind: no round takes it up.
+                        exec(
+                            &db,
+                            format!(
+                                "UPDATE posts SET updated_at = now() - interval '1 day', \
+                                 lease_until = NULL WHERE id = '{id}'"
+                            ),
+                        )
+                        .await;
+                        let runs = publish::begin(&state).await.unwrap();
+                        let taken = db
+                            .query_one_raw(Statement::from_string(
+                                DbBackend::Postgres,
+                                format!(
+                                    "SELECT lease_until IS NOT NULL AS taken FROM posts \
+                                     WHERE id = '{id}'"
+                                ),
+                            ))
+                            .await
+                            .unwrap()
+                            .unwrap();
+                        assert!(!taken.try_get::<bool>("", "taken").unwrap(), "{minutes}");
+                        for run in runs {
+                            let _ = run.await;
+                        }
+                        retry_now(&db, &id).await;
+                    }
+                    // The fifth refusal is the last: the post fails.
                     publish::tick(&state).await.unwrap();
                     let p = get_post(&s, &cookie, &id).await;
                     assert_eq!(p["status"], "failed", "{p}");
@@ -13241,6 +13265,21 @@ mod teams {
                         Value::Null,
                         "only while waiting"
                     );
+
+                    // A person's retry starts the automatic ones over.
+                    let res =
+                        req(&s, Method::POST, &format!("/v1/posts/{id}/retry"), &cookie).await;
+                    assert!(res.status_code().is_success(), "{}", res.status_code());
+                    for _ in 0..100 {
+                        if get_post(&s, &cookie, &id).await["targets"][0]["retry_at"].is_string() {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    }
+                    let t = get_post(&s, &cookie, &id).await["targets"][0].clone();
+                    let due: chrono::DateTime<Utc> =
+                        t["retry_at"].as_str().unwrap().parse().unwrap();
+                    assert!(due - Utc::now() <= Duration::minutes(5), "{t}");
 
                     // Once is enough when the platform takes it the second time.
                     BUSY_ONCE.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -13552,10 +13591,10 @@ mod teams {
                 }
 
                 /// A store or a media host that fails for a moment sent nothing, so the target
-                /// goes out again by itself, once.
+                /// goes out again by itself.
                 #[tokio::test]
                 #[serial]
-                async fn a_media_host_that_fails_for_a_moment_is_retried_once() {
+                async fn a_media_host_that_fails_for_a_moment_is_retried() {
                     let (s, db, state) = on_mock().await;
                     let (cookie, team_id, _) = owner_with_account(&s, &db).await;
                     let set = default_set(&db, &team_id).await.to_string();
@@ -13581,13 +13620,15 @@ mod teams {
                     assert_eq!(p["status"], "published", "{p}");
                     assert_eq!(RECORDS.lock().unwrap().len(), records + 1);
 
-                    // Down on the retry too: failed for good, after the one retry.
-                    FLAKY.store(2, std::sync::atomic::Ordering::SeqCst);
+                    // Down on every retry too: failed for good, after the last one.
+                    FLAKY.store(5, std::sync::atomic::Ordering::SeqCst);
                     let id = id_of(&create(&s, &cookie, input(&set, "pic2", Some(&past()))).await);
                     set_media(&db, &base, &id, &["/flaky.png"]).await;
                     publish::tick(&state).await.unwrap();
-                    retry_now(&db, &id).await;
-                    publish::tick(&state).await.unwrap();
+                    for _ in 0..4 {
+                        retry_now(&db, &id).await;
+                        publish::tick(&state).await.unwrap();
+                    }
                     let p = get_post(&s, &cookie, &id).await;
                     assert_eq!(p["status"], "failed", "{p}");
                     assert_eq!(RECORDS.lock().unwrap().len(), records + 1);
@@ -28083,7 +28124,7 @@ mod teams {
 
                 #[tokio::test]
                 #[serial]
-                async fn out_of_credits_fails_and_a_rate_limit_is_retried_once() {
+                async fn out_of_credits_fails_and_a_rate_limit_is_retried() {
                     let (s, _, state, _, mock, cookie, _, set) = team().await;
                     let attempts = mock.attempts.load(Ordering::SeqCst);
                     let id = id_of(&create(&s, &cookie, x_post(&set, "CREDITS please")).await);
@@ -28095,7 +28136,7 @@ mod teams {
                     assert!(why.contains("Add credits"), "{why}");
                     assert_eq!(mock.attempts.load(Ordering::SeqCst), attempts + 1);
 
-                    // A rate limit sent nothing: retried once, 5 minutes on, then failed.
+                    // A rate limit sent nothing: retried four times, then failed.
                     let id = id_of(&create(&s, &cookie, x_post(&set, "LIMIT me")).await);
                     publish::tick(&state).await.unwrap();
                     let p = get_post(&s, &cookie, &id).await;
@@ -28103,13 +28144,17 @@ mod teams {
                     assert_eq!(p["targets"][0]["status"], "pending");
                     assert_eq!(mock.attempts.load(Ordering::SeqCst), attempts + 2);
                     let db = &state.db;
-                    app::database::ConnectionTrait::execute_unprepared(
-                        db,
-                        &format!("UPDATE post_targets SET retry_at = now() WHERE post_id = '{id}'"),
-                    )
-                    .await
-                    .unwrap();
-                    publish::tick(&state).await.unwrap();
+                    for _ in 0..4 {
+                        app::database::ConnectionTrait::execute_unprepared(
+                            db,
+                            &format!(
+                                "UPDATE post_targets SET retry_at = now() WHERE post_id = '{id}'"
+                            ),
+                        )
+                        .await
+                        .unwrap();
+                        publish::tick(&state).await.unwrap();
+                    }
                     let p = get_post(&s, &cookie, &id).await;
                     assert_eq!(p["status"], "failed");
                     assert_eq!(p["targets"][0]["retried"], true);
@@ -28118,7 +28163,7 @@ mod teams {
                         "Publish: X rate limit reached; it resets at 2026-11-04 12:30 UTC. \
                          Nothing was posted."
                     );
-                    assert_eq!(mock.attempts.load(Ordering::SeqCst), attempts + 3);
+                    assert_eq!(mock.attempts.load(Ordering::SeqCst), attempts + 6);
 
                     // Credits run out midway through a thread: the posts before it stay up.
                     let body = thread(&set, "one", &["CREDITS two"]);
