@@ -112,6 +112,7 @@ async fn laravel_paths_answer_to_any_host_in_production() {
 /// parameters filled with a word. Written before the tables were, so each slice starts red.
 const TABLE_ROUTES: &[(&str, &str)] = &[
     ("GET", "/health"),
+    ("GET", "/v1/modules"),
     ("GET", "/version"),
     ("GET", "/robots.txt"),
     ("GET", "/favicon.ico"),
