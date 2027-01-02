@@ -1,17 +1,21 @@
-//! `GET /review-login/{token}`: signs an app-store reviewer (Meta App Review) into a fixed demo
-//! account without email. Off unless `REVIEW_LOGIN_TOKEN` is set; unset or wrong token is the
-//! same bare 404. The demo user is never an admin, and it signs in even when
-//! `REGISTRATION_DISABLED` is on, because the operator configured it by setting the token.
+//! Signs an app-store reviewer into a fixed demo account without email: by link
+//! (`GET /review-login/{token}`, on while `REVIEW_LOGIN_TOKEN` is set) or, for a reviewer who must
+//! be given a login, by address and password (`POST /auth/review-login`, on while
+//! `REVIEW_LOGIN_PASSWORD` is set). Unset is the same bare 404. The demo user is never an admin,
+//! and it signs in even when `REGISTRATION_DISABLED` is on, because the operator configured it.
 use crate::http::extract::State;
 use axum::{
     extract::Path,
     http::{header, StatusCode},
     response::{IntoResponse, Redirect, Response},
+    Json,
 };
+use serde_json::json;
 use socialreins_core::token;
 
-use crate::http::handlers::auth::{find_user, internal, start_session};
+use crate::http::handlers::auth::{find_user, internal, start_session, Body, FromWeb};
 use crate::http::handlers::waitlist::error;
+use crate::http::requests::auth::ReviewLogin;
 use crate::services::rate_limit::ClientIp;
 use crate::{models::User, state::AppState};
 use laravel::db;
@@ -38,17 +42,8 @@ pub async fn review_login(
     if !token::same(&token::hash(&secret), &token::hash(want)) {
         return not_found();
     }
-    if app.admins.is_named(DEMO_EMAIL) {
-        tracing::warn!("review login refused: the demo email is in ADMIN_EMAILS");
-        return not_found();
-    }
-    let user = match demo_user(&app).await {
-        Ok(user) => user,
-        Err(e) => return internal(e, "review user"),
-    };
-    // `start_session` gives the demo user its team, with the default social set.
-    match start_session(&app, user.id).await {
-        Ok(cookie) => (
+    match sign_in(&app).await {
+        Ok(Some(cookie)) => (
             [
                 (header::SET_COOKIE, cookie),
                 (header::CACHE_CONTROL, "no-store".into()),
@@ -56,8 +51,54 @@ pub async fn review_login(
             Redirect::to(&format!("{}/app", app.site.web_url)),
         )
             .into_response(),
-        Err(e) => internal(e, "review session"),
+        Ok(None) => not_found(),
+        Err(e) => internal(e, "review sign-in"),
     }
+}
+
+/// `POST /auth/review-login`: the demo account's address and `REVIEW_LOGIN_PASSWORD`. A wrong
+/// address and a wrong password answer the same.
+pub async fn review_password(
+    _: FromWeb,
+    State(app): State<AppState>,
+    ClientIp(ip): ClientIp,
+    Body(body): Body<ReviewLogin>,
+) -> Response {
+    let Some(want) = &app.site.review_login_password else {
+        return not_found();
+    };
+    if !app.limiters.login.allow(&app.db, ip).await {
+        return error(StatusCode::TOO_MANY_REQUESTS, "rate_limited").into_response();
+    }
+    // Both are looked at whatever the address, and hashing makes the lengths the same.
+    let password = token::same(&token::hash(&body.password), &token::hash(want));
+    let address = body.email.trim().eq_ignore_ascii_case(DEMO_EMAIL);
+    if !(password && address) {
+        return error(StatusCode::UNAUTHORIZED, "invalid_credentials").into_response();
+    }
+    match sign_in(&app).await {
+        Ok(Some(cookie)) => (
+            [
+                (header::SET_COOKIE, cookie),
+                (header::CACHE_CONTROL, "no-store".into()),
+            ],
+            Json(json!({"ok": true})),
+        )
+            .into_response(),
+        Ok(None) => not_found(),
+        Err(e) => internal(e, "review sign-in"),
+    }
+}
+
+/// A session of the demo user, or `None` where its address is an admin's.
+async fn sign_in(app: &AppState) -> Result<Option<String>, crate::database::DbErr> {
+    if app.admins.is_named(DEMO_EMAIL) {
+        tracing::warn!("review login refused: the demo email is in ADMIN_EMAILS");
+        return Ok(None);
+    }
+    // `start_session` gives the demo user its team, with the default social set.
+    let user = demo_user(app).await?;
+    start_session(app, user.id).await.map(Some)
 }
 
 async fn demo_user(app: &AppState) -> Result<User, crate::database::DbErr> {
@@ -99,7 +140,7 @@ pub async fn is_demo_now(user_id: uuid::Uuid) -> laravel::Result<bool> {
         .is_some())
 }
 
-/// Run at start when `REVIEW_LOGIN_TOKEN` is unset: with the link switched off, what it handed
+/// Run at start when neither variable is set: with the sign-in switched off, what it handed
 /// out goes too. A session from it lasts 30 days, and a passkey or API token made in one would
 /// last for ever, so removing the variable alone would leave the demo team open to anyone who
 /// once had the link.

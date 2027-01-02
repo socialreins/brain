@@ -42,6 +42,7 @@ pub struct Site {
     pub admin_emails: Vec<String>,
     /// `REVIEW_LOGIN_TOKEN`: `GET /review-login/{token}`.
     pub review_login_token: Option<String>,
+    pub review_login_password: Option<String>,
     pub turnstile: Option<crate::services::turnstile::Turnstile>,
     /// What `Config::warning_items` said at start (the same lines the boot log has), each with
     /// the stable id an admin's "hide this" is kept under (`services::config_warnings`); the
@@ -72,6 +73,7 @@ impl Site {
             contact_to: config.contact_to.clone(),
             admin_emails: config.admin_emails.clone(),
             review_login_token: config.review_login_token.clone(),
+            review_login_password: config.review_login_password.clone(),
             turnstile: config.turnstile.clone(),
             warning_items,
         }

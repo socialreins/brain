@@ -82,7 +82,7 @@ where
         ),
         _ => {}
     }
-    if config.review_login_token.is_none() {
+    if config.review_login_token.is_none() && config.review_login_password.is_none() {
         crate::http::handlers::review_login::close(&db).await?;
     }
     let on_railway = std::env::var_os("RAILWAY_ENVIRONMENT").is_some();

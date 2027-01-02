@@ -68,6 +68,7 @@ pub async fn providers(State(app): State<AppState>) -> Json<serde_json::Value> {
         "turnstile_site_key": turnstile_site_key,
         "signup": signup,
         "mail": app.settings.mail_sends(),
+        "review": app.site.review_login_password.is_some(),
         "drive": crate::services::team_drive::offered(&app),
         "terms_url": terms_url,
         "privacy_url": privacy_url,

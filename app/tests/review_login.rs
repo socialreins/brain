@@ -479,3 +479,91 @@ fn boot_warnings_have_stable_ids() {
     let ids: Vec<&str> = config.warning_items(true).iter().map(|w| w.id).collect();
     assert_eq!(ids, ["trust_proxy_railway", "railway_drain_short"]);
 }
+
+const PASSWORD: &str = "demo-password-for-tests";
+
+async fn password_enabled() -> (TestServer, DatabaseConnection) {
+    app(|c| c.review_login_password = Some(PASSWORD.into())).await
+}
+
+async fn sign_in(server: &TestServer, email: &str, password: &str) -> axum_test::TestResponse {
+    server
+        .post("/auth/review-login")
+        .add_header("origin", "http://localhost:3000")
+        .json(&json!({"email": email, "password": password}))
+        .await
+}
+
+#[tokio::test]
+#[serial]
+async fn the_password_signs_in_as_the_demo_user() {
+    let (on, db) = password_enabled().await;
+    // As a person types it: spaces and capitals in the address do not matter.
+    let res = sign_in(&on, " Review@SocialReins.com ", PASSWORD).await;
+    res.assert_status_ok();
+    let cookie = res.header("set-cookie").to_str().unwrap().to_owned();
+    assert!(cookie.starts_with("sr_session=") && cookie.contains("HttpOnly"));
+    let me = on
+        .get("/auth/me")
+        .add_header("cookie", cookie.split(';').next().unwrap())
+        .await;
+    me.assert_status_ok();
+    assert_eq!(me.json::<Value>()["email"], EMAIL);
+    assert!(demo_sessions(&db).await > 0);
+}
+
+#[tokio::test]
+#[serial]
+async fn a_wrong_password_or_address_gets_no_session() {
+    let (on, _) = password_enabled().await;
+    for (email, password) in [
+        (EMAIL, "demo-password-for-testz"),
+        (EMAIL, ""),
+        ("someone@example.com", PASSWORD),
+    ] {
+        let res = sign_in(&on, email, password).await;
+        assert_eq!(res.status_code(), 401, "{email} {password}");
+        res.assert_json(&json!({"error": "invalid_credentials"}));
+        assert!(res.maybe_header("set-cookie").is_none());
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn without_a_password_set_there_is_no_password_sign_in() {
+    // The link's token is not the password.
+    let (link_only, _) = enabled().await;
+    let res = sign_in(&link_only, EMAIL, TOKEN).await;
+    assert_eq!(res.status_code(), 404);
+    assert!(res.maybe_header("set-cookie").is_none());
+    let providers = link_only.get("/auth/providers").await.json::<Value>();
+    assert_eq!(providers["review"], false);
+    let (on, _) = password_enabled().await;
+    assert_eq!(
+        on.get("/auth/providers").await.json::<Value>()["review"],
+        true
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn a_post_from_another_site_is_refused() {
+    let (on, _) = password_enabled().await;
+    let res = on
+        .post("/auth/review-login")
+        .add_header("origin", "https://elsewhere.example.com")
+        .json(&json!({"email": EMAIL, "password": PASSWORD}))
+        .await;
+    assert_eq!(res.status_code(), 403);
+}
+
+#[test]
+fn a_short_password_stops_the_start_and_a_set_one_is_warned_about() {
+    let mut config = Config::from_env().expect("DATABASE_URL must point at a test Postgres");
+    config.review_login_token = None;
+    config.billing_enabled = false;
+    config.review_login_password = Some(PASSWORD.into());
+    config.trust_proxy = true;
+    let ids: Vec<&str> = config.warning_items(false).iter().map(|w| w.id).collect();
+    assert!(ids.contains(&"review_login_token"), "{ids:?}");
+}

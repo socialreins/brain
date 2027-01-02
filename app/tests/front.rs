@@ -442,6 +442,7 @@ const TABLE_ROUTES: &[(&str, &str)] = &[
     ("POST", "/auth/magic"),
     ("GET", "/auth/magic/x"),
     ("POST", "/auth/logout"),
+    ("POST", "/auth/review-login"),
     ("GET", "/auth/providers"),
     ("GET", "/auth/google/start"),
     ("GET", "/auth/google/callback"),

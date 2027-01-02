@@ -153,6 +153,9 @@ pub struct Config {
     /// `REVIEW_LOGIN_TOKEN`: turns on `GET /review-login/{token}`, a sign-in to a fixed demo
     /// account for app-store reviewers (Meta App Review). Unset, the route is a 404.
     pub review_login_token: Option<String>,
+    /// `REVIEW_LOGIN_PASSWORD`: turns on `POST /auth/review-login`, the same demo account by
+    /// address and password, for a reviewer who must be given a login.
+    pub review_login_password: Option<String>,
     /// Where post media is stored while a post publishes. `S3_BUCKET`, `S3_ENDPOINT`,
     /// `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY` (all or none; `S3_REGION`, default `auto`):
     /// an S3-compatible bucket, path-style (Cloudflare R2, AWS S3, MinIO). Else local disk at
@@ -246,6 +249,8 @@ impl Config {
         }
         if self.review_login_token.is_some() {
             out.push(ConfigWarning::new("review_login_token", "REVIEW_LOGIN_TOKEN is set: a link signs in as the demo team's owner; remove it when the app review ends"));
+        } else if self.review_login_password.is_some() {
+            out.push(ConfigWarning::new("review_login_token", "REVIEW_LOGIN_PASSWORD is set: a password signs in as the demo team's owner; remove it when the app review ends"));
         }
         out
     }
@@ -383,6 +388,7 @@ impl Config {
             contact_to,
             admin_emails: admin_emails(var("ADMIN_EMAILS"))?,
             review_login_token: review_login_token(var("REVIEW_LOGIN_TOKEN"))?,
+            review_login_password: review_login_password(var("REVIEW_LOGIN_PASSWORD"))?,
             media: {
                 let mut media = Media::new(media_store(var)?, false);
                 media.max_bytes = media_max_bytes(var("MEDIA_MAX_BYTES"))?;
@@ -531,6 +537,20 @@ fn review_login_token(raw: Option<String>) -> Result<Option<String>, String> {
              e.g. `openssl rand -hex 32`"
         )),
         t => Ok(t),
+    }
+}
+
+/// A review password shorter than this is refused at start.
+const MIN_REVIEW_PASSWORD_LEN: usize = 16;
+
+/// `REVIEW_LOGIN_PASSWORD`: unset, or at least `MIN_REVIEW_PASSWORD_LEN` characters.
+fn review_login_password(raw: Option<String>) -> Result<Option<String>, String> {
+    match raw {
+        Some(p) if p.chars().count() < MIN_REVIEW_PASSWORD_LEN => Err(format!(
+            "REVIEW_LOGIN_PASSWORD: needs at least {MIN_REVIEW_PASSWORD_LEN} characters, \
+             e.g. `openssl rand -hex 16`"
+        )),
+        p => Ok(p),
     }
 }
 

@@ -25,6 +25,12 @@ pub struct NewName {
 }
 
 #[derive(Deserialize, ToSchema)]
+pub struct ReviewLogin {
+    pub email: String,
+    pub password: String,
+}
+
+#[derive(Deserialize, ToSchema)]
 pub struct AcceptedTerms {
     /// The version of the text the person read: only `TERMS_VERSION` is taken.
     pub version: String,

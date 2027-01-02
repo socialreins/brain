@@ -209,6 +209,7 @@ POST /auth/passkeys/login/finish
 POST /auth/passkeys/login/start
 POST /auth/passkeys/register/finish
 POST /auth/passkeys/register/start
+POST /auth/review-login
 POST /auth/terms
 POST /mcp
 POST /oauth/authorize
