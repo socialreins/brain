@@ -6986,9 +6986,6 @@
         "security": [
           {
             "session": []
-          },
-          {
-            "api_token": []
           }
         ]
       },
@@ -7078,9 +7075,6 @@
         "security": [
           {
             "session": []
-          },
-          {
-            "api_token": []
           }
         ]
       }
@@ -7144,9 +7138,6 @@
         "security": [
           {
             "session": []
-          },
-          {
-            "api_token": []
           }
         ]
       }
@@ -12196,7 +12187,7 @@
         "tags": [
           "newsletters"
         ],
-        "summary": "Starts a draft: every confirmed subscriber who did not unsubscribe becomes a recipient and\nthe newsletter is `sending`; each recipient is then mailed at most once, 50 a minute, and\nnever tried again. Owners and admins. `confirm_total` must be the number of those\nsubscribers at this moment, else `409 audience_changed` with the current `total`. In this\norder: `409 already_started` for anything but a draft, `422 sender_required` without the\nteam's `newsletter_sender`, `422 test_required` unless a test went out since the last edit,\n`422 no_recipients`, `422 too_many_recipients` over 5000, `409 audience_changed`,\n`429 too_many_newsletters` when the team started one in the last 24 hours. Any error of\nthe mail provider, or 5 failed sends in a row, makes it `paused` with a `pause_reason`: it\nthen waits for `POST /newsletters/{id}/resume`. All teams together send 10000 newsletter\nmails in 24 hours; past that, recipients wait as `pending`.",
+        "summary": "Starts a draft: every confirmed subscriber who did not unsubscribe becomes a recipient and\nthe newsletter is `sending`; each recipient is then mailed at most once, 50 a minute, after\nthe first 500 about 5 a second, and\nnever tried again. Owners and admins. `confirm_total` must be the number of those\nsubscribers at this moment, else `409 audience_changed` with the current `total`. In this\norder: `409 already_started` for anything but a draft, `422 sender_required` without the\nteam's `newsletter_sender`, `422 test_required` unless a test went out since the last edit,\n`422 no_recipients`, `422 too_many_recipients` over 5000, `409 audience_changed`,\n`429 too_many_newsletters` when the team started one in the last 24 hours. Any error of\nthe mail provider, or 5 failed sends in a row, makes it `paused` with a `pause_reason`: it\nthen waits for `POST /newsletters/{id}/resume`. All teams together send 10000 newsletter\nmails in 24 hours; past that, recipients wait as `pending`.",
         "operationId": "send",
         "parameters": [
           {
@@ -12854,6 +12845,15 @@
             }
           },
           "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
             "content": {
               "application/json": {
                 "schema": {
@@ -14591,6 +14591,15 @@
             }
           },
           "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
             "content": {
               "application/json": {
                 "schema": {
@@ -18769,6 +18778,15 @@
                 }
               }
             }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -21008,7 +21026,7 @@
         "tags": [
           "posts"
         ],
-        "summary": "Uploads a file (the raw request body) for a post's media: a JPEG, PNG, WebP or GIF image or\na PDF up to 100 MB, or an MP4 or MOV video up to `MEDIA_MAX_BYTES`, told by its bytes. Any\nmember, and any whole-team token that may write (`403 team_token_required` for a set token).\n`422 media_type_not_supported` for another type (or an\nempty body), `413 media_too_large` over the size, `409 too_many_uploads` when the team keeps\n200 uploads, `413 storage_limit` when the file would pass the team's upload budget\n(`used` and `budget`, in bytes, counting `MEDIA_MAX_BYTES` for an upload in progress until\nit is in), `429 uploads_in_progress` while 3 of the team's uploads are running, `429\nrate_limited` past 60 a minute. `402 plan_limit` with billing on and no live plan. Each\nplatform's own media rules apply when a post is saved. Not idempotent: an `Idempotency-Key`\non a body over 64 KiB is `413`.",
+        "summary": "Uploads a file (the raw request body) for a post's media: a JPEG, PNG, WebP or GIF image or\na PDF up to 100 MB, or an MP4 or MOV video up to `MEDIA_MAX_BYTES`, told by its bytes. Any\nmember, and any whole-team token that may write (`403 team_token_required` for a set token).\n`422 media_type_not_supported` for another type (or an\nempty body), `413 media_too_large` over the size, `409 too_many_uploads` when the team keeps\n200 uploads, `413 storage_limit` when the file would pass the team's upload budget\n(`used` and `budget`, in bytes, counting an upload in progress by its `Content-Length`, or by\n`MEDIA_MAX_BYTES` without one, until it is in), `400 upload_interrupted` for a body that breaks\noff or is longer than its `Content-Length`, `429 uploads_in_progress` while 3 of the team's\nuploads are running, `429 rate_limited` past 60 a minute. `402 plan_limit` with billing on and no live plan. Each\nplatform's own media rules apply when a post is saved. Not idempotent: an `Idempotency-Key`\non a body over 64 KiB is `413`.",
         "operationId": "create",
         "requestBody": {
           "content": {
@@ -21090,6 +21108,15 @@
             }
           },
           "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
             "content": {
               "application/json": {
                 "schema": {
@@ -29509,21 +29536,21 @@
           },
           "body": {
             "type": "string",
-            "description": "At most 300 graphemes on Bluesky, 500 characters on Threads (an emoji counts its UTF-8 bytes, 4 for most), 3000 on LinkedIn, 63206 on Facebook, 2200 on\nInstagram, 280 on X as X counts them (a link is 23, a CJK character or emoji 2; 25,000 when every X account of the set has a paid X plan, its connection's `long_posts`). On YouTube the first line is the video's title (required, at most 100 characters)\nand the rest its description (at most 5000 bytes); neither may hold `<` or `>`\n(`invalid_text`). On TikTok at most 2200 characters, the video's caption.\nOn Telegram (`telegram`, a channel or group through the team's bot) at most 4096\ncharacters as UTF-16 code units, sent as plain text; with media it is the caption, and\none over 1024 goes out as a message of its own, a reply to the media.\n\n`{{post:<number>}}` mentions one of the team's own posts. The token is never sent and\ncounts toward no limit. When that post (or its copy in the same group) is published on\nthe same account, Bluesky, Mastodon 4.5+ and Threads quote it beside the text or media,\nand with no other text or media Bluesky, Mastodon, Threads and X repost it. Otherwise it\nis only removed, and a target left with nothing to post fails saying so. So does a repost on X\nor Mastodon (a repeat's next copy too) while the account's earlier repost is up. One a post, in\n`body` only: `422 mention_limit`, `mention_place`, `mention_unknown` (no such post),\n`mention_self`, or `mention_thread_empty` (a thread whose first post is only the token)."
+            "description": "At most 300 graphemes on Bluesky, 500 characters on Threads (an emoji counts its UTF-8 bytes, 4 for most), 3000 on LinkedIn, 63206 on Facebook, 2200 on\nInstagram, 280 on X as X counts them (a link is 23, a CJK character or emoji 2; 25,000 when every X account of the set has a paid X plan, its connection's `long_posts`). On TikTok at most 2200 characters, the video's caption.\nOn Telegram (`telegram`, a channel or group through the team's bot) at most 4096\ncharacters as UTF-16 code units, sent as plain text; with media it is the caption, and\none over 1024 goes out as a message of its own, a reply to the media.\n\n`{{post:<number>}}` mentions one of the team's own posts. The token is never sent and\ncounts toward no limit. When that post (or its copy in the same group) is published on\nthe same account, Bluesky, Mastodon 4.5+ and Threads quote it beside the text or media,\nand with no other text or media Bluesky, Mastodon, Threads and X repost it. LinkedIn\nreshares it beside text or alone, never beside media. A Facebook Page and a public Telegram\nchannel get the post's link after the text (70 characters are kept for it in their length\nlimits). Otherwise it is only removed, and a target left with nothing to post fails saying so. So does a repost on X\nor Mastodon (a repeat's next copy too) while the account's earlier repost is up. One a post, in\n`body` only: `422 mention_limit`, `mention_place`, `mention_unknown` (no such post),\n`mention_self`, or `mention_thread_empty` (a thread whose first post is only the token)."
           },
           "cover": {
             "type": [
               "string",
               "null"
             ],
-            "description": "A cover image for the post's one video (a public https link to a JPEG or PNG, Google\nDrive share links included, fetched at publish time like `media`). Only on Instagram\n(JPEG, at most 8 MB), Facebook (JPEG or PNG, 10 MB) and YouTube (JPEG or PNG, 2 MB);\nother platforms answer `cover_not_supported` (TikTok can only pick a frame), a post\nwithout exactly one media item `cover_needs_one_video`, and a bad link `invalid_cover`.\nBlank counts as absent. A cover that cannot be downloaded or is not the right type, or\na media item that is not a video, fails the target before anything is posted. On\nFacebook and YouTube the cover is set after the video is live: a refusal (YouTube needs\na verified channel) leaves the post `published` and shows as the target's `cover_error`."
+            "description": "A cover image for the post's one video (a public https link to a JPEG or PNG, Google\nDrive share links included, fetched at publish time like `media`). Only on Instagram\n(JPEG, at most 8 MB) and Facebook (JPEG or PNG, 10 MB);\nother platforms answer `cover_not_supported` (TikTok can only pick a frame), a post\nwithout exactly one media item `cover_needs_one_video`, and a bad link `invalid_cover`.\nBlank counts as absent. A cover that cannot be downloaded or is not the right type, or\na media item that is not a video, fails the target before anything is posted. On\nFacebook the cover is set after the video is live: a refusal leaves the post `published` and shows as the target's `cover_error`."
           },
           "first_comment": {
             "type": [
               "string",
               "null"
             ],
-            "description": "A comment the account posts on the post right after it is published, e.g. for sources.\nOnly on Facebook (at most 8000 characters), Instagram (2200), LinkedIn (1250) and\nYouTube (10000); other platforms answer `first_comment_not_supported`, and a longer one\n`first_comment_too_long`. Blank counts as absent. It is posted once and never retried: a\nfailed comment leaves the post `published` and shows as the target's `comment_error`.\nTaking the post down removes it with the comment."
+            "description": "A comment the account posts on the post right after it is published, e.g. for sources.\nOnly on Facebook (at most 8000 characters), Instagram (2200) and LinkedIn (1250);\nother platforms answer `first_comment_not_supported`, and a longer one\n`first_comment_too_long`. Blank counts as absent. It is posted once and never retried: a\nfailed comment leaves the post `published` and shows as the target's `comment_error`.\nTaking the post down removes it with the comment."
           },
           "instagram": {
             "oneOf": [
@@ -29560,7 +29587,7 @@
             "items": {
               "type": "string"
             },
-            "description": "A PDF is a LinkedIn document: it must be the post's only media item, and the file's bytes\ndecide (not the URL's extension). LinkedIn shows it as a swipeable document titled by the\nbody's first non-empty line (at most 100 characters, else `Document`), and refuses files\nover 300 pages with its own reason on the target. Any other platform fails the target\n(`Image N is a PDF...`) before posting, and a PDF next to other media fails it too. At most\n100 MB.\n\nPublic `https://` media URLs: on Bluesky at most 4 images (JPEG, PNG, WebP or GIF; a\nGIF at most 1 MB), on Threads at most 20 JPEG or PNG images or MP4 or MOV videos, on LinkedIn at most 20 JPEG, PNG or GIF images or one MP4 video, on Facebook at most\n10 JPEG, PNG or GIF images or one MP4 or MOV video (a Reel), on Instagram 1 to 20 JPEG\nimages or MP4 or MOV videos (`media_required` without one), on YouTube exactly one MP4 or\nMOV video (`media_required` without one), on X at most 4 JPEG, PNG or WebP images, or one\nGIF, or one MP4 or MOV video, on TikTok one MP4 or MOV video or 1 to 35 JPEG or WebP\nphotos (`media_required` without one), on Telegram at most 10 JPEG, PNG or WebP photos\nand MP4 videos together (one alone, or an album of 2 to 10), a photo at most 10 MB (a\nlarger still one is re-encoded to fit) and a video at most 50 MB.\n\nEach file is probed when the post is saved (its first bytes and size): a type the\nplatform does not take is `media_type_not_supported`, a video (or PDF, or GIF on X) next\nto other media where the platform takes it alone `mixed_media`, a file over a limit\n`media_too_large`, each `422 {\"error\", \"platform\", \"detail\"}`. A JPEG, PNG or WebP over\nBluesky's 1 MB or X's 5 MB is not refused: publishing re-encodes it as a JPEG that fits (upright, its colour profile kept). An animated WebP or PNG over that limit is refused like a GIF, since it would lose its animation. A file no probe could\nanswer for is not refused; publishing checks it."
+            "description": "A PDF is a LinkedIn document: it must be the post's only media item, and the file's bytes\ndecide (not the URL's extension). LinkedIn shows it as a swipeable document titled by the\nbody's first non-empty line (at most 100 characters, else `Document`), and refuses files\nover 300 pages with its own reason on the target. Any other platform fails the target\n(`Image N is a PDF...`) before posting, and a PDF next to other media fails it too. At most\n100 MB.\n\nPublic `https://` media URLs: on Bluesky at most 4 images (JPEG, PNG, WebP or GIF; a\nGIF at most 1 MB), on Threads at most 20 JPEG or PNG images or MP4 or MOV videos, on LinkedIn at most 20 JPEG, PNG or GIF images or one MP4 video, on Facebook at most\n10 JPEG, PNG or GIF images or one MP4 or MOV video (a Reel), on Instagram 1 to 20 JPEG\nimages or MP4 or MOV videos (`media_required` without one), on X at most 4 JPEG, PNG or WebP images, or one\nGIF, or one MP4 or MOV video, on TikTok one MP4 or MOV video or 1 to 35 JPEG or WebP\nphotos (`media_required` without one), on Telegram at most 10 JPEG, PNG or WebP photos\nand MP4 videos together (one alone, or an album of 2 to 10), a photo at most 10 MB (a\nlarger still one is re-encoded to fit) and a video at most 50 MB.\n\nEach file is probed when the post is saved (its first bytes and size): a type the\nplatform does not take is `media_type_not_supported`, a video (or PDF, or GIF on X) next\nto other media where the platform takes it alone `mixed_media`, a file over a limit\n`media_too_large`, each `422 {\"error\", \"platform\", \"detail\"}`. A JPEG, PNG or WebP over\nBluesky's 1 MB or X's 5 MB is not refused: publishing re-encodes it as a JPEG that fits (upright, its colour profile kept). An animated WebP or PNG over that limit is refused like a GIF, since it would lose its animation. A file no probe could\nanswer for is not refused; publishing checks it."
           },
           "media_alt": {
             "type": [
@@ -29570,7 +29597,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Alt text for each image, in the order of `media`: at most 1000 characters each (trimmed,\nno control characters; `invalid_alt_text`, `alt_text_too_long` on `media_alt`) and no more\nitems than `media` (a shorter list leaves the last images without). Sent to Bluesky, X,\nThreads, Instagram and LinkedIn with the images; Facebook, TikTok, YouTube and Telegram have none,\nand a video's is ignored. A network that refuses it still gets the post, and the target's\n`alt_error` says so. Absent on `PUT /posts/{id}`: the alt texts stored for the same links\nstay; `[]` clears them."
+            "description": "Alt text for each image, in the order of `media`: at most 1000 characters each (trimmed,\nno control characters; `invalid_alt_text`, `alt_text_too_long` on `media_alt`) and no more\nitems than `media` (a shorter list leaves the last images without). Sent to Bluesky, X,\nThreads, Instagram and LinkedIn with the images; Facebook, TikTok and Telegram have none,\nand a video's is ignored. A network that refuses it still gets the post, and the target's\n`alt_error` says so. Absent on `PUT /posts/{id}`: the alt texts stored for the same links\nstay; `[]` clears them."
           },
           "pinterest": {
             "oneOf": [
@@ -29585,7 +29612,7 @@
           },
           "platform": {
             "type": "string",
-            "description": "`bluesky`, `threads`, `linkedin`, `facebook`, `instagram`, `youtube`, `x`, `tiktok`, `pinterest`, `telegram` or `mastodon` (the platforms that publish today).\nA post goes to every account of its platform in its set (one target each), unless\n`account_ids` picks some."
+            "description": "`bluesky`, `threads`, `linkedin`, `facebook`, `instagram`, `x`, `tiktok`, `pinterest`, `telegram` or `mastodon` (the platforms that publish today).\nYouTube is posted to from the web app only: an API token can neither post to it nor read\nit (`403 youtube_web_only`).\nA post goes to every account of its platform in its set (one target each), unless\n`account_ids` picks some."
           },
           "position": {
             "type": [
@@ -29674,7 +29701,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/Options",
-                "description": "YouTube's per-post settings: `privacy` is the video's visibility, `private` (the\ndefault, also without `youtube`), `unlisted` or `public`. Other platforms answer\n`youtube_not_supported`, another value `invalid_youtube_privacy`."
+                "description": "Web app only."
               },
               {
                 "type": "null"
@@ -33145,7 +33172,7 @@
               "string",
               "null"
             ],
-            "description": "How this account shared the post the text mentions (`{{post:<number>}}`): `quote` beside\nits own words or media, `repost` alone (`remote_url` is then the reposted post's, and a\ntake down undoes the repost only). `null` when it mentions none or it was left out."
+            "description": "How this account shared the post the text mentions (`{{post:<number>}}`): `quote` beside\nits own words or media, `repost` alone (`remote_url` is then the reposted post's, and a\ntake down undoes the repost only). A LinkedIn reshare is `quote`, with or without words.\n`null` when it mentions none, it was left out, or its link was added to the text\n(Facebook, Telegram)."
           },
           "social_account_id": {
             "type": [

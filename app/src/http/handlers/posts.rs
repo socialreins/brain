@@ -458,9 +458,12 @@ pub(crate) async fn find(
 ) -> Result<Option<PostRow>, DbErr> {
     db.query_one_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
-        "SELECT * FROM posts WHERE id = $1 AND team_id = $2 \
-         AND social_set_id IN (SELECT id FROM social_sets WHERE deleted_at IS NULL) \
-         AND ($3::uuid IS NULL OR social_set_id = $3)",
+        format!(
+            "SELECT * FROM posts WHERE id = $1 AND team_id = $2 \
+             AND social_set_id IN (SELECT id FROM social_sets WHERE deleted_at IS NULL) \
+             AND ($3::uuid IS NULL OR social_set_id = $3){}",
+            a.without_youtube("platform")
+        ),
         [id.into(), a.team.id.into(), scope_of(a)],
     ))
     .await?
@@ -955,6 +958,9 @@ async fn mention_problem(a: &Actor, input: &PostInput) -> Result<Option<Problem>
     if let Some(set) = a.set_id() {
         found = found.filter(PostRow::social_set_id.eq(set));
     }
+    if !a.sees_youtube() {
+        found = found.filter(laravel::db::raw!("platform <> 'youtube'"));
+    }
     Ok(match found.first().await.map_err(db_err)? {
         Some(_) => None,
         None => Some(Problem {
@@ -1021,29 +1027,20 @@ async fn upload_problem(
 /// What a save by `a` leaves as the post's approval, with who gave it and when: nothing unless
 /// the team requires approval and the post is `scheduled`; then `approved` for an owner, an admin
 /// or a token (which acts as an admin), `pending` for a member.
-/// YouTube asks that a person approve each action there, so an API token (which is what an
-/// assistant or a script holds) cannot approve, send, repeat, retry or take down a YouTube post,
-/// and what it schedules waits for a member, whatever the team requires.
-fn needs_person(a: &Actor, platform: &str) -> bool {
-    a.token.is_some() && platform == "youtube"
-}
-
-pub(crate) fn person_only() -> Response {
-    reply(StatusCode::FORBIDDEN, "youtube_needs_person")
+/// The refusal of a token that asks for a YouTube post.
+pub(crate) fn web_only() -> Response {
+    reply(StatusCode::FORBIDDEN, "youtube_web_only")
 }
 
 fn approval_for(
     a: &Actor,
     scheduled: bool,
-    platform: &str,
 ) -> (
     Option<&'static str>,
     Option<Uuid>,
     Option<DateTime<FixedOffset>>,
 ) {
-    if scheduled && needs_person(a, platform) {
-        (Some("pending"), None, None)
-    } else if !a.team.require_approval || !scheduled {
+    if !a.team.require_approval || !scheduled {
         (None, None, None)
     } else if a.role.manages() {
         (Some("approved"), a.user_id, Some(Utc::now().fixed_offset()))
@@ -1086,69 +1083,87 @@ pub async fn list(
     list_posts(&app, &a, q).await
 }
 
-/// The body of `GET /posts`, shared with the MCP `list-posts` tool.
+/// Whether the filters of a list of posts are ones it knows.
+fn listable(q: &PostQuery) -> bool {
+    q.status.as_deref().is_none_or(|s| STATUSES.contains(&s))
+        && q.approval.as_deref().is_none_or(|s| APPROVALS.contains(&s))
+        && q.limit.is_none_or(|n| (1..=MAX_POSTS).contains(&n))
+        && q.order
+            .as_deref()
+            .is_none_or(|o| ["asc", "desc"].contains(&o))
+}
+
+/// The posts `q` names that the caller may see, in no order yet.
+async fn matching(a: &Actor, q: &PostQuery) -> Result<laravel::db::Builder<PostRow>, DbErr> {
+    let mut sel = PostRow::query()
+        .filter(PostRow::team_id.eq(a.team.id))
+        .filter(PostRow::in_live_set());
+    if let Some(set) = a.set_id() {
+        sel = sel.filter(PostRow::social_set_id.eq(set));
+    }
+    if !a.sees_youtube() {
+        sel = sel.filter(laravel::db::raw!("platform <> 'youtube'"));
+    }
+    // The default set holds every account, so it lists every set's posts.
+    if let Some(set) = narrowed(a, q.social_set_id).await? {
+        sel = sel.filter(PostRow::social_set_id.eq(set));
+    }
+    if let Some(status) = &q.status {
+        sel = sel.filter(PostRow::status.eq(status.as_str()));
+    }
+    if let Some(from) = q.from {
+        sel = sel.filter(PostRow::scheduled_at.ge(timestamp_of(from)));
+    }
+    if let Some(to) = q.to {
+        sel = sel.filter(PostRow::scheduled_at.lt(timestamp_of(to)));
+    }
+    if let Some(group) = q.group_id {
+        sel = sel.filter(PostRow::group_id.eq(group));
+    }
+    if let Some(approval) = &q.approval {
+        sel = sel.filter(PostRow::approval.eq(approval.as_str()));
+    }
+    if let Some(label) = q.label_id {
+        sel = sel.filter(laravel::db::raw!(
+            "EXISTS (SELECT 1 FROM post_labels pl WHERE pl.post_id = posts.id AND pl.label_id = {label})"
+        ));
+    }
+    if let Some(repeats) = q.repeat {
+        sel = sel.filter(if repeats {
+            PostRow::repeat.is_not_null()
+        } else {
+            PostRow::repeat.is_null()
+        });
+    }
+    Ok(sel)
+}
+
+fn newest_first(q: &PostQuery) -> bool {
+    q.order.as_deref() == Some("desc")
+}
+
+/// `sel` by `scheduled_at`, unscheduled last either way.
+fn ordered(sel: laravel::db::Builder<PostRow>, desc: bool) -> laravel::db::Builder<PostRow> {
+    if desc {
+        // `desc` puts the unscheduled first in Postgres; the newest are wanted first.
+        sel.order_by(laravel::db::raw!("posts.scheduled_at IS NULL").asc())
+            .order_by(PostRow::scheduled_at.desc())
+            .order_by(PostRow::created_at.desc())
+            .order_by(PostRow::id.desc())
+    } else {
+        sel.order_by(PostRow::scheduled_at.asc())
+            .order_by(PostRow::created_at.asc())
+            .order_by(PostRow::id.asc())
+    }
+}
+
+/// The body of `GET /posts`.
 pub async fn list_posts(app: &AppState, a: &Actor, q: PostQuery) -> Response {
-    if q.status.as_deref().is_some_and(|s| !STATUSES.contains(&s))
-        || q.approval
-            .as_deref()
-            .is_some_and(|s| !APPROVALS.contains(&s))
-        || q.limit.is_some_and(|n| n == 0 || n > MAX_POSTS)
-        || q.order
-            .as_deref()
-            .is_some_and(|o| !["asc", "desc"].contains(&o))
-    {
+    if !listable(&q) {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_query");
     }
     let found = async {
-        let mut sel = PostRow::query()
-            .filter(PostRow::team_id.eq(a.team.id))
-            .filter(PostRow::in_live_set());
-        if let Some(set) = a.set_id() {
-            sel = sel.filter(PostRow::social_set_id.eq(set));
-        }
-        // The default set holds every account, so it lists every set's posts.
-        if let Some(set) = narrowed(a, q.social_set_id).await? {
-            sel = sel.filter(PostRow::social_set_id.eq(set));
-        }
-        if let Some(status) = &q.status {
-            sel = sel.filter(PostRow::status.eq(status.as_str()));
-        }
-        if let Some(from) = q.from {
-            sel = sel.filter(PostRow::scheduled_at.ge(timestamp_of(from)));
-        }
-        if let Some(to) = q.to {
-            sel = sel.filter(PostRow::scheduled_at.lt(timestamp_of(to)));
-        }
-        if let Some(group) = q.group_id {
-            sel = sel.filter(PostRow::group_id.eq(group));
-        }
-        if let Some(approval) = &q.approval {
-            sel = sel.filter(PostRow::approval.eq(approval.as_str()));
-        }
-        if let Some(label) = q.label_id {
-            sel = sel.filter(laravel::db::raw!(
-                "EXISTS (SELECT 1 FROM post_labels pl WHERE pl.post_id = posts.id AND pl.label_id = {label})"
-            ));
-        }
-        if let Some(repeats) = q.repeat {
-            sel = sel.filter(if repeats {
-                PostRow::repeat.is_not_null()
-            } else {
-                PostRow::repeat.is_null()
-            });
-        }
-        let sel = if q.order.as_deref() == Some("desc") {
-            // `desc` puts the unscheduled first in Postgres; the newest are wanted first.
-            sel.order_by(laravel::db::raw!("posts.scheduled_at IS NULL").asc())
-                .order_by(PostRow::scheduled_at.desc())
-                .order_by(PostRow::created_at.desc())
-                .order_by(PostRow::id.desc())
-        } else {
-            sel.order_by(PostRow::scheduled_at.asc())
-                .order_by(PostRow::created_at.asc())
-                .order_by(PostRow::id.asc())
-        };
-        let rows = sel
+        let rows = ordered(matching(a, &q).await?, newest_first(&q))
             .limit(q.limit.unwrap_or(MAX_POSTS))
             .get()
             .await
@@ -1159,6 +1174,89 @@ pub async fn list_posts(app: &AppState, a: &Actor, q: PostQuery) -> Response {
         Ok(list) => Json(list).into_response(),
         Err(e) => internal(e, "post list"),
     }
+}
+
+/// Where a page of posts ended: the last post's times and id, not a count of posts, so the next
+/// page misses none when an earlier post is published or deleted meanwhile.
+type PostPlace = (Option<DateTime<FixedOffset>>, DateTime<FixedOffset>, Uuid);
+
+/// The cursor of a page that ended with `p`.
+pub(crate) fn post_cursor(p: &Post) -> String {
+    let at = |t: DateTime<FixedOffset>| t.to_rfc3339_opts(SecondsFormat::Micros, true);
+    let due = p.scheduled_at.map(at).unwrap_or_default();
+    URL_SAFE_NO_PAD.encode(format!("{due}|{}|{}", at(p.created_at), p.id))
+}
+
+fn post_after(cursor: &str) -> Option<PostPlace> {
+    let raw = String::from_utf8(URL_SAFE_NO_PAD.decode(cursor).ok()?).ok()?;
+    let (due, rest) = raw.split_once('|')?;
+    let (made, id) = rest.split_once('|')?;
+    let at = |t: &str| DateTime::parse_from_rfc3339(t).ok();
+    let due = match due {
+        "" => None,
+        t => Some(at(t)?),
+    };
+    Some((due, at(made)?, id.parse().ok()?))
+}
+
+/// `sel` from the post after `place`, in the order of `ordered`.
+fn beyond(
+    sel: laravel::db::Builder<PostRow>,
+    (due, made, id): PostPlace,
+    desc: bool,
+) -> laravel::db::Builder<PostRow> {
+    let made = made.to_rfc3339();
+    match (due.map(|t| t.to_rfc3339()), desc) {
+        (Some(due), false) => sel.filter(laravel::db::raw!(
+            "(posts.scheduled_at IS NULL OR (posts.scheduled_at, posts.created_at, posts.id) > \
+             ({due}::text::timestamptz, {made}::text::timestamptz, {id}::uuid))"
+        )),
+        (Some(due), true) => sel.filter(laravel::db::raw!(
+            "(posts.scheduled_at IS NULL OR (posts.scheduled_at, posts.created_at, posts.id) < \
+             ({due}::text::timestamptz, {made}::text::timestamptz, {id}::uuid))"
+        )),
+        (None, false) => sel.filter(laravel::db::raw!(
+            "(posts.scheduled_at IS NULL AND (posts.created_at, posts.id) > \
+             ({made}::text::timestamptz, {id}::uuid))"
+        )),
+        (None, true) => sel.filter(laravel::db::raw!(
+            "(posts.scheduled_at IS NULL AND (posts.created_at, posts.id) < \
+             ({made}::text::timestamptz, {id}::uuid))"
+        )),
+    }
+}
+
+/// At most `limit` posts of `q` after `cursor`, and whether more follow, for the MCP
+/// `list-posts` tool; `None` for a query it cannot read.
+pub(crate) async fn posts_page(
+    app: &AppState,
+    a: &Actor,
+    q: &PostQuery,
+    cursor: Option<&str>,
+    limit: usize,
+) -> Result<Option<(Vec<Post>, bool)>, DbErr> {
+    let place = cursor.map(post_after);
+    if !listable(q) || limit == 0 || place.is_some_and(|p| p.is_none()) {
+        return Ok(None);
+    }
+    let desc = newest_first(q);
+    let mut sel = matching(a, q).await?;
+    if let Some(place) = place.flatten() {
+        sel = beyond(sel, place, desc);
+    }
+    let mut rows = ordered(sel, desc)
+        .limit(limit as u64 + 1)
+        .get()
+        .await
+        .map_err(db_err)?;
+    let more = rows.len() > limit;
+    rows.truncate(limit);
+    Ok(Some((posts_json(&app.db, a, rows).await?, more)))
+}
+
+/// How many posts `q` names in all.
+pub(crate) async fn count_posts(a: &Actor, q: &PostQuery) -> Result<u64, DbErr> {
+    matching(a, q).await?.count().await.map_err(db_err)
 }
 
 /// One post with its targets.
@@ -1449,6 +1547,9 @@ pub async fn create_post(
     mut input: PostInput,
     validate_only: bool,
 ) -> Response {
+    if !a.sees_youtube() && input.platform == "youtube" {
+        return web_only();
+    }
     // Settled now: a new post takes the team's switch unless it says otherwise.
     input.short_links = Some(input.short_links.unwrap_or(a.team.short_links));
     let made = async {
@@ -1648,8 +1749,7 @@ async fn store(
     if live_posts(txn, a.team.id, group_id).await? >= MAX_POSTS {
         return Ok(Err(reply(StatusCode::CONFLICT, "too_many_posts")));
     }
-    let (approval, approval_by, approval_at) =
-        approval_for(a, input.scheduled_at.is_some(), &input.platform);
+    let (approval, approval_by, approval_at) = approval_for(a, input.scheduled_at.is_some());
     let now = timestamp_of(Utc::now());
     let row = PostRow {
         id: Uuid::now_v7(),
@@ -1749,6 +1849,14 @@ pub(crate) async fn create_group_guarded(
     validate_only: bool,
     guard: Option<Statement>,
 ) -> Response {
+    let asked = input
+        .platforms
+        .iter()
+        .flatten()
+        .chain(input.overrides.keys());
+    if !a.sees_youtube() && asked.into_iter().any(|p| p == "youtube") {
+        return web_only();
+    }
     let made = async {
         // Without the set or a platform there is nothing to check a post against, so these two
         // end a validate-only report too.
@@ -1771,7 +1879,8 @@ pub(crate) async fn create_group_guarded(
         }
         let chosen = match input.account_ids.as_ref().filter(|ids| !ids.is_empty()) {
             Some(ids) => {
-                let found = accounts_in(a.team.id, set).await?;
+                let mut found = accounts_in(a.team.id, set).await?;
+                found.retain(|(p, _)| a.sees_youtube() || p != "youtube");
                 let of = |id: &Uuid| {
                     found
                         .iter()
@@ -1794,6 +1903,7 @@ pub(crate) async fn create_group_guarded(
                 .await?
                 .into_iter()
                 .filter(|p| publish::publisher(app, p).is_some())
+                .filter(|p| a.sees_youtube() || p != "youtube")
                 .collect(),
         };
         let mut seen = HashSet::new();
@@ -1978,9 +2088,12 @@ async fn group_rows(
 ) -> Result<Vec<PostRow>, DbErr> {
     PostRow::select_on(
         db,
-        "SELECT * FROM posts WHERE group_id = $1 AND team_id = $2 \
-         AND social_set_id IN (SELECT id FROM social_sets WHERE deleted_at IS NULL) \
-         AND ($3::uuid IS NULL OR social_set_id = $3) ORDER BY created_at, id",
+        &format!(
+            "SELECT * FROM posts WHERE group_id = $1 AND team_id = $2 \
+             AND social_set_id IN (SELECT id FROM social_sets WHERE deleted_at IS NULL) \
+             AND ($3::uuid IS NULL OR social_set_id = $3){} ORDER BY created_at, id",
+            a.without_youtube("platform")
+        ),
         vec![group_id.into(), a.team.id.into(), scope_of(a)],
     )
     .await
@@ -2063,6 +2176,9 @@ pub async fn update_post(app: &AppState, a: &Actor, id: Uuid, mut input: PostInp
     if input.queue {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "queue_not_supported");
     }
+    if !a.sees_youtube() && input.platform == "youtube" {
+        return web_only();
+    }
     let saved = async {
         let Some(found) = find(&app.db, a, id).await? else {
             return Ok(Err(not_found()));
@@ -2099,8 +2215,7 @@ pub async fn update_post(app: &AppState, a: &Actor, id: Uuid, mut input: PostInp
             Err(res) => return Ok(Err(res)),
         };
         // An edit is a new version: a member's goes back to `pending`, a manager's is approved.
-        let (approval, approval_by, approval_at) =
-            approval_for(a, input.scheduled_at.is_some(), &input.platform);
+        let (approval, approval_by, approval_at) = approval_for(a, input.scheduled_at.is_some());
         let txn = app.db.begin().await?;
         // Again in the transaction, holding the uploads until it commits.
         if let Some(p) = upload_problem(app, &txn, a, &input).await? {
@@ -2217,9 +2332,6 @@ pub async fn publish_now(State(app): State<AppState>, a: Actor, PostId(id): Post
         let Some(post) = find(&app.db, &a, id).await? else {
             return Ok(Err(not_found()));
         };
-        if needs_person(&a, &post.platform) {
-            return Ok(Err(person_only()));
-        }
         // A rejection outlives the switch and binds managers too: approve or edit it first.
         let held = a.team.require_approval && !a.role.manages();
         let approval = post.approval.as_deref();
@@ -2309,9 +2421,6 @@ pub async fn set_repeat(app: &AppState, a: &Actor, id: Uuid, rule: Option<Repeat
         let Some(found) = find(&app.db, a, id).await? else {
             return Ok(not_found());
         };
-        if needs_person(a, &found.platform) {
-            return Ok(person_only());
-        }
         if found.status != "scheduled" {
             return Ok(reply(StatusCode::CONFLICT, "not_scheduled"));
         }
@@ -2320,7 +2429,7 @@ pub async fn set_repeat(app: &AppState, a: &Actor, id: Uuid, rule: Option<Repeat
         }
         // The post and the other scheduled posts of its group: one edit, by this actor. A
         // rejected post stays rejected, and clearing a rule asks and approves nothing.
-        let (approval, approval_by, approval_at) = approval_for(a, true, &found.platform);
+        let (approval, approval_by, approval_at) = approval_for(a, true);
         let ruled = rule.is_some();
         let mut values: Vec<crate::database::Value> = vec![
             Utc::now().fixed_offset().into(),
@@ -2343,10 +2452,10 @@ pub async fn set_repeat(app: &AppState, a: &Actor, id: Uuid, rule: Option<Repeat
                      approval_note = CASE WHEN approval = 'rejected' THEN approval_note END, \
                      approval_by = CASE WHEN approval = 'rejected' THEN approval_by ELSE $8 END, \
                      approval_at = CASE WHEN approval = 'rejected' THEN approval_at ELSE $9 END",
-                    " AND platform NOT IN ('tiktok', 'youtube')",
+                    " AND platform NOT IN ('tiktok', 'youtube')".to_owned(),
                 )
             }
-            None => ("repeat = NULL", ""),
+            None => ("repeat = NULL", a.without_youtube("platform")),
         };
         let txn = app.db.begin().await?;
         library::lock(&txn, "repeats", a.team.id).await?;
@@ -2503,10 +2612,6 @@ pub async fn takedown_post_group(app: &AppState, a: &Actor, group_id: Uuid) -> R
         let mut results = Vec::new();
         for p in &found {
             let (state, message) = match p.status.as_str() {
-                "published" if needs_person(a, &p.platform) => (
-                    "failed",
-                    Some("A person has to take a YouTube video down in SocialReins.".to_owned()),
-                ),
                 "published" => match take_down(app, p).await? {
                     Ok(()) => ("taken_down", None),
                     Err(message) => ("failed", Some(message)),
@@ -2562,9 +2667,6 @@ pub async fn delete_post(app: &AppState, a: &Actor, id: Uuid) -> Response {
         }
         "published" | "deleted" => {
             if found.status == "published" {
-                if needs_person(a, &found.platform) {
-                    return person_only();
-                }
                 if !app.limiters.post.hit(&app.db, a.key()).await {
                     return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
                 }
@@ -2652,6 +2754,10 @@ async fn requeue(
     a: &Actor,
     ids: &[Uuid],
 ) -> Result<Result<(Vec<Uuid>, Vec<SkippedTarget>), Response>, DbErr> {
+    // Queued here it would wait `STUCK_MINUTES` for the next process to call it left behind.
+    if let Some(res) = crate::http::reply::restarting() {
+        return Ok(Err(res));
+    }
     let txn = app.db.begin().await?;
     // The rows are locked, so two retries (or a retry and a settle) cannot interleave.
     let rows = PostRow::select_on(
@@ -2763,7 +2869,7 @@ fn publish_in_background(app: &AppState, ids: Vec<Uuid>) {
     params(("id" = String, Path, description = ID_PARAM), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 202, body = PostRetry), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
-        (status = 429, body = Error)))]
+        (status = 429, body = Error), (status = 503, body = Error)))]
 pub async fn retry_post(State(app): State<AppState>, a: Actor, PostId(id): PostId) -> Response {
     if !app.limiters.post.hit(&app.db, a.key()).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
@@ -2775,9 +2881,6 @@ pub async fn retry_post(State(app): State<AppState>, a: Actor, PostId(id): PostI
         let Some(found) = find(&app.db, &a, id).await? else {
             return Ok(not_found());
         };
-        if needs_person(&a, &found.platform) {
-            return Ok(person_only());
-        }
         if let Some(res) = preflight_saved(&app, &a, &found).await? {
             return Ok(res);
         }
@@ -2825,9 +2928,6 @@ pub async fn retry_cover(State(app): State<AppState>, a: Actor, PostId(id): Post
         let Some(found) = find(&app.db, &a, id).await? else {
             return Ok(not_found());
         };
-        if needs_person(&a, &found.platform) {
-            return Ok(person_only());
-        }
         if found.status == "queued" {
             return Ok(reply(StatusCode::CONFLICT, "publish_in_progress"));
         }
@@ -2854,7 +2954,7 @@ pub async fn retry_cover(State(app): State<AppState>, a: Actor, PostId(id): Post
     params(("group_id" = Uuid, Path), ("Idempotency-Key" = Option<String>, Header, description = IDEMPOTENCY)),
     responses((status = 202, body = GroupRetry), (status = 401, body = Error),
         (status = 403, body = Error), (status = 404, body = Error), (status = 409, body = Error),
-        (status = 429, body = Error)))]
+        (status = 429, body = Error), (status = 503, body = Error)))]
 pub async fn retry_group(
     State(app): State<AppState>,
     a: Actor,
@@ -2870,9 +2970,6 @@ pub async fn retry_group(
         let found = group_rows(&app.db, &a, group_id).await?;
         if found.is_empty() {
             return Ok(not_found());
-        }
-        if found.iter().any(|p| needs_person(&a, &p.platform)) {
-            return Ok(person_only());
         }
         for p in &found {
             if let Some(res) = preflight_saved(&app, &a, p).await? {
@@ -2947,7 +3044,8 @@ async fn decide(
              approval_at = $4, updated_at = $4 WHERE {column} = $5 AND team_id = $6 \
              AND social_set_id IN (SELECT id FROM social_sets WHERE deleted_at IS NULL) \
              AND ($7::uuid IS NULL OR social_set_id = $7) AND status = 'scheduled' \
-             AND approval IS NOT NULL AND ($8 OR platform <> 'youtube') RETURNING *"
+             AND approval IS NOT NULL{} RETURNING *",
+            a.without_youtube("platform")
         ),
         vec![
             to.into(),
@@ -2957,8 +3055,6 @@ async fn decide(
             id.into(),
             a.team.id.into(),
             scope_of(a),
-            // A token holds a YouTube post back, but cannot let it out.
-            (!approve || a.token.is_none()).into(),
         ],
     )
     .await?;
@@ -2994,11 +3090,8 @@ pub async fn decide_post(
         return reply(StatusCode::FORBIDDEN, "forbidden");
     }
     let done = async {
-        let Some(post) = find(&app.db, a, id).await? else {
+        if find(&app.db, a, id).await?.is_none() {
             return Ok(not_found());
-        };
-        if approve && needs_person(a, &post.platform) {
-            return Ok(person_only());
         }
         let mut rows = decide(&app.db, a, Which::Post(id), approve, note).await?;
         let Some(p) = rows.pop() else {
@@ -3030,9 +3123,6 @@ async fn decide_group(
         }
         let rows = decide(&app.db, a, Which::Group(group_id), approve, note).await?;
         if rows.is_empty() {
-            if approve && found.iter().any(|p| needs_person(a, &p.platform)) {
-                return Ok(person_only());
-            }
             return Ok(reply(StatusCode::CONFLICT, "not_awaiting_approval"));
         }
         let posts = posts_json(&app.db, a, rows).await?;
@@ -3138,9 +3228,6 @@ pub async fn refresh_metrics(
         let Some(post) = find(&app.db, &a, id).await? else {
             return Ok(not_found());
         };
-        if needs_person(&a, &post.platform) {
-            return Ok(person_only());
-        }
         let rows = metrics::of_post(&app, id).await?;
         if !rows.is_empty() && rows.iter().all(|d| d.recent) {
             return Ok(reply(StatusCode::TOO_MANY_REQUESTS, "refreshed_recently"));

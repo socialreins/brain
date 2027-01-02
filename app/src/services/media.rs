@@ -747,6 +747,23 @@ impl Media {
         ended
     }
 
+    /// `body` in memory: exactly `len` bytes of it, or a failure.
+    pub async fn whole<S, E>(&self, mut body: S, len: usize) -> Result<bytes::Bytes, Fail>
+    where
+        S: futures_util::Stream<Item = Result<bytes::Bytes, E>> + Unpin,
+    {
+        let mut whole = Vec::with_capacity(len);
+        while let Some(chunk) = next_chunk(&mut body, self.stall).await? {
+            if whole.len() + chunk.len() > len {
+                return Err(Fail::TooLarge);
+            }
+            whole.extend_from_slice(&chunk);
+        }
+        (whole.len() == len)
+            .then(|| whole.into())
+            .ok_or(Fail::Unreachable)
+    }
+
     /// Deletes the uploads at least `hours` old that no post of their team still needs (one
     /// not published yet, or published with a target that failed and may be retried), and
     /// uploads still in progress after `PENDING_HOURS` (a restart or a lost request). With
@@ -777,7 +794,8 @@ impl Media {
             let stmt = sql(
                 &format!(
                     "DELETE FROM media_uploads u WHERE u.id = $4 AND ({RELEASABLE}) \
-                     RETURNING storage_key"
+                     RETURNING storage_key, \
+                     CASE WHEN pending AND parts_at IS NOT NULL THEN size ELSE 0 END AS parts"
                 ),
                 vec![
                     hours.into(),
@@ -791,6 +809,8 @@ impl Media {
             if let Some(row) = deleted {
                 let key: String = row.try_get("", "storage_key")?;
                 self.delete_upload(&key).await;
+                let parts = row.try_get("", "parts")?;
+                crate::http::handlers::uploads::delete_parts(self, &key, parts).await;
                 gone += 1;
             }
         }
@@ -1867,10 +1887,14 @@ pub const UPLOAD_HOURS: i32 = 24;
 /// enough for 1 GiB on a slow link, short enough to free the team's slot the same day.
 pub const PENDING_HOURS: i32 = 6;
 
+/// An upload in parts that got none for this long was left (a closed tab, a lost line): long enough
+/// for a part on a slow line, and its room is free again for the team's next upload.
+pub const PARTS_IDLE: &str = "parts_at <= now() - interval '15 minutes'";
+
 /// Which uploads `release_uploads` deletes, of `u`: `$1` hours old and needed by no post and
 /// not saved in the team's media library (deleting the library item lets it go) nor the picture
 /// of an automation's DM step (on or off), or
-/// in progress for `$2` hours. A post names an upload by its exact link (`uploads::foreign`
+/// in progress for `$2` hours, or in parts and left (`PARTS_IDLE`). A post names an upload by its exact link (`uploads::foreign`
 /// refuses any other spelling), so its sealed token is in the post's text as is. `$3` is
 /// billing on: an upload older than `$1` whose team has no live plan goes too, since no post of
 /// that team will publish until it pays. The statuses are `billing::live`'s.
@@ -1887,7 +1911,8 @@ const RELEASABLE: &str = "(NOT u.pending AND u.created_at <= now() - make_interv
          split_part(split_part(u.url, '/media/', 2), '.', 1)) > 0) \
      OR ($3 AND NOT EXISTS (SELECT 1 FROM subscriptions s WHERE s.team_id = u.team_id \
        AND s.status IN ('trialing', 'active', 'past_due'))))) \
- OR (u.pending AND u.created_at <= now() - make_interval(hours => $2))";
+ OR (u.pending AND (u.created_at <= now() - make_interval(hours => $2) \
+   OR u.parts_at <= now() - interval '15 minutes'))";
 
 /// A temp file on local disk this old belongs to no download still running: several times
 /// `INGEST_CEILING`.

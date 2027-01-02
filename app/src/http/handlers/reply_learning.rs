@@ -1549,10 +1549,14 @@ pub async fn update_schedule(
 #[utoipa::path(post, path = "/team/ai/learning/run", tag = "billing",
     responses((status = 202, body = Learning), (status = 401, body = Error),
         (status = 403, body = Error), (status = 409, body = SetupNeeded),
-        (status = 422, body = Error), (status = 429, body = Error)))]
+        (status = 422, body = Error), (status = 429, body = Error), (status = 503, body = Error)))]
 pub async fn run_now(_: FromWeb, State(app): State<AppState>, t: InTeam) -> Response {
     if !t.role.manages() {
         return reply(StatusCode::FORBIDDEN, "forbidden");
+    }
+    // The model is asked after the answer, and a run cut off counts as failed.
+    if let Some(res) = crate::http::reply::restarting() {
+        return res;
     }
     let team = t.team.id;
     let ready = async {

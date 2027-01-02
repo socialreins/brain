@@ -40,6 +40,9 @@ pub struct Mock {
     pub hung: AtomicUsize,
     /// (path, form body) of every POST taken, oldest first.
     pub posts: Mutex<Vec<(String, String)>>,
+    /// The path of every GET, oldest first, and what a path answers (else not found).
+    pub gets: Mutex<Vec<String>>,
+    pub graph: Mutex<std::collections::HashMap<String, Value>>,
     /// What the mock AI model answers, and how many times it was asked.
     pub ai_reply: Mutex<String>,
     /// Answers taken one a call, oldest first, before `ai_reply`.
@@ -76,6 +79,10 @@ async fn handler(State(m): State<Arc<Mock>>, method: Method, uri: Uri, body: Byt
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     if method != Method::POST {
+        m.gets.lock().unwrap().push(uri.path().to_owned());
+        if let Some(answer) = m.graph.lock().unwrap().get(uri.path()) {
+            return Json(answer.clone()).into_response();
+        }
         return StatusCode::NOT_FOUND.into_response();
     }
     // Anthropic's API, and an OpenAI-compatible one under any base path.

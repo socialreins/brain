@@ -1,8 +1,10 @@
 //! Newsletters: one email to every confirmed subscriber of a team who did not unsubscribe.
 //! A start (`start`) snapshots the audience into `newsletter_recipients`; `tick` (every minute,
-//! own advisory lock) then claims up to 50 pending recipients of each sending newsletter in one
-//! short transaction (`claim`, with each mail's hit of the cap over all teams), commits, and
-//! only then sends. A recipient moves `pending` to `sending` (claimed) to `mailing` (committed
+//! own advisory lock) then claims a second's worth of pending recipients in one short
+//! transaction (`claim`, with each mail's hit of the cap over all teams), commits, only then
+//! sends, and goes on so until nobody is left or `ROUND` is over: `PER_SECOND` for all
+//! newsletters and instances together, fewer of a new one (`GENTLE_MAILS`).
+//! A recipient moves `pending` to `sending` (claimed) to `mailing` (committed
 //! right before the mail call) to an end state, and never back once it was `mailing`, so nobody
 //! is mailed a newsletter twice: one cut off mid-mail ends `failed: interrupted`, one only
 //! claimed goes back to `pending` (`recover`). Never mail a recipient without claiming it, and never
@@ -42,8 +44,15 @@ pub const TESTS_PER_DAY: i64 = 10;
 /// Newsletter mails all teams together send in 24 hours; past it, recipients wait as `pending`.
 pub const MAILS_PER_DAY: i64 = 10_000;
 pub const MAIL_BUCKET: &str = "newsletter:mail";
-/// Recipients claimed per sending newsletter per round.
-const BATCH: i64 = 50;
+/// Newsletter mails claimed in any one second, whatever newsletters and instances there are:
+/// half of what Resend takes from one account (10 requests a second), as sign-in and notice
+/// mail share it and a 429 pauses a newsletter.
+const PER_SECOND: i64 = 5;
+/// The first mails of a newsletter go out at `GENTLE_PER_MINUTE`, which gives its sender 10
+/// minutes to see a mistake and cancel while at most a tenth of a list of `MAX_RECIPIENTS` has
+/// it. Mails are counted, not minutes, so a pause does not use the time up.
+const GENTLE_MAILS: i64 = 500;
+const GENTLE_PER_MINUTE: i64 = 50;
 /// This many sends of a newsletter failing in a row pause it.
 const FAILS_IN_A_ROW: i64 = 5;
 /// A recipient `sending` this long was cut off; far above `ROUND` plus the mailer's timeout.
@@ -51,6 +60,10 @@ const STUCK_MINUTES: i32 = 15;
 const NEWSLETTER_LOCK: i64 = 0x004e_4557_534c_5452;
 /// How long a round may start sends; recipients it did not get to go back to `pending`.
 pub const ROUND: Duration = Duration::from_secs(45);
+/// Wait after finding another instance claiming, which takes it milliseconds.
+const BUSY: Duration = Duration::from_millis(100);
+/// Wait while every sending newsletter has its first mails of the minute out.
+const GENTLE_WAIT: Duration = Duration::from_secs(1);
 
 fn start_bucket(team: Uuid) -> String {
     format!("newsletter:start:team:{team}")
@@ -430,28 +443,94 @@ async fn recover(db: &impl ConnectionTrait) -> Result<(), DbErr> {
         .map(|_| ())
 }
 
-/// Moves up to `BATCH` pending recipients of every sending newsletter to `sending`, each with
-/// its hit of `MAILS_PER_DAY`. Call it in a transaction that commits before any send:
+/// What a round does next.
+enum Next {
+    /// Mails these, claimed for it.
+    Mail(Vec<Claimed>),
+    /// Asks again after this: the mails of the second, or of a new newsletter's minute, are
+    /// claimed, or another instance is claiming.
+    Wait(Duration),
+    /// Ends: nobody is pending, or the cap over all teams is reached.
+    Done,
+}
+
+/// Moves pending recipients of the sending newsletters to `sending`, each with its hit of
+/// `MAILS_PER_DAY`, as many as this second has left of `PER_SECOND` (the hits say how many it
+/// had) and as a new newsletter may have (`GENTLE_MAILS`). Call it in a transaction that holds
+/// `NEWSLETTER_LOCK` and commits before any send:
 /// `SKIP LOCKED` keeps two callers off the same recipient. At the cap the rest stay `pending`,
 /// for a later round.
-async fn claim(txn: &impl ConnectionTrait) -> Result<Vec<Claimed>, DbErr> {
+async fn claim(txn: &impl ConnectionTrait) -> Result<Next, DbErr> {
+    // In random order, so that over the seconds every newsletter gets its share.
     // A started newsletter always has its sender (`newsletters_sender_check`).
-    let sending =
-        "SELECT n.id, n.subject, n.body, n.sender_name, n.sender_address, n.sender_logo, \
-                   t.name AS team FROM newsletters n JOIN teams t ON t.id = n.team_id \
-                   WHERE n.status = 'sending' ORDER BY n.started_at";
+    let sending = "SELECT n.id, n.subject, n.body, n.sender_name, n.sender_address, \
+                     n.sender_logo, t.name AS team, m.room \
+                   FROM newsletters n JOIN teams t ON t.id = n.team_id CROSS JOIN LATERAL ( \
+                     SELECT CASE WHEN count(*) FILTER (WHERE r.updated_at <= \
+                         now() - interval '1 minute') >= $2 THEN $1 \
+                       ELSE $3 - count(*) FILTER (WHERE r.updated_at > \
+                         now() - interval '1 minute') END AS room \
+                     FROM newsletter_recipients r WHERE r.newsletter_id = n.id \
+                       AND r.status IN ('sending', 'mailing', 'sent', 'failed')) m \
+                   WHERE n.status = 'sending' AND EXISTS (SELECT 1 FROM newsletter_recipients r \
+                   WHERE r.newsletter_id = n.id AND r.status = 'pending') \
+                   ORDER BY m.room <= 0, random() LIMIT $1";
+    let gentle = vec![
+        PER_SECOND.into(),
+        GENTLE_MAILS.into(),
+        GENTLE_PER_MINUTE.into(),
+    ];
+    let mut newsletters = Vec::new();
+    let mut held = false;
+    for n in txn.query_all_raw(sql(sending, gentle)).await? {
+        match n.try_get::<i64>("", "room")? {
+            ..=0 => held = true,
+            room => newsletters.push((n, room as usize)),
+        }
+    }
+    if newsletters.is_empty() {
+        return Ok(if held {
+            Next::Wait(GENTLE_WAIT)
+        } else {
+            Next::Done
+        });
+    }
+    let recent = "SELECT count(*) AS n, COALESCE(ceil(1000 * extract(epoch FROM \
+                    min(created_at) + interval '1 second' - now())), 0)::bigint AS free_in_ms \
+                  FROM rate_limit_hits \
+                  WHERE bucket = $1 AND created_at > now() - interval '1 second'";
+    let recent = txn
+        .query_one_raw(sql(recent, vec![MAIL_BUCKET.into()]))
+        .await?;
+    let (recent, free_in_ms): (i64, i64) = match recent {
+        Some(r) => (r.try_get("", "n")?, r.try_get("", "free_in_ms")?),
+        None => (0, 0),
+    };
+    let room = PER_SECOND - recent;
+    if room <= 0 {
+        return Ok(Next::Wait(Duration::from_millis(
+            free_in_ms.clamp(1, 1000) as u64
+        )));
+    }
+    let share = (room as usize).div_ceil(newsletters.len());
     let cap = [(MAIL_BUCKET.to_owned(), MAILS_PER_DAY)];
     let mut out = Vec::new();
-    for n in txn.query_all_raw(sql(sending, vec![])).await? {
+    for (n, own) in newsletters {
+        let left = (room as usize - out.len()).min(share).min(own);
         let newsletter: Uuid = n.try_get("", "id")?;
         let pending = sql(
             "SELECT id, subscriber_id FROM newsletter_recipients WHERE newsletter_id = $1 \
              AND status = 'pending' ORDER BY id LIMIT $2 FOR UPDATE SKIP LOCKED",
-            vec![newsletter.into(), BATCH.into()],
+            vec![newsletter.into(), (left as i64).into()],
         );
         for r in txn.query_all_raw(pending).await? {
             let Some(hits) = reserve_in(txn, &cap).await? else {
-                return Ok(out);
+                // The cap: the next claim finds it reached before anything else.
+                return Ok(if out.is_empty() {
+                    Next::Done
+                } else {
+                    Next::Mail(out)
+                });
             };
             let id: Uuid = r.try_get("", "id")?;
             let take = sql(
@@ -474,7 +553,12 @@ async fn claim(txn: &impl ConnectionTrait) -> Result<Vec<Claimed>, DbErr> {
             });
         }
     }
-    Ok(out)
+    // Somebody else holds the rows (a cancel being committed).
+    Ok(if out.is_empty() {
+        Next::Wait(BUSY)
+    } else {
+        Next::Mail(out)
+    })
 }
 
 /// What became of a claimed recipient.
@@ -634,8 +718,7 @@ async fn release(db: &DatabaseConnection, c: &Claimed) -> Result<(), DbErr> {
 
 /// Mails the claimed recipients: newsletters side by side, one's recipients one after another,
 /// until one of them pauses it or shutdown starts; the rest are then handed back.
-async fn work(app: &AppState, claimed: Vec<Claimed>, budget: Duration) {
-    let started = Instant::now();
+async fn work(app: &AppState, claimed: Vec<Claimed>, until: Instant) {
     let mut by_newsletter: HashMap<Uuid, Vec<Claimed>> = HashMap::new();
     for c in claimed {
         by_newsletter.entry(c.newsletter).or_default().push(c);
@@ -647,7 +730,7 @@ async fn work(app: &AppState, claimed: Vec<Claimed>, budget: Duration) {
             crate::http::task::spawn(async move {
                 let mut paused = false;
                 for c in &list {
-                    let done = if paused || in_flight::stopping() || started.elapsed() >= budget {
+                    let done = if paused || in_flight::stopping() || Instant::now() >= until {
                         release(&app.db, c).await
                     } else {
                         deliver(&app, c).await.map(|p| paused = p)
@@ -674,8 +757,8 @@ async fn finish(db: &impl ConnectionTrait) -> Result<(), DbErr> {
     db.execute_raw(sql(stmt, vec![])).await.map(|_| ())
 }
 
-/// One round of newsletters. Skips while another instance is claiming. The lock and its
-/// transaction last for the recovery and the claim only, never for a send.
+/// One round of newsletters: a claim and its mails, again and again, so a pause, a cancel or a
+/// shutdown leaves a second's mails at most to hand back.
 pub async fn tick(app: &AppState) -> Result<(), DbErr> {
     app.within(tick_in_scope(app)).await
 }
@@ -684,6 +767,27 @@ async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
     let Some(_held) = in_flight::begin() else {
         return Ok(());
     };
+    let until = Instant::now() + ROUND;
+    let mut recovered = false;
+    loop {
+        match next(app, &mut recovered).await? {
+            Next::Mail(claimed) => {
+                work(app, claimed, until).await;
+                finish(&app.db).await?;
+            }
+            Next::Wait(wait) => tokio::time::sleep(wait).await,
+            Next::Done => break,
+        }
+        if in_flight::stopping() || Instant::now() >= until {
+            break;
+        }
+    }
+    finish(&app.db).await
+}
+
+/// Claims the next mails of a round, after the recovery the first time (`recovered`). The lock
+/// and its transaction last for that only, never for a send.
+async fn next(app: &AppState, recovered: &mut bool) -> Result<Next, DbErr> {
     let lock = app.db.begin().await?;
     let row = lock
         .query_one_raw(sql(
@@ -696,15 +800,17 @@ async fn tick_in_scope(app: &AppState) -> Result<(), DbErr> {
         None => false,
     };
     if !locked {
-        return Ok(());
+        return Ok(Next::Wait(BUSY));
     }
-    recover(&lock).await?;
-    // Recovered recipients are failures too: a newsletter that keeps being cut off stops.
-    pause_failing(&lock, None).await?;
-    let claimed = claim(&lock).await?;
+    if !*recovered {
+        recover(&lock).await?;
+        // Recovered recipients are failures too: a newsletter that keeps being cut off stops.
+        pause_failing(&lock, None).await?;
+    }
+    let next = claim(&lock).await?;
     lock.commit().await?;
-    work(app, claimed, ROUND).await;
-    finish(&app.db).await
+    *recovered = true;
+    Ok(next)
 }
 
 #[cfg(test)]

@@ -15,11 +15,7 @@ fn session(env: &Env) -> String {
     let idle: u64 = env
         .get("DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS")
         .unwrap_or(1800);
-    format!(
-        "SET statement_timeout = {}; SET idle_in_transaction_session_timeout = {}",
-        statement * 1000,
-        idle * 1000
-    )
+    crate::database::session(statement, idle)
 }
 
 #[config::section]
@@ -34,11 +30,13 @@ fn database(env: &Env) -> Database {
     }
     // The migrations' own connection: no statement or idle timeout, only a lock timeout (a migration
     // that cannot take its table lock that soon fails the boot instead of queueing every writer).
+    // It is a copy that opens with the settings above, so the two timeouts are set back to none.
     if let Some(default) = database.connections.get(&name).cloned() {
         let migrations = default
             .acquire_timeout(5.seconds())
             .initialize(AssertSqlSafe(format!(
-                "SET lock_timeout = {}",
+                "{}; SET lock_timeout = {}",
+                crate::database::session(0, 0),
                 crate::MIGRATION_LOCK_TIMEOUT.as_millis()
             )));
         database.add_connection(

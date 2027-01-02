@@ -102,6 +102,22 @@ impl Actor {
         self.token.as_ref().and_then(|t| t.social_set_id)
     }
 
+    /// Whether YouTube exists for the caller: a person in the web app, never a token. YouTube's
+    /// Developer Policies (III.I.15) forbid passing it on through an API or agent connector of
+    /// ours, so a token is shown no channel or post of it and can make none.
+    pub fn sees_youtube(&self) -> bool {
+        self.token.is_none()
+    }
+
+    /// SQL that leaves YouTube's rows out for a token; `column` is the row's platform.
+    pub fn without_youtube(&self, column: &str) -> String {
+        if self.sees_youtube() {
+            String::new()
+        } else {
+            format!(" AND {column} <> 'youtube'")
+        }
+    }
+
     /// Whether the caller is a read-only token.
     pub fn read_only(&self) -> bool {
         self.token.as_ref().is_some_and(|t| t.read_only)

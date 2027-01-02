@@ -123,12 +123,13 @@ async fn placed(
              row_number() OVER (PARTITION BY i.list_id ORDER BY i.position) AS position, \
              row_number() OVER (PARTITION BY i.list_id, p.platform ORDER BY i.position) AS part \
            {JOINS} \
-           WHERE l.team_id = $1 AND l.deleted_at IS NULL AND {SEEN} \
+           WHERE l.team_id = $1 AND l.deleted_at IS NULL AND {SEEN}{web} \
              AND ($3::uuid IS NULL OR i.list_id = $3) \
              AND ($4::jsonb IS NULL OR i.list_id IN (SELECT list_id FROM post_list_items \
                WHERE post_id IN (SELECT jsonb_array_elements_text($4)::uuid)))) x \
          WHERE $4::jsonb IS NULL OR post_id IN (SELECT jsonb_array_elements_text($4)::uuid) \
-         ORDER BY created_at, list_id, position"
+         ORDER BY created_at, list_id, position",
+        web = a.without_youtube("p.platform"),
     );
     let posts = posts.map(|p| serde_json::json!(p));
     let stmt = Statement::from_sql_and_values(
@@ -196,7 +197,8 @@ async fn order_of(
     list: Uuid,
 ) -> Result<Vec<(Uuid, bool)>, DbErr> {
     let sql = format!(
-        "SELECT i.post_id, ({SEEN}) AS seen {JOINS} WHERE i.list_id = $1 ORDER BY i.position"
+        "SELECT i.post_id, ({SEEN}{web}) AS seen {JOINS} WHERE i.list_id = $1 ORDER BY i.position",
+        web = a.without_youtube("p.platform"),
     );
     let stmt =
         Statement::from_sql_and_values(DbBackend::Postgres, sql, [list.into(), a.set_id().into()]);
@@ -251,10 +253,6 @@ pub(crate) async fn place(
     if post.status == "deleted" {
         return Ok(Err(invalid("invalid_post")));
     }
-    // A listed video goes into the list's playlist on YouTube: a person's action.
-    if a.token.is_some() && post.platform == "youtube" {
-        return Ok(Err(posts::person_only()));
-    }
     if list.social_set_id.is_some_and(|s| s != post.social_set_id) {
         return Ok(Err(invalid("invalid_set")));
     }
@@ -303,7 +301,8 @@ async fn detail(db: &impl ConnectionTrait, a: &Actor, list: ListRow) -> Result<L
         })
         .collect();
     let set = list.social_set_id.or(a.set_id());
-    let playlists = playlists::of_list(db, a.team.id, list.id, set).await?;
+    let mut playlists = playlists::of_list(db, a.team.id, list.id, set).await?;
+    playlists.retain(|p| a.sees_youtube() || p.platform != "youtube");
     Ok(ListDetail {
         list: list_json(list),
         items,
@@ -450,7 +449,7 @@ pub async fn rename(
         }
         // A rename is sent on to the list's playlists.
         if a.token.is_some() && has_playlist(&app.db, id).await? {
-            return Ok(Err(posts::person_only()));
+            return Ok(Err(posts::web_only()));
         }
         let edited = match input.validated() {
             Ok(edited) => edited,
@@ -514,7 +513,7 @@ pub async fn retry_playlist(
     let done = async {
         match find(&app.db, &a, id, false).await? {
             Some(l) if !may_edit(&a, &l) => Ok(Err(reply(StatusCode::FORBIDDEN, "forbidden"))),
-            Some(_) if a.token.is_some() => Ok(Err(posts::person_only())),
+            Some(_) if a.token.is_some() => Ok(Err(posts::web_only())),
             Some(l) => {
                 let set = l.social_set_id.or(a.set_id());
                 playlists::retry(&app.db, id, account, set).await.map(Ok)

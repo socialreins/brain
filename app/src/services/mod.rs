@@ -21,6 +21,7 @@ pub mod inbox;
 pub mod key_check;
 pub mod limiters;
 pub mod linkedin_inbox;
+pub mod looked_up;
 pub mod mastodon_inbox;
 pub mod media;
 pub mod media_source;

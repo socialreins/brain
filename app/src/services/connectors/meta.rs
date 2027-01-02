@@ -1438,22 +1438,20 @@ impl Meta {
     }
 
     /// The ids a Facebook post's attachments point at: for a video or Reel post, the video id
-    /// its target keeps (`reel`). Empty on any error, which is logged.
-    pub async fn attached(&self, token: &str, post: &str) -> Vec<String> {
+    /// its target keeps (`reel`). `None` on any error, which is logged.
+    pub async fn attached(&self, token: &str, post: &str) -> Option<Vec<String>> {
         if !graph_id(post) {
-            return Vec::new();
+            return None;
         }
         let fields = [("fields", "attachments{target{id}}")];
         match self.get(post, token, &fields, "Attachments").await {
-            Ok(got) => got["attachments"]["data"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|a| text(&a["target"]["id"]))
-                .collect(),
+            Ok(got) => {
+                let all = got["attachments"]["data"].as_array().into_iter().flatten();
+                Some(all.filter_map(|a| text(&a["target"]["id"])).collect())
+            }
             Err(e) => {
                 tracing::warn!(error = ?e, "post attachments lookup failed");
-                Vec::new()
+                None
             }
         }
     }

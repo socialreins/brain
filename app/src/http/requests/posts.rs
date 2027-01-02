@@ -25,7 +25,9 @@ pub struct PostInput {
     /// A live set of the current team. Required, except with a set token, where absent means
     /// the token's set and any other set is `invalid_set`.
     pub social_set_id: Option<Uuid>,
-    /// `bluesky`, `threads`, `linkedin`, `facebook`, `instagram`, `youtube`, `x`, `tiktok`, `pinterest`, `telegram` or `mastodon` (the platforms that publish today).
+    /// `bluesky`, `threads`, `linkedin`, `facebook`, `instagram`, `x`, `tiktok`, `pinterest`, `telegram` or `mastodon` (the platforms that publish today).
+    /// YouTube is posted to from the web app only: an API token can neither post to it nor read
+    /// it (`403 youtube_web_only`).
     /// A post goes to every account of its platform in its set (one target each), unless
     /// `account_ids` picks some.
     pub platform: String,
@@ -41,9 +43,7 @@ pub struct PostInput {
     #[schemars(with = "Option<Vec<Uuid>>")]
     pub account_ids: Option<Option<Vec<Uuid>>>,
     /// At most 300 graphemes on Bluesky, 500 characters on Threads (an emoji counts its UTF-8 bytes, 4 for most), 3000 on LinkedIn, 63206 on Facebook, 2200 on
-    /// Instagram, 280 on X as X counts them (a link is 23, a CJK character or emoji 2; 25,000 when every X account of the set has a paid X plan, its connection's `long_posts`). On YouTube the first line is the video's title (required, at most 100 characters)
-    /// and the rest its description (at most 5000 bytes); neither may hold `<` or `>`
-    /// (`invalid_text`). On TikTok at most 2200 characters, the video's caption.
+    /// Instagram, 280 on X as X counts them (a link is 23, a CJK character or emoji 2; 25,000 when every X account of the set has a paid X plan, its connection's `long_posts`). On TikTok at most 2200 characters, the video's caption.
     /// On Telegram (`telegram`, a channel or group through the team's bot) at most 4096
     /// characters as UTF-16 code units, sent as plain text; with media it is the caption, and
     /// one over 1024 goes out as a message of its own, a reply to the media.
@@ -51,8 +51,10 @@ pub struct PostInput {
     /// `{{post:<number>}}` mentions one of the team's own posts. The token is never sent and
     /// counts toward no limit. When that post (or its copy in the same group) is published on
     /// the same account, Bluesky, Mastodon 4.5+ and Threads quote it beside the text or media,
-    /// and with no other text or media Bluesky, Mastodon, Threads and X repost it. Otherwise it
-    /// is only removed, and a target left with nothing to post fails saying so. So does a repost on X
+    /// and with no other text or media Bluesky, Mastodon, Threads and X repost it. LinkedIn
+    /// reshares it beside text or alone, never beside media. A Facebook Page and a public Telegram
+    /// channel get the post's link after the text (70 characters are kept for it in their length
+    /// limits). Otherwise it is only removed, and a target left with nothing to post fails saying so. So does a repost on X
     /// or Mastodon (a repeat's next copy too) while the account's earlier repost is up. One a post, in
     /// `body` only: `422 mention_limit`, `mention_place`, `mention_unknown` (no such post),
     /// `mention_self`, or `mention_thread_empty` (a thread whose first post is only the token).
@@ -68,8 +70,7 @@ pub struct PostInput {
     /// Public `https://` media URLs: on Bluesky at most 4 images (JPEG, PNG, WebP or GIF; a
     /// GIF at most 1 MB), on Threads at most 20 JPEG or PNG images or MP4 or MOV videos, on LinkedIn at most 20 JPEG, PNG or GIF images or one MP4 video, on Facebook at most
     /// 10 JPEG, PNG or GIF images or one MP4 or MOV video (a Reel), on Instagram 1 to 20 JPEG
-    /// images or MP4 or MOV videos (`media_required` without one), on YouTube exactly one MP4 or
-    /// MOV video (`media_required` without one), on X at most 4 JPEG, PNG or WebP images, or one
+    /// images or MP4 or MOV videos (`media_required` without one), on X at most 4 JPEG, PNG or WebP images, or one
     /// GIF, or one MP4 or MOV video, on TikTok one MP4 or MOV video or 1 to 35 JPEG or WebP
     /// photos (`media_required` without one), on Telegram at most 10 JPEG, PNG or WebP photos
     /// and MP4 videos together (one alone, or an album of 2 to 10), a photo at most 10 MB (a
@@ -86,7 +87,7 @@ pub struct PostInput {
     /// Alt text for each image, in the order of `media`: at most 1000 characters each (trimmed,
     /// no control characters; `invalid_alt_text`, `alt_text_too_long` on `media_alt`) and no more
     /// items than `media` (a shorter list leaves the last images without). Sent to Bluesky, X,
-    /// Threads, Instagram and LinkedIn with the images; Facebook, TikTok, YouTube and Telegram have none,
+    /// Threads, Instagram and LinkedIn with the images; Facebook, TikTok and Telegram have none,
     /// and a video's is ignored. A network that refuses it still gets the post, and the target's
     /// `alt_error` says so. Absent on `PUT /posts/{id}`: the alt texts stored for the same links
     /// stay; `[]` clears them.
@@ -97,21 +98,20 @@ pub struct PostInput {
     #[serde(default)]
     pub thread: Vec<ThreadPart>,
     /// A comment the account posts on the post right after it is published, e.g. for sources.
-    /// Only on Facebook (at most 8000 characters), Instagram (2200), LinkedIn (1250) and
-    /// YouTube (10000); other platforms answer `first_comment_not_supported`, and a longer one
+    /// Only on Facebook (at most 8000 characters), Instagram (2200) and LinkedIn (1250);
+    /// other platforms answer `first_comment_not_supported`, and a longer one
     /// `first_comment_too_long`. Blank counts as absent. It is posted once and never retried: a
     /// failed comment leaves the post `published` and shows as the target's `comment_error`.
     /// Taking the post down removes it with the comment.
     pub first_comment: Option<String>,
     /// A cover image for the post's one video (a public https link to a JPEG or PNG, Google
     /// Drive share links included, fetched at publish time like `media`). Only on Instagram
-    /// (JPEG, at most 8 MB), Facebook (JPEG or PNG, 10 MB) and YouTube (JPEG or PNG, 2 MB);
+    /// (JPEG, at most 8 MB) and Facebook (JPEG or PNG, 10 MB);
     /// other platforms answer `cover_not_supported` (TikTok can only pick a frame), a post
     /// without exactly one media item `cover_needs_one_video`, and a bad link `invalid_cover`.
     /// Blank counts as absent. A cover that cannot be downloaded or is not the right type, or
     /// a media item that is not a video, fails the target before anything is posted. On
-    /// Facebook and YouTube the cover is set after the video is live: a refusal (YouTube needs
-    /// a verified channel) leaves the post `published` and shows as the target's `cover_error`.
+    /// Facebook the cover is set after the video is live: a refusal leaves the post `published` and shows as the target's `cover_error`.
     pub cover: Option<String>,
     /// TikTok's per-post settings, as its Content Sharing Guidelines ask the user to choose
     /// them: the visibility (required, one of the account's `privacy_level_options` from
@@ -126,9 +126,8 @@ pub struct PostInput {
     /// this rule without settings stay readable and still go out with the most public level
     /// the account is offered and every interaction off.
     pub tiktok: Option<tiktok::Options>,
-    /// YouTube's per-post settings: `privacy` is the video's visibility, `private` (the
-    /// default, also without `youtube`), `unlisted` or `public`. Other platforms answer
-    /// `youtube_not_supported`, another value `invalid_youtube_privacy`.
+    /// Web app only.
+    #[schemars(skip)]
     pub youtube: Option<youtube::Options>,
     /// Pinterest's per-post settings: `board_id` (one of the account's boards, else its default
     /// board), `title` (at most 100 characters) and `link` (an http or https address of at most
@@ -271,6 +270,7 @@ pub struct PostGroupInput {
     pub tiktok: Option<tiktok::Options>,
     /// The YouTube post's settings, unless its override has some. Other platforms get none.
     /// Without them the video is private.
+    #[schemars(skip)]
     pub youtube: Option<youtube::Options>,
     /// The Pinterest post's settings, unless its override has some. Other platforms get none.
     pub pinterest: Option<pinterest::Options>,
@@ -325,6 +325,7 @@ pub struct Override {
     pub first_comment: Option<String>,
     pub cover: Option<String>,
     pub tiktok: Option<tiktok::Options>,
+    #[schemars(skip)]
     pub youtube: Option<youtube::Options>,
     pub pinterest: Option<pinterest::Options>,
     pub instagram: Option<meta::InstagramOptions>,

@@ -450,6 +450,30 @@ async fn a_scheduled_post_gets_its_list_the_playlist_before_any_video_publishes(
     assert_eq!(e.mock.playlists.lock().unwrap().len(), 1);
 }
 
+/// A post an API token or an assistant made, or a member's where the team requires approval, may
+/// not write to YouTube before a person approves it: its list's playlist waits too.
+#[tokio::test]
+#[serial]
+async fn a_post_waiting_for_approval_makes_no_playlist() {
+    let e = env().await;
+    let post = e.post(None).await;
+    e.sql(&format!(
+        "DELETE FROM post_targets WHERE post_id = '{post}'; \
+         UPDATE posts SET status = 'scheduled', scheduled_at = now() + interval '3 days', \
+         approval = 'pending' WHERE id = '{post}'"
+    ))
+    .await;
+    e.tick().await;
+    assert_eq!(e.mock.writes(), 0);
+    // Approved by a person, the playlist is made.
+    e.sql(&format!(
+        "UPDATE posts SET approval = 'approved' WHERE id = '{post}'"
+    ))
+    .await;
+    e.tick().await;
+    assert_eq!(e.mock.seen("POST", "/youtube/v3/playlists").len(), 1);
+}
+
 #[tokio::test]
 #[serial]
 async fn part_counts_a_post_among_those_of_its_own_network() {

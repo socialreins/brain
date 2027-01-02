@@ -10,7 +10,8 @@ use std::{
 };
 
 use app::database::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
-use app::services::connectors::{threads::Threads, x::X};
+use app::services::connectors::{telegram::Telegram, threads::Threads, x::X};
+use app::services::media::Media;
 use app::services::{metrics, publish};
 use app::{config::Config, connect, state::AppState};
 use axum::{
@@ -27,6 +28,13 @@ use socialreins_core::token;
 use uuid::Uuid;
 
 const WEB: &str = "http://localhost:3000";
+const BRAIN: &str = "https://brain.test";
+
+fn media_dir() -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join("brain-mentions-test-media");
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
 
 #[derive(Default)]
 struct Mock {
@@ -39,6 +47,10 @@ struct Mock {
     quote_status: Mutex<u16>,
     /// The Mastodon status that reads answer 404 for.
     gone: Mutex<String>,
+    /// What LinkedIn answers a post that reshares: 0 takes it, else this status.
+    reshare_status: Mutex<u16>,
+    /// The mock's own origin, for the upload URL LinkedIn hands out.
+    base: Mutex<String>,
 }
 
 impl Mock {
@@ -113,6 +125,8 @@ async fn handler(State(m): State<Arc<Mock>>, method: Method, uri: Uri, body: Byt
                 .into_response()
         }
         ("POST", ["api", "v1", "statuses", id, "reblog"]) => {
+            // Slow enough that a second repost due in the same round runs beside this one.
+            tokio::time::sleep(Wait::from_millis(300)).await;
             let n = 100 + m.next();
             Json(json!({"id": n.to_string(), "reblog": {"id": id}})).into_response()
         }
@@ -147,7 +161,7 @@ async fn handler(State(m): State<Arc<Mock>>, method: Method, uri: Uri, body: Byt
             Json(json!({"permalink": format!("https://www.threads.com/@us/post/{id}")}))
                 .into_response()
         }
-        ("DELETE", ["v1.0", id]) => {
+        ("DELETE", ["v1.0", id]) if !id.starts_with("111_") => {
             Json(json!({"success": true, "deleted_id": id})).into_response()
         }
         // X
@@ -163,6 +177,36 @@ async fn handler(State(m): State<Arc<Mock>>, method: Method, uri: Uri, body: Byt
             Json(json!({"data": {"retweeted": false}})).into_response()
         }
         ("DELETE", ["2", "tweets", _]) => Json(json!({"data": {"deleted": true}})).into_response(),
+        // LinkedIn
+        ("POST", ["rest", "posts"]) => {
+            let status = *m.reshare_status.lock().unwrap();
+            if status != 0 && sent["reshareContext"].is_object() {
+                let code = StatusCode::from_u16(status).unwrap();
+                return (code, Json(json!({"message": "Cannot reshare"}))).into_response();
+            }
+            let urn = format!("urn:li:share:{}", m.next());
+            (StatusCode::CREATED, [("x-restli-id", urn)]).into_response()
+        }
+        ("DELETE", ["rest", "posts", _]) => StatusCode::NO_CONTENT.into_response(),
+        ("POST", ["rest", "images"]) => {
+            let url = format!("{}/up", m.base.lock().unwrap());
+            Json(json!({"value": {"uploadUrl": url, "image": "urn:li:image:1"}})).into_response()
+        }
+        ("PUT", ["up"]) => StatusCode::CREATED.into_response(),
+        // Facebook
+        ("POST", [_, "111", "feed"]) => {
+            Json(json!({"id": format!("111_{}", m.next())})).into_response()
+        }
+        ("DELETE", [_, id]) if id.starts_with("111_") => {
+            Json(json!({"success": true})).into_response()
+        }
+        // Telegram
+        ("POST", [_, "sendMessage"]) => {
+            Json(json!({"ok": true, "result": {"message_id": m.next()}})).into_response()
+        }
+        ("POST", [_, "deleteMessage" | "deleteMessages"]) => {
+            Json(json!({"ok": true, "result": true})).into_response()
+        }
         _ => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -205,8 +249,18 @@ async fn env_with(billing: bool) -> Env {
     let mut x = X::new(Some(("app".into(), "secret".into()))).unwrap();
     x.api_url = base.clone();
     config.x = x;
+    *mock.base.lock().unwrap() = base.clone();
+    config.linkedin.api_url = base.clone();
+    config.meta.graph_url = base.clone();
+    config.telegram = Telegram::new(&base).unwrap();
+    let disk = object_store::local::LocalFileSystem::new_with_prefix(media_dir())
+        .unwrap()
+        .with_automatic_cleanup(true);
+    config.media = Media::new(Arc::new(disk), true);
     let db = connect(&config).await.expect("database reachable");
-    let state = AppState::new(db.clone(), &config);
+    let mut state = AppState::new(db.clone(), &config);
+    // Upload links only: sign-in still checks the real brain URL.
+    state.media = state.media.clone().linked(BRAIN, state.cipher.clone());
     let s = TestServer::new(app::bootstrap::front_blocking(state.clone(), &config));
     let email = format!("{}@example.com", Uuid::now_v7());
     let secret = token::new();
@@ -262,6 +316,17 @@ async fn env_with(billing: bool) -> Env {
 }
 
 impl Env {
+    async fn handle(&self, account: Uuid, handle: Option<&str>) {
+        self.db
+            .execute_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "UPDATE social_accounts SET handle = $2 WHERE id = $1",
+                vec![account.into(), handle.map(str::to_owned).into()],
+            ))
+            .await
+            .unwrap();
+    }
+
     async fn account(&self, provider: &str, external: &str, meta: Value) -> Uuid {
         let id = Uuid::now_v7();
         self.db
@@ -682,6 +747,32 @@ async fn an_account_reposts_a_post_once_while_that_repost_is_up() {
 
 #[tokio::test]
 #[serial]
+async fn two_reposts_due_together_repost_once_and_one_says_so() {
+    let e = env().await;
+    let first = e.publish("mastodon", "the original").await;
+    let id = published(&first)["remote_id"].as_str().unwrap().to_owned();
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let res = e.save("mastodon", &mention(&first)).await;
+        assert_eq!(res.status_code(), 201, "{}", res.text());
+        ids.push(res.json::<Value>()["id"].as_str().unwrap().to_owned());
+    }
+    e.mock.clear();
+    publish::tick(&e.state).await.unwrap();
+
+    let (a, b) = (e.post(&ids[0]).await, e.post(&ids[1]).await);
+    let mut states = [a["status"].clone(), b["status"].clone()];
+    states.sort_by_key(Value::to_string);
+    assert_eq!(states, [json!("failed"), json!("published")], "{a} {b}");
+    let path = format!("/api/v1/statuses/{id}/reblog");
+    assert_eq!(e.mock.seen("POST", &path).len(), 1);
+    let lost = if a["status"] == "failed" { a } else { b };
+    let error = lost["targets"][0]["error"].as_str().unwrap_or_default();
+    assert!(error.contains("already reposted"), "{lost}");
+}
+
+#[tokio::test]
+#[serial]
 async fn a_repost_with_an_unknown_outcome_is_not_matched_by_its_empty_text() {
     let e = env().await;
     let first = e.publish("bluesky", "the original").await;
@@ -775,4 +866,213 @@ async fn a_mention_that_cannot_work_is_refused_when_saved() {
     let long = format!("{} {m}", "a".repeat(300));
     let res = e.save("bluesky", &long).await;
     assert_eq!(res.status_code(), 201, "{}", res.text());
+}
+
+/// LinkedIn, a Facebook Page and a public Telegram channel beside the accounts of `env`.
+async fn env_more() -> Env {
+    let e = env().await;
+    e.account("linkedin", "abc", json!({})).await;
+    e.account("facebook", "111", json!({})).await;
+    let chat = e.account("telegram", "-1001", json!({})).await;
+    e.handle(chat, Some("@us_channel")).await;
+    e
+}
+
+/// What LinkedIn was asked to post.
+fn linkedin_posts(mock: &Mock) -> Vec<Value> {
+    mock.seen("POST", "/rest/posts")
+}
+
+fn telegram_texts(mock: &Mock) -> Vec<String> {
+    let calls = mock.calls.lock().unwrap();
+    let sent = calls.iter().filter(|c| c.1.ends_with("/sendMessage"));
+    sent.map(|c| c.2["text"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn facebook_messages(mock: &Mock) -> Vec<String> {
+    let calls = mock.calls.lock().unwrap();
+    let sent = calls.iter().filter(|c| c.1.ends_with("/111/feed"));
+    sent.map(|c| c.2["message"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+#[serial]
+async fn linkedin_reshares_with_text_and_with_a_token_alone() {
+    let e = env_more().await;
+    let first = e.publish("linkedin", "the original").await;
+    let original = published(&first)["remote_id"].clone();
+    e.mock.clear();
+
+    let quote = e
+        .publish("linkedin", &format!("Read this {}", mention(&first)))
+        .await;
+    assert_eq!(published(&quote)["share"], "quote");
+    let sent = linkedin_posts(&e.mock).remove(0);
+    assert_eq!(sent["commentary"], "Read this");
+    assert_eq!(sent["reshareContext"]["parent"], original);
+    e.mock.clear();
+
+    let bare = e.publish("linkedin", &mention(&first)).await;
+    let target = published(&bare).clone();
+    assert_eq!(target["share"], "quote");
+    assert_ne!(target["remote_id"], original);
+    let sent = linkedin_posts(&e.mock).remove(0);
+    assert_eq!(sent["commentary"], "");
+    assert_eq!(sent["reshareContext"]["parent"], original);
+
+    // Taking the reshare down deletes the reshare alone.
+    e.mock.clear();
+    e.take_down(&bare).await;
+    let calls = e.mock.calls.lock().unwrap().clone();
+    let id = target["remote_id"].as_str().unwrap().replace(':', "%3A");
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].1, format!("/rest/posts/{id}"));
+}
+
+#[tokio::test]
+#[serial]
+async fn a_refused_linkedin_reshare_keeps_the_text_and_posts_nothing_without_one() {
+    let e = env_more().await;
+    let first = e.publish("linkedin", "the original").await;
+    *e.mock.reshare_status.lock().unwrap() = 422;
+    e.mock.clear();
+
+    let post = e
+        .publish("linkedin", &format!("Read this {}", mention(&first)))
+        .await;
+    assert_eq!(published(&post)["share"], Value::Null);
+    let sent = linkedin_posts(&e.mock);
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(sent[1]["reshareContext"].is_null());
+    assert_eq!(sent[1]["commentary"], "Read this");
+    e.mock.clear();
+
+    let bare = e.publish("linkedin", &mention(&first)).await;
+    assert_eq!(bare["status"], "failed", "{bare}");
+    let why = bare["targets"][0]["error"].as_str().unwrap();
+    assert!(why.contains("Cannot reshare"), "{why}");
+    assert_eq!(linkedin_posts(&e.mock).len(), 1);
+}
+
+#[tokio::test]
+#[serial]
+async fn a_linkedin_post_with_media_is_not_a_reshare() {
+    let e = env_more().await;
+    let first = e.publish("linkedin", "the original").await;
+    let res =
+        e.s.post("/v1/uploads")
+            .add_header("origin", WEB)
+            .add_header("cookie", e.cookie.clone())
+            .content_type("application/octet-stream")
+            .bytes(b"\x89PNG\r\n\x1a\n0000".to_vec().into())
+            .await;
+    assert_eq!(res.status_code(), 201, "{}", res.text());
+    let url = res.json::<Value>()["url"].clone();
+    e.mock.clear();
+    let res = e
+        .request(
+            Method::POST,
+            "/v1/posts",
+            json!({"platform": "linkedin", "body": mention(&first), "media": [url],
+                "social_set_id": e.set, "scheduled_at": "2020-01-01T00:00:00Z"}),
+        )
+        .await;
+    assert_eq!(res.status_code(), 201, "{}", res.text());
+    let id = res.json::<Value>()["id"].as_str().unwrap().to_owned();
+    publish::tick(&e.state).await.unwrap();
+    assert_eq!(published(&e.post(&id).await)["share"], Value::Null);
+    let sent = linkedin_posts(&e.mock).remove(0);
+    assert!(sent["reshareContext"].is_null(), "{sent}");
+    assert_eq!(sent["content"]["media"]["id"], "urn:li:image:1");
+}
+
+#[tokio::test]
+#[serial]
+async fn facebook_and_telegram_add_the_originals_link() {
+    let e = env_more().await;
+    for platform in ["facebook", "telegram"] {
+        let first = e.publish(platform, "the original").await;
+        let link = published(&first)["remote_url"].as_str().unwrap().to_owned();
+        let sent = |mock: &Mock| match platform {
+            "facebook" => facebook_messages(mock),
+            _ => telegram_texts(mock),
+        };
+        e.mock.clear();
+
+        let with = e
+            .publish(platform, &format!("Read this {}", mention(&first)))
+            .await;
+        assert_eq!(published(&with)["share"], Value::Null);
+        assert_eq!(sent(&e.mock), [format!("Read this\n\n{link}")]);
+        e.mock.clear();
+
+        let bare = e.publish(platform, &mention(&first)).await;
+        assert_eq!(published(&bare)["share"], Value::Null);
+        assert_eq!(sent(&e.mock), std::slice::from_ref(&link));
+
+        // Taking it down takes down the new post alone.
+        e.mock.clear();
+        e.take_down(&bare).await;
+        assert_eq!(e.mock.count(), 1, "{platform}");
+        let original = e.post(first["id"].as_str().unwrap()).await;
+        assert_eq!(original["status"], "published");
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn a_private_telegram_channel_has_no_link_so_the_mention_is_removed() {
+    let e = env_more().await;
+    let first = e.publish("telegram", "the original").await;
+    e.sql(&format!(
+        "UPDATE social_accounts SET handle = NULL WHERE team_id = '{}' AND provider = 'telegram'",
+        e.team
+    ))
+    .await;
+    e.mock.clear();
+    let with = e
+        .publish("telegram", &format!("Read this {}", mention(&first)))
+        .await;
+    published(&with);
+    assert_eq!(telegram_texts(&e.mock), ["Read this"]);
+
+    e.mock.clear();
+    let bare = e.publish("telegram", &mention(&first)).await;
+    assert_eq!(bare["status"], "failed", "{bare}");
+    let why = bare["targets"][0]["error"].as_str().unwrap();
+    assert!(why.contains("no public link"), "{why}");
+    assert_eq!(e.mock.count(), 0);
+}
+
+#[tokio::test]
+#[serial]
+async fn a_facebook_mention_with_an_unknown_outcome_is_left_to_a_person() {
+    let e = env_more().await;
+    let first = e.publish("facebook", "the original").await;
+    let with = e
+        .publish("facebook", &format!("Read this {}", mention(&first)))
+        .await;
+    let id = published(&with)["id"].as_str().unwrap().to_owned();
+    let error = "Timed out; it may have posted, check the account.";
+    e.sql(&format!(
+        "UPDATE post_targets SET status = 'failed', error = '{error}', remote_id = NULL, \
+         updated_at = now() - interval '1 hour' WHERE id = '{id}'"
+    ))
+    .await;
+    e.mock.clear();
+    app::jobs::unknown_outcome::tick(&e.state).await.unwrap();
+    assert_eq!(e.mock.count(), 0);
+}
+
+#[tokio::test]
+#[serial]
+async fn the_added_link_counts_toward_the_length() {
+    let e = env_more().await;
+    let first = e.publish("telegram", "the original").await;
+    let long = format!("{} {}", "a".repeat(4090), mention(&first));
+    let res = e.save("telegram", &long).await;
+    assert_eq!(res.status_code(), 422, "{}", res.text());
+    assert_eq!(res.json::<Value>()["error"], "too_long", "{}", res.text());
 }

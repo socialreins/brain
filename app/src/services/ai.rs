@@ -3,17 +3,18 @@
 //! (`http::handlers::ai_key::key_of`) goes first; without one, our `ANTHROPIC_API_KEY`, which on
 //! Cloud costs the team 1 `ai` credit a reply. Keys and prompts are never logged.
 use std::{
-    collections::HashSet,
-    sync::{Arc, LazyLock},
+    collections::{HashMap, HashSet},
+    sync::{Arc, LazyLock, Mutex, PoisonError},
     time::Duration,
 };
 
-use tokio::sync::Semaphore;
+use tokio::sync::{AcquireError, OwnedSemaphorePermit, Semaphore, SemaphorePermit};
 
 use regex::Regex;
 
 use serde_json::{json, Value};
 use unicode_normalization::UnicodeNormalization;
+use uuid::Uuid;
 
 use crate::services::inbox::Via;
 
@@ -24,10 +25,36 @@ pub const ANTHROPIC_MODEL: &str = "claude-haiku-5-5";
 pub const OPENAI_MODEL: &str = "gpt-4.1-mini";
 pub const ANTHROPIC_URL: &str = "https://api.anthropic.com";
 pub const OPENAI_URL: &str = "https://api.openai.com";
-/// Calls to a model in flight at once across the process: a burst of comments (a viral post)
+/// Calls on our key in flight at once across the process: a burst of comments (a viral post)
 /// waits its turn here instead of every automation calling at once into the provider's limit and
 /// the database pool. A call still has its own 20 second limit once it is sent.
-static CALLS: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(8));
+static CALLS: Semaphore = Semaphore::const_new(8);
+/// Calls on teams' own keys, which have places of their own: a team whose provider hangs keeps
+/// each one until the limit, and must not hold up the calls on our key or another team's. A call
+/// takes its team's place first and a shared one after it, so a team that waits for itself holds
+/// none of the shared.
+static OWN_CALLS: Semaphore = Semaphore::const_new(32);
+const TEAM_CALLS: usize = 8;
+/// shortcut: one small entry per team that used its own key, never removed; prune idle ones if a
+/// process ever serves very many.
+static TEAMS: LazyLock<Mutex<HashMap<Uuid, Arc<Semaphore>>>> = LazyLock::new(Mutex::default);
+
+/// A call's places, given back when dropped: its team's, for a team's own key, and a shared one.
+async fn turn(
+    team: Option<Uuid>,
+) -> Result<(Option<OwnedSemaphorePermit>, SemaphorePermit<'static>), AcquireError> {
+    let Some(team) = team else {
+        return Ok((None, CALLS.acquire().await?));
+    };
+    let places = TEAMS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(team)
+        .or_insert_with(|| Arc::new(Semaphore::new(TEAM_CALLS)))
+        .clone();
+    let place = places.acquire_owned().await?;
+    Ok((Some(place), OWN_CALLS.acquire().await?))
+}
 /// Most tokens an answer may take; the text is held to the network's limit afterwards too. Our
 /// model thinks before it answers and thinking counts here: at 800 the thinking alone used most
 /// of it and suggestions came back cut mid-sentence or empty, so this is far above any reply.
@@ -54,16 +81,19 @@ pub struct Target {
     pub key: String,
     pub base_url: Option<String>,
     pub model: Option<String>,
+    /// The team whose own key this is; `None` for ours. It says whose places a call takes.
+    pub team: Option<Uuid>,
 }
 
 impl Target {
-    /// The provider's own address and our model.
+    /// Our key, at the provider's own address with our model.
     pub fn plain(provider: &str, key: String) -> Self {
         Self {
             provider: provider.into(),
             key,
             base_url: None,
             model: None,
+            team: None,
         }
     }
 }
@@ -185,7 +215,7 @@ impl Ai {
             &self.client
         };
         // A burst waits its turn, but not for ever (a dry run of an automation has someone waiting).
-        let Ok(_turn) = tokio::time::timeout(Duration::from_secs(120), CALLS.acquire()).await
+        let Ok(Ok(_turn)) = tokio::time::timeout(Duration::from_secs(120), turn(t.team)).await
         else {
             return Err(None);
         };
@@ -1215,11 +1245,118 @@ pub fn repeats_prompt(text: &str, owner: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    use tokio::task::JoinHandle;
+
     use super::*;
     use crate::services::reply_rules::NOTHING;
 
     const PROMPT: &str = "Send them to https://shop.example.com/guide, mail help@notevil.com \
                           or tag @bytech. Say thanks.";
+
+    /// A provider that counts the calls it holds: a prompt with `hang` is never answered, any
+    /// other after 100 ms.
+    async fn provider() -> (Ai, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+        let (now, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        struct Held(Arc<AtomicUsize>);
+        impl Drop for Held {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, SeqCst);
+            }
+        }
+        let (n, m) = (now.clone(), most.clone());
+        let answer = move |body: String| {
+            let (n, m) = (n.clone(), m.clone());
+            async move {
+                m.fetch_max(n.fetch_add(1, SeqCst) + 1, SeqCst);
+                let _held = Held(n);
+                if body.contains("hang") {
+                    std::future::pending::<()>().await;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                axum::Json(json!({"content": [{"type": "text", "text": "Yes."}],
+                    "choices": [{"message": {"content": "Yes."}}]}))
+            }
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let routes = axum::Router::new().fallback(answer);
+        crate::http::task::spawn(async move { axum::serve(listener, routes).await });
+        let mut ai = Ai::new(None).unwrap();
+        ai.anthropic_url.clone_from(&url);
+        ai.openai_url = url;
+        (ai, now, most)
+    }
+
+    fn own_key(team: Uuid) -> Target {
+        Target {
+            team: Some(team),
+            ..Target::plain("openai", "key".into())
+        }
+    }
+
+    fn ask_many(ai: &Ai, t: &Target, user: &'static str, n: usize) -> Vec<JoinHandle<bool>> {
+        let one = |_| {
+            let (ai, t) = (ai.clone(), t.clone());
+            crate::http::task::spawn(async move { ai.write(&t, "", user).await.is_ok() })
+        };
+        (0..n).map(one).collect()
+    }
+
+    async fn until(n: &AtomicUsize, want: usize) {
+        let reached = async {
+            while n.load(SeqCst) != want {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let reached = tokio::time::timeout(Duration::from_secs(5), reached).await;
+        assert!(reached.is_ok(), "{} calls, not {want}", n.load(SeqCst));
+    }
+
+    /// One test, because the places are the process's.
+    #[tokio::test]
+    async fn a_team_whose_provider_hangs_holds_up_only_itself() {
+        let (ai, now, most) = provider().await;
+        let (stuck, other) = (own_key(Uuid::now_v7()), own_key(Uuid::now_v7()));
+        let ours = Target::plain("anthropic", "ours".into());
+        let hanging = ask_many(&ai, &stuck, "hang", 40);
+        until(&now, 8).await;
+        for t in [&ours, &other] {
+            let answer = tokio::time::timeout(Duration::from_secs(5), ai.write(t, "", "hi")).await;
+            assert!(matches!(answer, Ok(Ok(_))), "{} waited", t.provider);
+        }
+        assert_eq!(
+            now.load(SeqCst),
+            8,
+            "the team never has more than its places"
+        );
+
+        // A caller that goes away gives its places back.
+        hanging.iter().for_each(JoinHandle::abort);
+        until(&now, 0).await;
+        let answer = tokio::time::timeout(Duration::from_secs(5), ai.write(&stuck, "", "hi")).await;
+        assert!(matches!(answer, Ok(Ok(_))), "a place was lost");
+
+        // Our key still has 8 calls out at most, and all of them are answered.
+        most.store(0, SeqCst);
+        for call in ask_many(&ai, &ours, "hi", 20) {
+            assert!(call.await.unwrap());
+        }
+        assert_eq!(most.load(SeqCst), 8);
+
+        // All own keys together have a limit too, and it leaves our key alone.
+        let teams: Vec<_> = (0..6).map(|_| own_key(Uuid::now_v7())).collect();
+        let many: Vec<_> = teams
+            .iter()
+            .flat_map(|t| ask_many(&ai, t, "hang", 8))
+            .collect();
+        until(&now, 32).await;
+        assert!(ai.write(&ours, "", "hi").await.is_ok());
+        assert_eq!(now.load(SeqCst), 32);
+        many.iter().for_each(JoinHandle::abort);
+        until(&now, 0).await;
+    }
 
     #[test]
     fn links_not_in_the_prompt_are_caught() {

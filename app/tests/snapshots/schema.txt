@@ -441,6 +441,7 @@ column media_uploads.content_type text null=NO default=
 column media_uploads.created_at timestamptz null=NO default=now()
 column media_uploads.created_by uuid null=YES default=
 column media_uploads.id uuid null=NO default=
+column media_uploads.parts_at timestamptz null=YES default=
 column media_uploads.pending bool null=NO default=false
 column media_uploads.size int8 null=NO default=
 column media_uploads.storage_key text null=NO default=

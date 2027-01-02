@@ -79,6 +79,7 @@ pub async fn key_of(
         key,
         base_url,
         model,
+        team: Some(team),
     }))
 }
 

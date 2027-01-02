@@ -11,6 +11,7 @@ mod draft;
 mod entities;
 mod hanging;
 mod log;
+mod lookups;
 mod meta;
 mod reactions;
 mod reads;
