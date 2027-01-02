@@ -833,7 +833,7 @@ pinned (`media_source` `video_id`, with a cover taken from the first second); a 
 still processing then fails the target with nothing posted. The saved id is the pin id and the
 permalink `https://www.pinterest.com/pin/{id}/`. A take down is `DELETE /v5/pins/{id}` (a pin
 already gone counts as down). A `429` fails the target as "nothing was posted" and so gets the
-one automatic retry; a `403` naming a scope asks for a reconnect.
+automatic retries; a `403` naming a scope asks for a reconnect.
 
 Pinterest has no comment or message API brain can poll, so there is no inbox or automation for
 it. **Access tiers.** A new Pinterest app has Trial access, which is not live: every pin or board
@@ -949,7 +949,7 @@ The target's `remote_id` holds every message id the post made, comma separated, 
 chat has no public link, so it is null. A `401`, a bot that was removed from the chat and a lost
 right to post fail the target with a message that asks to connect the chat again, and flag the
 account `reconnect`. A flood limit (`429`, with Telegram's `retry_after` in the message) fails the
-target as "nothing was posted" and so gets the one automatic retry. A call Telegram never answered,
+target as "nothing was posted" and so gets automatic retries. A call Telegram never answered,
 or answered with a server error, "may have posted" and is not retried. A take down deletes every message of the post
 (`deleteMessage`, the newest first; one already gone counts as down). Telegram lets a bot delete a
 message only for 48 hours after it was sent: after that the take down answers

@@ -35,9 +35,9 @@ pub struct PostTarget {
     pub alt_error: Option<String>,
     /// The network kept the published post more private than the post asked, and how.
     pub visibility_note: Option<String>,
-    /// A target waiting for its one automatic retry is not claimed before this.
+    /// A target waiting for an automatic retry is not claimed before this.
     pub retry_at: Option<Timestamp>,
-    /// The target was sent again once automatically, after an error that sent nothing.
+    /// The target was sent again automatically, after an error that sent nothing.
     #[default]
     pub retried: bool,
     /// How the post the mentioned one went out here: `quote`, `repost` or `None`.

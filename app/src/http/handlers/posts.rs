@@ -2824,7 +2824,7 @@ async fn requeue(
     txn.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
         "UPDATE post_targets SET status = 'pending', error = NULL, retry_at = NULL, \
-         updated_at = $1 WHERE id = ANY($2)",
+         retried = false, retries = 0, updated_at = $1 WHERE id = ANY($2)",
         [now.into(), again.clone().into()],
     ))
     .await?;

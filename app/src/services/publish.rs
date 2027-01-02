@@ -2,7 +2,7 @@
 //! settle the post; and take published posts down. A thread goes out root first, then each
 //! part as a reply to the one before, each saved on its target the moment the platform takes
 //! it. Every step is a conditional update, so two instances (or a tick and "publish now") never
-//! send a post twice. A target retries by itself once, about 5 minutes later, only after an error that certainly sent nothing (`retry_safe`); anything else that failed is re-queued only by `POST /posts/{id}/retry`, on request. A scheduled post more than `LATE_MINUTES` past its time is never published: it goes back to `draft` (`draft_late`). Each target status change queues its webhook event in the same
+//! send a post twice. A target retries by itself up to four times, after 5, 15, 60 and 180 minutes, only after an error that certainly sent nothing (`retry_safe`); anything else that failed is re-queued only by `POST /posts/{id}/retry`, on request. A scheduled post more than `LATE_MINUTES` past its time is never published: it goes back to `draft` (`draft_late`). Each target status change queues its webhook event in the same
 //! statement (`webhooks::with_event`). Media is downloaded into brain's storage before any
 //! target is claimed (`media.rs`) and deleted once the post settles.
 use std::{
@@ -1893,13 +1893,17 @@ pub async fn begin(app: &AppState) -> Result<Vec<tokio::task::JoinHandle<()>>, D
     }
     // Posts left `queued` by a crash between claim and settle: fan-out and claims are
     // idempotent, so running them again only finishes the job. Also posts with a target whose
-    // automatic retry is due. A post a live process runs holds its lease and is not taken.
+    // automatic retry is due. A post a live process runs holds its lease and is not taken, and
+    // one that only waits for a retry was not left behind, however long the wait.
     let stmt = sql(
         "SELECT id FROM posts WHERE status = 'queued' \
          AND (lease_until IS NULL OR lease_until <= now()) \
-         AND (updated_at < now() - make_interval(mins => $1) OR EXISTS (SELECT 1 \
-           FROM post_targets t WHERE t.post_id = posts.id AND t.status = 'pending' \
-           AND t.retry_at <= now())) LIMIT $2",
+         AND ((updated_at < now() - make_interval(mins => $1) AND (NOT EXISTS (SELECT 1 \
+             FROM post_targets t WHERE t.post_id = posts.id AND t.status = 'pending' \
+             AND t.retry_at > now()) OR EXISTS (SELECT 1 FROM post_targets t \
+             WHERE t.post_id = posts.id AND t.status = 'pending' AND t.retry_at IS NULL))) \
+           OR EXISTS (SELECT 1 FROM post_targets t WHERE t.post_id = posts.id \
+             AND t.status = 'pending' AND t.retry_at <= now())) LIMIT $2",
         vec![(STUCK_MINUTES as i32).into(), CLAIM_BATCH.into()],
     );
     let left = ids(&app.db, stmt, "id").await?;
@@ -3304,27 +3308,34 @@ async fn release_x(app: &AppState, post: &Post, id: Uuid, hold: XHold) {
     }
 }
 
-/// How long a target waits for its one automatic retry.
-const RETRY_AFTER_MINUTES: i32 = 5;
+/// How long a target waits for each automatic retry, in minutes: a network that is down is
+/// tried again for a little over four hours before the target fails.
+const RETRY_AFTER_MINUTES: [i32; 4] = [5, 15, 60, 180];
 
 /// Whether a failure certainly sent nothing (`connectors::UNSENT`: a rate limit, or a connection
-/// that never opened), so the target may go out once more by itself.
+/// that never opened), so the target may go out again by itself.
 pub fn retry_safe(error: &str) -> bool {
     error.contains(crate::services::connectors::UNSENT) && !outcome_unknown(Some(error))
 }
 
 /// Fails a target being published, saying why; or, after an error that sent nothing
-/// (`retry_safe`), puts it back to `pending` for one retry `RETRY_AFTER_MINUTES` on, while it has
-/// no remote id and was not retried yet. A waiting target keeps its post `queued`; `begin` picks
-/// the post up once the retry is due.
+/// (`retry_safe`), puts it back to `pending` for a retry after the next of `RETRY_AFTER_MINUTES`,
+/// while it has no remote id and a retry is left. A waiting target keeps its post `queued`;
+/// `begin` picks the post up once the retry is due.
 async fn fail_target(db: &DatabaseConnection, id: Uuid, msg: &str) -> Result<(), DbErr> {
     if retry_safe(msg) {
+        let waits = RETRY_AFTER_MINUTES.map(|m| m.to_string()).join(",");
         let again = sql(
-            "UPDATE post_targets SET status = 'pending', error = $2, retried = true, \
-             retry_at = now() + make_interval(mins => $3), updated_at = now() \
-             WHERE id = $1 AND status = 'publishing' AND remote_id IS NULL AND NOT retried \
-             RETURNING retry_at",
-            vec![id.into(), msg.into(), RETRY_AFTER_MINUTES.into()],
+            &format!(
+                "UPDATE post_targets SET status = 'pending', error = $2, retried = true, \
+                 retry_at = now() + make_interval(mins => (ARRAY[{waits}])[retries + 1]), \
+                 retries = retries + 1, updated_at = now() \
+                 WHERE id = $1 AND status = 'publishing' AND remote_id IS NULL \
+                 AND retries < {} \
+                 RETURNING retry_at",
+                RETRY_AFTER_MINUTES.len()
+            ),
+            vec![id.into(), msg.into()],
         );
         if let Some(row) = db.query_one_raw(again).await? {
             // The target is safely waiting: an event that cannot be cleared must not fail it.
@@ -3339,7 +3350,7 @@ async fn fail_target(db: &DatabaseConnection, id: Uuid, msg: &str) -> Result<(),
                 Some(&at.to_rfc3339()),
             )
             .await;
-            tracing::info!(target = %id, "target retries in {RETRY_AFTER_MINUTES} minutes");
+            tracing::info!(target = %id, retry_at = %at, "target retries later");
             return Ok(());
         }
     }

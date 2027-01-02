@@ -150,9 +150,9 @@ pub struct Target {
     /// `null` when it mentions none, it was left out, or its link was added to the text
     /// (Facebook, Telegram).
     pub share: Option<String>,
-    /// The target was sent again once by itself, about 5 minutes after an error that certainly
-    /// posted nothing (a rate limit, or the platform out of reach). A waiting retry is `pending`
-    /// with that error.
+    /// The target was sent again by itself after an error that certainly posted nothing (a rate
+    /// limit, or the platform out of reach): up to four times, 5, 15, 60 and 180 minutes after
+    /// the try before. A waiting retry is `pending` with that error.
     pub retried: bool,
     /// When the waiting retry is due: set only while the target is `pending` for it, `null`
     /// once the retry has run (or there is none).
