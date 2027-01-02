@@ -67465,6 +67465,7 @@ mod admin_console {
         res.assert_status_ok();
         let group = group_of(&res.json::<Value>(), "modules");
         assert_eq!(setting_of(&group, "module.docs")["value"], "true");
+        assert_eq!(setting_of(&group, "module.docs")["locked"], false);
         assert_eq!(
             modules_of(&c).await,
             json!({"billing": false, "docs": true})
@@ -67502,6 +67503,7 @@ mod admin_console {
         let docs = setting_of(&group_of(&list, "modules"), "module.docs");
         assert_eq!(docs["source"], "env");
         assert_eq!(docs["value"], "true");
+        assert_eq!(docs["locked"], true);
         assert_eq!(
             modules_of(&c).await,
             json!({"billing": false, "docs": true})

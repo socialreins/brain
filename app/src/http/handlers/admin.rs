@@ -1716,6 +1716,7 @@ fn server_settings(app: &AppState) -> ServerSettings {
                         fallback: s.fallback,
                         value: s.value,
                         masked: s.masked,
+                        locked: s.locked,
                     })
                     .collect(),
             }

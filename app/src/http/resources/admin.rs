@@ -398,6 +398,8 @@ pub struct ServerSetting {
     /// SMTP address the address with its password hidden (`smtps://user:••••@host:465`). `null`
     /// for a setting that is not a secret or has no value.
     pub masked: Option<String>,
+    /// A module switch that the server's `MODULES` decides, so it cannot be saved or removed here.
+    pub locked: bool,
 }
 
 #[derive(Serialize, ToSchema)]

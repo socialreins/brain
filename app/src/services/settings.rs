@@ -574,6 +574,8 @@ pub struct Status {
     /// What applies once no value is saved here: the environment's, else `default`. `None` for a
     /// secret.
     pub fallback: Option<String>,
+    /// A module switch that `MODULES` decides: it cannot be saved here.
+    pub locked: bool,
 }
 
 /// What the console shows of a secret `def` whose value is `value`: the address of a mail server
@@ -1047,6 +1049,7 @@ impl AppSettings {
                 let found = Self::get_in(&saved, &self.0.env, def.key);
                 Status {
                     def,
+                    locked: self.locked(def.key),
                     source: found.as_ref().map(|(_, s)| *s),
                     has_value: found.is_some(),
                     default: default_of(def.key),

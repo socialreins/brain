@@ -31790,7 +31790,8 @@
           "env",
           "restart",
           "source",
-          "has_value"
+          "has_value",
+          "locked"
         ],
         "properties": {
           "default": {
@@ -31824,6 +31825,10 @@
           },
           "label": {
             "type": "string"
+          },
+          "locked": {
+            "type": "boolean",
+            "description": "A module switch that the server's `MODULES` decides, so it cannot be saved or removed here."
           },
           "masked": {
             "type": [
