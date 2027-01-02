@@ -42,7 +42,7 @@ use crate::{
 
 use crate::services::automations;
 
-use crate::services::billing;
+use crate::modules::billing;
 
 use crate::services::connectors::{
     bluesky::{Author, InboxError, PostError},

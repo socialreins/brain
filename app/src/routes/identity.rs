@@ -1,9 +1,10 @@
 //! The session, team and token reads that answer for the signed-in caller.
 use crate::http::{
-    handlers::{api_tokens, auth, billing, teams, waitlist},
+    handlers::{api_tokens, auth, teams, waitlist},
     limits::MAX_BODY_BYTES,
     middleware::flow::Flow,
 };
+use crate::modules::billing::handlers as billing;
 
 super::endpoints! {
     get "/v1/waitlist/count", Flow::V1, MAX_BODY_BYTES => waitlist::count;

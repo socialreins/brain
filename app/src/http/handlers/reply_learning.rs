@@ -49,7 +49,6 @@ use uuid::Uuid;
 use crate::http::extract::State;
 use crate::http::handlers::ai_settings::{row_of, Row};
 use crate::http::handlers::auth::{internal, Body, FromWeb};
-use crate::http::handlers::billing::plan_limit;
 use crate::http::handlers::reply_setup::{self, Stored};
 use crate::http::handlers::teams::InTeam;
 use crate::http::handlers::waitlist::error;
@@ -61,8 +60,9 @@ use crate::http::resources::reply_learning::{
 };
 use crate::http::resources::reply_setup::SetupNeeded;
 use crate::http::resources::waitlist::Error;
+use crate::modules::billing::handlers::plan_limit;
+use crate::modules::billing::{self, Limit};
 use crate::services::automations::{ai_pay_as, ai_refund, AiAccess};
-use crate::services::billing::{self, Limit};
 use crate::services::rate_limit::RateLimiter;
 use crate::services::reply_learning::{
     cost, decide, line_ok, parse, prompt, Ask, Changes, Edited, Evidence, EvidenceCounts, Existing,

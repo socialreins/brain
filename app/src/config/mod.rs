@@ -204,7 +204,7 @@ pub struct Config {
     /// `STRIPE_PRICE_AUTOMATION` with their `_YEARLY` twins, and `STRIPE_PRICE_X100`,
     /// `STRIPE_PRICE_X500` (credit packs): Cloud checkout, the customer portal and `POST /webhooks/stripe`.
     /// Needed only with `BILLING_ENABLED`.
-    pub stripe: crate::services::stripe::Stripe,
+    pub stripe: crate::modules::billing::stripe::Stripe,
     /// `ANTHROPIC_API_KEY`: our key for AI steps in automations when a team has none of its
     /// own. On Cloud each such reply costs 1 `ai` credit; unset, only teams with a key get them.
     pub ai: crate::services::ai::Ai,
@@ -439,7 +439,7 @@ impl Config {
                 meta.human_agent = var("META_HUMAN_AGENT").is_some_and(|v| v == "true");
                 meta
             },
-            stripe: crate::services::stripe::Stripe::new(
+            stripe: crate::modules::billing::stripe::Stripe::new(
                 var("STRIPE_SECRET_KEY"),
                 var("STRIPE_WEBHOOK_SECRET"),
                 [

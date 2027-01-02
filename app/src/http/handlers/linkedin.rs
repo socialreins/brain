@@ -154,7 +154,7 @@ pub async fn callback(
         created_by: Some(user_id),
     };
     if let Err(e) = save_account(&app, (team_id, new_id), row, REFRESHED).await {
-        if crate::services::billing::is_account_limit(&e) {
+        if crate::modules::billing::is_account_limit(&e) {
             return fail("plan_limit");
         }
         tracing::error!(error = %e, "linkedin account save failed");
@@ -216,7 +216,7 @@ pub async fn callback_pages(
             created_by: Some(user_id),
         };
         if let Err(e) = save_account(&app, (team_id, id), row, REFRESHED).await {
-            if crate::services::billing::is_account_limit(&e) {
+            if crate::modules::billing::is_account_limit(&e) {
                 return fail("plan_limit");
             }
             tracing::error!(error = %e, "linkedin page account save failed");

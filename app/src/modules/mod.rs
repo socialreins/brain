@@ -5,6 +5,8 @@
 pub const ALL: &[(&str, &str)] = &[("billing", "billing.enabled"), ("docs", "module.docs")];
 
 /// Whether the setting `key` switches a module.
+pub mod billing;
+
 pub fn switches(key: &str) -> bool {
     ALL.iter().any(|(_, k)| *k == key)
 }

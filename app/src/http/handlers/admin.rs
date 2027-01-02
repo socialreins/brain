@@ -1201,8 +1201,8 @@ pub async fn grant_credits(
         return reply(StatusCode::FORBIDDEN, "reauth_required");
     }
     let kind = match body.kind.as_str() {
-        "x" => crate::services::billing::Kind::X,
-        "ai" => crate::services::billing::Kind::Ai,
+        "x" => crate::modules::billing::Kind::X,
+        "ai" => crate::modules::billing::Kind::Ai,
         _ => return reply(StatusCode::UNPROCESSABLE_ENTITY, "invalid_credits"),
     };
     if !(1..=1_000_000).contains(&body.amount) {
@@ -1218,9 +1218,8 @@ pub async fn grant_credits(
         Err(e) => return internal(e, "credit grant"),
     }
     let granted = async {
-        crate::services::billing::grant(&app.db, id, kind, body.amount, "admin grant", None)
-            .await?;
-        crate::services::billing::balance(&app.db, id, kind).await
+        crate::modules::billing::grant(&app.db, id, kind, body.amount, "admin grant", None).await?;
+        crate::modules::billing::balance(&app.db, id, kind).await
     };
     match granted.await {
         Ok(balance) => (StatusCode::CREATED, Json(CreditsGranted { balance })).into_response(),

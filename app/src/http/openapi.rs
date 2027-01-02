@@ -48,7 +48,7 @@ fn api() -> OpenApiRouter<AppState> {
             crate::http::handlers::api_tokens::Doc::openapi(),
         ))
         .merge(OpenApiRouter::with_openapi(
-            crate::http::handlers::billing::Doc::openapi(),
+            crate::modules::billing::handlers::Doc::openapi(),
         ))
         .merge(OpenApiRouter::with_openapi(
             crate::http::handlers::ai_key::Doc::openapi(),
@@ -69,7 +69,7 @@ fn api() -> OpenApiRouter<AppState> {
             crate::http::handlers::ai_compose::Doc::openapi(),
         ))
         .merge(OpenApiRouter::with_openapi(
-            crate::http::handlers::stripe::Doc::openapi(),
+            crate::modules::billing::checkout::Doc::openapi(),
         ))
         .merge(OpenApiRouter::with_openapi(
             crate::http::handlers::webhooks::Doc::openapi(),

@@ -1,7 +1,7 @@
 //! Stripe for Cloud billing: checkout and customer portal sessions, and the webhook signature.
 //! Nothing here runs unless the `STRIPE_*` settings are set. The plan and what it allows
 //! stay in brain (`billing`); Stripe only holds the money, and tells brain through the webhook
-//! (`http::handlers::stripe`).
+//! (`modules::billing::checkout`).
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 

@@ -163,7 +163,7 @@ pub async fn create(
     if !t.role.manages() {
         return forbidden();
     }
-    if let Some(res) = crate::http::handlers::billing::needs_automation(&app, t.team.id).await {
+    if let Some(res) = crate::modules::billing::handlers::needs_automation(&app, t.team.id).await {
         return res;
     }
     let (subject, body) = match newsletters::checked(&input.subject, &input.body) {
@@ -357,7 +357,7 @@ pub async fn send(
     if !t.role.manages() {
         return forbidden();
     }
-    if let Some(res) = crate::http::handlers::billing::needs_automation(&app, t.team.id).await {
+    if let Some(res) = crate::modules::billing::handlers::needs_automation(&app, t.team.id).await {
         return res;
     }
     let team = t.team.id;

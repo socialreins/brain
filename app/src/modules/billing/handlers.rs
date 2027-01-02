@@ -13,11 +13,11 @@ use chrono::{DateTime, Utc};
 use crate::http::extract::State;
 use crate::http::handlers::auth::internal;
 use crate::http::handlers::teams::InTeam;
-use crate::http::resources::billing::{
+use crate::http::resources::waitlist::Error;
+use crate::modules::billing::resources::{
     Billing, BillingMoney, BillingPrices, Credits, Plan, PlanChange, PlanLimits, PlanPrice, Usage,
 };
-use crate::http::resources::waitlist::Error;
-use crate::services::billing::{self, Kind, Limit, Limits};
+use crate::modules::billing::{self, Kind, Limit, Limits};
 use crate::state::AppState;
 
 fn limits(l: Limits) -> PlanLimits {
@@ -155,7 +155,7 @@ pub async fn show(State(app): State<AppState>, t: InTeam) -> Response {
         };
     let trial_available = sub.is_none()
         && matches!(
-            crate::http::handlers::stripe::trial_offer(&app, &t.current.0.email).await,
+            crate::modules::billing::checkout::trial_offer(&app, &t.current.0.email).await,
             Ok(Some(_))
         );
     let next = scheduled_change(&app, sub.as_ref()).await;
@@ -164,11 +164,11 @@ pub async fn show(State(app): State<AppState>, t: InTeam) -> Response {
     } else {
         Default::default()
     };
-    let money = |p: crate::services::stripe::PriceInfo| BillingMoney {
+    let money = |p: crate::modules::billing::stripe::PriceInfo| BillingMoney {
         amount: p.amount,
         currency: p.currency,
     };
-    let pair = |p: Option<crate::services::stripe::PricePair>| {
+    let pair = |p: Option<crate::modules::billing::stripe::PricePair>| {
         p.map(|p| PlanPrice {
             month: money(p.month),
             year: money(p.year),

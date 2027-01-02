@@ -23,7 +23,7 @@ pub struct AppState {
     pub connectors: crate::services::connectors::Connectors,
     pub webauthn: Arc<Webauthn>,
     /// Cloud billing, on or off, and its Stripe. Follows what is saved in the console.
-    pub billing: crate::services::billing::Module,
+    pub billing: crate::modules::billing::Module,
     /// AI steps in automations (`ai.rs`).
     pub ai: crate::services::ai::Ai,
     /// Follows the mail settings saved in the console (`settings.rs`).
@@ -141,7 +141,7 @@ impl AppState {
         });
         let (mailer, mailer_cell) = Mailer::shared(config.mailer.clone());
         let billing =
-            crate::services::billing::Module::new(config.billing_enabled, config.stripe.clone());
+            crate::modules::billing::Module::new(config.billing_enabled, config.stripe.clone());
         let settings = crate::services::settings::AppSettings::new(
             config.cipher.clone(),
             config.settings_env.clone(),

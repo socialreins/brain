@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 use crate::state::AppState;
 
-use crate::services::billing;
+use crate::modules::billing;
 
 use crate::services::publish;
 

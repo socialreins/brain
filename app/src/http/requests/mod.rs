@@ -144,7 +144,6 @@ pub mod reply_learning;
 pub mod reply_setup;
 pub mod review;
 pub mod social_sets;
-pub mod stripe;
 pub mod subscribers;
 pub mod tasks;
 pub mod team_drive;

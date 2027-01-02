@@ -25,7 +25,6 @@ use uuid::Uuid;
 use crate::services::numbered::{ContactId, ID_PARAM};
 
 use crate::http::handlers::auth::{internal, Body, FromWeb};
-use crate::http::handlers::billing::plan_limit;
 use crate::http::handlers::inbox::{items_json, tags_of};
 use crate::http::handlers::teams::InTeam;
 use crate::http::handlers::waitlist::error;
@@ -36,7 +35,8 @@ use crate::http::resources::contacts::{
     Contact, ContactDetail, ContactPage, ImportSummary, InvalidRow, TagCount,
 };
 use crate::http::resources::waitlist::Error;
-use crate::services::billing::{self, Limit};
+use crate::modules::billing::handlers::plan_limit;
+use crate::modules::billing::{self, Limit};
 use crate::services::inbox::{self, MAX_TAGS};
 use crate::{
     models::{db_err, InboxItem},

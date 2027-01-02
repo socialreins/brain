@@ -446,7 +446,7 @@ fn boot_warnings_have_stable_ids() {
     config.web_url = "https://app.example.com".into();
     config.publish_drain = std::time::Duration::from_secs(1860);
     config.railway_draining = 0;
-    config.stripe = app::services::stripe::Stripe::new(
+    config.stripe = app::modules::billing::stripe::Stripe::new(
         Some("sk_test_1".into()),
         None,
         [

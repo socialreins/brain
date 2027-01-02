@@ -25,7 +25,6 @@ use uuid::Uuid;
 
 use crate::http::handlers::api_tokens::Actor;
 use crate::http::handlers::auth::{internal, Body, FromWeb};
-use crate::http::handlers::billing::plan_limit;
 use crate::http::handlers::teams::InTeam;
 use crate::http::handlers::waitlist::error;
 use crate::http::requests::inbox::{
@@ -40,7 +39,8 @@ use crate::http::resources::inbox::{
 };
 use crate::http::resources::waitlist::Error;
 use crate::models::InboxReaction;
-use crate::services::billing::{self, Limit};
+use crate::modules::billing::handlers::plan_limit;
+use crate::modules::billing::{self, Limit};
 use crate::services::connectors::{
     bluesky::{self, InboxError},
     meta::Moderate,

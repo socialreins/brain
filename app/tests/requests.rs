@@ -27702,7 +27702,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn posts_stop_when_the_plan_ends() {
-                    use app::services::billing::{self, Kind};
+                    use app::modules::billing::{self, Kind};
                     let (s, db, mut state, _, mock, cookie, team_id, set) = team().await;
                     state.billing = billing::Module::new(true, (*state.billing.stripe()).clone());
                     let team: uuid::Uuid = team_id.parse().unwrap();
@@ -27754,7 +27754,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn x_posts_spend_credits_when_billing_is_on() {
-                    use app::services::billing::{self, Kind};
+                    use app::modules::billing::{self, Kind};
                     let (s, db, mut state, _, mock, cookie, team_id, set) = team().await;
                     state.billing = billing::Module::new(true, (*state.billing.stripe()).clone());
                     let team: uuid::Uuid = team_id.parse().unwrap();
@@ -27821,7 +27821,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn credits_for_x_posts_that_failed_come_back() {
-                    use app::services::billing::{self, Kind};
+                    use app::modules::billing::{self, Kind};
                     let (s, db, mut state, _, _, cookie, team_id, set) = team().await;
                     state.billing = billing::Module::new(true, (*state.billing.stripe()).clone());
                     let team: uuid::Uuid = team_id.parse().unwrap();
@@ -27851,7 +27851,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn a_database_error_before_the_call_to_x_is_retried_not_stranded() {
-                    use app::services::billing::{self, Kind};
+                    use app::modules::billing::{self, Kind};
                     use futures_util::FutureExt;
                     let (s, db, mut state, _, mock, cookie, team_id, set) = team().await;
                     state.billing = billing::Module::new(true, (*state.billing.stripe()).clone());
@@ -27913,7 +27913,7 @@ mod teams {
                 #[tokio::test]
                 #[serial]
                 async fn the_last_x_credit_pays_for_one_post_even_when_posts_are_due_together() {
-                    use app::services::billing::{self, Kind};
+                    use app::modules::billing::{self, Kind};
                     let (s, db, mut state, _, mock, cookie, team_id, set) = team().await;
                     state.billing = billing::Module::new(true, (*state.billing.stripe()).clone());
                     let team: uuid::Uuid = team_id.parse().unwrap();
@@ -39084,7 +39084,7 @@ mod teams {
 
             mod ai_steps {
                 use super::*;
-                use app::services::billing::{self, Kind};
+                use app::modules::billing::{self, Kind};
 
                 const TEAM_KEY: &str = "sk-ant-api03-teamteamteamteamteamteam";
                 const OUR_KEY: &str = "sk-ant-api03-oursoursoursoursoursours";
@@ -58939,7 +58939,7 @@ mod teams {
     mod billing_api {
         use super::*;
         use app::database::{ConnectionTrait, DbBackend, Statement};
-        use app::services::billing::{self, Kind, Spent};
+        use app::modules::billing::{self, Kind, Spent};
 
         async fn team_of(s: &TestServer, cookie: &str) -> uuid::Uuid {
             current(s, cookie).await["id"]
@@ -59756,7 +59756,7 @@ mod teams {
     mod stripe_api {
         use super::*;
         use app::database::{ConnectionTrait, DbBackend, Statement};
-        use app::services::stripe::Stripe;
+        use app::modules::billing::stripe::Stripe;
         use axum::{
             extract::{Form, RawQuery},
             http::HeaderMap,
@@ -60536,17 +60536,17 @@ mod teams {
             // A pack with 80 spent, then disputed: only the 20 left go, the balance stays at 0,
             // and a later refund of the same payment asks for nothing more.
             send(pack("evt_t5", "cs_t5", &pi("b"))).await;
-            let spent = app::services::billing::spend(
+            let spent = app::modules::billing::spend(
                 &db,
                 team.parse().unwrap(),
-                app::services::billing::Kind::X,
+                app::modules::billing::Kind::X,
                 80,
                 "test",
                 Some("t-spend"),
             )
             .await
             .unwrap();
-            assert_eq!(spent, app::services::billing::Spent::Taken);
+            assert_eq!(spent, app::modules::billing::Spent::Taken);
             assert_eq!(x_credits(&s, &owner).await, 20);
             send(dispute("evt_t6", &pi("b"))).await;
             assert_eq!(x_credits(&s, &owner).await, 0);
@@ -61649,7 +61649,7 @@ mod teams {
     mod account_api {
         use super::*;
         use app::database::{ConnectionTrait, DbBackend, Statement, Value as DbValue};
-        use app::services::stripe::Stripe;
+        use app::modules::billing::stripe::Stripe;
         use app::{
             http::handlers::account::{MEMBER, NOT_EXPORTED, OWN, TEAM_PARTS},
             mail::Mailer,

@@ -71,7 +71,7 @@ use crate::services::automation_effects;
 
 use crate::services::automation_misses;
 
-use crate::services::billing::{self, AiSpent};
+use crate::modules::billing::{self, AiSpent};
 
 use crate::services::bluesky_actions;
 

@@ -1072,7 +1072,7 @@ async fn send_invitation(app: &AppState, t: &InTeam, email: String, role: Role) 
             db::query!("SELECT 1 FROM teams WHERE id = {team_id} FOR NO KEY UPDATE")
                 .select()
                 .await?;
-            if crate::services::billing::members_full(true, &app.db, team_id, Some(&email)).await? {
+            if crate::modules::billing::members_full(true, &app.db, team_id, Some(&email)).await? {
                 return Ok(Err(true));
             }
         }
@@ -1101,8 +1101,8 @@ async fn send_invitation(app: &AppState, t: &InTeam, email: String, role: Role) 
     let row = match replaced {
         Ok(Ok(row)) => row,
         Ok(Err(_)) => {
-            return crate::http::handlers::billing::plan_limit(
-                crate::services::billing::Limit::Members,
+            return crate::modules::billing::handlers::plan_limit(
+                crate::modules::billing::Limit::Members,
             )
         }
         Err(e) if db::is_unique_violation(&e) => {
@@ -1276,7 +1276,7 @@ pub async fn accept(
         // The seat check shares the lock, so two accepts cannot both take the last one. The
         // invitation holds its own seat, so only members count; an existing member takes none.
         if membership(inv.team_id, user.id).await?.is_none()
-            && crate::services::billing::members_full(app.billing.on(), &app.db, inv.team_id, None)
+            && crate::modules::billing::members_full(app.billing.on(), &app.db, inv.team_id, None)
                 .await?
         {
             return Ok(Some(None));
@@ -1310,7 +1310,7 @@ pub async fn accept(
     match joined.await {
         Ok(Some(Some(team))) => Json(team).into_response(),
         Ok(Some(None)) => {
-            crate::http::handlers::billing::plan_limit(crate::services::billing::Limit::Members)
+            crate::modules::billing::handlers::plan_limit(crate::modules::billing::Limit::Members)
         }
         Ok(None) => not_found(),
         Err(e) => internal(db_err(e), "invitation accept"),

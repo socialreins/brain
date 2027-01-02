@@ -156,8 +156,8 @@ pub async fn connect_telegram(
         AccountColumn::UpdatedAt,
     ];
     match save_account(&app, (t.team.id, new_id), row, refresh).await {
-        Err(e) if crate::services::billing::is_account_limit(&e) => {
-            crate::http::handlers::billing::plan_limit(crate::services::billing::Limit::Accounts)
+        Err(e) if crate::modules::billing::is_account_limit(&e) => {
+            crate::modules::billing::handlers::plan_limit(crate::modules::billing::Limit::Accounts)
         }
         Ok((true, json)) => (StatusCode::CREATED, Json(json)).into_response(),
         Ok((false, json)) => Json(json).into_response(),

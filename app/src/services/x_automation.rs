@@ -18,7 +18,7 @@ use crate::{models::SocialAccount, state::AppState};
 
 use crate::services::automations::{Action, Step, MAX_NAME_CHARS};
 
-use crate::services::billing;
+use crate::modules::billing;
 
 use crate::services::connectors::x::inbox::{DM_READ_MICROS, POST_READ_MICROS, USER_READ_MICROS};
 

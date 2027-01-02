@@ -480,8 +480,8 @@ fn billing_on(get: impl Fn(&str) -> Option<String>) -> bool {
 /// twice).
 pub fn stripe_from(
     get: impl Fn(&str) -> Option<String>,
-) -> Result<crate::services::stripe::Stripe, &'static str> {
-    crate::services::stripe::Stripe::new(
+) -> Result<crate::modules::billing::stripe::Stripe, &'static str> {
+    crate::modules::billing::stripe::Stripe::new(
         get("billing.stripe_secret_key"),
         get("billing.stripe_webhook_secret"),
         [
@@ -614,7 +614,7 @@ struct Inner {
     mailer: Live<Arc<Mailer>>,
     resend_endpoint: String,
     ai: Live<crate::services::ai::AiOver>,
-    billing: crate::services::billing::Module,
+    billing: crate::modules::billing::Module,
     /// `MODULES` is set, so the module switches are the environment's alone.
     modules_locked: std::sync::atomic::AtomicBool,
     /// The billing values last put in force, so a round that finds the same ones keeps the prices
@@ -639,7 +639,7 @@ impl AppSettings {
         mailer: Live<Arc<Mailer>>,
         resend_endpoint: String,
         ai: Live<crate::services::ai::AiOver>,
-        billing: crate::services::billing::Module,
+        billing: crate::modules::billing::Module,
     ) -> Self {
         Self(Arc::new(Inner {
             cipher,

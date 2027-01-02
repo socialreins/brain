@@ -674,7 +674,7 @@ async fn x_reposts_only_and_a_repost_costs_one_credit() {
     ))
     .await;
     let balance = || async {
-        app::services::billing::balance(&e.db, e.team, app::services::billing::Kind::X)
+        app::modules::billing::balance(&e.db, e.team, app::modules::billing::Kind::X)
             .await
             .unwrap()
     };
@@ -720,7 +720,7 @@ async fn an_account_reposts_a_post_once_while_that_repost_is_up() {
     ))
     .await;
     let balance = || async {
-        app::services::billing::balance(&e.db, e.team, app::services::billing::Kind::X)
+        app::modules::billing::balance(&e.db, e.team, app::modules::billing::Kind::X)
             .await
             .unwrap()
     };

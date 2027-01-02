@@ -182,7 +182,7 @@ pub async fn callback(
         AccountColumn::UpdatedAt,
     ];
     if let Err(e) = save_account(&app, (team_id, new_id), row, refresh).await {
-        if crate::services::billing::is_account_limit(&e) {
+        if crate::modules::billing::is_account_limit(&e) {
             return fail("plan_limit");
         }
         tracing::error!(error = %e, "x account save failed");

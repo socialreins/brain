@@ -325,8 +325,8 @@ pub async fn connect_bluesky(
         AccountColumn::UpdatedAt,
     ];
     match save_account(&app, (t.team.id, new_id), row, refresh).await {
-        Err(e) if crate::services::billing::is_account_limit(&e) => {
-            crate::http::handlers::billing::plan_limit(crate::services::billing::Limit::Accounts)
+        Err(e) if crate::modules::billing::is_account_limit(&e) => {
+            crate::modules::billing::handlers::plan_limit(crate::modules::billing::Limit::Accounts)
         }
         Ok((true, json)) => (StatusCode::CREATED, Json(json)).into_response(),
         Ok((false, json)) => Json(json).into_response(),
@@ -444,7 +444,7 @@ pub(crate) async fn save_account(
         crate::services::account_archive::restore(&txn, &account).await;
     }
     if created && app.billing.on() {
-        let max = crate::services::billing::limits_of(true, &txn, team_id)
+        let max = crate::modules::billing::limits_of(true, &txn, team_id)
             .await?
             .accounts;
         let have: i64 = txn
@@ -457,9 +457,7 @@ pub(crate) async fn save_account(
             .map_or(Ok(0), |r| r.try_get("", "n"))?;
         if max.is_some_and(|m| have > m) {
             // Dropping the transaction takes the new account back.
-            return Err(DbErr::Custom(
-                crate::services::billing::ACCOUNT_LIMIT.into(),
-            ));
+            return Err(DbErr::Custom(crate::modules::billing::ACCOUNT_LIMIT.into()));
         }
     }
     if !created {

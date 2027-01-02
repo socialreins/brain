@@ -442,8 +442,8 @@ pub async fn pick(
     match done.await {
         Ok(Ok(saved)) => (StatusCode::CREATED, Json(saved)).into_response(),
         Ok(Err(res)) => res,
-        Err(e) if crate::services::billing::is_account_limit(&e) => {
-            crate::http::handlers::billing::plan_limit(crate::services::billing::Limit::Accounts)
+        Err(e) if crate::modules::billing::is_account_limit(&e) => {
+            crate::modules::billing::handlers::plan_limit(crate::modules::billing::Limit::Accounts)
         }
         Err(e) => internal(e, "meta pick save"),
     }

@@ -296,7 +296,9 @@ pub async fn update(
     }
     let auto = c.mode == "auto";
     if auto {
-        if let Some(res) = crate::http::handlers::billing::needs_automation(&app, t.team.id).await {
+        if let Some(res) =
+            crate::modules::billing::handlers::needs_automation(&app, t.team.id).await
+        {
             return res;
         }
     }

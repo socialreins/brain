@@ -218,7 +218,7 @@ async fn begin(
     if let Some(res) = refuses_set_token(a) {
         return Err(res);
     }
-    if let Some(res) = crate::http::handlers::billing::needs_plan(app, a.team.id).await {
+    if let Some(res) = crate::modules::billing::handlers::needs_plan(app, a.team.id).await {
         return Err(res);
     }
     if !app.limiters.upload.hit(&app.db, a.team.id).await {

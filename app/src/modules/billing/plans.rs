@@ -12,7 +12,7 @@ use crate::database::{
 use std::sync::Arc;
 use uuid::Uuid;
 
-use crate::services::{provider_apps::Live, stripe::Stripe};
+use crate::{modules::billing::stripe::Stripe, services::provider_apps::Live};
 
 /// Billing as a part of the server that is on or off: whether plans limit teams, and the Stripe
 /// that sells them. Every copy of the state shares it, so what an admin saves in the console

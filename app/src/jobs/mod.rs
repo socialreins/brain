@@ -6,4 +6,3 @@ pub mod purges;
 pub mod reply_jobs;
 pub mod scheduled;
 pub mod unknown_outcome;
-pub mod x_credit_sweep;

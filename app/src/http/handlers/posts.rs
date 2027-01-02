@@ -2325,7 +2325,7 @@ pub async fn publish_now(State(app): State<AppState>, a: Actor, PostId(id): Post
     if !app.limiters.post.hit(&app.db, a.key()).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
-    if let Some(res) = crate::http::handlers::billing::needs_plan(&app, a.team.id).await {
+    if let Some(res) = crate::modules::billing::handlers::needs_plan(&app, a.team.id).await {
         return res;
     }
     let claimed = async {
@@ -2874,7 +2874,7 @@ pub async fn retry_post(State(app): State<AppState>, a: Actor, PostId(id): PostI
     if !app.limiters.post.hit(&app.db, a.key()).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
-    if let Some(res) = crate::http::handlers::billing::needs_plan(&app, a.team.id).await {
+    if let Some(res) = crate::modules::billing::handlers::needs_plan(&app, a.team.id).await {
         return res;
     }
     let done = async {
@@ -2921,7 +2921,7 @@ pub async fn retry_cover(State(app): State<AppState>, a: Actor, PostId(id): Post
     if !app.limiters.post.hit(&app.db, a.key()).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
-    if let Some(res) = crate::http::handlers::billing::needs_plan(&app, a.team.id).await {
+    if let Some(res) = crate::modules::billing::handlers::needs_plan(&app, a.team.id).await {
         return res;
     }
     let done = async {
@@ -2963,7 +2963,7 @@ pub async fn retry_group(
     if !app.limiters.post.hit(&app.db, a.key()).await {
         return reply(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
-    if let Some(res) = crate::http::handlers::billing::needs_plan(&app, a.team.id).await {
+    if let Some(res) = crate::modules::billing::handlers::needs_plan(&app, a.team.id).await {
         return res;
     }
     let done = async {

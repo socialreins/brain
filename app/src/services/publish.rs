@@ -20,7 +20,7 @@ use async_trait::async_trait;
 use uuid::Uuid;
 
 use crate::jobs::expiry;
-use crate::services::billing;
+use crate::modules::billing;
 pub use crate::services::connectors::bluesky::PostError as PublishError;
 use crate::services::connectors::{
     bluesky::{self, Bluesky},
@@ -2660,7 +2660,7 @@ async fn publish_post_in_scope(app: &AppState, id: Uuid) -> Result<(), DbErr> {
     // A team whose plan ended keeps its posts, scheduled, and the claim skips them until it pays.
     // A post already fanned out (a retry) never goes back to `scheduled`: its pending targets
     // fail with the reason and it settles as `published` or `failed` again.
-    if app.billing.on() && !crate::services::billing::has_plan(db, post.team_id).await? {
+    if app.billing.on() && !crate::modules::billing::has_plan(db, post.team_id).await? {
         if !post.fanned_out {
             return unclaim(db, id, Some(PLAN_ENDED)).await;
         }
@@ -3280,7 +3280,7 @@ async fn release_x(app: &AppState, post: &Post, id: Uuid, hold: XHold) {
             vec![
                 post.team_id.into(),
                 hold.reference.clone().into(),
-                crate::jobs::x_credit_sweep::KEPT.into(),
+                crate::modules::billing::x_credit_sweep::KEPT.into(),
             ],
         );
         if let Err(e) = app.db.execute_raw(stmt).await {

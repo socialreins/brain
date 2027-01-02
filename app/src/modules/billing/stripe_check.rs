@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use crate::state::AppState;
 
-use crate::services::billing;
+use crate::modules::billing;
 
 /// Stripe states read and compared: the ones that keep a plan (`billing::live`).
 const STATES: [&str; 3] = ["active", "trialing", "past_due"];

@@ -367,7 +367,7 @@ impl Env {
             .await
     }
     async fn credits(&self) -> i64 {
-        app::services::billing::balance(&self.db, self.team, app::services::billing::Kind::X)
+        app::modules::billing::balance(&self.db, self.team, app::modules::billing::Kind::X)
             .await
             .unwrap()
     }
@@ -785,10 +785,10 @@ async fn an_account_without_the_scopes_is_told_to_reconnect() {
 #[serial]
 async fn with_billing_replies_and_reads_spend_team_credits() {
     let e = env(ALL, true).await;
-    app::services::billing::grant(
+    app::modules::billing::grant(
         &e.db,
         e.team,
-        app::services::billing::Kind::X,
+        app::modules::billing::Kind::X,
         3,
         "test",
         Some("g"),
@@ -1632,10 +1632,10 @@ async fn a_used_up_budget_or_no_credits_stop_automations_with_their_own_reason()
     );
     assert_eq!(e.mock.seen("POST", "/2/tweets").len(), 0);
     // A credit pays for the send and the write counts against the account's budget.
-    app::services::billing::grant(
+    app::modules::billing::grant(
         &e.db,
         e.team,
-        app::services::billing::Kind::X,
+        app::modules::billing::Kind::X,
         20,
         "test",
         Some("t1"),

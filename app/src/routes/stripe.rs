@@ -1,5 +1,6 @@
 //! Routes of `stripe`.
-use crate::http::{handlers::stripe, middleware::flow::Flow};
+use crate::http::middleware::flow::Flow;
+use crate::modules::billing::checkout as stripe;
 
 super::endpoints! {
     post "/v1/team/billing/checkout", Flow::V1, crate::http::limits::MAX_BODY_BYTES => stripe::checkout;

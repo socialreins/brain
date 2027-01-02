@@ -5,10 +5,10 @@ use std::sync::{Arc, Mutex};
 
 use app::{config::Config, connect, state::AppState};
 
-use app::services::stripe::Stripe;
+use app::modules::billing::stripe::Stripe;
 
 use app::database::ConnectionTrait;
-use app::services::stripe_check::{self, Mismatch};
+use app::modules::billing::stripe_check::{self, Mismatch};
 use axum::{
     extract::{Query, State},
     http::{Method, StatusCode},

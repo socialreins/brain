@@ -19,11 +19,11 @@ use crate::http::extract::State;
 use crate::http::handlers::auth::{internal, Body, FromWeb};
 use crate::http::handlers::teams::InTeam;
 use crate::http::handlers::waitlist::error;
-use crate::http::requests::stripe::{CheckoutInput, CreditsInput};
-use crate::http::resources::stripe::Redirect;
 use crate::http::resources::waitlist::Error;
-use crate::services::billing;
-use crate::services::stripe::PACKS;
+use crate::modules::billing;
+use crate::modules::billing::redirect::Redirect;
+use crate::modules::billing::requests::{CheckoutInput, CreditsInput};
+use crate::modules::billing::stripe::PACKS;
 use crate::state::AppState;
 
 /// Largest delivery taken; a subscription event is a few KB.
