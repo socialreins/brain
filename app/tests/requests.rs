@@ -67441,6 +67441,73 @@ mod admin_console {
     const SETTINGS: &str = "/v1/admin/server-settings";
     const RESEND_KEY: &str = "re_live_0123456789abcdef";
 
+    /// What `GET /v1/modules` answers, with no sign-in.
+    async fn modules_of(c: &Console) -> Value {
+        let res = c.s.get("/v1/modules").await;
+        res.assert_status_ok();
+        res.json::<Value>()
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn modules_are_off_until_an_admin_turns_one_on() {
+        let c = console(|_| {}).await;
+        assert_eq!(
+            modules_of(&c).await,
+            json!({"billing": false, "docs": false})
+        );
+        let admin = c.admin().await;
+
+        let res = save_settings(&c, &admin, json!({"module.docs": "yes"})).await;
+        assert_eq!(error_of(&res), (422, "invalid_value".into()));
+
+        let res = save_settings(&c, &admin, json!({"module.docs": "true"})).await;
+        res.assert_status_ok();
+        let group = group_of(&res.json::<Value>(), "modules");
+        assert_eq!(setting_of(&group, "module.docs")["value"], "true");
+        assert_eq!(
+            modules_of(&c).await,
+            json!({"billing": false, "docs": true})
+        );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn modules_named_by_the_environment_cannot_be_switched_here() {
+        // Billing on in the old variable, but `MODULES` does not name it: `MODULES` wins.
+        let c = console(|c| {
+            c.billing_enabled = true;
+            c.set_modules("docs").unwrap();
+        })
+        .await;
+        assert_eq!(
+            modules_of(&c).await,
+            json!({"billing": false, "docs": true})
+        );
+        let admin = c.admin().await;
+
+        for body in [
+            json!({"module.docs": "false"}),
+            json!({"billing.enabled": "true"}),
+        ] {
+            let res = save_settings(&c, &admin, body).await;
+            assert_eq!(error_of(&res), (422, "set_by_environment".into()));
+        }
+        let res = c
+            .req(Method::DELETE, &format!("{SETTINGS}/module.docs"), &admin)
+            .await;
+        assert_eq!(error_of(&res), (422, "set_by_environment".into()));
+
+        let list = c.get(SETTINGS, &admin).await;
+        let docs = setting_of(&group_of(&list, "modules"), "module.docs");
+        assert_eq!(docs["source"], "env");
+        assert_eq!(docs["value"], "true");
+        assert_eq!(
+            modules_of(&c).await,
+            json!({"billing": false, "docs": true})
+        );
+    }
+
     /// The group `group` of the server settings answer.
     fn group_of(list: &Value, group: &str) -> Value {
         list["groups"]

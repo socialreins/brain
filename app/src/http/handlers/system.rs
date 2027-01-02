@@ -43,6 +43,16 @@ pub async fn version(state: Inject<AppState>) -> Json<Value> {
     Json(json!({"commit": state.site.git_commit, "version": state.site.release}))
 }
 
+/// Which optional modules are on (`MODULES` or the switches in the admin console). Public, so
+/// the web app can ask before anyone signs in.
+pub async fn modules(state: Inject<AppState>) -> Json<Value> {
+    let docs = state
+        .settings
+        .get("module.docs")
+        .is_some_and(|(v, _)| v == "true");
+    Json(json!({"billing": state.billing.on(), "docs": docs}))
+}
+
 /// brain is an API, never a page: no crawler should index any of it.
 pub async fn robots() -> ([(&'static str, &'static str); 1], &'static str) {
     (

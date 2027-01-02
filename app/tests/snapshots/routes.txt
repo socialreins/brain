@@ -136,6 +136,7 @@ GET /v1/lists/{id}
 GET /v1/mailings/{id}
 GET /v1/me
 GET /v1/media-library
+GET /v1/modules
 GET /v1/newsletters
 GET /v1/newsletters/{id}
 GET /v1/post-groups/{group_id}

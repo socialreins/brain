@@ -150,6 +150,7 @@ impl AppState {
             config.resend_endpoint.clone(),
             config.ai.over.clone(),
             billing.clone(),
+            config.modules_locked,
         );
         Self {
             db,

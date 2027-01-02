@@ -106,6 +106,8 @@ pub struct Config {
     /// `BILLING_ENABLED=true`: Cloud billing. A team's plan then caps what it may use
     /// (`GET /v1/team/billing`). Off by default and on a self-hosted install, where nothing is capped.
     pub billing_enabled: bool,
+    /// `MODULES` is set: it decides every module, so the console cannot switch them.
+    pub modules_locked: bool,
     /// `OWNER_EMAIL`, normalized: the one stranger a closed install still lets sign up.
     pub owner_email: Option<String>,
     /// `SIGNUP_DOMAINS`, lowercased domains and normalized emails: when not empty, a new account's
@@ -248,6 +250,18 @@ impl Config {
         out
     }
 
+    /// Turns on exactly the modules `list` names (`MODULES`), over every other switch.
+    pub fn set_modules(&mut self, list: &str) -> Result<(), String> {
+        for (key, on) in crate::modules::from_list(list)? {
+            if key == "billing.enabled" {
+                self.billing_enabled = on;
+            }
+            self.settings_env.insert(key.to_owned(), on.to_string());
+        }
+        self.modules_locked = true;
+        Ok(())
+    }
+
     pub fn from_env() -> Result<Self, String> {
         let var = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
         let database_url = var("DATABASE_URL").ok_or("missing required variable: DATABASE_URL")?;
@@ -315,7 +329,7 @@ impl Config {
                 socialreins_core::email::normalize(&e).ok_or("CONTACT_TO: not an email address")
             })
             .transpose()?;
-        Ok(Self {
+        let mut config = Self {
             database_url,
             database_max_connections,
             laravel_max_connections,
@@ -347,6 +361,7 @@ impl Config {
             short_link_base,
             registration_disabled: flag("REGISTRATION_DISABLED")?,
             billing_enabled: flag("BILLING_ENABLED")?,
+            modules_locked: false,
             owner_email: owner_email(var("OWNER_EMAIL"))?,
             signup_domains: signup_domains(var("SIGNUP_DOMAINS"))?,
             signup_env_set: signup_env_set(
@@ -447,7 +462,11 @@ impl Config {
                 ai.daily_cap = ai_daily_cap(var("AI_DAILY_CAP"))?;
                 ai
             },
-        })
+        };
+        if let Some(list) = var("MODULES") {
+            config.set_modules(&list)?;
+        }
+        Ok(config)
     }
 }
 

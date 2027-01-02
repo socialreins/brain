@@ -46,6 +46,11 @@ pub const GROUPS: &[Group] = &[
         help: "Only for a server that charges for plans, as socialreins.com does. A server for your own team leaves this empty: nothing is limited or charged. Billing uses Stripe.",
     },
     Group {
+        key: "modules",
+        label: "Modules",
+        help: "Optional parts of SocialReins, off until you turn one on. Billing is switched on its own page. When the server sets MODULES, that list decides and nothing can be switched here.",
+    },
+    Group {
         key: "site",
         label: "Spam protection and contact",
         help: "Cloudflare Turnstile checks that a person, not a bot, is signing up or writing to you. The contact address receives what people send from your contact form.",
@@ -131,6 +136,15 @@ pub const DEFS: &[Def] = &[
         help: "A number from 0 to 100000. It stops one team from spending your whole key. 0 means no limit. Leave empty for the default.",
         secret: false,
         env: "AI_DAILY_CAP",
+        restart: false,
+    },
+    Def {
+        key: "module.docs",
+        group: "modules",
+        label: "Documentation",
+        help: "Serve the documentation from your own server. While it is off, documentation links open the pages on socialreins.com.",
+        secret: false,
+        env: "MODULES",
         restart: false,
     },
     Def {
@@ -402,6 +416,7 @@ pub const DEFS: &[Def] = &[
 /// has one the console should show (`Status::default`).
 pub fn default_of(key: &str) -> Option<String> {
     match key {
+        "module.docs" => Some("false".into()),
         "server.terms_required" => Some("true".into()),
         "server.inbox_retention_days" => {
             Some(crate::config::DEFAULT_INBOX_RETENTION_DAYS.to_string())
@@ -600,6 +615,8 @@ struct Inner {
     resend_endpoint: String,
     ai: Live<crate::services::ai::AiOver>,
     billing: crate::services::billing::Module,
+    /// `MODULES` is set, so the module switches are the environment's alone.
+    modules_locked: bool,
     /// The billing values last put in force, so a round that finds the same ones keeps the prices
     /// already read from Stripe.
     billing_last: Mutex<Option<Vec<Option<String>>>>,
@@ -623,6 +640,7 @@ impl AppSettings {
         resend_endpoint: String,
         ai: Live<crate::services::ai::AiOver>,
         billing: crate::services::billing::Module,
+        modules_locked: bool,
     ) -> Self {
         Self(Arc::new(Inner {
             cipher,
@@ -633,12 +651,18 @@ impl AppSettings {
             resend_endpoint,
             ai,
             billing,
+            modules_locked,
             billing_last: Mutex::new(None),
             storage_at_start: Mutex::new(None),
             at_start: Mutex::new(HashMap::new()),
             lock: tokio::sync::Mutex::new(()),
             unreadable: Mutex::new(HashSet::new()),
         }))
+    }
+
+    /// Whether `key` is a module switch that `MODULES` decides.
+    fn locked(&self, key: &str) -> bool {
+        self.0.modules_locked && crate::modules::switches(key)
     }
 
     /// The value in force: what is saved, else the environment's.
@@ -970,6 +994,10 @@ impl AppSettings {
             );
         }
         for (key, value, sealed) in rows {
+            // A switch saved before `MODULES` was set waits in the database until it is unset.
+            if self.locked(&key) {
+                continue;
+            }
             let value = match (value, sealed) {
                 (Some(v), _) => Some(v),
                 (None, Some(s)) => self
@@ -1046,6 +1074,9 @@ impl AppSettings {
         let mut clear = Vec::new();
         for (key, value) in values {
             let def = def(&key).ok_or(SaveError::Unknown)?;
+            if self.locked(def.key) {
+                return Err(SaveError::Invalid("set_by_environment"));
+            }
             let value = value.trim().to_owned();
             if value.is_empty() {
                 if !def.secret {
@@ -1108,6 +1139,9 @@ impl AppSettings {
     pub async fn remove(&self, db: &DatabaseConnection, key: &str) -> Result<(), SaveError> {
         let _held = self.0.lock.lock().await;
         def(key).ok_or(SaveError::Unknown)?;
+        if self.locked(key) {
+            return Err(SaveError::Invalid("set_by_environment"));
+        }
         let mut next = self.0.saved.get();
         let gone: Vec<&str> = std::iter::once(key).chain(partner(key)).collect();
         for key in &gone {
@@ -1181,7 +1215,9 @@ fn check(def: &Def, value: &str) -> Result<(), SaveError> {
                 && (value.starts_with("smtp://") || value.starts_with("smtps://"))
         }
         "mail.from" => crate::mail::valid_from(value),
-        "billing.enabled" | "monitoring.update_check" => value == "true" || value == "false",
+        "billing.enabled" | "module.docs" | "monitoring.update_check" => {
+            value == "true" || value == "false"
+        }
         "billing.stripe_secret_key" | "billing.stripe_webhook_secret" => {
             !value.contains(char::is_whitespace)
         }
