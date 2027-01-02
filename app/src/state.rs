@@ -150,8 +150,8 @@ impl AppState {
             config.resend_endpoint.clone(),
             config.ai.over.clone(),
             billing.clone(),
-            config.modules_locked,
-        );
+        )
+        .with_modules_locked(config.modules_locked);
         Self {
             db,
             limiters: crate::services::limiters::Limiters::new(),

@@ -9,7 +9,7 @@
 //! `restart`. Social apps have their own table and rules (`provider_apps.rs`).
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    sync::{Arc, Mutex},
+    sync::{atomic::Ordering, Arc, Mutex},
 };
 
 use crate::database::{
@@ -616,7 +616,7 @@ struct Inner {
     ai: Live<crate::services::ai::AiOver>,
     billing: crate::services::billing::Module,
     /// `MODULES` is set, so the module switches are the environment's alone.
-    modules_locked: bool,
+    modules_locked: std::sync::atomic::AtomicBool,
     /// The billing values last put in force, so a round that finds the same ones keeps the prices
     /// already read from Stripe.
     billing_last: Mutex<Option<Vec<Option<String>>>>,
@@ -640,7 +640,6 @@ impl AppSettings {
         resend_endpoint: String,
         ai: Live<crate::services::ai::AiOver>,
         billing: crate::services::billing::Module,
-        modules_locked: bool,
     ) -> Self {
         Self(Arc::new(Inner {
             cipher,
@@ -651,7 +650,7 @@ impl AppSettings {
             resend_endpoint,
             ai,
             billing,
-            modules_locked,
+            modules_locked: Default::default(),
             billing_last: Mutex::new(None),
             storage_at_start: Mutex::new(None),
             at_start: Mutex::new(HashMap::new()),
@@ -662,7 +661,13 @@ impl AppSettings {
 
     /// Whether `key` is a module switch that `MODULES` decides.
     fn locked(&self, key: &str) -> bool {
-        self.0.modules_locked && crate::modules::switches(key)
+        self.0.modules_locked.load(Ordering::Relaxed) && crate::modules::switches(key)
+    }
+
+    /// Leaves the module switches to the environment, for a server that sets `MODULES`.
+    pub fn with_modules_locked(self, locked: bool) -> Self {
+        self.0.modules_locked.store(locked, Ordering::Relaxed);
+        self
     }
 
     /// The value in force: what is saved, else the environment's.
