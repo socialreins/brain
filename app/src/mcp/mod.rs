@@ -389,6 +389,35 @@ fn specs() -> Vec<(&'static str, &'static str, Value, bool)> {
     ]
 }
 
+/// Tools that remove or overwrite something, or send what cannot be taken back.
+const LOSES_SOMETHING: [&str; 9] = [
+    "delete-post",
+    "delete-snippet",
+    "remove-feed",
+    "remove-post-from-list",
+    "reply-to-inbox-item",
+    "save-snippet",
+    "set-queue",
+    "takedown-post-group",
+    "update-post",
+];
+
+/// Tools whose effect reaches a social network or a feed's server, now or when a post is due.
+const REACHES_OUTSIDE: [&str; 12] = [
+    "add-feed",
+    "approve-post",
+    "create-post",
+    "create-post-group",
+    "delete-post",
+    "reply-to-inbox-item",
+    "retry-post",
+    "retry-post-cover",
+    "retry-post-group",
+    "set-post-repeat",
+    "takedown-post-group",
+    "update-post",
+];
+
 fn to_mcp(
     (name, description, schema, read_only): (&'static str, &'static str, Value, bool),
 ) -> McpTool {
@@ -400,15 +429,8 @@ fn to_mcp(
     t.annotations = Some(
         ToolAnnotations::new()
             .read_only(read_only)
-            .destructive(matches!(
-                name,
-                "delete-post"
-                    | "takedown-post-group"
-                    | "remove-post-from-list"
-                    | "delete-snippet"
-                    | "remove-feed"
-            ))
-            .open_world(false),
+            .destructive(LOSES_SOMETHING.contains(&name))
+            .open_world(REACHES_OUTSIDE.contains(&name)),
     );
     t
 }
@@ -828,4 +850,58 @@ pub async fn serve(app: AppState, req: axum::extract::Request) -> Response {
         }
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn marked(pick: fn(&ToolAnnotations) -> Option<bool>) -> Vec<&'static str> {
+        let mut names: Vec<_> = specs()
+            .into_iter()
+            .filter(|s| to_mcp(s.clone()).annotations.as_ref().and_then(pick) == Some(true))
+            .map(|s| s.0)
+            .collect();
+        names.sort_unstable();
+        names
+    }
+
+    #[test]
+    fn the_tools_that_reach_another_service_say_so() {
+        assert_eq!(
+            marked(|a| a.open_world_hint),
+            [
+                "add-feed",
+                "approve-post",
+                "create-post",
+                "create-post-group",
+                "delete-post",
+                "reply-to-inbox-item",
+                "retry-post",
+                "retry-post-cover",
+                "retry-post-group",
+                "set-post-repeat",
+                "takedown-post-group",
+                "update-post",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_tools_that_lose_or_cannot_take_back_something_say_so() {
+        assert_eq!(
+            marked(|a| a.destructive_hint),
+            [
+                "delete-post",
+                "delete-snippet",
+                "remove-feed",
+                "remove-post-from-list",
+                "reply-to-inbox-item",
+                "save-snippet",
+                "set-queue",
+                "takedown-post-group",
+                "update-post",
+            ]
+        );
+    }
 }
