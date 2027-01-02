@@ -567,3 +567,89 @@ fn a_short_password_stops_the_start_and_a_set_one_is_warned_about() {
     let ids: Vec<&str> = config.warning_items(false).iter().map(|w| w.id).collect();
     assert!(ids.contains(&"review_login_token"), "{ids:?}");
 }
+
+const REDIRECT: &str = "http://localhost:4321/callback";
+
+/// Registers an AI app and presses Allow on its consent page as the session in `cookie`.
+async fn allow_an_app(server: &TestServer, cookie: &str) -> axum_test::TestResponse {
+    let client = server
+        .post("/oauth/register")
+        .json(&json!({"client_name": "Reviewer app", "redirect_uris": [REDIRECT]}))
+        .await
+        .json::<Value>()["client_id"]
+        .as_str()
+        .expect("a registered client")
+        .to_owned();
+    server
+        .post("/oauth/authorize")
+        .add_header("cookie", cookie)
+        .add_header("origin", "http://localhost:3000")
+        .json(&json!({
+            "client_id": client, "redirect_uri": REDIRECT, "allow": true,
+            "code_challenge": "a".repeat(43), "code_challenge_method": "S256",
+        }))
+        .await
+}
+
+fn cookie_of(res: &axum_test::TestResponse) -> String {
+    let cookie = res.header("set-cookie").to_str().unwrap().to_owned();
+    cookie.split(';').next().unwrap().to_owned()
+}
+
+#[tokio::test]
+#[serial]
+async fn with_a_password_the_demo_user_can_connect_an_ai_app() {
+    let (on, _) = password_enabled().await;
+    let cookie = cookie_of(&sign_in(&on, EMAIL, PASSWORD).await);
+    let res = allow_an_app(&on, &cookie).await;
+    res.assert_status_ok();
+    let to = res.json::<Value>()["redirect_to"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(to.starts_with(REDIRECT) && to.contains("code="), "{to}");
+}
+
+#[tokio::test]
+#[serial]
+async fn with_only_the_link_the_demo_user_cannot_connect_an_ai_app() {
+    let (on, _) = enabled().await;
+    let cookie = cookie_of(&on.get(&format!("/review-login/{TOKEN}")).await);
+    let res = allow_an_app(&on, &cookie).await;
+    assert_eq!(res.status_code(), 403);
+    assert_eq!(res.json::<Value>()["error"], "review_account");
+}
+
+#[tokio::test]
+#[serial]
+async fn without_the_password_the_apps_it_connected_stop_working() {
+    use app::database::ConnectionTrait;
+    let (on, db) = password_enabled().await;
+    sign_in(&on, EMAIL, PASSWORD).await.assert_status_ok();
+    let user = demo(&db).await.unwrap().id;
+    let team: uuid::Uuid = db
+        .query_one_raw(app::database::Statement::from_sql_and_values(
+            app::database::DbBackend::Postgres,
+            "SELECT team_id FROM team_user WHERE user_id = $1",
+            [user.into()],
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get("", "team_id")
+        .unwrap();
+    let secret = seed_token(&db, &team.to_string(), user).await;
+    app::http::handlers::review_login::revoke_apps(&db)
+        .await
+        .unwrap();
+    let live = db
+        .query_one_raw(app::database::Statement::from_sql_and_values(
+            app::database::DbBackend::Postgres,
+            "SELECT count(*) AS n FROM api_tokens WHERE token_hash = $1 AND revoked_at IS NULL",
+            [socialreins_core::token::hash(&secret).into()],
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(live.try_get::<i64>("", "n").unwrap(), 0);
+}

@@ -320,7 +320,9 @@ pub async fn authorize(
     if !t.role.manages() {
         return refuse(StatusCode::FORBIDDEN, "forbidden");
     }
-    if review_login::is_demo_email(&t.current.0.email) {
+    // The demo account connects an app only while it has a password (a store's reviewer has to);
+    // taking the password away revokes what it connected.
+    if review_login::is_demo_email(&t.current.0.email) && app.site.review_login_password.is_none() {
         return refuse(StatusCode::FORBIDDEN, "review_account");
     }
     if !t.current.recent() {

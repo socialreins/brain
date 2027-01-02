@@ -82,6 +82,9 @@ where
         ),
         _ => {}
     }
+    if config.review_login_password.is_none() {
+        crate::http::handlers::review_login::revoke_apps(&db).await?;
+    }
     if config.review_login_token.is_none() && config.review_login_password.is_none() {
         crate::http::handlers::review_login::close(&db).await?;
     }

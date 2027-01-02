@@ -140,6 +140,22 @@ pub async fn is_demo_now(user_id: uuid::Uuid) -> laravel::Result<bool> {
         .is_some())
 }
 
+/// Run at start when `REVIEW_LOGIN_PASSWORD` is unset: the AI apps the demo user connected (the
+/// only way it can hold a token) stop working, even while the link stays on.
+pub async fn revoke_apps(
+    db: &crate::database::DatabaseConnection,
+) -> Result<(), crate::database::DbErr> {
+    use crate::database::{ConnectionTrait, DbBackend, Statement};
+    db.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "UPDATE api_tokens SET revoked_at = now() WHERE revoked_at IS NULL \
+         AND created_by IN (SELECT id FROM users WHERE email = $1)",
+        [DEMO_EMAIL.into()],
+    ))
+    .await?;
+    Ok(())
+}
+
 /// Run at start when neither variable is set: with the sign-in switched off, what it handed
 /// out goes too. A session from it lasts 30 days, and a passkey or API token made in one would
 /// last for ever, so removing the variable alone would leave the demo team open to anyone who
